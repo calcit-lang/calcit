@@ -5646,14 +5646,6 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
         "undefined".to_owned()
       }
     },
-    ParseCirruEdn => match emitted.as_slice() {
-      [s] => format!("$parseCirruEdnRaw({s})"),
-      [s, _opts] => format!("$parseCirruEdnRaw({s})"),
-      _ => {
-        ctx.push_error(format!("proc `{proc}` expects 1 or 2 arguments, got {}", emitted.len()));
-        "undefined".to_owned()
-      }
-    },
     NativeTryParseCirruEdn => match emitted.as_slice() {
       [res_def, s] => format!("({res_def}, $tryParseCirruEdnRaw({s}))"),
       [res_def, s, _opts] => format!("({res_def}, $tryParseCirruEdnRaw({s}))"),
@@ -5667,7 +5659,6 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     }),
     JsonStringify => check_unary(proc, &emitted, ctx, |v| format!("$jsonStringify({v})")),
     JsonPretty => check_unary(proc, &emitted, ctx, |v| format!("$jsonPretty({v})")),
-    JsonParse => check_unary(proc, &emitted, ctx, |s| format!("$jsonParseRaw({s})")),
     NativeTryParseJson => check_binary(proc, &emitted, ctx, |res_def, s| format!("({res_def}, $tryParseJson({s}))")),
     NativeTryParseJsonValue => check_ternary(proc, &emitted, ctx, |res_def, json_def, s| {
       format!("({res_def}, {json_def}, $jsonParseValue({s}))")

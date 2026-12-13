@@ -3067,7 +3067,7 @@ try {
         }
       }
       run("edit", "def", "calcit.update-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
-        'quote $ defn rejected () (update (parse-cirru-edn "|{} (:n |wrong)") :n inc) &unit');
+        'quote $ defn rejected () (update (.unwrap (&try-parse-cirru-edn Result "|{} (:n |wrong)")) :n inc) &unit');
       const updateBefore = await readFile(snapshot);
       const updateRejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1", "--ns", "calcit.update-proof",
         "--def", "rejected", "--format", "json"], options);
@@ -3207,7 +3207,7 @@ try {
       // members of a function list, including independently open callback bodies.
       for (const [name, callbacks] of [
         ["mixed-callable-outputs", [["fn", ["x"], ["str", "x"]], ["fn", ["x"], ["+", "x", "1"]]]],
-        ["open-callable-output", [["fn", ["x"], ["parse-cirru-edn", "|1"]]]],
+        ["open-callable-output", [["fn", ["x"], [".unwrap", ["&try-parse-cirru-edn", "Result", "|1"]]]]],
       ]) {
         setBody([["assert-type", [".apply", ["[]", "1", "2"], ["[]", ...callbacks]], ["::", "'List", "'String"]]]);
         const original = await readFile(snapshot);
@@ -3269,7 +3269,7 @@ try {
         ["wrong-control", "0", ["fn", ["acc", "item"], ["::", "1", "acc"]]],
         ["missing-payload", "0", ["fn", ["acc", "item"], ["::", "true"]]],
         ["wrong-default", "|bad", ["fn", ["acc", "item"], ["::", "true", "acc"]]],
-        ["open-payload", "0", ["fn", ["acc", "item"], ["::", "true", ["parse-cirru-edn", "|do 1"]]]],
+        ["open-payload", "0", ["fn", ["acc", "item"], ["::", "true", [".unwrap", ["&try-parse-cirru-edn", "Result", "|do 1"]]]]],
         ["mixed-branches", "0", ["fn", ["acc", "item"], ["if", "item", ["::", "true", "acc"], ["::", "false", "|bad"]]], ["[]", "true", "false"]],
       ]) {
         setBody([["assert-type", ["&list:foldl-shortcut", items, "0", defaultValue, callback], "'Number"]]);
@@ -3282,8 +3282,8 @@ try {
       }
       // A typed caller's name must not lend proof to a shadowing Dynamic local.
       for (const shadowBody of [
-        ["let", [["payload", ["parse-cirru-edn", "|do |bad"]]], ["::", "true", "payload"]],
-        ["match", ["Option", ":some", ["parse-cirru-edn", "|do |bad"]], [[":some", "payload"], ["::", "true", "payload"]], [[":none"], ["::", "true", "acc"]]],
+        ["let", [["payload", [".unwrap", ["&try-parse-cirru-edn", "Result", "|do |bad"]]]], ["::", "true", "payload"]],
+        ["match", ["Option", ":some", [".unwrap", ["&try-parse-cirru-edn", "Result", "|do |bad"]]], [[":some", "payload"], ["::", "true", "payload"]], [[":none"], ["::", "true", "acc"]]],
       ]) {
         run("edit", "def", "calcit.assert-evidence/shadow-proof", "--overwrite", "--input-format", "json-ast", "--code",
           JSON.stringify(["defn", "shadow-proof", ["payload"], ["&list:foldl-shortcut", ["[]", "1"], "0", "0", ["fn", ["acc", "item"], shadowBody]]]));
@@ -3379,11 +3379,16 @@ try {
       assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
       setBody([["try-decode-map-as", "nil", ["::", "'Ref", "'Number"]]]);
       const refWasmOutput = join(project, "ref-decode-wasm");
-      const refWasm = spawnSync(binary, [snapshot, "wasm", "--emit-path", refWasmOutput], options);
+      const refWasm = spawnSync(binary, [snapshot, "wasm", "--legacy-wasm", "--emit-path", refWasmOutput], options);
       if (refWasm.error) throw refWasm.error;
       assert.notEqual(refWasm.status, 0, `${refWasm.stdout}\n${refWasm.stderr}`);
-      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /`decode-map-as` \/ `try-decode-map-as` on Perceus WASM requires a concrete `JsonValue`, `EdnValue`, or `Map` input, got `Nil`/);
+      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /E_WASM_EDN_SHAPE: Ref\(\d+\) is not yet supported by the typed map decoder/);
       await assert.rejects(readFile(join(refWasmOutput, "program.wasm")), { code: "ENOENT" });
+      // Perceus WASM supports static typed validation of `try-decode-map-as` into `Ref<T>`.
+      const refPerceusOutput = join(project, "ref-decode-perceus-wasm");
+      const refPerceus = spawnSync(binary, [snapshot, "wasm", "--emit-path", refPerceusOutput], options);
+      if (refPerceus.error) throw refPerceus.error;
+      assert.equal(refPerceus.status, 0, `${refPerceus.stdout}\n${refPerceus.stderr}`);
       // Decoding produces a new cell; proof must never narrow the original alias.
       run("edit", "def", "calcit.assert-evidence/alias-proof", "--input-format", "json-ast", "--code",
         JSON.stringify(["defn", "alias-proof", ["raw"], ["let", [["alias", "raw"]], ["match", ["try-decode-map-as", "raw", ["::", "'Ref", "'Number"]], [[":ok", "decoded"], ["assert-type", "alias", ["::", "'Ref", "'Number"]]], [[":err", "_"], "nil"]]]]));
@@ -3961,8 +3966,8 @@ try {
   let
       check-broad-struct! $ fn ()
         hint-fn $ Fn (-> Unit) (:open :reflect)
-        assert= true $ struct? $ :value $ :cell broad
-        assert= true $ struct? $ (:tree broad).unwrap
+        assert= true $ &struct? $ :value $ :cell broad
+        assert= true $ &struct? $ (:tree broad).unwrap
         , &unit
     check-broad-struct!
   assert= 5 $ (:handler callback) 4
@@ -4830,7 +4835,7 @@ try {
           JSON.stringify(["defn", "rejected-count", name === "dynamic" || name === "unbounded-generic" ? ["value"] : [], body]));
         run("edit", "schema", "fix-command.main/rejected-count", "--input-format", "cirru", "--code", schema);
         run("edit", "def", "fix-command.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "main!", [], ["rejected-count", ...(name === "dynamic" ? [["parse-cirru-edn", "|1"]] : name === "unbounded-generic" ? ["1"] : [])], "&unit"]));
+          JSON.stringify(["defn", "main!", [], ["rejected-count", ...(name === "dynamic" ? [[".unwrap", ["&try-parse-cirru-edn", "Result", "|1"]]] : name === "unbounded-generic" ? ["1"] : [])], "&unit"]));
         const original = await readFile(snapshot);
         const rejected = spawnSync(binary, [snapshot, "fix", "--workflow", "strict", "--verify", "--format", "json"], options);
         if (rejected.error) throw rejected.error;
@@ -4843,7 +4848,7 @@ try {
         assert.deepEqual(await readFile(snapshot), original);
       }
       // Same-name user functions return Bool, not a trusted core type predicate.
-      for (const name of ["string?", "list?", "map?", "set?", "enum?", "struct?"]) {
+      for (const name of ["string?", "list?", "map?", "set?", "enum?", "&struct?"]) {
         await copyFile("tests/fixtures/count-contract.cirru", snapshot);
         run("edit", "add-ns", "fix-command.fake");
         run("edit", "def", `fix-command.fake/${name}`, "--input-format", "cirru", "--code", "quote $ fn (value) true");

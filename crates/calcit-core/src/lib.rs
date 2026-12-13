@@ -137,7 +137,7 @@ mod core_snapshot_tests {
   fn optional_proc_schemas_preserve_argument_types_and_arity() {
     let snapshot = load_core_snapshot().expect("load generated core snapshot");
     let core = &snapshot.files["calcit.core"];
-    for (proc, required) in [(CalcitProc::Trim, 1), (CalcitProc::ParseCirruEdn, 1), (CalcitProc::GenerateId, 0)] {
+    for (proc, required) in [(CalcitProc::Trim, 1), (CalcitProc::FormatCirru, 1), (CalcitProc::GenerateId, 0)] {
       let schema = core.defs[proc.as_ref()].schema.as_function().expect("callable core schema");
       let runtime = proc.get_type_signature().expect("runtime signature");
       assert_eq!(schema.arg_types, runtime.arg_types, "{proc}");

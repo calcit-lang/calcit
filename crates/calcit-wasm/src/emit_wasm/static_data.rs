@@ -1690,7 +1690,7 @@ fn expr_uses_json_format(expr: &Calcit) -> bool {
 
 fn expr_uses_json_parse(expr: &Calcit) -> bool {
   match expr {
-    Calcit::Proc(CalcitProc::JsonParse | CalcitProc::NativeTryParseJson | CalcitProc::NativeTryParseJsonValue) => true,
+    Calcit::Proc(CalcitProc::NativeTryParseJson | CalcitProc::NativeTryParseJsonValue) => true,
     Calcit::Import(CalcitImport { ns, def, .. }) => {
       ns.as_ref() == "calcit.core"
         && matches!(

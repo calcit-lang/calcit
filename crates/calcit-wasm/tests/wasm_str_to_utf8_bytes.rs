@@ -68,7 +68,7 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
         'trap-non-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export trap-non-string ()
             let
-                bad $ json-parse |123
+                bad $ .unwrap (&try-parse-json Result |123)
               &buffer:from-utf8 bad
               , true
           :examples $ []
@@ -76,7 +76,7 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
         'trap-non-buffer-count $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export trap-non-buffer-count ()
             let
-                bad $ json-parse |123
+                bad $ .unwrap (&try-parse-json Result |123)
               &buffer:count bad
               , true
           :examples $ []

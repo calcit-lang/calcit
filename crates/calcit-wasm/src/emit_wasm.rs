@@ -3744,7 +3744,7 @@ fn program_has_boxed_json_scalars(
       }
       Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), "try-parse-json" | "&try-parse-json" | "json-parse"),
       Calcit::Method(name, MethodKind::Invoke(_)) => name.as_ref() == "parse-json",
-      Calcit::Proc(CalcitProc::JsonParse | CalcitProc::NativeTryParseJson | CalcitProc::NativeEnumNth) => true,
+      Calcit::Proc(CalcitProc::NativeTryParseJson | CalcitProc::NativeEnumNth) => true,
       Calcit::List(items) => {
         if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)))
           && let (Some(def), Some(Calcit::Tag(tag))) = (items.get(1), items.get(2))
@@ -8791,7 +8791,6 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::FormatCirruEdn => emit_format_cirru_edn(ctx, args),
     CalcitProc::JsonStringify => edn::emit_json_stringify(ctx, args, false),
     CalcitProc::JsonPretty => edn::emit_json_stringify(ctx, args, true),
-    CalcitProc::JsonParse => edn_parse::emit_json_parse(ctx, args),
     CalcitProc::NativeTryParseJson => {
       expect_arity(2, args, "&try-parse-json")?;
       let prototype_type = infer_wasm_static_type(ctx, &args[0]);

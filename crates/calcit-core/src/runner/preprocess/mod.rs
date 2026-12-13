@@ -2215,6 +2215,26 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.62.0",
       "parse into closed `EdnValue` or decode directly into nominal types with `try-parse-cirru-edn-as` / `try-decode-map-as`",
     )),
+    "json-parse" | "try-parse-json" => Some((
+      "0.62.0",
+      "use `json:parse` (Result<JsonValue, String>) and `try-decode-map-as` / `decode-map-as`",
+    )),
+    "parse-cirru-edn" | "try-parse-cirru-edn" => Some((
+      "0.62.0",
+      "use `edn:parse` (Result<EdnValue, String>) or typed `try-parse-cirru-edn-as` / `parse-cirru-edn-as`",
+    )),
+    "type-of" => Some((
+      "0.62.0",
+      "use nominal `defenum` / `defunion` `match`, `any:downcast` on `Any`, or `js-value:as-*` in `:js-ffi`",
+    )),
+    "struct?" => Some((
+      "0.62.0",
+      "use nominal `match` or `try-struct->map` in `(:open :decode)` FFI boundaries",
+    )),
+    "turn-tag" => Some((
+      "0.62.0",
+      "use static `Tag` literals, `to-tag` (String -> Tag), `defenum` variants, or `EdnValue`",
+    )),
     _ => None,
   }
 }

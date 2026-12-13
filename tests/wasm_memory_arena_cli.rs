@@ -978,7 +978,7 @@ fn core_wasm_static_defref_initializers_and_stale_magic_type_of() {
         'inspect-tag $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export inspect-tag (v)
             let
-                tag $ type-of v
+                tag $ &type-of v
               if (&= tag :string) 1
                 if (&= tag :number) 2 0
           :examples $ []
@@ -1414,7 +1414,7 @@ fn core_wasm_shared_scratch_dag_promotes_once_without_corrupting_scratch() {
                 dag $ [] shared shared shared shared
               reset! *dag dag
               let
-                  tag $ type-of shared
+                  tag $ &type-of shared
                 if (&= tag :string) , shared (raise |corrupted-scratch-magic)
           :examples $ []
           :schema $ quote $ Fn Number (-> String) (:open :reflect)
@@ -3375,7 +3375,7 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
                 same-id? $ identical? add-one add-one
                 diff-id? $ not $ identical? add-one sub-one
                 is-fn? $ fn? add-one
-                tag-ok? $ = (type-of add-one) :fn
+                tag-ok? $ = (&type-of add-one) :fn
                 text-ok? $ = (str add-one) "|(&fn)"
                 f1 $ fn (x) (hint-fn $ Fn Number (-> Number)) (+ x 1)
                 esc-same? $ identical? f1 f1
@@ -4248,7 +4248,7 @@ fn core_wasm_exact_pointer_heap_address_aliasing_across_growable_compaction() {
                 box-ok $ match (any:downcast (:boxed p) Number)
                   (:some v) (&= v expected-addr)
                   (:none) false
-                lbl-ok $ &= (type-of (:label p)) :string
+                lbl-ok $ &= (&type-of (:label p)) :string
               if (and num-ok box-ok lbl-ok) (:label p) |mismatch
           :examples $ []
           :schema $ quote $ Fn Number (-> String) (:open :reflect)

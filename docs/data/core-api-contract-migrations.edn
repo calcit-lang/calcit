@@ -2,6 +2,28 @@
 {}
   :migrations $ []
     {} (:family |definitions)
+      :reason "|stage32_removed_deprecated_open_try-parse-json_in_favor_of_closed_json:parse"
+      :version |0.62.0
+      :before $ {} (:declaration nil)
+        :failure "|文本语法失败返回_String_err，成功_payload_保持合法开放数据"
+        :name 'calcit.core/try-parse-json
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String
+          :return $ :: 'Result 'Dynamic 'String
+      :after nil
+    {} (:family |definitions)
+      :reason "|stage32_removed_deprecated_open_try-parse-cirru-edn_in_favor_of_closed_edn:parse"
+      :version |0.62.0
+      :before $ {} (:declaration nil)
+        :failure "|文本语法失败返回_String_err，成功_payload_保持合法开放数据"
+        :name 'calcit.core/try-parse-cirru-edn
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String
+          :return $ :: 'Result 'Dynamic 'String
+      :after nil
+    {} (:family |definitions)
       :reason "|swap!_macro_signature_migrated_from_Dynamic_to_closed_Syntax_and_generic_Ref_T"
       :version |0.61.0
       :before $ {} (:declaration nil) (:name 'calcit.core/swap!) (:runtime-arity nil)

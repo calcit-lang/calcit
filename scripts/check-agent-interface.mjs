@@ -388,19 +388,11 @@ const scenarios = [
     },
   },
   {
-    name: "open parsing queries preserve declared Result boundaries without call proof",
+    name: "string parsing queries preserve closed Result boundaries and omit retired open methods",
     args: ["calcit/test.cirru", "query", "type", "'String", "--format", "json"],
     check(result) {
-      for (const [name, returns] of [
-        [".parse-json", "type calcit.core/Result<dynamic, string>"],
-        [".parse-cirru-edn", "type calcit.core/Result<dynamic, string>"],
-      ]) {
-        const method = result.data.methods.find(method => method.name === name);
-        assert.equal(method?.status, "open");
-        assert.deepEqual(method.parameter_types, []);
-        assert.equal(method.return_type, returns);
-        assert.ok(!Object.hasOwn(method, "call_types"), "open schema must not become closed call evidence");
-        assert.match(method.detail, /unproven/);
+      for (const retired of [".parse-json", ".parse-cirru-edn"]) {
+        assert.ok(!result.data.methods.some(method => method.name === retired), `${retired} was retired from String`);
       }
       // Since 0.35.0 Cirru rows are `List CirruNode` (#2556), a closed result.
       const rows = result.data.methods.find(method => method.name === ".parse-cirru-list");

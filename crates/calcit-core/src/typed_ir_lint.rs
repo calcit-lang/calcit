@@ -11712,8 +11712,8 @@ mod tests {
       ty: unit_ty.clone(),
       kind: TypedExprKind::CallDirect {
         callee_ns: Arc::from("calcit.core"),
-        callee_def: Arc::from("parse-cirru-edn"),
-        args: vec![str_lit("|1")],
+        callee_def: Arc::from("&get-raw"),
+        args: vec![str_lit("|a"), num_lit(0.0)],
       },
       location: None,
     };

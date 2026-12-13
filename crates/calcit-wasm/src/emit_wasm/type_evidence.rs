@@ -2330,9 +2330,6 @@ pub(super) fn infer_wasm_evidence_in_scope(
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
             });
           }
-          if matches!(proc, CalcitProc::JsonParse) {
-            return Some(WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()));
-          }
           if matches!(proc, CalcitProc::NativeStructNth)
             && items.len() >= 3
             && let Calcit::Number(idx) = &items[2]

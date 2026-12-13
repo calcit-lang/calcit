@@ -19,17 +19,17 @@ try {
   run(snapshot, "query", "config");
   run(snapshot, "edit", "add-ns", "test-wasm.conversion");
   for (const [name, code, schema] of [
-    ["safe-tag", "quote $ defn safe-tag () $ turn-tag |ready", "quote $ Fn (-> Tag)"],
+    ["safe-tag", "quote $ defn safe-tag () $ &turn-tag |ready", "quote $ Fn (-> Tag)"],
     ["safe-symbol", "quote $ defn safe-symbol () $ turn-symbol |ready", "quote $ Fn (-> Symbol)"],
-    ["dynamic-tag", "quote $ defn dynamic-tag (value) $ turn-tag value", "quote $ Fn Dynamic (-> Tag)"],
+    ["dynamic-tag", "quote $ defn dynamic-tag (value) $ &turn-tag value", "quote $ Fn Dynamic (-> Tag)"],
     ["open-symbol", "quote $ defn open-symbol (value) $ turn-symbol value", "quote $ Fn T (-> Symbol) (:generics T)"],
     ["dynamic-string", "quote $ defn dynamic-string (value) $ to-string value", "quote $ Fn Dynamic (-> String)"],
-    ["tag-input", "quote $ defn tag-input () $ turn-tag :ready", "quote $ Fn (-> Tag)"],
-    ["macro-tag", "quote $ defn macro-tag () $ if-not false (turn-tag |ready) :fallback", "quote $ Fn (-> Tag)"],
+    ["tag-input", "quote $ defn tag-input () $ &turn-tag :ready", "quote $ Fn (-> Tag)"],
+    ["macro-tag", "quote $ defn macro-tag () $ if-not false (&turn-tag |ready) :fallback", "quote $ Fn (-> Tag)"],
     ["name-value", "quote $ defn name-value () |ready", "quote $ Fn (-> String)"],
-    ["from-fn", "quote $ defn from-fn () $ turn-tag $ name-value", "quote $ Fn (-> Tag)"],
-    ["from-macro", "quote $ defn from-macro () $ turn-tag $ macro-name", "quote $ Fn (-> Tag)"],
-    ["quoted", "quote $ defn quoted () $ quote $ turn-tag |ready", "quote $ Fn (-> Dynamic)"],
+    ["from-fn", "quote $ defn from-fn () $ &turn-tag $ name-value", "quote $ Fn (-> Tag)"],
+    ["from-macro", "quote $ defn from-macro () $ &turn-tag $ macro-name", "quote $ Fn (-> Tag)"],
+    ["quoted", "quote $ defn quoted () $ quote $ &turn-tag |ready", "quote $ Fn (-> Dynamic)"],
   ]) {
     run(snapshot, "edit", "def", `test-wasm.conversion/${name}`, "--input-format", "cirru", "--code", code);
     if (schema) {

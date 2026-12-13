@@ -398,6 +398,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "try"
       | "eval"
       | "type-of"
+      | "&type-of"
       | "struct-match"
       | "&inspect-type"
       | "&get-def-doc"
@@ -416,6 +417,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "non-nil?"
       | "enum?"
       | "struct?"
+      | "&struct?"
       | "fn?"
       | "tuple?"
       | "buffer?"
@@ -430,6 +432,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "::"
       | "%::"
       | "turn-tag"
+      | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
       | "&struct:from-map"
@@ -1003,6 +1006,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
     name,
     // Runtime reflection & inspection
     "type-of"
+      | "&type-of"
       | "data-view"
       | "struct-match"
       | "&inspect-type"
@@ -1024,6 +1028,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "non-nil?"
       | "enum?"
       | "struct?"
+      | "&struct?"
       | "fn?"
       | "tuple?"
       | "buffer?"
@@ -1049,6 +1054,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "add-watch!"
       | "remove-watch!"
       | "turn-tag"
+      | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
       // Open Dynamic parsers / decoders (prefer closed DataShapeGraph or EdnValue/JsonValue)
@@ -1196,14 +1202,7 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
       "legacy anonymous untyped enum constructor `::` (define a nominal `defenum` and use direct constructor syntax, e.g. `Result :ok value`)",
     ),
     TurnTag | TurnSymbol => Some("dynamic runtime interning primitive (use literal tags/symbols)"),
-    ParseCirru
-    | NativeTryParseCirru
-    | ParseCirruList
-    | NativeTryParseCirruList
-    | ParseCirruEdn
-    | NativeTryParseCirruEdn
-    | JsonParse
-    | NativeTryParseJson => {
+    ParseCirru | NativeTryParseCirru | ParseCirruList | NativeTryParseCirruList | NativeTryParseCirruEdn | NativeTryParseJson => {
       Some("open Dynamic parser (use closed `edn:parse`, `json:parse`, `try-parse-cirru-edn-as`, or `try-decode-map-as`)")
     }
     NativeGetOs
@@ -3169,14 +3168,14 @@ mod tests {
         "defn bad-anon-enum ()\n  hint-fn $ Fn (-> Number)\n  let ((e $ :: :ok 1))\n    , 1",
       ),
       (
-        "turn-tag runtime interning",
+        "&turn-tag runtime interning",
         "bad-turn-tag",
-        "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  turn-tag s",
+        "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  &turn-tag s",
       ),
       (
-        "parse-cirru-edn open parser",
+        "&try-parse-cirru-edn open parser",
         "bad-parse-cirru-edn",
-        "defn bad-parse-cirru-edn ()\n  hint-fn $ Fn (-> String)\n  parse-cirru-edn \"|:ok\"\n  , |done",
+        "defn bad-parse-cirru-edn ()\n  hint-fn $ Fn (-> String)\n  &try-parse-cirru-edn Result \"|:ok\"\n  , |done",
       ),
       ("unannotated defref", "*bad-unannotated-ref", "defref *bad-unannotated-ref $ {}"),
     ];
@@ -4005,18 +4004,24 @@ mod tests {
     let mut snap = build_test_snapshot(
       app_ns,
       &[
-        ("open-helper", "defn open-helper (s)\n  parse-cirru-edn s"),
-        ("bad-json-parse", "defn bad-json-parse (s)\n  let ((_v $ json-parse s))\n    , 0"),
+        ("open-helper", "defn open-helper (s)\n  &try-parse-cirru-edn Result s"),
+        (
+          "bad-json-parse",
+          "defn bad-json-parse (s)\n  let ((_v $ &try-parse-json Result s))\n    , 0",
+        ),
         (
           "bad-edn-parse",
-          "defn bad-edn-parse (s)\n  match (try-parse-cirru-edn s)\n    (:ok _v) 1\n    (:err _e) 0",
+          "defn bad-edn-parse (s)\n  match (&try-parse-cirru-edn Result s)\n    (:ok _v) 1\n    (:err _e) 0",
         ),
         ("bad-open-callee", "defn bad-open-callee (s)\n  let ((_v $ open-helper s))\n    , 0"),
         (
           "bad-unhinted-lambda",
           "defn bad-unhinted-lambda ()\n  let\n      f $ fn (x) (str x)\n    + (count (f 41)) (count (f |ok))",
         ),
-        ("open-json-parse", "defn open-json-parse (s)\n  let ((_v $ json-parse s))\n    , 0"),
+        (
+          "open-json-parse",
+          "defn open-json-parse (s)\n  let ((_v $ &try-parse-json Result s))\n    , 0",
+        ),
         (
           "ok-closed-exprs",
           "defn ok-closed-exprs (s)\n  let\n      *acc $ ref 0\n      empty $ assert-type ([]) (List String)\n      bump $ fn (n)\n        hint-fn $ Fn Number (-> Number)\n        + n 1\n      mapped $ map ([] 1 2) $ fn (item) (+ item 10)\n      _ $ swap! *acc $ fn (cur) (+ cur (count mapped))\n    match (json:parse s)\n      (:ok _v) (+ (count empty) (bump (deref *acc)))\n      (:err _e) 0",

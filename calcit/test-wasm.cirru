@@ -35,11 +35,11 @@
           :code $ quote $ defref *wasm-coherent-point
             %{} MeasuredPoint $ :value 19
           :examples $ []
-          :schema $ quote $ Ref test-wasm.main/MeasuredPoint
+          :schema $ quote $ Ref MeasuredPoint
         '*wasm-ref-box $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *wasm-ref-box (RefBox :label |init :count 0)
           :examples $ []
-          :schema $ quote $ Ref test-wasm.main/RefBox
+          :schema $ quote $ Ref RefBox
         '*wasm-ref-counter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *wasm-ref-counter 10
           :examples $ []
@@ -55,7 +55,7 @@
         '*wasm-ref-msg $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *wasm-ref-msg (RefMsg :empty)
           :examples $ []
-          :schema $ quote $ Ref test-wasm.main/RefMsg
+          :schema $ quote $ Ref RefMsg
         '*wasm-ref-str $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *wasm-ref-str |seed
           :examples $ []
@@ -152,12 +152,12 @@
               (:s8 v) (+ v 80)
               (:s9 v) (+ v 90)
           :examples $ []
-          :schema $ quote $ Fn test-wasm.main/CoherentStage (-> Number)
+          :schema $ quote $ Fn CoherentStage (-> Number)
         'coherent:point-param-score $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn coherent:point-param-score (p)
             + (.score p) (&trait-call PointScore :score p)
           :examples $ []
-          :schema $ quote $ Fn test-wasm.main/MeasuredPoint (-> Number)
+          :schema $ quote $ Fn MeasuredPoint (-> Number)
         'collatz-steps $ %{} 'CodeEntry (:doc "|Collatz conjecture step counter")
           :code $ quote $ defwasm-export collatz-steps (n)
             if (&< n 2) 0 $ if
@@ -321,7 +321,7 @@
                               if (&= r 7) (CoherentStage :s7 next-v)
                                 if (&= r 8) (CoherentStage :s8 next-v) (CoherentStage :s9 next-v)
           :examples $ []
-          :schema $ quote $ Fn Number test-wasm.main/CoherentStage (-> test-wasm.main/CoherentStage)
+          :schema $ quote $ Fn Number CoherentStage (-> CoherentStage)
         'sum-destruct-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn sum-destruct-list (acc xs)
             match (destruct-list xs)
@@ -532,7 +532,7 @@
                 same-static? $ identical? test-closure-static-inc test-closure-static-inc
                 same-local? $ identical? c1 c1
                 diff-id? $ not $ identical? test-closure-static-inc c1
-                kind-ok? $ = (type-of c1) :fn
+                kind-ok? $ = (&type-of c1) :fn
                 pred-ok? $ fn? c1
                 str-ok? $ .starts-with? (str c1) "|(&fn"
               if
@@ -696,13 +696,13 @@
               &str:concat |box- $ to-string 7
               , :count 7
             swap! *wasm-ref-box $ fn (b)
-              hint-fn $ Fn test-wasm.main/RefBox $ -> test-wasm.main/RefBox
+              hint-fn $ Fn RefBox $ -> RefBox
               RefBox :label
                 &str:concat (:label b) |!
                 , :count $ &+ (:count b) 1
             reset! *wasm-ref-msg $ RefMsg :tagged 9 $ &str:concat |msg- (to-string 9)
             swap! *wasm-ref-msg $ fn (m)
-              hint-fn $ Fn test-wasm.main/RefMsg $ -> test-wasm.main/RefMsg
+              hint-fn $ Fn RefMsg $ -> RefMsg
               match m
                 (:empty) (RefMsg :text |was-empty)
                 (:text s) (RefMsg :text s)
@@ -2326,7 +2326,7 @@
           :code $ quote $ defwasm-export test-type-of-enum ()
             if
               &=
-                type-of $ :: :Pair 1 2
+                &type-of $ :: :Pair 1 2
                 , :enum
               , 1 0
           :examples $ []
@@ -2335,7 +2335,7 @@
           :code $ quote $ defwasm-export test-type-of-list ()
             if
               &=
-                type-of $ [] 1 2 3
+                &type-of $ [] 1 2 3
                 , :list
               , 1 0
           :examples $ []
@@ -2344,7 +2344,7 @@
           :code $ quote $ defwasm-export test-type-of-map ()
             if
               &=
-                type-of $ &{} :a 1
+                &type-of $ &{} :a 1
                 , :map
               , 1 0
           :examples $ []
@@ -2352,7 +2352,7 @@
         'test-type-of-number $ %{} 'CodeEntry (:doc "|type-of number == :number tag")
           :code $ quote $ defwasm-export test-type-of-number ()
             if
-              &= (type-of 42) :number
+              &= (&type-of 42) :number
               , 1 0
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:open :reflect)
@@ -2360,7 +2360,7 @@
           :code $ quote $ defwasm-export test-type-of-set ()
             if
               &=
-                type-of $ #{} 1 2
+                &type-of $ #{} 1 2
                 , :set
               , 1 0
           :examples $ []

@@ -7,29 +7,6 @@ use crate::util::number::is_integer;
 use cirru_parser::Cirru;
 use serde_json::{Map, Number, Value};
 
-pub fn parse(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  match xs {
-    [Calcit::Str(content)] => {
-      let value: Value = serde_json::from_str(content).map_err(|err| {
-        CalcitErr::use_str(
-          CalcitErrKind::Type,
-          format!("json-parse expected valid JSON string, got parse error: {err}"),
-        )
-      })?;
-      json_to_calcit(value)
-    }
-    [value] => {
-      let msg = format!(
-        "json-parse expected a string, but received: {}",
-        type_of(std::slice::from_ref(value))?.lisp_str()
-      );
-      let hint = format_proc_examples_hint(&CalcitProc::JsonParse).unwrap_or_default();
-      CalcitErr::err_str_with_hint(CalcitErrKind::Type, msg, hint)
-    }
-    _ => err_arity("json-parse expected 1 argument", xs),
-  }
-}
-
 /// Parse JSON text into a nominal Result enum without throwing exceptions.
 pub fn try_parse(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if xs.len() != 2 {
@@ -295,29 +272,6 @@ fn cirru_to_json(code: &Cirru) -> Result<Value, CalcitErr> {
 mod tests {
   use super::*;
   use crate::util::string::wrap_js_str;
-
-  #[test]
-  fn json_parse_turns_object_keys_into_tags() {
-    let value = parse(&[Calcit::new_str("{\"a\":1,\"nested\":{\"ok\":true}}")]).expect("parse json");
-
-    let Calcit::Map(root) = value else {
-      panic!("expected map from json parse");
-    };
-    assert_eq!(root.get(&Calcit::tag("a")), Some(&Calcit::Number(1.0)));
-    match root.get(&Calcit::tag("nested")) {
-      Some(Calcit::Map(nested)) => {
-        assert_eq!(nested.get(&Calcit::tag("ok")), Some(&Calcit::Bool(true)));
-      }
-      other => panic!("expected nested map, got {other:?}"),
-    }
-  }
-
-  #[test]
-  fn json_parse_rejects_non_string_input() {
-    let error = parse(&[Calcit::Number(1.0)]).expect_err("json-parse should reject non-string input");
-    assert_eq!(error.kind, CalcitErrKind::Type);
-    assert!(error.msg.contains("json-parse expected a string"));
-  }
 
   #[test]
   fn json_stringify_rejects_wrong_arity() {

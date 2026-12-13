@@ -34,7 +34,7 @@
         'decode-order-result $ %{} 'CodeEntry
           :doc "|Decode wire JSON string into Result<OrderResp, AppError> without leaking Dynamic."
           :code $ quote $ defn decode-order-result (raw)
-            match (try-parse-json raw)
+            match (json:parse raw)
               (:err reason)
                 Result :err $ contract/AppError :codec-error reason
               (:ok decoded)
@@ -88,7 +88,7 @@
             js-object $ :postJson $ fn (_endpoint body-json)
               hint-fn $ Fn String String (-> JsObject) (:open :decode)
               let
-                  reply-json $ match (try-parse-json body-json)
+                  reply-json $ match (json:parse body-json)
                     (:err reason)
                       json-stringify $ encode-map-as
                         contract/result->wire $ Result :err $ contract/AppError :codec-error reason
@@ -394,7 +394,7 @@
         'decode-order-req $ %{} 'CodeEntry
           :doc "|Decode JSON wire payload into CreateOrderReq without leaking Dynamic."
           :code $ quote $ defn decode-order-req (raw)
-            match (try-parse-json raw)
+            match (json:parse raw)
               (:err reason)
                 Result :err $ contract/AppError :codec-error reason
               (:ok decoded)

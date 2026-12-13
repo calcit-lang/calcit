@@ -4,7 +4,7 @@
   :package |app
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
-      :feature-policy $ {} (:dynamic :allow)
+      :feature-policy $ {} $ :dynamic :allow
       :modules $ []
       :type-slots $ {}
   :files $ {}
@@ -36,34 +36,28 @@
                 selected $ nil->option $ if present nil nil
               Box :value selected
           :examples $ []
-          :schema $ quote $ Fn Bool (-> app.binding-proof/Box)
+          :schema $ quote $ Fn Bool (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
-              assert=
-                Box :value $ Option :none
-                choose-nil true
-              assert=
-                Box :value $ Option :none
-                choose-nil false
+              assert= (Box :value None) (choose-nil true)
+              assert= (Box :value None) (choose-nil false)
             :tags $ #{} :nullable-branch-binding
         'choose-nullable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn choose-nullable (present box)
             let
-                selected $ if present (:value box) (Option :none)
+                selected $ if present (:value box) None
               Box :value selected
           :examples $ []
-          :schema $ quote $ Fn Bool app.binding-proof/Box (-> app.binding-proof/Box)
+          :schema $ quote $ Fn Bool Box (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
+              assert= (Box :value None)
+                choose-nullable false $ Box :value $ Some (Value :text |ok)
+              assert= (Box :value None)
+                choose-nullable true $ Box :value None
               assert=
-                Box :value $ Option :none
-                choose-nullable false $ Box :value $ Option :some (Value :text |ok)
-              assert=
-                Box :value $ Option :none
-                choose-nullable true $ Box :value $ Option :none
-              assert=
-                Box :value $ Option :some $ Value :text |ok
-                choose-nullable true $ Box :value $ Option :some (Value :text |ok)
+                Box :value $ Some $ Value :text |ok
+                choose-nullable true $ Box :value $ Some (Value :text |ok)
             :tags $ #{} :nullable-branch-binding
         'choose-option $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn choose-option (present value)
@@ -71,18 +65,17 @@
                 selected $ nil->option $ if present value nil
               OptionBox :value selected
           :examples $ []
-          :schema $ quote $ Fn Bool (Option String) (-> app.binding-proof/OptionBox)
+          :schema $ quote $ Fn Bool (Option String) (-> OptionBox)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
+              assert= (OptionBox :value None)
+                choose-option false $ Some |ok
               assert=
-                OptionBox :value $ Option :none
-                choose-option false $ Option :some |ok
+                OptionBox :value $ Some $ Some |ok
+                choose-option true $ Some |ok
               assert=
-                OptionBox :value $ Option :some $ Option :some |ok
-                choose-option true $ Option :some |ok
-              assert=
-                OptionBox :value $ Option :some $ Option :none
-                choose-option true $ Option :none
+                OptionBox :value $ Some None
+                choose-option true None
             :tags $ #{} :nullable-branch-binding
         'decode-lookup $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-lookup (input)
@@ -95,18 +88,16 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String Dynamic) (-> app.binding-proof/Box)
+          :schema $ quote $ Fn (Map String Dynamic) (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 decode-lookup $ {} $ |key
                   {} $ :text |ok
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 decode-lookup $ {} $ |key 42
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 decode-lookup $ {} $ |other 42
             :tags $ #{} :open-match-payload
         'decode-option $ %{} 'CodeEntry (:doc |)
@@ -120,18 +111,15 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> app.binding-proof/Box)
+          :schema $ quote $ Fn (Option Dynamic) (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
-                Box :value $ Option :some $ Value :text |ok
-                decode-option $ Option :some $ {} (:text |ok)
-              assert=
-                Box :value $ Option :none
-                decode-option $ Option :some 42
-              assert=
-                Box :value $ Option :none
-                decode-option $ Option :none
+                Box :value $ Some $ Value :text |ok
+                decode-option $ Some $ {} (:text |ok)
+              assert= (Box :value None)
+                decode-option $ Some 42
+              assert= (Box :value None) (decode-option None)
             :tags $ #{} :open-match-payload
         'decode-result $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-result (input)
@@ -144,17 +132,15 @@
                   (:err reason) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Result Dynamic String) (-> app.binding-proof/Box)
+          :schema $ quote $ Fn (Result Dynamic String) (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 decode-result $ Result :ok $ {} (:text |ok)
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 decode-result $ Result :ok 42
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 decode-result $ Result :err |missing
             :tags $ #{} :open-match-payload
         'if-nil-first $ %{} 'CodeEntry (:doc |)
@@ -164,15 +150,13 @@
                 alias selected
               Box :value alias
           :examples $ []
-          :schema $ quote $ Fn Bool (-> app.binding-proof/Box)
+          :schema $ quote $ Fn Bool (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 if-nil-first false
-              assert=
-                Box :value $ Option :none
-                if-nil-first true
+              assert= (Box :value None) (if-nil-first true)
             :tags $ #{} :nullable-branch-binding
         'if-value-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn if-value-first (present)
@@ -181,15 +165,13 @@
                 alias selected
               Box :value alias
           :examples $ []
-          :schema $ quote $ Fn Bool (-> app.binding-proof/Box)
+          :schema $ quote $ Fn Bool (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 if-value-first true
-              assert=
-                Box :value $ Option :none
-                if-value-first false
+              assert= (Box :value None) (if-value-first false)
             :tags $ #{} :nullable-branch-binding
         'lookup-inline $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn lookup-inline (items)
@@ -197,14 +179,13 @@
               (:some value) value
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Map String app.binding-proof/Value) (-> app.binding-proof/Box)
+          :schema $ quote $ Fn (Map String Value) (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 lookup-inline $ {} $ |other (Value :text |ok)
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 lookup-inline $ {} $ |key (Value :text |ok)
             :tags $ #{} :nullable-branch-binding
         'lookup-local $ %{} 'CodeEntry (:doc |)
@@ -215,14 +196,13 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String app.binding-proof/Value) (-> app.binding-proof/Box)
+          :schema $ quote $ Fn (Map String Value) (-> Box)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
-              assert=
-                Box :value $ Option :none
+              assert= (Box :value None)
                 lookup-local $ {} $ |other (Value :text |ok)
               assert=
-                Box :value $ Option :some $ Value :text |ok
+                Box :value $ Some $ Value :text |ok
                 lookup-local $ {} $ |key (Value :text |ok)
             :tags $ #{} :nullable-branch-binding
         'retain-open $ %{} 'CodeEntry (:doc |)
@@ -233,18 +213,18 @@
                   (:none) nil
               OpenBox :value selected
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> app.binding-proof/OpenBox)
+          :schema $ quote $ Fn (Option Dynamic) (-> OpenBox)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert= (Result :ok 42)
                 try-decode-map-as
-                  :value $ retain-open $ Option :some 42
+                  :value $ retain-open $ Some 42
                   , 'Number
               assert= (Result :ok |text)
                 try-decode-map-as
-                  :value $ retain-open $ Option :some |text
+                  :value $ retain-open $ Some |text
                   , 'String
-              assert= nil $ :value $ retain-open (Option :none)
+              assert= nil $ :value $ retain-open None
             :tags $ #{} :open-match-payload
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.binding-proof
@@ -319,12 +299,12 @@
     'app.callback-origin $ %{} 'FileEntry
       :defs $ {}
         'Controller $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Controller ([] Op)
+          :code $ quote $ defstruct Controller (:generics Op)
             :dispatch $ Ref $ Fn Op (-> Unit)
           :examples $ []
           :schema $ quote StructDef
         'RepeatedPayload $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum RepeatedPayload ([] T) (:pair T T)
+          :code $ quote $ defenum RepeatedPayload (:generics T) (:pair T T)
           :examples $ []
           :schema $ quote EnumDef
         'branch-empty-generic-list $ %{} 'CodeEntry (:doc |)
@@ -361,11 +341,11 @@
             let
                 original $ left/Item :n 1
               if-let
-                present? $ if flag (Option :some true) (Option :none)
+                present? $ if flag (Some true) None
                 struct-with original $ :n 2
                 struct-with original $ :n 3
           :examples $ []
-          :schema $ quote $ Fn Bool (-> app.callback-left/Item)
+          :schema $ quote $ Fn Bool (-> left/Item)
           :tests $ [] $ %{} 'TestEntry
             :name |preserves-nominal-origin-through-option-callbacks
             :code $ quote $ do
@@ -413,7 +393,7 @@
               :code $ quote $ let
                   controller $ Controller :dispatch $ ref
                     fn (items)
-                      hint-fn $ Fn (List app.callback-left/Item) (-> Unit)
+                      hint-fn $ Fn (List left/Item) (-> Unit)
                       assert= 0 $ count items
                       , &unit
                 assert= &unit $
@@ -472,21 +452,21 @@
           :code $ quote $ defn enum-inconsistent-pair (value)
             let
                 pair $ RepeatedPayload :pair value 1
-              assert-type pair $ app.callback-origin/RepeatedPayload T
+              assert-type pair $ RepeatedPayload T
               , pair
           :examples $ []
           :schema $ quote $ Fn T
-            -> $ app.callback-origin/RepeatedPayload T
+            -> $ RepeatedPayload T
             :generics T
         'enum-open-peer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn enum-open-peer (value raw)
             let
                 pair $ RepeatedPayload :pair value raw
-              assert-type pair $ app.callback-origin/RepeatedPayload T
+              assert-type pair $ RepeatedPayload T
               , pair
           :examples $ []
           :schema $ quote $ Fn T Dynamic
-            -> $ app.callback-origin/RepeatedPayload T
+            -> $ RepeatedPayload T
             :generics T
         'enum-specialize-caller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn enum-specialize-caller (value)
@@ -552,11 +532,11 @@
             :tags $ #{} :pairs-map-proof
         'mixed-origin $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mixed-origin ()
-            .fold (Option :some true)
+            .fold (Some true)
               fn () $ left/Item :n 1
               fn (present?) (right/Item :n 2)
           :examples $ []
-          :schema $ quote $ Fn (-> app.callback-left/Item)
+          :schema $ quote $ Fn (-> left/Item)
         'nested-literal-spread $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nested-literal-spread ()
             &+ & $ [] 2 & $ [] 3
@@ -632,11 +612,11 @@
           :code $ quote $ defn wrap-generic-pair (left right)
             let
                 pair $ RepeatedPayload :pair left right
-              assert-type pair $ app.callback-origin/RepeatedPayload T
+              assert-type pair $ RepeatedPayload T
               , pair
           :examples $ []
           :schema $ quote $ Fn T T
-            -> $ app.callback-origin/RepeatedPayload T
+            -> $ RepeatedPayload T
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |repeated-payload-shares-caller-variable)
             :code $ quote $ assert= (RepeatedPayload :pair 1 2) (wrap-generic-pair 1 2)
@@ -791,7 +771,7 @@
         'nested-values $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def nested-values ([] 12 :block |sans)
           :examples $ []
-          :schema $ quote app.collection-shadow/NestedSequence
+          :schema $ quote NestedSequence
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.collection-shadow
     'app.collection-value $ %{} 'FileEntry
@@ -816,7 +796,7 @@
               assert= ([] 12 :block |sans) values
               assert= (#{} 12 :block |sans) members
               assert=
-                Option :some $ [] 12 :block |sans
+                Some $ [] 12 :block |sans
                 get nested :items
               match sequence-value
                 (List items) (assert= values items)
@@ -849,29 +829,29 @@
         'members $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def members (#{} 12 :block |sans)
           :examples $ []
-          :schema $ quote $ Set app.collection-value/Scalar
+          :schema $ quote $ Set Scalar
         'nested $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def nested
             {} $ :items $ [] 12 :block |sans
           :examples $ []
-          :schema $ quote $ Map Tag (List app.collection-value/Scalar)
+          :schema $ quote $ Map Tag (List Scalar)
         'pair-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def pair-value ([] 12 |ready)
           :examples $ []
-          :schema $ quote app.collection-value/Pair
+          :schema $ quote Pair
         'sequence-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def sequence-value ([] 12 :block |sans)
           :examples $ []
-          :schema $ quote app.collection-value/Sequence
+          :schema $ quote Sequence
         'style $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def style
             {} (:width 12) (:display :block) (:font-family |sans)
           :examples $ []
-          :schema $ quote $ Map Tag app.collection-value/Scalar
+          :schema $ quote $ Map Tag Scalar
         'values $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def values ([] 12 :block |sans)
           :examples $ []
-          :schema $ quote $ List app.collection-value/Scalar
+          :schema $ quote $ List Scalar
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.collection-value
     'app.dynamic-construction $ %{} 'FileEntry
@@ -943,9 +923,9 @@
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ do
                 assert=
-                  OptionBox :item $ Option :some 1
-                  checked-create OptionBox :item $ Option :some 1
-                assert= nil $ checked-create OptionBox :item $ Option :some |wrong
+                  OptionBox :item $ Some 1
+                  checked-create OptionBox :item $ Some 1
+                assert= nil $ checked-create OptionBox :item $ Some |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |empty-and-open)
               :code $ quote $ do
@@ -986,7 +966,7 @@
               assert= true $ let
                   check-empty! $ fn ()
                     hint-fn $ Fn (-> Bool) (:open :reflect)
-                    struct? $ checked-empty EmptyBox
+                    &struct? $ checked-empty EmptyBox
                 check-empty!
               assert= nil $ checked-empty PairBox
               assert= nil $ checked-map EmptyBox $ {} (:extra nil)
@@ -1076,9 +1056,9 @@
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ do
                 assert=
-                  OptionBox :item $ Option :some 1
-                  checked-map-field OptionBox :item $ Option :some 1
-                assert= nil $ checked-map-field OptionBox :item $ Option :some |wrong
+                  OptionBox :item $ Some 1
+                  checked-map-field OptionBox :item $ Some 1
+                assert= nil $ checked-map-field OptionBox :item $ Some |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |empty-and-open)
               :code $ quote $ do
@@ -1141,7 +1121,7 @@
           :examples $ []
           :schema $ quote StructDef
         'GenericBox $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct GenericBox ([] T)
+          :code $ quote $ defstruct GenericBox (:generics T)
             :items $ List T
           :examples $ []
           :schema $ quote StructDef
@@ -1208,7 +1188,7 @@
           :schema $ quote StructDef
         'checked-assoc $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-assoc (base key value)
-            if (struct? base)
+            if (&struct? base)
               try (&struct:assoc base key value)
                 fn (_error) nil
               , nil
@@ -1301,14 +1281,12 @@
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ let
-                  base $ OptionBox :item $ Option :none
+                  base $ OptionBox :item None
                 assert=
-                  OptionBox :item $ Option :some 2
-                  checked-assoc base :item $ Option :some 2
-                assert= nil $ checked-assoc base :item $ Option :some |wrong
-                assert=
-                  OptionBox :item $ Option :none
-                  , base
+                  OptionBox :item $ Some 2
+                  checked-assoc base :item $ Some 2
+                assert= nil $ checked-assoc base :item $ Some |wrong
+                assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
@@ -1380,7 +1358,7 @@
         'checked-assoc-at $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-assoc-at (base key value)
             if
-              and (struct? base) (tag? key)
+              and (&struct? base) (tag? key)
               try (&struct:assoc-at base 0 key value)
                 fn (_error) nil
               , nil
@@ -1473,14 +1451,12 @@
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ let
-                  base $ OptionBox :item $ Option :none
+                  base $ OptionBox :item None
                 assert=
-                  OptionBox :item $ Option :some 2
-                  checked-assoc-at base :item $ Option :some 2
-                assert= nil $ checked-assoc-at base :item $ Option :some |wrong
-                assert=
-                  OptionBox :item $ Option :none
-                  , base
+                  OptionBox :item $ Some 2
+                  checked-assoc-at base :item $ Some 2
+                assert= nil $ checked-assoc-at base :item $ Some |wrong
+                assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
@@ -1491,7 +1467,7 @@
               :tags $ #{} :checked-struct-write :unit
         'checked-with $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with (base key value)
-            if (struct? base)
+            if (&struct? base)
               try (&struct:with base key value)
                 fn (_error) nil
               , nil
@@ -1584,14 +1560,12 @@
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ let
-                  base $ OptionBox :item $ Option :none
+                  base $ OptionBox :item None
                 assert=
-                  OptionBox :item $ Option :some 2
-                  checked-with base :item $ Option :some 2
-                assert= nil $ checked-with base :item $ Option :some |wrong
-                assert=
-                  OptionBox :item $ Option :none
-                  , base
+                  OptionBox :item $ Some 2
+                  checked-with base :item $ Some 2
+                assert= nil $ checked-with base :item $ Some |wrong
+                assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
@@ -1662,7 +1636,7 @@
               :tags $ #{} :checked-struct-write :nullable-write :unit
         'checked-with-at $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with-at (base key value)
-            if (struct? base)
+            if (&struct? base)
               try (&struct:with-at base 0 key value)
                 fn (_error) nil
               , nil
@@ -1755,14 +1729,12 @@
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ let
-                  base $ OptionBox :item $ Option :none
+                  base $ OptionBox :item None
                 assert=
-                  OptionBox :item $ Option :some 2
-                  checked-with-at base :item $ Option :some 2
-                assert= nil $ checked-with-at base :item $ Option :some |wrong
-                assert=
-                  OptionBox :item $ Option :none
-                  , base
+                  OptionBox :item $ Some 2
+                  checked-with-at base :item $ Some 2
+                assert= nil $ checked-with-at base :item $ Some |wrong
+                assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
@@ -1786,9 +1758,9 @@
         'write-function $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-function (box f) (.assoc box :apply f)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/FunctionBox
+          :schema $ quote $ Fn FunctionBox
             Fn Number $ -> Number
-            -> app.dynamic-write/FunctionBox
+            -> FunctionBox
           :tests $ [] $ %{} 'TestEntry (:name |static-callable-evidence)
             :code $ quote $ let
                 base $ FunctionBox :apply number-id
@@ -1800,9 +1772,9 @@
         'write-function-core $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-function-core (box value) (assoc box :apply value)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/FunctionBox
+          :schema $ quote $ Fn FunctionBox
             Fn Number $ -> Number
-            -> app.dynamic-write/FunctionBox
+            -> FunctionBox
           :tests $ [] $ %{} 'TestEntry (:name |core-assoc-preserves-static-evidence)
             :code $ quote $ let
                 base $ FunctionBox :apply number-id
@@ -1814,9 +1786,9 @@
         'write-function-core-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-function-core-string (box value) (assoc box |apply value)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/FunctionBox
+          :schema $ quote $ Fn FunctionBox
             Fn Number $ -> Number
-            -> app.dynamic-write/FunctionBox
+            -> FunctionBox
           :tests $ [] $ %{} 'TestEntry (:name |core-assoc-preserves-static-evidence)
             :code $ quote $ let
                 base $ FunctionBox :apply number-id
@@ -1828,9 +1800,9 @@
         'write-function-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-function-string (box f) (&struct:assoc box |apply f)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/FunctionBox
+          :schema $ quote $ Fn FunctionBox
             Fn Number $ -> Number
-            -> app.dynamic-write/FunctionBox
+            -> FunctionBox
           :tests $ [] $ %{} 'TestEntry (:name |static-string-callable)
             :code $ quote $ let
                 base $ FunctionBox :apply number-id
@@ -1842,9 +1814,9 @@
         'write-function-with $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-function-with (box f) (&struct:with box |apply f)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/FunctionBox
+          :schema $ quote $ Fn FunctionBox
             Fn Number $ -> Number
-            -> app.dynamic-write/FunctionBox
+            -> FunctionBox
           :tests $ [] $ %{} 'TestEntry (:name |static-string-callable)
             :code $ quote $ let
                 base $ FunctionBox :apply number-id
@@ -1856,8 +1828,8 @@
         'write-generic $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-generic (box values) (.assoc box :items values)
           :examples $ []
-          :schema $ quote $ Fn (app.dynamic-write/GenericBox T) (List T)
-            -> $ app.dynamic-write/GenericBox T
+          :schema $ quote $ Fn (GenericBox T) (List T)
+            -> $ GenericBox T
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |static-method-evidence)
             :code $ quote $ let
@@ -1869,8 +1841,8 @@
         'write-generic-core $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-generic-core (box value) (assoc box :items value)
           :examples $ []
-          :schema $ quote $ Fn (app.dynamic-write/GenericBox T) (List T)
-            -> $ app.dynamic-write/GenericBox T
+          :schema $ quote $ Fn (GenericBox T) (List T)
+            -> $ GenericBox T
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |core-assoc-preserves-static-evidence)
             :code $ quote $ let
@@ -1882,8 +1854,8 @@
         'write-generic-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-generic-string (box values) (&struct:assoc box |items values)
           :examples $ []
-          :schema $ quote $ Fn (app.dynamic-write/GenericBox T) (List T)
-            -> $ app.dynamic-write/GenericBox T
+          :schema $ quote $ Fn (GenericBox T) (List T)
+            -> $ GenericBox T
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |static-string-generic)
             :code $ quote $ let
@@ -1895,7 +1867,7 @@
         'write-ref $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-ref (box value) (.assoc box :cell value)
           :examples $ []
-          :schema $ quote $ Fn app.dynamic-write/RefBox (Ref Number) (-> app.dynamic-write/RefBox)
+          :schema $ quote $ Fn RefBox (Ref Number) (-> RefBox)
           :tests $ [] $ %{} 'TestEntry (:name |static-ref-evidence)
             :code $ quote $ let
                 base $ RefBox :cell $ ref 1
@@ -1975,7 +1947,7 @@
           :schema $ quote $ Fn
             -> $ Option Number
           :tests $ [] $ %{} 'TestEntry (:name |empty-map-accepts-lookup-key)
-            :code $ quote $ assert= (Option :none) (empty-lookup)
+            :code $ quote $ assert= None (empty-lookup)
             :tags $ #{} :empty-collection-evidence
         'fold-counts $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn fold-counts (words)
@@ -2077,8 +2049,8 @@
           :schema $ quote $ Fn Dynamic (Option Number) (-> Dynamic) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |match-branches-use-independent-evidence)
             :code $ quote $ do
-              assert= |changed $ match-peer-assignment 1 $ Option :some 2
-              assert= 2 $ match-peer-assignment 1 $ Option :none
+              assert= |changed $ match-peer-assignment 1 $ Some 2
+              assert= 2 $ match-peer-assignment 1 None
             :tags $ #{} :empty-collection-assignment
         'narrowed-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn narrowed-assignment (value)
@@ -2207,8 +2179,8 @@
           :schema $ quote $ Fn Dynamic (Option Number) (-> Number) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |payload-binding-does-not-write-outer-local)
             :code $ quote $ do
-              assert= 2 $ shadowed-match-assignment 1 $ Option :some 8
-              assert= 2 $ shadowed-match-assignment 1 $ Option :none
+              assert= 2 $ shadowed-match-assignment 1 $ Some 8
+              assert= 2 $ shadowed-match-assignment 1 None
             :tags $ #{} :empty-collection-assignment
         'stale-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn stale-assignment (value)
@@ -2349,18 +2321,18 @@
           :code $ quote $ defn verify-empty ()
             let
                 value $ Fields :mapping
-                  Option :some $ {}
+                  Some $ {}
                   , :items
-                    Option :some $ []
-                    , :members $ Option :some (#{})
+                    Some $ []
+                    , :members $ Some (#{})
               assert=
-                Option :some $ {}
+                Some $ {}
                 :mapping value
               assert=
-                Option :some $ []
+                Some $ []
                 :items value
               assert=
-                Option :some $ #{}
+                Some $ #{}
                 :members value
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
@@ -2370,10 +2342,10 @@
         'verify-nil $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn verify-nil ()
             let
-                value $ Fields :mapping (Option :none) :items (Option :none) :members $ Option :none
-              assert= (Option :none) (:mapping value)
-              assert= (Option :none) (:items value)
-              assert= (Option :none) (:members value)
+                value $ Fields :mapping None :items None :members None
+              assert= None $ :mapping value
+              assert= None $ :items value
+              assert= None $ :members value
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |option-none-container-fields)
@@ -2390,13 +2362,13 @@
         'make-local-user $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-local-user () (User :name |Caller)
           :examples $ []
-          :schema $ quote $ Fn (-> app.field-consumer/User)
+          :schema $ quote $ Fn (-> User)
         'verify-generic $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn verify-generic ()
             let
                 user $ owner/make-user
                 value $ owner/Envelope :user user :value 42
-              assert-type (:value value) 'Number
+              assert-type (:value value) Number
               assert= 42 $ :value value
               assert= |Ada $ :name $ :user value
           :examples $ []
@@ -2408,7 +2380,7 @@
           :code $ quote $ defn verify-generic-origin ()
             let
                 value $ owner/Envelope :user (owner/make-user) :value $ make-local-user
-              assert-type (:value value) 'app.field-consumer/User
+              assert-type (:value value) User
               assert= |Caller $ :name $ :value value
               assert= |Ada $ :name $ :user value
           :examples $ []
@@ -2422,7 +2394,7 @@
                 user $ owner/make-user
                 db $ owner/Database :users
                   {} $ |one user
-                  , :maybe $ Option :none
+                  , :maybe None
                 found $ -> (:users db) (.get |one) (.unwrap)
               assert= |Ada $ :name found
           :examples $ []
@@ -2436,8 +2408,8 @@
                 user $ owner/make-user
                 db $ owner/Database :users
                   {} $ |one user
-                  , :maybe $ Option :some user
-              assert= (Option :some user) (:maybe db)
+                  , :maybe $ Some user
+              assert= (Some user) (:maybe db)
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |declaration-owned-optional)
@@ -2449,14 +2421,13 @@
                 user $ owner/make-user
                 original $ owner/Database :users
                   {} $ |one user
-                  , :maybe $ Option :none
-                updated $ original .assoc :maybe $ Option :some user
+                  , :maybe None
+                updated $ original .assoc :maybe $ Some user
                 changed $ updated .assoc :users $ {} (|two user)
-              assert= (Option :none) (:maybe original)
-              assert= (Option :some user) (:maybe changed)
-              assert= (Option :none)
-                get (:users original) |two
-              assert= (Option :some user)
+              assert= None $ :maybe original
+              assert= (Some user) (:maybe changed)
+              assert= None $ get (:users original) |two
+              assert= (Some user)
                 get (:users changed) |two
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
@@ -2475,7 +2446,7 @@
           :examples $ []
           :schema $ quote StructDef
         'Envelope $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Envelope ([] T) (:user User) (:value T)
+          :code $ quote $ defstruct Envelope (:generics T) (:user User) (:value T)
           :examples $ []
           :schema $ quote StructDef
         'User $ %{} 'CodeEntry (:doc |)
@@ -2485,7 +2456,7 @@
         'make-user $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-user () (User :name |Ada)
           :examples $ []
-          :schema $ quote $ Fn (-> app.field-owner/User)
+          :schema $ quote $ Fn (-> User)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.field-owner
     'app.js-spread $ %{} 'FileEntry
@@ -2560,7 +2531,7 @@
         'initial-state $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def initial-state values/initial-state
           :examples $ []
-          :schema $ quote app.values/LoginState
+          :schema $ quote values/LoginState
         'label $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def label |Ada
           :examples $ []
@@ -2586,7 +2557,7 @@
               (:err reason) (Result :err reason)
           :examples $ []
           :schema $ quote $ Fn (Map Tag Dynamic)
-            -> $ Result app.values/PatchCandidate String
+            -> $ Result values/PatchCandidate String
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
@@ -2594,7 +2565,7 @@
         'state-alias $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def state-alias initial-state
           :examples $ []
-          :schema $ quote app.values/LoginState
+          :schema $ quote values/LoginState
         'verify-login-decode $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn verify-login-decode ()
             match
@@ -2626,7 +2597,7 @@
                     Map Tag $ List Number
                   (:ok data)
                     assert=
-                      Option :some $ [] 2025 2026
+                      Some $ [] 2025 2026
                       get data :years
                   (:err reason) (raise reason)
                 match
@@ -2642,7 +2613,7 @@
                 match
                   try-decode-map-as members $ Map Number String
                   (:ok data)
-                    assert= (Option :some |Ada) (get data 1)
+                    assert= (Some |Ada) (get data 1)
                   (:err reason) (raise reason)
                 match
                   try-decode-map-as members $ Map String String
@@ -2739,7 +2710,7 @@
                     + value $ extra .unwrap-or 10
                 assert= ([] 11 12)
                   map ([] 1 2) with-extra
-                assert= 4 $ with-extra 1 $ Option :some 3
+                assert= 4 $ with-extra 1 $ Some 3
               :tags $ #{} :optional-callable :unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
@@ -2749,7 +2720,7 @@
         %{} 'CodeEntry (:doc |)
           :code $ quote $ def state-alias values/initial-state
           :examples $ []
-          :schema $ quote app.values/LoginState
+          :schema $ quote values/LoginState
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.reader
           :require $ app.values :as values
@@ -3220,9 +3191,9 @@
             -> $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |empty-and-unicode)
             :code $ quote $ let ()
-              assert= (Option :none) (first-text |)
-              assert= (Option :some "|🌱") (first-text "|🌱树")
-              assert= (Option :some |a) (first-text |abc)
+              assert= None $ first-text |
+              assert= (Some "|🌱") (first-text "|🌱树")
+              assert= (Some |a) (first-text |abc)
             :tags $ #{} :string-option-presence :unit
         'get-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn get-text (text index) (get text index)
@@ -3231,11 +3202,11 @@
             -> $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |bounds-and-unicode)
             :code $ quote $ let ()
-              assert= (Option :none) (get-text | 0)
-              assert= (Option :none) (get-text "|树🌱" -1)
-              assert= (Option :none) (get-text "|树🌱" 2)
-              assert= (Option :some "|树") (get-text "|树🌱" 0)
-              assert= (Option :some "|🌱") (get-text "|树🌱" 1)
+              assert= None $ get-text | 0
+              assert= None $ get-text "|树🌱" -1
+              assert= None $ get-text "|树🌱" 2
+              assert= (Some "|树") (get-text "|树🌱" 0)
+              assert= (Some "|🌱") (get-text "|树🌱" 1)
             :tags $ #{} :string-option-presence :unit
         'last-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn last-text (text) (last text)
@@ -3244,9 +3215,9 @@
             -> $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |empty-and-unicode)
             :code $ quote $ let ()
-              assert= (Option :none) (last-text |)
-              assert= (Option :some "|🌱") (last-text "|树🌱")
-              assert= (Option :some |c) (last-text |abc)
+              assert= None $ last-text |
+              assert= (Some "|🌱") (last-text "|树🌱")
+              assert= (Some |c) (last-text |abc)
             :tags $ #{} :string-option-presence :unit
         'list-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn list-first (items) (first items)
@@ -3256,10 +3227,9 @@
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |preserves-present-nil)
             :code $ quote $ let ()
-              assert= (Option :some nil)
+              assert= (Some nil)
                 list-first $ [] nil
-              assert= (Option :none)
-                list-first $ []
+              assert= None $ list-first $ []
             :tags $ #{} :string-option-presence :unit
         'nth-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nth-text (text index) (nth text index)
@@ -3269,11 +3239,11 @@
           :tests $ []
             %{} 'TestEntry (:name |bounds-and-unicode)
               :code $ quote $ let ()
-                assert= (Option :none) (nth-text | 0)
-                assert= (Option :none) (nth-text "|树🌱" -1)
-                assert= (Option :none) (nth-text "|树🌱" 2)
-                assert= (Option :some "|树") (nth-text "|树🌱" 0)
-                assert= (Option :some "|🌱") (nth-text "|树🌱" 1)
+                assert= None $ nth-text | 0
+                assert= None $ nth-text "|树🌱" -1
+                assert= None $ nth-text "|树🌱" 2
+                assert= (Some "|树") (nth-text "|树🌱" 0)
+                assert= (Some "|🌱") (nth-text "|树🌱" 1)
               :tags $ #{} :string-option-presence :unit
             %{} 'TestEntry (:name |evaluates-arguments-once-in-order)
               :code $ quote $ let
@@ -3286,7 +3256,7 @@
                       assert= 1 $ deref calls
                       reset! calls $ inc $ deref calls
                       , 1
-                assert= (Option :some "|🌱") result
+                assert= (Some "|🌱") result
                 assert= 2 $ deref calls
               :tags $ #{} :string-option-effects :unit
         'sort-date-strings $ %{} 'CodeEntry (:doc |)
@@ -3320,8 +3290,8 @@
                   sorted $ sort-date-strings $ [] | |1999-01-01 |2026-10-12
                 do
                   assert= 3 $ count sorted
-                  assert= (Option :some |2026-10-12) (first sorted)
-                  assert= (Option :some |) (last sorted)
+                  assert= (Some |2026-10-12) (first sorted)
+                  assert= (Some |) (last sorted)
               :tags $ #{} :string-option-presence :unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.string-option
@@ -3344,7 +3314,7 @@
         'initial-state $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def initial-state (LoginState :username | :password |)
           :examples $ []
-          :schema $ quote app.values/LoginState
+          :schema $ quote LoginState
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.values
     'app.wasm-alias $ %{} 'FileEntry

@@ -949,6 +949,12 @@ pub(super) fn retired_method_migration(receiver: &CalcitTypeAnnotation, method_n
     (T::String, "count") => Some(
       "`.count` was a same-implementation alias; use `.len`, which also counts Unicode scalars (the function `count` still accepts a String)",
     ),
+    (T::String, "parse-json") => Some(
+      "`.parse-json` returned open `Result<Dynamic, String>` and was removed in 0.62.0; use `json:parse` (Result<JsonValue, String>) with `try-decode-map-as` / `decode-map-as`",
+    ),
+    (T::String, "parse-cirru-edn") => Some(
+      "`.parse-cirru-edn` returned open `Result<Dynamic, String>` and was removed in 0.62.0; use `edn:parse` (Result<EdnValue, String>) or typed `try-parse-cirru-edn-as` / `parse-cirru-edn-as`",
+    ),
     _ => retired_core_struct_method_migration(receiver, method_name),
   }
 }

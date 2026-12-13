@@ -174,7 +174,7 @@
                     dyn:box (Alert08 :v 8) calcit.core/Show
                     dyn:box (Alert09 :v 9) calcit.core/Show
                     dyn:box (Alert10 :v 10) calcit.core/Show
-                  List $ Dyn calcit.core/Show
+                  List $ Dyn Show
                 rendered $ map shows $ fn (item) (.show item)
                 plugins $ assert-type
                   {}
@@ -1072,8 +1072,8 @@
                       empty? value
                   assert= &unit initial-result
                   assert= &unit repeated-result
-                  assert= :unit $ type-of initial-result
-                  assert= :unit $ type-of repeated-result
+                  assert= :unit $ &type-of initial-result
+                  assert= :unit $ &type-of repeated-result
                   assert= false $ enum-empty? None
                   assert= 3 $ count $ [] 1 2 3
                 , &unit
@@ -1089,7 +1089,7 @@
                 let
                     actual $ mybar:bar1 nil
                   assert= |bar1 actual
-                  assert= :string $ type-of actual
+                  assert= :string $ &type-of actual
                 , &unit
             :tags $ #{} :result-contract-2386 :trait
         'mybar:bar2 $ %{} 'CodeEntry (:doc "|method implementation for MyBarImpl2/:bar")
@@ -1103,7 +1103,7 @@
                 let
                     actual $ mybar:bar2 nil
                   assert= |bar2 actual
-                  assert= :string $ type-of actual
+                  assert= :string $ &type-of actual
                 , &unit
             :tags $ #{} :result-contract-2386 :trait
         'myfoo:foo $ %{} 'CodeEntry (:doc "|method implementation for MyFoo/:foo")
@@ -1127,7 +1127,7 @@
                 let
                     actual $ myzap:a nil
                   assert= |zapA actual
-                  assert= :string $ type-of actual
+                  assert= :string $ &type-of actual
                 , &unit
             :tags $ #{} :result-contract-2386 :trait
         'myzap:b $ %{} 'CodeEntry (:doc "|method implementation for MyZapB/:zap")
@@ -1141,7 +1141,7 @@
                 let
                     actual $ myzap:b nil
                   assert= |zapB actual
-                  assert= :string $ type-of actual
+                  assert= :string $ &type-of actual
                 , &unit
             :tags $ #{} :result-contract-2386 :trait
         'retain-trait-metadata $ %{} 'CodeEntry (:doc |)
@@ -1161,7 +1161,7 @@
                 hint-fn $ Fn (-> Unit) (:open :reflect)
                 let
                     descriptor $ retain-trait-metadata
-                  assert= :trait $ type-of descriptor
+                  assert= :trait $ &type-of descriptor
                   assert= Greeting descriptor
                 , &unit
             :tags $ #{} :trait-metadata :unit
@@ -1666,7 +1666,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-deftrait $ %{} 'CodeEntry (:doc "|Test deftrait macro")
           :code $ quote $ defn test-deftrait () (println "|Testing deftrait macro...")
-            assert= :trait $ type-of MyFoo
+            assert= :trait $ &type-of MyFoo
             let
                 p $ %{} Person0 $ :name |Alice
               assert= "|foo Alice" $ p .foo
@@ -1686,7 +1686,7 @@
                           :return 'Number
                       built $ &trait::new :ComputedSignature $ []
                         [] :value $ signature
-                    assert= :trait $ type-of built
+                    assert= :trait $ &type-of built
                     assert= 1 @calls
                   , &unit
               :tags $ #{} :trait :unit
@@ -1776,7 +1776,7 @@
                   let
                       actual $ test-explicit-trait-call
                     assert= &unit actual
-                    assert= :unit $ type-of actual
+                    assert= :unit $ &type-of actual
                   , &unit
               :tags $ #{} :result-contract-2386 :trait
             %{} 'TestEntry (:name |nominal-enum-constructor-retains-impl)
@@ -1874,8 +1874,8 @@
                 , .round
               assert= (Result :ok 2) (res-ok .and-then to-ok)
               assert= (Result :err |oops) (res-err .and-then to-ok)
-              assert= (Result :ok 1) (res-ok .map-err turn-tag)
-              assert= (Result :err :oops) (res-err .map-err turn-tag)
+              assert= (Result :ok 1) (res-ok .map-err to-tag)
+              assert= (Result :err :oops) (res-err .map-err to-tag)
             let
                 open-map $ assert-type
                   {} (:a 1) (:b |x)
@@ -1954,7 +1954,7 @@
             :code $ quote $
               fn ()
                 hint-fn $ Fn (-> Unit) (:open :reflect)
-                assert= :fn $ type-of $ trait-listener-host
+                assert= :fn $ &type-of $ trait-listener-host
                   fn (value) &unit
                 , &unit
       :ns $ %{} 'NsEntry (:doc |)
@@ -2097,8 +2097,8 @@
                   let
                       Point $ defstruct Point $ :x Number
                       live $ Point :x 1
-                      parsed $ parse-cirru-edn $ format-cirru-edn live
-                    if (struct? parsed)
+                      parsed $ .unwrap $ &try-parse-cirru-edn Result (format-cirru-edn live)
+                    if (&struct? parsed)
                       assert= false $ =
                         .unwrap $ struct-definition live
                         .unwrap $ struct-definition parsed
@@ -2217,8 +2217,8 @@
                   let
                       Open $ defstruct Open $ :value Dynamic
                       live $ Open :value 1
-                      parsed $ parse-cirru-edn $ format-cirru-edn live
-                    if (struct? parsed)
+                      parsed $ .unwrap $ &try-parse-cirru-edn Result (format-cirru-edn live)
+                    if (&struct? parsed)
                       assert= true $ =
                         .unwrap $ struct-definition live
                         .unwrap $ struct-definition parsed
@@ -2392,8 +2392,9 @@
                 fn ()
                   hint-fn $ Fn (-> Unit) (:open :reflect)
                   let
-                      restored $ parse-cirru-edn $ format-cirru-edn (test-traits.struct-left/Point :x 2)
-                    if (struct? restored)
+                      restored $ .unwrap $ &try-parse-cirru-edn Result
+                        format-cirru-edn $ test-traits.struct-left/Point :x 2
+                    if (&struct? restored)
                       assert= false $ &struct:matches? restored test-traits.struct-left/Point
                       raise "|expected restored Struct"
                   , &unit

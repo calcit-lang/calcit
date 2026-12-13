@@ -62,7 +62,7 @@
               (:err db-err) (Result :err db-err)
               (:ok res)
                 match
-                  try-parse-json $ :rows-json res
+                  json:parse $ :rows-json res
                   (:err reason)
                     Result :err $ app.db/DbError :decode-error reason
                   (:ok parsed)
@@ -119,7 +119,7 @@
               (:err db-err) (Result :err db-err)
               (:ok res)
                 match
-                  try-parse-json $ :rows-json res
+                  json:parse $ :rows-json res
                   (:err reason)
                     Result :err $ app.db/DbError :decode-error reason
                   (:ok parsed)
@@ -315,7 +315,7 @@
             match (web/extract-body-text body)
               (:err reason) (web/error-json-response 400 |bad-request reason)
               (:ok raw)
-                match (try-parse-json raw)
+                match (json:parse raw)
                   (:err reason) (web/error-json-response 400 |bad-request reason)
                   (:ok decoded)
                     match (try-decode-map-as decoded app.web/CreateItemInput)
@@ -488,7 +488,7 @@
             match (web/extract-body-text body)
               (:err reason) (web/error-json-response 400 |bad-request reason)
               (:ok raw)
-                match (try-parse-json raw)
+                match (json:parse raw)
                   (:err reason) (web/error-json-response 400 |bad-request reason)
                   (:ok decoded)
                     match (try-decode-map-as decoded app.web/BatchItemsInput)
@@ -534,7 +534,7 @@
             match (web/extract-body-text body)
               (:err reason) (web/error-json-response 400 |bad-request reason)
               (:ok raw)
-                match (try-parse-json raw)
+                match (json:parse raw)
                   (:err reason) (web/error-json-response 400 |bad-request reason)
                   (:ok decoded)
                     match (try-decode-map-as decoded app.web/CreateItemInput)

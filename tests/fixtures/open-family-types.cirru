@@ -38,7 +38,7 @@
         'checked-assoc $ %{} 'CodeEntry
           :doc "|A dynamic field write: the struct and key are not known statically."
           :code $ quote $ defn checked-assoc (base key value)
-            if (struct? base)
+            if (&struct? base)
               try (&struct:assoc base key value)
                 fn (_error) nil
               , nil
@@ -75,7 +75,7 @@
               :tags $ #{} :open-family :unit
             %{} 'TestEntry (:name |fields-keep-any-member)
               :code $ quote $ let
-                  holder $ Holder :callback inc :item (Point :x 1) :op (Op :reset)
+                  holder $ Holder :callback inc :item (Point :x 1) :op $ Op :reset
                   changed $ .assoc holder :callback dec
                 assert= 0 $ call-any (:callback changed) 1
                 assert= true $ same-struct? (:item holder) (Point :x 3)
@@ -86,13 +86,13 @@
                   check! $ fn ()
                     hint-fn $ Fn (-> Unit) (:open :reflect)
                     let
-                        holder $ Holder :callback inc :item (Point :x 1) :op (Op :reset)
-                      assert= true $ struct? $ checked-assoc holder :callback dec
+                        holder $ Holder :callback inc :item (Point :x 1) :op $ Op :reset
+                      assert= true $ &struct? $ checked-assoc holder :callback dec
                       assert= nil $ checked-assoc holder :callback 1
                       assert= nil $ checked-assoc holder :item 1
                       assert= nil $ checked-assoc holder :op 1
-                      assert= true $ struct? $ checked-assoc holder :item $ Point :x 2
-                      assert= true $ struct? $ checked-assoc holder :op $ Op :reset
+                      assert= true $ &struct? $ checked-assoc holder :item (Point :x 2)
+                      assert= true $ &struct? $ checked-assoc holder :op (Op :reset)
                     , &unit
                 check!
               :tags $ #{} :open-family :unit

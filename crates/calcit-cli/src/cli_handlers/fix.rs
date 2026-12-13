@@ -3962,7 +3962,7 @@ fn collect_identity_conversion_calls(node: &Cirru, path: &mut Vec<usize>, calls:
   if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "quote" | "quasiquote")) {
     return;
   }
-  if items.len() == 2 && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "turn-symbol" | "turn-tag")) {
+  if items.len() == 2 && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "turn-symbol" | "&turn-tag")) {
     let mut head_path = path.clone();
     head_path.push(0);
     let mut argument_path = path.clone();
@@ -4045,7 +4045,7 @@ fn plan_core_identity_conversion_source(
     }
     let expected_proc = match old_name.as_ref() {
       "turn-symbol" => CalcitProc::TurnSymbol,
-      "turn-tag" => CalcitProc::TurnTag,
+      "&turn-tag" => CalcitProc::TurnTag,
       _ => continue,
     };
     let parsed_head = code_to_calcit(

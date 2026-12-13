@@ -1067,7 +1067,7 @@ fn attached_removed_data_diagnostics_preserve_opaque_regions() {
 #[test]
 fn attached_conversion_and_collection_rules_preserve_opaque_and_quoted_source() {
   // Calcit assertions retain the semantic contract; Rust checks the non-writing review transaction.
-  for (rule, expected, call) in [("core-identity-conversion-v1", ":a", "turn-tag |a")] {
+  for (rule, expected, call) in [("core-identity-conversion-v1", ":a", "&turn-tag |a")] {
     let directory = TestDirectory::create();
     let snapshot = directory.path().join("calcit.cirru");
     fs::copy("tests/fixtures/deep-recursion.cirru", &snapshot).unwrap();

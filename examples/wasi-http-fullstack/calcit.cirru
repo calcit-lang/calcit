@@ -1669,7 +1669,7 @@
           :code $ quote $ defn decode-login-req (body)
             let?
                 raw $ extract-body-text body
-              match (try-parse-json raw)
+              match (json:parse raw)
                 (:err msg)
                   Result :err $ api-err 400 |invalid_json "|Malformed JSON body" $ Some msg
                 (:ok decoded)
@@ -1686,7 +1686,7 @@
           :code $ quote $ defn decode-webhook-req (body)
             let?
                 raw $ extract-body-text body
-              match (try-parse-json raw)
+              match (json:parse raw)
                 (:err msg)
                   Result :err $ api-err 400 |invalid_json "|Malformed JSON body" $ Some msg
                 (:ok decoded)

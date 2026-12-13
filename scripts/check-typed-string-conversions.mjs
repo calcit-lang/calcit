@@ -34,7 +34,7 @@ const stringConversion = JSON.parse(execFileSync(binary, [snapshot, "query", "de
 assert.ok(JSON.stringify(stringConversion.data.schema).includes("ToString"), "to-string must require its trait bound");
 const removedTurnString = spawnSync(binary, [snapshot, "query", "def", "calcit.core/turn-string", "--format", "json"], { encoding: "utf8" });
 assert.notEqual(removedTurnString.status, 0, "turn-string was removed from calcit.core in 0.31.0");
-for (const expression of ["to-string nil", "to-string ([] 1)", "to-string (&{} :a 1)", "to-string (#{} 1)", "to-string &unit", "to-string (fs:path |abc)", "to-string (json-parse |42)"]) {
+for (const expression of ["to-string nil", "to-string ([] 1)", "to-string (&{} :a 1)", "to-string (#{} 1)", "to-string &unit", "to-string (fs:path |abc)", "to-string (.unwrap (&try-parse-json Result |42))"]) {
   const result = spawnSync(binary, [snapshot, "eval", expression], { encoding: "utf8" });
   assert.notEqual(result.status, 0, `${expression} must fail strict trait-bound checking`);
   assert.match(result.stderr, /E_GENERIC_WHERE_BOUND_MISMATCH/);

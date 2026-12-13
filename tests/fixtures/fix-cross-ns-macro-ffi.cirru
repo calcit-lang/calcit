@@ -27,7 +27,7 @@
                 args-var $ gensym |args
                 params-var $ gensym |params
               quasiquote $ defn ~effect-name ~args $ %{} defprobe.macros/Effect
-                :name $ turn-tag effect-name
+                :name $ &turn-tag effect-name
                 :coord $ []
                 :args $ [] ~@args
                 :method $ fn (~args-var ~params-var)
