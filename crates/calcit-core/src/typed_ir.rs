@@ -3283,6 +3283,11 @@ fn lower_list_expr(
           false
         };
         let use_init_ty = closes_inferred_binding
+          || (type_has_empty_never_slot(&local_ty)
+            && !type_has_empty_never_slot(&init.ty)
+            && !is_dynamic_expr_type(&init.ty)
+            && !init.ty.contains_type_var()
+            && local_ty.as_ref().is_proven_for(init.ty.as_ref()))
           || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)

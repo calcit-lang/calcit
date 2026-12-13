@@ -396,7 +396,10 @@ pub(super) fn lower_union_match(
     let Some(scrutinee) = scrutinee_local else {
       return body;
     };
-    if matches!(binding, Some(Calcit::Local(bound)) if bound.sym == scrutinee.sym) {
+    // When the arm already binds an explicit pattern variable (e.g. `(String s)`),
+    // or when the arm mutates (`set!`) or re-matches (`match`) the scrutinee local,
+    // keep the original binding's storage identity and declared union type intact.
+    if binding.is_some() || body_assigns_or_rematches_symbol(&body, scrutinee.sym.as_ref()) {
       return body;
     }
     let narrowed = Calcit::Local(CalcitLocal {
@@ -462,6 +465,27 @@ pub(super) fn lower_union_match(
     ctx.check_warnings,
     ctx.call_stack,
   )
+}
+
+fn body_assigns_or_rematches_symbol(expr: &Calcit, target: &str) -> bool {
+  let Calcit::List(items) = expr else {
+    return false;
+  };
+  let is_target = |node: &Calcit| match node {
+    Calcit::Symbol { sym, .. } => sym.as_ref() == target,
+    Calcit::Local(local) => local.sym.as_ref() == target,
+    _ => false,
+  };
+  let head_is = |name: &str| match items.first() {
+    Some(Calcit::Symbol { sym, .. }) => sym.as_ref() == name,
+    Some(Calcit::Import(import)) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == name,
+    Some(Calcit::Syntax(syntax, _)) => syntax.as_ref() == name,
+    _ => false,
+  };
+  if (head_is("set!") || head_is("match")) && items.get(1).is_some_and(is_target) {
+    return true;
+  }
+  items.iter().any(|item| body_assigns_or_rematches_symbol(item, target))
 }
 
 fn named_head(head: &Calcit) -> Option<&str> {

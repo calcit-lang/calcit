@@ -1279,16 +1279,11 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   }
   if ns == calcit::CORE_NS {
     let args = call_expr.drop_left();
-    // Lowered core collection HOFs (`&list:map`, `&set:map`, `&map:map`,
-    // `&list:filter`, `&set:filter`, `&map:filter`) retain the checked contract
-    // of their logical operation so pipelines keep concrete output types.
-    let contract_name = match def {
-      "&list:map" | "&set:map" | "&map:map" => Some("map"),
-      "&list:filter" | "&set:filter" | "&map:filter" => Some("filter"),
-      _ => None,
-    };
-    if let Some(logical_def) = contract_name
-      && let Some(contract) = resolve_checked_call_contract(ns, logical_def, &args, scope_types)
+    // Lowered `&list:map` (homogeneous tuple length) and `&map:map` (closed
+    // pair-tuple output) retain the checked `"map"` contract so pipelines keep
+    // concrete output types.
+    if matches!(def, "&list:map" | "&map:map")
+      && let Some(contract) = resolve_checked_call_contract(ns, "map", &args, scope_types)
       && contract_return_captures_only_inputs(&contract.return_type, args.iter(), scope_types)
     {
       let keep = match def {
