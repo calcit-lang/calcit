@@ -3543,7 +3543,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       return Err(PerceusCodegenError::new(
         format!("{entry_ns}/{entry_def}"),
         format!(
-          "WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
+          "E_WASM_TARGET: WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
           info.param_types.len()
         ),
       ));
@@ -5038,6 +5038,10 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
         .map(|r| resolve_effective_expr_type(r, local_types))
         .unwrap_or_else(|| expr.ty.clone()),
       "range" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+      "repeat" => args
+        .first()
+        .map(|a| Arc::new(CalcitTypeAnnotation::List(resolve_effective_expr_type(a, local_types))))
+        .unwrap_or_else(|| expr.ty.clone()),
       "split" | "split-lines" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
       "map-indexed" => args
         .get(1)
@@ -7567,10 +7571,16 @@ impl TypeRegistry {
           }
           if matches!(
             callee_def.as_ref(),
-            "butlast" | "sort" | "map-indexed" | "destruct-list" | "range" | "split" | "split-lines"
+            "butlast" | "sort" | "map-indexed" | "destruct-list" | "range" | "repeat" | "split" | "split-lines"
           ) {
             if matches!(callee_def.as_ref(), "split" | "split-lines") {
               self.uses_heap_list = true;
+            } else if callee_def.as_ref() == "repeat" {
+              if let Some(first_arg) = args.first()
+                && classify_ownership(resolve_effective_expr_type(first_arg, local_types).as_ref()).is_heap_managed()
+              {
+                self.uses_heap_list = true;
+              }
             } else if let Some(first_arg) = args.first() {
               let a_eff = resolve_effective_expr_type(first_arg, local_types);
               if extract_list_elem_type(a_eff.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed()) {
@@ -19795,6 +19805,7 @@ impl<'a> FnCodegen<'a> {
         self.emit_hash_proc(&args[0])
       }
       "range" => self.emit_list_range(args),
+      "repeat" => self.emit_list_repeat(args),
       "sort" => self.emit_list_sort(args),
       "butlast" => {
         self.expect_arity("butlast", args, 1)?;
@@ -26169,6 +26180,84 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::Unreachable);
     self.emit(Instruction::End);
     self.block_depth -= 1;
+  }
+
+  fn emit_list_repeat(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    self.expect_arity("repeat", args, 2)?;
+    let elem_ty = self.effective_type(&args[0]);
+    let elem_vt = wasm_val_type(elem_ty.as_ref());
+    let elem_is_heap = effective_ownership(args[0].ownership, elem_ty.as_ref()).is_heap_managed() && elem_vt == ValType::I32;
+    let desc = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+
+    let item_loc = self.alloc_local(elem_vt);
+    self.emit_expr(&args[0])?;
+    self.emit(Instruction::LocalSet(item_loc));
+
+    let n_f64 = self.alloc_local(ValType::F64);
+    self.emit_expr(&args[1])?;
+    self.emit(Instruction::LocalSet(n_f64));
+    self.emit_f64_require_finite(n_f64);
+
+    let len_loc = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(n_f64));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Le);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(n_f64));
+    self.emit(Instruction::I32TruncF64S);
+    self.emit(Instruction::End);
+    self.emit(Instruction::LocalSet(len_loc));
+
+    let list_ptr = self.emit_alloc_list_of_len(len_loc, desc);
+    let idx = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(idx));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::LocalGet(len_loc));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      if elem_is_heap {
+        self.emit(Instruction::LocalGet(item_loc));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+      self.emit(Instruction::LocalGet(list_ptr));
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(item_loc));
+      match elem_vt {
+        ValType::F64 => self.emit(Instruction::F64Store(mem_f64(16))),
+        _ => self.emit(Instruction::I32Store(mem_i32(16))),
+      }
+
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(idx));
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    if elem_is_heap {
+      self.emit(Instruction::LocalGet(item_loc));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
+
+    self.emit(Instruction::LocalGet(list_ptr));
+    Ok(())
   }
 
   fn emit_list_range(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {

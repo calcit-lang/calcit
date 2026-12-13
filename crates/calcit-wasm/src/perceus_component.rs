@@ -3388,7 +3388,7 @@ impl ComponentModulePlan {
         return Err(PerceusCodegenError::new(
           format!("{entry_ns}/{entry_def}"),
           format!(
-            "WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
+            "E_WASM_TARGET: WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
             info.param_types.len()
           ),
         ));

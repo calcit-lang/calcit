@@ -60,6 +60,29 @@ pub fn validate_perceus_target_in_program(
     }
   }
   let target = if is_wasi { WasmTarget::Wasi } else { WasmTarget::Core };
+  if target == WasmTarget::Core {
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_clocks) {
+      return Err("E_WASM_CAPABILITY: process clocks are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_wait) {
+      return Err("E_WASM_CAPABILITY: wait-ms is unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_random) {
+      return Err("E_WASM_CAPABILITY: secure-random-bytes is unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_read_dir) {
+      return Err("E_WASM_CAPABILITY: filesystem directory reads are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_file) {
+      return Err("E_WASM_CAPABILITY: filesystem effects are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_stdin) {
+      return Err("E_WASM_CAPABILITY: host stdin reads are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_env) {
+      return Err("E_WASM_CAPABILITY: process environment variables are unavailable for the core WASM target".into());
+    }
+  }
   validate_reachable_wasm_runtime_constructs(program_data, init_ns, init_def, target)
 }
 
