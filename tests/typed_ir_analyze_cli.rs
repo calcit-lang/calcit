@@ -678,3 +678,91 @@ fn analyze_typed_ir_handles_multi_target_js_ffi_and_strips_defmacro_deftype_with
     String::from_utf8_lossy(&js_browser_out.stderr)
   );
 }
+
+#[test]
+fn analyze_typed_ir_reports_optimization_stats_and_preserves_impure_bindings() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |typed-ir-opt-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.opt/main!) (:mode :native) (:reload-fn 'demo.opt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.opt $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.opt
+      :defs $ {}
+        |counter $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defref counter 0
+        |compute $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn compute ()
+            hint-fn $ Fn (-> Number)
+            let
+                unused $ + 10 20
+              if (= (+ 2 3) 5)
+                + 40 2
+                - 0 1
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Number) (:features :io :state)
+            let
+                _io $ println |side-effect
+                _st $ reset! counter (compute)
+              deref counter
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  let json_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.opt", "--strict", "--format", "json"],
+  );
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+  assert!(
+    json_out.status.success(),
+    "expected --strict JSON analyze typed-ir to succeed:\nstdout:\n{json_stdout}\nstderr:\n{json_stderr}"
+  );
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("parse JSON");
+  assert_eq!(json_doc["data"]["core_lint"]["verified"], true);
+  assert_eq!(json_doc["data"]["perceus"]["verified"], true);
+  assert!(
+    json_doc["data"]["optimization"]["folded_constants"].as_u64().unwrap_or(0) >= 3,
+    "expected folded_constants >= 3, got: {}",
+    json_doc["data"]["optimization"]
+  );
+  assert!(
+    json_doc["data"]["optimization"]["eliminated_branches"].as_u64().unwrap_or(0) >= 1,
+    "expected eliminated_branches >= 1, got: {}",
+    json_doc["data"]["optimization"]
+  );
+  assert!(
+    json_doc["data"]["optimization"]["eliminated_pure_lets"].as_u64().unwrap_or(0) >= 1,
+    "expected eliminated_pure_lets >= 1, got: {}",
+    json_doc["data"]["optimization"]
+  );
+
+  let edn_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.opt", "--strict", "--format", "edn"],
+  );
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success(), "expected EDN analyze typed-ir to succeed");
+  let edn_doc = cirru_edn::parse(edn_stdout.trim()).expect("parse EDN");
+  assert_eq!(edn_doc, json_envelope_as_edn(&json_doc), "EDN/JSON equivalence");
+
+  let human_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.opt", "--strict"],
+  );
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(human_out.status.success(), "expected human analyze typed-ir to succeed");
+  assert!(human_stdout.contains("## Typed IR Optimization"));
+  assert!(human_stdout.contains("- folded constants:"));
+  assert!(human_stdout.contains("- eliminated branches:"));
+  assert!(human_stdout.contains("- eliminated pure lets:"));
+}

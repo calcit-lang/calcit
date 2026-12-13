@@ -96,6 +96,7 @@ pub struct PerceusWasmOptions {
 pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
   let mut scoped = scope_realtime_foreign_exports_and_imports(program, options);
   fold_static_enum_matches_in_typed_program(&mut scoped);
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut scoped);
   if options.wasi && options.world == crate::WasiWorld::Http {
     prune_unreachable_http_functions(&mut scoped, options);
   }

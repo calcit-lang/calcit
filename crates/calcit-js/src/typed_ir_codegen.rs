@@ -74,6 +74,9 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
   if options.strict_audit {
     check_static_core_audit(program)?;
   }
+  let mut optimized = program.clone();
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
+  let program = &optimized;
 
   let multi_module = program.modules.len() > 1;
   let mut ctx = EmitContext::new(program, multi_module, None);
@@ -278,7 +281,7 @@ fn prepare_typed_js_program<'a>(
     entry_roots.push((r_ns, r_def));
   }
   let reachable_modules = collect_reachable_modules(program, init_ns, reload_target.as_ref().map(|(r_ns, _, _)| *r_ns));
-  let pruned_program = TypedProgram {
+  let mut pruned_program = TypedProgram {
     modules: program
       .modules
       .iter()
@@ -290,6 +293,7 @@ fn prepare_typed_js_program<'a>(
   if options.strict_audit {
     validate_reachable_typed_js_target(&pruned_program, &entry_roots)?;
   }
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut pruned_program);
   let reachable_defs = collect_reachable_typed_defs(&pruned_program, &entry_roots);
   let unreached_wasm_imports = collect_unreached_wasm_imports(
     &pruned_program,
