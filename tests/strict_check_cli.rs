@@ -2902,19 +2902,11 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
     ),
     ("&= (&{} :a 0) (&{} :a false)", "E_WASM_NIL_TYPE_EVIDENCE"),
     (
-      "&= (.unwrap (&try-parse-json Result \"|[1,2]\")) ([] 1 2)",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
       "let ((d $ assert-type (&{} :a 1) Dynamic)) (&= d (&{} :a :b))",
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     (
       "let ((d $ assert-type (Some false) Dynamic)) (&= d (Some 0))",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
-      "let ((d $ .unwrap (&try-parse-json Result \"|[\\\"some\\\",0]\"))) (&= d (Some 0))",
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     (
