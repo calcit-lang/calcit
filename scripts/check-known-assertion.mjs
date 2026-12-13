@@ -2081,12 +2081,18 @@ try {
       const truthinessOriginal = await readFile(truthinessCore);
       const truthinessRun = (...args) => execFileSync(binary, [truthinessCore, ...args], options);
       const truthinessReport = JSON.parse(truthinessRun("test", "--tag", "truthiness", "--summary-only", "--require-match", "--format", "json"));
-      assert.equal(truthinessReport.selected, 13);
-      assert.equal(truthinessReport.passed, 13);
+      assert.equal(truthinessReport.selected, 15);
+      assert.equal(truthinessReport.passed, 15);
       const truthinessTests = ["if", "or", "and"].flatMap(name =>
         JSON.parse(truthinessRun("query", "def", `calcit.core/${name}`, "--format", "json")).data.tests
           .filter(test => test.tags.includes("truthiness")));
-      assert.equal(truthinessTests.length, 13);
+      assert.equal(truthinessTests.length, 15);
+      const truthinessTrapTests = new Set([
+        "condition-and-selected-branch-errors-propagate",
+        "then-branch-error-propagates",
+        "else-branch-error-propagates",
+      ]);
+      const replayableTruthinessTests = truthinessTests.filter(test => !truthinessTrapTests.has(test.name));
       const truthinessSnapshot = join(project, "truthiness.cirru");
       await copyFile(truthinessCore, truthinessSnapshot);
       const replay = (...args) => execFileSync(binary, [truthinessSnapshot, ...args], options);
@@ -2119,7 +2125,7 @@ try {
         ["edit", "schema", "calcit.core-truthiness/choose-bool", "--input-format", "cirru", "--code",
           "quote $ :: 'Fn $ {} (:args ([] 'Bool)) (:return 'String)"],
         ["edit", "def", "calcit.core-truthiness/run-tests", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "run-tests", [], ...truthinessTests.map(test => test.code),
+          JSON.stringify(["defn", "run-tests", [], ...replayableTruthinessTests.map(test => test.code),
             ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"])],
         ["edit", "schema", "calcit.core-truthiness/run-tests", "--input-format", "cirru", "--code",
           "quote $ Fn (-> Unit) (:open :reflect)"],
@@ -2135,7 +2141,7 @@ try {
       const openTruthinessJs = spawnSync(binary, [truthinessSnapshot, ...truthinessEntry, "--emit-path", truthinessOutput, "js"], options);
       assert.equal(openTruthinessJs.status, 1, "Typed Core IR JS rejects open Fn Dynamic truthiness helpers");
       assert.match(openTruthinessJs.stdout + openTruthinessJs.stderr, /Dynamic/);
-      const staticTruthinessTests = truthinessTests.filter(
+      const staticTruthinessTests = replayableTruthinessTests.filter(
         test =>
           test.name !== "rejects-non-bool-operands-at-runtime" &&
           test.name !== "rejects-non-bool-conditions-at-runtime" &&
@@ -2432,9 +2438,11 @@ try {
           ["edit", "schema", `app.main/${name}`, "--input-format", "json-ast", "--code", JSON.stringify(schema)],
         );
       }
+      const portableResetCoreTests = resetCoreTests.filter(test =>
+        test.name !== "function-map-keys-survive-writes" && test.name !== "opaque-function-storage-is-reflexive");
       resetOperations.push(
         ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "main!", [], ...[...resetTests, ...resetCoreTests].map(test => test.code), "&unit"])],
+          JSON.stringify(["defn", "main!", [], ...[...resetTests, ...portableResetCoreTests].map(test => test.code), "&unit"])],
         ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
           "quote $ Fn (-> Unit) (:features :state) (:open :reflect)"],
         ["edit", "def", "app.main/reload!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn reload! () &unit"],
@@ -2514,7 +2522,7 @@ try {
         if (rejected.stdout.trim()) {
           assert.ok(JSON.parse(rejected.stdout).diagnostics.some(d => d.code === "E_FN_RETURN_UNPROVEN" && d.definition === target), target);
         } else {
-          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH/, `${target}: ${rejected.stderr}`);
+          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH|E_NON_HASHABLE_KEY|E_REF_CYCLE_UNSAFE/, `${target}: ${rejected.stderr}`);
           assert.ok(rejected.stderr.includes(name), target);
         }
         assert.deepEqual(await readFile(resetSnapshot), before);
@@ -4784,7 +4792,7 @@ try {
         ["missing", oneType, "onearg", ["callback"], /expects 1 args, got 0/],
         ["alias", oneType, "onearg", ["let", [["alias", "callback"]], ["alias", "7", "8"]], /expects 1 args, got 2/],
         ["capture", oneType, "onearg", ["let", [["captured", ["fn", [], ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Number"]]], ["callback", "7", "8"]]]], ["captured"]], /expects 1 args, got 2/],
-        ["computed", oneType, "onearg", ["let", [["stored", ["ref", "callback"]]], [["deref", "stored"], "7", "8"]], /expects 1 args, got 2/],
+        ["computed", oneType, "onearg", ["let", [["getter", ["fn", [], ["hint-fn", ["{}", [":args", ["[]"]], [":return", oneType]]], "callback"]]], [["getter"], "7", "8"]], /expects 1 args, got 2/],
         ["zero-extra", zeroType, "zeroarg", ["callback", "7"], /expects 0 args, got 1/],
         ["optional-missing", optionalType, "optional-arg", ["callback"], /expects 1\.\.=2 args, got 0/],
         ["optional-extra", optionalType, "optional-arg", ["callback", "7", ["Option", ":some", "2"], "9"], /expects 1\.\.=2 args, got 3/],
@@ -4826,13 +4834,10 @@ try {
           const detail = mode[0] === "js"
             ? await readFile(join(output, "calcit.build-errors.mjs"), "utf8")
             : `${rejected.stdout}\n${rejected.stderr}`;
-          const isRefCallableOnWasm = name === "computed" && (mode[0] === "wasm" || mode[0] === "wasi");
-          const expectedDiag = isRefCallableOnWasm ? /E_REF_CYCLE_UNSAFE/ : diagnostic;
-          const expectedMsg = isRefCallableOnWasm ? /Ref<fn\(:number\) -> :number>.*RefSafe/ : message;
-          assert.match(detail, expectedDiag);
-          assert.match(detail, expectedMsg);
+          assert.match(detail, diagnostic);
+          assert.match(detail, message);
           assert.doesNotMatch(rejected.stdout, /^arity-side-effect-must-not-run$/m);
-          await assertRejectedArtifacts(output, name, expectedDiag);
+          await assertRejectedArtifacts(output, name, diagnostic);
         }
         assert.deepEqual(await readFile(snapshot), original);
       }

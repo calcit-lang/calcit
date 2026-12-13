@@ -130,9 +130,28 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
 /// - Existential / erased boxes (`Any`, `DynTrait`, `Trait`, `TraitSet`)
 /// - Untyped `Dynamic` and unconstrained `TypeVar`
 pub fn ref_payload_cycle_violation(ty: &CalcitTypeAnnotation, program_ctx: Option<&PerceusProgram>) -> Option<String> {
+  ref_payload_cycle_violation_for_mode(ty, program_ctx, true)
+}
+
+/// Default-mode `RefSafe` cycle-freedom check for Native/JS preprocessing.
+///
+/// Rejects all concrete cycle-capable payloads (`Ref`, `Fn`/`DynFn`/`Macro`, `Any`,
+/// `DynTrait`/`Trait`/`TraitSet`, and structs/enums/unions/containers transitively
+/// containing them), while leaving open `Dynamic`, unconstrained `TypeVar`, and
+/// host/open-family handles to `:feature-policy (:dynamic ...)` and `--static-core`
+/// / Perceus WASM strict mode.
+pub fn ref_payload_cycle_violation_default(ty: &CalcitTypeAnnotation) -> Option<String> {
+  ref_payload_cycle_violation_for_mode(ty, None, false)
+}
+
+fn ref_payload_cycle_violation_for_mode(
+  ty: &CalcitTypeAnnotation,
+  program_ctx: Option<&PerceusProgram>,
+  strict_open: bool,
+) -> Option<String> {
   let mut visited_nominals = HashSet::new();
   let mut visiting_aliases = HashSet::new();
-  ref_payload_cycle_violation_inner(ty, program_ctx, &mut visited_nominals, &mut visiting_aliases)
+  ref_payload_cycle_violation_inner(ty, program_ctx, strict_open, &mut visited_nominals, &mut visiting_aliases)
 }
 
 /// Inductive `RefSafe` predicate for `Ref<T>` payloads.
@@ -188,6 +207,7 @@ fn check_struct_def_ref_safe(
   struct_def: &CalcitStructDef,
   args: &[Arc<CalcitTypeAnnotation>],
   program_ctx: Option<&PerceusProgram>,
+  strict_open: bool,
   visited_nominals: &mut HashSet<String>,
   visiting_aliases: &mut HashSet<String>,
 ) -> Option<String> {
@@ -195,13 +215,16 @@ fn check_struct_def_ref_safe(
     struct_def.definition_ref.as_deref(),
     Some("calcit.core/JsCallable" | "calcit.core/JsValue" | "calcit.core/ReadableByteStream")
   ) {
-    return Some(format!(
-      "opaque host handle `{}` cannot be stored in `Ref`",
-      struct_def.definition_ref.as_deref().unwrap_or_else(|| struct_def.name.ref_str())
-    ));
+    return strict_open.then(|| {
+      format!(
+        "opaque host handle `{}` cannot be stored in `Ref`",
+        struct_def.definition_ref.as_deref().unwrap_or_else(|| struct_def.name.ref_str())
+      )
+    });
   }
   for arg in args {
-    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+    {
       return Some(reason);
     }
   }
@@ -221,7 +244,9 @@ fn check_struct_def_ref_safe(
     } else {
       field_ty.substitute_type_vars(&bindings)
     };
-    if let Some(reason) = ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+    if let Some(reason) =
+      ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+    {
       return Some(format!("in struct `{def_id}` field: {reason}"));
     }
   }
@@ -232,14 +257,16 @@ fn check_enum_def_ref_safe(
   enum_def: &CalcitEnumDef,
   args: &[Arc<CalcitTypeAnnotation>],
   program_ctx: Option<&PerceusProgram>,
+  strict_open: bool,
   visited_nominals: &mut HashSet<String>,
   visiting_aliases: &mut HashSet<String>,
 ) -> Option<String> {
   if enum_def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum") {
-    return Some("open anonymous enum `AnyEnum` cannot be stored in `Ref`".to_owned());
+    return strict_open.then(|| "open anonymous enum `AnyEnum` cannot be stored in `Ref`".to_owned());
   }
   for arg in args {
-    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+    {
       return Some(reason);
     }
   }
@@ -263,7 +290,9 @@ fn check_enum_def_ref_safe(
       } else {
         pt.substitute_type_vars(&bindings)
       };
-      if let Some(reason) = ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+      if let Some(reason) =
+        ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+      {
         return Some(format!("in enum `{def_id_owned}` variant `:{}`: {reason}", variant.tag.ref_str()));
       }
     }
@@ -274,6 +303,7 @@ fn check_enum_def_ref_safe(
 fn ref_payload_cycle_violation_inner(
   ty: &CalcitTypeAnnotation,
   program_ctx: Option<&PerceusProgram>,
+  strict_open: bool,
   visited_nominals: &mut HashSet<String>,
   visiting_aliases: &mut HashSet<String>,
 ) -> Option<String> {
@@ -290,13 +320,15 @@ fn ref_payload_cycle_violation_inner(
     | CalcitTypeAnnotation::Buffer => None,
 
     CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
-      ref_payload_cycle_violation_inner(inner.as_ref(), program_ctx, visited_nominals, visiting_aliases)
+      ref_payload_cycle_violation_inner(inner.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
     }
-    CalcitTypeAnnotation::Map(k, v) => ref_payload_cycle_violation_inner(k.as_ref(), program_ctx, visited_nominals, visiting_aliases)
-      .or_else(|| ref_payload_cycle_violation_inner(v.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+    CalcitTypeAnnotation::Map(k, v) => {
+      ref_payload_cycle_violation_inner(k.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+        .or_else(|| ref_payload_cycle_violation_inner(v.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases))
+    }
     CalcitTypeAnnotation::Tuple(items) => items
       .iter()
-      .find_map(|item| ref_payload_cycle_violation_inner(item.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+      .find_map(|item| ref_payload_cycle_violation_inner(item.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)),
 
     CalcitTypeAnnotation::TypeSlot(slot_name) => {
       let slot_key = format!("slot:{slot_name}");
@@ -304,40 +336,44 @@ fn ref_payload_cycle_violation_inner(
         return Some(format!("cyclic type slot `{slot_name}`"));
       }
       let res = match resolve_type_slot(slot_name.as_ref()) {
-        Some(resolved) => ref_payload_cycle_violation_inner(resolved.as_ref(), program_ctx, visited_nominals, visiting_aliases),
-        None => Some(format!("unresolved type slot `{slot_name}`")),
+        Some(resolved) => {
+          ref_payload_cycle_violation_inner(resolved.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+        }
+        None => strict_open.then(|| format!("unresolved type slot `{slot_name}`")),
       };
       visiting_aliases.remove(&slot_key);
       res
     }
 
     CalcitTypeAnnotation::Struct(struct_def, args) => {
-      check_struct_def_ref_safe(struct_def, args, program_ctx, visited_nominals, visiting_aliases)
+      check_struct_def_ref_safe(struct_def, args, program_ctx, strict_open, visited_nominals, visiting_aliases)
     }
     CalcitTypeAnnotation::StructValue(struct_def) => {
-      check_struct_def_ref_safe(struct_def, &[], program_ctx, visited_nominals, visiting_aliases)
+      check_struct_def_ref_safe(struct_def, &[], program_ctx, strict_open, visited_nominals, visiting_aliases)
     }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
-      check_enum_def_ref_safe(enum_def, args, program_ctx, visited_nominals, visiting_aliases)
+      check_enum_def_ref_safe(enum_def, args, program_ctx, strict_open, visited_nominals, visiting_aliases)
     }
     CalcitTypeAnnotation::EnumValue(enum_def) => {
-      check_enum_def_ref_safe(enum_def, &[], program_ctx, visited_nominals, visiting_aliases)
+      check_enum_def_ref_safe(enum_def, &[], program_ctx, strict_open, visited_nominals, visiting_aliases)
     }
 
     CalcitTypeAnnotation::TypeRef(name, args) => {
       let stripped = name.trim_start_matches('\'').trim_start_matches(':');
       if matches!(stripped, "Option" | "calcit.core/Option") {
         if args.len() != 1 {
-          return Some("unparameterized `Option` requires an explicit `RefSafe` element type".to_owned());
+          return strict_open.then(|| "unparameterized `Option` requires an explicit `RefSafe` element type".to_owned());
         }
-        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, visited_nominals, visiting_aliases);
+        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases);
       }
       if matches!(stripped, "Result" | "calcit.core/Result") {
         if args.len() != 2 {
-          return Some("unparameterized `Result` requires explicit `RefSafe` `:ok` and `:err` types".to_owned());
+          return strict_open.then(|| "unparameterized `Result` requires explicit `RefSafe` `:ok` and `:err` types".to_owned());
         }
-        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, visited_nominals, visiting_aliases)
-          .or_else(|| ref_payload_cycle_violation_inner(args[1].as_ref(), program_ctx, visited_nominals, visiting_aliases));
+        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+          .or_else(|| {
+            ref_payload_cycle_violation_inner(args[1].as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+          });
       }
       if matches!(stripped, "FsPath" | "calcit.core/FsPath") && args.is_empty() {
         return None;
@@ -351,17 +387,17 @@ fn ref_payload_cycle_violation_inner(
           | "ReadableByteStream"
           | "calcit.core/ReadableByteStream"
       ) {
-        return Some(format!("opaque host handle `{stripped}` cannot be stored in `Ref`"));
+        return strict_open.then(|| format!("opaque host handle `{stripped}` cannot be stored in `Ref`"));
       }
       if CalcitTypeAnnotation::open_family_type(stripped).is_some() {
-        return Some(format!("open family type `{stripped}` cannot be stored in `Ref`"));
+        return strict_open.then(|| format!("open family type `{stripped}` cannot be stored in `Ref`"));
       }
       if let Some(struct_def) = lookup_struct_in_perceus_program(stripped, program_ctx).or_else(|| ty.resolve_to_struct().map(Arc::new))
       {
-        return check_struct_def_ref_safe(&struct_def, args, program_ctx, visited_nominals, visiting_aliases);
+        return check_struct_def_ref_safe(&struct_def, args, program_ctx, strict_open, visited_nominals, visiting_aliases);
       }
       if let Some(enum_def) = lookup_enum_in_perceus_program(stripped, program_ctx).or_else(|| ty.resolve_to_enum().map(Arc::new)) {
-        return check_enum_def_ref_safe(&enum_def, args, program_ctx, visited_nominals, visiting_aliases);
+        return check_enum_def_ref_safe(&enum_def, args, program_ctx, strict_open, visited_nominals, visiting_aliases);
       }
       let arc_ty = Arc::new(ty.clone());
       let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&arc_ty);
@@ -370,28 +406,26 @@ fn ref_payload_cycle_violation_inner(
         if !visiting_aliases.insert(alias_key.clone()) {
           return Some(format!("cyclic type alias `{stripped}`"));
         }
-        let res = ref_payload_cycle_violation_inner(expanded.as_ref(), program_ctx, visited_nominals, visiting_aliases);
+        let res = ref_payload_cycle_violation_inner(expanded.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases);
         visiting_aliases.remove(&alias_key);
         return res;
       }
       if let Some(union_def) = ty.resolve_to_union() {
         let union_key = format!("union:{stripped}");
-        if !visiting_aliases.insert(union_key.clone()) {
-          return Some(format!("cyclic union `{stripped}` inside `Ref`"));
+        if !visited_nominals.insert(union_key) {
+          return None;
         }
-        let res = match union_def.checked_members() {
-          Ok(members) => members
-            .iter()
-            .find_map(|m| ref_payload_cycle_violation_inner(&m.annotation, program_ctx, visited_nominals, visiting_aliases)),
+        return match union_def.checked_members() {
+          Ok(members) => members.iter().find_map(|m| {
+            ref_payload_cycle_violation_inner(&m.annotation, program_ctx, strict_open, visited_nominals, visiting_aliases)
+          }),
           Err(_) => union_def
             .members()
             .iter()
-            .find_map(|m| ref_payload_cycle_violation_inner(m.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+            .find_map(|m| ref_payload_cycle_violation_inner(m.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)),
         };
-        visiting_aliases.remove(&union_key);
-        return res;
       }
-      Some(format!("non-RefSafe or unresolved type `{}`", ty.to_brief_string()))
+      strict_open.then(|| format!("non-RefSafe or unresolved type `{}`", ty.to_brief_string()))
     }
 
     CalcitTypeAnnotation::Ref(_, _) => Some(format!(
@@ -407,12 +441,23 @@ fn ref_payload_cycle_violation_inner(
       "trait object `{}` can erase closures or nested `Ref`s and form reference cycles",
       ty.to_brief_string()
     )),
-    CalcitTypeAnnotation::Dynamic => Some("untyped `Dynamic` can hold closures or nested `Ref`s and form reference cycles".to_owned()),
-    CalcitTypeAnnotation::TypeVar(v) => Some(format!(
-      "unconstrained type parameter `{}` could be instantiated with `Ref`, `Fn`, `Any`, or `DynTrait`",
-      crate::calcit::type_annotation::source_type_variable(v)
-    )),
-    _ => Some(format!("non-RefSafe type `{}`", ty.to_brief_string())),
+    CalcitTypeAnnotation::Dynamic => {
+      strict_open.then(|| "untyped `Dynamic` can hold closures or nested `Ref`s and form reference cycles".to_owned())
+    }
+    CalcitTypeAnnotation::TypeVar(v) => strict_open.then(|| {
+      format!(
+        "unconstrained type parameter `{}` could be instantiated with `Ref`, `Fn`, `Any`, or `DynTrait`",
+        crate::calcit::type_annotation::source_type_variable(v)
+      )
+    }),
+    CalcitTypeAnnotation::Nullable(inner, _) => {
+      if strict_open {
+        Some(format!("non-RefSafe type `{}`", ty.to_brief_string()))
+      } else {
+        ref_payload_cycle_violation_inner(inner.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+      }
+    }
+    _ => strict_open.then(|| format!("non-RefSafe type `{}`", ty.to_brief_string())),
   }
 }
 

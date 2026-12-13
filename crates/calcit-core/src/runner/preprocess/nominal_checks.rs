@@ -437,26 +437,11 @@ pub fn perceus_ref_safe_mode() -> bool {
   PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.get() > 0)
 }
 
-fn contains_direct_nested_ref(ty: &CalcitTypeAnnotation) -> bool {
-  match ty {
-    CalcitTypeAnnotation::Ref(_, _) => true,
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
-      contains_direct_nested_ref(inner.as_ref())
-    }
-    CalcitTypeAnnotation::Map(k, v) => contains_direct_nested_ref(k.as_ref()) || contains_direct_nested_ref(v.as_ref()),
-    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| contains_direct_nested_ref(item.as_ref())),
-    CalcitTypeAnnotation::TypeRef(name, args) => {
-      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
-      matches!(stripped, "Option" | "calcit.core/Option" | "Result" | "calcit.core/Result")
-        && args.iter().any(|arg| contains_direct_nested_ref(arg.as_ref()))
-    }
-    CalcitTypeAnnotation::Enum(def, args) => {
-      matches!(
-        def.definition_ref().map(|r| r.as_ref()),
-        Some("calcit.core/Option" | "calcit.core/Result")
-      ) && args.iter().any(|arg| contains_direct_nested_ref(arg.as_ref()))
-    }
-    _ => false,
+fn check_ref_safe_payload(inner: &CalcitTypeAnnotation, strict_ref_safe: bool) -> Option<String> {
+  if strict_ref_safe {
+    crate::perceus_rc::ref_payload_cycle_violation(inner, None)
+  } else {
+    crate::perceus_rc::ref_payload_cycle_violation_default(inner)
   }
 }
 
@@ -466,20 +451,12 @@ fn check_ref_safe_in_annotation_for_mode(ty: &CalcitTypeAnnotation, strict_ref_s
     if found.is_some() {
       return false;
     }
-    if let CalcitTypeAnnotation::Ref(inner, _) = component {
-      if strict_ref_safe {
-        if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(inner.as_ref(), None) {
-          found = Some((inner.to_brief_string(), reason));
-          return false;
-        }
-      } else if contains_direct_nested_ref(inner.as_ref()) {
-        found = Some((
-          inner.to_brief_string(),
-          format!(
-            "nested mutable reference `{}` can form reference cycles via `reset!`",
-            inner.to_brief_string()
-          ),
-        ));
+    if let CalcitTypeAnnotation::Ref(inner, open_reason) = component {
+      if !strict_ref_safe && open_reason.0.is_some() {
+        return false;
+      }
+      if let Some(reason) = check_ref_safe_payload(inner.as_ref(), strict_ref_safe) {
+        found = Some((inner.to_brief_string(), reason));
         return false;
       }
       false
@@ -530,21 +507,10 @@ fn find_cyclic_ref_in_expr(
       };
       if is_ref_ctor && let Some(arg) = items.get(1) {
         let arg_ty = infer_type_from_expr(arg, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-        if strict_ref_safe {
-          if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(arg_ty.as_ref(), None) {
-            return Some((
-              arg_ty.to_brief_string(),
-              reason,
-              arg.get_location().or_else(|| derive_list_call_expr_location(items)),
-            ));
-          }
-        } else if contains_direct_nested_ref(arg_ty.as_ref()) {
+        if let Some(reason) = check_ref_safe_payload(arg_ty.as_ref(), strict_ref_safe) {
           return Some((
             arg_ty.to_brief_string(),
-            format!(
-              "nested mutable reference `{}` can form reference cycles via `reset!`",
-              arg_ty.to_brief_string()
-            ),
+            reason,
             arg.get_location().or_else(|| derive_list_call_expr_location(items)),
           ));
         }
@@ -676,6 +642,8 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
 
   // 3. Check declared `:schema`.
   let raw_schema = program::lookup_def_schema(ns, def);
+  let declared_has_open_ref = !crate::snapshot::schema_annotation_is_missing(&raw_schema)
+    && matches!(raw_schema.as_ref(), CalcitTypeAnnotation::Ref(_, open_reason) if open_reason.0.is_some());
   if !crate::snapshot::schema_annotation_is_missing(&raw_schema) {
     let declared = resolve_namespace_type_refs_for_body(raw_schema, ns);
     if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(declared.as_ref(), strict_ref_safe) {
@@ -689,29 +657,181 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
     Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _)))
   );
   if is_defref
+    && (strict_ref_safe || !declared_has_open_ref)
     && let Calcit::List(items) = resolved
     && let Some(init_expr) = items.get(2)
   {
     let init_ty = infer_type_from_expr(init_expr, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-    if strict_ref_safe {
-      if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(init_ty.as_ref(), None) {
-        return Err(make_err(init_ty.to_brief_string(), reason, init_expr.get_location()));
-      }
-    } else if contains_direct_nested_ref(init_ty.as_ref()) {
-      return Err(make_err(
-        init_ty.to_brief_string(),
-        format!(
-          "nested mutable reference `{}` can form reference cycles via `reset!`",
-          init_ty.to_brief_string()
-        ),
-        init_expr.get_location(),
-      ));
+    if let Some(reason) = check_ref_safe_payload(init_ty.as_ref(), strict_ref_safe) {
+      return Err(make_err(init_ty.to_brief_string(), reason, init_expr.get_location()));
     }
   }
 
   // 5. Walk lowered expression tree for `(ref ...)`, `hint-fn`, and `assert-type`.
   if let Some((inner_str, reason, loc)) = find_cyclic_ref_in_expr(resolved, ns, scope_types, strict_ref_safe) {
     return Err(make_err(inner_str, reason, loc));
+  }
+
+  Ok(())
+}
+
+fn check_hashable_collection_in_annotation(ty: &CalcitTypeAnnotation) -> Option<(&'static str, String)> {
+  let mut found: Option<(&'static str, String)> = None;
+  ty.walk_components(&mut |component| {
+    if found.is_some() {
+      return false;
+    }
+    match component {
+      CalcitTypeAnnotation::Map(k, _) if super::type_checking::is_non_hashable_function_type(k.as_ref()) => {
+        found = Some(("Map key", k.to_brief_string()));
+        false
+      }
+      CalcitTypeAnnotation::Set(elem) if super::type_checking::is_non_hashable_function_type(elem.as_ref()) => {
+        found = Some(("Set element", elem.to_brief_string()));
+        false
+      }
+      _ => true,
+    }
+  });
+  found
+}
+
+fn find_non_hashable_collection_in_expr(expr: &Calcit, ns: &str) -> Option<(&'static str, String, Option<NodeLocation>)> {
+  match expr {
+    Calcit::List(items) if !items.is_empty() => {
+      if matches!(
+        items.first(),
+        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _))
+      ) {
+        return None;
+      }
+      if let CalcitCallKind::TypedFnHint(sig, _) = items.call_kind() {
+        let fn_ty = CalcitTypeAnnotation::Fn(sig.clone());
+        if let Some((role, key_str)) = check_hashable_collection_in_annotation(&fn_ty) {
+          return Some((
+            role,
+            key_str,
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          ));
+        }
+      }
+      if let Some(Calcit::Syntax(CalcitSyntax::AssertType, _)) = items.first()
+        && let Some(type_form) = items.get(2)
+      {
+        let parsed =
+          resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
+        if let Some((role, key_str)) = check_hashable_collection_in_annotation(parsed.as_ref()) {
+          return Some((role, key_str, type_form.get_location().or_else(|| expr.get_location())));
+        }
+      }
+      for item in items.iter() {
+        if let Some(hit) = find_non_hashable_collection_in_expr(item, ns) {
+          return Some(hit);
+        }
+      }
+      None
+    }
+    Calcit::Fn { info, .. } => {
+      for arg_ty in info.arg_types.iter() {
+        if let Some((role, key_str)) = check_hashable_collection_in_annotation(arg_ty.as_ref()) {
+          return Some((role, key_str, expr.get_location()));
+        }
+      }
+      if let Some((role, key_str)) = check_hashable_collection_in_annotation(info.return_type.as_ref()) {
+        return Some((role, key_str, expr.get_location()));
+      }
+      for body_item in &info.body {
+        if let Some(hit) = find_non_hashable_collection_in_expr(body_item, ns) {
+          return Some(hit);
+        }
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+/// Statically reject function-valued (`Fn`/`AnyFn`) `Map` keys and `Set` elements
+/// in definition schemas, nominal declarations, `deftype`, `hint-fn`, and `assert-type`.
+pub(super) fn reject_non_hashable_collection_types_in_definition(
+  ns: &str,
+  def: &str,
+  source: &Calcit,
+  resolved: &Calcit,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if is_core_or_replay_ns(ns) {
+    return Ok(());
+  }
+  let is_macro = matches!(
+    source,
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro")
+  );
+  if is_macro {
+    return Ok(());
+  }
+
+  let def_location = Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
+  let make_err = |role: &'static str, key_str: String, loc: Option<NodeLocation>| {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "function-valued type `{key_str}` cannot be used as a {role} in `{ns}/{def}` because functions do not implement structural `Eq`/`Hash`; use a hashable key (e.g. `Tag`, `String`, `Number`, or nominal `Struct`/`Enum`) instead"
+      ),
+      "E_NON_HASHABLE_KEY",
+      call_stack,
+      loc.or_else(|| def_location.clone()),
+    )
+  };
+
+  let is_deftype = matches!(
+    source,
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "deftype")
+  );
+  if is_deftype {
+    if let Calcit::List(items) = resolved
+      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+      && let Some(type_form) = items.get(1)
+    {
+      let parsed =
+        resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
+      if let Some((role, key_str)) = check_hashable_collection_in_annotation(parsed.as_ref()) {
+        return Err(make_err(role, key_str, type_form.get_location()));
+      }
+    }
+    return Ok(());
+  }
+
+  let self_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![]));
+  if let Some(struct_def) = self_ref.resolve_to_struct() {
+    for field_ty in struct_def.field_types.iter() {
+      if let Some((role, key_str)) = check_hashable_collection_in_annotation(field_ty.as_ref()) {
+        return Err(make_err(role, key_str, None));
+      }
+    }
+    return Ok(());
+  }
+  if let Some(enum_def) = self_ref.resolve_to_enum() {
+    for variant in enum_def.variants() {
+      for pt in variant.payload_types() {
+        if let Some((role, key_str)) = check_hashable_collection_in_annotation(pt.as_ref()) {
+          return Err(make_err(role, key_str, None));
+        }
+      }
+    }
+    return Ok(());
+  }
+
+  let raw_schema = program::lookup_def_schema(ns, def);
+  if !crate::snapshot::schema_annotation_is_missing(&raw_schema) {
+    let declared = resolve_namespace_type_refs_for_body(raw_schema, ns);
+    if let Some((role, key_str)) = check_hashable_collection_in_annotation(declared.as_ref()) {
+      return Err(make_err(role, key_str, None));
+    }
+  }
+
+  if let Some((role, key_str, loc)) = find_non_hashable_collection_in_expr(resolved, ns) {
+    return Err(make_err(role, key_str, loc));
   }
 
   Ok(())

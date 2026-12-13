@@ -1202,6 +1202,113 @@ fn check_host_value_identity(
   }
 }
 
+/// Returns `true` when `ty` is statically known to be function-valued (or a
+/// container/wrapper directly holding a function), which has no structural
+/// `Eq`/`Hash` implementation and cannot serve as a `Map` key or `Set` element.
+pub(super) fn is_non_hashable_function_type(ty: &CalcitTypeAnnotation) -> bool {
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(ty.clone()));
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Macro(_) => true,
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      if matches!(stripped, "AnyFn" | "calcit.core/AnyFn" | "Fn" | "calcit.core/Fn") {
+        return true;
+      }
+      if matches!(stripped, "Option" | "calcit.core/Option" | "Result" | "calcit.core/Result") {
+        return args.iter().any(|arg| is_non_hashable_function_type(arg.as_ref()));
+      }
+      false
+    }
+    CalcitTypeAnnotation::Enum(def, args)
+      if matches!(
+        def.definition_ref().map(|r| r.as_ref()),
+        Some("calcit.core/Option" | "calcit.core/Result")
+      ) =>
+    {
+      args.iter().any(|arg| is_non_hashable_function_type(arg.as_ref()))
+    }
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
+      is_non_hashable_function_type(inner.as_ref())
+    }
+    CalcitTypeAnnotation::Map(k, v) => is_non_hashable_function_type(k.as_ref()) || is_non_hashable_function_type(v.as_ref()),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| is_non_hashable_function_type(item.as_ref())),
+    _ => false,
+  }
+}
+
+/// Reject function-valued (`Fn` / `AnyFn`) arguments in `Map` key and `Set`
+/// element positions statically during preprocessing so they never reach late
+/// WASM lowering or rely on backend-divergent closure identity hashing.
+fn check_hashable_collection_keys(
+  head_name: &str,
+  args: &CalcitList,
+  positions: &[(usize, ValueIdentityRole)],
+  scope_types: &ScopeTypes,
+  call: &CallTypeCheckInfo<'_>,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+) {
+  let CallTypeCheckInfo { file_ns, def_name, .. } = *call;
+  if super::is_core_or_replay_ns(file_ns) {
+    return;
+  }
+  for &(idx, role) in positions {
+    if matches!(role, ValueIdentityRole::Equality) {
+      continue;
+    }
+    let Some(arg) = args.get(idx) else { continue };
+    let Some(actual_type) = resolve_type_value(arg, scope_types) else {
+      continue;
+    };
+    if !is_non_hashable_function_type(actual_type.as_ref()) {
+      continue;
+    }
+    let position = match role {
+      ValueIdentityRole::SetMember => format!("hashes arg {} as a Set element", idx + 1),
+      ValueIdentityRole::MapKey => format!("hashes arg {} as a Map key", idx + 1),
+      ValueIdentityRole::Equality => unreachable!("Equality skipped above"),
+    };
+    let warning_location = arg.get_location().or_else(|| call.call_location.clone());
+    gen_check_warning_code_at(
+      format!(
+        "[Error] `{head_name}` {position}, but `{}` is function-valued and does not implement structural `Eq`/`Hash`; use a hashable key (e.g. `Tag`, `String`, `Number`, or nominal `Struct`/`Enum`) instead, at {file_ns}/{def_name}",
+        diagnostic_type_string(actual_type.as_ref()),
+      ),
+      "E_NON_HASHABLE_KEY",
+      file_ns,
+      warning_location,
+      check_warnings,
+    );
+  }
+}
+
+fn receiver_collection_value_identity_positions(
+  op_name: &str,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+) -> Vec<(usize, ValueIdentityRole)> {
+  use ValueIdentityRole::*;
+  let Some(receiver) = args.first() else {
+    return vec![];
+  };
+  let Some(receiver_ty) = resolve_type_value(receiver, scope_types) else {
+    return vec![];
+  };
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_ty);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Map(_, _) => match op_name {
+      "assoc" => (1..args.len()).step_by(2).map(|idx| (idx, MapKey)).collect(),
+      "dissoc" => (1..args.len()).map(|idx| (idx, MapKey)).collect(),
+      "get" | "contains?" if args.len() >= 2 => vec![(1, MapKey)],
+      _ => vec![],
+    },
+    CalcitTypeAnnotation::Set(_) => match op_name {
+      "include" | "exclude" | "includes?" => (1..args.len()).map(|idx| (idx, SetMember)).collect(),
+      _ => vec![],
+    },
+    _ => vec![],
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public check functions
 // ---------------------------------------------------------------------------
@@ -1380,18 +1487,14 @@ pub(crate) fn check_proc_arg_types(
     );
   }
 
-  check_host_value_identity(
-    proc.as_ref(),
-    args,
-    &proc_value_identity_positions(proc, actual_count),
-    scope_types,
-    &CallTypeCheckInfo {
-      file_ns,
-      def_name,
-      call_location: call_location.clone(),
-    },
-    check_warnings,
-  );
+  let identity_positions = proc_value_identity_positions(proc, actual_count);
+  let call_info = CallTypeCheckInfo {
+    file_ns,
+    def_name,
+    call_location: call_location.clone(),
+  };
+  check_host_value_identity(proc.as_ref(), args, &identity_positions, scope_types, &call_info, check_warnings);
+  check_hashable_collection_keys(proc.as_ref(), args, &identity_positions, scope_types, &call_info, check_warnings);
 
   if matches!(
     proc,
@@ -1597,6 +1700,23 @@ pub(crate) fn check_core_fn_arg_types(
       &head_name,
       args,
       &positions,
+      scope_types,
+      &CallTypeCheckInfo {
+        file_ns,
+        def_name,
+        call_location: call_location.clone(),
+      },
+      check_warnings,
+    );
+  }
+
+  let core_collection_positions = receiver_collection_value_identity_positions(fn_info.name.as_ref(), args, scope_types);
+  if !core_collection_positions.is_empty() {
+    let head_name = format!("calcit.core/{}", fn_info.name);
+    check_hashable_collection_keys(
+      &head_name,
+      args,
+      &core_collection_positions,
       scope_types,
       &CallTypeCheckInfo {
         file_ns,
@@ -1969,6 +2089,13 @@ pub(super) fn check_method_call_arg_types_with_declared(
       check_warnings,
     );
     return;
+  }
+  if let Calcit::Method(method_name, calcit::MethodKind::Invoke(_)) = head {
+    let positions = receiver_collection_value_identity_positions(method_name.as_ref(), args, scope_types);
+    if !positions.is_empty() {
+      let head_name = format!(".{method_name}");
+      check_hashable_collection_keys(&head_name, args, &positions, scope_types, call_info, check_warnings);
+    }
   }
   let expected_types = expected_types_with_rest(&signature.arg_types, signature.rest_type.as_ref());
   check_arg_types_loop_with_declared(

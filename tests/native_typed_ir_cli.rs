@@ -434,3 +434,378 @@ fn strict_typed_ir_eval_executes_static_core_expression() {
   );
   assert_eq!(parse_took_f64(&stdout, &stderr), 42.0);
 }
+
+#[test]
+fn native_strict_typed_ir_optimized_execution_matches_js_and_wasm() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("calcit.cirru");
+
+  // Exercises pure helper inlining, constant arithmetic folding, dead-let elimination,
+  // and constant-condition branch folding through `optimize_typed_program`.
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |native-typed-ir-opt-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.opt/main!) (:mode :native) (:reload-fn 'demo.opt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.opt
+    %{} 'FileEntry
+      :defs $ {}
+        'scale $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn scale (n)
+            &+ (&* n 3) (&+ 1 2)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'compute $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn compute (x)
+            let
+                unused $ &+ 100 200
+                flag $ &= 2 (&+ 1 1)
+                base $ if flag (scale x) 0
+              &+ base (&* 2 5)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'run $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export run ()
+            compute 10
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                result $ compute 10
+              println result
+              , result
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.opt
+"#,
+  );
+
+  let (ok_flag, stdout_flag, stderr_flag) = run_native_strict_cli(&home, &snapshot, false);
+  assert!(
+    ok_flag,
+    "native --strict-typed-ir failed on optimized program:\nstdout:\n{stdout_flag}\nstderr:\n{stderr_flag}"
+  );
+  let native_flag_val = parse_took_f64(&stdout_flag, &stderr_flag);
+  assert_eq!(native_flag_val, 43.0);
+
+  let (ok_env, stdout_env, stderr_env) = run_native_strict_cli(&home, &snapshot, true);
+  assert!(
+    ok_env,
+    "native CALCIT_NATIVE_TYPED_IR=1 failed on optimized program:\nstdout:\n{stdout_env}\nstderr:\n{stderr_env}"
+  );
+  assert_eq!(parse_took_f64(&stdout_env, &stderr_env), 43.0);
+
+  let js_out = tmp.path().join("js-out");
+  let (js_ok, js_stdout, js_stderr, js_val) = run_typed_js(&home, &snapshot, &js_out);
+  assert!(
+    js_ok,
+    "calcit js failed on optimized parity snapshot:\nstdout:\n{js_stdout}\nstderr:\n{js_stderr}"
+  );
+  assert_eq!(js_val, Some(43.0));
+
+  let wasm_out = tmp.path().join("wasm-out");
+  let (wasm_ok, wasm_stdout, wasm_stderr, wasm_val) = run_wasm_module(&home, &snapshot, &wasm_out);
+  assert!(
+    wasm_ok,
+    "calcit wasm failed on optimized parity snapshot:\nstdout:\n{wasm_stdout}\nstderr:\n{wasm_stderr}"
+  );
+  assert_eq!(wasm_val, Some(43.0));
+}
+
+#[test]
+fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+
+  let cases = [
+    (
+      "ref-fn-schema",
+      r#"'*cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *cb (fn (x) (hint-fn $ Fn Number (-> Number)) x)
+          :examples $ []
+          :schema $ quote $ Ref (Fn Number (-> Number))"#,
+    ),
+    (
+      "ref-any-schema",
+      r#"'*erased $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *erased (any:box 1)
+          :examples $ []
+          :schema $ quote $ Ref Any"#,
+    ),
+    (
+      "local-ref-fn",
+      r#"'mk $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk ()
+            let
+                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                r $ ref f
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)"#,
+    ),
+    (
+      "struct-with-fn-in-ref",
+      r#"'CbHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct CbHolder (:cb (Fn Number (-> Number)))
+          :examples $ []
+          :schema $ quote StructDef
+        'take $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn take (r) 0
+          :examples $ []
+          :schema $ quote $ Fn (Ref CbHolder) (-> Number)"#,
+    ),
+  ];
+
+  for (label, bad_def) in cases {
+    let snapshot = tmp.path().join(format!("refsafe_{label}.cirru"));
+    write_snapshot(
+      &snapshot,
+      &format!(
+        r#"{{}} (:package |refsafe-default-{label})
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.rs/main!) (:mode :native) (:reload-fn 'demo.rs/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.rs
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        {bad_def}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rs
+"#
+      ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("HOME", &home)
+      .env("NO_COLOR", "1")
+      .env("CALCIT_PROOF_AUDIT", "0")
+      .args(["--tips-level", "none", "--check-only", "--all-defs"])
+      .arg(&snapshot)
+      .output()
+      .expect("run calcit --check-only");
+    let combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "default --check-only must reject `{label}`:\n{combined}");
+    assert!(
+      combined.contains("E_REF_CYCLE_UNSAFE"),
+      "expected E_REF_CYCLE_UNSAFE on `{label}`, got:\n{combined}"
+    );
+  }
+}
+
+#[test]
+fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+
+  let cases = [
+    (
+      "map-literal-fn-key",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad ()
+            let
+                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                m $ {} (f 1)
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    ),
+    (
+      "map-assoc-fn-key",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad ()
+            let
+                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                m $ &map:assoc ({}) f 1
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    ),
+    (
+      "set-literal-fn-elem",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad ()
+            let
+                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                s $ #{} f
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    ),
+    (
+      "set-include-fn-elem",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad ()
+            let
+                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                s $ &include (#{}) f
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    ),
+    (
+      "map-schema-fn-key",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad (m) 0
+          :examples $ []
+          :schema $ quote $ Fn (Map (Fn Number (-> Number)) Number) (-> Number)"#,
+    ),
+    (
+      "set-schema-anyfn-elem",
+      r#"'bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad (s) 0
+          :examples $ []
+          :schema $ quote $ Fn (Set AnyFn) (-> Number) (:open :reflect)"#,
+    ),
+  ];
+
+  for (label, bad_def) in cases {
+    let snapshot = tmp.path().join(format!("nonhash_{label}.cirru"));
+    write_snapshot(
+      &snapshot,
+      &format!(
+        r#"{{}} (:package |nonhash-{label})
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.nh/main!) (:mode :native) (:reload-fn 'demo.nh/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.nh
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        {bad_def}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nh
+"#
+      ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("HOME", &home)
+      .env("NO_COLOR", "1")
+      .env("CALCIT_PROOF_AUDIT", "0")
+      .args(["--tips-level", "none", "--check-only", "--all-defs"])
+      .arg(&snapshot)
+      .output()
+      .expect("run calcit --check-only");
+    let combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "preprocessing must reject `{label}`:\n{combined}");
+    assert!(
+      combined.contains("E_NON_HASHABLE_KEY"),
+      "expected E_NON_HASHABLE_KEY on `{label}`, got:\n{combined}"
+    );
+  }
+}
+
+#[test]
+fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("deprecated_warts.cirru");
+
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |deprecated-warts)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.warts/main!) (:mode :native) (:reload-fn 'demo.warts/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.warts
+    %{} 'FileEntry
+      :defs $ {}
+        '*cache $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *cache $ {}
+          :examples $ []
+          :schema $ quote $ Ref Dynamic (:open :cache)
+        'use-watch! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-watch! (r)
+            add-watch! r :k $ fn (curr prev)
+              hint-fn $ Fn Number Number (-> Unit)
+              , &unit
+            remove-watch! r :k
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) (-> Unit) (:features :state)
+        'use-local-struct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-local-struct ()
+            let
+                LocalPoint $ defstruct LocalPoint (:x Number)
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'use-map-shorthand $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-map-shorthand (m)
+            let
+                _ m.:a
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.warts
+"#,
+  );
+
+  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", "--check-only", "--all-defs", "--format", "json"])
+    .arg(&snapshot)
+    .output()
+    .expect("run calcit --check-only --format json");
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    output.status.success(),
+    "deprecated legacy dynamic warts must remain non-blocking in default mode:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  assert!(
+    stdout.contains("W_DEPRECATED_LEGACY_DYNAMIC"),
+    "expected W_DEPRECATED_LEGACY_DYNAMIC in JSON check output:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("(:open :cache)") && stdout.contains("RefSafe"),
+    "expected (:open :cache) on Ref -> RefSafe recommendation in:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("add-watch!") && stdout.contains("Perceus RC"),
+    "expected add-watch! Perceus RC warning in:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("local non-top-level `defstruct`"),
+    "expected local defstruct warning in:\n{stdout}"
+  );
+  assert!(
+    stdout.contains("postfix `.:a` map-key shorthand") && stdout.contains(".get m :a"),
+    "expected postfix .:a map-key shorthand warning in:\n{stdout}"
+  );
+}
