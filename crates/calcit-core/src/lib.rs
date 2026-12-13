@@ -12,6 +12,7 @@ pub mod project_state;
 pub mod runner;
 pub mod snapshot;
 pub mod typed_ir;
+pub mod typed_ir_eval;
 pub mod typed_ir_lint;
 pub mod typed_ir_opt;
 pub mod util;
@@ -436,6 +437,16 @@ pub fn run_program_with_docs(init_ns: Arc<str>, init_def: Arc<str>, params: &[Ca
       hint: None,
       provenance: Box::default(),
     });
+  }
+
+  if typed_ir_eval::native_typed_ir_mode_enabled() {
+    return match typed_ir_eval::run_verified_native_typed_ir(&init_ns, &init_def, params) {
+      Ok(v) => Ok(v),
+      Err(failure) => {
+        call_stack::display_stack_with_docs(&failure.msg, &failure.stack, failure.location.as_ref(), failure.hint.as_deref())?;
+        Err(failure)
+      }
+    };
   }
 
   match runner::evaluate_symbol_from_program(&init_def, &init_ns, None, &CallStackList::default()) {

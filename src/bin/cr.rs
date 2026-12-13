@@ -1803,6 +1803,12 @@ fn run_cli() -> Result<(), String> {
   }
 
   if cli_args.check_only && cli_args.incremental {
+    if cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+      return Err(
+        "`--check-only --incremental` cannot be combined with `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1`; run `calcit --check-only --strict-typed-ir` instead."
+          .to_owned(),
+      );
+    }
     let (mut snapshot, input_cache, project_namespaces) =
       analysis_cache::load_snapshot_for_incremental_analysis(&cli_args.input, cli_args.entry.as_deref())?;
     input_cache.ensure_complete()?;
@@ -2302,8 +2308,16 @@ fn run_cli() -> Result<(), String> {
   }
 
   let _static_core = (check_only && cli_args.static_core).then(runner::preprocess::StaticCoreModeGuard::enabled);
+  let _native_typed_ir = (cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled())
+    .then(|| calcit::typed_ir_eval::NativeTypedIrGuard::enabled_with_eval_wrapper(is_eval_mode));
 
   let task = if check_only && public_check_scope {
+    if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+      return Err(
+        "`--check-only --ns` cannot be combined with `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1`; use `calcit --check-only --strict-typed-ir` for entry verification or `calcit analyze typed-ir --strict --ns <ns>` for namespace-wide Typed Core verification."
+          .to_owned(),
+      );
+    }
     let options = cli_args::CheckPublicCommand {
       ns: cli_args.ns.clone(),
       format: cli_args.format.clone(),
@@ -2314,6 +2328,12 @@ fn run_cli() -> Result<(), String> {
     run_public_check(&options, &snapshot, &project_namespaces)
   } else if check_only {
     if cli_args.keep_going || cli_args.all_defs {
+      if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+        return Err(
+          "`--check-only --keep-going` / `--all-defs` cannot be combined with `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1`; use `calcit --check-only --strict-typed-ir` or `calcit analyze typed-ir --strict`."
+            .to_owned(),
+        );
+      }
       let all_defs_scope = cli_args
         .all_defs
         .then(|| strict_check::AllDefsScope::from_snapshot(&snapshot, &project_namespaces, &entries))
@@ -2327,6 +2347,8 @@ fn run_cli() -> Result<(), String> {
       )
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
       run_js_check_only(&entries).inspect(|_| print_open_family_summary())
+    } else if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+      run_strict_typed_ir_check_only(&entries).inspect(|_| print_open_family_summary())
     } else {
       // Only the plain check-only report carries the open-type summary.
       run_check_only(&entries).inspect(|_| print_open_family_summary())
@@ -3668,6 +3690,16 @@ fn print_check_passed_banner(started_time: Instant) {
     "✓ Check passed".green().bold(),
     format!("({}ms)", duration.as_micros() as f64 / 1000.0).dimmed()
   );
+}
+
+fn run_strict_typed_ir_check_only(entries: &ProgramEntries) -> Result<(), String> {
+  let started_time = check_entries_before_banner(entries, true, true)?;
+  calcit::typed_ir_eval::lower_and_verify_native_entry(&entries.init_ns, &entries.init_def).map_err(|err| err.headline())?;
+  if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
+    calcit::typed_ir_eval::lower_and_verify_native_entry(&entries.reload_ns, &entries.reload_def).map_err(|err| err.headline())?;
+  }
+  print_check_passed_banner(started_time);
+  Ok(())
 }
 
 fn run_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
