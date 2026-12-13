@@ -1162,7 +1162,11 @@ where
       {
         return false;
       }
-      if (export_all_entry_ns && is_entry_ns) || def_name.contains(":impl-") {
+      if (export_all_entry_ns && is_entry_ns)
+        || def_name.contains(":impl-")
+        || def_name.starts_with("&calcit:test:")
+        || def_name.as_ref() == "&calcit:check-examples"
+      {
         return true;
       }
       let fqn = format!("{ns}/{def_name}");
