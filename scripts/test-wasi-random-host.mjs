@@ -81,7 +81,11 @@ memory = instance.exports.memory;
 instance.exports._start();
 
 assert.equal(stdout, "secure-random-fixed: ok\n");
-assert.equal(view().getFloat64(randomDataPtr - 8, true), 4);
+const isPerceus = "__perceus_live_allocs" in instance.exports;
+assert.equal(
+  isPerceus ? view().getUint32(randomDataPtr - 4, true) : view().getFloat64(randomDataPtr - 8, true),
+  4,
+);
 assert.deepEqual(Array.from(bytes().subarray(randomDataPtr, randomDataPtr + 4)), [0, 127, 128, 255]);
 
 const failingWasi = { ...wasi, random_get: () => 5 };

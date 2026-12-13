@@ -37,7 +37,7 @@ try {
   const component = join(temp, "component");
   const preview1 = run(binary, [...entry, "wasi", "--boundary", "native", "--emit-path", join(temp, "preview1")]);
   assert.notEqual(preview1.status, 0);
-  assert.match(preview1.stderr, /read-stdin-text requires.*--boundary component/);
+  assert.match(preview1.stderr, /`?read-stdin-text`? requires.*--boundary component/);
   calcit(...entry, "wasi", "--boundary", "component", "--emit-path", component);
   const wasmArgs = ["run", "-S", "p3", "-W", "component-model-async-stackful=y", "-W", "component-model-more-async-builtins=y"];
   // A trap during argument evaluation must happen before the logger writes.

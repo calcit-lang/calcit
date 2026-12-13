@@ -24,6 +24,7 @@ fn run_calcit(home: &Path, args: &[&str]) -> Output {
     .current_dir(repo_root())
     .env("HOME", home)
     .env("NO_COLOR", "1")
+    .env_remove("CALCIT_LEGACY_WASM")
     .args(["--tips-level", "none"])
     .args(args)
     .output()
@@ -612,7 +613,9 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   assert_eq!(String::from_utf8_lossy(&run_manifest.stdout).trim(), "Manifest-written");
   let written_edn = fs::read_to_string(ws_dir.join("output.cirru")).unwrap();
   assert!(
-    written_edn.contains("(:name |prod-网关😀)") && written_edn.contains("(:enabled true)") && written_edn.contains("(:revision 7)"),
+    written_edn.contains("(:name \"|prod-网关😀\")")
+      && written_edn.contains("(:enabled true)")
+      && written_edn.contains("(:revision 7)"),
     "unexpected formatted manifest EDN: {written_edn:?}"
   );
 
@@ -2360,5 +2363,576 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
       .imports(&engine)
       .any(|(name, _)| name.starts_with("wasi:http/outgoing-handler")),
     "unreferenced `calcit:http/upstream@0.1.0` must not pull `wasi:http/outgoing-handler` into the emitted Component"
+  );
+}
+
+#[test]
+fn default_wasm_and_wasi_emit_perceus_and_honor_legacy_wasm_escape_hatch() {
+  let home = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let snap = work.path().join("default_perceus.cirru");
+  fs::write(
+    &snap,
+    r#"{} (:package |app)
+  :about "|Verify Perceus RC is the default WASM/WASI backend and --legacy-wasm falls back cleanly."
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'add2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export add2 (a b) (+ a b)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .unwrap();
+
+  let engine = Engine::default();
+
+  // 1. Default `calcit wasm` (no `--perceus` flag) emits Perceus RC module (`__perceus_live_allocs`, no `__arena_base`).
+  let default_wasm = work.path().join("default.wasm");
+  let out_default = run_calcit(home.path(), &["wasm", snap.to_str().unwrap(), "-o", default_wasm.to_str().unwrap()]);
+  assert!(out_default.status.success(), "{}", String::from_utf8_lossy(&out_default.stderr));
+  let mod_default = Module::from_file(&engine, &default_wasm).expect("valid default Perceus WASM");
+  let default_exports: HashSet<String> = mod_default.exports().map(|e| e.name().to_owned()).collect();
+  assert!(
+    default_exports.contains("__perceus_live_allocs"),
+    "default `calcit wasm` must emit Perceus RC exports, got {default_exports:?}"
+  );
+  assert!(
+    !default_exports.contains("__arena_base"),
+    "default `calcit wasm` must not emit legacy arena globals, got {default_exports:?}"
+  );
+
+  // 2. `--perceus` remains a byte-identical compatibility alias.
+  let alias_wasm = work.path().join("alias.wasm");
+  let out_alias = run_calcit(
+    home.path(),
+    &["wasm", "--perceus", snap.to_str().unwrap(), "-o", alias_wasm.to_str().unwrap()],
+  );
+  assert!(out_alias.status.success(), "{}", String::from_utf8_lossy(&out_alias.stderr));
+  assert_eq!(
+    fs::read(&default_wasm).unwrap(),
+    fs::read(&alias_wasm).unwrap(),
+    "`calcit wasm` and `calcit wasm --perceus` must emit identical Perceus binaries"
+  );
+
+  // 3. `--legacy-wasm` routes to the transitional legacy backend (`__arena_base`).
+  let legacy_dir = work.path().join("legacy-out");
+  fs::create_dir_all(&legacy_dir).unwrap();
+  let out_legacy = run_calcit(
+    home.path(),
+    &[
+      "wasm",
+      "--legacy-wasm",
+      snap.to_str().unwrap(),
+      "--emit-path",
+      legacy_dir.to_str().unwrap(),
+    ],
+  );
+  assert!(out_legacy.status.success(), "{}", String::from_utf8_lossy(&out_legacy.stderr));
+  let mod_legacy = Module::from_file(&engine, legacy_dir.join("program.wasm")).expect("valid legacy WASM");
+  let legacy_exports: HashSet<String> = mod_legacy.exports().map(|e| e.name().to_owned()).collect();
+  assert!(
+    legacy_exports.contains("__arena_base"),
+    "`calcit wasm --legacy-wasm` must route to legacy bump-arena backend, got {legacy_exports:?}"
+  );
+
+  // 4. Combining `--perceus` and `--legacy-wasm` is rejected explicitly.
+  let out_conflict = run_calcit(
+    home.path(),
+    &["wasm", "--perceus", "--legacy-wasm", snap.to_str().unwrap(), "--check-only"],
+  );
+  assert!(!out_conflict.status.success(), "`--perceus --legacy-wasm` must fail");
+  assert!(
+    String::from_utf8_lossy(&out_conflict.stderr).contains("cannot combine `--perceus` with `--legacy-wasm`"),
+    "unexpected conflict diagnostic: {}",
+    String::from_utf8_lossy(&out_conflict.stderr)
+  );
+
+  // 5. Default `calcit wasi` (no `--perceus` flag) emits a valid WASI 0.3.1 Component via Perceus RC.
+  let wasi_default = work.path().join("wasi_default.wasm");
+  let out_wasi_default = run_calcit(
+    home.path(),
+    &["wasi", "examples/wasi-command/calcit.cirru", "-o", wasi_default.to_str().unwrap()],
+  );
+  assert!(
+    out_wasi_default.status.success(),
+    "{}",
+    String::from_utf8_lossy(&out_wasi_default.stderr)
+  );
+  let wasi_alias = work.path().join("wasi_alias.wasm");
+  let out_wasi_alias = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--perceus",
+      "examples/wasi-command/calcit.cirru",
+      "-o",
+      wasi_alias.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    out_wasi_alias.status.success(),
+    "{}",
+    String::from_utf8_lossy(&out_wasi_alias.stderr)
+  );
+  assert_eq!(
+    fs::read(&wasi_default).unwrap(),
+    fs::read(&wasi_alias).unwrap(),
+    "`calcit wasi` and `calcit wasi --perceus` must emit identical Perceus WASI Components"
+  );
+}
+
+#[test]
+fn preview1_wasi_default_perceus_executes_env_args_fs_edn_and_number_fits_zero_leaks() {
+  #[derive(Default)]
+  struct MockP1Host {
+    args: Vec<String>,
+    envs: Vec<String>,
+    files: HashMap<String, Vec<u8>>,
+    open_files: HashMap<i32, (String, bool, usize)>,
+    next_fd: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    exit_code: Option<i32>,
+    partial_io: bool,
+  }
+
+  fn run_p1_module(wasm_path: &Path, mut host: MockP1Host) -> (MockP1Host, i32) {
+    host.next_fd = 5;
+    let engine = Engine::default();
+    let module = Module::from_file(&engine, wasm_path).expect("compile Preview 1 WASM");
+    let mut linker = Linker::<MockP1Host>::new(&engine);
+
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "args_sizes_get",
+        |mut c: Caller<'_, MockP1Host>, argc_ptr: i32, size_ptr: i32| -> i32 {
+          let count = c.data().args.len() as u32;
+          let size: u32 = c.data().args.iter().map(|s| s.len() as u32 + 1).sum();
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[argc_ptr as usize..argc_ptr as usize + 4].copy_from_slice(&count.to_le_bytes());
+          mem.data_mut(&mut c)[size_ptr as usize..size_ptr as usize + 4].copy_from_slice(&size.to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "args_get",
+        |mut c: Caller<'_, MockP1Host>, argv_ptr: i32, buf_ptr: i32| -> i32 {
+          let args = c.data().args.clone();
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          let mut cur = buf_ptr as u32;
+          for (i, a) in args.iter().enumerate() {
+            let slot = argv_ptr as usize + i * 4;
+            mem.data_mut(&mut c)[slot..slot + 4].copy_from_slice(&cur.to_le_bytes());
+            let bytes = a.as_bytes();
+            mem.data_mut(&mut c)[cur as usize..cur as usize + bytes.len()].copy_from_slice(bytes);
+            mem.data_mut(&mut c)[cur as usize + bytes.len()] = 0;
+            cur += bytes.len() as u32 + 1;
+          }
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "environ_sizes_get",
+        |mut c: Caller<'_, MockP1Host>, cnt_ptr: i32, size_ptr: i32| -> i32 {
+          let count = c.data().envs.len() as u32;
+          let size: u32 = c.data().envs.iter().map(|s| s.len() as u32 + 1).sum();
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[cnt_ptr as usize..cnt_ptr as usize + 4].copy_from_slice(&count.to_le_bytes());
+          mem.data_mut(&mut c)[size_ptr as usize..size_ptr as usize + 4].copy_from_slice(&size.to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "environ_get",
+        |mut c: Caller<'_, MockP1Host>, env_ptr: i32, buf_ptr: i32| -> i32 {
+          let envs = c.data().envs.clone();
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          let mut cur = buf_ptr as u32;
+          for (i, e) in envs.iter().enumerate() {
+            let slot = env_ptr as usize + i * 4;
+            mem.data_mut(&mut c)[slot..slot + 4].copy_from_slice(&cur.to_le_bytes());
+            let bytes = e.as_bytes();
+            mem.data_mut(&mut c)[cur as usize..cur as usize + bytes.len()].copy_from_slice(bytes);
+            mem.data_mut(&mut c)[cur as usize + bytes.len()] = 0;
+            cur += bytes.len() as u32 + 1;
+          }
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_prestat_get",
+        |mut c: Caller<'_, MockP1Host>, fd: i32, ptr: i32| -> i32 {
+          if fd != 3 {
+            return 8;
+          }
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[ptr as usize] = 0;
+          mem.data_mut(&mut c)[ptr as usize + 4..ptr as usize + 8].copy_from_slice(&(b"/workspace".len() as u32).to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_prestat_dir_name",
+        |mut c: Caller<'_, MockP1Host>, fd: i32, ptr: i32, len: i32| -> i32 {
+          assert_eq!(fd, 3);
+          let name = b"/workspace";
+          assert_eq!(len as usize, name.len());
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[ptr as usize..ptr as usize + name.len()].copy_from_slice(name);
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "path_open",
+        |mut c: Caller<'_, MockP1Host>,
+         fd: i32,
+         _dirflags: i32,
+         p_ptr: i32,
+         p_len: i32,
+         oflags: i32,
+         _rb: i64,
+         _ri: i64,
+         _ff: i32,
+         out_ptr: i32|
+         -> i32 {
+          if fd != 3 {
+            return 8;
+          }
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          let rel = std::str::from_utf8(&mem.data(&c)[p_ptr as usize..(p_ptr + p_len) as usize])
+            .unwrap()
+            .to_owned();
+          let write_mode = oflags == 9;
+          if write_mode {
+            c.data_mut().files.insert(rel.clone(), Vec::new());
+          } else if !c.data().files.contains_key(&rel) {
+            return 44;
+          }
+          let new_fd = c.data().next_fd;
+          c.data_mut().next_fd += 1;
+          c.data_mut().open_files.insert(new_fd, (rel, write_mode, 0));
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[out_ptr as usize..out_ptr as usize + 4].copy_from_slice(&(new_fd as u32).to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_filestat_get",
+        |mut c: Caller<'_, MockP1Host>, fd: i32, stat_ptr: i32| -> i32 {
+          let Some((path, _, _)) = c.data().open_files.get(&fd).cloned() else {
+            return 8;
+          };
+          let sz = c.data().files.get(&path).map_or(0, Vec::len) as u64;
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          assert_eq!(stat_ptr % 8, 0);
+          mem.data_mut(&mut c)[stat_ptr as usize..stat_ptr as usize + 64].fill(0);
+          mem.data_mut(&mut c)[stat_ptr as usize + 32..stat_ptr as usize + 40].copy_from_slice(&sz.to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_read",
+        |mut c: Caller<'_, MockP1Host>, fd: i32, iovs_ptr: i32, iovs_len: i32, nread_ptr: i32| -> i32 {
+          assert_eq!(iovs_len, 1);
+          let Some((path, write_mode, off)) = c.data().open_files.get(&fd).cloned() else {
+            return 8;
+          };
+          if write_mode {
+            return 8;
+          }
+          let data = c.data().files.get(&path).unwrap().clone();
+          let partial = c.data().partial_io;
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          let dst_ptr = u32::from_le_bytes(mem.data(&c)[iovs_ptr as usize..iovs_ptr as usize + 4].try_into().unwrap()) as usize;
+          let req_len = u32::from_le_bytes(mem.data(&c)[iovs_ptr as usize + 4..iovs_ptr as usize + 8].try_into().unwrap()) as usize;
+          let avail = data.len().saturating_sub(off);
+          let take = if partial { req_len.min(2).min(avail) } else { req_len.min(avail) };
+          mem.data_mut(&mut c)[dst_ptr..dst_ptr + take].copy_from_slice(&data[off..off + take]);
+          mem.data_mut(&mut c)[nread_ptr as usize..nread_ptr as usize + 4].copy_from_slice(&(take as u32).to_le_bytes());
+          c.data_mut().open_files.get_mut(&fd).unwrap().2 += take;
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_write",
+        |mut c: Caller<'_, MockP1Host>, fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_ptr: i32| -> i32 {
+          let partial = c.data().partial_io;
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          let mut total = 0usize;
+          let mut chunks = Vec::new();
+          for i in 0..iovs_len as usize {
+            let base = iovs_ptr as usize + i * 8;
+            let ptr = u32::from_le_bytes(mem.data(&c)[base..base + 4].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(mem.data(&c)[base + 4..base + 8].try_into().unwrap()) as usize;
+            let take = if fd > 2 && partial { len.min(3) } else { len };
+            chunks.extend_from_slice(&mem.data(&c)[ptr..ptr + take]);
+            total += take;
+            if fd > 2 && partial {
+              break;
+            }
+          }
+          if fd == 1 {
+            c.data_mut().stdout.extend_from_slice(&chunks);
+          } else if fd == 2 {
+            c.data_mut().stderr.extend_from_slice(&chunks);
+          } else if let Some((path, true, _)) = c.data().open_files.get(&fd).cloned() {
+            c.data_mut().files.get_mut(&path).unwrap().extend_from_slice(&chunks);
+          } else {
+            return 8;
+          }
+          let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+          mem.data_mut(&mut c)[nwritten_ptr as usize..nwritten_ptr as usize + 4].copy_from_slice(&(total as u32).to_le_bytes());
+          0
+        },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_close",
+        |mut c: Caller<'_, MockP1Host>, fd: i32| -> i32 { if c.data_mut().open_files.remove(&fd).is_some() { 0 } else { 8 } },
+      )
+      .unwrap();
+    linker
+      .func_wrap(
+        "wasi_snapshot_preview1",
+        "proc_exit",
+        |mut c: Caller<'_, MockP1Host>, code: i32| -> Result<(), wasmtime::Error> {
+          c.data_mut().exit_code = Some(code);
+          Err(wasmtime::Error::msg(format!("proc_exit({code})")))
+        },
+      )
+      .unwrap();
+
+    let mut store = Store::new(&engine, host);
+    let instance = linker.instantiate(&mut store, &module).expect("instantiate Preview 1 module");
+    let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+    let live_allocs = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+      .expect("__perceus_live_allocs");
+    if let Err(err) = start.call(&mut store, ()) {
+      assert!(
+        store.data().exit_code.is_some(),
+        "unexpected Preview 1 trap on {:?} (stdout={:?}, stderr={:?}): {err}",
+        wasm_path.file_name(),
+        String::from_utf8_lossy(&store.data().stdout),
+        String::from_utf8_lossy(&store.data().stderr)
+      );
+    }
+    let live = if store.data().exit_code.is_none() {
+      live_allocs.call(&mut store, ()).unwrap()
+    } else {
+      0
+    };
+    (store.into_data(), live)
+  }
+
+  let home = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+
+  // 1. `test-wasi-command.cirru` default `main!` (`get-args` + `get-env` + `stdout`/`stderr`).
+  let cmd_wasm = work.path().join("cmd_main.wasm");
+  let out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--boundary",
+      "native",
+      "calcit/test-wasi-command.cirru",
+      "-o",
+      cmd_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+  let (h1, live1) = run_p1_module(
+    &cmd_wasm,
+    MockP1Host {
+      args: vec!["program.wasm".into(), "alpha".into(), "参数".into()],
+      envs: vec!["OTHER=1".into(), "CALCIT_WASI_TEST_ENV=环境".into()],
+      ..Default::default()
+    },
+  );
+  assert_eq!(live1, 0, "default main! must not leak Perceus allocations");
+  let stdout1 = String::from_utf8(h1.stdout).unwrap();
+  assert!(stdout1.contains("WASI-stdout: 你好\n"), "{stdout1}");
+  assert!(stdout1.contains("WASI-env: 环境\n"), "{stdout1}");
+  assert!(
+    stdout1.contains("WASI-arg: alpha\n") && stdout1.contains("WASI-arg: 参数\n"),
+    "{stdout1}"
+  );
+  assert_eq!(String::from_utf8(h1.stderr).unwrap(), "WASI-stderr: 42\n");
+
+  let (h1_miss, live1_miss) = run_p1_module(
+    &cmd_wasm,
+    MockP1Host {
+      envs: vec!["A=x".into()],
+      ..Default::default()
+    },
+  );
+  assert_eq!(live1_miss, 0);
+  assert!(String::from_utf8(h1_miss.stdout).unwrap().contains("WASI-env: missing\n"));
+
+  // 2. `filesystem-main!` with partial `fd_read` (2B) and partial `fd_write` (3B).
+  let fs_wasm = work.path().join("fs_main.wasm");
+  let out_fs = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--boundary",
+      "native",
+      "calcit/test-wasi-command.cirru",
+      "--init-fn",
+      "app.main/filesystem-main!",
+      "-o",
+      fs_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(out_fs.status.success(), "{}", String::from_utf8_lossy(&out_fs.stderr));
+  let mut fs_files = HashMap::new();
+  fs_files.insert("input.txt".into(), "WASI-file: 你好".as_bytes().to_vec());
+  let (h_fs, live_fs) = run_p1_module(
+    &fs_wasm,
+    MockP1Host {
+      files: fs_files,
+      partial_io: true,
+      ..Default::default()
+    },
+  );
+  assert_eq!(live_fs, 0, "filesystem-main! must not leak Perceus allocations");
+  assert_eq!(String::from_utf8(h_fs.stdout).unwrap(), "WASI-filesystem: ok\n");
+  assert_eq!(String::from_utf8(h_fs.files["output.txt"].clone()).unwrap(), "WASI-written: 好");
+
+  // 3. `edn-parse-main!`, `edn-nominal-roundtrip-main!`, and `number-fits-unknown-main!`.
+  for (init_fn, expected_line) in [
+    ("app.main/edn-parse-main!", "WASI-typed-EDN-scalars:-ok"),
+    ("app.main/edn-nominal-roundtrip-main!", "WASI-nominal-typed-EDN:-ok"),
+    ("app.main/number-fits-unknown-main!", "WASI-number-fits-unknown:-ok"),
+  ] {
+    let w = work.path().join(format!("{}.wasm", init_fn.replace(['/', '!'], "_")));
+    let b = run_calcit(
+      home.path(),
+      &[
+        "wasi",
+        "--boundary",
+        "native",
+        "calcit/test-wasi-command.cirru",
+        "--init-fn",
+        init_fn,
+        "-o",
+        w.to_str().unwrap(),
+      ],
+    );
+    assert!(b.status.success(), "{init_fn}: {}", String::from_utf8_lossy(&b.stderr));
+    let (h, live) = run_p1_module(&w, MockP1Host::default());
+    assert_eq!(live, 0, "{init_fn} leaked {live} Perceus allocations");
+    assert_eq!(String::from_utf8(h.stdout).unwrap().trim(), expected_line, "{init_fn}");
+  }
+
+  // 4. `examples/wasi-command/calcit.cirru` starter (`main!`) and `manifest-main!` on Preview 1.
+  let starter_wasm = work.path().join("starter.wasm");
+  let b_starter = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--boundary",
+      "native",
+      "examples/wasi-command/calcit.cirru",
+      "-o",
+      starter_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(b_starter.status.success(), "{}", String::from_utf8_lossy(&b_starter.stderr));
+  let mut starter_files = HashMap::new();
+  starter_files.insert("input.txt".into(), b"payload".to_vec());
+  let (h_starter, live_starter) = run_p1_module(
+    &starter_wasm,
+    MockP1Host {
+      args: vec!["program.wasm".into(), "workspace/input.txt".into(), "workspace/output.txt".into()],
+      envs: vec!["WASI_PREFIX=prefix: ".into()],
+      files: starter_files,
+      ..Default::default()
+    },
+  );
+  assert_eq!(live_starter, 0);
+  assert!(String::from_utf8(h_starter.stdout).unwrap().contains("workspace/output.txt"));
+  assert_eq!(String::from_utf8(h_starter.files["output.txt"].clone()).unwrap(), "prefix: payload");
+
+  let manifest_wasm = work.path().join("manifest.wasm");
+  let b_manifest = run_calcit(
+    home.path(),
+    &[
+      "--init-fn",
+      "app.main/manifest-main!",
+      "wasi",
+      "--boundary",
+      "native",
+      "examples/wasi-command/calcit.cirru",
+      "-o",
+      manifest_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(b_manifest.status.success(), "{}", String::from_utf8_lossy(&b_manifest.stderr));
+  let mut m_files = HashMap::new();
+  m_files.insert(
+    "input.cirru".into(),
+    fs::read(repo_root().join("examples/wasi-command/manifest-input.cirru")).unwrap(),
+  );
+  let (h_manifest, live_manifest) = run_p1_module(
+    &manifest_wasm,
+    MockP1Host {
+      files: m_files,
+      ..Default::default()
+    },
+  );
+  assert_eq!(live_manifest, 0, "manifest-main! must not leak Perceus allocations");
+  assert_eq!(String::from_utf8(h_manifest.stdout).unwrap().trim(), "Manifest-written");
+  assert_eq!(
+    h_manifest.files["output.cirru"],
+    fs::read(repo_root().join("examples/wasi-command/manifest-output.cirru")).unwrap()
   );
 }

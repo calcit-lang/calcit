@@ -5050,6 +5050,13 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       }
       _ => {}
     },
+    CalcitTypeAnnotation::Numeric(refinement) => {
+      if let TypedExprKind::Literal(TypedLiteral::Number(n)) = &expr.kind
+        && refinement.accepts(*n)
+      {
+        expr.ty = expected.clone();
+      }
+    }
     _ => {
       if type_has_empty_never_slot(&expr.ty)
         && !is_dynamic_expr_type(expected)
@@ -11621,18 +11628,156 @@ where
   try_lower_closed_wire_expr(raw_init, scope, compiled)
 }
 
+fn extract_result_ok_err_types(ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::TypeRef(name, args) if matches!(name.as_ref(), "Result" | "calcit.core/Result") && args.len() == 2 => {
+      Some((args[0].clone(), args[1].clone()))
+    }
+    CalcitTypeAnnotation::Enum(enum_def, args) if enum_def.name().ref_str() == "Result" && args.len() == 2 => {
+      Some((args[0].clone(), args[1].clone()))
+    }
+    _ => None,
+  }
+}
+
+fn has_fallible_wire_parse_under_result_wrapper(
+  raw: &Calcit,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> Option<(bool, bool)> {
+  if let Some((is_json, true, raw_src)) = extract_wire_parse_source(raw) {
+    let ok = is_json || is_established_plain_cirru_edn(raw_src);
+    return ok.then_some((is_json, true));
+  }
+  let Calcit::List(xs) = raw else {
+    return None;
+  };
+  if xs.len() < 2 {
+    return None;
+  }
+  match xs.first()? {
+    Calcit::Method(m, MethodKind::Invoke(_)) if m.as_ref() == "map-err" && xs.len() == 3 => {
+      has_fallible_wire_parse_under_result_wrapper(&xs[1], scope, compiled)
+    }
+    Calcit::Import(imp) => {
+      if imp.ns.as_ref() == CORE_NS && imp.def.as_ref() == "result:map-err" && xs.len() == 3 {
+        return has_fallible_wire_parse_under_result_wrapper(&xs[1], scope, compiled);
+      }
+      let callee_ty = lower_expr(&Calcit::Import(imp.clone()), scope, compiled).ty;
+      let sig = callee_ty.resolve_to_fn()?;
+      if sig.generics.is_empty() || sig.rest_type.is_some() || sig.arg_types.len() != xs.len() - 1 {
+        return None;
+      }
+      let (ok_in, _) = extract_result_ok_err_types(sig.arg_types.first()?)?;
+      let (ok_out, _) = extract_result_ok_err_types(&sig.return_type)?;
+      if !matches!(ok_in.as_ref(), CalcitTypeAnnotation::TypeVar(tv) if sig.generics.contains(tv)) || ok_in != ok_out {
+        return None;
+      }
+      has_fallible_wire_parse_under_result_wrapper(&xs[1], scope, compiled)
+    }
+    _ => None,
+  }
+}
+
+fn lower_closed_wire_scrutinee(
+  raw: &Calcit,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> Option<(TypedExpr, Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
+  if let Some((is_json, true, raw_src)) = extract_wire_parse_source(raw) {
+    if !is_json && !is_established_plain_cirru_edn(raw_src) {
+      return None;
+    }
+    let src = lower_expr(raw_src, scope, compiled);
+    if !matches!(
+      CalcitTypeAnnotation::expand_schema_alias(&src.ty).as_ref(),
+      CalcitTypeAnnotation::String
+    ) {
+      return None;
+    }
+    let (scrutinee, payload_ty) = build_typed_wire_parse_result(is_json, src);
+    return Some((scrutinee, payload_ty, Arc::new(CalcitTypeAnnotation::String)));
+  }
+  let Calcit::List(xs) = raw else {
+    return None;
+  };
+  let (inner_expr, _payload_ty, _inner_err_ty) = lower_closed_wire_scrutinee(xs.get(1)?, scope, compiled)?;
+  match xs.first()? {
+    Calcit::Method(m, MethodKind::Invoke(_)) if m.as_ref() == "map-err" && xs.len() == 3 => {
+      let raw_mapper = &xs[2];
+      let mut mapper = lower_expr(raw_mapper, scope, compiled);
+      specialize_method_hof_callbacks(
+        &inner_expr.ty,
+        m.as_ref(),
+        &[raw_mapper],
+        std::slice::from_mut(&mut mapper),
+        scope,
+        compiled,
+      );
+      let ret_ty = resolve_method_return_type_with_args(&inner_expr.ty, m.as_ref(), std::slice::from_ref(&mapper))?;
+      let (ok_ty, err_ty) = extract_result_ok_err_types(&ret_ty)?;
+      Some((
+        TypedExpr {
+          ty: ret_ty,
+          kind: TypedExprKind::CallMethod {
+            receiver: Box::new(inner_expr),
+            method: m.clone(),
+            args: vec![mapper],
+          },
+          location: None,
+        },
+        ok_ty,
+        err_ty,
+      ))
+    }
+    Calcit::Import(imp) => {
+      let callee_ty = lower_expr(&Calcit::Import(imp.clone()), scope, compiled).ty;
+      let fn_sig_opt = callee_ty.resolve_to_fn();
+      let raw_args: Vec<&Calcit> = xs.iter().skip(1).collect();
+      let mut args = Vec::with_capacity(raw_args.len());
+      args.push(inner_expr);
+      for (i, ra) in xs.iter().skip(2).enumerate() {
+        let mut lowered = lower_expr(ra, scope, compiled);
+        if let Some(fn_sig) = fn_sig_opt.as_ref()
+          && let Some(param_ty) = fn_sig.arg_types.get(i + 1)
+          && !is_dynamic_expr_type(param_ty)
+          && !param_ty.contains_type_var()
+        {
+          coerce_expr_to_expected_type(&mut lowered, param_ty);
+        }
+        args.push(lowered);
+      }
+      if let Some(fn_sig) = fn_sig_opt {
+        specialize_fn_sig_callbacks(&fn_sig, &raw_args, &mut args, scope, compiled);
+      }
+      let ret_ty = infer_import_call_return_type(imp, &callee_ty, &args);
+      let (ok_ty, err_ty) = extract_result_ok_err_types(&ret_ty)?;
+      Some((
+        TypedExpr {
+          ty: ret_ty,
+          kind: TypedExprKind::CallDirect {
+            callee_ns: imp.ns.clone(),
+            callee_def: imp.def.clone(),
+            args,
+          },
+          location: None,
+        },
+        ok_ty,
+        err_ty,
+      ))
+    }
+    _ => None,
+  }
+}
+
 fn try_lower_closed_wire_match(
   items: &CalcitList,
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
   compiled: &program::CompiledProgram,
 ) -> Option<TypedExpr> {
   let raw_scrutinee = items.get(1)?;
-  let (is_json, true, raw_src) = extract_wire_parse_source(raw_scrutinee)? else {
-    return None;
-  };
-  if !is_json && !is_established_plain_cirru_edn(raw_src) {
-    return None;
-  }
+  has_fallible_wire_parse_under_result_wrapper(raw_scrutinee, scope, compiled)?;
   let raw_branches: Vec<&Calcit> = if matches!(items.get(2), Some(Calcit::EnumDef(_))) {
     match items.get(3) {
       Some(Calcit::List(table)) => table.iter().filter(|b| !matches!(b, Calcit::Nil)).collect(),
@@ -11670,14 +11815,7 @@ fn try_lower_closed_wire_match(
   if ok_uses == 0 {
     return None;
   }
-  let src = lower_expr(raw_src, scope, compiled);
-  if !matches!(
-    CalcitTypeAnnotation::expand_schema_alias(&src.ty).as_ref(),
-    CalcitTypeAnnotation::String
-  ) {
-    return None;
-  }
-  let (scrutinee, payload_ty) = build_typed_wire_parse_result(is_json, src);
+  let (scrutinee, payload_ty, err_ty) = lower_closed_wire_scrutinee(raw_scrutinee, scope, compiled)?;
   let enum_def = resolve_enum_def_from_type(&scrutinee.ty);
   let mut arms = Vec::with_capacity(raw_arms.len());
   for (raw_pat, raw_body) in raw_arms {
@@ -11695,7 +11833,7 @@ fn try_lower_closed_wire_match(
             let ty = if tag.ref_str() == "ok" && bind_idx == 0 {
               payload_ty.clone()
             } else {
-              Arc::new(CalcitTypeAnnotation::String)
+              err_ty.clone()
             };
             scope.insert((Arc::from(format!("#override:{}", local.sym)), local.idx), ty.clone());
             scope.insert((local.sym.clone(), local.idx), ty.clone());

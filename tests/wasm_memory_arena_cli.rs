@@ -65,7 +65,7 @@ fn compile_core_wasm(dir: &TestDirectory, source: &str) -> PathBuf {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("Core WASM compilation command should run");
@@ -1138,7 +1138,7 @@ async fn component_wasm_repeated_exports_and_defref_stay_within_8mib_limit() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--boundary", "component", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--boundary", "component", "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("Component arena fixture should compile");
@@ -2022,7 +2022,7 @@ async fn component_wasm_reclaims_scratch_while_stream_remains_pending() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--boundary", "component", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--boundary", "component", "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("pending stream Component should compile");
@@ -4376,7 +4376,7 @@ fn component_wasm_deferred_overflow_preserves_scratch_defref_until_cabi_post() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--boundary", "component", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--boundary", "component", "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("component compile runs");

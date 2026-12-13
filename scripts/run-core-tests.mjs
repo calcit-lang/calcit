@@ -38,7 +38,10 @@ const parseArgs = (argv) => {
     snapshot: "crates/calcit-core/cirru/calcit-core.cirru", entry: undefined, exclusions: "scripts/core-tests-exclusions.cirru",
     supportMatrix: "docs/installation/wasm-support.md",
     reportUnexpectedPass: false, resultsJson: undefined,
-    perceus: process.env.CALCIT_WASM_PERCEUS === "1",
+    perceus: false,
+    legacyWasm: false,
+    explicitPerceus: false,
+    explicitLegacyWasm: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -58,10 +61,19 @@ const parseArgs = (argv) => {
       case "--support-matrix": options.supportMatrix = value(); break;
       case "--report-unexpected-pass": options.reportUnexpectedPass = true; break;
       case "--results-json": options.resultsJson = value(); break;
-      case "--perceus": options.perceus = true; break;
+      case "--perceus": options.explicitPerceus = true; break;
+      case "--legacy-wasm": options.explicitLegacyWasm = true; break;
       default: throw new Error(`unknown argument: ${flag}`);
     }
   }
+  if (options.explicitPerceus && options.explicitLegacyWasm) {
+    throw new Error("cannot combine `--perceus` with `--legacy-wasm`");
+  }
+  // Match Rust `str::trim()` (Unicode White_Space without stripping U+FEFF BOM).
+  const rawEnvLegacy = (process.env.CALCIT_LEGACY_WASM ?? "").replace(/^(?:(?!\uFEFF)\s)+|(?:(?!\uFEFF)\s)+$/g, "");
+  const envLegacy = rawEnvLegacy === "1" || rawEnvLegacy === "true";
+  options.perceus = options.explicitPerceus || (!options.explicitLegacyWasm && process.env.CALCIT_WASM_PERCEUS === "1");
+  options.legacyWasm = options.explicitLegacyWasm || (!options.explicitPerceus && envLegacy);
   for (const backend of options.backends) {
     if (!BACKENDS.includes(backend)) throw new Error(`unknown backend: ${backend}`);
   }
@@ -215,6 +227,14 @@ if (isWasmEnumDefinitionFixture) {
     }
   }
 }
+const jsStaticCoreExclusions = new Map(
+  Object.entries(exclusionData[":js"]?.[":tests"] ?? {}).filter(
+    ([, reason]) =>
+      typeof reason === "string" &&
+      (reason.startsWith("unsupported: untyped-dynamic-rejected-by-typed-core-js:") ||
+        reason.startsWith("unsupported: CoreLint ")),
+  ),
+);
 const exclusionFor = {};
 for (const backend of BACKENDS) {
   const section = exclusionData[`:${backend}`] ?? {};
@@ -232,13 +252,18 @@ for (const backend of BACKENDS) {
     const known = Object.hasOwn(source[":files"], `'${id.split("/")[0]}`);
     if (known && !allTests.some((test) => test.id === id)) exclusionProblems.push(`${backend} ${id}: no such test (stale exclusion)`);
   }
+  const usesStaticCore = backend === "js" || ((backend === "wasm" || backend === "wasi") && !options.legacyWasm);
   exclusionFor[backend] = (test) => {
-    if (backend === "js" && isWasmEnumDefinitionFixture && WASM_ENUM_DEF_JS_EXCLUSIONS.has(test.id)) {
+    if (usesStaticCore && isWasmEnumDefinitionFixture && WASM_ENUM_DEF_JS_EXCLUSIONS.has(test.id)) {
       return "unsupported: untyped-dynamic-rejected-by-typed-core-js: WASM open Dynamic boxed-value ABI fixture";
     }
     if (testReasons.has(test.id)) return testReasons.get(test.id);
     const tag = test.tags.find((item) => tagReasons.has(item));
-    return tag === undefined ? undefined : `tag :${tag}: ${tagReasons.get(tag)}`;
+    if (tag !== undefined) return `tag :${tag}: ${tagReasons.get(tag)}`;
+    if ((backend === "wasm" || backend === "wasi") && !options.legacyWasm && jsStaticCoreExclusions.has(test.id)) {
+      return jsStaticCoreExclusions.get(test.id);
+    }
+    return undefined;
   };
 }
 // The WASM support matrix documents every unsupported proc and diagnostic code
@@ -481,7 +506,7 @@ const runWasi = (tests) => runMarked("wasi", tests, {
   head: "defn",
   compile: ({ snapshot, entry }) => {
     const output = join(fixture, `wasi-${wasiIndex++}`);
-    const wasiCmd = options.perceus ? ["wasi", "--perceus"] : ["wasi"];
+    const wasiCmd = options.legacyWasm ? ["wasi", "--legacy-wasm"] : (options.perceus ? ["wasi", "--perceus"] : ["wasi"]);
     const emitted = attempt(...wasiCmd, snapshot, ...entry, "--emit-path", output);
     return emitted.status === 0 ? { ok: true, output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
   },
@@ -556,7 +581,7 @@ const runWasm = async (tests) => {
     // a separate namespace, as user code calls core.
     const { snapshot, entry } = await buildSnapshot(subset, { withMain: false, owner: false });
     const output = join(fixture, `wasm-${buildIndex++}`);
-    const wasmCmd = options.perceus ? ["wasm", "--perceus"] : ["wasm"];
+    const wasmCmd = options.legacyWasm ? ["wasm", "--legacy-wasm"] : (options.perceus ? ["wasm", "--perceus"] : ["wasm"]);
     const emitted = attempt(...wasmCmd, snapshot, ...entry, "--emit-path", output);
     if (emitted.status !== 0) return { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
     // Codegen success is not enough: the engine must also accept the module.

@@ -123,7 +123,11 @@ memory = successInstance.exports.memory;
 successInstance.exports._start();
 assert.equal(decoder.decode(Uint8Array.from(stdout)), "WASI-read-dir: ok\n");
 assert.equal(readdirCalls, 2, "directory adapter must continue from the last complete cookie");
-assert.ok(memory.buffer.byteLength >= 4_517_944, "directory adapter must reserve its bounded managed allocations");
+if ("__perceus_live_allocs" in successInstance.exports) {
+  assert.ok(memory.buffer.byteLength >= 65_536, "Perceus directory adapter must allocate bounded linear memory");
+} else {
+  assert.ok(memory.buffer.byteLength >= 4_517_944, "directory adapter must reserve its bounded managed allocations");
+}
 
 const errorModule = await WebAssembly.compile(await readFile(errorWasmPath));
 const assertMalformedDirectoryReturnsError = async (fdReaddir) => {

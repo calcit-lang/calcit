@@ -1577,7 +1577,14 @@ fn wasi_http_build_suppresses_unreachable_trap_warnings_unless_verbose() {
   );
 
   let verbose = calcit(
-    &["--verbose", "examples/wasi-http-ssr/calcit.cirru", "wasi", "--world", "http"],
+    &[
+      "--verbose",
+      "examples/wasi-http-ssr/calcit.cirru",
+      "wasi",
+      "--legacy-wasm",
+      "--world",
+      "http",
+    ],
     &verbose_out,
   );
   let verbose_stderr = String::from_utf8_lossy(&verbose.stderr);

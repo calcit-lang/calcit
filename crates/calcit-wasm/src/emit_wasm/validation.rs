@@ -19,6 +19,73 @@ pub fn validate_wasm_target_with_options(
   validate_wasm_target_in_program_with_emit_core(&program_data, init_ns, init_def, target, world, emit_core)
 }
 
+pub fn validate_perceus_target_in_program(
+  program_data: &program::CompiledProgram,
+  reachable_namespaces: &HashSet<String>,
+  retained_defs: Option<&HashSet<String>>,
+  init_ns: &str,
+  init_def: &str,
+  is_wasi: bool,
+) -> Result<(), String> {
+  for namespace in deterministic_namespace_order(program_data, None) {
+    if matches!(namespace.as_str(), "calcit.core" | "calcit.internal") || !reachable_namespaces.contains(namespace.as_str()) {
+      continue;
+    }
+    let Some(file) = program_data.get(namespace.as_str()) else {
+      continue;
+    };
+    for (definition, compiled) in deterministic_definition_order(file) {
+      if let Some(retained) = retained_defs
+        && !retained.contains(&format!("{namespace}/{definition}"))
+      {
+        continue;
+      }
+      if program::lookup_def_ffi(&namespace, definition)
+        .as_ref()
+        .is_some_and(|ffi| calcit_core::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
+      {
+        return Err(format!(
+          "E_WASM_UNSUPPORTED_JS_FFI: `{namespace}/{definition}` has a JavaScript implementation; WASM cannot lower this definition"
+        ));
+      }
+      let mut visited = HashSet::new();
+      let self_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{namespace}/{definition}")), Arc::new(vec![]));
+      if let Some((union_name, member_name)) = find_external_object_union_in_annotation(&self_ref, &mut visited)
+        .or_else(|| find_external_object_union_in_annotation(compiled.schema.as_ref(), &mut visited))
+        .or_else(|| find_external_object_union_in_expr(&compiled.preprocessed_code, &mut visited))
+      {
+        return Err(format!(
+          "E_WASM_UNSUPPORTED_JS_FFI: `{namespace}/{definition}` uses union `{union_name}` with external-object host trait member `{member_name}`; WASM/WASI cannot lower JavaScript host handles"
+        ));
+      }
+      if def_uses_ffi_resource(compiled) {
+        return Err(format!(
+          "E_WASM_UNSUPPORTED_FFI_RESOURCE: `{namespace}/{definition}` uses native `FfiResource`; WASM/WASI cannot lower native resource-v1 handles"
+        ));
+      }
+    }
+  }
+  let target = if is_wasi { WasmTarget::Wasi } else { WasmTarget::Core };
+  if target == WasmTarget::Core {
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_clocks) {
+      return Err("E_WASM_CAPABILITY: process clocks are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_wait) {
+      return Err("E_WASM_CAPABILITY: wait-ms is unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_random) {
+      return Err("E_WASM_CAPABILITY: secure-random-bytes is unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_read_dir) {
+      return Err("E_WASM_CAPABILITY: filesystem directory reads are unavailable for the core WASM target".into());
+    }
+    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_file) {
+      return Err("E_WASM_CAPABILITY: filesystem effects are unavailable for the core WASM target".into());
+    }
+  }
+  validate_reachable_wasm_runtime_constructs(program_data, init_ns, init_def, target)
+}
+
 pub fn validate_wasm_boundary(target: WasmTarget, boundary: WasmBoundary, init_ns: &str, init_def: &str) -> Result<(), String> {
   validate_wasm_boundary_with_world(target, boundary, WasiWorld::Command, init_ns, init_def)
 }

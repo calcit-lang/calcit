@@ -23,7 +23,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use calcit_core::calcit::{
-  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, resolve_type_slot,
+  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
+  resolve_type_slot,
 };
 use calcit_core::perceus_rc::{
   PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,
@@ -93,8 +94,12 @@ pub struct PerceusWasmOptions {
 /// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
 /// verification, then compile it into a standalone linear-memory WebAssembly module.
 pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
-  let scoped = scope_realtime_foreign_exports_and_imports(program, options);
-  let prepared = prepare_typed_program_for_perceus(&scoped);
+  let mut scoped = scope_realtime_foreign_exports_and_imports(program, options);
+  fold_static_enum_matches_in_typed_program(&mut scoped);
+  if options.wasi && options.world == crate::WasiWorld::Http {
+    prune_unreachable_http_functions(&mut scoped, options);
+  }
+  let prepared = prepare_typed_program_for_perceus(&scoped)?;
   let perceus = lower_perceus_program(&prepared);
   if let Err(errors) = verify_perceus_program(&perceus) {
     let summary = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
@@ -206,6 +211,246 @@ fn collect_direct_def_refs_in_typed_expr(expr: &TypedExpr, out: &mut HashSet<(Ar
     | TypedExprKind::TypeValue(_)
     | TypedExprKind::Opaque(_)
     | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn fold_static_enum_matches_in_expr(expr: &mut TypedExpr, known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>) {
+  match &mut expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      fold_static_enum_matches_in_expr(init, known_unit_variants);
+      let key = (binding.sym.clone(), binding.idx);
+      let prev = if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &init.kind
+        && payloads.is_empty()
+      {
+        known_unit_variants.insert(key.clone(), variant.clone())
+      } else {
+        known_unit_variants.remove(&key)
+      };
+      for e in body {
+        fold_static_enum_matches_in_expr(e, known_unit_variants);
+      }
+      match prev {
+        Some(v) => {
+          known_unit_variants.insert(key, v);
+        }
+        None => {
+          known_unit_variants.remove(&key);
+        }
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      fold_static_enum_matches_in_expr(scrutinee, known_unit_variants);
+      let known_tag = match &scrutinee.kind {
+        TypedExprKind::Local { sym, idx } => known_unit_variants.get(&(sym.clone(), *idx)).cloned(),
+        TypedExprKind::EnumConstruct { variant, payloads, .. } if payloads.is_empty() => Some(variant.clone()),
+        _ => None,
+      };
+      if let Some(tag) = known_tag
+        && let Some(matched_idx) = arms.iter().position(|arm| match &arm.pattern {
+          calcit_core::typed_ir::TypedMatchPattern::Variant {
+            tag: arm_tag, bindings, ..
+          } => *arm_tag == tag && bindings.is_empty(),
+          calcit_core::typed_ir::TypedMatchPattern::Wildcard => true,
+        })
+      {
+        let mut chosen = arms.swap_remove(matched_idx).body;
+        fold_static_enum_matches_in_expr(&mut chosen, known_unit_variants);
+        *expr = chosen;
+        return;
+      }
+      for arm in arms {
+        let shadowed = match &arm.pattern {
+          calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } => bindings
+            .iter()
+            .map(|b| {
+              let k = (b.sym.clone(), b.idx);
+              let prev = known_unit_variants.remove(&k);
+              (k, prev)
+            })
+            .collect::<Vec<_>>(),
+          calcit_core::typed_ir::TypedMatchPattern::Wildcard => Vec::new(),
+        };
+        fold_static_enum_matches_in_expr(&mut arm.body, known_unit_variants);
+        for (k, prev) in shadowed {
+          match prev {
+            Some(v) => {
+              known_unit_variants.insert(k, v);
+            }
+            None => {
+              known_unit_variants.remove(&k);
+            }
+          }
+        }
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      fold_static_enum_matches_in_expr(cond, known_unit_variants);
+      fold_static_enum_matches_in_expr(then_branch, known_unit_variants);
+      fold_static_enum_matches_in_expr(else_branch, known_unit_variants);
+    }
+    TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::Recur(items) => {
+      for e in items {
+        fold_static_enum_matches_in_expr(e, known_unit_variants);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args }
+    | TypedExprKind::CallMethod {
+      receiver: callee, args, ..
+    } => {
+      fold_static_enum_matches_in_expr(callee, known_unit_variants);
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      fold_static_enum_matches_in_expr(trait_ref, known_unit_variants);
+      fold_static_enum_matches_in_expr(receiver, known_unit_variants);
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        fold_static_enum_matches_in_expr(k, known_unit_variants);
+        fold_static_enum_matches_in_expr(v, known_unit_variants);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        fold_static_enum_matches_in_expr(v, known_unit_variants);
+      }
+    }
+    TypedExprKind::TupleNth { tuple: inner, .. }
+    | TypedExprKind::StructFieldGet { target: inner, .. }
+    | TypedExprKind::DynBox { value: inner, .. }
+    | TypedExprKind::AnyBox { value: inner, .. }
+    | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
+      fold_static_enum_matches_in_expr(inner, known_unit_variants);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      fold_static_enum_matches_in_expr(target, known_unit_variants);
+      for u in updates {
+        fold_static_enum_matches_in_expr(&mut u.value, known_unit_variants);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      fold_static_enum_matches_in_expr(target, known_unit_variants);
+      fold_static_enum_matches_in_expr(value, known_unit_variants);
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        fold_static_enum_matches_in_expr(p, known_unit_variants);
+      }
+    }
+    TypedExprKind::Lambda(inner) => {
+      let mut lambda_known = HashMap::new();
+      for e in &mut inner.body {
+        fold_static_enum_matches_in_expr(e, &mut lambda_known);
+      }
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn fold_static_enum_matches_in_typed_program(program: &mut TypedProgram) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      let mut known = HashMap::new();
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &mut tf.body {
+            fold_static_enum_matches_in_expr(e, &mut known);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => fold_static_enum_matches_in_expr(init, &mut known),
+        TypedDefKind::Const(e) => fold_static_enum_matches_in_expr(e, &mut known),
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m) in &mut impl_def.methods {
+            fold_static_enum_matches_in_expr(m, &mut known);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn prune_unreachable_http_functions(program: &mut TypedProgram, options: &PerceusWasmOptions) {
+  let Some((entry_ns, entry_def)) = options.entry.as_ref() else {
+    return;
+  };
+  let mut reached: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+  let entry_key = (Arc::from(entry_ns.as_str()), Arc::from(entry_def.as_str()));
+  if reached.insert(entry_key.clone()) {
+    queue.push(entry_key);
+  }
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if matches!(
+        def.kind,
+        TypedDefKind::GlobalRef { .. } | TypedDefKind::Const(_) | TypedDefKind::ImplDef(_)
+      ) {
+        let key = (ns.clone(), def_name.clone());
+        if reached.insert(key.clone()) {
+          queue.push(key);
+        }
+      }
+    }
+  }
+  while let Some((cur_ns, cur_def)) = queue.pop() {
+    let Some(def) = program.modules.get(&cur_ns).and_then(|m| m.defs.get(&cur_def)) else {
+      continue;
+    };
+    let mut edges = HashSet::new();
+    match &def.kind {
+      TypedDefKind::Function(tf) => {
+        for e in &tf.body {
+          collect_direct_def_refs_in_typed_expr(e, &mut edges);
+        }
+      }
+      TypedDefKind::GlobalRef { init, .. } => collect_direct_def_refs_in_typed_expr(init, &mut edges),
+      TypedDefKind::Const(e) => collect_direct_def_refs_in_typed_expr(e, &mut edges),
+      TypedDefKind::ImplDef(impl_def) => {
+        for (_, m) in &impl_def.methods {
+          collect_direct_def_refs_in_typed_expr(m, &mut edges);
+        }
+      }
+      _ => {}
+    }
+    for edge in edges {
+      if reached.insert(edge.clone()) {
+        queue.push(edge);
+      }
+    }
+  }
+  for (ns, module) in &mut program.modules {
+    module.defs.retain(|def_name, def| match &def.kind {
+      TypedDefKind::Function(tf) if matches!(tf.export_kind, TypedExportKind::Normal) => {
+        reached.contains(&(ns.clone(), def_name.clone()))
+      }
+      _ => true,
+    });
   }
 }
 
@@ -1719,10 +1964,32 @@ fn mangle_mono_ty(ty: &CalcitTypeAnnotation) -> String {
     .collect()
 }
 
+fn mono_type_nesting_depth(ty: &CalcitTypeAnnotation) -> usize {
+  match ty {
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner) => 1 + mono_type_nesting_depth(inner),
+    CalcitTypeAnnotation::Map(k, v) => 1 + mono_type_nesting_depth(k).max(mono_type_nesting_depth(v)),
+    CalcitTypeAnnotation::Tuple(items) => 1 + items.iter().map(|i| mono_type_nesting_depth(i)).max().unwrap_or(0),
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      1 + args.iter().map(|a| mono_type_nesting_depth(a)).max().unwrap_or(0)
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      let arg_d = sig.arg_types.iter().map(|a| mono_type_nesting_depth(a)).max().unwrap_or(0);
+      1 + arg_d.max(mono_type_nesting_depth(&sig.return_type))
+    }
+    _ => 1,
+  }
+}
+
 struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
   specialized: BTreeMap<(Arc<str>, Arc<str>), TypedDef>,
   worklist: Vec<(Arc<str>, Arc<str>)>,
+  active_stack: Vec<(Arc<str>, Arc<str>, usize)>,
+  overflow_error: Option<PerceusCodegenError>,
 }
 
 impl<'a> MonoState<'a> {
@@ -1733,6 +2000,9 @@ impl<'a> MonoState<'a> {
     self_owner: Option<&SelfRecurSpec>,
     arg_tys: &[Arc<CalcitTypeAnnotation>],
   ) -> Option<(Arc<str>, Arc<CalcitTypeAnnotation>)> {
+    if self.overflow_error.is_some() {
+      return None;
+    }
     if let Some((self_ns, self_orig, self_param_tys, self_ret_ty)) = self_owner
       && self_ns == callee_ns
       && self_orig == callee_def
@@ -1807,6 +2077,22 @@ impl<'a> MonoState<'a> {
       return Some((spec_name, ret_ty));
     }
 
+    let cur_depth = concrete_param_tys.iter().map(|t| mono_type_nesting_depth(t)).max().unwrap_or(1);
+    let growing_occurrences = self
+      .active_stack
+      .iter()
+      .filter(|(n, d, prev_depth)| n == callee_ns && d == callee_def && cur_depth > *prev_depth)
+      .count();
+    if (!self.active_stack.is_empty() && cur_depth > 20) || growing_occurrences >= 3 {
+      self.overflow_error = Some(PerceusCodegenError::new(
+        format!("{callee_ns}/{callee_def}"),
+        format!(
+          "E_WASM_POLYMORPHIC_GROWTH: `{callee_ns}/{callee_def}` triggers unbounded recursive growing specialization with expanding type arguments"
+        ),
+      ));
+      return None;
+    }
+
     let mut cloned_fn = tmpl_fn.clone();
     let mut local_env: HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>> = HashMap::new();
     for (p, c_ty) in cloned_fn.params.iter_mut().zip(concrete_param_tys.iter()) {
@@ -1836,9 +2122,14 @@ impl<'a> MonoState<'a> {
       },
     );
 
+    self.active_stack.push((callee_ns.clone(), callee_def.clone(), cur_depth));
     let self_ctx = (callee_ns.clone(), callee_def.clone(), concrete_param_tys, ret_ty);
     for body_expr in &mut cloned_fn.body {
       self.rewrite_expr(body_expr, &bindings, &mut local_env, Some(&self_ctx));
+    }
+    self.active_stack.pop();
+    if self.overflow_error.is_some() {
+      return None;
     }
     if let Some(tail) = cloned_fn.body.last() {
       cloned_fn.return_ty = merge_type_evidence(&cloned_fn.return_ty, &tail.ty);
@@ -2160,7 +2451,7 @@ impl<'a> MonoState<'a> {
   }
 }
 
-fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
+fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProgram, PerceusCodegenError> {
   let mut out = program.clone();
 
   // Phase 1a: Variadic rest parameter desugaring (`rest_param` -> trailing `List<T>` param)
@@ -2369,7 +2660,7 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
   }
   if templates.is_empty() {
     specialize_hof_lambda_params_in_program(&mut out);
-    return out;
+    return Ok(out);
   }
 
   let empty_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
@@ -2377,6 +2668,8 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
     templates: &templates,
     specialized: BTreeMap::new(),
     worklist: Vec::new(),
+    active_stack: Vec::new(),
+    overflow_error: None,
   };
 
   for (ns, module) in &mut out.modules {
@@ -2413,6 +2706,9 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
     }
   }
 
+  if let Some(err) = mono.overflow_error {
+    return Err(err);
+  }
   // Drain worklist (already specialized during instantiate_call, kept for completeness).
   mono.worklist.clear();
 
@@ -2429,7 +2725,7 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
   }
 
   specialize_hof_lambda_params_in_program(&mut out);
-  out
+  Ok(out)
 }
 
 fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
@@ -2470,6 +2766,178 @@ fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
         _ => {}
       }
     }
+  }
+  eta_expand_core_fn_global_refs_in_program(program);
+}
+
+fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &mut tf.body {
+            eta_expand_core_fn_global_refs_in_expr(e);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init),
+        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init),
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m_expr) in &mut impl_def.methods {
+            eta_expand_core_fn_global_refs_in_expr(m_expr);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
+  match &mut expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ns.as_ref() == "calcit.core"
+        && !matches!(def.as_ref(), "do" | "Result" | "Option")
+        && !matches!(
+          expr.ty.as_ref(),
+          CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+        )
+        && let Some(sig) = expr.ty.resolve_to_fn()
+        && sig.generics.is_empty()
+        && sig.rest_type.is_none()
+      {
+        let callee_ns = ns.clone();
+        let callee_def = def.clone();
+        let params: Vec<calcit_core::typed_ir::TypedParam> = sig
+          .arg_types
+          .iter()
+          .enumerate()
+          .map(|(i, ty)| calcit_core::typed_ir::TypedParam {
+            sym: Arc::from(format!("__eta_p{i}")),
+            idx: (59_000 + i) as u16,
+            ty: ty.clone(),
+          })
+          .collect();
+        let call_args: Vec<TypedExpr> = params
+          .iter()
+          .map(|p| TypedExpr {
+            ty: p.ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: p.sym.clone(),
+              idx: p.idx,
+            },
+            location: None,
+          })
+          .collect();
+        expr.kind = TypedExprKind::Lambda(TypedFn {
+          params,
+          rest_param: None,
+          return_ty: sig.return_type.clone(),
+          body: vec![TypedExpr {
+            ty: sig.return_type.clone(),
+            kind: TypedExprKind::CallDirect {
+              callee_ns,
+              callee_def,
+              args: call_args,
+            },
+            location: None,
+          }],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        });
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(init);
+      for e in body {
+        eta_expand_core_fn_global_refs_in_expr(e);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      eta_expand_core_fn_global_refs_in_expr(cond);
+      eta_expand_core_fn_global_refs_in_expr(then_branch);
+      eta_expand_core_fn_global_refs_in_expr(else_branch);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        eta_expand_core_fn_global_refs_in_expr(x);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. } => {
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      eta_expand_core_fn_global_refs_in_expr(callee);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(receiver);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      eta_expand_core_fn_global_refs_in_expr(trait_ref);
+      eta_expand_core_fn_global_refs_in_expr(receiver);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        eta_expand_core_fn_global_refs_in_expr(v);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+      for u in updates {
+        eta_expand_core_fn_global_refs_in_expr(&mut u.value);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        eta_expand_core_fn_global_refs_in_expr(k);
+        eta_expand_core_fn_global_refs_in_expr(v);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(scrutinee);
+      for arm in arms {
+        eta_expand_core_fn_global_refs_in_expr(&mut arm.body);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for e in &mut f.body {
+        eta_expand_core_fn_global_refs_in_expr(e);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+      eta_expand_core_fn_global_refs_in_expr(value);
+    }
+    _ => {}
   }
 }
 
@@ -3023,6 +3491,87 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         comp_plan.preview1_poll_idx = Some(next_import_idx);
         next_import_idx += 1;
       }
+      if comp_plan.uses_preview1_args {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "args_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "args_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_env {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "environ_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "environ_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_fs_read || comp_plan.uses_preview1_fs_write || comp_plan.uses_preview1_fs_read_dir {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_get", EntityType::Function(sig2));
+        comp_plan.preview1_prestat_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let sig3 = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_dir_name", EntityType::Function(sig3));
+        comp_plan.preview1_prestat_dir_name_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let path_open_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::I32,
+            ValType::I32,
+          ],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "path_open", EntityType::Function(path_open_sig));
+        comp_plan.preview1_path_open_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        if comp_plan.uses_preview1_fs_read {
+          import_sec.import("wasi_snapshot_preview1", "fd_filestat_get", EntityType::Function(sig2));
+          comp_plan.preview1_fd_filestat_get_idx = Some(next_import_idx);
+          next_import_idx += 1;
+          let read_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_read", EntityType::Function(read_sig));
+          comp_plan.preview1_fd_read_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        if comp_plan.uses_preview1_fs_read_dir {
+          let readdir_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_readdir", EntityType::Function(readdir_sig));
+          comp_plan.preview1_fd_readdir_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        let close_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_close", EntityType::Function(close_sig));
+        comp_plan.preview1_fd_close_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
     } else if registry.uses_stdio_line {
       let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       import_sec.import("io", "log_line", EntityType::Function(log_sig));
@@ -3080,6 +3629,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     (vec![ValType::I32], vec![ValType::I32]),                                           // $dispatch_hash_borrow
     (vec![ValType::F64], vec![ValType::F64]),                                           // $sin_f64
     (vec![ValType::F64], vec![ValType::F64]),                                           // $cos_f64
+    (vec![], vec![]),                                                                   // $list_bounds_trap
   ];
   for (params, results) in rt_sigs {
     let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, results);
@@ -3238,7 +3788,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       return Err(PerceusCodegenError::new(
         format!("{entry_ns}/{entry_def}"),
         format!(
-          "WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
+          "E_WASM_TARGET: WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
           info.param_types.len()
         ),
       ));
@@ -3292,7 +3842,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   emit_rt_fn(&mut code_sec, build_rt_map_remove_at(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_set_remove_at(), import_offset);
   code_sec.function(&build_rt_str_char_to_byte());
-  emit_rt_fn(&mut code_sec, build_rt_f64_to_str(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_f64_to_str(codec_plan.number_format_idx), import_offset);
   code_sec.function(&build_rt_pow_f64());
   code_sec.function(&build_rt_wasi_write_all(native_wasi));
   let any_eq_fn = build_rt_any_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
@@ -3303,6 +3853,12 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   code_sec.function(&dispatch_hash_fn);
   code_sec.function(&build_rt_trig_f64(false));
   code_sec.function(&build_rt_trig_f64(true));
+  {
+    let mut trap_fn = Function::new([]);
+    trap_fn.instruction(&Instruction::Unreachable);
+    trap_fn.instruction(&Instruction::End);
+    code_sec.function(&trap_fn);
+  }
 
   // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
   for (ns, def_name, perceus_fn) in &fn_entries {
@@ -3554,6 +4110,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     module.section(&data_sec);
   }
 
+  // Name the list-bounds trap helper so Wasmtime backtraces report `&list:nth: index out of bounds`
+  // even when stdio is not imported.
+  {
+    let mut fn_names = wasm_encoder::NameMap::new();
+    fn_names.append(import_offset + FN_LIST_BOUNDS_TRAP, "&list:nth: index out of bounds");
+    let mut names = wasm_encoder::NameSection::new();
+    names.functions(&fn_names);
+    module.section(&names);
+  }
+
   let bytes = module.finish();
 
   // Validate emitted WebAssembly bytes so we never return an invalid module.
@@ -3668,7 +4234,8 @@ pub(crate) const FN_DISPATCH_HASH_BORROW: u32 = 27;
 pub(crate) const FN_SIN_F64: u32 = 28;
 const BUFFER_UTF8_ERROR: &[u8] = b"invalid UTF-8 bytes";
 pub(crate) const FN_COS_F64: u32 = 29;
-pub(crate) const RUNTIME_FN_COUNT: u32 = 30;
+pub(crate) const FN_LIST_BOUNDS_TRAP: u32 = 30;
+pub(crate) const RUNTIME_FN_COUNT: u32 = 31;
 
 pub(crate) fn mem_u8(offset: u64) -> MemArg {
   MemArg {
@@ -4729,6 +5296,10 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
         .map(|r| resolve_effective_expr_type(r, local_types))
         .unwrap_or_else(|| expr.ty.clone()),
       "range" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+      "repeat" => args
+        .first()
+        .map(|a| Arc::new(CalcitTypeAnnotation::List(resolve_effective_expr_type(a, local_types))))
+        .unwrap_or_else(|| expr.ty.clone()),
       "split" | "split-lines" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
       "map-indexed" => args
         .get(1)
@@ -4837,10 +5408,12 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
       }
       "str" | "to-string" | "subs" | "trim" | "replace" | "strip-prefix" | "strip-suffix" | "json:stringify" | "json-stringify"
       | "json:pretty" | "json-pretty" | "format-cirru-edn" | "edn:format" | "buffer->utf8" => Arc::new(CalcitTypeAnnotation::String),
-      "&buffer" => Arc::new(CalcitTypeAnnotation::Buffer),
+      "&buffer" | "str:to-utf8-bytes" | "&buffer:from-utf8" => Arc::new(CalcitTypeAnnotation::Buffer),
       "println" | "echo" | "eprintln" => Arc::new(CalcitTypeAnnotation::Unit),
       "integer?" | "starts-with?" | "ends-with?" | "blank?" => Arc::new(CalcitTypeAnnotation::Bool),
-      "pow" | "&buffer:count" | "count" | "len" | "monotonic-time-ms" | "unix-time-ms" => Arc::new(CalcitTypeAnnotation::Number),
+      "pow" | "&buffer:count" | "str:utf8-byte-count" | "count" | "len" | "monotonic-time-ms" | "unix-time-ms" => {
+        Arc::new(CalcitTypeAnnotation::Number)
+      }
       "get-args" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
       "get-env" => Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("calcit.core/Option"),
@@ -5517,6 +6090,7 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
       )),
       CalcitProc::Pow | CalcitProc::NativeStrFindIndex | CalcitProc::NativeStrCompare => Arc::new(CalcitTypeAnnotation::Number),
       CalcitProc::IsInteger
+      | CalcitProc::NativeNumberFits
       | CalcitProc::NativeStrContains
       | CalcitProc::NativeStrIncludes
       | CalcitProc::StartsWith
@@ -7213,7 +7787,7 @@ impl TypeRegistry {
           }
           if matches!(
             callee_def.as_ref(),
-            "str" | "to-string" | "println" | "echo" | "eprintln" | "replace" | "join-string"
+            "str" | "to-string" | "println" | "echo" | "eprintln" | "replace" | "join-string" | "&apply-proc"
           ) {
             self.uses_str_format = true;
           }
@@ -7222,10 +7796,11 @@ impl TypeRegistry {
           }
           if matches!(callee_def.as_ref(), "try-parse-cirru-edn-as" | "parse-cirru-edn-as") {
             self.intern_string(b"EDN decode error");
-            if let Some(PerceusExpr {
-              kind: PerceusExprKind::Literal(TypedLiteral::Str(s)),
-              ..
-            }) = args.first()
+            if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
+              && let Some(PerceusExpr {
+                kind: PerceusExprKind::Literal(TypedLiteral::Str(s)),
+                ..
+              }) = args.first()
             {
               match cirru_edn::parse(s) {
                 Ok(edn) => self.collect_edn_value(&edn),
@@ -7254,10 +7829,16 @@ impl TypeRegistry {
           }
           if matches!(
             callee_def.as_ref(),
-            "butlast" | "sort" | "map-indexed" | "destruct-list" | "range" | "split" | "split-lines"
+            "butlast" | "sort" | "map-indexed" | "destruct-list" | "range" | "repeat" | "split" | "split-lines"
           ) {
             if matches!(callee_def.as_ref(), "split" | "split-lines") {
               self.uses_heap_list = true;
+            } else if callee_def.as_ref() == "repeat" {
+              if let Some(first_arg) = args.first()
+                && classify_ownership(resolve_effective_expr_type(first_arg, local_types).as_ref()).is_heap_managed()
+              {
+                self.uses_heap_list = true;
+              }
             } else if let Some(first_arg) = args.first() {
               let a_eff = resolve_effective_expr_type(first_arg, local_types);
               if extract_list_elem_type(a_eff.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed()) {
@@ -7319,10 +7900,11 @@ impl TypeRegistry {
             if let Some(ok_ty) = extract_applied_type_args(eff_expr_ty.as_ref()).into_iter().next() {
               self.collect_type(ok_ty.as_ref());
             }
-            if let Some(PerceusExpr {
-              kind: PerceusExprKind::Literal(TypedLiteral::Str(edn_text)),
-              ..
-            }) = args.first()
+            if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
+              && let Some(PerceusExpr {
+                kind: PerceusExprKind::Literal(TypedLiteral::Str(edn_text)),
+                ..
+              }) = args.first()
             {
               match cirru_edn::parse(edn_text) {
                 Ok(edn_val) => self.collect_edn_value(&edn_val),
@@ -7478,11 +8060,28 @@ impl TypeRegistry {
           CalcitProc::NativeStrFirst | CalcitProc::NativeStrNth => {
             self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
           }
-          CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrReplace => {
+          CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrReplace | CalcitProc::Raise => {
             self.uses_str_format = true;
           }
           CalcitProc::TypeOf => {
             self.uses_type_of = true;
+          }
+          CalcitProc::NativeNumberFits => {
+            for refinement in [
+              CalcitNumericRefinement::Int8,
+              CalcitNumericRefinement::UInt8,
+              CalcitNumericRefinement::Int16,
+              CalcitNumericRefinement::UInt16,
+              CalcitNumericRefinement::Int32,
+              CalcitNumericRefinement::UInt32,
+              CalcitNumericRefinement::Int64,
+              CalcitNumericRefinement::UInt64,
+              CalcitNumericRefinement::Float32,
+              CalcitNumericRefinement::Float64,
+              CalcitNumericRefinement::Char,
+            ] {
+              self.intern_tag(&EdnTag::new(refinement.tag_name()));
+            }
           }
           CalcitProc::NativeEnum | CalcitProc::NativeEnumAssoc => {
             self.uses_anon_enum = true;
@@ -10470,12 +11069,15 @@ fn emit_scratch_literal_return(f: &mut Function, text: &[u8]) {
 /// `$f64_to_str(val: f64) -> i32`:
 /// Formats `val` as a fresh Perceus RC `DESC_STRING` (`NaN`, `inf`, `-inf`, `-0`,
 /// integers, fixed decimals in `[1e-6, 1e16)`, and scientific notation outside that range).
-fn build_rt_f64_to_str() -> Function {
+fn build_rt_f64_to_str(number_format_idx: Option<u32>) -> Function {
+  let Some(number_format_idx) = number_format_idx else {
+    let mut f = Function::new([]);
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+    return f;
+  };
   // Param 0: val (f64)
-  // Locals (i32): 1=neg, 2=pos, 3=width, 4=sci_mode, 5=exp10, 6=exp_abs, 7=cnt
-  // Locals (f64): 8=abs_val, 9=int_f64, 10=scale_f64
-  // Locals (i64): 11=int_u64, 12=frac_u64, 13=scale_u64
-  let mut f = Function::new([(7, ValType::I32), (3, ValType::F64), (3, ValType::I64)]);
+  let mut f = Function::new([]);
 
   // NaN
   f.instruction(&Instruction::LocalGet(0));
@@ -10510,476 +11112,12 @@ fn build_rt_f64_to_str() -> Function {
   emit_scratch_literal_return(&mut f, b"-0");
   f.instruction(&Instruction::End);
 
-  // +0.0
+  // Finite value: call `number-format.wasm`'s exact Rust `f64::to_string()`.
+  // `RtCallShiftReencoder` only shifts indices `< RUNTIME_FN_COUNT`, so pass `number_format_idx` directly.
+  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-  f.instruction(&Instruction::F64Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  emit_scratch_literal_return(&mut f, b"0");
-  f.instruction(&Instruction::End);
-
-  // neg = val < 0.0; abs_val = abs(val); pos = F64_FMT_SCRATCH_END - 1
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-  f.instruction(&Instruction::F64Lt);
-  f.instruction(&Instruction::LocalSet(1));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Abs);
-  f.instruction(&Instruction::LocalSet(8));
-
-  f.instruction(&Instruction::I32Const(F64_FMT_SCRATCH_END - 1));
-  f.instruction(&Instruction::LocalSet(2));
-
-  // sci_mode = (abs_val >= 1e16) || (abs_val < 1e-6)
-  f.instruction(&Instruction::LocalGet(8));
-  f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-  f.instruction(&Instruction::F64Ge);
-  f.instruction(&Instruction::LocalGet(8));
-  f.instruction(&Instruction::F64Const(Ieee64::from(1e-6)));
-  f.instruction(&Instruction::F64Lt);
-  f.instruction(&Instruction::I32Or);
-  f.instruction(&Instruction::LocalTee(4));
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    // Normalize abs_val into [1.0, 10.0) using exact powers of 10 where possible.
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(5));
-
-    // while abs_val >= 1e16 { abs_val /= 1e16; exp10 += 16; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Lt);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val >= 10.0 { abs_val /= 10.0; exp10 += 1; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Lt);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val < 1e-16 { abs_val *= 1e16; exp10 -= 16; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e-16)));
-      f.instruction(&Instruction::F64Ge);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val < 1.0 { abs_val *= 10.0; exp10 -= 1; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-      f.instruction(&Instruction::F64Ge);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // scaled = nearest(abs_val * 1e12) in [1e12, 1e13], guaranteed < u64::MAX
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::F64Const(Ieee64::from(1_000_000_000_000.0)));
-    f.instruction(&Instruction::F64Mul);
-    f.instruction(&Instruction::F64Nearest);
-    f.instruction(&Instruction::I64TruncF64U);
-    f.instruction(&Instruction::LocalTee(12));
-    f.instruction(&Instruction::I64Const(10_000_000_000_000));
-    f.instruction(&Instruction::I64GeU);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::I64Const(1));
-      f.instruction(&Instruction::LocalSet(11));
-      f.instruction(&Instruction::I64Const(0));
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(3));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-    }
-    f.instruction(&Instruction::Else);
-    {
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(1_000_000_000_000));
-      f.instruction(&Instruction::I64DivU);
-      f.instruction(&Instruction::LocalSet(11));
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(1_000_000_000_000));
-      f.instruction(&Instruction::I64RemU);
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::LocalSet(3));
-    }
-    f.instruction(&Instruction::End);
-
-    // Emit `e[+-]exp10` suffix right-to-left
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32LtS);
-    f.instruction(&Instruction::Select);
-    f.instruction(&Instruction::LocalSet(6));
-
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(10));
-      f.instruction(&Instruction::I32RemU);
-      f.instruction(&Instruction::I32Const(b'0' as i32));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(10));
-      f.instruction(&Instruction::I32DivU);
-      f.instruction(&Instruction::LocalTee(6));
-      f.instruction(&Instruction::I32Eqz);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32LtS);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(b'-' as i32));
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-    }
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'e' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::Else);
-  {
-    // Fixed/integer range: abs_val in [1e-6, 1e16), so trunc(abs_val) < 1e16 < u64::MAX.
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::F64Trunc);
-    f.instruction(&Instruction::LocalTee(9));
-    f.instruction(&Instruction::I64TruncF64U);
-    f.instruction(&Instruction::LocalSet(11));
-
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::F64Eq);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::I64Const(0));
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(3));
-    }
-    f.instruction(&Instruction::Else);
-    {
-      // Count integer digits of int_u64 so total significant digits stay <= 15 (frac places <= 12).
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(7));
-      f.instruction(&Instruction::LocalGet(11));
-      f.instruction(&Instruction::LocalSet(13));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Eqz);
-        f.instruction(&Instruction::BrIf(1));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(7));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Const(10));
-        f.instruction(&Instruction::I64DivU);
-        f.instruction(&Instruction::LocalSet(13));
-        f.instruction(&Instruction::Br(0));
-      }
-      f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
-
-      // width = clamp(15 - cnt, 0, 12)
-      f.instruction(&Instruction::I32Const(15));
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::I32LtS);
-      f.instruction(&Instruction::Select);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::I32GtS);
-      f.instruction(&Instruction::Select);
-      f.instruction(&Instruction::LocalSet(3));
-
-      // scale = 10^width
-      f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-      f.instruction(&Instruction::LocalSet(10));
-      f.instruction(&Instruction::I64Const(1));
-      f.instruction(&Instruction::LocalSet(13));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(6));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
-        f.instruction(&Instruction::LocalGet(10));
-        f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-        f.instruction(&Instruction::F64Mul);
-        f.instruction(&Instruction::LocalSet(10));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Const(10));
-        f.instruction(&Instruction::I64Mul);
-        f.instruction(&Instruction::LocalSet(13));
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(6));
-        f.instruction(&Instruction::Br(0));
-      }
-      f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::F64Sub);
-      f.instruction(&Instruction::LocalGet(10));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::F64Nearest);
-      f.instruction(&Instruction::I64TruncF64U);
-      f.instruction(&Instruction::LocalTee(12));
-      f.instruction(&Instruction::LocalGet(13));
-      f.instruction(&Instruction::I64GeU);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Add);
-        f.instruction(&Instruction::LocalSet(11));
-        f.instruction(&Instruction::I64Const(0));
-        f.instruction(&Instruction::LocalSet(12));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::LocalSet(3));
-      }
-      f.instruction(&Instruction::End);
-    }
-    f.instruction(&Instruction::End);
-  }
-  f.instruction(&Instruction::End);
-
-  // Strip trailing fractional zeros
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(12));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64RemU);
-    f.instruction(&Instruction::I64Const(0));
-    f.instruction(&Instruction::I64Ne);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(12));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64DivU);
-    f.instruction(&Instruction::LocalSet(12));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(3));
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  // Emit fractional digits + '.' if width > 0
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Eqz);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(10));
-      f.instruction(&Instruction::I64RemU);
-      f.instruction(&Instruction::I32WrapI64);
-      f.instruction(&Instruction::I32Const(b'0' as i32));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(10));
-      f.instruction(&Instruction::I64DivU);
-      f.instruction(&Instruction::LocalSet(12));
-
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(3));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'.' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::End);
-
-  // Emit integer part right-to-left (at least 1 digit for 0)
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::LocalGet(11));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64RemU);
-    f.instruction(&Instruction::I32WrapI64);
-    f.instruction(&Instruction::I32Const(b'0' as i32));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-
-    f.instruction(&Instruction::LocalGet(11));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64DivU);
-    f.instruction(&Instruction::LocalTee(11));
-    f.instruction(&Instruction::I64Eqz);
-    f.instruction(&Instruction::BrIf(1));
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  // Leading '-' if negative
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'-' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::End);
-
-  // start = pos + 1; len = F64_FMT_SCRATCH_END - start
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalTee(2));
-  f.instruction(&Instruction::I32Const(F64_FMT_SCRATCH_END));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
+  f.instruction(&Instruction::Call(number_format_idx));
   f.instruction(&Instruction::Call(FN_STR_FROM_RODATA));
   f.instruction(&Instruction::End);
   f
@@ -13810,7 +13948,7 @@ impl<'a> FnCodegen<'a> {
           } else if (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "do" | "Result" | "Option"))
             || matches!(
               expr.ty.as_ref(),
-              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::Trait(_)
             )
             || self.registry.named_traits.contains_key(&qualified)
             || self.registry.named_enums.contains_key(&qualified)
@@ -14805,6 +14943,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Eqz);
     self.emit(Instruction::If(BlockType::Empty));
     self.block_depth += 1;
+    self.emit(Instruction::Call(FN_LIST_BOUNDS_TRAP));
     self.emit(Instruction::Unreachable);
     self.emit(Instruction::End);
     self.block_depth -= 1;
@@ -17463,7 +17602,67 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_equals_proc(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
-    self.expect_arity("&=", args, 2)?;
+    if args.len() < 2 {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!("`&=` expects at least 2 arguments, got {}", args.len()),
+      ));
+    }
+    if args.len() > 2 {
+      // Evaluate every operand once, pairwise-compare `args[0]` against `args[1..]`, then drop all.
+      let mut evaluated: Vec<(u32, Arc<CalcitTypeAnnotation>, ValType, RcOwnershipClass)> = Vec::with_capacity(args.len());
+      for arg in args {
+        let eff = self.effective_type(arg);
+        let vt = wasm_val_type(eff.as_ref());
+        let own = classify_ownership(eff.as_ref());
+        self.emit_expr(arg)?;
+        let loc = self.alloc_local(vt);
+        self.emit(Instruction::LocalSet(loc));
+        evaluated.push((loc, eff, vt, own));
+      }
+      let eq_acc = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::LocalSet(eq_acc));
+      let (loc_0, eff_0, vt_0, own_0) = &evaluated[0];
+      for (loc_i, eff_i, vt_i, own_i) in &evaluated[1..] {
+        self.emit(Instruction::LocalGet(eq_acc));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        if *vt_0 != *vt_i || own_0.is_scalar() != own_i.is_scalar() {
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(eq_acc));
+        } else if own_0.is_scalar() && own_i.is_scalar() {
+          self.emit(Instruction::LocalGet(*loc_0));
+          self.emit(Instruction::LocalGet(*loc_i));
+          match *vt_0 {
+            ValType::F64 => self.emit(Instruction::F64Eq),
+            ValType::I32 => self.emit(Instruction::I32Eq),
+            _ => unreachable!(),
+          }
+          self.emit(Instruction::LocalSet(eq_acc));
+        } else {
+          if matches!(eff_0.as_ref(), CalcitTypeAnnotation::Dynamic) || matches!(eff_i.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            self.emit(Instruction::LocalGet(*loc_0));
+            self.emit(Instruction::LocalGet(*loc_i));
+            self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+          } else {
+            let merged_ty = merge_type_evidence(eff_0, eff_i);
+            self.emit_borrowed_equals(merged_ty.as_ref(), *loc_0, *loc_i, 0)?;
+          }
+          self.emit(Instruction::LocalSet(eq_acc));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      for (loc, _, vt, own) in evaluated {
+        if own.is_heap_managed() && vt == ValType::I32 {
+          self.emit(Instruction::LocalGet(loc));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+      }
+      self.emit(Instruction::LocalGet(eq_acc));
+      return Ok(());
+    }
     let eff_a = self.effective_type(&args[0]);
     let eff_b = self.effective_type(&args[1]);
     let lhs_ty = wasm_val_type(eff_a.as_ref());
@@ -17670,7 +17869,7 @@ impl<'a> FnCodegen<'a> {
         let a = self.alloc_local(ValType::F64);
         self.emit(Instruction::LocalTee(a));
         self.emit(Instruction::LocalGet(a));
-        self.emit(Instruction::F64Trunc);
+        self.emit(Instruction::F64Floor);
         self.emit(Instruction::F64Sub);
         Ok(())
       }
@@ -17990,16 +18189,35 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::StructQuestion => {
         self.expect_arity("struct?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some();
+        let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
         self.emit_static_type_predicate(&args[0], ok)
       }
       CalcitProc::EnumQuestion => {
         self.expect_arity("enum?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some() || is_anonymous_enum_type_or_def(None, eff.as_ref());
+        let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
+          || is_anonymous_enum_type_or_def(None, eff.as_ref())
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
         self.emit_static_type_predicate(&args[0], ok)
       }
-      CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::Todo | CalcitProc::Raise => {
+      CalcitProc::Raise => {
+        if self.wasi && self.boundary == crate::WasmBoundary::Component {
+          return crate::perceus_component::emit_component_raise_stderr(self, args);
+        }
+        for arg in args {
+          let a_eff = self.effective_type(arg);
+          self.emit_expr(arg)?;
+          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        self.emit(Instruction::Unreachable);
+        Ok(())
+      }
+      CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::Todo => {
         for arg in args {
           let a_eff = self.effective_type(arg);
           self.emit_expr(arg)?;
@@ -18032,6 +18250,95 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::F64Const(Ieee64::from(f64::INFINITY)));
         self.emit(Instruction::F64Ne);
         self.emit(Instruction::I32And);
+        Ok(())
+      }
+      CalcitProc::NativeNumberFits => {
+        self.expect_arity("&number:fits?", args, 2)?;
+        self.emit_expr(&args[0])?;
+        let value = self.alloc_local(ValType::F64);
+        self.emit(Instruction::LocalSet(value));
+        self.emit_expr(&args[1])?;
+        let target = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(target));
+        let result = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(result));
+        let refinement_tags: Vec<(i32, CalcitNumericRefinement)> = self
+          .registry
+          .tag_ids
+          .iter()
+          .filter_map(|(tag_name, &tag_id)| CalcitNumericRefinement::from_name(tag_name).map(|r| (tag_id, r)))
+          .collect();
+        for (tag_id, refinement) in refinement_tags {
+          self.emit(Instruction::LocalGet(target));
+          self.emit(Instruction::I32Const(tag_id));
+          self.emit(Instruction::I32Eq);
+          self.emit(Instruction::If(BlockType::Empty));
+          match refinement {
+            CalcitNumericRefinement::Float64 => {
+              self.emit(Instruction::I32Const(1));
+            }
+            CalcitNumericRefinement::Float32 => {
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F32DemoteF64);
+              self.emit(Instruction::F64PromoteF32);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+            }
+            CalcitNumericRefinement::Char => {
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+              self.emit(Instruction::F64Ge);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(0x10_FFFF as f64)));
+              self.emit(Instruction::F64Le);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Trunc);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::I32TruncF64U);
+              self.emit(Instruction::I32Const(-0x800));
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::I32Const(0xD800));
+              self.emit(Instruction::I32Ne);
+              self.emit(Instruction::Else);
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::End);
+            }
+            other => {
+              let (min, max) = match other {
+                CalcitNumericRefinement::Int8 => (-128.0, 127.0),
+                CalcitNumericRefinement::UInt8 => (0.0, 255.0),
+                CalcitNumericRefinement::Int16 => (-32_768.0, 32_767.0),
+                CalcitNumericRefinement::UInt16 => (0.0, 65_535.0),
+                CalcitNumericRefinement::Int32 => (f64::from(i32::MIN), f64::from(i32::MAX)),
+                CalcitNumericRefinement::UInt32 => (0.0, f64::from(u32::MAX)),
+                CalcitNumericRefinement::Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
+                CalcitNumericRefinement::UInt64 => (0.0, 9_007_199_254_740_991.0),
+                CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 | CalcitNumericRefinement::Char => unreachable!(),
+              };
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(min)));
+              self.emit(Instruction::F64Ge);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(max)));
+              self.emit(Instruction::F64Le);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Trunc);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+              self.emit(Instruction::I32And);
+            }
+          }
+          self.emit(Instruction::LocalSet(result));
+          self.emit(Instruction::End);
+        }
+        self.emit(Instruction::LocalGet(result));
         Ok(())
       }
       CalcitProc::NativeStr => {
@@ -19770,6 +20077,7 @@ impl<'a> FnCodegen<'a> {
         self.emit_hash_proc(&args[0])
       }
       "range" => self.emit_list_range(args),
+      "repeat" => self.emit_list_repeat(args),
       "sort" => self.emit_list_sort(args),
       "butlast" => {
         self.expect_arity("butlast", args, 1)?;
@@ -19843,6 +20151,14 @@ impl<'a> FnCodegen<'a> {
       "buffer->utf8" => {
         self.expect_arity("buffer->utf8", args, 1)?;
         self.emit_buffer_recode(&args[0], DESC_STRING)
+      }
+      "str:to-utf8-bytes" | "&buffer:from-utf8" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_buffer_recode(&args[0], DESC_BUFFER)
+      }
+      "str:utf8-byte-count" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_call_proc(expr_ty, CalcitProc::NativeStrUtf8ByteCount, args)
       }
       "decode-map-as" => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
@@ -19982,6 +20298,26 @@ impl<'a> FnCodegen<'a> {
       "&assert-numeric" => {
         self.expect_arity("&assert-numeric", args, 1)?;
         self.emit_expr(&args[0])
+      }
+      "&apply-proc"
+        if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "raise") =>
+      {
+        let fixed = &args[1..args.len() - 1];
+        let tail = &args[args.len() - 1];
+        if self.wasi && self.boundary == crate::WasmBoundary::Component {
+          return crate::perceus_component::emit_component_raise_spread_stderr(self, fixed, tail);
+        }
+        for arg in &args[1..] {
+          let a_eff = self.effective_type(arg);
+          self.emit_expr(arg)?;
+          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        self.emit(Instruction::Unreachable);
+        Ok(())
       }
       _ => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
@@ -21486,6 +21822,25 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalSet(s_tmp));
 
     self.emit_expr(&args[1])?;
+    let from_f = self.alloc_local(ValType::F64);
+    self.emit(Instruction::LocalTee(from_f));
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Trunc);
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Lt);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(2_147_483_647.0)));
+    self.emit(Instruction::F64Gt);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::LocalGet(from_f));
     self.emit(Instruction::I32TruncSatF64S);
     let from_char = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(from_char));
@@ -21493,6 +21848,25 @@ impl<'a> FnCodegen<'a> {
     let end_byte = self.alloc_local(ValType::I32);
     if args.len() == 3 {
       self.emit_expr(&args[2])?;
+      let to_f = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalTee(to_f));
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Ne);
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Lt);
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Const(Ieee64::from(2_147_483_647.0)));
+      self.emit(Instruction::F64Gt);
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::LocalGet(to_f));
       self.emit(Instruction::I32TruncSatF64S);
       let to_char = self.alloc_local(ValType::I32);
       self.emit(Instruction::LocalSet(to_char));
@@ -25278,6 +25652,8 @@ impl<'a> FnCodegen<'a> {
     pad_expr: &PerceusExpr,
     is_left: bool,
   ) -> Result<(), PerceusCodegenError> {
+    const MAX_PADDED_LEN: f64 = 536_870_888.0;
+
     self.emit_expr(s_expr)?;
     let s_ptr = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(s_ptr));
@@ -25288,52 +25664,230 @@ impl<'a> FnCodegen<'a> {
     let pad_ptr = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(pad_ptr));
 
-    // Validate pad non-empty when padding is needed.
-    let acc = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalGet(s_ptr));
-    self.emit(Instruction::LocalSet(acc));
+    // Match native `pad_target_len`: reject > MAX_PADDED_LEN, map NaN or <= 0 to 0, else floor.
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Const(Ieee64::from(MAX_PADDED_LEN)));
+    self.emit(Instruction::F64Gt);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
 
-    self.emit(Instruction::Block(BlockType::Empty));
-    self.emit(Instruction::Loop(BlockType::Empty));
-    self.block_depth += 2;
+    let target_chars = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Le);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Floor);
+    self.emit(Instruction::I32TruncSatF64S);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::LocalSet(target_chars));
+
+    let s_chars = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(s_ptr));
+    self.emit(Instruction::Call(FN_RC_DUP));
+    self.emit(Instruction::LocalGet(s_ptr));
+    self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+    self.emit(Instruction::I32TruncSatF64S);
+    self.emit(Instruction::LocalSet(s_chars));
+
+    let pad_bytes = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(pad_ptr));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(pad_bytes));
+
+    let res_ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(pad_bytes));
+    self.emit(Instruction::I32Eqz);
+    self.emit(Instruction::LocalGet(s_chars));
+    self.emit(Instruction::LocalGet(target_chars));
+    self.emit(Instruction::I32GeS);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
     {
-      self.emit(Instruction::LocalGet(acc));
-      self.emit(Instruction::Call(FN_RC_DUP));
-      self.emit(Instruction::LocalGet(acc));
-      self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
-      self.emit(Instruction::LocalGet(target_f));
-      self.emit(Instruction::F64Ge);
-      self.emit(Instruction::BrIf(1));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(s_ptr));
+      self.emit(Instruction::LocalSet(res_ptr));
+    }
+    self.emit(Instruction::Else);
+    {
+      let needed_chars = self.alloc_local(ValType::I32);
+      let pad_chars = self.alloc_local(ValType::I32);
+      let full_reps = self.alloc_local(ValType::I32);
+      let rem_chars = self.alloc_local(ValType::I32);
+      let rem_bytes = self.alloc_local(ValType::I32);
+      let s_bytes = self.alloc_local(ValType::I32);
+      let total_bytes = self.alloc_local(ValType::I32);
+      let aligned = self.alloc_local(ValType::I32);
+      let dst_off = self.alloc_local(ValType::I32);
+      let rep_i = self.alloc_local(ValType::I32);
+
+      self.emit(Instruction::LocalGet(target_chars));
+      self.emit(Instruction::LocalGet(s_chars));
+      self.emit(Instruction::I32Sub);
+      self.emit(Instruction::LocalSet(needed_chars));
 
       self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DUP));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+      self.emit(Instruction::I32TruncSatF64S);
+      self.emit(Instruction::LocalSet(pad_chars));
+
+      self.emit(Instruction::LocalGet(needed_chars));
+      self.emit(Instruction::LocalGet(pad_chars));
+      self.emit(Instruction::I32DivU);
+      self.emit(Instruction::LocalSet(full_reps));
+
+      self.emit(Instruction::LocalGet(needed_chars));
+      self.emit(Instruction::LocalGet(pad_chars));
+      self.emit(Instruction::I32RemU);
+      self.emit(Instruction::LocalSet(rem_chars));
+
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::LocalGet(rem_chars));
+      self.emit(Instruction::Call(FN_STR_CHAR_TO_BYTE));
+      self.emit(Instruction::LocalSet(rem_bytes));
+
+      self.emit(Instruction::LocalGet(s_ptr));
       self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::LocalSet(s_bytes));
+
+      self.emit(Instruction::LocalGet(full_reps));
+      self.emit(Instruction::LocalGet(pad_bytes));
+      self.emit(Instruction::I32Mul);
+      self.emit(Instruction::LocalGet(rem_bytes));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(s_bytes));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(total_bytes));
+
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(19));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Const(-8));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalTee(aligned));
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(res_ptr));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Store(mem_i32(0)));
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::LocalGet(aligned));
+      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::I32Const((LARGE_BLOCK_SIZE_TAG << 16) | DESC_STRING));
+      self.emit(Instruction::Else);
+      self.emit(Instruction::LocalGet(aligned));
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(DESC_STRING));
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::I32Store(mem_i32(4)));
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::I32Const(12));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(dst_off));
+
+      if !is_left {
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+      }
+
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(rep_i));
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(rep_i));
+        self.emit(Instruction::LocalGet(full_reps));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(pad_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+        self.emit(Instruction::LocalGet(rep_i));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(rep_i));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(rem_bytes));
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
-      self.emit(Instruction::Unreachable);
+      {
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(rem_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(rem_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+      }
       self.emit(Instruction::End);
       self.block_depth -= 1;
 
-      self.emit(Instruction::LocalGet(pad_ptr));
-      self.emit(Instruction::Call(FN_RC_DUP));
       if is_left {
-        self.emit(Instruction::LocalGet(pad_ptr));
-        self.emit(Instruction::LocalGet(acc));
-      } else {
-        self.emit(Instruction::LocalGet(acc));
-        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
       }
-      self.emit(Instruction::Call(FN_STR_CONCAT));
-      self.emit(Instruction::LocalSet(acc));
-      self.emit(Instruction::Br(0));
+
+      self.emit(Instruction::LocalGet(s_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
     }
     self.emit(Instruction::End);
-    self.emit(Instruction::End);
-    self.block_depth -= 2;
+    self.block_depth -= 1;
 
-    self.emit(Instruction::LocalGet(pad_ptr));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(acc));
+    self.emit(Instruction::LocalGet(res_ptr));
     Ok(())
   }
 
@@ -25918,6 +26472,84 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::Unreachable);
     self.emit(Instruction::End);
     self.block_depth -= 1;
+  }
+
+  fn emit_list_repeat(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    self.expect_arity("repeat", args, 2)?;
+    let elem_ty = self.effective_type(&args[0]);
+    let elem_vt = wasm_val_type(elem_ty.as_ref());
+    let elem_is_heap = effective_ownership(args[0].ownership, elem_ty.as_ref()).is_heap_managed() && elem_vt == ValType::I32;
+    let desc = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+
+    let item_loc = self.alloc_local(elem_vt);
+    self.emit_expr(&args[0])?;
+    self.emit(Instruction::LocalSet(item_loc));
+
+    let n_f64 = self.alloc_local(ValType::F64);
+    self.emit_expr(&args[1])?;
+    self.emit(Instruction::LocalSet(n_f64));
+    self.emit_f64_require_finite(n_f64);
+
+    let len_loc = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(n_f64));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Le);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(n_f64));
+    self.emit(Instruction::I32TruncF64S);
+    self.emit(Instruction::End);
+    self.emit(Instruction::LocalSet(len_loc));
+
+    let list_ptr = self.emit_alloc_list_of_len(len_loc, desc);
+    let idx = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(idx));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::LocalGet(len_loc));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      if elem_is_heap {
+        self.emit(Instruction::LocalGet(item_loc));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+      self.emit(Instruction::LocalGet(list_ptr));
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(item_loc));
+      match elem_vt {
+        ValType::F64 => self.emit(Instruction::F64Store(mem_f64(16))),
+        _ => self.emit(Instruction::I32Store(mem_i32(16))),
+      }
+
+      self.emit(Instruction::LocalGet(idx));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(idx));
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    if elem_is_heap {
+      self.emit(Instruction::LocalGet(item_loc));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
+
+    self.emit(Instruction::LocalGet(list_ptr));
+    Ok(())
   }
 
   fn emit_list_range(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
@@ -28239,6 +28871,90 @@ impl<'a> FnCodegen<'a> {
   fn emit_buffer_new(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
     let mut bytes_locals = Vec::with_capacity(args.len());
     for arg in args {
+      if let PerceusExprKind::Literal(TypedLiteral::Str(hex)) = &arg.kind {
+        let b = self.alloc_local(ValType::I32);
+        if hex.len() == 2
+          && hex.bytes().all(|ch| ch.is_ascii_hexdigit())
+          && let Ok(byte) = u8::from_str_radix(hex.as_ref(), 16)
+        {
+          self.emit(Instruction::I32Const(i32::from(byte)));
+          self.emit(Instruction::LocalSet(b));
+        } else {
+          self.emit(Instruction::Unreachable);
+        }
+        bytes_locals.push(b);
+        continue;
+      }
+      let arg_ty = self.effective_type(arg);
+      if matches!(arg_ty.as_ref(), CalcitTypeAnnotation::String) {
+        self.emit_expr(arg)?;
+        let s_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(s_ptr));
+        // Validate 2-hex-digit string at runtime
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Ne);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::End);
+
+        let b = self.alloc_local(ValType::I32);
+        let nib = self.alloc_local(ValType::I32);
+        let ch = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(b));
+        for byte_off in [12u64, 13u64] {
+          self.emit(Instruction::LocalGet(s_ptr));
+          self.emit(Instruction::I32Load8U(mem_u8(byte_off)));
+          self.emit(Instruction::LocalTee(ch));
+          self.emit(Instruction::I32Const(b'0' as i32));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'9' as i32));
+          self.emit(Instruction::I32LeU);
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'0' as i32));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(nib));
+          self.emit(Instruction::Else);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(0x20));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::LocalTee(ch));
+          self.emit(Instruction::I32Const(b'a' as i32));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'f' as i32));
+          self.emit(Instruction::I32LeU);
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'a' as i32 - 10));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(nib));
+          self.emit(Instruction::Else);
+          self.emit(Instruction::Unreachable);
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+
+          self.emit(Instruction::LocalGet(b));
+          self.emit(Instruction::I32Const(4));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::LocalGet(nib));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::LocalSet(b));
+        }
+        if effective_ownership(arg.ownership, arg_ty.as_ref()).is_heap_managed() {
+          self.emit(Instruction::LocalGet(s_ptr));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+        bytes_locals.push(b);
+        continue;
+      }
+
       self.emit_expr(arg)?;
       let f = self.alloc_local(ValType::F64);
       self.emit(Instruction::LocalTee(f));
@@ -29069,14 +29785,8 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::Call(FN_RC_DROP));
 
     self.emit(Instruction::LocalGet(k_tmp));
-    self.emit(Instruction::LocalGet(k_tmp));
-    self.emit(Instruction::F64Trunc);
-    self.emit(Instruction::F64Eq);
-
-    self.emit(Instruction::LocalGet(k_tmp));
     self.emit(Instruction::F64Const(Ieee64::from(0.0)));
     self.emit(Instruction::F64Ge);
-    self.emit(Instruction::I32And);
 
     self.emit(Instruction::LocalGet(k_tmp));
     self.emit(Instruction::LocalGet(count_i));
@@ -29247,29 +29957,69 @@ impl<'a> FnCodegen<'a> {
     let b_tmp = self.alloc_local(b_vt);
     self.emit(Instruction::LocalSet(b_tmp));
 
-    let same = match (
-      self.resolve_struct_layout(None, a_eff.as_ref(), None),
-      self.resolve_struct_layout(None, b_eff.as_ref(), None),
-    ) {
-      (Ok(la), Ok(lb)) => la.struct_def_id != 0 && la.struct_def_id == lb.struct_def_id,
-      (Ok(la), Err(_)) => match b_eff.as_ref() {
-        CalcitTypeAnnotation::StructDef(def) => {
-          let b_key = def.definition_ref.as_deref().unwrap_or_else(|| def.name.ref_str());
-          let b_id = self.registry.struct_def_ids.get(b_key).copied().unwrap_or(-1);
-          la.struct_def_id == b_id
-        }
-        _ => false,
-      },
-      (Err(_), Ok(lb)) => match a_eff.as_ref() {
-        CalcitTypeAnnotation::StructDef(def) => {
-          let a_key = def.definition_ref.as_deref().unwrap_or_else(|| def.name.ref_str());
-          let a_id = self.registry.struct_def_ids.get(a_key).copied().unwrap_or(-1);
-          lb.struct_def_id == a_id
-        }
-        _ => false,
-      },
-      _ => false,
+    let is_struct_def_ty = |t: &CalcitTypeAnnotation| -> bool {
+      matches!(t, CalcitTypeAnnotation::StructDef(_))
+        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct-def"))
     };
+    let is_any_struct_ty = |t: &CalcitTypeAnnotation| -> bool {
+      matches!(t, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any)
+        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct"))
+    };
+
+    // Helper: emit `struct_def_id` (0 if not a struct) for a runtime struct/StructDef operand.
+    let emit_struct_def_id = |cg: &mut Self, eff: &CalcitTypeAnnotation, tmp: u32, is_heap: bool| -> Option<u32> {
+      if let Ok(layout) = cg.resolve_struct_layout(None, eff, None) {
+        let id_loc = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(layout.struct_def_id));
+        cg.emit(Instruction::LocalSet(id_loc));
+        return Some(id_loc);
+      }
+      if is_struct_def_ty(eff) {
+        return Some(tmp);
+      }
+      if is_heap && is_any_struct_ty(eff) {
+        let desc = cg.alloc_local(ValType::I32);
+        let id_loc = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(id_loc));
+        cg.emit(Instruction::LocalGet(tmp));
+        cg.emit(Instruction::I32Load(mem_i32(4)));
+        cg.emit(Instruction::I32Const(0xFFFF));
+        cg.emit(Instruction::I32And);
+        cg.emit(Instruction::LocalSet(desc));
+        let layouts: Vec<(i32, i32)> = cg.registry.structs.iter().map(|s| (s.desc_id, s.struct_def_id)).collect();
+        for (d_id, s_id) in layouts {
+          cg.emit(Instruction::LocalGet(desc));
+          cg.emit(Instruction::I32Const(d_id));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::I32Const(s_id));
+          cg.emit(Instruction::LocalSet(id_loc));
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+        return Some(id_loc);
+      }
+      None
+    };
+
+    let res_local = self.alloc_local(ValType::I32);
+    let a_id_opt = emit_struct_def_id(self, a_eff.as_ref(), a_tmp, a_heap);
+    let b_id_opt = emit_struct_def_id(self, b_eff.as_ref(), b_tmp, b_heap);
+    if let (Some(a_id), Some(b_id)) = (a_id_opt, b_id_opt) {
+      self.emit(Instruction::LocalGet(a_id));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::LocalGet(a_id));
+      self.emit(Instruction::LocalGet(b_id));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalSet(res_local));
+    } else {
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(res_local));
+    }
 
     if a_heap {
       self.emit(Instruction::LocalGet(a_tmp));
@@ -29279,7 +30029,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(b_tmp));
       self.emit(Instruction::Call(FN_RC_DROP));
     }
-    self.emit(Instruction::I32Const(i32::from(same)));
+    self.emit(Instruction::LocalGet(res_local));
     Ok(())
   }
 
@@ -30296,6 +31046,7 @@ mod tests {
     live_allocs: i32,
     total_allocs: i32,
     reuse_hits: i32,
+    initial_heap_ptr: i32,
     heap_ptr: i32,
   }
 
@@ -30349,6 +31100,12 @@ mod tests {
     let mut store = Store::new(&engine, ());
     let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm module");
 
+    let initial_heap_ptr = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+      .expect("get __perceus_heap_ptr")
+      .call(&mut store, ())
+      .expect("call __perceus_heap_ptr");
+
     let main_fn = instance
       .get_typed_func::<(), f64>(&mut store, "main")
       .expect("get exported main () -> f64");
@@ -30380,6 +31137,7 @@ mod tests {
       live_allocs,
       total_allocs,
       reuse_hits,
+      initial_heap_ptr,
       heap_ptr,
     }
   }
@@ -30741,7 +31499,7 @@ mod tests {
     // allocations recycle that exact cell via the size-class free list!
     assert_eq!(
       metrics.heap_ptr,
-      HEAP_BASE + 24,
+      metrics.initial_heap_ptr + 24,
       "free-list recycling must keep bump heap_ptr at exactly 1 cell (24 bytes)"
     );
   }
@@ -30857,9 +31615,9 @@ mod tests {
     assert_eq!(metrics.result, 2033.0);
     assert!(metrics.total_allocs > 10_000, "expected dynamic string allocations in loop");
     assert!(
-      metrics.heap_ptr < HEAP_BASE + 512,
+      metrics.heap_ptr < metrics.initial_heap_ptr + 512,
       "free-list recycling must keep string bump heap_ptr bounded (< {} bytes), got {}",
-      HEAP_BASE + 512,
+      metrics.initial_heap_ptr + 512,
       metrics.heap_ptr
     );
     assert_eq!(metrics.live_allocs, 0, "all dynamic and literal strings must be freed");
@@ -32088,7 +32846,7 @@ mod tests {
   #[test]
   fn str_replace_linear_unicode_trim_f64_scientific_and_general_pow_zero_leaks() {
     let _guard = program::lock_program_test_state();
-    let snapshot = "{}\n  :package |wasm-perceus-str-math\n  :entries $ {} $ :default\n    {} (:description |) (:init-fn 'demo.sm/main!) (:mode :native) (:reload-fn 'demo.sm/main!)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files $ {} $ 'demo.sm\n    %{} 'FileEntry\n      :defs $ {}\n        'main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn main! ()\n            let\n                replaced $ &str:replace |a--b--c--d |-- |+\n                untouched $ &str:replace (&str:concat |he |llo) |zzz |!\n                trimmed $ trim \"|\u{3000}\u{00A0}\u{2003}core\u{202F}\u{3000}\\n\"\n                big-s $ &str 100000000000000000000.0\n                tiny-s $ &str 0.0000000001\n                root4 $ pow 16 0.25\n                cube-rt $ round (pow 27 (/ 1 3))\n                huge-pow $ pow 2 100000000000000000000.0\n                s-ok $ if (and (&= replaced |a+b+c+d) (and (&= untouched |hello) (&= trimmed |core))) 10 0\n                fmt-ok $ if (and (&= big-s |1e20) (&= tiny-s |1e-10)) 20 0\n                inf-ok $ if (&= (&str huge-pow) |inf) 7 0\n              &+ root4 (&+ cube-rt (&+ s-ok (&+ fmt-ok inf-ok)))\n          :examples $ []\n          :schema $ quote $ Fn (-> Number)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns demo.sm\n";
+    let snapshot = "{}\n  :package |wasm-perceus-str-math\n  :entries $ {} $ :default\n    {} (:description |) (:init-fn 'demo.sm/main!) (:mode :native) (:reload-fn 'demo.sm/main!)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files $ {} $ 'demo.sm\n    %{} 'FileEntry\n      :defs $ {}\n        'main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn main! ()\n            let\n                replaced $ &str:replace |a--b--c--d |-- |+\n                untouched $ &str:replace (&str:concat |he |llo) |zzz |!\n                trimmed $ trim \"|\u{3000}\u{00A0}\u{2003}core\u{202F}\u{3000}\\n\"\n                big-s $ &str 100000000000000000000.0\n                tiny-s $ &str 0.0000000001\n                root4 $ pow 16 0.25\n                cube-rt $ round (pow 27 (/ 1 3))\n                huge-pow $ pow 2 100000000000000000000.0\n                s-ok $ if (and (&= replaced |a+b+c+d) (and (&= untouched |hello) (&= trimmed |core))) 10 0\n                fmt-ok $ if (and (&= big-s |100000000000000000000) (&= tiny-s |0.0000000001)) 20 0\n                inf-ok $ if (&= (&str huge-pow) |inf) 7 0\n              &+ root4 (&+ cube-rt (&+ s-ok (&+ fmt-ok inf-ok)))\n          :examples $ []\n          :schema $ quote $ Fn (-> Number)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns demo.sm\n";
     let perceus = compile_snapshot_to_perceus(snapshot, "demo.sm", &["main!"]);
     let wasm = emit_perceus_program_to_wasm(
       &perceus,

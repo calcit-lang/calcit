@@ -173,7 +173,9 @@ WebAssembly.instantiate(wasmModule, {
   instance = result;
   const invoke = (url, maxResponseBytes) => {
     const [urlPtr, urlLen] = allocateText(url);
-    const status = instance.exports["[async-lift]call-host-http-request"](
+    const stacklessExport = instance.exports["[async-lift]call-host-http-request"];
+    const exportFn = stacklessExport || instance.exports["[async-lift-stackful]call-host-http-request"];
+    const status = exportFn(
       HTTP_BODY.empty,
       0,
       0,
@@ -184,7 +186,7 @@ WebAssembly.instantiate(wasmModule, {
       urlPtr,
       urlLen,
     );
-    if (status !== 0) throw new Error(`immediate HTTP export did not exit: ${status}`);
+    if (stacklessExport && status !== 0) throw new Error(`immediate HTTP export did not exit: ${status}`);
   };
   invoke(`${allowedOrigin}/ok`, 64);
   invoke("::malformed-url", 64);

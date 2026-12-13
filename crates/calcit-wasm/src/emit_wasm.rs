@@ -195,8 +195,8 @@ use self::specialization::*;
 use self::type_evidence::*;
 use self::validation::*;
 pub use self::validation::{
-  validate_wasm_boundary, validate_wasm_boundary_with_options, validate_wasm_boundary_with_world, validate_wasm_target,
-  validate_wasm_target_with_options, validate_wasm_target_with_world,
+  validate_perceus_target_in_program, validate_wasm_boundary, validate_wasm_boundary_with_options, validate_wasm_boundary_with_world,
+  validate_wasm_target, validate_wasm_target_with_options, validate_wasm_target_with_world,
 };
 use self::wasi_io::*;
 
