@@ -1578,6 +1578,7 @@ fn strict_mode_runs_definition_tests_with_generated_function_schemas() {
       name: "core-assert-equality".to_owned(),
       code: Cirru::List(vec![Cirru::leaf("is="), Cirru::leaf("1"), Cirru::leaf("1")]),
       tags: HashSet::new(),
+      expect_trap: None,
     });
     project.files.insert(namespace.clone(), file);
     for (core_ns, core_file) in &cached_core_snapshot().files {

@@ -314,6 +314,7 @@ fn revision_test_entry(tags: &[&str]) -> CodeEntry {
       name: "returns-answer".to_owned(),
       code: Cirru::List(vec![Cirru::leaf("assert="), Cirru::leaf("42"), Cirru::leaf("answer")]),
       tags: [EdnTag::new("unit")].into_iter().collect(),
+      expect_trap: None,
     }],
     tags: tags.iter().map(|tag| EdnTag::new(*tag)).collect(),
     code: Cirru::List(vec![Cirru::leaf("def"), Cirru::leaf("answer"), Cirru::leaf("42")]),
@@ -375,6 +376,30 @@ fn code_entry_tests_round_trip_through_edn() {
   let edn = Edn::from(&entry);
   let decoded = CodeEntry::try_from(edn).expect("CodeEntry tests should deserialize");
   assert_eq!(decoded.tests, entry.tests);
+
+  let trap_any = TestEntry {
+    name: "traps-any".to_owned(),
+    code: Cirru::List(vec![Cirru::leaf("raise"), Cirru::leaf("|boom")]),
+    tags: HashSet::new(),
+    expect_trap: Some(String::new()),
+  };
+  let trap_any_edn = Edn::from(&trap_any);
+  assert_eq!(
+    TestEntry::try_from(trap_any_edn).expect("expect-trap true should round-trip"),
+    trap_any
+  );
+
+  let trap_msg = TestEntry {
+    name: "traps-msg".to_owned(),
+    code: Cirru::List(vec![Cirru::leaf("raise"), Cirru::leaf("|boom")]),
+    tags: HashSet::new(),
+    expect_trap: Some("boom".to_owned()),
+  };
+  let trap_msg_edn = Edn::from(&trap_msg);
+  assert_eq!(
+    TestEntry::try_from(trap_msg_edn).expect("expect-trap string should round-trip"),
+    trap_msg
+  );
 }
 
 #[test]
@@ -383,6 +408,7 @@ fn code_entry_rejects_duplicate_test_names() {
     name: "duplicate".to_owned(),
     code: Cirru::leaf("nil"),
     tags: HashSet::new(),
+    expect_trap: None,
   };
   let edn = Edn::struct_from_pairs(
     "CodeEntry",

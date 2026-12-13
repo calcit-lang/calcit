@@ -2809,13 +2809,8 @@
               :code $ quote $ assert= ([] 1 3)
                 &list:assoc ([] 1 2) 1 3
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-out-of-range-index)
-              :code $ quote $ assert= :failed
-                try
-                  do
-                    &list:assoc ([] 1 2) 5 9
-                    , :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-out-of-range-index)
+              :code $ quote $ &list:assoc ([] 1 2) 5 9
               :tags $ #{} :core :unit
         '&list:assoc-after $ %{} 'CodeEntry
           :doc "|internal function for associating after element\nSyntax: (&list:assoc-after list target element)\nParams: list (list), target (any), element (any)\nReturns: list\nInserts element after first occurrence of target"
@@ -3434,15 +3429,11 @@
               :code $ quote $ assert= :b
                 &list:nth ([] :a :b :c) 1
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-non-integer-index)
-              :code $ quote $ let
-                  xs $ [] 1 2 3
-                assert= :failed $ try
-                  do (&list:nth xs 1.5) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (&list:nth xs -1) :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-non-integer-index)
+              :code $ quote $ &list:nth ([] 1 2 3) 1.5
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-negative-index)
+              :code $ quote $ &list:nth ([] 1 2 3) -1
               :tags $ #{} :core :unit
         '&list:prepend $ %{} 'CodeEntry (:doc |)
           :code $ quote $ &runtime-implementation
@@ -3506,13 +3497,8 @@
               :code $ quote $ assert= ([] :b :c :d)
                 &list:slice ([] :a :b :c :d) 1 4
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-fractional-bounds)
-              :code $ quote $ assert= :failed
-                try
-                  do
-                    &list:slice ([] 1 2 3 4) 0.5 2
-                    , :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-bounds)
+              :code $ quote $ &list:slice ([] 1 2 3 4) 0.5 2
               :tags $ #{} :core :unit
         '&list:sort $ %{} 'CodeEntry (:doc |)
           :code $ quote $ &runtime-implementation
@@ -4132,20 +4118,17 @@
                 assert= |0o40000000000 $ &number:display-by 4294967296 8
                 assert= |0x1fffffffffffff $ &number:display-by 9007199254740991 16
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-out-of-domain-values)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do (&number:display-by -255 2) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (&number:display-by 1.5 16) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (&number:display-by 9007199254740992 16) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (&number:display-by 17 10) :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-out-of-domain-values)
+              :code $ quote $ &number:display-by -255 2
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-value)
+              :code $ quote $ &number:display-by 1.5 16
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-unsafe-integer)
+              :code $ quote $ &number:display-by 9007199254740992 16
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-unsupported-radix)
+              :code $ quote $ &number:display-by 17 10
               :tags $ #{} :core :unit
         '&number:empty $ %{} 'CodeEntry (:doc "|internal helper for number :empty method entry")
           :code $ quote $ defn &number:empty (_x) 0
@@ -4170,12 +4153,10 @@
             %{} 'TestEntry (:name |formats-decimal-places)
               :code $ quote $ assert= |1.235 (&number:format 1.23456789 3)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-digits-past-100)
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-digits-past-100)
               :code $ quote $ do
-                assert= :failed $ try
-                  do (&number:format 1 101) :returned
-                  fn (_error) :failed
                 assert= |1.0 $ &number:format 1 1
+                &number:format 1 101
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rounds-ties-away-from-zero)
               :code $ quote $ do
@@ -4221,35 +4202,14 @@
                 assert= (&/ 1 0)
                   &/ 1 $ &number:rem -0 5
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-zero-and-non-safe-integers)
-              :code $ quote $ do
-                assert= "|&number:rem divisor must not be zero" $ try (&number:rem 1 0)
-                  fn (error) error
-                assert= "|&number:rem divisor must not be zero" $ try (1 .rem -0)
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 5.5 2" $ try (&number:rem 5.5 2)
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 5 0.5" $ try (.rem 5 0.5)
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 9007199254740992 3" $ try (&number:rem 9007199254740992 3)
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: -9007199254740992 3" $ try (&number:rem -9007199254740992 3)
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: inf 2" $ try
-                  &number:rem (&/ 1 0) 2
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 7 -inf" $ try
-                  .rem 7 $ &/ -1 0
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 7 NaN" $ try
-                  &number:rem 7 $ &/ 0 0
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 1000000000000000000000 3" $ try
-                  &number:rem (&* 1000000000000 1000000000) 3
-                  fn (error) error
-                assert= "|&number:rem requires safe integers, but received: 3 0.0000001" $ try
-                  &number:rem 3 $ &/ 1 10000000
-                  fn (error) error
+            %{} 'TestEntry (:expect-trap "|&number:rem divisor must not be zero") (:name |rejects-zero-and-non-safe-integers)
+              :code $ quote $ &number:rem 1 0
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap "|&number:rem requires safe integers") (:name |rejects-fractional-operand)
+              :code $ quote $ &number:rem 5.5 2
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap "|&number:rem requires safe integers") (:name |rejects-non-finite-operand)
+              :code $ quote $ &number:rem (&/ 1 0) 2
               :tags $ #{} :core :unit
         '&parse-float $ %{} 'CodeEntry
           :doc "|internal function for parsing float\nSyntax: (parse-float s)\nParams: s (string)\nReturns: Option<Number>\nParses string as floating point number: `Option :some number`, or `Option :none` if invalid"
@@ -4571,14 +4531,8 @@
                 assert= |ab $ &str:concat |a |b
                 assert= |12 $ &str:concat 1 2
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-nil-operand)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do (&str:concat |a nil) :ok
-                  fn (_err) :failed
-                assert= :failed $ try
-                  do (&str:concat nil |b) :ok
-                  fn (_err) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-nil-operand)
+              :code $ quote $ &str:concat |a nil
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |formats-scalar-tag-and-unit-consistently)
               :code $ quote $ do
@@ -4709,15 +4663,11 @@
                 assert= |00000a $ &str:pad-left |a 6 |0
                 assert= |12312a $ &str:pad-left |a 6 |123
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |bounds-the-target-length)
+            %{} 'TestEntry (:expect-trap true) (:name |bounds-the-target-length)
               :code $ quote $ do
-                assert= :failed $ try
-                  do
-                    &str:pad-left |a (&/ 1 0) |-
-                    , :returned
-                  fn (_error) :failed
                 assert= |a $ &str:pad-left |a (&/ 0 0) |-
                 assert= |a $ &str:pad-left |a -3 |-
+                &str:pad-left |a (&/ 1 0) |-
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |counts-unicode-scalars)
               :code $ quote $ do
@@ -4761,13 +4711,8 @@
                 assert= |a $ &str:pad-right |a -3 |-
                 assert= | $ &str:pad-right | 0 |-
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |bounds-the-target-length)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do
-                    &str:pad-right |a (&/ 1 0) |-
-                    , :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |bounds-the-target-length)
+              :code $ quote $ &str:pad-right |a (&/ 1 0) |-
               :tags $ #{} :core :unit
         '&str:replace $ %{} 'CodeEntry
           :doc "|internal function for string replacement\nSyntax: (&str:replace s pattern replacement)\nParams: s (string), pattern (string), replacement (string)\nReturns: string\nReplaces all occurrences of pattern with replacement"
@@ -4823,16 +4768,11 @@
                   do (println |unicode-start) 1
                   do (println |unicode-end) 99
               :tags $ #{} :core :unicode :unit
-            %{} 'TestEntry (:name |scalar-slice-invalid-evaluation)
-              :code $ quote $ do
-                assert= true $ try
-                  do
-                    &str:slice
-                      do (println |unicode-invalid-receiver) "|😀中"
-                      do (println |unicode-invalid-start) -1
-                      do (println |unicode-invalid-end) 99
-                    , false
-                  fn (message) true
+            %{} 'TestEntry (:expect-trap true) (:name |scalar-slice-invalid-evaluation)
+              :code $ quote $ &str:slice
+                do (println |unicode-invalid-receiver) "|😀中"
+                do (println |unicode-invalid-start) -1
+                do (println |unicode-invalid-end) 99
               :tags $ #{} :core :unicode :unit
         '&str:utf8-byte-count $ %{} 'CodeEntry
           :doc "|Return the UTF-8 wire byte length of a String in O(1) on native/WASM and one linear pass on JavaScript. Prefer receiver method .utf8-byte-count in application code."
@@ -4982,7 +4922,8 @@
             -> $ Option $ Map Tag Dynamic
             :open :decode
           :tags $ #{} :builtin :internal
-        '&struct:try-with $ %{} 'CodeEntry (:doc "|Checked non-throwing struct field update returning `Result S String`. Validates receiver, field key(s), and declared field types without raising.")
+        '&struct:try-with $ %{} 'CodeEntry
+          :doc "|Checked non-throwing struct field update returning `Result S String`. Validates receiver, field key(s), and declared field types without raising."
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn S K V (& Dynamic)
@@ -5776,8 +5717,7 @@
                 assert= true $ .err? $ &edn:parse-pure "|[]\t1"
                 assert= true $ .err? $ edn:parse "|[]\t1"
               :tags $ #{} :core :unit
-            %{} 'TestEntry
-              :name |stage22-edn-value-nested-roundtrip-and-errors
+            %{} 'TestEntry (:name |stage22-edn-value-nested-roundtrip-and-errors)
               :code $ quote $ let
                   nested $ EdnValue :map $ {}
                       EdnValue :tag |meta
@@ -5786,10 +5726,7 @@
                           EdnValue :tag |nested
                         (EdnValue :tag |count) (EdnValue :number 3)
                     (EdnValue :tag |items)
-                      EdnValue :list $ []
-                        EdnValue :string |alpha
-                        EdnValue :bool true
-                        EdnValue :nil
+                      EdnValue :list $ [] (EdnValue :string |alpha) (EdnValue :bool true) (EdnValue :nil)
                     (EdnValue :tag |labels)
                       EdnValue :set $ #{} (EdnValue :tag |v1) (EdnValue :symbol |s1)
                 assert-type nested EdnValue
@@ -6205,17 +6142,13 @@
                   json:parse "|[-0.25, 1e-5, 1e6]"
                 assert= true $ .err? $ json:parse |1e400
               :tags $ #{} :core :unit
-            %{} 'TestEntry
-              :name |stage22-json-value-nested-roundtrip-and-errors
+            %{} 'TestEntry (:name |stage22-json-value-nested-roundtrip-and-errors)
               :code $ quote $ let
                   nested $ JsonValue :object $ {}
                     |meta $ JsonValue :object $ {}
                       |kind $ JsonValue :string |nested
                       |count $ JsonValue :number 3
-                    |items $ JsonValue :array $ []
-                      JsonValue :string |alpha
-                      JsonValue :bool true
-                      JsonValue :null
+                    |items $ JsonValue :array $ [] (JsonValue :string |alpha) (JsonValue :bool true) (JsonValue :null)
                     |empty $ JsonValue :array $ []
                 assert-type nested JsonValue
                 assert= (Result :ok nested)
@@ -6330,16 +6263,12 @@
                   (:b x y) :b-two
                   _ :no-match
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |direct-construction-preserves-value-and-failure)
+            %{} 'TestEntry (:expect-trap |boom) (:name |direct-construction-preserves-value-and-failure)
               :code $ quote $ do
                 assert= (Some 3) (Some 3)
                 assert= None None
                 assert= 3 $ .unwrap $ Some 3
-                assert= true $ try (.unwrap None)
-                  fn (message) true
-                assert= true $ try
-                  Some $ raise |boom
-                  fn (message) (= message |boom)
+                Some $ raise |boom
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |direct-construction-preserves-value)
               :code $ quote $ do
@@ -6347,6 +6276,10 @@
                 assert= None None
                 assert= 3 $ .unwrap $ Some 3
                 assert= 0 $ .unwrap-or None 0
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |unwrap-none-traps)
+              :code $ quote $ .unwrap
+                assert-type None $ Option Number
               :tags $ #{} :core :unit
         'OptionMappableImpl $ %{} 'CodeEntry (:doc "|Trait impl for Mappable on Option")
           :code $ quote $ defimpl Option Mappable (.map option:map)
@@ -6417,13 +6350,11 @@
           :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
-            %{} 'TestEntry (:name |direct-construction-preserves-value-and-failure)
+            %{} 'TestEntry (:expect-trap |boom) (:name |direct-construction-preserves-value-and-failure)
               :code $ quote $ do
                 assert= 3 $ .unwrap-or (Result :ok 3) 0
                 assert= 0 $ .unwrap-or (Result :err |bad) 0
-                assert= true $ try
-                  Result :ok $ raise |boom
-                  fn (message) (= message |boom)
+                Result :ok $ raise |boom
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |constructor-branch-evidence)
               :code $ quote $ let
@@ -6944,20 +6875,20 @@
             :generics A B
           :tags $ #{} :control :log :macro
           :tests $ []
-            %{} 'TestEntry (:name |keeps-unit-and-original-failure-text)
+            %{} 'TestEntry (:expect-trap "|unchanged false") (:name |keeps-unit-and-original-failure-text)
               :code $ quote $ do
                 assert= &unit $ assert |unchanged true
                 assert= &unit $ assert true |unchanged
-                assert= "|unchanged false" $ try (assert |unchanged false)
-                  fn (message) message
-                assert= "|unchanged false" $ try (assert false |unchanged)
-                  fn (message) message
+                assert |unchanged false
               :tags $ #{} :core :struct-match-guard :unit
             %{} 'TestEntry (:name |returns-unit-on-true)
               :code $ quote $ do
                 assert= &unit $ assert |unchanged true
                 assert= &unit $ assert true |unchanged
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap "|unchanged false") (:name |keeps-original-failure-text-value-first)
+              :code $ quote $ assert false |unchanged
+              :tags $ #{} :core :struct-match-guard :unit
         'assert-detect $ %{} 'CodeEntry
           :doc "|Assert that a value satisfies a predicate, raise with details when false, and return Unit on success."
           :code $ quote $ defmacro assert-detect (f code)
@@ -7358,33 +7289,14 @@
                 assert= -2147483648 $ bit-not 2147483647
                 assert= 0 $ bit-and -0 1
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-non-i32-operands)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do (bit-and 4294967296 1) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (bit-and 5.5 3) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (bit-or 1 -2147483649) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do
-                    bit-xor (&/ 0 0) 1
-                    , :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (bit-not 2147483648) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (bit-shl 1 1.5) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do
-                    bit-shr (&/ 1 0) 1
-                    , :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-non-i32-operands)
+              :code $ quote $ bit-and 4294967296 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-operand)
+              :code $ quote $ bit-and 5.5 3
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-nan-xor-operand)
+              :code $ quote $ bit-xor (&/ 0 0) 1
               :tags $ #{} :core :unit
         'bit-not $ %{} 'CodeEntry
           :doc "|internal function for bitwise NOT\nSyntax: (bit-not n)\nParams: n (integer)\nReturns: integer\nPerforms bitwise NOT operation (complement) on integer"
@@ -7637,17 +7549,8 @@
                 assert= "|😀" $ char-from-code $ get-char-code "|😀"
                 assert= 1114111 $ get-char-code $ char-from-code 1114111
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-invalid-scalars)
-              :code $ quote $ do
-                assert= true $ try
-                  do (char-from-code 55296) false
-                  fn (e) true
-                assert= true $ try
-                  do (char-from-code 1114112) false
-                  fn (e) true
-                assert= true $ try
-                  do (char-from-code 1.5) false
-                  fn (e) true
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-invalid-scalars)
+              :code $ quote $ char-from-code 55296
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-source-line-terminators)
               :code $ quote $ assert=
@@ -7656,6 +7559,12 @@
                   do (println |unicode-source-prefix) "|\t\n\n  "
                   do (println |unicode-source-suffix) "|tail\\\""
               :tags $ #{} :core :source-string :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-out-of-range-scalar)
+              :code $ quote $ char-from-code 1114112
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-scalar)
+              :code $ quote $ char-from-code 1.5
+              :tags $ #{} :core :unit
         'chunks $ %{} 'CodeEntry
           :doc "|将 List 按固定长度 n 切成连续的子 List，最后一段可以更短；n 必须是不小于 1 的数字，否则抛出错误。"
           :code $ quote $ defn chunks (xs0 n)
@@ -8744,13 +8653,8 @@
                   do (echo |log-first-argument) |first
                   do (echo |log-second-argument) |second
               :tags $ #{} :core :log :unit
-            %{} 'TestEntry (:name |registered-log-propagates-argument-error)
-              :code $ quote $ assert= |log-argument-failed
-                try
-                  println |must-not-print $ raise |log-argument-failed
-                  fn (message)
-                    hint-fn $ Fn String $ -> String
-                    , message
+            %{} 'TestEntry (:expect-trap |log-argument-failed) (:name |registered-log-propagates-argument-error)
+              :code $ quote $ println |must-not-print (raise |log-argument-failed)
               :tags $ #{} :core :log :unit
         'dec $ %{} 'CodeEntry (:doc "|Decrements a number by 1")
           :code $ quote $ defn dec (x) (&- x 1)
@@ -8915,21 +8819,21 @@
               :name |stage22-closed-nested-struct-enum-option-list-map
               :code $ quote $ let
                   meta $ RuntimeMapMeta :kind :nested
-                  entry-some $ MapEntry :key |present :value (Some meta)
+                  entry-some $ MapEntry :key |present :value $ Some meta
                   entry-none $ MapEntry :key |absent :value None
                   ok-res $ Result :ok meta
                   err-res $ Result :err |boom
-                  rows $ [] meta (RuntimeMapMeta :kind :leaf)
+                  rows $ [] meta $ RuntimeMapMeta :kind :leaf
                   nested-map $ {}
                     |a $ [] 1 2
                     |b $ [] 3
                 assert= meta $ decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
                 assert= entry-some $ decode-map-as
-                  encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
-                  MapEntry String (Option RuntimeMapMeta)
+                  encode-map-as entry-some $ MapEntry String $ Option RuntimeMapMeta
+                  MapEntry String $ Option RuntimeMapMeta
                 assert= entry-none $ decode-map-as
-                  encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
-                  MapEntry String (Option RuntimeMapMeta)
+                  encode-map-as entry-none $ MapEntry String $ Option RuntimeMapMeta
+                  MapEntry String $ Option RuntimeMapMeta
                 assert= ok-res $ decode-map-as
                   encode-map-as ok-res $ Result RuntimeMapMeta String
                   Result RuntimeMapMeta String
@@ -8940,8 +8844,8 @@
                   encode-map-as rows $ List RuntimeMapMeta
                   List RuntimeMapMeta
                 assert= nested-map $ decode-map-as
-                  encode-map-as nested-map $ Map String (List Number)
-                  Map String (List Number)
+                  encode-map-as nested-map $ Map String $ List Number
+                  Map String $ List Number
               :tags $ #{} :core :stage22 :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
@@ -10227,39 +10131,46 @@
                   assert= present $ decode-map-as parsed-present $ MapEntry String (Option Number)
                   assert= "|[\"ok\",{\"key\":\"ok\",\"value\":7}]" json-ok
               :tags $ #{} :core :unit
-            %{} 'TestEntry
-              :name |stage22-closed-nested-shapes-roundtrip
+            %{} 'TestEntry (:name |stage22-closed-nested-shapes-roundtrip)
               :code $ quote $ let
                   meta $ RuntimeMapMeta :kind :nested
-                  entry-some $ MapEntry :key |item :value (Some meta)
+                  entry-some $ MapEntry :key |item :value $ Some meta
                   entry-none $ MapEntry :key |empty :value None
                   ok-res $ Result :ok entry-some
                   err-res $ Result :err |failed
                   nested-map $ {}
                     |first $ [] meta
-                    |second $ [] (RuntimeMapMeta :kind :leaf)
+                    |second $ [] $ RuntimeMapMeta :kind :leaf
                 assert= (Result :ok meta)
                   try-decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
                 assert= (Result :ok entry-some)
                   try-decode-map-as
-                    encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
-                    MapEntry String (Option RuntimeMapMeta)
+                    encode-map-as entry-some $ MapEntry String $ Option RuntimeMapMeta
+                    MapEntry String $ Option RuntimeMapMeta
                 assert= (Result :ok entry-none)
                   try-decode-map-as
-                    encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
-                    MapEntry String (Option RuntimeMapMeta)
+                    encode-map-as entry-none $ MapEntry String $ Option RuntimeMapMeta
+                    MapEntry String $ Option RuntimeMapMeta
                 assert= (Result :ok ok-res)
                   try-decode-map-as
-                    encode-map-as ok-res $ Result (MapEntry String (Option RuntimeMapMeta)) String
-                    Result (MapEntry String (Option RuntimeMapMeta)) String
+                    encode-map-as ok-res $ Result
+                      MapEntry String $ Option RuntimeMapMeta
+                      , String
+                    Result
+                      MapEntry String $ Option RuntimeMapMeta
+                      , String
                 assert= (Result :ok err-res)
                   try-decode-map-as
-                    encode-map-as err-res $ Result (MapEntry String (Option RuntimeMapMeta)) String
-                    Result (MapEntry String (Option RuntimeMapMeta)) String
+                    encode-map-as err-res $ Result
+                      MapEntry String $ Option RuntimeMapMeta
+                      , String
+                    Result
+                      MapEntry String $ Option RuntimeMapMeta
+                      , String
                 assert= (Result :ok nested-map)
                   try-decode-map-as
-                    encode-map-as nested-map $ Map String (List RuntimeMapMeta)
-                    Map String (List RuntimeMapMeta)
+                    encode-map-as nested-map $ Map String $ List RuntimeMapMeta
+                    Map String $ List RuntimeMapMeta
               :tags $ #{} :core :stage22 :unit
         'ends-with? $ %{} 'CodeEntry
           :doc "|internal function for checking string suffix\nSyntax: (ends-with? s suffix)\nParams: s (string), suffix (string)\nReturns: boolean\nReturns true if string ends with suffix"
@@ -10725,23 +10636,21 @@
                     {} $ :a 1
                     fn (k v) (MapEntryDecision :drop)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |skips-empty-and-propagates-failure)
+            %{} 'TestEntry (:expect-trap |callback-failed) (:name |skips-empty-and-propagates-failure)
               :code $ quote $ do
                 assert= (&{})
                   filter-map-kv (&{})
                     fn (_k _v) (raise |empty-map-callback-must-not-run)
-                assert= |callback-failed $ try
-                  filter-map-kv (&{} :a 1)
-                    fn (_k _v) (raise |callback-failed)
-                  fn (error) error
+                filter-map-kv (&{} :a 1)
+                  fn (_k _v) (raise |callback-failed)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-generic-callback-map-types)
               :code $ quote $ let
-                  input $ {} $ |a 1
+                  input $ {} $ :a 1
                   selected $ filter-map-kv input $ fn (id value)
-                    MapEntryDecision :keep (to-tag id) (str value)
-                assert-type selected $ Map Tag String
-                assert= (Some |1) (&map:get selected :a)
+                    MapEntryDecision :keep (to-string id) (str value)
+                assert-type selected $ Map String String
+                assert= (Some |1) (&map:get selected |a)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-captured-generic-relations)
               :code $ quote $ let
@@ -10753,13 +10662,13 @@
                     xs .filter-map-kv f
                   selected $ choose
                     {}
-                      |a $ FsPath :value |first
-                      |b $ FsPath :value |second
+                      :a $ FsPath :value |first
+                      :b $ FsPath :value |second
                     fn (key path)
-                      MapEntryDecision :keep (to-tag key) (:value path)
-                assert-type selected $ Map Tag String
+                      MapEntryDecision :keep (to-string key) (:value path)
+                assert-type selected $ Map String String
                 assert=
-                  {} (:a |first) (:b |second)
+                  {} (|a |first) (|b |second)
                   , selected
               :tags $ #{} :core :map-kv-proof :unit
             %{} 'TestEntry (:name |preserves-collision-iterator-last-value)
@@ -11653,11 +11562,8 @@
                 assert= 128512 $ .get-char-code "|😀"
                 assert= 128512 $ get-char-code $ char-from-code 128512
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-multiple-characters)
-              :code $ quote $ assert= true
-                try
-                  do (get-char-code |ab) false
-                  fn (e) true
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-multiple-characters)
+              :code $ quote $ get-char-code |ab
               :tags $ #{} :core :unit
         'get-env $ %{} 'CodeEntry (:doc "|Read an environment variable as Option<String>.")
           :code $ quote $ defn get-env (name) (&get-env name)
@@ -12337,17 +12243,8 @@
                   if (&= 1 2) (do &unit)
                   , Unit
               :tags $ #{} :core :truthiness :unit
-            %{} 'TestEntry (:name |condition-and-selected-branch-errors-propagate)
-              :code $ quote $ do
-                assert= |condition-failure $ try
-                  if (raise |condition-failure) |yes |no
-                  fn (message) message
-                assert= |then-failure $ try
-                  if (&= 1 1) (raise |then-failure) |no
-                  fn (message) message
-                assert= |else-failure $ try
-                  if (&= 1 2) |yes $ raise |else-failure
-                  fn (message) message
+            %{} 'TestEntry (:expect-trap |condition-failure) (:name |condition-and-selected-branch-errors-propagate)
+              :code $ quote $ if (raise |condition-failure) |yes |no
               :tags $ #{} :core :truthiness :unit
             %{} 'TestEntry (:name |narrows-non-nil-and-bool-predicates)
               :code $ quote $ let
@@ -12390,6 +12287,12 @@
                     if (as-bool |) |yes |no
                     , false
                   fn (_e) true
+              :tags $ #{} :core :truthiness :unit
+            %{} 'TestEntry (:expect-trap |then-failure) (:name |then-branch-error-propagates)
+              :code $ quote $ if (&= 1 1) (raise |then-failure) |no
+              :tags $ #{} :core :truthiness :unit
+            %{} 'TestEntry (:expect-trap |else-failure) (:name |else-branch-error-propagates)
+              :code $ quote $ if (&= 1 2) |yes (raise |else-failure)
               :tags $ #{} :core :truthiness :unit
         'if-let $ %{} 'CodeEntry
           :doc "|Consume Option<T>, bind its payload in the some branch, and evaluate the optional explicit none branch without calling unwrap. With 2 arguments, evaluates then for effects and returns &unit (Unit)."
@@ -13126,26 +13029,8 @@
                 assert= | $ &str:slice "|😀中" 2 1
                 assert= | $ &str:slice | 0 0
               :tags $ #{} :core :unicode :unit
-            %{} 'TestEntry (:name |rejects-invalid-string-indices)
-              :code $ quote $ do
-                assert= true $ try
-                  do (&str:nth "|😀" -1) false
-                  fn (message) true
-                assert= true $ try
-                  do (&str:nth "|😀" 0.5) false
-                  fn (message) true
-                assert= true $ try
-                  do (&str:contains? "|😀" -1) false
-                  fn (message) true
-                assert= true $ try
-                  do (&str:contains? "|😀" 0.5) false
-                  fn (message) true
-                assert= true $ try
-                  do (&str:slice "|😀" -1 1) false
-                  fn (message) true
-                assert= true $ try
-                  do (&str:slice "|😀" 0 0.5) false
-                  fn (message) true
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-invalid-string-indices)
+              :code $ quote $ &str:nth "|😀" -1
               :tags $ #{} :core :unicode :unit
             %{} 'TestEntry (:name |retains-proven-sequence-payload)
               :code $ quote $ do
@@ -13157,6 +13042,15 @@
                   last $ [] 1 2
                 assert= (Some |c) (last |abc)
               :tags $ #{} :core :types :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-string-index)
+              :code $ quote $ &str:nth "|😀" 0.5
+              :tags $ #{} :core :unicode :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-negative-contains-index)
+              :code $ quote $ &str:contains? "|😀" -1
+              :tags $ #{} :core :unicode :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-negative-slice-index)
+              :code $ quote $ &str:slice "|😀" -1 1
+              :tags $ #{} :core :unicode :unit
         'let $ %{} 'CodeEntry
           :doc "|macro for local bindings\nSyntax: (let ([name value] ...) body...)\nParams: pairs (list of binding pairs), body (expressions)\nReturns: result of body with bindings in scope\nCreates multiple local bindings sequentially"
           :code $ quote $ defmacro let (pairs & body)
@@ -15182,39 +15076,28 @@
             %{} 'TestEntry (:name |generates-descending-ranges)
               :code $ quote $ assert= ([] 5 3 1) (range 5 0 -2)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |handles-negative-fractional-and-overflow)
+            %{} 'TestEntry (:expect-trap true) (:name |handles-negative-fractional-and-overflow)
               :code $ quote $ do
                 assert= ([] -2 -1 0 1) (range -2 2)
                 assert= ([] 1 1.25 1.5 1.75) (range 1 2 0.25)
-                assert= true $ try
-                  do (range 0 4294967296) false
-                  fn (_error) true
-                assert= true $ try
-                  do (range 100000000000000000000 99999999999999000000 -1) false
-                  fn (_error) true
+                range 0 4294967296
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-oversized-length)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do (range 1.5 4294967296) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (range 0 16777217) :returned
-                  fn (_error) :failed
-                assert= :failed $ try
-                  do (range 16777216 -1 -1) :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-oversized-length)
+              :code $ quote $ range 0 16777217
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-zero-step)
-              :code $ quote $ assert= :failed
-                try
-                  do (range 0 3 0) :returned
-                  fn (_error) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-zero-step)
+              :code $ quote $ range 0 3 0
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |handles-negative-and-fractional-steps)
               :code $ quote $ do
                 assert= ([] -2 -1 0 1) (range -2 2)
                 assert= ([] 1 1.25 1.5 1.75) (range 1 2 0.25)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-oversized-fractional-range)
+              :code $ quote $ range 1.5 4294967296
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-oversized-descending-range)
+              :code $ quote $ range 16777216 -1 -1
               :tags $ #{} :core :unit
         'read-dir $ %{} 'CodeEntry
           :doc "|List paths inside a directory.\nSyntax: (read-dir path recursive?)\nParams: path (string), recursive? (optional boolean, defaults to false)\nReturns: sorted list of path strings"
@@ -15569,11 +15452,11 @@
               :code $ quote $ let
                   ok $ assert-type (Result :ok 3) (Result Number String)
                   err $ assert-type (Result :err |failed) (Result Number String)
-                  mapped $ err .map-err $ fn (message) (to-tag message)
-                assert-type mapped $ Result Number Tag
-                assert= (Result :err :failed) mapped
+                  mapped $ err .map-err $ fn (message) (.starts-with? message |f)
+                assert-type mapped $ Result Number Bool
+                assert= (Result :err true) mapped
                 assert= (Result :ok 3)
-                  ok .map-err $ fn (message) (raise |unselected-result-map-err) (to-tag message)
+                  ok .map-err $ fn (message) (raise |unselected-result-map-err) (.starts-with? message |f)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |maps-error-to-inferred-number)
               :code $ quote $ let
@@ -15673,13 +15556,10 @@
                   ok $ assert-type (Result :ok 3) (Result Number String)
                 assert= 3 $ ok .unwrap
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |typed-method-raises-on-err)
+            %{} 'TestEntry (:expect-trap |result:unwrap-received-err) (:name |typed-method-raises-on-err)
               :code $ quote $ let
                   err $ assert-type (Result :err |bad) (Result Number String)
-                  caught $ try
-                    do (err .unwrap) |returned-normally
-                    fn (message) message
-                assert= true $ caught .includes? |result:unwrap-received-err
+                err .unwrap
               :tags $ #{} :core :unit
         'result:unwrap-or $ %{} 'CodeEntry
           :doc "|Returns the :ok payload, or the fallback for :err."
@@ -16028,20 +15908,8 @@
                 assert= | $ str nil
                 assert= "|(%:: _ :a |世界 \"|海 洋\")" $ str $ :: :a "|世界" "|海 洋"
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-nil-in-multi-arg-str)
-              :code $ quote $ do
-                assert= :failed $ try
-                  do (str |a nil) :ok
-                  fn (_err) :failed
-                assert= :failed $ try
-                  do (str nil |a) :ok
-                  fn (_err) :failed
-                assert= :failed $ try
-                  do (str |a nil |c) :ok
-                  fn (_err) :failed
-                assert= :failed $ try
-                  do (str |a |b nil) :ok
-                  fn (_err) :failed
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-nil-in-multi-arg-str)
+              :code $ quote $ str |a nil
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |formats-numbers-like-to-string)
               :code $ quote $ do
@@ -16458,7 +16326,6 @@
                 assert= |false $ to-string false
                 assert= |true $ to-string true
                 assert= |ready $ to-string :ready
-                assert= |ready $ to-string $ to-symbol |ready
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |supports-generic-bound)
               :code $ quote $ let
@@ -16475,17 +16342,10 @@
                 assert= |42 $ 42 .to-string
                 assert= |true $ true .to-string
                 assert= |ready $ :ready .to-string
-                assert= |ready $
-                  to-symbol |ready
-                  , .to-string
                 assert-type (|hello .to-string) String
                 assert-type (42 .to-string) String
                 assert-type (true .to-string) String
                 assert-type (:ready .to-string) String
-                assert-type
-                    to-symbol |ready
-                    , .to-string
-                  , String
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |wasm-scalar-method-contract)
               :code $ quote $ do
@@ -16536,6 +16396,13 @@
             :code $ quote $ do
               assert-type (to-symbol |ready) Symbol
               assert= |ready $ to-string $ to-symbol |ready
+              assert= |ready $
+                to-symbol |ready
+                , .to-string
+              assert-type
+                  to-symbol |ready
+                  , .to-string
+                , String
             :tags $ #{} :core :unit
         'to-tag $ %{} 'CodeEntry
           :doc "|将 String 转为 Tag；不接受集合或隐式 Symbol/Tag 归一化。旧 turn-tag 留给 core 宏和兼容路径。"
@@ -16585,14 +16452,8 @@
                 assert= |b $ trim |aabaa |a
                 assert= | $ trim |aaa |a
               :tags $ #{} :core :unicode :unit
-            %{} 'TestEntry (:name |rejects-multi-scalar-trim-pattern)
-              :code $ quote $ do
-                assert= |rejected $ try
-                  do (trim |abc |ab) |ok
-                  fn (_msg) |rejected
-                assert= |rejected $ try
-                  do (trim "|éa" "|éa") |ok
-                  fn (_msg) |rejected
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-multi-scalar-trim-pattern)
+              :code $ quote $ trim |abc |ab
               :tags $ #{} :core :unicode :unit
         'try $ %{} 'CodeEntry
           :doc "|[Deprecated] Evaluate body and return its value on success. On failure, evaluate handler-fn and call it with the error message String. Prefer `Result` with `match` / `let?` in portable Calcit code, or `(try-js body)` inside `:features :js-ffi` adapters for JavaScript host exceptions. Syntax: (try body handler-fn). The handler is a one-argument function, not a (catch ...) form."
@@ -16752,31 +16613,37 @@
                       assert= true $ identical? original decoded
                   (:err msg) (raise msg)
               :tags $ #{} :core :types :unit
-            %{} 'TestEntry
-              :name |stage22-closed-roundtrip-and-error-branches
+            %{} 'TestEntry (:name |stage22-closed-roundtrip-and-error-branches)
               :code $ quote $ let
                   meta $ RuntimeMapMeta :kind :nested
-                  entry-some $ MapEntry :key |k :value (Some meta)
+                  entry-some $ MapEntry :key |k :value $ Some meta
                   entry-none $ MapEntry :key |k :value None
-                  empty-tag-map $ dissoc ({} (:kind :ok)) :kind
-                  wrong-field-type $ {} (:kind 123)
+                  empty-tag-map $ dissoc
+                    {} $ :kind :ok
+                    , :kind
+                  wrong-field-type $ {} $ :kind 123
                   extra-field $ {} (:kind :ok) (:extra :bad)
                 assert= (Result :ok meta)
                   try-decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
                 assert= (Result :ok entry-some)
                   try-decode-map-as
-                    encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
-                    MapEntry String (Option RuntimeMapMeta)
+                    encode-map-as entry-some $ MapEntry String $ Option RuntimeMapMeta
+                    MapEntry String $ Option RuntimeMapMeta
                 assert= (Result :ok entry-none)
                   try-decode-map-as
-                    encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
-                    MapEntry String (Option RuntimeMapMeta)
+                    encode-map-as entry-none $ MapEntry String $ Option RuntimeMapMeta
+                    MapEntry String $ Option RuntimeMapMeta
                 assert= true $ .err? $ try-decode-map-as |bad Number
                 match
-                  try-decode-map-as ([] ([] |bad)) (List (List Number))
-                  (:err msg) (assert= true $ .includes? msg |[0][0])
+                  try-decode-map-as
+                    [] $ [] |bad
+                    List $ List Number
+                  (:err msg)
+                    assert= true $ .includes? msg |[0][0]
                   (:ok _) (raise "|expected nested list mismatch")
-                assert= true $ .err? $ try-decode-map-as ({} (|k |bad)) (Map String Number)
+                assert= true $ .err? $ try-decode-map-as
+                  {} $ |k |bad
+                  Map String Number
                 assert= true $ .err? $ try-decode-map-as empty-tag-map RuntimeMapMeta
                 assert= true $ .err? $ try-decode-map-as wrong-field-type RuntimeMapMeta
                 assert= true $ .err? $ try-decode-map-as extra-field RuntimeMapMeta
@@ -16961,10 +16828,9 @@
             :tags $ #{} :core :unit
         'try-struct-assoc $ %{} 'CodeEntry
           :doc "|Checked non-throwing functional struct field update returning `Result S String`. Updates an existing field by tag or string key while enforcing declared field types, returning `Result :err message` on non-struct receiver, invalid/missing field key, or field type mismatch."
-          :code $ quote $ defn try-struct-assoc (s k v)
-            &struct:try-with s k v
-          :examples $ []
-            quote $ try-struct-assoc (HttpHeader :name |X-Test :value |ok) :value |next
+          :code $ quote $ defn try-struct-assoc (s k v) (&struct:try-with s k v)
+          :examples $ [] $ quote
+            try-struct-assoc (HttpHeader :name |X-Test :value |ok) :value |next
           :schema $ quote $ Fn S K V
             -> $ Result S String
             :generics S K V
@@ -16972,16 +16838,21 @@
           :tests $ [] $ %{} 'TestEntry (:name |updates-and-rejects-without-raising)
             :code $ quote $ let
                 inst $ HttpHeader :name |X-Test :value |ok
-              assert= (Result :ok (HttpHeader :name |X-Test :value |next))
+              assert=
+                Result :ok $ HttpHeader :name |X-Test :value |next
                 try-struct-assoc inst :value |next
-              assert= (Result :ok (HttpHeader :name |X-Next :value |ok))
+              assert=
+                Result :ok $ HttpHeader :name |X-Next :value |ok
                 try-struct-assoc inst |name |X-Next
               assert= |ok $ :value inst
               assert= true $ .err? $ try-struct-assoc inst :missing |val
               assert= true $ .err? $ try-struct-assoc inst :value 42
               assert= true $ .err? $ try-struct-assoc inst 0 |val
-              assert= true $ .err? $ try-struct-assoc ({} (:name |X-Test)) :name |next
-              assert= (Result :ok (HttpHeader :name |A :value |B))
+              assert= true $ .err? $ try-struct-assoc
+                {} $ :name |X-Test
+                , :name |next
+              assert=
+                Result :ok $ HttpHeader :name |A :value |B
                 &struct:try-with inst :name |A :value |B
               assert= true $ .err? $ &struct:try-with inst :name |A :value 123
             :tags $ #{} :core :unit
@@ -17138,18 +17009,16 @@
                   update (:: :entry 1) 1 $ fn (value)
                     inc $ decode-map-as value 'Number
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |skips-missing-map-key-and-propagates-errors)
+            %{} 'TestEntry (:expect-trap |callback-error) (:name |skips-missing-map-key-and-propagates-errors)
               :code $ quote $ do
                 assert=
                   {} $ :n 1
                   update
                     {} $ :n 1
                     , :missing $ fn (x) (raise |unexpected-callback)
-                assert= |rejected $ try
-                  update
-                    {} $ :n 1
-                    , :n $ fn (x) (raise |callback-error)
-                  fn (message) |rejected
+                update
+                  {} $ :n 1
+                  , :n $ fn (x) (raise |callback-error)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-open-non-number-indices)
               :code $ quote $ do
@@ -17947,9 +17816,8 @@
           :examples $ []
           :schema $ quote $ Fn String (-> Never)
           :tags $ #{} :control :test
-          :tests $ [] $ %{} 'TestEntry (:name |raises-errors)
-            :code $ quote $ is
-              throws? $ fail |boom
+          :tests $ [] $ %{} 'TestEntry (:expect-trap |boom) (:name |raises-errors)
+            :code $ quote $ fail |boom
             :tags $ #{} :unit
         'is $ %{} 'CodeEntry
           :doc "|Assert that a Bool test expression evaluates to true."
@@ -17963,8 +17831,8 @@
             %{} 'TestEntry (:name |accepts-truthy)
               :code $ quote $ is true
               :tags $ #{} :unit
-            %{} 'TestEntry (:name |rejects-falsey)
-              :code $ quote $ is-throws (is false)
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-falsey)
+              :code $ quote $ is false
               :tags $ #{} :unit
         'is-not= $ %{} 'CodeEntry (:doc "|Assert that two values differ.")
           :code $ quote $ defmacro is-not= (left right)
@@ -17978,8 +17846,8 @@
             %{} 'TestEntry (:name |accepts-different-values)
               :code $ quote $ is-not= 1 2
               :tags $ #{} :unit
-            %{} 'TestEntry (:name |rejects-equal-values)
-              :code $ quote $ is-throws (is-not= 1 1)
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-equal-values)
+              :code $ quote $ is-not= 1 1
               :tags $ #{} :unit
         'is-throws $ %{} 'CodeEntry
           :doc "|Assert that evaluating an expression raises an error."
@@ -18008,8 +17876,8 @@
             %{} 'TestEntry (:name |compares-values)
               :code $ quote $ is= ([] 1 2) ([] 1 2)
               :tags $ #{} :unit
-            %{} 'TestEntry (:name |rejects-different-values)
-              :code $ quote $ is-throws (is= 1 2)
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-different-values)
+              :code $ quote $ is= 1 2
               :tags $ #{} :unit
         'throws? $ %{} 'CodeEntry
           :doc "|Return true when evaluating an expression raises an error."

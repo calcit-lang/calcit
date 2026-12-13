@@ -85,6 +85,8 @@ pub struct TestEntry {
   pub code: Cirru,
   #[serde(default)]
   pub tags: Vec<String>,
+  #[serde(default, rename = "expect-trap")]
+  pub expect_trap: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,11 +516,23 @@ fn parse_test_entry(edn: Edn, owner: &str) -> Result<TestEntry, String> {
   let mut name = None;
   let mut code = None;
   let mut tags = Vec::new();
+  let mut expect_trap = None;
   for (key, value) in &struct_value.pairs {
     match key.ref_str() {
       "name" => name = Some(from_edn(value.clone()).map_err(|error| format!("{owner}: invalid test `:name`: {error}"))?),
       "code" => code = Some(from_edn(value.clone()).map_err(|error| format!("{owner}: invalid test `:code`: {error}"))?),
       "tags" => tags = parse_tags_from_edn(value, owner, "TestEntry.tags")?,
+      "expect-trap" => match value {
+        Edn::Nil | Edn::Bool(false) => expect_trap = None,
+        Edn::Bool(true) => expect_trap = Some(String::new()),
+        Edn::Str(text) => expect_trap = Some(text.to_string()),
+        other => {
+          return Err(format!(
+            "{owner}: invalid test `:expect-trap`: expected string or bool, got {}",
+            format_edn_preview(other)
+          ));
+        }
+      },
       _ => {}
     }
   }
@@ -530,6 +544,7 @@ fn parse_test_entry(edn: Edn, owner: &str) -> Result<TestEntry, String> {
     name,
     code: code.ok_or_else(|| format!("{owner}: test is missing `:code`"))?,
     tags,
+    expect_trap,
   })
 }
 

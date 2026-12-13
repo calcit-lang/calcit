@@ -534,6 +534,8 @@ struct RawTestEntry {
   pub code: Cirru,
   #[serde(default)]
   pub tags: Vec<String>,
+  #[serde(default, rename = "expect-trap")]
+  pub expect_trap: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +649,7 @@ impl RawCodeEntry {
         name: test.name,
         code: test.code,
         tags: tags_vec_to_set(test.tags),
+        expect_trap: test.expect_trap,
       })
       .collect::<Vec<_>>();
     validate_test_entries(&tests, owner)?;
@@ -1188,6 +1191,8 @@ pub struct TestEntry {
   pub code: Cirru,
   #[serde(default, with = "tags_serde")]
   pub tags: HashSet<EdnTag>,
+  #[serde(default, rename = "expect-trap", skip_serializing_if = "Option::is_none")]
+  pub expect_trap: Option<String>,
 }
 
 pub fn validate_test_names<'a>(names: impl IntoIterator<Item = &'a str>, owner: &str) -> Result<(), String> {
@@ -1217,6 +1222,7 @@ impl TryFrom<Edn> for TestEntry {
     let mut name = None;
     let mut code = None;
     let mut tags = HashSet::new();
+    let mut expect_trap = None;
     let pairs = match data {
       Edn::Struct(value) => value.pairs,
       Edn::Map(value) => value
@@ -1245,6 +1251,16 @@ impl TryFrom<Edn> for TestEntry {
           );
         }
         "tags" => tags = parse_code_entry_tags_from_edn(&value)?,
+        "expect-trap" => match value {
+          Edn::Nil | Edn::Bool(false) => expect_trap = None,
+          Edn::Bool(true) => expect_trap = Some(String::new()),
+          Edn::Str(text) => expect_trap = Some(text.to_string()),
+          other => {
+            return Err(format!(
+              "failed to parse TestEntry.expect-trap: expected string or bool, got: {other}"
+            ));
+          }
+        },
         _ => {}
       }
     }
@@ -1252,7 +1268,12 @@ impl TryFrom<Edn> for TestEntry {
     let name: String = name.ok_or_else(|| "failed to parse TestEntry: missing name field".to_owned())?;
     validate_test_names([name.as_str()], "TestEntry").map_err(|error| format!("failed to parse {error}"))?;
     let code = code.ok_or_else(|| "failed to parse TestEntry: missing code field".to_owned())?;
-    Ok(TestEntry { name, code, tags })
+    Ok(TestEntry {
+      name,
+      code,
+      tags,
+      expect_trap,
+    })
   }
 }
 
@@ -1264,6 +1285,14 @@ impl From<&TestEntry> for Edn {
     ];
     if !data.tags.is_empty() {
       pairs.push((EdnTag::new("tags"), tags_to_edn(&data.tags)));
+    }
+    if let Some(expect_trap) = &data.expect_trap {
+      let value = if expect_trap.is_empty() {
+        Edn::Bool(true)
+      } else {
+        Edn::Str(expect_trap.clone().into())
+      };
+      pairs.push((EdnTag::new("expect-trap"), value));
     }
     Edn::struct_from_pairs("TestEntry", &pairs)
   }
