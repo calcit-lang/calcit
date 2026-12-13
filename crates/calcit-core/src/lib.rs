@@ -470,6 +470,21 @@ pub fn run_program_with_docs(init_ns: Arc<str>, init_def: Arc<str>, params: &[Ca
   }
 }
 
+/// Run an already-compiled zero-or-more argument entry without printing stack docs on runtime errors.
+/// Used by host-level `:expect-trap` tests where a runtime `CalcitErr` is the expected outcome.
+pub fn run_compiled_program(init_ns: Arc<str>, init_def: Arc<str>, params: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if typed_ir_eval::native_typed_ir_mode_enabled() {
+    return typed_ir_eval::run_verified_native_typed_ir(&init_ns, &init_def, params);
+  }
+  match runner::evaluate_symbol_from_program(&init_def, &init_ns, None, &CallStackList::default()) {
+    Ok(entry) => match entry {
+      Calcit::Fn { info, .. } => runner::run_fn(params, &info, &CallStackList::default()),
+      _ => CalcitErr::err_str(CalcitErrKind::Type, format!("expected function entry, got: {entry}")),
+    },
+    Err(failure) => Err(failure),
+  }
+}
+
 pub fn load_module(path: &str, base_dir: &Path, module_folder: &Path) -> Result<snapshot::Snapshot, String> {
   load_module_with_sources(path, base_dir, module_folder).map(|loaded| loaded.snapshot)
 }

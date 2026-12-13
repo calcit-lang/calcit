@@ -190,6 +190,8 @@ pub struct DetailedTestEntry {
   pub code: DetailCirru,
   #[serde(default)]
   pub tags: Vec<String>,
+  #[serde(default, rename = "expect-trap", skip_serializing_if = "Option::is_none")]
+  pub expect_trap: Option<String>,
 }
 
 impl From<TestEntry> for DetailedTestEntry {
@@ -200,6 +202,7 @@ impl From<TestEntry> for DetailedTestEntry {
       name: test.name,
       code: test.code.into(),
       tags,
+      expect_trap: test.expect_trap,
     }
   }
 }
@@ -210,6 +213,7 @@ impl From<DetailedTestEntry> for TestEntry {
       name: test.name,
       code: test.code.into(),
       tags: test.tags.iter().map(|tag| EdnTag::new(tag.trim_start_matches(':'))).collect(),
+      expect_trap: test.expect_trap,
     }
   }
 }
@@ -353,6 +357,7 @@ fn parse_detailed_test_entry(value: &Edn) -> Result<DetailedTestEntry, String> {
   let mut name = None;
   let mut code = None;
   let mut tags = Vec::new();
+  let mut expect_trap = None;
   for (key, value) in &test.pairs {
     match key.ref_str() {
       "name" => match value {
@@ -373,13 +378,24 @@ fn parse_detailed_test_entry(value: &Edn) -> Result<DetailedTestEntry, String> {
         }
         _ => return Err(format!("Detailed TestEntry.tags expects a hashset, got: {value}")),
       },
+      "expect-trap" => match value {
+        Edn::Nil | Edn::Bool(false) => expect_trap = None,
+        Edn::Bool(true) => expect_trap = Some(String::new()),
+        Edn::Str(text) => expect_trap = Some(text.to_string()),
+        _ => return Err(format!("Detailed TestEntry.expect-trap expects a string or bool, got: {value}")),
+      },
       _ => {}
     }
   }
   let name = name.ok_or_else(|| "Detailed TestEntry is missing name".to_owned())?;
   validate_test_names([name.as_str()], "Detailed TestEntry")?;
   let code = code.ok_or_else(|| "Detailed TestEntry is missing code".to_owned())?;
-  Ok(DetailedTestEntry { name, code, tags })
+  Ok(DetailedTestEntry {
+    name,
+    code,
+    tags,
+    expect_trap,
+  })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,6 +626,7 @@ mod tests {
         name: "returns-value".to_owned(),
         code: Cirru::List(vec![Cirru::leaf("assert="), Cirru::leaf("1"), Cirru::leaf("1")]),
         tags: HashSet::from([EdnTag::new("unit")]),
+        expect_trap: None,
       }],
       tags: HashSet::new(),
       code: Cirru::leaf("nil"),

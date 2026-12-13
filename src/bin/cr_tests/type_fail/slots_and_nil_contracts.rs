@@ -1024,6 +1024,7 @@ fn legacy_quoted_declaration_types_are_rejected() {
     name: "legacy".into(),
     code: cirru_parser::parse("do $ defunion T 'String Number").expect("test code")[0].to_owned(),
     tags: HashSet::new(),
+    expect_trap: None,
   });
   let mut snapshot = snapshot::Snapshot::default();
   snapshot.files.insert("app.main".to_owned(), file);

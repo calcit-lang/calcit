@@ -372,6 +372,8 @@ struct ContextExample {
 struct ContextTest {
   name: String,
   tags: Vec<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  expect_trap: Option<String>,
   cirru: String,
   tree: Option<serde_json::Value>,
   truncated: bool,
@@ -3791,6 +3793,7 @@ fn build_context_tests(tests: &[snapshot::TestEntry], limit: usize, budget: usiz
     items.push(ContextTest {
       name: test.name.clone(),
       tags,
+      expect_trap: test.expect_trap.clone(),
       cirru,
       tree: if !truncated && nodes <= 100 {
         Some(cirru_to_json(&test.code))
@@ -5764,6 +5767,13 @@ fn handle_tests(input_path: &str, namespace: &str, definition: &str, entry: Opti
       let _ = writeln!(&mut out, "## Test `{}`\n", test.name);
       if !tags.is_empty() {
         let _ = writeln!(&mut out, "- Tags: {}\n", tags.join(" "));
+      }
+      if let Some(expect_trap) = &test.expect_trap {
+        if expect_trap.is_empty() {
+          let _ = writeln!(&mut out, "- Expect trap: `true`\n");
+        } else {
+          let _ = writeln!(&mut out, "- Expect trap: `{expect_trap}`\n");
+        }
       }
       out.push_str(&markdown_fenced_block("cirru", &format_example_node(&test.code)));
       let _ = writeln!(&mut out);

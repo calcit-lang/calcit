@@ -1613,6 +1613,9 @@ pub struct EditAddTestCommand {
   /// comma-separated test tags
   #[argh(option)]
   pub tags: Option<String>,
+  /// expect the test to trap/raise at runtime; pass a required error substring, or "" for any trap
+  #[argh(option, long = "expect-trap")]
+  pub expect_trap: Option<String>,
   /// read test expression from file
   #[argh(option)]
   pub file: Option<String>,

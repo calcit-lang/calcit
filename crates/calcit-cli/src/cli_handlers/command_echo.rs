@@ -849,7 +849,7 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
     }
     EditSubcommand::Ffi(opts) => echo_items!(tokens, pos "target" => &opts.target, code_input opts, switch "clear" => opts.clear),
     EditSubcommand::AddTest(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name, opt "tags" => opts.tags.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
+      echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name, opt "tags" => opts.tags.as_deref(); default "none", opt "expect-trap" => opts.expect_trap.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
     }
     EditSubcommand::AddNs(opts) => {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto")

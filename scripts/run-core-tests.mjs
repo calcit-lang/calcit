@@ -102,6 +102,12 @@ const attempt = (...args) => spawnSync(binary, [...entryArgs, ...args], execOpti
 const corePath = resolve(options.snapshot);
 
 const ednTags = (value) => (value?.__edn_set ?? []).map((tag) => tag.__edn_tag ?? tag);
+const parseExpectTrap = (value) => {
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true) return "";
+  if (typeof value === "string") return value;
+  throw new Error(`Invalid TestEntry :expect-trap value: ${JSON.stringify(value)}`);
+};
 const stripNs = (name) => name.replace(/^'/, "");
 
 // --- selection -------------------------------------------------------------
@@ -118,6 +124,7 @@ for (const [nsKey, file] of Object.entries(source[":files"])) {
       allTests.push({
         id: `${ns}/${def}#${test.name}`, ns, def, name: test.name,
         tags: ednTags(test.tags), code: test.code.__edn_quote,
+        expectTrap: parseExpectTrap(test["expect-trap"]),
       });
     }
   }
@@ -332,7 +339,7 @@ const replayRequires = (tests) => {
 // Guarded namespace writes add replay definitions in batches without depending
 // on a serialized namespace layout. With owner: false, tests live in the replay
 // namespace instead (see the WASM runner).
-const buildSnapshot = async (tests, { withMain, head = "defwasm-export", owner = true }) => {
+const buildSnapshot = async (tests, { withMain, dispatchByArg = false, head = "defwasm-export", owner = true }) => {
   const snapshot = join(fixture, `replay-${snapshotCounter++}.cirru`);
   await copyFile(corePath, snapshot);
   const home = (test) => owner ? test.ns : REPLAY_NS;
@@ -345,7 +352,7 @@ const buildSnapshot = async (tests, { withMain, head = "defwasm-export", owner =
     defs.push([`'${name}`, ["%{}", "'CodeEntry", [":doc", "|"], [":code", ["quote", code]],
       [":examples", ["[]"]], [":schema", unitSchema]]]);
   };
-  if (!owner || withMain) {
+  if (!owner || withMain || dispatchByArg) {
     const nsCode = owner ? ["ns", REPLAY_NS] : ["ns", REPLAY_NS, [":require", ...replayRequires(tests)]];
     operations.push(["edit", "add-ns", REPLAY_NS, "--input-format", "json-ast", "--code", JSON.stringify(nsCode)]);
     namespaces.set(REPLAY_NS, ["%{}", "'FileEntry", [":defs", ["{}"]],
@@ -353,7 +360,21 @@ const buildSnapshot = async (tests, { withMain, head = "defwasm-export", owner =
   }
   for (const test of tests) addDefinition(home(test), test.fn, [head, test.fn, [], test.code, "&unit"]);
   let entry = `${home(tests[0])}/${tests[0].fn}`;
-  if (withMain) {
+  if (dispatchByArg) {
+    entry = `${REPLAY_NS}/main!`;
+    // Dispatch a single selected test by CLI argument (last element of get-args)
+    // so `:expect-trap` tests share one compiled WASI binary.
+    const branches = tests.map((test) => [
+      ["=", "selected", `|${test.index}`],
+      ["do", ["println", `|@@core-test:${test.index}`], [`${home(test)}/${test.fn}`], ["println", `|@@core-test-end:${test.index}`], "&unit"],
+    ]);
+    const mainBody = [
+      "let",
+      [["args", ["get-args"]], ["selected", ["&list:nth", "args", ["&-", ["&list:count", "args"], "1"]]]],
+      ["cond", ...branches, ["true", ["raise", "|unknown-dispatch-test"]]],
+    ];
+    addDefinition(REPLAY_NS, "main!", ["defn", "main!", [], mainBody, "&unit"]);
+  } else if (withMain) {
     entry = `${REPLAY_NS}/main!`;
     const body = tests.flatMap((test) => [["println", `|@@core-test:${test.index}`],
       [`${home(test)}/${test.fn}`], ["println", `|@@core-test-end:${test.index}`]]);
@@ -482,33 +503,101 @@ const runMarked = async (backend, tests, { head, compile, execute }) => {
   }
 };
 
-const runNative = (tests) => runMarked("native", tests, {
-  head: "defwasm-export",
-  // Preprocessing is lazy at runtime; a check-only pass attributes rejections.
-  compile: ({ snapshot, entry }) => {
-    const check = attempt(snapshot, ...entry, "--check-only");
-    return check.status === 0 ? { ok: true } : { ok: false, error: tail(`${check.stdout}\n${check.stderr}`) };
-  },
-  execute: ({ snapshot, entry }) => attempt(snapshot, ...entry),
-});
+const expectTrapSuffix = (expected) => expected ? ` containing ${JSON.stringify(expected)}` : "";
+
+const runNative = async (tests) => {
+  const normalTests = tests.filter((test) => test.expectTrap === undefined);
+  const trapTests = tests.filter((test) => test.expectTrap !== undefined);
+  if (normalTests.length > 0) {
+    await runMarked("native", normalTests, {
+      head: "defwasm-export",
+      // Preprocessing is lazy at runtime; a check-only pass attributes rejections.
+      compile: ({ snapshot, entry }) => {
+        const check = attempt(snapshot, ...entry, "--check-only");
+        return check.status === 0 ? { ok: true } : { ok: false, error: tail(`${check.stdout}\n${check.stderr}`) };
+      },
+      execute: ({ snapshot, entry }) => attempt(snapshot, ...entry),
+    });
+  }
+  if (trapTests.length > 0) {
+    const rejected = new Map();
+    const groups = await buildBisect(trapTests, async (subset) => {
+      const built = await buildSnapshot(subset, { withMain: true, head: "defwasm-export" });
+      const check = attempt(built.snapshot, ...built.entry, "--check-only");
+      return check.status === 0 ? { ok: true, artifact: built } : { ok: false, error: tail(`${check.stdout}\n${check.stderr}`) };
+    }, rejected);
+    for (const test of trapTests) if (rejected.has(test.id)) record(test, "native", "compile-error", rejected.get(test.id));
+    for (const { tests: group, artifact: { snapshot } } of groups) {
+      for (const test of group) {
+        const entry = `${test.ns}/${test.fn}`;
+        const output = attempt(snapshot, "--init-fn", entry, "--reload-fn", entry);
+        const stdout = output.stdout ?? "";
+        const trace = stdout === "" ? [] : stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+        if (output.status === 0) {
+          record(test, "native", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, but test returned normally`, trace);
+        } else {
+          const combined = `${output.stderr ?? ""}\n${stdout}`;
+          if (test.expectTrap === "" || combined.includes(test.expectTrap)) {
+            record(test, "native", "pass", "", trace);
+          } else {
+            record(test, "native", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, got:\n${tail(output.stderr ?? "")}`, trace);
+          }
+        }
+      }
+    }
+  }
+};
 
 let wasiIndex = 0;
 // A WASI 0.3 command owns its entry export, so tests are plain functions here.
-const runWasi = (tests) => runMarked("wasi", tests, {
-  head: "defn",
-  compile: ({ snapshot, entry }) => {
+const runWasi = async (tests) => {
+  const normalTests = tests.filter((test) => test.expectTrap === undefined);
+  const trapTests = tests.filter((test) => test.expectTrap !== undefined);
+  const compileWasi = ({ snapshot, entry }) => {
     const output = join(fixture, `wasi-${wasiIndex++}`);
     const wasiCmd = options.perceus ? ["wasi", "--perceus"] : ["wasi"];
     const emitted = attempt(...wasiCmd, snapshot, ...entry, "--emit-path", output);
-    return emitted.status === 0 ? { ok: true, output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
-  },
-  execute: (_built, { output }) => spawnSync(process.env.WASMTIME_CLI, [
+    return emitted.status === 0 ? { ok: true, output, artifact: output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
+  };
+  const executeWasi = (output, extraArgs = []) => spawnSync(process.env.WASMTIME_CLI, [
     "run", "-S", "p3", "-W", "component-model-async-stackful=y",
     "-W", "component-model-more-async-builtins=y",
     "--dir", "tests/fixtures::tests/fixtures",
     join(output, "program.wasm"),
-  ], execOptions),
-});
+    ...extraArgs,
+  ], execOptions);
+  if (normalTests.length > 0) {
+    await runMarked("wasi", normalTests, {
+      head: "defn",
+      compile: compileWasi,
+      execute: (_built, { output }) => executeWasi(output),
+    });
+  }
+  if (trapTests.length > 0) {
+    const rejected = new Map();
+    const groups = await buildBisect(trapTests, async (subset) => {
+      const built = await buildSnapshot(subset, { dispatchByArg: true, head: "defn" });
+      return compileWasi(built);
+    }, rejected);
+    for (const test of trapTests) if (rejected.has(test.id)) record(test, "wasi", "compile-error", rejected.get(test.id));
+    for (const { tests: group, artifact: outputDir } of groups) {
+      for (const test of group) {
+        const output = executeWasi(outputDir, [String(test.index)]);
+        const { traces, events } = parseMarkers((output.stdout ?? "").replace(/\r?\n$/, ""));
+        const trace = traces.get(test.index) ?? [];
+        const started = events.length >= 1 && events[0][0] === "start" && events[0][1] === test.index;
+        const ended = events.some(([kind, idx]) => kind === "end" && idx === test.index);
+        if (output.status === 0 || ended) {
+          record(test, "wasi", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, but test returned normally`, trace);
+        } else if (!started) {
+          record(test, "wasi", "fail", `WASI process exited before entering test:\n${tail(`${output.stdout}\n${output.stderr}`)}`, trace);
+        } else {
+          record(test, "wasi", "pass", "", trace);
+        }
+      }
+    }
+  }
+};
 
 const runJs = async (tests) => {
   const rejected = new Map();
@@ -554,11 +643,24 @@ const runJsGroups = async (groups) => {
       try {
         compiled[test.jsName]();
         Object.assign(console, original);
-        record(test, "js", "pass", "", trace);
+        if (test.expectTrap !== undefined) {
+          record(test, "js", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, but test returned normally`, trace);
+        } else {
+          record(test, "js", "pass", "", trace);
+        }
       } catch (error) {
         Object.assign(console, original);
         const message = String(error?.stack ?? error).split("\n").slice(0, 3);
-        record(test, "js", "fail", [...stderr.filter((line) => line.trim() !== ""), ...message].join("\n"), trace);
+        const fullError = [...stderr.filter((line) => line.trim() !== ""), String(error?.message ?? error), String(error?.stack ?? "")].join("\n");
+        if (test.expectTrap !== undefined) {
+          if (test.expectTrap === "" || fullError.includes(test.expectTrap)) {
+            record(test, "js", "pass", "", trace);
+          } else {
+            record(test, "js", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, got:\n${message.join("\n")}`, trace);
+          }
+        } else {
+          record(test, "js", "fail", [...stderr.filter((line) => line.trim() !== ""), ...message].join("\n"), trace);
+        }
       }
     }
   }
@@ -647,6 +749,10 @@ const runWasm = async (tests) => {
       stderrTrace = [];
       try {
         instance.exports[test.fn]();
+        if (test.expectTrap !== undefined) {
+          record(test, "wasm", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, but test returned normally`, trace);
+          continue;
+        }
         const expectedStdout = {
           "registered-stdout-returns-unit": ["", "", "unit-stdout", "unit-echo"],
           "registered-log-preserves-zero-bool-and-tag-formatting": ["0 false :unit-log-tag"],
@@ -669,8 +775,20 @@ const runWasm = async (tests) => {
           record(test, "wasm", "pass", "", trace);
         }
       } catch (error) {
-        const message = String(error?.stack ?? error).split("\n").slice(0, 2);
-        record(test, "wasm", "fail", [...stderrTrace.filter((line) => line.trim() !== ""), ...trace, ...message, ...trapsReached(test)].join("\n"), trace);
+        if (test.expectTrap !== undefined) {
+          const errorMessage = String(error?.message ?? error);
+          const stubs = trapsReached(test);
+          if (errorMessage.startsWith("unexpected host call:")) {
+            record(test, "wasm", "fail", errorMessage, trace);
+          } else if (stubs.length > 0) {
+            record(test, "wasm", "fail", `trapped via unsupported stub instead of runtime error:\n${stubs.join("\n")}`, trace);
+          } else {
+            record(test, "wasm", "pass", "", trace);
+          }
+        } else {
+          const message = String(error?.stack ?? error).split("\n").slice(0, 2);
+          record(test, "wasm", "fail", [...stderrTrace.filter((line) => line.trim() !== ""), ...trace, ...message, ...trapsReached(test)].join("\n"), trace);
+        }
         // A trap may leave the shared instance inconsistent; continue on a fresh one.
         instance = new WebAssembly.Instance(module, imports);
       }

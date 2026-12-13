@@ -1280,6 +1280,7 @@ struct RunnableTest {
   name: String,
   synthetic_definition: String,
   code: Cirru,
+  expect_trap: Option<String>,
 }
 
 impl RunnableTest {
@@ -1408,6 +1409,7 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
           name: test.name.clone(),
           synthetic_definition: String::new(),
           code: test.code.clone(),
+          expect_trap: test.expect_trap.clone(),
         });
       }
     }
@@ -1612,6 +1614,55 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
     let test_started = Instant::now();
     let result = if let Some(error) = compile_errors.remove(&id) {
       Err(error)
+    } else if let Some(expected_trap) = &test.expect_trap {
+      // Compile first so preprocessing/type errors still fail an `:expect-trap` test.
+      let checkpoint = program::checkpoint_compiled_program();
+      let warnings = RefCell::new(Vec::new());
+      let compiled =
+        runner::preprocess::ensure_ns_def_compiled(&test.namespace, &test.synthetic_definition, &warnings, &CallStackList::default());
+      let blocking = take_blocking_test_advisories();
+      let compile_result = if let Err(failure) = compiled {
+        Err(join_test_errors(failure.headline(), blocking))
+      } else if let Some(error) = blocking {
+        Err(error)
+      } else if !warnings.borrow().is_empty() {
+        let warnings = warnings.borrow();
+        LocatedWarning::print_list(&warnings);
+        Err(format!("Found {} errors, runner blocked", warnings.len()))
+      } else {
+        Ok(())
+      };
+      let result = match compile_result {
+        Err(compile_error) => Err(compile_error),
+        Ok(()) => {
+          let run = calcit::run_compiled_program(
+            Arc::from(test.namespace.as_str()),
+            Arc::from(test.synthetic_definition.as_str()),
+            &[],
+          );
+          match run {
+            Ok(_) => {
+              let suffix = if expected_trap.is_empty() {
+                String::new()
+              } else {
+                format!(" containing `{expected_trap}`")
+              };
+              Err(format!("expected runtime trap{suffix}, but test returned normally"))
+            }
+            Err(failure) => {
+              if expected_trap.is_empty() || failure.msg.contains(expected_trap.as_str()) {
+                Ok(())
+              } else {
+                Err(format!("expected runtime trap containing `{expected_trap}`, got: {}", failure.msg))
+              }
+            }
+          }
+        }
+      };
+      if result.is_ok() {
+        checkpoint.commit();
+      }
+      result
     } else {
       // Keep runtime state intact; only roll back compiled entries if this test fails.
       let checkpoint = program::checkpoint_compiled_program();
@@ -4804,6 +4855,7 @@ mod tests {
       name: "direct".to_owned(),
       code: list(vec![leaf("assert="), leaf("3"), list(vec![leaf("add"), leaf("1"), leaf("2")])]),
       tags: HashSet::new(),
+      expect_trap: None,
     });
     file
       .defs
@@ -4814,6 +4866,7 @@ mod tests {
         name: "transitive".to_owned(),
         code: list(vec![leaf("assert="), leaf("3"), list(vec![leaf("consumer")])]),
         tags: HashSet::new(),
+        expect_trap: None,
       });
     file
       .defs
@@ -4824,6 +4877,7 @@ mod tests {
         name: "must-not-run".to_owned(),
         code: list(vec![leaf("raise"), leaf("|unrelated-test-ran")]),
         tags: HashSet::new(),
+        expect_trap: None,
       });
     for (core_ns, core_file) in &cached_core_snapshot().files {
       project.files.insert(core_ns.clone(), core_file.clone());
@@ -4870,6 +4924,7 @@ mod tests {
         name: "project-test".to_owned(),
         code: leaf("true"),
         tags: HashSet::new(),
+        expect_trap: None,
       });
 
     let mut core = cached_core_snapshot().clone();
@@ -4885,6 +4940,7 @@ mod tests {
         name: "must-not-run-by-default".to_owned(),
         code: list(vec![leaf("raise"), leaf("|core-test-ran")]),
         tags: HashSet::new(),
+        expect_trap: None,
       });
     for (core_ns, core_file) in core.files {
       project.files.insert(core_ns, core_file);
@@ -4938,6 +4994,7 @@ mod tests {
         name: "fast-guard".to_owned(),
         code: leaf("true"),
         tags: HashSet::from([EdnTag::new("fast")]),
+        expect_trap: None,
       });
     file
       .defs
@@ -4948,6 +5005,7 @@ mod tests {
         name: "slow-guard".to_owned(),
         code: list(vec![leaf("raise"), leaf("|slow-test-ran")]),
         tags: HashSet::from([EdnTag::new("slow")]),
+        expect_trap: None,
       });
     for (core_ns, core_file) in &cached_core_snapshot().files {
       project.files.insert(core_ns.clone(), core_file.clone());
@@ -4985,11 +5043,111 @@ mod tests {
       name: "guard".to_owned(),
       synthetic_definition: "&calcit:test:0".to_owned(),
       code: leaf("true"),
+      expect_trap: None,
     }];
     let report = make_test_report("run", &tests, 1, 0, 1.5, true, vec![]);
     assert_eq!(report.detail, "summary");
     assert_eq!(report.selected, 1);
     assert_eq!(report.executed, 1);
     assert!(report.tests.is_empty());
+  }
+
+  #[test]
+  fn expect_trap_tests_pass_on_matching_trap_and_fail_on_normal_return_or_mismatch() {
+    let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    builtins::effects::init_effects_states();
+    injection::inject_platform_apis();
+
+    let run_case = |suffix: &str, test_entry: snapshot::TestEntry| -> Result<(), String> {
+      let namespace = format!("app.expect-trap-{suffix}-{}", std::process::id());
+      let mut project = snapshot::Snapshot::default();
+      let mut entry = snapshot::CodeEntry::from_code(Cirru::List(vec![leaf("defn"), leaf("demo"), Cirru::List(vec![]), leaf("1")]));
+      let test_name = test_entry.name.clone();
+      entry.tests = vec![test_entry];
+      let mut file = snapshot::FileInSnapShot {
+        ns: snapshot::NsEntry {
+          doc: String::new(),
+          code: Cirru::List(vec![leaf("ns"), leaf(&namespace)]),
+        },
+        defs: HashMap::new(),
+      };
+      file.defs.insert("demo".to_owned(), entry);
+      project.files.insert(namespace.clone(), file);
+      for (core_ns, core_file) in &cached_core_snapshot().files {
+        project.files.insert(core_ns.clone(), core_file.clone());
+      }
+      let project_namespaces = HashSet::from([namespace.clone()]);
+      run_tests(
+        &TestCommand {
+          target: Some(format!("{namespace}/demo")),
+          name: Some(test_name),
+          tag: vec![],
+          exclude_tag: vec![],
+          affected: vec![],
+          list: false,
+          fail_fast: false,
+          require_match: true,
+          summary_only: true,
+          format: "human".to_owned(),
+        },
+        &project,
+        &project_namespaces,
+      )
+    };
+
+    run_case(
+      "any",
+      snapshot::TestEntry {
+        name: "traps-any".to_owned(),
+        code: Cirru::List(vec![leaf("raise"), leaf("|boom-any")]),
+        tags: HashSet::new(),
+        expect_trap: Some(String::new()),
+      },
+    )
+    .expect("expect-trap true should pass when test traps");
+
+    run_case(
+      "sub",
+      snapshot::TestEntry {
+        name: "traps-substring".to_owned(),
+        code: Cirru::List(vec![leaf("raise"), leaf("|boom-substring")]),
+        tags: HashSet::new(),
+        expect_trap: Some("substring".to_owned()),
+      },
+    )
+    .expect("expect-trap substring should pass when trap message contains substring");
+
+    run_case(
+      "ok",
+      snapshot::TestEntry {
+        name: "unexpected-success".to_owned(),
+        code: leaf("42"),
+        tags: HashSet::new(),
+        expect_trap: Some("boom".to_owned()),
+      },
+    )
+    .expect_err("expect-trap should fail when test returns normally");
+
+    run_case(
+      "wrong",
+      snapshot::TestEntry {
+        name: "wrong-message".to_owned(),
+        code: Cirru::List(vec![leaf("raise"), leaf("|other-failure")]),
+        tags: HashSet::new(),
+        expect_trap: Some("expected-text".to_owned()),
+      },
+    )
+    .expect_err("expect-trap should fail when trap message does not contain expected substring");
+
+    run_case(
+      "compile",
+      snapshot::TestEntry {
+        name: "compile-error".to_owned(),
+        code: Cirru::List(vec![leaf("nonexistent-symbol-xyz")]),
+        tags: HashSet::new(),
+        expect_trap: Some(String::new()),
+      },
+    )
+    .expect_err("expect-trap should still fail on compile/preprocess errors");
   }
 }

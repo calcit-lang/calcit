@@ -2642,6 +2642,7 @@ fn handle_add_test(opts: &EditAddTestCommand, snapshot_file: &str) -> Result<(),
     name: opts.name.clone(),
     code,
     tags,
+    expect_trap: opts.expect_trap.clone(),
   };
   if let Some(index) = entry.tests.iter().position(|test| test.name == opts.name) {
     if !opts.overwrite {
@@ -3989,6 +3990,7 @@ mod tests {
       target: "app.main/test-fn".to_owned(),
       name: "empty-call".to_owned(),
       tags: Some("unit,fast".to_owned()),
+      expect_trap: None,
       file: None,
       code: Some("quote $ assert= nil (fn)".to_owned()),
       input_format: SyntaxInputFormat::Auto,

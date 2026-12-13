@@ -930,10 +930,17 @@ fn diff_tests(label: &str, old: &[calcit_core::snapshot::TestEntry], new: &[calc
       let new_test = new.iter().find(|test| test.name == name);
       match (old_test, new_test) {
         (Some(old_test), Some(new_test)) => {
-          let children = vec![
+          let mut children = vec![
             diff_tag_set("tags", &old_test.tags, &new_test.tags),
             diff_cirru("code", Some(&old_test.code), Some(&new_test.code), name),
           ];
+          if old_test.expect_trap.is_some() || new_test.expect_trap.is_some() {
+            children.push(diff_optional_string(
+              "expect-trap",
+              old_test.expect_trap.as_deref(),
+              new_test.expect_trap.as_deref(),
+            ));
+          }
           DiffNode::new(name, aggregate_status(&children)).with_children(children)
         }
         (None, Some(test)) => build_test_entry_tree(test, DiffStatus::Added),
@@ -1150,10 +1157,19 @@ fn build_code_entry_tree(label: &str, value: &CodeEntry, status: DiffStatus) -> 
 fn build_test_entry_tree(test: &calcit_core::snapshot::TestEntry, status: DiffStatus) -> DiffNode {
   let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
   tags.sort();
-  DiffNode::new(&test.name, status).with_children(vec![
+  let mut children = vec![
     build_string_list_tree("tags", &tags, status),
     build_cirru_tree("code", &test.code, status, &test.name),
-  ])
+  ];
+  if let Some(expect_trap) = &test.expect_trap {
+    let detail = if expect_trap.is_empty() {
+      "true".to_owned()
+    } else {
+      render_text(expect_trap)
+    };
+    children.push(DiffNode::new("expect-trap", status).with_detail(detail));
+  }
+  DiffNode::new(&test.name, status).with_children(children)
 }
 
 fn build_cirru_tree(label: &str, node: &Cirru, status: DiffStatus, coord: &str) -> DiffNode {
@@ -2176,6 +2192,7 @@ mod tests {
         name: "identity".to_owned(),
         code: leaf("true"),
         tags: HashSet::from([EdnTag::new("unit")]),
+        expect_trap: None,
       }],
       tags: HashSet::new(),
       code: leaf("nil"),
