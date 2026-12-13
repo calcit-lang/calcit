@@ -3379,11 +3379,16 @@ try {
       assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
       setBody([["try-decode-map-as", "nil", ["::", "'Ref", "'Number"]]]);
       const refWasmOutput = join(project, "ref-decode-wasm");
-      const refWasm = spawnSync(binary, [snapshot, "wasm", "--emit-path", refWasmOutput], options);
+      const refWasm = spawnSync(binary, [snapshot, "wasm", "--legacy-wasm", "--emit-path", refWasmOutput], options);
       if (refWasm.error) throw refWasm.error;
       assert.notEqual(refWasm.status, 0, `${refWasm.stdout}\n${refWasm.stderr}`);
-      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /`decode-map-as` \/ `try-decode-map-as` on Perceus WASM requires a concrete `JsonValue`, `EdnValue`, or `Map` input, got `Nil`/);
+      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /E_WASM_EDN_SHAPE: Ref\(\d+\) is not yet supported by the typed map decoder/);
       await assert.rejects(readFile(join(refWasmOutput, "program.wasm")), { code: "ENOENT" });
+      // Perceus WASM supports static typed validation of `try-decode-map-as` into `Ref<T>`.
+      const refPerceusOutput = join(project, "ref-decode-perceus-wasm");
+      const refPerceus = spawnSync(binary, [snapshot, "wasm", "--emit-path", refPerceusOutput], options);
+      if (refPerceus.error) throw refPerceus.error;
+      assert.equal(refPerceus.status, 0, `${refPerceus.stdout}\n${refPerceus.stderr}`);
       // Decoding produces a new cell; proof must never narrow the original alias.
       run("edit", "def", "calcit.assert-evidence/alias-proof", "--input-format", "json-ast", "--code",
         JSON.stringify(["defn", "alias-proof", ["raw"], ["let", [["alias", "raw"]], ["match", ["try-decode-map-as", "raw", ["::", "'Ref", "'Number"]], [[":ok", "decoded"], ["assert-type", "alias", ["::", "'Ref", "'Number"]]], [[":err", "_"], "nil"]]]]));
