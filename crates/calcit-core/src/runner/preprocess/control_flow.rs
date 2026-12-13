@@ -808,7 +808,12 @@ pub(super) fn match_literal_kind(pattern: &Calcit) -> &'static str {
 /// Lower `match` over literal patterns (`:tag`, `|str`, `1`, `true`, `nil`, plus an optional trailing `_`)
 /// into `&let` + an `if` chain, so every backend shares the existing value-equality semantics.
 /// Returns `None` when the form uses enum patterns, which stay on the enum path.
-pub(super) fn try_lower_literal_match(args: &CalcitList, ctx: &mut PreprocessContext) -> Result<Option<Calcit>, CalcitErr> {
+pub(super) fn try_lower_literal_match(
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+  phase: &mut MacroSourcePhase,
+) -> Result<Option<Calcit>, CalcitErr> {
+  let checking = matches!(phase, MacroSourcePhase::Check);
   let mut pairs: Vec<(&Calcit, &Calcit)> = vec![];
   let mut has_literal = false;
   for branch in args.iter().skip(1) {
@@ -844,7 +849,7 @@ pub(super) fn try_lower_literal_match(args: &CalcitList, ctx: &mut PreprocessCon
         default_body = Some(body);
       }
       p if is_match_literal_pattern(p) => {
-        if let Some((previous, _)) = literals.iter().find(|(seen, _)| *seen == *pattern) {
+        if checking && let Some((previous, _)) = literals.iter().find(|(seen, _)| *seen == *pattern) {
           gen_check_warning_code(
             format!(
               "[Error] match: duplicated literal pattern `{previous}`, later branch is unreachable, at {}/{}",
@@ -903,17 +908,14 @@ pub(super) fn try_lower_literal_match(args: &CalcitList, ctx: &mut PreprocessCon
   let lowered = generated_let(value_sym, args[0].to_owned(), chain, file_ns);
   // The lowered form stands for the match, so its branches take the same expected type.
   let _tail = tail_context::TailScope::forward();
-  let processed = preprocess_expr(
+  let processed = phase.process(
     &lowered,
-    ctx.scope_defs,
-    ctx.scope_types,
-    file_ns,
-    ctx.check_warnings,
-    ctx.call_stack,
+    PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
   )?;
 
   // The matched value is the second element of the processed `&let` binding pair.
-  if let Calcit::List(items) = &processed
+  if checking
+    && let Calcit::List(items) = &processed
     && let Some(Calcit::List(binding)) = items.get(1)
     && let Some(value_form) = binding.get(1)
     && let Some(value_type) = infer_type_from_expr(value_form, ctx.scope_types)
@@ -993,19 +995,25 @@ pub(super) fn data_view_predicate(tag: &str, file_ns: &str) -> Option<Calcit> {
 /// `data-view`, malformed or duplicated branches, unknown variants, wrong arity, or an `:other`
 /// branch that is not preceded by a branch for every other variant (its complement would need
 /// explicit tests, and the enum path already reports the missing variants).
-pub(super) fn try_lower_data_view_match(args: &CalcitList, ctx: &mut PreprocessContext) -> Result<Option<Calcit>, CalcitErr> {
+pub(super) fn try_lower_data_view_match(
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+  phase: &mut MacroSourcePhase,
+) -> Result<Option<Calcit>, CalcitErr> {
+  let checking = matches!(phase, MacroSourcePhase::Check);
   let Some(Calcit::List(call)) = args.first() else {
     return Ok(None);
   };
   if call.len() != 2 || !matches!(&call[0], Calcit::Symbol { sym, .. } if sym.as_ref() == "data-view") {
     return Ok(None);
   }
+  let head_warnings = RefCell::new(vec![]);
   let head = preprocess_expr(
     &call[0],
     ctx.scope_defs,
     ctx.scope_types,
     ctx.file_ns,
-    ctx.check_warnings,
+    if checking { ctx.check_warnings } else { &head_warnings },
     ctx.call_stack,
   )?;
   if !matches!(&head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == calcit::CORE_NS && &**def == "data-view")
@@ -1085,25 +1093,27 @@ pub(super) fn try_lower_data_view_match(args: &CalcitList, ctx: &mut PreprocessC
     (Some((_, binding, body)), _) => bind_payload(binding, body),
     (None, Some(body)) => body.to_owned(),
     (None, None) => {
-      // Alphabetical, like the enum path's exhaustiveness report.
-      let missing: BTreeSet<&str> = DATA_VIEW_VARIANTS
-        .iter()
-        .copied()
-        .chain(["other"])
-        .filter(|name| !arms.iter().any(|(tag, _, _)| tag == name))
-        .collect();
-      let missing: Vec<String> = missing.into_iter().map(|name| format!(":{name}")).collect();
-      gen_check_warning_code(
-        format!(
-          "[Error] match on `Data` is not exhaustive. Missing variant(s): [{}], at {}/{}",
-          missing.join(", "),
+      if checking {
+        // Alphabetical, like the enum path's exhaustiveness report.
+        let missing: BTreeSet<&str> = DATA_VIEW_VARIANTS
+          .iter()
+          .copied()
+          .chain(["other"])
+          .filter(|name| !arms.iter().any(|(tag, _, _)| tag == name))
+          .collect();
+        let missing: Vec<String> = missing.into_iter().map(|name| format!(":{name}")).collect();
+        gen_check_warning_code(
+          format!(
+            "[Error] match on `Data` is not exhaustive. Missing variant(s): [{}], at {}/{}",
+            missing.join(", "),
+            file_ns,
+            ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+          ),
+          "E_MATCH_NOT_EXHAUSTIVE",
           file_ns,
-          ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
-        ),
-        "E_MATCH_NOT_EXHAUSTIVE",
-        file_ns,
-        ctx.check_warnings,
-      );
+          ctx.check_warnings,
+        );
+      }
       generated_call(vec![
         Calcit::Proc(CalcitProc::Raise),
         Calcit::Str(Arc::from("match: no matching branch for Data value")),
@@ -1135,16 +1145,14 @@ pub(super) fn try_lower_data_view_match(args: &CalcitList, ctx: &mut PreprocessC
     chain = generated_if(test, bind_payload(binding, body), chain, file_ns);
   }
 
-  note_legacy_migration_core_call(calcit::CORE_NS, "data-view", derive_list_call_expr_location(call), file_ns);
+  if checking {
+    note_legacy_migration_core_call(calcit::CORE_NS, "data-view", derive_list_call_expr_location(call), file_ns);
+  }
   let lowered = generated_let(value_sym, call[1].to_owned(), chain, file_ns);
   let _tail = tail_context::TailScope::forward();
-  Ok(Some(preprocess_expr(
+  Ok(Some(phase.process(
     &lowered,
-    ctx.scope_defs,
-    ctx.scope_types,
-    file_ns,
-    ctx.check_warnings,
-    ctx.call_stack,
+    PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
   )?))
 }
 
@@ -1203,11 +1211,11 @@ pub(super) fn process_match(
     );
   }
 
-  if let Some(lowered) = try_lower_literal_match(args, ctx)? {
+  if let Some(lowered) = try_lower_literal_match(args, ctx, &mut phase)? {
     return Ok(lowered);
   }
 
-  if let Some(lowered) = try_lower_data_view_match(args, ctx)? {
+  if let Some(lowered) = try_lower_data_view_match(args, ctx, &mut phase)? {
     return Ok(lowered);
   }
 
@@ -1888,6 +1896,60 @@ defn diverge-bad-wildcard ()
 
       let err = compile_def(ns, "diverge-bad-wildcard").expect_err("non-trailing wildcard on Never scrutinee must fail");
       assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+    });
+  }
+
+  #[test]
+  fn literal_and_data_view_match_preserve_prepare_phase_for_loop_empty_accumulator() {
+    let lit_code = r#"
+ns tests.control_flow_match
+
+defn loop-lit (n tag)
+  hint-fn $ Fn Number Tag (-> (List Number))
+  loop
+      i n
+      acc $ []
+    if (&<= i 0)
+      , acc
+      let
+          next-acc $ match tag
+            :a (conj acc 1)
+            :b (conj acc 2)
+            _ acc
+        recur (&- i 1) next-acc
+"#;
+    run_control_flow_case(lit_code, false, |ns| {
+      let _ = compile_def(crate::calcit::CORE_NS, "loop");
+      let warnings = compile_def(ns, "loop-lit").expect("loop-lit should compile");
+      assert!(
+        warnings.is_empty(),
+        "expected 0 warnings when loop accumulator flows through literal match, got: {warnings:?}"
+      );
+    });
+
+    let dv_code = r#"
+ns tests.control_flow_match
+
+defn loop-dv (n x)
+  hint-fn $ Fn Number Dynamic (-> (List Number))
+  loop
+      i n
+      acc $ []
+    if (&<= i 0)
+      , acc
+      let
+          next-acc $ match (data-view x)
+            (:number v) (conj acc v)
+            _ acc
+        recur (&- i 1) next-acc
+"#;
+    run_control_flow_case(dv_code, true, |ns| {
+      let _ = compile_def(crate::calcit::CORE_NS, "loop");
+      let warnings = compile_def(ns, "loop-dv").expect("loop-dv should compile");
+      assert!(
+        warnings.is_empty(),
+        "expected 0 warnings when loop accumulator flows through data-view match, got: {warnings:?}"
+      );
     });
   }
 }

@@ -290,3 +290,55 @@ fn never_scrutinee_and_diverging_branch_avoid_false_not_exhaustive_and_validate_
   );
   assert!(!diagnostics.is_empty(), "expected branch body diagnostic: {diagnostics:#?}");
 }
+
+#[test]
+fn literal_match_in_loop_with_empty_accumulator_passes_check_only_and_typed_ir_strict() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot = write_snapshot(
+    root.path(),
+    r#"        'loop-lit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn loop-lit (n tag)
+            loop
+                i n
+                acc $ []
+              if (&<= i 0)
+                , acc
+                let
+                    next-acc $ match tag
+                      :a (conj acc 1)
+                      :b (conj acc 2)
+                      _ acc
+                  recur (&- i 1) next-acc
+          :examples $ []
+          :schema $ quote $ Fn Number Tag (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            loop-lit 2 :a
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))"#,
+  );
+
+  let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
+  let check_stdout = String::from_utf8_lossy(&check.stdout);
+  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  assert!(
+    check.status.success(),
+    "expected --check-only to pass for loop with literal match:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+  );
+
+  let typed_ir = run_calcit(
+    root.path(),
+    &snapshot,
+    &["analyze", "typed-ir", "--ns", "demo.main", "--strict", "--format", "json"],
+  );
+  let ir_stdout = String::from_utf8_lossy(&typed_ir.stdout);
+  let ir_stderr = String::from_utf8_lossy(&typed_ir.stderr);
+  assert!(
+    typed_ir.status.success(),
+    "expected analyze typed-ir --strict to pass for loop with literal match:\nstdout:\n{ir_stdout}\nstderr:\n{ir_stderr}"
+  );
+  let ir_doc: serde_json::Value = serde_json::from_str(ir_stdout.trim()).expect("single JSON report");
+  assert_eq!(ir_doc["data"]["portable_ready"], true);
+  assert_eq!(ir_doc["data"]["core_lint"]["verified"], true);
+  assert_eq!(ir_doc["data"]["core_lint"]["error_count"], 0);
+}
