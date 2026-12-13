@@ -33,6 +33,18 @@ related:
   - `struct?` → 改用名义 `match`；在 Native `(:open :decode)` FFI 边界中改用 `try-struct->map` 配合 `decode-map-as`。
   - `turn-tag` → 改用静态 `Tag` 字面量、`to-tag`（显式 `String -> Tag`）、`defenum` 变体或 `EdnValue`。
   - 注：`try` 仍保留 `:deprecated` 状态等待后续生态清零；`calcit.core` 内部实现改用 `&type-of`、`&struct?`、`&turn-tag` 私有原语，不作为公开应用 API。
+  - **迁移命令**：
+    - 升级前在 `0.62.0-alpha.4` ~ `0.62.0-alpha.6` 上先盘点全部遗留调用点，并对可自动改写的 `String -> Tag` 场景运行 `core-identity-conversion-v1`（本版本移除 `turn-tag` 后该规则不再匹配旧裸名 `turn-tag`）：
+      ```bash
+      # 在 0.62.0-alpha.4 ~ 0.62.0-alpha.6 上执行盘点与可自动迁移项
+      calcit <snapshot> analyze weak-types --only deprecated-call
+      calcit <snapshot> fix --rule core-identity-conversion-v1 --apply
+      ```
+    - `json-parse` / `try-parse-json`（`.parse-json`）、`parse-cirru-edn` / `try-parse-cirru-edn`（`.parse-cirru-edn`）、`type-of`、`struct?` 以及非 `String` 入参的 `turn-tag` 需要按上述对应替代 API 手动迁移，随后在当前版本执行全量检查与测试确认清零：
+      ```bash
+      calcit <snapshot> --check-only --all-defs
+      calcit <snapshot> test --require-match
+      ```
 
 ## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 

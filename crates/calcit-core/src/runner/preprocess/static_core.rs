@@ -398,6 +398,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "try"
       | "eval"
       | "type-of"
+      | "&type-of"
       | "struct-match"
       | "&inspect-type"
       | "&get-def-doc"
@@ -416,6 +417,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "non-nil?"
       | "enum?"
       | "struct?"
+      | "&struct?"
       | "fn?"
       | "tuple?"
       | "buffer?"
@@ -430,6 +432,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "::"
       | "%::"
       | "turn-tag"
+      | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
       | "&struct:from-map"
@@ -1003,6 +1006,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
     name,
     // Runtime reflection & inspection
     "type-of"
+      | "&type-of"
       | "data-view"
       | "struct-match"
       | "&inspect-type"
@@ -1024,6 +1028,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "non-nil?"
       | "enum?"
       | "struct?"
+      | "&struct?"
       | "fn?"
       | "tuple?"
       | "buffer?"
@@ -1049,6 +1054,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "add-watch!"
       | "remove-watch!"
       | "turn-tag"
+      | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
       // Open Dynamic parsers / decoders (prefer closed DataShapeGraph or EdnValue/JsonValue)
