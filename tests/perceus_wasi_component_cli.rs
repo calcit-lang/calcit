@@ -613,7 +613,9 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   assert_eq!(String::from_utf8_lossy(&run_manifest.stdout).trim(), "Manifest-written");
   let written_edn = fs::read_to_string(ws_dir.join("output.cirru")).unwrap();
   assert!(
-    written_edn.contains("(:name |prod-网关😀)") && written_edn.contains("(:enabled true)") && written_edn.contains("(:revision 7)"),
+    written_edn.contains("(:name \"|prod-网关😀\")")
+      && written_edn.contains("(:enabled true)")
+      && written_edn.contains("(:revision 7)"),
     "unexpected formatted manifest EDN: {written_edn:?}"
   );
 
