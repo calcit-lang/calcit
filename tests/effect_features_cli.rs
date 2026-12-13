@@ -63,29 +63,7 @@ fn parse_json_stdout(output: &Output) -> Value {
   serde_json::from_str(&stdout[start..]).expect("stdout should be valid JSON")
 }
 
-fn fixture_snapshot(include_cases_direct_io: bool) -> String {
-  let cases_direct_io_entry = if include_cases_direct_io {
-    r#"
-        'cases-direct-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn cases-direct-io ()
-            poly-effect |hi
-          :schema $ quote $ Fn (-> Number)
-        'let-joined-each $ %{} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn let-joined-each (flag)
-            let
-                cb $ if flag
-                  fn ()
-                    hint-fn $ Fn (-> Unit) (:features :state)
-                    deref *store
-                    , &unit
-                  fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
-                    println |joined-pass
-              poly-hof 1 cb
-          :schema $ quote $ Fn Bool (-> Unit)"#
-  } else {
-    ""
-  };
+fn fixture_snapshot() -> &'static str {
   r#"
 {}
   :about "|effect features static strictness CLI fixture"
@@ -135,7 +113,24 @@ fn fixture_snapshot(include_cases_direct_io: bool) -> String {
               hint-fn $ Fn (-> Unit) (:features :state)
               deref *store
               , &unit
-          :schema $ quote $ Fn (-> Unit)__CASES_DIRECT_IO_ENTRY__
+          :schema $ quote $ Fn (-> Unit)
+        'cases-direct-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn cases-direct-io ()
+            poly-effect |hi
+          :schema $ quote $ Fn (-> Number)
+        'let-joined-each $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn let-joined-each (flag)
+            let
+                cb $ if flag
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :state)
+                    deref *store
+                    , &unit
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    println |joined-pass
+              poly-hof 1 cb
+          :schema $ quote $ Fn Bool (-> Unit)
         'cases-pure-ok $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn cases-pure-ok ()
             poly-hof |ok $ fn () &unit
@@ -203,14 +198,13 @@ fn fixture_snapshot(include_cases_direct_io: bool) -> String {
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
 "#
-  .replace("__CASES_DIRECT_IO_ENTRY__", cases_direct_io_entry)
 }
 
 #[test]
 fn check_only_reports_variadic_cases_match_and_let_effect_boundaries() {
   let dir = TestDir::create("check-only");
   let snapshot = dir.snapshot();
-  fs::write(&snapshot, fixture_snapshot(true)).expect("write fixture snapshot");
+  fs::write(&snapshot, fixture_snapshot()).expect("write fixture snapshot");
 
   let output = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
   assert!(
@@ -283,7 +277,7 @@ fn check_only_reports_variadic_cases_match_and_let_effect_boundaries() {
 fn fix_rule_effect_features_v1_fixes_variadic_cases_match_and_let_callbacks() {
   let dir = TestDir::create("fix-rule");
   let snapshot = dir.snapshot();
-  fs::write(&snapshot, fixture_snapshot(false)).expect("write fixture snapshot");
+  fs::write(&snapshot, fixture_snapshot()).expect("write fixture snapshot");
 
   let preview = run_calcit(&snapshot, &["fix", "--rule", "effect-features-v1", "--format", "json"]);
   assert!(
@@ -301,8 +295,10 @@ fn fix_rule_effect_features_v1_fixes_variadic_cases_match_and_let_callbacks() {
   assert_eq!(
     suggested_defs,
     BTreeSet::from([
+      "demo.main/cases-direct-io".to_owned(),
       "demo.main/cases-pass-state".to_owned(),
       "demo.main/let-joined-call".to_owned(),
+      "demo.main/let-joined-each".to_owned(),
       "demo.main/match-mixed-each".to_owned(),
       "demo.main/set-rebind-call".to_owned(),
       "demo.main/variadic-io".to_owned(),
@@ -317,9 +313,11 @@ fn fix_rule_effect_features_v1_fixes_variadic_cases_match_and_let_callbacks() {
       )
     })
     .collect();
+  assert!(by_suggested["demo.main/cases-direct-io"].contains(":io"));
   assert!(by_suggested["demo.main/cases-pass-state"].contains(":state"));
   assert!(by_suggested["demo.main/variadic-io"].contains(":io"));
   assert!(by_suggested["demo.main/set-rebind-call"].contains(":io"));
+  assert!(by_suggested["demo.main/let-joined-each"].contains(":state") && by_suggested["demo.main/let-joined-each"].contains(":io"));
   assert!(by_suggested["demo.main/match-mixed-each"].contains(":state") && by_suggested["demo.main/match-mixed-each"].contains(":io"));
   assert!(by_suggested["demo.main/let-joined-call"].contains(":state") && by_suggested["demo.main/let-joined-call"].contains(":io"));
   assert_eq!(report["data"]["validation"]["status"], "passed");
@@ -344,6 +342,10 @@ fn fix_rule_effect_features_v1_fixes_variadic_cases_match_and_let_callbacks() {
     "fix apply failed:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&apply.stdout),
     String::from_utf8_lossy(&apply.stderr)
+  );
+  assert!(
+    !suggested_defs.contains("demo.main/poly-effect"),
+    "poly-effect outer schema must remain untouched"
   );
 
   let recheck = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
