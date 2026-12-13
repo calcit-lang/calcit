@@ -30,7 +30,7 @@ fn wasm_tag_index_is_only_shown_in_verbose_mode() {
     }
     command
       .arg(&snapshot)
-      .args(["wasm", "--emit-path"])
+      .args(["wasm", "--legacy-wasm", "--emit-path"])
       .arg(project.path().join(output));
     let result = command.output().expect("run WASM compiler");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
