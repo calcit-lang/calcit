@@ -65,7 +65,7 @@ impl CalcitProc {
       | WithTypeSlot
       | IsSpreadingMark => Total,
       FormatToCirru => Raises("the value is not a list of expressions"),
-      GenerateId => Raises("the size is not a non-negative integer"),
+      GenerateId => Raises("the size is not a non-negative integer or the charset is empty"),
       TurnTag => Raises("the value is not a string, tag or symbol"),
       NativeGetDefSchema => Raises("the definition is not found"),
       NativeBuffer => Raises("a byte is neither a number nor a two-digit hex string"),

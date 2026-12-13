@@ -110,6 +110,7 @@ const runtimePolymorphic = new Set([
   "&struct:get",
   "&struct:matches?",
   "&struct:to-map",
+  "&struct:try-with",
   "&struct:with",
   "&struct:with-at",
   "&trait-call",

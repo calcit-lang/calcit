@@ -819,6 +819,8 @@ mod tests {
 
   #[test]
   fn reports_unshadowed_try_syntax_and_skips_shadowed_try_binding() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let parse_one = |src: &str| {
       cirru_parser::parse(src)
         .expect("parse expression")

@@ -10675,6 +10675,26 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       const isMap = val instanceof Map;
       const isPlain = val !== null && typeof val === "object" && !Array.isArray(val) && !isMap && !$isStruct(val) && !$isEnum(val);
       if (!isMap && !isPlain) throw new Error(`${path}: expected map or struct for ${node.id}, got ${$typeLabel(val)}`);
+      const expectedFields = new Set(node.fields.map(([fName]) => fName));
+      if (isMap) {
+        for (const k of val.keys()) {
+          let keyName = null;
+          if (typeof k === "symbol" && (Symbol.keyFor(k) ?? "").startsWith(":")) {
+            keyName = (Symbol.keyFor(k) ?? "").slice(1);
+          } else if (typeof k === "string") {
+            keyName = k;
+          }
+          if (keyName === null || !expectedFields.has(keyName)) {
+            throw new Error(`${path}: unexpected field ${$toStr(k)} for ${node.id}`);
+          }
+        }
+      } else {
+        for (const k of Object.keys(val)) {
+          if (!expectedFields.has(k)) {
+            throw new Error(`${path}: unexpected field :${k} for ${node.id}`);
+          }
+        }
+      }
       const out = { __struct: node.id };
       for (const [fName, fTy] of node.fields) {
         let present = false;
