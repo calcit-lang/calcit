@@ -28,6 +28,9 @@ pub struct ToplevelCalcit {
   /// with --check-only, enforce portable Static Core rules across Browser JS and WASI targets
   #[argh(switch, long = "static-core")]
   pub static_core: bool,
+  /// enforce Typed Core IR lowering, Core Lint, and Typed IR evaluation for Native execution
+  #[argh(switch, long = "strict-typed-ir")]
+  pub strict_typed_ir: bool,
   /// with --check-only --ns, admit selected namespaces loaded from dependencies or calcit.core
   #[argh(switch)]
   pub deps: bool,
@@ -2573,5 +2576,15 @@ mod wasm_command_tests {
     };
     assert!(!default_options.perceus);
     assert!(!default_options.legacy_wasm);
+  }
+
+  #[test]
+  fn parses_strict_typed_ir_flag() {
+    let strict = ToplevelCalcit::from_args(&["calcit"], &["--strict-typed-ir", "app.cirru"]).expect("parse --strict-typed-ir");
+    assert!(strict.strict_typed_ir);
+    assert_eq!(strict.input, "app.cirru");
+
+    let default_cmd = ToplevelCalcit::from_args(&["calcit"], &["app.cirru"]).expect("parse default");
+    assert!(!default_cmd.strict_typed_ir);
   }
 }

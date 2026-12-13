@@ -9,7 +9,7 @@ pub use calcit_cli::{call_graph_diff, call_tree, cli_args, def_diff, detailed_sn
 pub use calcit_core::{
   Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, JsNamespaceSource, ProcArity,
   ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_stack, data, ffi_boundary, js_ffi_source, program, project_state,
-  runner, snapshot, typed_ir, typed_ir_opt, util,
+  runner, snapshot, typed_ir, typed_ir_eval, typed_ir_lint, typed_ir_opt, util,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -2302,6 +2302,8 @@ fn run_cli() -> Result<(), String> {
   }
 
   let _static_core = (check_only && cli_args.static_core).then(runner::preprocess::StaticCoreModeGuard::enabled);
+  let _native_typed_ir = (cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled())
+    .then(|| calcit::typed_ir_eval::NativeTypedIrGuard::enabled_with_eval_wrapper(is_eval_mode));
 
   let task = if check_only && public_check_scope {
     let options = cli_args::CheckPublicCommand {
@@ -2329,7 +2331,17 @@ fn run_cli() -> Result<(), String> {
       run_js_check_only(&entries).inspect(|_| print_open_family_summary())
     } else {
       // Only the plain check-only report carries the open-type summary.
-      run_check_only(&entries).inspect(|_| print_open_family_summary())
+      run_check_only(&entries)
+        .and_then(|()| {
+          if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+            calcit::typed_ir_eval::lower_and_verify_native_entry(&entries.init_ns, &entries.init_def)
+              .map(|_| ())
+              .map_err(|err| err.msg)
+          } else {
+            Ok(())
+          }
+        })
+        .inspect(|_| print_open_family_summary())
     }
   } else if let Some(CalcitCommand::Fix(fix_options)) = &cli_args.subcommand {
     eval_once = true;

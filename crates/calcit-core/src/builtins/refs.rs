@@ -21,7 +21,7 @@ type RefListeners = HashMap<Arc<str>, Arc<Mutex<ValueAndListeners>>>;
 
 static REFS_DICT: LazyLock<Mutex<RefListeners>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn modify_ref(locked_pair: Arc<Mutex<ValueAndListeners>>, v: Calcit, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+pub(crate) fn modify_ref(locked_pair: Arc<Mutex<ValueAndListeners>>, v: Calcit, call_stack: &CallStackList) -> Result<(), CalcitErr> {
   let (listeners, prev) = {
     let mut pair = locked_pair.lock().expect("read ref");
     let prev = pair.0.to_owned();
