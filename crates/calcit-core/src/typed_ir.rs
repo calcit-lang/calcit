@@ -5596,15 +5596,15 @@ fn collect_type_var_bindings(
       _ => {}
     },
     CalcitTypeAnnotation::Ref(inner_t, _) => {
-      if let CalcitTypeAnnotation::Ref(inner_a, _) = actual.as_ref() {
+      if let CalcitTypeAnnotation::Ref(inner_a, _) = expanded_actual.as_ref() {
         collect_type_var_bindings(inner_t, inner_a, bindings);
       }
     }
-    CalcitTypeAnnotation::Nullable(inner_t, _) => match actual.as_ref() {
+    CalcitTypeAnnotation::Nullable(inner_t, _) => match expanded_actual.as_ref() {
       CalcitTypeAnnotation::Nullable(inner_a, _) => collect_type_var_bindings(inner_t, inner_a, bindings),
-      _ => collect_type_var_bindings(inner_t, actual, bindings),
+      _ => collect_type_var_bindings(inner_t, &expanded_actual, bindings),
     },
-    CalcitTypeAnnotation::Tuple(t_slots) => match actual.as_ref() {
+    CalcitTypeAnnotation::Tuple(t_slots) => match expanded_actual.as_ref() {
       CalcitTypeAnnotation::Tuple(a_slots) => {
         for (t, a) in t_slots.iter().zip(a_slots.iter()) {
           collect_type_var_bindings(t, a, bindings);
@@ -5710,10 +5710,6 @@ fn lookup_trait_method_return_type_with_args(
     collect_type_var_bindings(param_ty, &arg_expr.ty, &mut bindings);
   }
   Some(fn_sig.return_type.substitute_type_vars(&bindings))
-}
-
-fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-  resolve_method_return_type_for_trait_args(receiver_ty, method_name, &[])
 }
 
 fn resolve_method_return_type_for_trait_args(
@@ -6398,8 +6394,9 @@ fn lower_js_method_expr(
         type_hint
       };
       let host_method: Arc<str> = Arc::from(resolve_external_js_property_name(effective_ty, name.as_ref()));
-      let ty = resolve_method_return_type(effective_ty, name.as_ref())
-        .or_else(|| resolve_method_return_type(type_hint, name.as_ref()))
+      let ty = resolve_method_return_type_for_trait_args(effective_ty, name.as_ref(), &args)
+        .or_else(|| resolve_method_return_type_for_trait_args(type_hint, name.as_ref(), &args))
+        .map(|r| normalize_lexical_type_vars(&r))
         .unwrap_or_else(js_nullish_host_type);
       TypedExpr {
         ty,

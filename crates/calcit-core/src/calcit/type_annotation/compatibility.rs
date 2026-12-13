@@ -598,18 +598,31 @@ impl CalcitTypeAnnotation {
         }
       },
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
-        if a_name != b_name
-          && let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
-          && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-          && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-        {
-          let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, false) else {
-            return false;
-          };
-          let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, false) else {
-            return false;
-          };
-          return actual.compatible_with_bindings(expected.as_ref(), bindings);
+        if a_name != b_name {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected, bindings);
+          }
+          if let Some(expected_expanded) = expected.expand_single_type_alias() {
+            let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, false) else {
+              return false;
+            };
+            return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+          }
+          if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
+            && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+            && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+          {
+            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, false) else {
+              return false;
+            };
+            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected.as_ref(), bindings);
+          }
         }
         let nominal_matches = Self::type_ref_nominal_match(a_name, b_name)
           .unwrap_or_else(|| Self::type_ref_name_matches(a_name, b_name) || Self::type_ref_name_matches(b_name, a_name));
@@ -634,6 +647,19 @@ impl CalcitTypeAnnotation {
       (Self::Set(a), Self::Set(b)) => a.compatible_with_bindings(b, bindings),
       (Self::Ref(a, _), Self::Ref(b, _)) => a.compatible_with_bindings(b, bindings),
       (Self::TypeRef(name, args), Self::Struct(base, other_args)) | (Self::Struct(base, other_args), Self::TypeRef(name, args)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected, bindings);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
+            return false;
+          };
+          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        }
         let nominal_matches = Self::type_ref_matches_struct_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name.ref_str()) || Self::type_ref_resolves_to_struct_name(name, base.name.ref_str())
         });
@@ -659,6 +685,19 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, args), Self::Enum(base, other_args)) | (Self::Enum(base, other_args), Self::TypeRef(name, args)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected, bindings);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
+            return false;
+          };
+          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        }
         let nominal_matches = Self::type_ref_matches_enum_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name().ref_str()) || Self::type_ref_resolves_to_enum_name(name, base.name().ref_str())
         });
@@ -684,6 +723,19 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, _), Self::StructValue(base)) | (Self::StructValue(base), Self::TypeRef(name, _)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected, bindings);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
+            return false;
+          };
+          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        }
         // Structs are structurally map-like (field name -> value), so procs typed as
         // accepting a generic "map" (e.g. `to-pairs`/`keys`) should also accept structs,
         // in addition to matching the struct's own type name.
@@ -693,6 +745,19 @@ impl CalcitTypeAnnotation {
           })
       }
       (Self::TypeRef(name, _), Self::EnumValue(base)) | (Self::EnumValue(base), Self::TypeRef(name, _)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
+              return false;
+            };
+            return actual.compatible_with_bindings(expected, bindings);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
+            return false;
+          };
+          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        }
         Self::type_ref_matches_enum_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name().ref_str()) || Self::type_ref_resolves_to_enum_name(name, base.name().ref_str())
         })
@@ -1102,18 +1167,31 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
-        if a_name != b_name
-          && let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
-          && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-          && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-        {
-          let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          return actual.prove_with_staged_bindings_in_fresh(expected.as_ref(), bindings, bind_never_vars);
+        if a_name != b_name {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+          }
+          if let Some(expected_expanded) = expected.expand_single_type_alias() {
+            let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+          }
+          if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
+            && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+            && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+          {
+            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            return actual.prove_with_staged_bindings_in_fresh(expected.as_ref(), bindings, bind_never_vars);
+          }
         }
         match Self::type_ref_nominal_match(a_name, b_name) {
           Some(true) => {}
@@ -1126,6 +1204,12 @@ impl CalcitTypeAnnotation {
         Self::prove_slices_in_fresh(a_args, b_args, bindings, bind_never_vars)
       }
       (Self::TypeRef(name, actual_args), Self::Struct(base, expected_args)) => {
+        if let Some(actual) = self.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_struct_definition(name, base) {
           Some(true) => {}
           Some(false) => return Mismatch,
@@ -1138,6 +1222,12 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::Struct(base, actual_args), Self::TypeRef(name, expected_args)) => {
+        if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_struct_definition(name, base) {
           Some(true) => {}
           Some(false) => return Mismatch,
@@ -1150,6 +1240,12 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, actual_args), Self::Enum(base, expected_args)) => {
+        if let Some(actual) = self.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_enum_definition(name, base) {
           Some(true) => {}
           Some(false) => return Mismatch,
@@ -1162,6 +1258,12 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::Enum(base, actual_args), Self::TypeRef(name, expected_args)) => {
+        if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_enum_definition(name, base) {
           Some(true) => {}
           Some(false) => return Mismatch,
@@ -1174,6 +1276,19 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, args), Self::StructValue(base)) | (Self::StructValue(base), Self::TypeRef(name, args)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_struct_definition(name, base) {
           Some(false) => Mismatch,
           Some(true) if args.is_empty() && base.generics.is_empty() => Proven,
@@ -1182,6 +1297,19 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, args), Self::EnumValue(base)) | (Self::EnumValue(base), Self::TypeRef(name, args)) => {
+        if matches!(self, Self::TypeRef(_, _)) {
+          if let Some(actual) = self.expand_single_type_alias() {
+            let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
+              return NeedsBoundary(Boundary::RecursiveTypeAlias);
+            };
+            return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+          }
+        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
+            return NeedsBoundary(Boundary::RecursiveTypeAlias);
+          };
+          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        }
         match Self::type_ref_matches_enum_definition(name, base) {
           Some(false) => Mismatch,
           Some(true) if args.is_empty() && base.generics().is_empty() => Proven,
