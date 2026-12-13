@@ -1222,6 +1222,27 @@ pub fn lower_compiled_program(
   for (ns, file_info) in compiled.iter() {
     if let Some(filter) = namespaces {
       if !filter.contains(ns.as_ref()) {
+        if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
+          let mut synthetic_defs = BTreeMap::new();
+          for (def_name, entry) in file_info.defs.iter() {
+            if is_compile_time_only_def(ns, def_name, entry) {
+              continue;
+            }
+            if def_name.contains(":impl-") || def_name.starts_with("&calcit:test:") || def_name.as_ref() == "&calcit:check-examples" {
+              let lowered = lower_definition(ns, def_name, entry, compiled)?;
+              synthetic_defs.insert(def_name.clone(), lowered);
+            }
+          }
+          if !synthetic_defs.is_empty() {
+            modules.insert(
+              ns.clone(),
+              TypedModule {
+                namespace: ns.clone(),
+                defs: synthetic_defs,
+              },
+            );
+          }
+        }
         continue;
       }
     } else if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
@@ -9450,6 +9471,38 @@ fn lower_call_spread_expr(
       location: None,
     };
   }
+  if let Calcit::Import(imp) = raw_callee
+    && imp.ns.as_ref() == CORE_NS
+    && imp.def.as_ref() == "dissoc"
+    && let Some(first_arg) = fixed_prefix_args.first()
+    && matches!(
+      CalcitTypeAnnotation::expand_schema_alias(&first_arg.ty).as_ref(),
+      CalcitTypeAnnotation::Map(_, _)
+    )
+  {
+    let map_ty = first_arg.ty.clone();
+    let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
+    call_args.push(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("&map:dissoc"))),
+      location: None,
+    });
+    call_args.extend(fixed_prefix_args);
+    call_args.push(tail_args_list);
+    return TypedExpr {
+      ty: if any_arg_diverges {
+        Arc::new(CalcitTypeAnnotation::Never)
+      } else {
+        map_ty
+      },
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: call_args,
+      },
+      location: None,
+    };
+  }
   let mut callee = lower_expr(raw_callee, scope, compiled);
   let base_ty = if let Calcit::Import(imp) = raw_callee {
     let imported_ret = infer_import_call_return_type(imp, &callee.ty, &synth_args);
@@ -12867,6 +12920,14 @@ fn infer_enum_nth_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
   {
     let idx = n as usize;
     if idx == 0 {
+      if let TypedExprKind::CallProc {
+        proc: CalcitProc::NativeEnum,
+        args: ctor_args,
+      } = &enum_arg.kind
+        && let Some(head_arg) = ctor_args.first()
+      {
+        return head_arg.ty.clone();
+      }
       return Arc::new(CalcitTypeAnnotation::Tag);
     }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_arg.ty);
