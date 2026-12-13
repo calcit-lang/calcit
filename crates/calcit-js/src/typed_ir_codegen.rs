@@ -3788,7 +3788,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         entries.push(format!("{key}: {val}"));
       }
       if let Some(s) = struct_def
-        && s.definition_ref.is_none()
+        && (s.definition_ref.is_none() || id.starts_with("calcit.core/"))
       {
         format!(
           "$withStructDef({{ {} }}, {})",
@@ -4486,6 +4486,7 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "enum-definition" => "$enumDefinition".to_owned(),
     "struct-definition" => "$structDefinition".to_owned(),
     "try-struct->map" => "$tryStructToMap".to_owned(),
+    "try-struct-assoc" => "$tryStructAssoc".to_owned(),
     "read-file" => "$readFile".to_owned(),
     "write-file" => "$writeFile".to_owned(),
     "read-dir" => "$readDir".to_owned(),
@@ -5092,6 +5093,7 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("enum-definition", [e]) => format!("$enumDefinition({e})"),
     ("struct-definition", [s]) => format!("$structDefinition({s})"),
     ("try-struct->map", [v]) => format!("$tryStructToMap({v})"),
+    ("try-struct-assoc", [s, k, v]) => format!("$structTryWith({s}, {k}, {v})"),
     ("get-args", []) => "$getArgs()".to_owned(),
     ("get-env", [k]) => format!("$getEnv({k})"),
     ("quit!", [code]) => format!("$quit({code})"),
@@ -5517,6 +5519,16 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
     NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
     NativeStructTryToMap => check_unary(proc, &emitted, ctx, |s| format!("$tryStructToMap({s})")),
+    NativeStructTryWith => {
+      if emitted.len() < 3 || !(emitted.len() - 1).is_multiple_of(2) {
+        ctx.push_error(format!(
+          "proc `{proc}` expects a struct and one or more key/value pairs, got {} argument(s)",
+          emitted.len()
+        ));
+        return "undefined".to_owned();
+      }
+      format!("$structTryWith({})", emitted.join(", "))
+    }
     NativeStructDefinition => check_unary(proc, &emitted, ctx, |s| format!("$structDefinition({s})")),
     NativeStructFieldTag => check_binary(proc, &emitted, ctx, |s, idx| format!("$structFieldTag({s}, {idx})")),
     NativeStructGetName => check_unary(proc, &emitted, ctx, |s| format!("$structGetName({s})")),
@@ -8259,6 +8271,180 @@ function $structToMap(s) {
 
 function $tryStructToMap(v) {
   return $isStruct(v) ? $some($structToMap(v)) : $noneVal();
+}
+
+function $substCmpKey(ty, bindings) {
+  if (!Array.isArray(ty) || ty.length === 0 || !bindings) return ty;
+  switch (ty[0]) {
+    case 4:
+      return Object.prototype.hasOwnProperty.call(bindings, ty[1]) ? bindings[ty[1]] : ty;
+    case 5:
+    case 6:
+    case 9:
+      return [ty[0], $substCmpKey(ty[1], bindings)];
+    case 7:
+      return [7, $substCmpKey(ty[1], bindings), $substCmpKey(ty[2], bindings)];
+    case 8:
+      return [8, Array.isArray(ty[1]) ? ty[1].map((s) => $substCmpKey(s, bindings)) : []];
+    case 11:
+      return [11, ty[1], $substCmpKey(ty[2], bindings)];
+    case 13:
+    case 14:
+      return [ty[0], ty[1], Array.isArray(ty[2]) ? ty[2].map((a) => $substCmpKey(a, bindings)) : []];
+    default:
+      return ty;
+  }
+}
+
+function $matchesNumericRefinement(v, kind) {
+  if (typeof v !== "number") return false;
+  switch (kind) {
+    case "int8": return Number.isInteger(v) && v >= -128 && v <= 127;
+    case "uint8": return Number.isInteger(v) && v >= 0 && v <= 255;
+    case "int16": return Number.isInteger(v) && v >= -32768 && v <= 32767;
+    case "uint16": return Number.isInteger(v) && v >= 0 && v <= 65535;
+    case "int32": return Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
+    case "uint32": return Number.isInteger(v) && v >= 0 && v <= 4294967295;
+    case "int64": return Number.isSafeInteger(v);
+    case "uint64": return Number.isSafeInteger(v) && v >= 0;
+    case "float32": return !Number.isNaN(v) && (v === Infinity || v === -Infinity || Math.abs(v) <= 3.4028234663852886e+38);
+    case "float64": return true;
+    default: return false;
+  }
+}
+
+function $matchesCmpKeyType(v, ty) {
+  if (!Array.isArray(ty) || ty.length === 0) return false;
+  switch (ty[0]) {
+    case 0:
+      return true;
+    case 4:
+      return false;
+    case 1:
+      switch (ty[1]) {
+        case "Nil": return v === null;
+        case "Unit": return v === undefined;
+        case "Bool": return typeof v === "boolean";
+        case "Number": return typeof v === "number";
+        case "String": return typeof v === "string";
+        case "Tag": return typeof v === "symbol" && (Symbol.keyFor(v) ?? "").startsWith(":");
+        case "Symbol": return v !== null && typeof v === "object" && v.__kind === "symbol";
+        case "Buffer": return $isUint8ArrayView(v);
+        case "CirruQuote": return $isCirruQuote(v);
+        case "Any": return v !== null && typeof v === "object" && v.__kind === "any-box";
+        case "Never": return false;
+        default: return false;
+      }
+    case 2:
+      return $matchesNumericRefinement(v, ty[1]);
+    case 3:
+      return typeof v === "function";
+    case 5:
+      return Array.isArray(v) && v.every((x) => $matchesCmpKeyType(x, ty[1]));
+    case 6:
+      return v instanceof Set && Array.from(v).every((x) => $matchesCmpKeyType(x, ty[1]));
+    case 7:
+      return v instanceof Map && Array.from(v.entries()).every(([mk, mv]) => $matchesCmpKeyType(mk, ty[1]) && $matchesCmpKeyType(mv, ty[2]));
+    case 8:
+      return Array.isArray(v) && Array.isArray(ty[1]) && v.length === ty[1].length && ty[1].every((st, i) => $matchesCmpKeyType(v[i], st));
+    case 9:
+      return v !== null && typeof v === "object" && v.__kind === "ref" && $matchesCmpKeyType(v.value, ty[1]);
+    case 11:
+      return v === null || v === undefined || $matchesCmpKeyType(v, ty[2]);
+    case 13: {
+      if (!$isStruct(v) || !Array.isArray(ty[1])) return false;
+      const expectedName = ty[1][0] || ty[1][1];
+      if (!expectedName || v.__struct !== expectedName) return false;
+      const fields = Array.isArray(ty[1][2]) ? ty[1][2] : null;
+      const fTypes = Array.isArray(ty[1][3]) ? ty[1][3] : null;
+      const generics = Array.isArray(ty[1][4]) ? ty[1][4] : [];
+      const applied = Array.isArray(ty[2]) ? ty[2] : [];
+      if (generics.length > 0 && applied.length !== generics.length) return false;
+      if (fields && fTypes) {
+        let bindings = null;
+        if (generics.length > 0) {
+          bindings = Object.create(null);
+          for (let i = 0; i < generics.length; i++) bindings[generics[i]] = applied[i];
+        }
+        for (let i = 0; i < fields.length; i++) {
+          const fname = fields[i];
+          if (!Object.prototype.hasOwnProperty.call(v, fname)) return false;
+          const ft = bindings ? $substCmpKey(fTypes[i], bindings) : fTypes[i];
+          if (!$matchesCmpKeyType(v[fname], ft)) return false;
+        }
+      }
+      return true;
+    }
+    case 14: {
+      if (!$isEnum(v) || !Array.isArray(ty[1])) return false;
+      const expectedName = ty[1][0] || ty[1][1];
+      if (!expectedName || v.__enum !== expectedName) return false;
+      const generics = Array.isArray(ty[1][2]) ? ty[1][2] : [];
+      const variants = Array.isArray(ty[1][4]) ? ty[1][4] : null;
+      const applied = Array.isArray(ty[2]) ? ty[2] : [];
+      if (!variants || (generics.length > 0 && applied.length !== generics.length)) return false;
+      const hit = variants.find((entry) => Array.isArray(entry) && entry[0] === v.tag);
+      if (!hit || !Array.isArray(hit[1])) return false;
+      const payloadTys = hit[1];
+      if (!Array.isArray(v.fields) || v.fields.length !== payloadTys.length) return false;
+      let bindings = null;
+      if (generics.length > 0) {
+        bindings = Object.create(null);
+        for (let i = 0; i < generics.length; i++) bindings[generics[i]] = applied[i];
+      }
+      for (let i = 0; i < payloadTys.length; i++) {
+        const pt = bindings ? $substCmpKey(payloadTys[i], bindings) : payloadTys[i];
+        if (!$matchesCmpKeyType(v.fields[i], pt)) return false;
+      }
+      return true;
+    }
+    case 22:
+      return false;
+    default:
+      return false;
+  }
+}
+
+function $structTryWith(proto, ...xs) {
+  if (xs.length < 2 || xs.length % 2 !== 0) {
+    throw new Error("&struct:try-with expected a struct and one or more key/value pairs");
+  }
+  if (!$isStruct(proto)) {
+    return $err(`&struct:try-with requires a struct value as prototype, got ${typeof proto}`);
+  }
+  const def = proto[$STRUCT_DEF_SYM] ?? $structDefs.get(proto.__struct);
+  const cmpFields = def && Array.isArray(def.cmpKey) && Array.isArray(def.cmpKey[2]) ? def.cmpKey[2] : null;
+  const cmpTypes = def && Array.isArray(def.cmpKey) && Array.isArray(def.cmpKey[3]) ? def.cmpKey[3] : null;
+  const patch = Object.create(null);
+  for (let i = 0; i < xs.length; i += 2) {
+    const rawKey = xs[i];
+    let key;
+    if (typeof rawKey === "symbol" && (Symbol.keyFor(rawKey) ?? "").startsWith(":")) {
+      key = (Symbol.keyFor(rawKey) ?? "").slice(1);
+    } else if (typeof rawKey === "string") {
+      key = rawKey;
+    } else if (rawKey !== null && typeof rawKey === "object" && rawKey.__kind === "symbol") {
+      key = rawKey.value;
+    } else {
+      return $err(`&struct:try-with requires field in string/tag, got ${typeof rawKey}`);
+    }
+    if (key === "__struct" || !Object.prototype.hasOwnProperty.call(proto, key)) {
+      return $err(`&struct:try-with unexpected field :${key} for struct ${proto.__struct}`);
+    }
+    const val = xs[i + 1];
+    if (cmpFields && cmpTypes) {
+      const fIdx = cmpFields.indexOf(key);
+      if (fIdx >= 0 && fIdx < cmpTypes.length && !$matchesCmpKeyType(val, cmpTypes[fIdx])) {
+        return $err(`&struct:try-with field :${key} value failed type validation on ${proto.__struct}`);
+      }
+    }
+    patch[key] = val;
+  }
+  return $ok($cloneStruct(proto, patch));
+}
+
+function $tryStructAssoc(s, k, v) {
+  return $structTryWith(s, k, v);
 }
 
 function $map(coll, f) {
@@ -14495,5 +14681,54 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
     let sorted_chain = topo_sort_module_value_defs(&ns, &chain_defs, vec![&entry_val, &target_def]);
     let chain_names: Vec<&str> = sorted_chain.iter().map(|d| d.name.as_ref()).collect();
     assert_eq!(chain_names, vec!["z-target", "a-entry"]);
+  }
+
+  #[test]
+  fn try_struct_assoc_and_try_with_runtime_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot_text = r#"
+{} (:about |) (:package |demo.trystruct) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.trystruct/main!) (:mode :js) (:reload-fn 'demo.trystruct/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.trystruct
+    %{} 'FileEntry
+      :defs $ {}
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:age Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Person :name |Ada :age 20
+                ok-age $ match (try-struct-assoc p :age 21)
+                  (:ok next) (:age next)
+                  (:err _) -1
+                ok-name $ match (try-struct-assoc p |name |Grace)
+                  (:ok next) (if (&= (:name next) |Grace) 1 0)
+                  (:err _) 0
+                err-missing $ if (.err? (try-struct-assoc p :unknown 1)) 1 0
+                err-type $ if (.err? (try-struct-assoc p :age |wrong)) 1 0
+                err-key $ if (.err? (try-struct-assoc p 0 |bad)) 1 0
+                err-recv $ if (.err? (try-struct-assoc 42 :age 1)) 1 0
+                ok-multi $ match (&struct:try-with p :name |Lin :age 30)
+                  (:ok next) (if (and (&= (:name next) |Lin) (&= (:age next) 30)) 1 0)
+                  (:err _) 0
+                err-multi $ if (.err? (&struct:try-with p :name |Lin :age |bad)) 1 0
+              &+ ok-age (&+ ok-name (&+ err-missing (&+ err-type (&+ err-key (&+ err-recv (&+ ok-multi err-multi))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trystruct
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.trystruct", &["Person", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit try-struct-assoc typed JS");
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      // 21 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 28
+      assert_eq!(stdout, "28");
+    }
   }
 }

@@ -440,7 +440,7 @@ fn canonical_type_key_inner(
       "`Dynamic` is an open type and cannot be boxed into or downcast from `Any`; add a concrete type annotation first",
     )),
     CalcitTypeAnnotation::TypeVar(name) => Err(CanonicalTypeIdError::open_type(format!(
-      "unbound type variable `'{name}` is non-monomorphic and cannot be boxed into or downcast from `Any`"
+      "unbound type variable `'{name}` is non-monomorphic and cannot be boxed into or downcast from `Any` (generics are erased at runtime; box/downcast at a monomorphic call site or via `defmacro`, or pass an `Any` value)"
     ))),
     CalcitTypeAnnotation::DynFn => Err(CanonicalTypeIdError::open_type(
       "`DynFn` / unannotated `Fn` signature is open and cannot be boxed into or downcast from `Any`; annotate concrete parameter and return types",
