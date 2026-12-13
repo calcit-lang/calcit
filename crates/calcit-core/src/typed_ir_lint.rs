@@ -8676,6 +8676,17 @@ fn verify_proc_call(
       }
       let lit_idx = raw_args.and_then(|a| a.get(1)).and_then(extract_non_negative_int_literal);
       if lit_idx == Some(0) {
+        if let Some(TypedExpr {
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::NativeEnum,
+            args: ctor_args,
+          },
+          ..
+        }) = raw_args.and_then(|a| a.first())
+          && let Some(head_arg) = ctor_args.first()
+        {
+          return Some(head_arg.ty.clone());
+        }
         return Some(Arc::new(CalcitTypeAnnotation::Tag));
       }
       if let Some((enum_def, type_args)) = ctx.env.resolve_enum(e_arg, ctx.ns) {
