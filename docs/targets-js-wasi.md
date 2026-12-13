@@ -246,12 +246,12 @@ calcit-bindgen generate target/interface.cirru --core-module target/core/program
 | 命名空间 | 架构层级 | 职责与检查命令 |
 | --- | --- | --- |
 | `app.contract` | `static-core`（零宿主效应） | 承载请求/响应 `Struct`（含 `Option` 与精确整数类型）、领域错误 `Enum`、线协议封装 `Struct` 与纯校验逻辑；通过 `calcit calcit.cirru --check-only --static-core --ns app.contract` 验证 |
-| `app.browser` | `js-ffi-boundary` + 闭合 UI 逻辑 | 用 `defexternal` / `js-cast` / `js-await` 隔离异步传输，调用 `encode-map-as` / `json-stringify` 与 `try-parse-json` / `try-decode-map-as` 返回闭合 `Result<Resp, AppError>`；通过 `calcit --entry browser calcit.cirru js --check-only` 验证 |
+| `app.browser` | `js-ffi-boundary` + 闭合 UI 逻辑 | 用 `defexternal` / `js-cast` / `js-await` 隔离异步传输，调用 `encode-map-as` / `json-stringify` 与 `json:parse` / `try-decode-map-as` 返回闭合 `Result<Resp, AppError>`；通过 `calcit --entry browser calcit.cirru js --check-only` 验证 |
 | `app.service` | `wasi-host-boundary` + 闭合业务处理 | 在 WASI 入口（如 `read-stdin-text` 或 `--world http`）复用同一份 `app.contract` 类型完成请求解码、领域计算与响应编码；通过 `calcit calcit.cirru wasi --entry service --check-only` 验证 |
 
 ### 5.1 对称 `DataShapeGraph` 编解码与线协议封套
 
-在跨端 JSON 传输边界，`Struct`（含 `Option` 字段：存在时输出字段值、为 `None` 时省略键）配合 `encode-map-as` / `json-stringify` 与 `try-parse-json` / `try-decode-map-as` 可在 Native、JS 与 WASI 三端产生一致的解码结果；对于 `Result<Resp, AppError>` 等需要跨 JSON 还原的枚举返回值，可在 `app.contract` 中定义扁平的线协议 `Struct`（如 `OrderResultWire`）完成确定性转换：
+在跨端 JSON 传输边界，`Struct`（含 `Option` 字段：存在时输出字段值、为 `None` 时省略键）配合 `encode-map-as` / `json-stringify` 与 `json:parse`（Native/JS 直接配合 `try-decode-map-as`，或使用闭合 `JsonValue` 匹配）可在 Native、JS 与 WASI 三端产生一致的解码结果；对于 `Result<Resp, AppError>` 等需要跨 JSON 还原的枚举返回值，可在 `app.contract` 中定义扁平的线协议 `Struct`（如 `OrderResultWire`）完成确定性转换：
 
 ```cirru.no-check
 ; app.contract（纯静态核心，零宿主效应）
@@ -375,4 +375,4 @@ calcit calcit.cirru wasi --entry service --emit-path target/wasi-service
 
 - JS 端定义若包含 `:js-ffi` 或 `:ffi :js`，在 `native` 与 `wasi` 目标检查时会确定性拒绝；共享模块请保持零宿主效应。
 - WASI Component 同步边界不传递函数闭包、`Ref`、`Dynamic` 或未单态化泛型；跨组件数据请使用闭合 `Struct`、`Enum`、`List`、`Buffer`、精确宽度数值或 `JsonValue`/`EdnValue` 文本。
-- `try-parse-json` 与 `try-decode-map-as` 属于 `:open :decode` 边界，须在各自目标（`app.browser` / `app.service`）的编解码适配器中完成收窄，不要直接放在 `--static-core` 契约命名空间内。
+- `json:parse` 属于 `static-core`（返回闭合 `Result<JsonValue, String>`），`try-decode-map-as` 属于 `:open :decode` 边界，须在各自目标（`app.browser` / `app.service`）的编解码适配器中完成收窄，不要直接放在 `--static-core` 契约命名空间内。

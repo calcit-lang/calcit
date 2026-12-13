@@ -63,7 +63,7 @@
           :doc "|Decode JSON response body into contract/ApiErrorResp."
           :code $ quote $ defn decode-api-error-resp (raw)
             let?
-                parsed $ try-parse-json raw
+                parsed $ json:parse raw
               try-decode-map-as parsed contract/ApiErrorResp
           :examples $ []
           :schema $ quote $ Fn String
@@ -73,7 +73,7 @@
           :doc "|Decode JSON response body into contract/HealthResp."
           :code $ quote $ defn decode-health-resp (raw)
             let?
-                parsed $ try-parse-json raw
+                parsed $ json:parse raw
               try-decode-map-as parsed contract/HealthResp
           :examples $ []
           :schema $ quote $ Fn String
@@ -83,7 +83,7 @@
           :doc "|Decode JSON response body into contract/LoginResp."
           :code $ quote $ defn decode-login-resp (raw)
             let?
-                parsed $ try-parse-json raw
+                parsed $ json:parse raw
               try-decode-map-as parsed contract/LoginResp
           :examples $ []
           :schema $ quote $ Fn String
@@ -92,7 +92,7 @@
         'decode-me-resp $ %{} 'CodeEntry (:doc "|Decode JSON response body into contract/MeResp.")
           :code $ quote $ defn decode-me-resp (raw)
             let?
-                parsed $ try-parse-json raw
+                parsed $ json:parse raw
               try-decode-map-as parsed contract/MeResp
           :examples $ []
           :schema $ quote $ Fn String
@@ -102,7 +102,7 @@
           :doc "|Decode JSON response body into contract/WebhookVerifyResp."
           :code $ quote $ defn decode-webhook-resp (raw)
             let?
-                parsed $ try-parse-json raw
+                parsed $ json:parse raw
               try-decode-map-as parsed contract/WebhookVerifyResp
           :examples $ []
           :schema $ quote $ Fn String
@@ -135,8 +135,8 @@
         'fetch-http $ %{} 'CodeEntry
           :doc "|Perform an async HTTP request via js/fetch and return closed ClientHttpReply."
           :code $ quote $ defn fetch-http (url method headers-obj body-opt)
-            try
-              let
+            match
+              try-js $ let
                   init-obj $ match body-opt
                     (:some body-str)
                       js-object (:method method) (:headers headers-obj) (:body body-str)
@@ -153,7 +153,8 @@
                   (:err msg) (Result :err msg)
                   (:ok text)
                     Result :ok $ ClientHttpReply :status (.-status resp) :set-cookie set-cookie :www-authenticate www-auth :allow allow-hdr :body text
-              fn (err-msg) (Result :err err-msg)
+              (:err err-msg) (Result :err err-msg)
+              (:ok res) res
           :examples $ []
           :schema $ quote $ Fn String String JsObject (Option String)
             -> $ Result ClientHttpReply String
@@ -1806,7 +1807,7 @@
               assert= true $ .some? $ find-header (:headers login-resp) |set-cookie
               let
                   login-parsed $ match
-                    try-parse-json $ match (:body login-resp)
+                    json:parse $ match (:body login-resp)
                       (:text t) t
                       _ |
                     (:ok d) (try-decode-map-as d contract/LoginResp)

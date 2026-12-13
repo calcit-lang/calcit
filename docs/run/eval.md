@@ -141,9 +141,8 @@ calcit eval '&map:get ({} (:x 1) (:y 2)) :x'
 ### Exploring Functions
 
 ```bash
-# Check function signature
-calcit eval 'type-of range'
-# Output: :fn
+# Check function definition and signature
+calcit query def calcit.core/range
 
 # Test with sample data
 calcit eval '-> (range 5) (map inc) (filter (fn (x) (> x 2)))'
