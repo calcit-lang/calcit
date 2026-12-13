@@ -8491,6 +8491,24 @@ fn verify_proc_call(
       );
       return None;
     }
+    CalcitProc::NativeStructTryWith => {
+      if arg_tys.len() < 3 || !(arg_tys.len() - 1).is_multiple_of(2) {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::ArityMismatch,
+          format!(
+            "`&struct:try-with` expects a struct and one or more key/value pairs, got {} argument(s)",
+            arg_tys.len()
+          ),
+        );
+        return None;
+      }
+      return Some(Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![arg_tys[0].clone(), Arc::new(CalcitTypeAnnotation::String)]),
+      )));
+    }
     CalcitProc::NativeEnumDefinition => {
       let a = arg_tys.first()?;
       let unfolded_a = ctx.env.unfold_type_alias(a, ctx.ns);

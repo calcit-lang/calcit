@@ -7934,6 +7934,22 @@ impl TypeRegistry {
             let s_eff = resolve_effective_expr_type(first_arg, local_types);
             self.register_struct_spec(None, s_eff.as_ref(), None);
           }
+          if callee_def.as_ref() == "try-struct-assoc" {
+            self.collect_type(eff_expr_ty.as_ref());
+            if let Some(arg0) = args.first() {
+              let s_eff = resolve_effective_expr_type(arg0, local_types);
+              if let Some(idx) = self.register_struct_spec(None, s_eff.as_ref(), None) {
+                let field_names: Vec<EdnTag> = self.structs[idx].fields.iter().map(|f| f.tag.clone()).collect();
+                for f in &field_names {
+                  self.intern_string(f.ref_str().as_bytes());
+                }
+              }
+            }
+            self.intern_string(b"&struct:try-with requires a struct value as prototype");
+            self.intern_string(b"&struct:try-with requires field in string/tag");
+            self.intern_string(b"&struct:try-with unexpected field");
+            self.intern_string(b"&struct:try-with field type mismatch");
+          }
           if matches!(callee_def.as_ref(), "count" | "len")
             && let Some(first_arg) = args.first()
           {
@@ -8139,6 +8155,22 @@ impl TypeRegistry {
                 self.uses_heap_map = true;
               }
             }
+          }
+          CalcitProc::NativeStructTryWith => {
+            self.collect_type(eff_expr_ty.as_ref());
+            if let Some(arg0) = args.first() {
+              let s_eff = resolve_effective_expr_type(arg0, local_types);
+              if let Some(idx) = self.register_struct_spec(None, s_eff.as_ref(), None) {
+                let field_names: Vec<EdnTag> = self.structs[idx].fields.iter().map(|f| f.tag.clone()).collect();
+                for f in &field_names {
+                  self.intern_string(f.ref_str().as_bytes());
+                }
+              }
+            }
+            self.intern_string(b"&struct:try-with requires a struct value as prototype");
+            self.intern_string(b"&struct:try-with requires field in string/tag");
+            self.intern_string(b"&struct:try-with unexpected field");
+            self.intern_string(b"&struct:try-with field type mismatch");
           }
           CalcitProc::NativeStructGetName | CalcitProc::NativeStructFieldTag | CalcitProc::NativeStructMatches => {
             for a in args {
@@ -18749,6 +18781,7 @@ impl<'a> FnCodegen<'a> {
         self.owner,
         "E_WASM_TARGET: `&struct:try-to-map` / `try-struct->map` is not supported in WASM",
       )),
+      CalcitProc::NativeStructTryWith => self.emit_struct_try_with(expr_ty, args),
       CalcitProc::NativeStructGetName => {
         self.expect_arity("&struct:get-name", args, 1)?;
         self.emit_struct_get_name(&args[0])
@@ -19741,6 +19774,10 @@ impl<'a> FnCodegen<'a> {
       "contains-field?" | "internal/&core-contains-field-struct-impl" => {
         self.expect_arity(name, args, 2)?;
         self.emit_struct_contains_field(&args[0], &args[1])
+      }
+      "try-struct-assoc" => {
+        self.expect_arity(name, args, 3)?;
+        self.emit_struct_try_with(expr_ty, args)
       }
       "count"
       | "len"
@@ -30282,6 +30319,256 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  fn emit_struct_try_with(&mut self, expr_ty: &CalcitTypeAnnotation, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!(
+          "`&struct:try-with` expects a struct and one or more key/value pairs, got {} argument(s)",
+          args.len()
+        ),
+      ));
+    }
+    let res_layout = self.resolve_enum_layout(None, expr_ty, None)?;
+    let ok_idx = res_layout
+      .resolve_variant_index(&EdnTag::new("ok"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "Result layout missing `:ok` variant"))?;
+    let err_idx = res_layout
+      .resolve_variant_index(&EdnTag::new("err"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "Result layout missing `:err` variant"))?;
+    let ok_payload_vt = res_layout.variants[ok_idx]
+      .payloads
+      .first()
+      .map(|(vt, _)| *vt)
+      .unwrap_or(ValType::I32);
+
+    let s_eff = self.effective_type(&args[0]);
+    let s_vt = wasm_val_type(s_eff.as_ref());
+    let s_heap = effective_ownership(args[0].ownership, s_eff.as_ref()).is_heap_managed() && s_vt == ValType::I32;
+
+    self.emit_expr(&args[0])?;
+    let cur_struct = self.alloc_local(s_vt);
+    self.emit(Instruction::LocalSet(cur_struct));
+
+    let pair_count = (args.len() - 1) / 2;
+    struct PairTmp {
+      k_local: u32,
+      k_eff: Arc<CalcitTypeAnnotation>,
+      k_heap: bool,
+      v_local: u32,
+      v_eff: Arc<CalcitTypeAnnotation>,
+      v_vt: ValType,
+      v_heap: bool,
+    }
+    let mut pairs = Vec::with_capacity(pair_count);
+    for j in 0..pair_count {
+      let k_expr = &args[1 + j * 2];
+      let v_expr = &args[2 + j * 2];
+      let k_eff = self.effective_type(k_expr);
+      let k_vt = wasm_val_type(k_eff.as_ref());
+      let k_heap = effective_ownership(k_expr.ownership, k_eff.as_ref()).is_heap_managed() && k_vt == ValType::I32;
+      let v_eff = self.effective_type(v_expr);
+      let v_vt = wasm_val_type(v_eff.as_ref());
+      let v_heap = effective_ownership(v_expr.ownership, v_eff.as_ref()).is_heap_managed() && v_vt == ValType::I32;
+
+      self.emit_expr(k_expr)?;
+      let k_local = self.alloc_local(k_vt);
+      self.emit(Instruction::LocalSet(k_local));
+
+      self.emit_expr(v_expr)?;
+      let v_local = self.alloc_local(v_vt);
+      self.emit(Instruction::LocalSet(v_local));
+
+      pairs.push(PairTmp {
+        k_local,
+        k_eff,
+        k_heap,
+        v_local,
+        v_eff,
+        v_vt,
+        v_heap,
+      });
+    }
+
+    let emit_result_err = |cg: &mut Self, msg: &[u8]| {
+      let (src_addr, byte_len) = cg.registry.lookup_string(msg);
+      cg.emit(Instruction::I32Const(src_addr));
+      cg.emit(Instruction::I32Const(byte_len));
+      cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+      let msg_ptr = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalSet(msg_ptr));
+
+      let ptr = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::I32Const(res_layout.total_bytes));
+      cg.emit(Instruction::Call(FN_ALLOC));
+      cg.emit(Instruction::LocalTee(ptr));
+      cg.emit(Instruction::I32Const(res_layout.kind_and_size));
+      cg.emit(Instruction::I32Store(mem_i32(4)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Const(err_idx as i32));
+      cg.emit(Instruction::I32Store(mem_i32(8)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::LocalGet(msg_ptr));
+      cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+      cg.emit(Instruction::LocalGet(ptr));
+    };
+
+    let drop_pairs = |cg: &mut Self, pairs: &[PairTmp]| {
+      for p in pairs {
+        if p.k_heap {
+          cg.emit(Instruction::LocalGet(p.k_local));
+          cg.emit(Instruction::Call(FN_RC_DROP));
+        }
+        if p.v_heap {
+          cg.emit(Instruction::LocalGet(p.v_local));
+          cg.emit(Instruction::Call(FN_RC_DROP));
+        }
+      }
+    };
+
+    let Ok(s_layout) = self.resolve_struct_layout(None, s_eff.as_ref(), None) else {
+      if s_heap {
+        self.emit(Instruction::LocalGet(cur_struct));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      drop_pairs(self, &pairs);
+      emit_result_err(self, b"&struct:try-with requires a struct value as prototype");
+      return Ok(());
+    };
+
+    if pairs
+      .iter()
+      .any(|p| !matches!(p.k_eff.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::String))
+    {
+      if s_heap {
+        self.emit(Instruction::LocalGet(cur_struct));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      drop_pairs(self, &pairs);
+      emit_result_err(self, b"&struct:try-with requires field in string/tag");
+      return Ok(());
+    }
+
+    // Track error code: 0 = ok, 1 = unexpected field, 2 = field type mismatch.
+    let err_code = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(err_code));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    for p in &pairs {
+      self.emit(Instruction::Block(BlockType::Empty));
+      for (f_idx, field) in s_layout.fields.iter().enumerate() {
+        if matches!(p.k_eff.as_ref(), CalcitTypeAnnotation::Tag) {
+          self.emit(Instruction::LocalGet(p.k_local));
+          self.emit(Instruction::I32Const(s_layout.field_tag_ids[f_idx]));
+          self.emit(Instruction::I32Eq);
+        } else {
+          let (f_addr, f_len) = self.registry.lookup_string(field.tag.ref_str().as_bytes());
+          self.emit(Instruction::I32Const(f_addr));
+          self.emit(Instruction::I32Const(f_len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          let f_str = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalTee(f_str));
+          self.emit(Instruction::LocalGet(p.k_local));
+          self.emit(Instruction::Call(FN_STR_EQ_BORROW));
+          let eq_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalSet(eq_tmp));
+          self.emit(Instruction::LocalGet(f_str));
+          self.emit(Instruction::Call(FN_RC_DROP));
+          self.emit(Instruction::LocalGet(eq_tmp));
+        }
+        self.emit(Instruction::If(BlockType::Empty));
+        let compatible = p.v_vt == field.val_type
+          && (matches!(field.ty.as_ref(), CalcitTypeAnnotation::Dynamic) || p.v_eff.as_ref().is_proven_for(field.ty.as_ref()));
+        if compatible {
+          let dst_ptr = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(s_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC));
+          self.emit(Instruction::LocalTee(dst_ptr));
+          self.emit(Instruction::I32Const(s_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+
+          for (i, fld) in s_layout.fields.iter().enumerate() {
+            let offset = s_layout.field_offset(i);
+            if i == f_idx {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::LocalGet(p.v_local));
+              if fld.ownership.is_heap_managed() {
+                self.emit(Instruction::Call(FN_RC_DUP));
+                self.emit(Instruction::LocalGet(p.v_local));
+              }
+              self.emit_store_slot(offset, fld.val_type);
+            } else {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::LocalGet(cur_struct));
+              self.emit_load_slot(offset, fld.val_type);
+              if fld.ownership.is_heap_managed() {
+                let copy_tmp = self.alloc_local(ValType::I32);
+                self.emit(Instruction::LocalTee(copy_tmp));
+                self.emit(Instruction::Call(FN_RC_DUP));
+                self.emit(Instruction::LocalGet(copy_tmp));
+              }
+              self.emit_store_slot(offset, fld.val_type);
+            }
+          }
+          self.emit(Instruction::LocalGet(cur_struct));
+          self.emit(Instruction::Call(FN_RC_DROP));
+          self.emit(Instruction::LocalGet(dst_ptr));
+          self.emit(Instruction::LocalSet(cur_struct));
+          // Matched and updated; break out of inner pair block to next pair.
+          self.emit(Instruction::Br(1));
+        } else {
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::LocalSet(err_code));
+          // Type mismatch; break out of outer block.
+          self.emit(Instruction::Br(2));
+        }
+        self.emit(Instruction::End);
+      }
+      // No field matched.
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::LocalSet(err_code));
+      self.emit(Instruction::Br(1));
+      self.emit(Instruction::End);
+    }
+    self.emit(Instruction::End);
+
+    drop_pairs(self, &pairs);
+
+    self.emit(Instruction::LocalGet(err_code));
+    self.emit(Instruction::I32Eqz);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    // Ok(cur_struct)
+    let ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(res_layout.total_bytes));
+    self.emit(Instruction::Call(FN_ALLOC));
+    self.emit(Instruction::LocalTee(ptr));
+    self.emit(Instruction::I32Const(res_layout.kind_and_size));
+    self.emit(Instruction::I32Store(mem_i32(4)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(ok_idx as i32));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::LocalGet(cur_struct));
+    self.emit_store_slot(EnumLayout::payload_offset(0), ok_payload_vt);
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::Else);
+    // Error: drop cur_struct and emit Result :err
+    self.emit(Instruction::LocalGet(cur_struct));
+    self.emit(Instruction::Call(FN_RC_DROP));
+    self.emit(Instruction::LocalGet(err_code));
+    self.emit(Instruction::I32Const(2));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    emit_result_err(self, b"&struct:try-with field type mismatch");
+    self.emit(Instruction::Else);
+    emit_result_err(self, b"&struct:try-with unexpected field");
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+
+    Ok(())
+  }
+
   fn emit_core_update(
     &mut self,
     expr_ty: &CalcitTypeAnnotation,
@@ -33445,6 +33732,64 @@ mod tests {
       metrics.reuse_hits >= 550,
       "expected >= 550 rc==1 container in-place reuse hits (500 assoc + append/foldl), got {}",
       metrics.reuse_hits
+    );
+  }
+
+  #[test]
+  fn try_struct_assoc_and_try_with_zero_leaks() {
+    let snapshot = r#"
+{} (:about |) (:package |demo.trystruct) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.trystruct/main!) (:mode :native) (:reload-fn 'demo.trystruct/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.trystruct
+    %{} 'FileEntry
+      :defs $ {}
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:age Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Person :name (&str:concat |Ad |a) :age 20
+                ok-age $ match (try-struct-assoc p :age 21)
+                  (:ok next) (:age next)
+                  (:err _) -1
+                ok-name $ match (try-struct-assoc p (&str:concat |na |me) (&str:concat |Gra |ce))
+                  (:ok next) (if (&= (:name next) |Grace) 1 0)
+                  (:err _) 0
+                err-missing $ if (.err? (try-struct-assoc p :unknown 1)) 1 0
+                err-type $ if (.err? (try-struct-assoc p :age (&str:concat |wr |ong))) 1 0
+                err-key $ if (.err? (try-struct-assoc p 0 |bad)) 1 0
+                err-recv $ if (.err? (try-struct-assoc 42 :age 1)) 1 0
+                ok-multi $ match (&struct:try-with p :name (&str:concat |Li |n) :age 30)
+                  (:ok next) (if (and (&= (:name next) |Lin) (&= (:age next) 30)) 1 0)
+                  (:err _) 0
+                err-multi $ if (.err? (&struct:try-with p :name (&str:concat |Li |n) :age |bad)) 1 0
+              &+ ok-age (&+ ok-name (&+ err-missing (&+ err-type (&+ err-key (&+ err-recv (&+ ok-multi err-multi))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trystruct
+"#;
+    let perceus = compile_snapshot_to_perceus(snapshot, "demo.trystruct", &["Person", "main!"]);
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.trystruct".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit try-struct-assoc wasm");
+    let metrics = run_wasm_main_f64(&wasm);
+    // 21 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 28
+    assert_eq!(metrics.result, 28.0);
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "zero RC leaks across try-struct-assoc / &struct:try-with ok and err paths"
     );
   }
 }

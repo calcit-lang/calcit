@@ -4280,6 +4280,15 @@ fn infer_proc_call_return_type(proc: &CalcitProc, xs: &CalcitList, scope_types: 
   {
     return Some(record_type);
   }
+  if matches!(proc, CalcitProc::NativeStructTryWith)
+    && let Some(record_arg) = xs.get(1)
+    && let Some(record_type) = resolve_type_value(record_arg, scope_types)
+  {
+    return Some(Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![record_type, Arc::new(CalcitTypeAnnotation::String)]),
+    )));
+  }
   // Substitute the type variables that the argument evidence proves, so a
   // generic result such as `Set<K>` keeps the key type of its receiver.
   proc.get_type_signature().map(|type_sig| {

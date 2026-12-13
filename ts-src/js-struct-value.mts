@@ -1,6 +1,7 @@
 import { initTernaryTreeMap, Hash, insert } from "@calcit/ternary-tree";
 import { CalcitValue } from "./js-primes.mjs";
 import { option_none, option_some } from "./js-option-value.mjs";
+import { core_enum_value } from "./js-core-enum-value.mjs";
 import { CalcitImpl } from "./js-impl.mjs";
 import {
   newTag,
@@ -282,6 +283,39 @@ export let _$n_struct_$o_with = (proto: CalcitValue, ...xs: Array<CalcitValue>):
   } else {
     throw new Error("Expected prototype to be a StructDef");
   }
+};
+
+/// Checked non-throwing struct field update returning `Result S String`.
+export let _$n_struct_$o_try_with = (proto: CalcitValue, ...xs: Array<CalcitValue>): CalcitValue => {
+  if (xs.length < 2 || xs.length % 2 !== 0) {
+    throw new Error("&struct:try-with expected a struct and one or more key/value pairs");
+  }
+  const resultErr = (msg: string): CalcitValue => core_enum_value("calcit.core/Result", "err", [msg]);
+  if (!(proto instanceof CalcitStructValue)) {
+    return resultErr(`&struct:try-with requires a struct value as prototype, but received: ${toString(proto, false)}`);
+  }
+  let values = proto.values.slice();
+  for (let i = 0; i < xs.length; i += 2) {
+    const rawKey = xs[i];
+    if (!(rawKey instanceof CalcitTag) && !(rawKey instanceof CalcitSymbol) && typeof rawKey !== "string") {
+      return resultErr(`&struct:try-with requires field in string/tag, but received: ${toString(rawKey, false)}`);
+    }
+    const k = castTag(rawKey);
+    const v = xs[i + 1];
+    const idx = findInFields(proto.fields, k);
+    if (idx < 0) {
+      return resultErr(`&struct:try-with unexpected field ${k} for struct: ${proto.fields}`);
+    }
+    try {
+      assertFieldValue(proto.structRef, idx, v, "&struct:try-with", true);
+    } catch (err) {
+      return resultErr(err instanceof Error ? err.message : String(err));
+    }
+    values[idx] = v;
+  }
+  return core_enum_value("calcit.core/Result", "ok", [
+    new CalcitStructValue(proto.name, proto.fields, values, proto.structRef, true),
+  ]);
 };
 
 export let _$n_struct_$o_get_name = (x: CalcitValue): CalcitTag => {

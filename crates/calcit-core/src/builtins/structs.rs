@@ -1024,6 +1024,63 @@ pub fn struct_with(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
+/// Checked non-throwing struct field update returning `Result<S, String>`.
+/// Returns `Result :ok updated` when receiver is a struct and all `(field, value)` pairs
+/// name existing fields whose values pass declared field type checks; otherwise returns
+/// `Result :err message` without raising.
+pub fn try_struct_with(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let args_size = xs.len();
+  if args_size < 3 || !(args_size - 1).is_multiple_of(2) {
+    return CalcitErr::err_nodes(
+      CalcitErrKind::Arity,
+      "&struct:try-with expected a struct and one or more key/value pairs, but received:",
+      xs,
+    );
+  }
+  let result_err = |msg: String| super::core_enum_value::value("Result", "err", vec![Calcit::new_str(msg)]);
+  match &xs[0] {
+    Calcit::Struct(struct_value @ CalcitStructValue { struct_ref, values: v0 }) => {
+      let size = (args_size - 1) / 2;
+      let mut values: Vec<Calcit> = v0.to_vec();
+
+      for idx in 0..size {
+        let k_idx = idx * 2 + 1;
+        let v_idx = k_idx + 1;
+        let field_name: &str = match &xs[k_idx] {
+          Calcit::Tag(s) => s.ref_str(),
+          Calcit::Symbol { sym: s, .. } | Calcit::Str(s) => s.as_ref(),
+          a => {
+            return result_err(format!(
+              "&struct:try-with requires field in string/tag, but received: {}",
+              type_of(std::slice::from_ref(a))?.lisp_str()
+            ));
+          }
+        };
+        let Some(pos) = struct_value.index_of(field_name) else {
+          return result_err(format!(
+            "&struct:try-with unexpected field `{field_name}` for struct: {:?}",
+            struct_ref.fields
+          ));
+        };
+        if let Err(err) = check_dynamic_struct_field_write(struct_ref, pos, &xs[v_idx], "&struct:try-with") {
+          return result_err(err.msg);
+        }
+        xs[v_idx].clone_into(&mut values[pos]);
+      }
+
+      super::core_enum_value::value(
+        "Result",
+        "ok",
+        vec![Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), values))],
+      )
+    }
+    a => result_err(format!(
+      "&struct:try-with requires a struct value as prototype, but received: {}",
+      type_of(std::slice::from_ref(a))?.lisp_str()
+    )),
+  }
+}
+
 pub fn get_impls(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   let args_size = xs.len();
   if args_size != 1 {

@@ -7896,6 +7896,10 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       Arc::new(CalcitTypeAnnotation::Tag),
       DYNAMIC_TYPE.clone(),
     ))),
+    NativeStructTryWith => {
+      let s_ty = args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone());
+      core_result_type(s_ty, Arc::new(CalcitTypeAnnotation::String))
+    }
     NativeStructDefinition => args
       .first()
       .and_then(|a| a.ty.resolve_to_struct())
@@ -12638,7 +12642,14 @@ fn specialize_callback_expr_arg_inner(
         .as_ref()
         .and_then(|s| s.resolve_to_fn())
         .map(|sig| normalize_lexical_type_vars(&sig.return_type))
-        .filter(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic) && !t.contains_type_var());
+        .filter(|t| {
+          !t.contains_type_var()
+            && if has_explicit_user_hint {
+              !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic)
+            } else {
+              !is_dynamic_expr_type(t)
+            }
+        });
       let inferred_ret = body
         .last()
         .map(|e| e.ty.clone())
@@ -12646,7 +12657,7 @@ fn specialize_callback_expr_arg_inner(
       let return_ty = declared_ret
         .or_else(|| {
           expected_return
-            .filter(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never))
+            .filter(|t| !is_dynamic_expr_type(t) && !matches!(t.as_ref(), CalcitTypeAnnotation::Never))
             .cloned()
         })
         .unwrap_or(inferred_ret);
@@ -16283,6 +16294,52 @@ mod tests {
     assert!(
       audit.dynamic_expressions.is_empty() && audit.opaque_expressions.is_empty(),
       "bidirectional HOF, loop empty-accumulator, and defunion narrowing defs must lower with zero Dynamic/Opaque issues, got dynamic={:?} opaque={:?}",
+      audit.dynamic_expressions,
+      audit.opaque_expressions
+    );
+  }
+
+  #[test]
+  fn map_generic_tuple_pair_callback_infers_tuple_not_list_dynamic() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |demo-map-tuple)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.mt/main!) (:mode :js) (:reload-fn 'demo.mt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.mt
+    %{} 'FileEntry
+      :defs $ {}
+        'key->str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn key->str (k) |k
+          :examples $ []
+          :schema $ quote $ Fn Key (-> String) (:generics Key)
+        'consume-pairs $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn consume-pairs (xs) (count xs)
+          :examples $ []
+          :schema $ quote $ Fn (List Pair) (-> Number) (:generics Pair)
+        'remap-pairs $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn remap-pairs (child-pairs)
+            consume-pairs $ map child-pairs $ fn (pair)
+              let[] (key child) pair $ [] (key->str key) child
+          :examples $ []
+          :schema $ quote $ Fn (List (Tuple Key Child)) (-> Number) (:generics Key Child)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            remap-pairs $ assert-type ([] ([] :a 1) ([] :b 2)) (List (Tuple Tag Number))
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.mt
+"#;
+    let defs = ["key->str", "consume-pairs", "remap-pairs", "main!"];
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.mt", &defs);
+    let audit = audit_static_core_ir(&ir);
+    assert!(
+      audit.dynamic_expressions.is_empty() && audit.opaque_expressions.is_empty(),
+      "generic tuple-pair map callback must infer Tuple<String, 'Child> without GeneratedFnHint List<Dynamic> downgrade, got dynamic={:?} opaque={:?}",
       audit.dynamic_expressions,
       audit.opaque_expressions
     );

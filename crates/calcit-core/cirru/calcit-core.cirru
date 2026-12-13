@@ -4978,6 +4978,14 @@
             -> $ Option (Map Tag Dynamic)
             :open :decode
           :tags $ #{} :builtin :internal
+        '&struct:try-with $ %{} 'CodeEntry (:doc "|Checked non-throwing struct field update returning `Result S String`. Validates receiver, field key(s), and declared field types without raising.")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn S K V (& Dynamic)
+            -> $ Result S String
+            :generics S K V
+            :open :decode
+          :tags $ #{} :builtin :internal
         '&struct:with $ %{} 'CodeEntry (:doc "|Return a struct value with updated fields.")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -16924,6 +16932,32 @@
               match (try-struct->map inst)
                 (:some m) (assert= (decode-map-as m HttpHeader) inst)
                 (:none) (assert= true false)
+            :tags $ #{} :core :unit
+        'try-struct-assoc $ %{} 'CodeEntry
+          :doc "|Checked non-throwing functional struct field update returning `Result S String`. Updates an existing field by tag or string key while enforcing declared field types, returning `Result :err message` on non-struct receiver, invalid/missing field key, or field type mismatch."
+          :code $ quote $ defn try-struct-assoc (s k v)
+            &struct:try-with s k v
+          :examples $ []
+            quote $ try-struct-assoc (HttpHeader :name |X-Test :value |ok) :value |next
+          :schema $ quote $ Fn S K V
+            -> $ Result S String
+            :generics S K V
+          :tags $ #{} :data :interop
+          :tests $ [] $ %{} 'TestEntry (:name |updates-and-rejects-without-raising)
+            :code $ quote $ let
+                inst $ HttpHeader :name |X-Test :value |ok
+              assert= (Result :ok (HttpHeader :name |X-Test :value |next))
+                try-struct-assoc inst :value |next
+              assert= (Result :ok (HttpHeader :name |X-Next :value |ok))
+                try-struct-assoc inst |name |X-Next
+              assert= |ok $ :value inst
+              assert= true $ .err? $ try-struct-assoc inst :missing |val
+              assert= true $ .err? $ try-struct-assoc inst :value 42
+              assert= true $ .err? $ try-struct-assoc inst 0 |val
+              assert= true $ .err? $ try-struct-assoc ({} (:name |X-Test)) :name |next
+              assert= (Result :ok (HttpHeader :name |A :value |B))
+                &struct:try-with inst :name |A :value |B
+              assert= true $ .err? $ &struct:try-with inst :name |A :value 123
             :tags $ #{} :core :unit
         'turn-symbol $ %{} 'CodeEntry
           :doc "|内部 String → Symbol 转换。严格类型调用只接受 String，成功返回 Symbol；不支持的输入会报错。native 运行时仍接受 Tag/Symbol 作为历史兼容，但这不是静态类型契约；新代码不应依赖该隐式转换。"

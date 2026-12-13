@@ -596,6 +596,7 @@ fn non_invoking_value_proc(proc: CalcitProc) -> bool {
       | CalcitProc::NativeStructContains
       | CalcitProc::NativeStructToMap
       | CalcitProc::NativeStructTryToMap
+      | CalcitProc::NativeStructTryWith
       | CalcitProc::TurnTag
       | CalcitProc::AtomDeref
       | CalcitProc::ListQuestion

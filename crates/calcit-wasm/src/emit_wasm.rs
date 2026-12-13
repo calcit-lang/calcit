@@ -8616,7 +8616,9 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::NativeStructToMap => emit_struct_to_map(ctx, args),
     CalcitProc::NativeStructAssocAt => emit_struct_assoc_at(ctx, args),
     CalcitProc::NativeStructWithAt => emit_struct_with_at(ctx, args),
-    CalcitProc::NativeStructAssoc | CalcitProc::NativeStructWith => Err(format!("{proc} not yet supported in WASM codegen")),
+    CalcitProc::NativeStructAssoc | CalcitProc::NativeStructWith | CalcitProc::NativeStructTryWith => {
+      Err(format!("{proc} not yet supported in WASM codegen"))
+    }
     CalcitProc::NativeStructFromMap
     | CalcitProc::NativeStructTryToMap
     | CalcitProc::NativeStructExtendAs

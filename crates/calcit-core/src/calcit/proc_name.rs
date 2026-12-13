@@ -497,6 +497,8 @@ pub enum CalcitProc {
   NativeStruct,
   #[strum(serialize = "&struct:with")]
   NativeStructWith,
+  #[strum(serialize = "&struct:try-with")]
+  NativeStructTryWith,
   #[strum(serialize = "&struct:impls")]
   NativeStructImpls,
   #[strum(serialize = "&struct:matches?")]

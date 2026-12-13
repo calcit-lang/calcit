@@ -786,6 +786,8 @@ let
 
 `any:box` 在编译期推导值类型并展开 `deftype` 别名，递归拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、`AnyFn`/`AnyStruct`/`AnyEnum`、匿名 `Enum`、未解析的 `TypeSlot`、非外部裸 `Trait` 与包含 `Never`（如裸 `[]`、`None`）的开放或非单态类型（报 `E_ANY_OPEN_TYPE`）。`any:downcast` 要求首个实参已证明为 `Any`（非 `Any` 或 `Dynamic` 报 `E_ANY_DOWNCAST_RECEIVER`），按精确 `TypeId` 比对（例如 `Int32` 与 `Number` 互不匹配，`defunion` 仅匹配其自身联合类型）。`Any` 只静态实现 `Debug`（统一输出 `(&any-box)`），不静态实现 `Eq` / `Hash` / `Compare`，而运行时的 `=` 与 `&hash` 在 Native、JS 和 WASM 上均按 `(type_id, value)` 比较与哈希。
 
+在泛型函数（`:generics T`）内对类型参数 `T` 调用 `any:box` 或 `any:downcast` 会被拒绝（`E_ANY_OPEN_TYPE`），这是封闭 `Any` 的健壮性不变量：Native 与 JS 后端采用泛型擦除，运行时值并不保留完整静态类型（例如空列表 `[]` 无法区分 `List Number` 与 `List String`、`None` 无法区分 `Option Number` 与 `Option String`、JS 数值擦除 `Int32`/`Number`），不能在无单态证据的情况下安全生成规范 `TypeId`。需要通用缓存或异构容器时，请在单态调用点（或通过 `defmacro` 在调用点展开 `any:box` / `any:downcast`）完成装箱与解箱，再把 `Any` 传入通用函数。
+
 ### 限制
 
 - `json:parse` 在 WASM/WASI 上沿用现有 JSON 解析上限（输入 64 KiB、单数组 4096 项、单对象 2048 项、嵌套深度 32），超限时返回 `Result :err`。
