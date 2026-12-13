@@ -312,7 +312,7 @@
 | `E_VAR` | `crates/calcit-cli/src/cli_handlers/query.rs` |
 | `E_VERIFY_CONFIG` | `crates/calcit-cli/src/verification.rs` |
 | `E_VERIFY_PREPROCESS` | `crates/calcit-cli/src/verification.rs` |
-| `E_WASI_COMMAND_CAPABILITY` | `crates/calcit-wasm/src/emit_wasm/tests.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/emit_wasm/wasi_io.rs` |
+| `E_WASI_COMMAND_CAPABILITY` | `crates/calcit-wasm/src/emit_wasm/tests.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/emit_wasm/wasi_io.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_WASI_COMMAND_DEPENDENCY` | `crates/calcit-wasm/src/emit_wasm/validation.rs` |
 | `E_WASI_COMMAND_ENTRY` | `crates/calcit-wasm/src/emit_wasm/validation.rs` |
 | `E_WASI_COMMAND_EXPORT` | `crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |

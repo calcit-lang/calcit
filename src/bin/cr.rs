@@ -1207,9 +1207,13 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       ns_queue.push(seed_ns.to_string());
     }
   }
-  if is_realtime_wasi || is_freestanding_component {
+  let is_http_wasi = is_wasi && options.world == calcit::wasm::WasiWorld::Http;
+  let is_component_wasi = is_wasi && options.boundary == calcit::wasm::WasmBoundary::Component;
+  if is_realtime_wasi || is_http_wasi || is_freestanding_component {
     let seed_heads: &[&str] = if is_realtime_wasi {
       &["defwasm-export", "defwasm-import"]
+    } else if is_http_wasi {
+      &["defwasm-import"]
     } else {
       &["defwasm-export"]
     };
@@ -1259,7 +1263,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
       let allow_export_root = (!is_realtime_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
-      let allow_import_root = is_wasi && is_entry_pkg_ns(ns);
+      let allow_import_root = is_component_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
       for def_name in &def_names {
@@ -1357,7 +1361,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
     let is_entry_ns = ns.as_ref() == init_ns.as_str();
-    let allow_import_retain = is_wasi && is_entry_pkg_ns(ns.as_ref());
+    let allow_import_retain = is_component_wasi && is_entry_pkg_ns(ns.as_ref());
     let file_opt = snapshot.files.get(ns.as_ref());
     module.defs.retain(|def_name, _| {
       if file_opt

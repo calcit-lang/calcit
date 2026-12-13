@@ -837,6 +837,26 @@ pub(crate) fn prepare_component_for_program(
       match &def.kind {
         PerceusDefKind::Function(pf) => {
           scan_fn_wasi_usage(&owner, pf, options, &mut plan, registry)?;
+          if !plan.is_component
+            && options.wasi
+            && options.world == WasiWorld::Command
+            && !options.emit_core
+            && let TypedExportKind::WasmImport { module, .. } = &pf.export_kind
+          {
+            let resolved_module = if module.is_empty() {
+              resolve_wasm_import_module_symbol(ns, def_name)
+                .map(|(m, _)| m)
+                .unwrap_or_else(|| module.clone())
+            } else {
+              module.clone()
+            };
+            return Err(PerceusCodegenError::new(
+              &owner,
+              format!(
+                "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{resolved_module}`; `calcit wasi --world command` does not permit custom host imports without `--emit-core`"
+              ),
+            ));
+          }
           if plan.is_component {
             match &pf.export_kind {
               TypedExportKind::WasmExport { interface, symbol } => {
@@ -961,7 +981,10 @@ pub(crate) fn prepare_component_for_program(
 
   if options.wasi && options.world == WasiWorld::Http {
     validate_perceus_http_imports(options.emit_core, &plan.import_adapters)?;
-    let referenced = collect_referenced_program_defs(program);
+    let mut referenced = collect_referenced_program_defs(program);
+    if let Some((entry_ns, entry_def)) = options.entry.as_ref() {
+      referenced.insert(format!("{entry_ns}/{entry_def}"));
+    }
     plan.import_adapters.retain(|owner, _| referenced.contains(owner));
   }
 
@@ -5798,6 +5821,23 @@ impl ComponentModulePlan {
       Instruction::I32Const(0),
       Instruction::Return,
       Instruction::End,
+      // An exact match on a named preopen produces `rel_len == 0`:
+      // reject it for file opens, and open `"."` for directory opens (`open_flags & 2 != 0`).
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(1),
+      Instruction::I32Const(2),
+      Instruction::I32And,
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::Call(drop_desc),
+      Instruction::I32Const(0),
+      Instruction::Return,
+      Instruction::End,
     ]);
     for (sz, align, loc) in [(24, 4, params), (32, 4, result), (8, 8, event)] {
       b.extend([
@@ -5817,6 +5857,22 @@ impl ComponentModulePlan {
       Instruction::LocalGet(params),
       Instruction::I32Const(0),
       Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(b'.' as i32),
+      Instruction::I32Store8(mem_u8(20)),
+      Instruction::LocalGet(params),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(20),
+      Instruction::I32Add,
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(12)),
+      Instruction::Else,
       Instruction::LocalGet(params),
       Instruction::LocalGet(3),
       Instruction::I32Load(mem_i32(4)),
@@ -5825,6 +5881,7 @@ impl ComponentModulePlan {
       Instruction::LocalGet(3),
       Instruction::I32Load(mem_i32(8)),
       Instruction::I32Store(mem_i32(12)),
+      Instruction::End,
       Instruction::LocalGet(params),
       Instruction::LocalGet(1),
       Instruction::I32Store8(mem_u8(16)),
@@ -6686,8 +6743,6 @@ impl ComponentModulePlan {
     let aligned = b.i32();
     let size_tag = b.i32();
     let child_str = b.i32();
-    let insert_at = b.i32();
-    let prev_str = b.i32();
     let len_a = b.i32();
     let len_b = b.i32();
     let min_len = b.i32();
@@ -7152,93 +7207,13 @@ impl ComponentModulePlan {
       Instruction::LocalGet(name),
       Instruction::LocalGet(name_len),
       Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 },
-      // Append one slot to `list_ptr` and insertion-sort `child_str` by UTF-8 bytes.
+      // Append `child_str` to `list_ptr`; sort once in O(n log n) after traversal completes.
       Instruction::LocalGet(list_ptr),
       Instruction::I32Const(DESC_LIST_HEAP),
       Instruction::Call(env.import_offset + FN_LIST_PREPARE_APPEND),
       Instruction::LocalSet(list_ptr),
+      Instruction::LocalGet(list_ptr),
       Instruction::LocalGet(count),
-      Instruction::LocalSet(insert_at),
-      Instruction::LocalGet(new_len),
-      Instruction::LocalSet(len_a),
-      Instruction::Block(BlockType::Empty),
-      Instruction::Loop(BlockType::Empty),
-      Instruction::LocalGet(insert_at),
-      Instruction::I32Eqz,
-      Instruction::BrIf(1),
-      Instruction::LocalGet(list_ptr),
-      Instruction::LocalGet(insert_at),
-      Instruction::I32Const(1),
-      Instruction::I32Sub,
-      Instruction::I32Const(3),
-      Instruction::I32Shl,
-      Instruction::I32Add,
-      Instruction::I32Load(mem_i32(16)),
-      Instruction::LocalTee(prev_str),
-      Instruction::I32Load(mem_i32(8)),
-      Instruction::LocalTee(len_b),
-      Instruction::LocalGet(len_a),
-      Instruction::LocalGet(len_b),
-      Instruction::LocalGet(len_a),
-      Instruction::I32LtU,
-      Instruction::Select,
-      Instruction::LocalSet(min_len),
-      Instruction::LocalGet(len_a),
-      Instruction::LocalGet(len_b),
-      Instruction::I32GeU,
-      Instruction::LocalSet(cmp_ge),
-      Instruction::I32Const(0),
-      Instruction::LocalSet(ci),
-      Instruction::Block(BlockType::Empty),
-      Instruction::Loop(BlockType::Empty),
-      Instruction::LocalGet(ci),
-      Instruction::LocalGet(min_len),
-      Instruction::I32GeU,
-      Instruction::BrIf(1),
-      Instruction::LocalGet(child_str),
-      Instruction::LocalGet(ci),
-      Instruction::I32Add,
-      Instruction::I32Load8U(mem_u8(12)),
-      Instruction::LocalSet(ba),
-      Instruction::LocalGet(prev_str),
-      Instruction::LocalGet(ci),
-      Instruction::I32Add,
-      Instruction::I32Load8U(mem_u8(12)),
-      Instruction::LocalTee(bb),
-      Instruction::LocalGet(ba),
-      Instruction::I32Ne,
-      Instruction::If(BlockType::Empty),
-      Instruction::LocalGet(ba),
-      Instruction::LocalGet(bb),
-      Instruction::I32GtU,
-      Instruction::LocalSet(cmp_ge),
-      Instruction::Br(2),
-      Instruction::End,
-      Instruction::LocalGet(ci),
-      Instruction::I32Const(1),
-      Instruction::I32Add,
-      Instruction::LocalSet(ci),
-      Instruction::Br(0),
-      Instruction::End,
-      Instruction::End,
-      Instruction::LocalGet(cmp_ge),
-      Instruction::BrIf(1),
-      Instruction::LocalGet(list_ptr),
-      Instruction::LocalGet(insert_at),
-      Instruction::I32Const(3),
-      Instruction::I32Shl,
-      Instruction::I32Add,
-      Instruction::LocalGet(prev_str),
-      Instruction::I32Store(mem_i32(16)),
-      Instruction::LocalGet(insert_at),
-      Instruction::I32Const(1),
-      Instruction::I32Sub,
-      Instruction::LocalSet(insert_at),
-      Instruction::Br(0),
-      Instruction::End,
-      Instruction::End,
-      Instruction::LocalGet(list_ptr),
-      Instruction::LocalGet(insert_at),
       Instruction::I32Const(3),
       Instruction::I32Shl,
       Instruction::I32Add,
@@ -7472,6 +7447,169 @@ impl ComponentModulePlan {
     ]);
 
     // Finalize Result<List<FsPath|String>, String>.
+    // Sort entries once in-place with O(n log n) heapsort before optional FsPath wrapping.
+    let heap_start = b.i32();
+    let heap_len = b.i32();
+    let heap_root = b.i32();
+    let heap_left = b.i32();
+    let heap_right = b.i32();
+    let heap_largest = b.i32();
+    let heap_largest_str = b.i32();
+    let heap_cand_str = b.i32();
+    let heap_swap_tmp = b.i32();
+
+    let emit_str_gt = |b: &mut RawFnBuilder, str_a: u32, str_b: u32| {
+      b.extend([
+        Instruction::LocalGet(str_a),
+        Instruction::I32Load(mem_i32(8)),
+        Instruction::LocalSet(len_a),
+        Instruction::LocalGet(str_b),
+        Instruction::I32Load(mem_i32(8)),
+        Instruction::LocalTee(len_b),
+        Instruction::LocalGet(len_a),
+        Instruction::LocalGet(len_b),
+        Instruction::LocalGet(len_a),
+        Instruction::I32LtU,
+        Instruction::Select,
+        Instruction::LocalSet(min_len),
+        Instruction::LocalGet(len_a),
+        Instruction::LocalGet(len_b),
+        Instruction::I32GtU,
+        Instruction::LocalSet(cmp_ge),
+        Instruction::I32Const(0),
+        Instruction::LocalSet(ci),
+        Instruction::Block(BlockType::Empty),
+        Instruction::Loop(BlockType::Empty),
+        Instruction::LocalGet(ci),
+        Instruction::LocalGet(min_len),
+        Instruction::I32GeU,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(str_a),
+        Instruction::LocalGet(ci),
+        Instruction::I32Add,
+        Instruction::I32Load8U(mem_u8(12)),
+        Instruction::LocalSet(ba),
+        Instruction::LocalGet(str_b),
+        Instruction::LocalGet(ci),
+        Instruction::I32Add,
+        Instruction::I32Load8U(mem_u8(12)),
+        Instruction::LocalTee(bb),
+        Instruction::LocalGet(ba),
+        Instruction::I32Ne,
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(ba),
+        Instruction::LocalGet(bb),
+        Instruction::I32GtU,
+        Instruction::LocalSet(cmp_ge),
+        Instruction::Br(2),
+        Instruction::End,
+        Instruction::LocalGet(ci),
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalSet(ci),
+        Instruction::Br(0),
+        Instruction::End,
+        Instruction::End,
+      ]);
+    };
+
+    let emit_sift_down = |b: &mut RawFnBuilder| {
+      b.extend([
+        Instruction::Block(BlockType::Empty),
+        Instruction::Loop(BlockType::Empty),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(1),
+        Instruction::I32Shl,
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalTee(heap_left),
+        Instruction::LocalGet(heap_len),
+        Instruction::I32GeU,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(heap_root),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_left),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_cand_str),
+      ]);
+      emit_str_gt(b, heap_cand_str, heap_largest_str);
+      b.extend([
+        Instruction::LocalGet(cmp_ge),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(heap_left),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(heap_cand_str),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::End,
+        Instruction::LocalGet(heap_left),
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalTee(heap_right),
+        Instruction::LocalGet(heap_len),
+        Instruction::I32LtU,
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_right),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_cand_str),
+      ]);
+      emit_str_gt(b, heap_cand_str, heap_largest_str);
+      b.extend([
+        Instruction::LocalGet(cmp_ge),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(heap_right),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(heap_cand_str),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::End,
+        Instruction::End,
+        Instruction::LocalGet(heap_largest),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Eq,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_swap_tmp),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::LocalGet(heap_largest_str),
+        Instruction::I32Store(mem_i32(16)),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_largest),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::LocalGet(heap_swap_tmp),
+        Instruction::I32Store(mem_i32(16)),
+        Instruction::LocalGet(heap_largest),
+        Instruction::LocalSet(heap_root),
+        Instruction::Br(0),
+        Instruction::End,
+        Instruction::End,
+      ]);
+    };
+
     b.extend([
       Instruction::I32Const(res_fsp_layout.total_bytes),
       Instruction::Call(env.import_offset + FN_ALLOC),
@@ -7483,6 +7621,72 @@ impl ComponentModulePlan {
       Instruction::I32Store(mem_i32(4)),
       Instruction::LocalGet(valid),
       Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::LocalSet(heap_len),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32ShrU,
+      Instruction::LocalSet(heap_start),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(heap_start),
+      Instruction::I32Eqz,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(heap_start),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalTee(heap_start),
+      Instruction::LocalSet(heap_root),
+    ]);
+    emit_sift_down(&mut b);
+    b.extend([
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalSet(heap_len),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Eqz,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::LocalSet(heap_swap_tmp),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::LocalGet(heap_swap_tmp),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(heap_root),
+    ]);
+    emit_sift_down(&mut b);
+    b.extend([
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalSet(heap_len),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
       Instruction::LocalGet(3),
       Instruction::If(BlockType::Empty),
       Instruction::I32Const(0),
@@ -7747,16 +7951,19 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::I32Const(0),
     Instruction::Return,
     Instruction::End,
-    // Named preopen requires `path` to start with `<name>/` and have a non-empty relative tail.
+    // Named preopen matches either exact `<name>` (returning `name_len`, so `rel_len == 0`)
+    // or `<name>/...` (returning `name_len + 1`).
     Instruction::LocalGet(path_len),
     Instruction::LocalGet(name_len),
-    Instruction::I32Const(1),
-    Instruction::I32Add,
     Instruction::I32LtU,
     Instruction::If(BlockType::Empty),
     Instruction::I32Const(-1),
     Instruction::Return,
     Instruction::End,
+    Instruction::LocalGet(path_len),
+    Instruction::LocalGet(name_len),
+    Instruction::I32GtU,
+    Instruction::If(BlockType::Empty),
     Instruction::LocalGet(path_data),
     Instruction::LocalGet(name_len),
     Instruction::I32Add,
@@ -7766,6 +7973,7 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::If(BlockType::Empty),
     Instruction::I32Const(-1),
     Instruction::Return,
+    Instruction::End,
     Instruction::End,
     Instruction::I32Const(0),
     Instruction::LocalSet(index),
@@ -7795,9 +8003,16 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::Br(0),
     Instruction::End,
     Instruction::End,
+    Instruction::LocalGet(path_len),
+    Instruction::LocalGet(name_len),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Result(ValType::I32)),
+    Instruction::LocalGet(name_len),
+    Instruction::Else,
     Instruction::LocalGet(name_len),
     Instruction::I32Const(1),
     Instruction::I32Add,
+    Instruction::End,
   ]);
   b.finish()
 }
@@ -11895,6 +12110,32 @@ fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perceus
     return Err(PerceusCodegenError::new(
       ctx.owner,
       format!("&fs-read-dir expects 4 or 5 arguments, got {}", args.len()),
+    ));
+  }
+  let is_core_result_proto = |ty: &CalcitTypeAnnotation| -> bool {
+    match ty {
+      CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::EnumValue(def) | CalcitTypeAnnotation::Enum(def, _) => {
+        def.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Result") || def.name().ref_str() == "Result"
+      }
+      CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/Result" | "Result"),
+      _ => false,
+    }
+  };
+  let is_core_fspath_proto = |ty: &CalcitTypeAnnotation| -> bool {
+    match ty {
+      CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::StructValue(def) | CalcitTypeAnnotation::Struct(def, _) => {
+        def.definition_ref.as_deref() == Some("calcit.core/FsPath") || def.name.ref_str() == "FsPath"
+      }
+      CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/FsPath" | "FsPath"),
+      _ => false,
+    }
+  };
+  let result_proto_ty = ctx.effective_type(&args[0]);
+  let path_proto_ty = ctx.effective_type(&args[1]);
+  if !is_core_result_proto(result_proto_ty.as_ref()) || !is_core_fspath_proto(path_proto_ty.as_ref()) {
+    return Err(PerceusCodegenError::new(
+      ctx.owner,
+      "E_WASI_COMMAND_CAPABILITY: `&fs-read-dir` on Perceus WASI requires core `calcit.core/Result` and `calcit.core/FsPath` prototypes",
     ));
   }
   // Evaluate Result and FsPath prototype expressions in strict source order before I/O.

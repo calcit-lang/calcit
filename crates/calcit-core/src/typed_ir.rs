@@ -7897,10 +7897,52 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
   if path_def.fields.len() != 1 || !path_def.where_bounds.is_empty() || !result_def.where_bounds().is_empty() {
     return None;
   }
+  fn fs_read_dir_slot_accepts(expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation) -> bool {
+    if expected == actual || matches!(expected, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any) {
+      return true;
+    }
+    match (expected, actual) {
+      (CalcitTypeAnnotation::List(e_elem), CalcitTypeAnnotation::List(a_elem)) => {
+        fs_read_dir_slot_accepts(e_elem.as_ref(), a_elem.as_ref())
+      }
+      (CalcitTypeAnnotation::StructValue(e_def), CalcitTypeAnnotation::StructValue(a_def)) => {
+        Arc::ptr_eq(e_def, a_def) || e_def.name == a_def.name
+      }
+      (CalcitTypeAnnotation::Struct(e_def, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
+        (Arc::ptr_eq(e_def, a_def) || e_def.name == a_def.name)
+          && e_args.len() == a_args.len()
+          && e_args
+            .iter()
+            .zip(a_args.iter())
+            .all(|(e, a)| fs_read_dir_slot_accepts(e.as_ref(), a.as_ref()))
+      }
+      (CalcitTypeAnnotation::TypeRef(e_name, e_args), CalcitTypeAnnotation::StructValue(a_def)) if e_args.is_empty() => {
+        a_def.definition_ref.as_deref() == Some(e_name.as_ref()) || a_def.name.ref_str() == e_name.as_ref()
+      }
+      (CalcitTypeAnnotation::TypeRef(e_name, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
+        (a_def.definition_ref.as_deref() == Some(e_name.as_ref()) || a_def.name.ref_str() == e_name.as_ref())
+          && e_args.len() == a_args.len()
+          && e_args
+            .iter()
+            .zip(a_args.iter())
+            .all(|(e, a)| fs_read_dir_slot_accepts(e.as_ref(), a.as_ref()))
+      }
+      _ => false,
+    }
+  }
+
   let text = Arc::new(CalcitTypeAnnotation::String);
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   let field = path_def.field_types.first()?;
   collect_type_var_bindings(field.as_ref(), &text, &mut bindings);
+  let substituted_field = if bindings.is_empty() {
+    field.clone()
+  } else {
+    field.substitute_type_vars(&bindings)
+  };
+  if !fs_read_dir_slot_accepts(substituted_field.as_ref(), text.as_ref()) {
+    return None;
+  }
   let path_instance = if path_def.generics.is_empty() {
     Arc::new(CalcitTypeAnnotation::StructValue(path_def.clone()))
   } else {
@@ -7913,6 +7955,7 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
   };
   let children = Arc::new(CalcitTypeAnnotation::List(path_instance));
   bindings.clear();
+  let mut variant_payloads: Vec<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = Vec::with_capacity(2);
   for (tag, actual) in [("ok", children), ("err", text)] {
     let variant = result_def.find_variant_by_name(tag)?;
     let [payload] = variant.payload_types() else {
@@ -7923,6 +7966,17 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
       None => payload.clone(),
     };
     collect_type_var_bindings(payload.as_ref(), &actual, &mut bindings);
+    variant_payloads.push((payload, actual));
+  }
+  for (payload, actual) in &variant_payloads {
+    let substituted = if bindings.is_empty() {
+      payload.clone()
+    } else {
+      payload.substitute_type_vars(&bindings)
+    };
+    if !fs_read_dir_slot_accepts(substituted.as_ref(), actual.as_ref()) {
+      return None;
+    }
   }
   if result_def.generics().is_empty() {
     Some(Arc::new(CalcitTypeAnnotation::EnumValue(result_def.clone())))
