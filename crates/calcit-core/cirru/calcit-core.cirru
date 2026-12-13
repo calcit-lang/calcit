@@ -282,7 +282,7 @@
             :code $ quote $ let
                 buf $ &buf-list:new
               assert-type buf BufList
-              assert= :buf-list $ type-of buf
+              assert= :buf-list $ &type-of buf
               &buf-list:push buf 1
               &buf-list:concat buf $ [] |x
               let
@@ -435,12 +435,12 @@
               :tags $ #{} :core :unicode :unit
             %{} 'TestEntry (:name |orders-unicode-scalars-for-tags)
               :code $ quote $ let
-                  bmp-tag $ turn-tag $ char-from-code 57344
-                  astral-tag $ turn-tag "|😀"
+                  bmp-tag $ &turn-tag $ char-from-code 57344
+                  astral-tag $ &turn-tag "|😀"
                 do
                   assert= -1 $ &compare bmp-tag astral-tag
                   assert= 1 $ &compare astral-tag bmp-tag
-                  assert= 0 $ &compare astral-tag $ turn-tag "|😀"
+                  assert= 0 $ &compare astral-tag $ &turn-tag "|😀"
               :tags $ #{} :core :unicode :unit
             %{} 'TestEntry (:name |orders-fractions-in-heap-address-range)
               :code $ quote $ do
@@ -500,7 +500,7 @@
                   box-bool $ any:box true
                   box-nil $ any:box nil
                   box-unit $ any:box &unit
-                assert= :any-box $ type-of box-num
+                assert= :any-box $ &type-of box-num
                 assert= "|(&any-box)" $ .debug box-num
                 assert= "|(&any-box)" $ str box-num
                 match (any:downcast box-num Number)
@@ -643,7 +643,7 @@
                   d-cnt $ dyn:box |hello Countable
                   b-str $ any:box d-str
                   b-cnt $ any:box d-cnt
-                assert= :any-box $ type-of b-str
+                assert= :any-box $ &type-of b-str
                 assert= "|(&any-box)" $ .debug b-str
                 assert= false $ &= b-str b-cnt
                 match
@@ -763,8 +763,9 @@
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
             :code $ quote $ do
-              assert= :method $ type-of .to-utf8
-              assert= (Result :ok |hi) (.to-utf8 $ str:to-utf8-bytes |hi)
+              assert= :method $ &type-of .to-utf8
+              assert= (Result :ok |hi)
+                .to-utf8 $ str:to-utf8-bytes |hi
             :tags $ #{} :core :unit
         '&core-cirru-quote-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for CirruQuote: public methods plus Debug/Eq/Hash."
@@ -786,13 +787,15 @@
                   q-leaf $ cirru-quote x
                   q-list $ cirru-quote $ x y
                 do
-                  assert= :method $ type-of .list?
+                  assert= :method $ &type-of .list?
                   assert= false $ fn? .list?
                   assert= true $ .leaf? q-leaf
                   assert= false $ .list? q-leaf
-                  assert= (Option :some |x) (.leaf-text q-leaf)
+                  assert= (Some |x) (.leaf-text q-leaf)
                   assert= true $ .list? q-list
-                  assert= (Option :some $ [] |x |y) (.to-list q-list)
+                  assert=
+                    Some $ [] |x |y
+                    .to-list q-list
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |propagates-receiver-errors)
               :code $ quote $ let
@@ -1157,7 +1160,7 @@
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-string-methods
-            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :parse-cirru-edn try-parse-cirru-edn) (:: :parse-json try-parse-json) (:: :to-utf8-bytes str:to-utf8-bytes)
+            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -2539,7 +2542,7 @@
                   raise "|&get-raw expected a Number index for string"
               (enum? base)
                 if (number? k) (&enum:nth base k) (raise "|&get-raw expected a Number index for enum")
-              (struct? base)
+              (&struct? base)
                 if (tag? k) (&struct:get base k) (raise "|&get-raw expected a Tag field for struct")
               true $ raise "|&get-raw expected a collection or struct"
           :examples $ []
@@ -3769,8 +3772,8 @@
                 assert= :same $ &list:nth entry 0
                 assert= 1 $ &list:nth entry 1
                 assert= |new $ &list:nth entry 2
-                assert= :list $ type-of triple
-                assert= :list $ type-of entry
+                assert= :list $ &type-of triple
+                assert= :list $ &type-of entry
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |compares-common-values-by-tag-field)
               :code $ quote $ let
@@ -4516,7 +4519,7 @@
           :tests $ []
             %{} 'TestEntry (:name |converts-values-to-strings)
               :code $ quote $ do
-                assert= :string $ type-of $ &str 1
+                assert= :string $ &type-of $ &str 1
                 assert= |1 $ &str 1
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |evaluates-trailing-arguments)
@@ -4870,7 +4873,7 @@
                 let
                     pattern $ &list:nth pair 0
                   if
-                    not $ or (struct? pattern) (symbol? pattern)
+                    not $ or (&struct? pattern) (symbol? pattern)
                     raise $ str-spaced "|struct-match expected struct or symbol as pattern, got:" pattern
                   if (&= pattern '_)
                     &let () $ quasiquote $ &let
@@ -4971,11 +4974,12 @@
             -> $ Map Tag Dynamic
             :open :reflect
           :tags $ #{} :builtin :internal
-        '&struct:try-to-map $ %{} 'CodeEntry (:doc "|Checked non-throwing wire-struct map extractor returning Option<Map<Tag, Dynamic>> (`Some` for structs, `None` otherwise).")
+        '&struct:try-to-map $ %{} 'CodeEntry
+          :doc "|Checked non-throwing wire-struct map extractor returning Option<Map<Tag, Dynamic>> (`Some` for structs, `None` otherwise)."
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Dynamic
-            -> $ Option (Map Tag Dynamic)
+            -> $ Option $ Map Tag Dynamic
             :open :decode
           :tags $ #{} :builtin :internal
         '&struct:try-with $ %{} 'CodeEntry (:doc "|Checked non-throwing struct field update returning `Result S String`. Validates receiver, field key(s), and declared field types without raising.")
@@ -5004,6 +5008,12 @@
               assert= 3 $ :key $ &struct:with-at pair 0 :key 3 1 :value 4
               assert= 4 $ :value $ &struct:with-at pair 0 :key 3 1 :value 4
             :tags $ #{} :core :indexed-struct-update :unit
+        '&struct? $ %{} 'CodeEntry
+          :doc "|Internal runtime predicate checking whether a value is a struct; used by calcit.core collection operations and struct-match. Application code should use nominal match or try-struct->map."
+          :code $ quote $ def &struct? &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Struct)
+          :tags $ #{} :builtin :internal
         '&trait-call $ %{} 'CodeEntry (:doc "|按指定 trait 和方法名分派调用。已知的名义实现和方法由编译器独立检查。")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -5064,6 +5074,18 @@
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> String) (:open :reflect)
+          :tags $ #{} :builtin :internal
+        '&turn-tag $ %{} 'CodeEntry
+          :doc "|Internal runtime primitive converting string/symbol/tag to a Tag; used by to-tag and calcit.core macros. Application code should use static tag literals or to-tag."
+          :code $ quote $ def &turn-tag &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn T (-> Tag) (:generics T)
+          :tags $ #{} :builtin :internal
+        '&type-of $ %{} 'CodeEntry
+          :doc "|Internal runtime primitive for inspecting a value's runtime tag; used by calcit.core predicates and macros. Application code should use nominal match, any:downcast, or js-value:as-*."
+          :code $ quote $ def &type-of &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn T (-> Tag) (:generics T)
           :tags $ #{} :builtin :internal
         '&union $ %{} 'CodeEntry
           :doc "|合并两个集合，返回去重后的新集合。两侧使用同一元素类型；空集合可从另一侧推断类型。需要合并多个集合时使用 union，需要混合元素时使用显式开放的 Set Dynamic。"
@@ -5259,7 +5281,7 @@
               not $ or (tag? tag) (symbol? tag) (string? tag)
               raise $ str-spaced "|: expects tag/symbol/string for tag, got:" tag
             quasiquote $ ::
-              ~ $ turn-tag tag
+              ~ $ &turn-tag tag
               ~@ args
           :examples $ []
             quote $ assert= (:: :point 1 2) (: :point 1 2)
@@ -5540,7 +5562,7 @@
               assert=
                 [] 5 3 2 2 1 3 2 2 1 2
                 , counts
-              assert= :dyn-trait $ type-of $ &list:nth xs 0
+              assert= :dyn-trait $ &type-of $ &list:nth xs 0
               assert= "|(&dyn Countable)" $ &str $ &list:nth xs 0
             :tags $ #{} :core :unit
         'Data $ %{} 'CodeEntry
@@ -5569,9 +5591,9 @@
                   do (assert= false open-key)
                     assert= true $ contains? (&{} open-key |found) false
                     assert= true $ contains? (&{} false |found) open-key
-                  assert= |expected-bool $ type-of open-key
+                  assert= |expected-bool $ &type-of open-key
                 if (bool? closed-key) (assert= true closed-key)
-                  assert= |expected-bool $ type-of closed-key
+                  assert= |expected-bool $ &type-of closed-key
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |retag-preserves-field-type)
               :code $ quote $ let
@@ -5589,7 +5611,7 @@
                 assert= false $ renamed? original
                 assert= true $ renamed? changed
                 if (bool? payload) (assert= false payload)
-                  assert= :bool $ type-of payload
+                  assert= :bool $ &type-of payload
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |boxed-bool-enum-updates)
               :code $ quote $ let
@@ -6568,7 +6590,7 @@
               assert= false $ &= (dyn:box 1 ToString) (dyn:box true ToString)
               assert= false $ &= (dyn:box 0 ToString) (dyn:box false ToString)
               assert= "|(&dyn ToString)" $ &str $ &list:nth xs 0
-              assert= :dyn-trait $ type-of $ &list:nth xs 0
+              assert= :dyn-trait $ &type-of $ &list:nth xs 0
             :tags $ #{} :core :unit
         '[] $ %{} 'CodeEntry
           :doc "|internal function for creating lists\nSyntax: ([] & elements)\nParams: elements (any, variadic)\nReturns: list\nCreates new list from provided elements"
@@ -7064,10 +7086,10 @@
                 if (list? x)
                   if (number? k) (&list:assoc x k v) (raise "|assoc on a list expected a Number index")
                   if (map? x) (&map:assoc x k v)
-                    if (struct? x)
+                    if (&struct? x)
                       &let
                         result $ .assoc open-x k v
-                        if (struct? result) result $ raise "|assoc on a struct expected a struct result"
+                        if (&struct? result) result $ raise "|assoc on a struct expected a struct result"
                       if (enum? x)
                         if (number? k) (&enum:assoc x k v) (raise "|assoc on an enum expected a Number index")
                         raise "|assoc expected a List, Map, Struct or Enum"
@@ -7169,7 +7191,7 @@
           :doc "|associates a value at a nested path in a data structure, creates intermediate maps if needed"
           :code $ quote $ defn assoc-in (data path v)
             &list-match-internal path v (p0 ps)
-              if (struct? data)
+              if (&struct? data)
                 raise "|assoc-in does not traverse Struct fields; use assoc with a direct field key"
                 if (nil? data)
                   raise "|assoc-in does not work on nil; pass {} as the root map"
@@ -7473,7 +7495,7 @@
             :tags $ #{} :core :unit
         'buffer? $ %{} 'CodeEntry (:doc "|checks if value is a Buffer")
           :code $ quote $ defn buffer? (x)
-            &= (type-of x) :buffer
+            &= (&type-of x) :buffer
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Buffer)
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-buffer)
@@ -7820,7 +7842,7 @@
               :tags $ #{} :cirru-quote-contract :core :unit
         'cirru-quote? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn cirru-quote? (x)
-            &= (type-of x) :cirru-quote
+            &= (&type-of x) :cirru-quote
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard CirruQuote)
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-quote-constructor)
@@ -8002,7 +8024,7 @@
                   match (&map:get xs p0)
                     (:some value) (recur value ps)
                     (:none) false
-                (struct? xs)
+                (&struct? xs)
                   raise "|contains-in? does not traverse Struct fields; end the path before the Struct and use (:field value)"
                 (enum? xs)
                   if
@@ -9001,20 +9023,20 @@
                                 if (empty? generics)
                                   if has-where-form?
                                     quasiquote $ &enum-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       ~ where-form
                                       ~@ normalized
                                     quasiquote $ &enum-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       ~@ normalized
                                   if has-where-form?
                                     quasiquote $ &enum-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       [] ~@generics
                                       ~ where-form
                                       ~@ normalized
                                     quasiquote $ &enum-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       [] ~@generics
                                       ~@ normalized
           :examples $ [] $ quote
@@ -9063,7 +9085,7 @@
                     , pair
                 and
                   &= 2 $ &list:count items
-                  &= :method $ type-of $ &list:nth items 0
+                  &= :method $ &type-of $ &list:nth items 0
             quasiquote $ def ~name $ &impl::new (~ trait)
               ~@ $ &list:map pairs $ fn (pair)
                 &let
@@ -9084,10 +9106,10 @@
                         k0 $ &list:nth items 0
                         v0 $ &list:nth items 1
                         key $ if
-                          &= :method $ type-of k0
+                          &= :method $ &type-of k0
                           let
                               s $ format-to-lisp k0
-                            turn-tag $ &str:slice s 1 $ &str:count s
+                            &turn-tag $ &str:slice s 1 $ &str:count s
                           raise $ str-spaced "|defimpl expects .method key, got:" k0
                       quasiquote $ [] ~key ~v0
           :examples $ []
@@ -9213,20 +9235,20 @@
                                 if (empty? generics)
                                   if has-where-form?
                                     quasiquote $ &struct-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       ~ where-form
                                       ~@ normalized
                                     quasiquote $ &struct-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       ~@ normalized
                                   if has-where-form?
                                     quasiquote $ &struct-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       [] ~@generics
                                       ~ where-form
                                       ~@ normalized
                                     quasiquote $ &struct-def:new
-                                      ~ $ turn-tag name
+                                      ~ $ &turn-tag name
                                       [] ~@generics
                                       ~@ normalized
           :examples $ [] $ quote
@@ -9311,19 +9333,19 @@
                               m0 $ &list:nth items 0
                               t0 $ &list:nth items 1
                               k0 $ if (tag? m0) m0 $ if
-                                &= :method $ type-of m0
+                                &= :method $ &type-of m0
                                 let
                                     s $ format-to-lisp m0
-                                  turn-tag $ &str:slice s 1 $ &str:count s
+                                  &turn-tag $ &str:slice s 1 $ &str:count s
                                 raise $ str-spaced "|deftrait expects method key as :tag or .method, got:" m0
                               t1 $ internal/normalize-trait-type t0
                             quasiquote $ [] ~k0 $ quote ~t1
                   if (&list:empty? parents)
                     quasiquote $ def ~name $ &trait::new
-                      ~ $ turn-tag name
+                      ~ $ &turn-tag name
                       [] ~@normalized
                     quasiquote $ def ~name $ &trait::new
-                      ~ $ turn-tag name
+                      ~ $ &turn-tag name
                       [] ~@normalized
                       [] ~@parents
           :examples $ []
@@ -9382,7 +9404,7 @@
             assert "|defunion expects name as tag/symbol" $ or (tag? name) (symbol? name)
             assert "|defunion expects at least two member types" $ &>= (&list:count members) 2
             quasiquote $ &union-def:new
-              ~ $ turn-tag name
+              ~ $ &turn-tag name
               ~@ $ &list:map members $ fn (m) (data-definition-type-form m)
           :examples $ [] $ quote (; defunion CssValue String Number)
           :schema $ quote $ Macro Syntax (& Syntax)
@@ -9834,7 +9856,7 @@
           :doc "|Remove a nested key or index. An empty path leaves the input unchanged."
           :code $ quote $ defn dissoc-in (data path)
             &list-match-internal path data (p0 ps)
-              if (struct? data)
+              if (&struct? data)
                 raise "|dissoc-in cannot remove declared Struct fields; use an optional field or convert the Struct to a map before removing keys"
                 if
                   &= 1 $ &list:count path
@@ -10197,13 +10219,12 @@
                     json-present $ json-stringify encoded-present
                     json-absent $ json-pretty encoded-absent
                     json-ok $ json-stringify encoded-ok
-                    parsed-present $ .unwrap-or (.parse-json json-present) ({})
-                    parsed-absent $ .unwrap-or (try-parse-json json-absent) ({})
-                    direct-parsed $ json-parse json-present
+                    parsed-present $ .unwrap-or (json:parse json-present) (JsonValue :null)
+                    parsed-absent $ .unwrap-or (json:parse json-absent) (JsonValue :null)
                   assert= (Result :ok present)
                     try-decode-map-as parsed-present $ MapEntry String $ Option Number
                   assert= absent $ decode-map-as parsed-absent $ MapEntry String (Option Number)
-                  assert= present $ decode-map-as direct-parsed $ MapEntry String (Option Number)
+                  assert= present $ decode-map-as parsed-present $ MapEntry String (Option Number)
                   assert= "|[\"ok\",{\"key\":\"ok\",\"value\":7}]" json-ok
               :tags $ #{} :core :unit
             %{} 'TestEntry
@@ -10254,7 +10275,7 @@
         'enum-def? $ %{} 'CodeEntry
           :doc "|Predicate that checks whether a value is an enum definition."
           :code $ quote $ defn enum-def? (x)
-            &= (type-of x) :enum-def
+            &= (&type-of x) :enum-def
           :examples $ []
             quote $ assert= true $ enum-def?
               defenum Result (:ok) (:err String)
@@ -11472,12 +11493,12 @@
             cond
                 map? base
                 &map:get base k
-              (struct? base)
+              (&struct? base)
                 if
                   and
                     or (tag? k) (string? k) (symbol? k)
                     &struct:contains? base k
-                  Some $ &struct:get base $ turn-tag k
+                  Some $ &struct:get base $ &turn-tag k
                   , None
               (or (list? base) (string? base) (enum? base))
                 if (number? k) (nth base k) None
@@ -11671,7 +11692,7 @@
               Result :err $ PathError :missing
               &list-match-internal path (Result :ok base) (y0 ys)
                 cond
-                    struct? base
+                    &struct? base
                     raise "|get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type"
                   (or (map? base) (list? base) (string? base) (enum? base))
                     match (get base y0)
@@ -11679,7 +11700,7 @@
                       (:none)
                         Result :err $ PathError :missing
                   true $ Result :err $ PathError :shape
-                    str-spaced |get-in |expected |a |map |or |indexed |collection, |got: $ type-of base
+                    str-spaced |get-in |expected |a |map |or |indexed |collection, |got: $ &type-of base
           :examples $ []
             quote $ assert= (Result :ok 1)
               get-in
@@ -12139,7 +12160,8 @@
                     hint-fn $ Fn (List Dynamic) (-> Data)
                     &let
                       v $ &list:nth items 0
-                      if (number? v) (Data :number v) (if (string? v) (Data :string v) (Data :other v))
+                      if (number? v) (Data :number v)
+                        if (string? v) (Data :string v) (Data :other v)
                 assert= (Data :number 2)
                   classify $ [] 2
                 assert= (Data :string |x)
@@ -12793,7 +12815,7 @@
           :doc "|Return true when a JsNullish<T> boundary value is JavaScript null or undefined."
           :code $ quote $ defn js-nullish? (x)
             or (nil? x)
-              = :unit $ type-of x
+              = :unit $ &type-of x
           :examples $ []
             quote $ assert= true $ js-nullish? nil
             quote $ assert= true $ js-nullish? &unit
@@ -12949,17 +12971,6 @@
           :examples $ []
           :schema $ quote $ Fn JsValue (-> Bool) (:features :js-ffi)
           :tags $ #{} :interop
-        'json-parse $ %{} 'CodeEntry
-          :doc "|[Deprecated] internal function for parsing JSON text; use `json:parse` or `try-decode-map-as` instead.\nSyntax: (json-parse text)\nParams: text (string)\nReturns: Calcit data\nParses JSON text into Calcit values. JSON object keys become tags, arrays become lists, and null becomes nil"
-          :code $ quote &runtime-implementation
-          :examples $ []
-            quote $ assert=
-              {} $ :a 1
-              json-parse "|{\"a\":1}"
-            quote $ assert= ([] true nil)
-              get (json-parse "|{\"items\":[true,null]}") :items
-          :schema $ quote $ Fn String (-> Dynamic) (:open :decode)
-          :tags $ #{} :builtin :deprecated :internal
         'json-pretty $ %{} 'CodeEntry
           :doc "|internal function for pretty-printing JSON\nSyntax: (json-pretty value)\nParams: value (any JSON-compatible Calcit data)\nReturns: string\nConverts Calcit data into formatted JSON text using 2-space indentation"
           :code $ quote &runtime-implementation
@@ -13486,7 +13497,7 @@
                 variable? $ symbol? data
                 v $ if variable? data $ gensym |v
                 defs $ map fields $ fn (field)
-                  [] field $ [] (turn-tag field) v
+                  [] field $ [] (&turn-tag field) v
               if variable?
                 quasiquote $ let (~ defs) (~@ body)
                 quasiquote $ &let (~v ~data)
@@ -13556,7 +13567,7 @@
             :tags $ #{} :core :count-contract :unit
         'macro? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn macro? (x)
-            &= (type-of x) :macro
+            &= (&type-of x) :macro
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'macroexpand $ %{} 'CodeEntry
@@ -14390,7 +14401,7 @@
                     and
                       not $ number? value
                       bool? value
-                      = :bool $ type-of value
+                      = :bool $ &type-of value
                 assert= true $ inspect false
                 assert= true $ inspect true
                 assert= ([])
@@ -14405,8 +14416,8 @@
                       not $ number? unit
                       not $ bool? none
                       not $ bool? unit
-                      = :nil $ type-of none
-                      = :unit $ type-of unit
+                      = :nil $ &type-of none
+                      = :unit $ &type-of unit
                 assert= true $ inspect nil &unit
               :tags $ #{} :scalar-kind-evidence :unit
             %{} 'TestEntry (:name |proven-numbers-keep-kind-and-refinements)
@@ -14415,12 +14426,12 @@
                     hint-fn $ Fn Number $ -> Bool
                     and (number? value)
                       not $ bool? value
-                      = :number $ type-of value
+                      = :number $ &type-of value
                   inspect-int8 $ fn (value)
                     hint-fn $ Fn Int8 $ -> Bool
                     and (number? value)
                       not $ bool? value
-                      = :number $ type-of value
+                      = :number $ &type-of value
                 assert= true $ inspect 0
                 assert= true $ inspect 1
                 assert= true $ inspect -0
@@ -14446,10 +14457,10 @@
                     println |scalar-kind-number
                     , value
                 assert= false $ number? $ produce-bool false
-                assert= :bool $ type-of $ produce-bool true
-                assert= :nil $ type-of $ produce-nil
+                assert= :bool $ &type-of $ produce-bool true
+                assert= :nil $ &type-of $ produce-nil
                 assert= false $ number? $ produce-unit
-                assert= :number $ type-of $ produce-number 0
+                assert= :number $ &type-of $ produce-number 0
               :tags $ #{} :scalar-kind-evidence :unit
             %{} 'TestEntry (:name |proven-tags-are-not-numbers)
               :code $ quote $ let
@@ -14457,17 +14468,17 @@
                     hint-fn $ Fn Tag $ -> Bool
                     and (tag? value)
                       not $ number? value
-                      = :tag $ type-of value
+                      = :tag $ &type-of value
                   value :ready
                   alias value
                 assert= true $ tag? :ready
                 assert= false $ number? :ready
-                assert= :tag $ type-of :ready
+                assert= :tag $ &type-of :ready
                 assert= true $ inspect alias
                 assert= true $ inspect :number
                 assert= false $ tag? 0
                 assert= false $ tag? 1
-                assert= :number $ type-of 0
+                assert= :number $ &type-of 0
               :tags $ #{} :scalar-kind-evidence :tag-kind-evidence :unit
             %{} 'TestEntry (:name |tag-kind-predicates-evaluate-once)
               :code $ quote $ let
@@ -14477,7 +14488,7 @@
                     , value
                 assert= false $ number? $ produce :ready
                 assert= true $ tag? $ produce :ready
-                assert= :tag $ type-of $ produce :ready
+                assert= :tag $ &type-of $ produce :ready
               :tags $ #{} :scalar-kind-evidence :tag-kind-evidence :unit
         'option:and-then $ %{} 'CodeEntry
           :doc "|Chains an Option-producing function over :some and preserves :none."
@@ -14960,22 +14971,8 @@
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-cirru-quote-tree)
             :code $ quote $ do
-              assert= :cirru-quote $ type-of $ parse-cirru "|a b"
+              assert= :cirru-quote $ &type-of $ parse-cirru "|a b"
               assert= :list $ &cirru-type $ &cirru-nth (parse-cirru "|a b") 0
-            :tags $ #{} :core :unit
-        'parse-cirru-edn $ %{} 'CodeEntry
-          :doc "|[Deprecated] internal function for parsing Cirru EDN; use `edn:parse` or `try-parse-cirru-edn-as` instead.\nSyntax: (parse-cirru-edn text)\nParams: text (string)\nReturns: any\nParses Cirru EDN format text into Calcit data structures"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn String Dynamic (-> Dynamic) (:open :decode)
-          :tags $ #{} :builtin :deprecated :internal
-          :tests $ [] $ %{} 'TestEntry (:name |parses-enums-comments-and-quoted-code)
-            :code $ quote $ do
-              assert= (:: :a 1) (parse-cirru-edn "|:: :a 1")
-              assert= ([] 1 2 3) (parse-cirru-edn "|[] 1 2 (; comment) 3")
-              assert=
-                &{} :code $ cirru-quote $ + 1 2 3
-                parse-cirru-edn "|{} $ :code $ quote $ + 1 2 3"
             :tags $ #{} :core :unit
         'parse-cirru-list $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru list\nSyntax: (parse-cirru-list text)\nParams: text (string)\nReturns: list\nParses Cirru text as a list of expressions"
@@ -15321,9 +15318,9 @@
                 counter $ ref 1
                 legacy $ ref 1
                 calls $ ref 0
-              assert= :ref $ type-of counter
+              assert= :ref $ &type-of counter
               assert= true $ ref? counter
-              assert= (type-of legacy) (type-of counter)
+              assert= (&type-of legacy) (&type-of counter)
               assert= 1 @counter
               assert= 5 $ reset! counter 5
               swap! counter &+ 2
@@ -15340,7 +15337,7 @@
             :tags $ #{} :core :state :unit
         'ref? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn ref? (x)
-            &= (type-of x) :ref
+            &= (&type-of x) :ref
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Ref)
           :tags $ #{} :builtin :internal :state
@@ -16140,7 +16137,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |encodes-utf8-bytes-and-round-trips)
             :code $ quote $ do
               assert= true $ buffer? $ .to-utf8-bytes |
-              assert= :buffer $ type-of $ .to-utf8-bytes |
+              assert= :buffer $ &type-of $ .to-utf8-bytes |
               assert= "|(&buffer)" $ .debug $ .to-utf8-bytes |
               assert= (Result :ok |)
                 .to-utf8 $ .to-utf8-bytes |
@@ -16197,7 +16194,7 @@
         'struct-def? $ %{} 'CodeEntry
           :doc "|Predicate that checks whether a value is a struct definition."
           :code $ quote $ defn struct-def? (x)
-            &= (type-of x) :struct-def
+            &= (&type-of x) :struct-def
           :examples $ []
             quote $ assert= true $ struct-def?
               defstruct Person $ :name String
@@ -16221,8 +16218,8 @@
                 &let
                   v# $ gensym |v
                   quasiquote $ &let (~v# ~value)
-                    &assert-then "|expected struct value to match" (struct? ~v#) (&struct-match-internal ~v# ~@body)
-                quasiquote $ &assert-then "|expected struct value to match" (struct? ~value) (&struct-match-internal ~value ~@body)
+                    &assert-then "|expected struct value to match" (&struct? ~v#) (&struct-match-internal ~v# ~@body)
+                quasiquote $ &assert-then "|expected struct value to match" (&struct? ~value) (&struct-match-internal ~value ~@body)
           :examples $ []
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
@@ -16268,7 +16265,7 @@
                     hint-fn $ Fn Dynamic $ -> calcit.core/FsPath
                     struct-match value (FsPath current current)
                       _ other $ raise |Wrong-struct
-                assert= "|expected struct value to match (struct? value)" $ try (read |not-a-struct)
+                assert= "|expected struct value to match (&struct? value)" $ try (read |not-a-struct)
                   fn (message) message
                 assert= |Wrong-struct $ try
                   read $ %{} _ $ :value 7
@@ -16298,16 +16295,6 @@
           :schema $ quote $ Macro (Expr Struct) (& SyntaxList)
             -> $ Expr Struct
           :tags $ #{} :macro
-        'struct? $ %{} 'CodeEntry
-          :doc "|Predicate that checks struct values, including nominal and anonymous structs. Passing a StructDef reports a migration error."
-          :code $ quote &runtime-implementation
-          :examples $ []
-            quote $ assert= true $ struct?
-              %{} _ $ :x 1
-            quote $ assert= false $ struct?
-              {} $ :x 1
-          :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Struct)
-          :tags $ #{} :builtin :internal
         'swap! $ %{} 'CodeEntry
           :doc "|Atomically updates a reference by applying a function to its current value and storing the result."
           :code $ quote $ defmacro swap! (a f & args)
@@ -16349,7 +16336,7 @@
           :tags $ #{} :builtin :internal
         'syntax? $ %{} 'CodeEntry (:doc "|detecting syntax element")
           :code $ quote $ defn syntax? (x)
-            &= (type-of x) :syntax
+            &= (&type-of x) :syntax
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'tag? $ %{} 'CodeEntry (:doc "|Check if a value is a tag (keyword)")
@@ -16399,8 +16386,8 @@
           :doc "|Check whether a value is a valid thread-macro step form"
           :code $ quote $ defn thread-step? (x)
             or (symbol? x) (tag? x)
-              = (type-of x) :method
-              = (type-of x) :fn
+              = (&type-of x) :method
+              = (&type-of x) :fn
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'to-lispy-string $ %{} 'CodeEntry
@@ -16552,7 +16539,7 @@
             :tags $ #{} :core :unit
         'to-tag $ %{} 'CodeEntry
           :doc "|将 String 转为 Tag；不接受集合或隐式 Symbol/Tag 归一化。旧 turn-tag 留给 core 宏和兼容路径。"
-          :code $ quote $ defn to-tag (source) (turn-tag source)
+          :code $ quote $ defn to-tag (source) (&turn-tag source)
           :examples $ []
           :schema $ quote $ Fn String (-> Tag)
           :tests $ [] $ %{} 'TestEntry (:name |converts-string-to-tag)
@@ -16649,7 +16636,7 @@
                 assert-type (try-decode-map-as 1 'Number) (Result Number String)
               :tags $ #{} :unit
             %{} 'TestEntry (:name |parsed-open-value-deep-success)
-              :code $ quote $ match ("|[] ([] 1 2)" .parse-cirru-edn)
+              :code $ quote $ match (edn:parse "|[] ([] 1 2)")
                 (:ok value)
                   assert=
                     Result :ok $ [] $ [] 1 2
@@ -16657,7 +16644,7 @@
                 (:err message) (raise message)
               :tags $ #{} :parse-boundary :unit
             %{} 'TestEntry (:name |parsed-open-value-deep-rejection)
-              :code $ quote $ match ("|[] ([] 1 |bad)" .parse-cirru-edn)
+              :code $ quote $ match (edn:parse "|[] ([] 1 |bad)")
                 (:ok value)
                   match
                     try-decode-map-as value $ List $ List Number
@@ -16673,7 +16660,7 @@
               :tags $ #{} :unit
             %{} 'TestEntry (:name |decoded-ref-keeps-original-alias-open)
               :code $ quote $ let
-                  original $ ref $ parse-cirru-edn "|do 1"
+                  original $ ref $ .unwrap (&try-parse-cirru-edn Result "|do 1")
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
@@ -16690,7 +16677,7 @@
               :tags $ #{} :ref-alias-boundary :unit
             %{} 'TestEntry (:name |rejected-ref-decode-preserves-original)
               :code $ quote $ let
-                  original $ ref $ parse-cirru-edn "|do |bad"
+                  original $ ref $ .unwrap (&try-parse-cirru-edn Result "|do |bad")
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
@@ -16820,71 +16807,6 @@
                 char-from-code 41
                 , .parse-cirru
               assert-type (|a .parse-cirru) (Result CirruQuote String)
-        'try-parse-cirru-edn $ %{} 'CodeEntry
-          :doc "|[Deprecated] Parse Cirru EDN as Result<Dynamic,String>; the payload stays Dynamic because EDN is open data. Prefer `edn:parse` (Result<EdnValue, String>) or `try-parse-cirru-edn-as`."
-          :code $ quote $ defn try-parse-cirru-edn (source) (&try-parse-cirru-edn Result source)
-          :examples $ []
-            quote $ |[] .parse-cirru-edn
-            quote $
-              char-from-code 41
-              , .parse-cirru-edn
-          :schema $ quote $ Fn String
-            -> $ Result Dynamic String
-            :open :decode
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |result-method-contract)
-              :code $ quote $ do
-                assert= true $ result:ok? $ |[] .parse-cirru-edn
-                assert= true $ result:err? $
-                  char-from-code 41
-                  , .parse-cirru-edn
-                assert-type (|[] .parse-cirru-edn) (Result Dynamic String)
-            %{} 'TestEntry (:name |scalar-format-roundtrip)
-              :code $ quote $
-                [] true false
-                , .each
-                  fn (inline?)
-                    assert= (Result :ok 0)
-                      try-parse-cirru-edn $ format-cirru-edn 0 inline?
-                    assert= (Result :ok 42)
-                      try-parse-cirru-edn $ format-cirru-edn 42 inline?
-                    assert= (Result :ok -42)
-                      try-parse-cirru-edn $ format-cirru-edn -42 inline?
-                    assert= (Result :ok 1.25)
-                      try-parse-cirru-edn $ format-cirru-edn 1.25 inline?
-                    assert= (Result :ok -1.25)
-                      try-parse-cirru-edn $ format-cirru-edn -1.25 inline?
-                    assert= (Result :ok 1e-20)
-                      try-parse-cirru-edn $ format-cirru-edn 1e-20 inline?
-                    assert= (Result :ok 1e20)
-                      try-parse-cirru-edn $ format-cirru-edn 1e20 inline?
-                    assert= (Result :ok nil)
-                      try-parse-cirru-edn $ format-cirru-edn nil inline?
-                    assert= (Result :ok true)
-                      try-parse-cirru-edn $ format-cirru-edn true inline?
-                    assert= (Result :ok false)
-                      try-parse-cirru-edn $ format-cirru-edn false inline?
-                    assert= (Result :ok |)
-                      try-parse-cirru-edn $ format-cirru-edn | inline?
-                    assert= (Result :ok "|hello world")
-                      try-parse-cirru-edn $ format-cirru-edn "|hello world" inline?
-                    assert= (Result :ok :sample)
-                      try-parse-cirru-edn $ format-cirru-edn :sample inline?
-                    assert= (Result :ok 'sample)
-                      try-parse-cirru-edn $ format-cirru-edn 'sample inline?
-                    , &unit
-              :tags $ #{} :parse-boundary :unit
-            %{} 'TestEntry (:name |nested-format-mode-roundtrip)
-              :code $ quote $ let
-                  data $ [] ([] 1 2) ([] 3 4)
-                  inline-text $ format-cirru-edn data true
-                  expanded-text $ format-cirru-edn data false
-                assert= false $ = inline-text expanded-text
-                assert= inline-text $ format-cirru-edn data
-                assert= (Result :ok data) (try-parse-cirru-edn inline-text)
-                assert= (Result :ok data) (try-parse-cirru-edn expanded-text)
-              :tags $ #{} :parse-boundary :unit
         'try-parse-cirru-edn-as $ %{} 'CodeEntry
           :doc "|把 Cirru EDN 文本解析为编译期推导的闭合类型，返回 Result<T,String>。运行时语法或 shape 错误返回 :err；无效或开放 TypeExpr 在编译期拒绝，不靠目标类型假定 payload 已验证。Native 与 JavaScript 支持闭合 shape；WASM 复用同一 DataShapeGraph，支持 nil、Bool、Number、numeric refinement、bare/quoted String、编译产物已知 tag，以及递归闭合 List、Map、Struct、Enum（含 Option/Result）。WASM Map key 仅支持 nil、Bool、Number/refinement、String、Tag 等标量；集合或 nominal key 以 E_WASM_EDN_MAP_KEY 在代码生成阶段拒绝。Unit shape 可被代码生成接受，但 Cirru EDN 无 Unit 文本表示，非空 Map 的 Unit key 无法成功解码。WASM 输入上限 64 KiB，List 上限 4096 项，Map 上限 2048 项；decoder shape 的嵌套深度上限为 32，超出时以 E_WASM_EDN_DEPTH 在代码生成阶段拒绝。quoted String 支持 formatter 使用的换行、tab、quote 与 backslash escape，String key 按内容查询。超限文本或集合、非法文本、越界数值、未知 tag 和不匹配 nominal payload 返回 :err；开放 shape 或 unsupported target 在编译期明确拒绝，不回退为 Dynamic。语法：try-parse-cirru-edn-as text TypeExpr。"
           :code $ quote $ def try-parse-cirru-edn-as &runtime-implementation
@@ -16966,41 +16888,6 @@
                   "|a\n  b\n  , c" .parse-cirru-list
                 assert= true $ result:err? $ "|a (b" .parse-cirru-list
               :tags $ #{} :core :parse-boundary :unit
-        'try-parse-json $ %{} 'CodeEntry
-          :doc "|[Deprecated] Parse JSON as Result<Dynamic,String>; the payload stays Dynamic because JSON is open data. Prefer `json:parse` (Result<JsonValue, String>) or `try-decode-map-as`."
-          :code $ quote $ defn try-parse-json (source) (&try-parse-json Result source)
-          :examples $ []
-            quote $ |1 .parse-json
-            quote $ |{ .parse-json
-          :schema $ quote $ Fn String
-            -> $ Result Dynamic String
-            :open :decode
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |result-method-contract)
-              :code $ quote $ do
-                assert= true $ result:ok? $ |1 .parse-json
-                assert= true $ result:err? $ |{ .parse-json
-                assert-type (|1 .parse-json) (Result Dynamic String)
-            %{} 'TestEntry (:name |decodes-json-payload-via-result-pipeline)
-              :code $ quote $ let
-                  decode-numbers $ fn (text)
-                    hint-fn $ Fn String $ ->
-                      Result (List Number) String
-                    ->
-                      match (.parse-json text)
-                        (:ok raw)
-                          try-decode-map-as raw $ List Number
-                        (:err msg) (Result :err msg)
-                      .and-then $ fn (xs)
-                        if (empty? xs) (Result :err |empty-list) (Result :ok xs)
-                assert=
-                  Result :ok $ [] 1 2
-                  decode-numbers |[1,2]
-                assert= true $ .err? $ decode-numbers |[
-                assert= true $ .err? $ decode-numbers |[]
-                assert= true $ .err? $ decode-numbers |[1,false]
-              :tags $ #{} :core :unit
         'try-read-dir $ %{} 'CodeEntry
           :doc "|Compatibility function that lists a directory String as Result<List<String>,String>. Omit the trailing Option<Bool> for non-recursive listing, or pass Option :some true for recursion. New code should use FsPath .read-dir or .walk-dir. Native is supported; JavaScript requires a host read_dir injection. WASI supports non-recursive reads and returns E_WASM_CAPABILITY for dynamic recursive requests; core WASM does not support file effects."
           :code $ quote $ defn try-read-dir (path recursive?)
@@ -17053,23 +16940,23 @@
               :tags $ #{} :file
         'try-struct->map $ %{} 'CodeEntry
           :doc "|Checked non-throwing wire-struct extractor for `(:open :decode)` FFI boundaries. Returns `Some (Map Tag Dynamic)` for struct values (including wire structs reconstructed across C FFI) and `None` for any non-struct value so adapters can reject non-structs and decode with `decode-map-as` without `struct?` (`W_RUNTIME_TYPE_PREDICATE`)."
-          :code $ quote $ defn try-struct->map (v)
-            &struct:try-to-map v
-          :examples $ []
-            quote $ try-struct->map $ {} (:a 1)
+          :code $ quote $ defn try-struct->map (v) (&struct:try-to-map v)
+          :examples $ [] $ quote
+            try-struct->map $ {} $ :a 1
           :schema $ quote $ Fn T
-            -> $ Option (Map Tag Dynamic)
+            -> $ Option $ Map Tag Dynamic
             :generics T
             :open :decode
           :tags $ #{} :data :interop
           :tests $ [] $ %{} 'TestEntry (:name |struct-and-non-struct-contract)
             :code $ quote $ let
                 inst $ HttpHeader :name |X-Test :value |ok
-              assert= true $ .some? (try-struct->map inst)
+              assert= true $ .some? $ try-struct->map inst
               assert= None $ try-struct->map $ {} (:name |X-Test)
               assert= None $ try-struct->map |not-struct
               match (try-struct->map inst)
-                (:some m) (assert= (decode-map-as m HttpHeader) inst)
+                (:some m)
+                  assert= (decode-map-as m HttpHeader) inst
                 (:none) (assert= true false)
             :tags $ #{} :core :unit
         'try-struct-assoc $ %{} 'CodeEntry
@@ -17109,18 +16996,6 @@
               assert-type (turn-symbol |hello) Symbol
               assert= |hello $ to-string $ turn-symbol |hello
             :tags $ #{} :core :unit
-        'turn-tag $ %{} 'CodeEntry
-          :doc "|[Deprecated] internal function for converting to tag; prefer static tag literals or explicit match mapping.\nSyntax: (turn-tag value)\nParams: value (string, symbol, or tag)\nReturns: tag\nConverts string, symbol, or existing tag to tag type"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn T (-> Tag) (:generics T)
-          :tags $ #{} :builtin :deprecated :internal
-        'type-of $ %{} 'CodeEntry
-          :doc "|[Deprecated] internal function for getting type of value; prefer nominal defenum/defunion match, any:downcast, or js-value:as-*.\nSyntax: (type-of value)\nParams: value (any)\nReturns: tag representing the type\nReturns type tag like :nil, :bool, :number, :string, :list, :map, :set, :fn, etc."
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn T (-> Tag) (:generics T)
-          :tags $ #{} :builtin :deprecated :internal
         'union $ %{} 'CodeEntry (:doc "|Returns the union of all sets")
           :code $ quote $ defn union (base & xs)
             reduce xs base $ fn (acc item) (&union acc item)
@@ -17213,7 +17088,7 @@
                     let
                         index $ decode-map-as k 'Number
                       &enum:assoc x index $ f $ &enum:nth x index
-                    if (struct? x)
+                    if (&struct? x)
                       let
                           receiver x
                         if (contains? receiver k)
@@ -17221,7 +17096,7 @@
                               field $ decode-map-as k 'Tag
                             &let
                               updated $ .assoc open-receiver field $ f (&struct:get receiver field)
-                              if (struct? updated) updated $ raise "|assoc on a struct expected a struct result"
+                              if (&struct? updated) updated $ raise "|assoc on a struct expected a struct result"
                           , receiver
                       raise $ &str:concat "|Cannot update key on item: " $ to-lispy-string x
           :examples $ []
@@ -17279,11 +17154,15 @@
             %{} 'TestEntry (:name |rejects-open-non-number-indices)
               :code $ quote $ do
                 assert= |rejected $ try
-                  update (parse-cirru-edn "|[] 1") (parse-cirru-edn |:bad)
+                  update
+                    .unwrap $ &try-parse-cirru-edn Result "|[] 1"
+                    .unwrap $ &try-parse-cirru-edn Result |:bad
                     fn (x) x
                   fn (message) |rejected
                 assert= |rejected $ try
-                  update (parse-cirru-edn "|:: :entry 1") (parse-cirru-edn |:bad)
+                  update
+                    .unwrap $ &try-parse-cirru-edn Result "|:: :entry 1"
+                    .unwrap $ &try-parse-cirru-edn Result |:bad
                     fn (x) x
                   fn (message) |rejected
               :tags $ #{} :core :unit
@@ -17341,7 +17220,7 @@
             &list-match-internal path
               f $ Some data
               p0 ps
-              if (struct? data)
+              if (&struct? data)
                 raise "|update-in does not traverse Struct fields; use update with a direct field key"
                 if (nil? data)
                   raise "|update-in does not work on nil; pass {} as the root map"

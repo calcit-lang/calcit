@@ -11434,8 +11434,6 @@ fn extract_wire_parse_source(raw: &Calcit) -> Option<(bool, bool, &Calcit)> {
         _ => None,
       }
     }
-    Calcit::Proc(CalcitProc::JsonParse) => Some((true, false, &xs[1])),
-    Calcit::Proc(CalcitProc::ParseCirruEdn) => Some((false, false, &xs[1])),
     Calcit::Proc(CalcitProc::NativeTryParseJson) => Some((true, true, &xs[1])),
     Calcit::Proc(CalcitProc::NativeTryParseCirruEdn) => Some((false, true, &xs[1])),
     Calcit::Method(m, MethodKind::Invoke(_)) => match m.as_ref() {
@@ -14961,30 +14959,10 @@ mod tests {
           :code $ quote $ defn encode-gen-wrapper (w) (encode-map-as w (GenWrapper Number))
           :examples $ []
           :schema $ quote $ Fn (GenWrapper Number) (-> Dynamic) (:open :decode)
-        'decode-json-num-as-wire $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn decode-json-num-as-wire ()
-            try-decode-map-as (json-parse "|7") JsonValue
-          :examples $ []
-          :schema $ quote Dynamic
-        'decode-json-overflow $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn decode-json-overflow ()
-            try-decode-map-as (json-parse "|1e400") Number
-          :examples $ []
-          :schema $ quote Dynamic
-        'decode-rec-edn $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn decode-rec-edn ()
-            try-decode-map-as (parse-cirru-edn "|%{} :WireRec (:id 7)") WireRec
-          :examples $ []
-          :schema $ quote Dynamic
-        'decode-plain-edn $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn decode-plain-edn ()
-            try-decode-map-as (parse-cirru-edn "|{} (:id 7)") WireRec
-          :examples $ []
-          :schema $ quote $ Fn (-> (Result WireRec String))
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () (decode-plain-edn)
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> (Result WireRec String))
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
@@ -15006,10 +14984,6 @@ mod tests {
         "apply-unproved",
         "encode-wrapper",
         "encode-gen-wrapper",
-        "decode-json-num-as-wire",
-        "decode-json-overflow",
-        "decode-rec-edn",
-        "decode-plain-edn",
         "main!",
         "reload!",
       ],
@@ -15054,18 +15028,6 @@ mod tests {
       enc_fn.body[0].ty
     );
 
-    // 4. `%{} :WireRec (:id 7)` must NOT rewrite `parse-cirru-edn` to `edn:parse`, whereas `{} (:id 7)` MUST specialize cleanly.
-    let rec_dbg = format!("{:?}", module.defs["decode-rec-edn"]);
-    assert!(
-      !rec_dbg.contains("edn:parse"),
-      "record EDN literal must not specialize through edn:parse: {rec_dbg}"
-    );
-    let plain_dbg = format!("{:?}", module.defs["decode-plain-edn"]);
-    assert!(
-      plain_dbg.contains("edn:parse"),
-      "plain EDN map literal should specialize through edn:parse: {plain_dbg}"
-    );
-
     // 5. Generic enum `GenWrapper<Number>` with fixed transformed `:point Point` payload must NOT retain `Enum(GenWrapper, [Number])`.
     let TypedDefKind::Function(enc_gen_fn) = &module.defs["encode-gen-wrapper"].kind else {
       panic!("expected Function for encode-gen-wrapper");
@@ -15074,13 +15036,6 @@ mod tests {
       !matches!(enc_gen_fn.body[0].ty.as_ref(), CalcitTypeAnnotation::Enum(_, _)),
       "generic enum with fixed transformed struct payload must not retain nominal Enum(GenWrapper, ...): {:?}",
       enc_gen_fn.body[0].ty
-    );
-
-    // 6. `try-decode-map-as (json-parse \"7\") JsonValue` must NOT rewrite `json-parse` to `json:parse`.
-    let json_wire_dbg = format!("{:?}", module.defs["decode-json-num-as-wire"]);
-    assert!(
-      !json_wire_dbg.contains("json:parse"),
-      "JsonValue target must not rewrite json-parse to json:parse: {json_wire_dbg}"
     );
 
     // 7. 32 nested eligible single-use `let` callables ending in `Dynamic` must complete in bounded linear time (not 2^32).
@@ -15151,13 +15106,6 @@ mod tests {
       start.elapsed() < std::time::Duration::from_secs(2),
       "32 nested rejected speculative lets took {:?} (expected bounded non-exponential time)",
       start.elapsed()
-    );
-
-    // 8. `try-decode-map-as (json-parse \"1e400\") Number` must preserve raw `json-parse` (not rewrite to `json:parse`).
-    let json_ovf_dbg = format!("{:?}", module.defs["decode-json-overflow"]);
-    assert!(
-      !json_ovf_dbg.contains("json:parse"),
-      "overflow JSON literal 1e400 must not rewrite json-parse to json:parse: {json_ovf_dbg}"
     );
 
     // 9. 25-level shared `DataShapeGraph` DAG (`S0..S25`) must memoize acyclic nodes instead of traversing 2^25 times.

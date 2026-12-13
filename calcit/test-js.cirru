@@ -69,7 +69,7 @@
           :schema $ quote Trait
         'load-data-code $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro load-data-code (s)
-            &data-to-code $ parse-cirru-edn $ unsafe-coerce s String
+            &data-to-code $ .unwrap $ &try-parse-cirru-edn Result (unsafe-coerce s String)
           :examples $ []
           :schema $ quote $ Macro (Expr String)
             -> $ Expr Dynamic

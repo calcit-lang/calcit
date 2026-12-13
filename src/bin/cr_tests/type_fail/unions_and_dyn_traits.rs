@@ -1499,7 +1499,7 @@ defn main! ()
 
     let bad_component_wasi = bad_wasi_code.replace(
       "hint-fn $ Fn BadWorker (-> Number)\n  do (wait-ms 1)",
-      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (try-parse-cirru-edn \"|do 1\")",
+      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (&try-parse-cirru-edn Result \"|do 1\")",
     );
     let bad_component_entries = load_wasi_entries(&bad_component_wasi);
     run_check_only(&bad_component_entries).expect("bad component snippet preprocesses");
@@ -1512,8 +1512,8 @@ defn main! ()
     assert!(
       (comp_err.contains("E_WASI_COMMAND_CAPABILITY") || comp_err.contains("E_WASI_COMMAND_DEPENDENCY"))
         && !comp_err.contains("E_WASI_COMMAND_INDIRECT")
-        && comp_err.contains("try-parse-cirru-edn"),
-      "expected WASI component dependency error for try-parse-cirru-edn, got: {comp_err}"
+        && comp_err.contains("&try-parse-cirru-edn"),
+      "expected WASI component dependency error for &try-parse-cirru-edn, got: {comp_err}"
     );
   });
 }
@@ -1603,7 +1603,7 @@ defwasm-export check-all-dyn-edge-cases ()
       spread-res $ run-closed-spread
       nan-val $ &/ 0.0 0.0
       nan-eq $ &= (dyn:box nan-val ToString) (dyn:box nan-val ToString)
-      json-res $ try-parse-json |true
+      json-res $ &try-parse-json Result |true
       boxed-bool-hash $ match json-res
         (:ok raw) (&hash (assert-type raw Bool))
         (:err _) 0
@@ -1926,7 +1926,7 @@ defstruct Shape (:name String)
 defmacro wrap-comp (body)
   quasiquote $ let
       res ~body
-    if (struct? res) (&struct:matches? res Shape)
+    if (&struct? res) (&struct:matches? res Shape)
       if (list? res) (&list:first res)
         if (map? res) (&map:contains? res :a) false
 defn check-map ()
@@ -1957,7 +1957,7 @@ defn main! ()
   hint-fn $ Fn (-> Unit) (:open :reflect)
   let
       m $ {} (:a 1)
-    if (struct? m) (&struct:matches? m Shape) (&map:contains? m :a)
+    if (&struct? m) (&struct:matches? m Shape) (&map:contains? m :a)
   , &unit
 "#;
     let map_entries = load_snippet_entries(guarded_matches_on_map);
@@ -2003,7 +2003,7 @@ defn main! ()
 fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgrade() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      is-struct $ struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      is-struct $ struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
+      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  &type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
     );
 
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -2081,9 +2081,9 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
       (&[4, 1, 3, 1], "`nil?`"),
       (&[4, 1, 4, 1], "`nil?`"),
       (&[4, 1, 5, 1], "`non-nil?`"),
-      (&[4, 1, 9, 1], "`type-of`"),
-      (&[4, 1, 10, 1], "`type-of`"),
-      (&[4, 1, 11, 1], "`struct?`"),
+      (&[4, 1, 9, 1], "`&type-of`"),
+      (&[4, 1, 10, 1], "`&type-of`"),
+      (&[4, 1, 11, 1], "`&struct?`"),
     ];
     for (expected_coord, expected_name) in expected_pred_sites {
       assert!(

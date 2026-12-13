@@ -205,7 +205,7 @@
                 list? x
                 first x
               (string? x) (first x)
-              true $ Option :none
+              true None
           :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ Option Dynamic
@@ -220,8 +220,8 @@
                 n-opt $ pick-by-receiver $ [] 10 20
                 s-opt $ pick-by-receiver |hello
                 m $ {} (:a 1) (:b 2)
-              assert= (Option :some 10) n-opt
-              assert= (Option :some |h) s-opt
+              assert= (Some 10) n-opt
+              assert= (Some |h) s-opt
               assert= 15 $ match n-opt
                 (:some n) (&+ n 5)
                 (:none) 0
@@ -296,11 +296,11 @@
         'test-defstruct-defenum $ %{} 'CodeEntry
           :doc "|Smoke test for defstruct/defenum and direct enum constructors"
           :code $ quote $ defn test-defstruct-defenum ()
-            assert= :struct-def $ type-of Person
-            assert= :enum-def $ type-of Result
+            assert= :struct-def $ &type-of Person
+            assert= :enum-def $ &type-of Result
             let
                 ok $ CoherentResult :ok 1
-              assert= :enum-def $ type-of CoherentResult
+              assert= :enum-def $ &type-of CoherentResult
               assert= true $ any? (&enum:impls ok)
                 fn (impl)
                   = (impl-origin impl) (Some ResultTrait)

@@ -141,7 +141,7 @@
           :schema $ quote $ Fn (-> Unit)
         'test-anonymous-enum $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing tuple")
-            assert= :enum $ type-of $ :: :a :b
+            assert= :enum $ &type-of $ :: :a :b
             assert= (Some :a)
               nth (:: :a :b) 0
             assert= (Some :b)
@@ -169,7 +169,7 @@
             assert= (:: 0 0 1)
               update (:: 0 0 0) 2 inc
             assert= 1 $ count $ :: :none
-            assert-detect enum? $ parse-cirru-edn "|:: :none"
+            assert-detect enum? $ .unwrap $ &try-parse-cirru-edn Result "|:: :none"
             assert= false $ = (:: :t 1) (:: :t 2)
             assert= false $ = (:: :t 1) (:: :t 1 2)
             let
@@ -224,7 +224,8 @@
               [] $ [] |&call-dylib-edn |1
             assert= (parse-cirru-list "|&call-dylib-edn-fn x")
               [] $ [] |&call-dylib-edn-fn |x
-            assert= (parse-cirru-edn "|{} (:a 1) (:b ([] 3 |4 nil))")
+            assert=
+              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b ([] 3 |4 nil))"
               {} (:a 1)
                 :b $ [] 3 |4 nil
             assert= "|[] |a |b $ [] |c |d" $ trim $ format-cirru-edn
@@ -363,7 +364,7 @@
         'test-json $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing JSON")
             let
-                parsed $ json-parse "|{\"name\":\"demo\",\"items\":[1,null,true],\"meta\":{\"flag\":false}}"
+                parsed $ .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,null,true],\"meta\":{\"flag\":false}}"
               assert= (Some |demo) (get parsed :name)
               assert=
                 Some $ [] 1 nil true
@@ -371,8 +372,9 @@
               assert= (Result :ok false)
                 get-in parsed $ [] :meta :flag
             assert=
-              json-parse $ json-stringify $ {} (:status |ok)
-                :items $ [] 1 true nil
+              .unwrap $ &try-parse-json Result $ json-stringify
+                {} (:status |ok)
+                  :items $ [] 1 true nil
               {} (:status |ok)
                 :items $ [] 1 true nil
             assert= "|\"ok\"" $ json-stringify :ok
@@ -410,7 +412,7 @@
             assert= "|remove-watch! failed: listener with key `missing` not found" $ try (remove-watch! *ref-demo :missing)
               fn (error) error
             assert= 2 @*ref-demo
-            assert= :ref $ type-of *ref-demo
+            assert= :ref $ &type-of *ref-demo
             let
                 *l $ ref 1
               reset! *l 2
@@ -420,10 +422,10 @@
               assert= 1 @*defref-demo
               assert= 3 $ reset! *defref-demo 3
               assert= 3 @*defref-demo
-              assert= :ref $ type-of *defref-demo
+              assert= :ref $ &type-of *defref-demo
               swap! *local &+ 1
               assert= 2 @*local
-              assert= (type-of *local) (type-of *ref-demo)
+              assert= (&type-of *local) (&type-of *ref-demo)
             let
                 v $ ValueBox :value 1
               assert-type v ValueBox

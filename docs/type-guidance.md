@@ -767,7 +767,6 @@ let
         |count $ any:box 1
         |label $ any:box |ok
       Map String Any
-  assert= :any-box $ type-of boxed
   assert= "|(&any-box)" $ .debug boxed
   assert= false $ &= (any:box false) (any:box 0)
   match (any:downcast boxed Number)

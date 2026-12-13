@@ -134,14 +134,10 @@ const openDataBoundaries = new Set([
   "data-definition-malformed-nesting?",
   "data-definition-where-form?",
   "decode-map-as",
-  "json-parse",
-  "parse-cirru-edn",
   "parse-cirru-list",
   "try-decode-map-as",
-  "try-parse-cirru-edn",
   "try-parse-cirru-edn-as",
   "try-parse-cirru-list",
-  "try-parse-json",
   "try-struct->map",
 ]);
 const compilerSpecializedPositions = new Map([

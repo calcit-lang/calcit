@@ -278,7 +278,7 @@
             %{} 'TestEntry (:name |nominal-edn-text-contract)
               :code $ quote $ do
                 let
-                    value $ OptionFields :count (Option :none) :label $ Option :some |hello
+                    value $ OptionFields :count None :label $ Some |hello
                     wire $ format-cirru-edn value
                   assert= (Result :ok value) (try-parse-cirru-edn-as wire OptionFields)
                   assert= (Result :ok value)
@@ -435,7 +435,7 @@
             -> $ Option String
             :features :state
         'check-point-type $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn check-point-type (p) (struct? p)
+          :code $ quote $ defn check-point-type (p) (&struct? p)
           :examples $ []
           :schema $ quote $ Fn Point2D (-> Bool)
         'checked-literal-alias $ %{} 'CodeEntry (:doc |)
@@ -818,8 +818,7 @@
           :code $ quote $ fn ()
             let
                 content "|%{} :Lagopus (:name |La)"
-                data $ parse-cirru-edn content $ {}
-                  :Lagopus $ %{} Lagopus $ :name |
+                data $ parse-cirru-edn-as content Lagopus
               println |EDN: data
               assert= true $ any? (&struct:impls data)
                 fn (impl)
@@ -941,7 +940,7 @@
               assert= 20 $ :age p2
               assert= 23 $ :age p3
               assert= 23 $ :age p3
-              assert= :struct $ type-of p1
+              assert= :struct $ &type-of p1
               assert= (&struct:to-map p1)
                 {} (:name |Chen) (:age 20) (:position :mainland)
               assert= 21 $ :age $ &struct:from-map Person

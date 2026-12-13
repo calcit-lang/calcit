@@ -24,6 +24,16 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 待发布：物理移除 7 个已弃用开放 API
+
+- **物理移除 7 个已弃用开放解析与动态反射 API**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移目标）：
+  - `json-parse`、`try-parse-json`（含 `String .parse-json`）→ 改用 `json:parse`（返回封闭 `Result JsonValue String`）配合 `try-decode-map-as` / `decode-map-as`。
+  - `parse-cirru-edn`、`try-parse-cirru-edn`（含 `String .parse-cirru-edn`）→ 改用 `edn:parse`（返回封闭 `Result EdnValue String`）或编译期受检 `try-parse-cirru-edn-as` / `parse-cirru-edn-as`。
+  - `type-of` → 改用名义 `defenum` / `defunion` 的 `match`、闭合装箱 `any:downcast`，或在 `:features :js-ffi` 中使用 `js-value:as-*`。
+  - `struct?` → 改用名义 `match`；在 Native `(:open :decode)` FFI 边界中改用 `try-struct->map` 配合 `decode-map-as`。
+  - `turn-tag` → 改用静态 `Tag` 字面量、`to-tag`（显式 `String -> Tag`）、`defenum` 变体或 `EdnValue`。
+  - 注：`try` 仍保留 `:deprecated` 状态等待后续生态清零；`calcit.core` 内部实现改用 `&type-of`、`&struct?`、`&turn-tag` 私有原语，不作为公开应用 API。
+
 ## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.6`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-alpha.5` 基础上继续收紧静态核心检查并推进 Perceus WASM 覆盖，用户可见变化如下：

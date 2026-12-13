@@ -151,7 +151,7 @@
                     (:err reason)
                       Result :ok $ plain-response 400 reason
                     (:ok raw)
-                      match (try-parse-json raw)
+                      match (json:parse raw)
                         (:err reason)
                           Result :ok $ plain-response 400 reason
                         (:ok decoded)
@@ -356,7 +356,7 @@
               (:err db-err) (Result :err db-err)
               (:ok res)
                 match
-                  try-parse-json $ :rows-json res
+                  json:parse $ :rows-json res
                   (:err reason)
                     Result :err $ app.main/DbError :decode-error reason
                   (:ok parsed)
@@ -417,7 +417,7 @@
               (:err db-err) (Result :err db-err)
               (:ok res)
                 match
-                  try-parse-json $ :rows-json res
+                  json:parse $ :rows-json res
                   (:err reason)
                     Result :err $ app.main/DbError :decode-error reason
                   (:ok parsed)

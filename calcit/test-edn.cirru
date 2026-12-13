@@ -89,7 +89,7 @@
         'test-atom $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-atom () (log-title "|Testing atom to edn")
             let
-                a $ parse-cirru-edn "|atom 1"
+                a $ .unwrap $ &try-parse-cirru-edn Result "|atom 1"
               println "|Check a" a
               assert= true $ ref? a
               assert= 1 $ deref a
@@ -111,12 +111,13 @@
               ; "untyped parse output is not a nominal Person on the native runtime, decode with a type to compare"
               assert= (parse-cirru-edn-as edn-demo Person)
                 %{} Person (:name |Chen) (:age 23)
-              assert= 'a $ parse-cirru-edn "|do 'a"
+              assert= 'a $ .unwrap $ &try-parse-cirru-edn Result "|do 'a"
               assert=
                 {} $ :code $ cirru-quote (+ 1 2 3)
-                parse-cirru-edn "|{} $ :code $ quote (+ 1 2 3)"
-              assert= (:: :a 1) (parse-cirru-edn "|:: :a 1")
-              assert= :cirru-quote $ type-of $ parse-cirru "|a b"
+                .unwrap $ &try-parse-cirru-edn Result "|{} $ :code $ quote (+ 1 2 3)"
+              assert= (:: :a 1)
+                .unwrap $ &try-parse-cirru-edn Result "|:: :a 1"
+              assert= :cirru-quote $ &type-of $ parse-cirru "|a b"
               let
                   tree $ parse-cirru "|a b"
                   t0 $ &cirru-nth tree 0
@@ -148,11 +149,11 @@
               assert= "|:: 'test" $ trim $ format-cirru-edn (:: :test)
               assert= "|:: 'test :a :b" $ trim $ format-cirru-edn (:: :test :a :b)
               let
-                  enum-ok $ parse-cirru-edn "|%:: :DemoEnum :ok" $ {} (:DemoEnum DemoEnum)
+                  enum-ok $ parse-cirru-edn-as "|%:: :DemoEnum :ok" DemoEnum
                 assert= :ok $ &enum:nth enum-ok 0
                 assert= "|%:: 'DemoEnum 'ok" $ trim $ format-cirru-edn enum-ok
               let
-                  enum-err $ parse-cirru-edn "|%:: :DemoEnum :err |oops" $ {} (:DemoEnum DemoEnum)
+                  enum-err $ parse-cirru-edn-as "|%:: :DemoEnum :err |oops" DemoEnum
                 assert= :err $ &enum:nth enum-err 0
                 assert= "|%:: 'DemoEnum 'err |oops" $ trim $ format-cirru-edn enum-err
               assert= "|do \"|a b\"" $ trim $ format-cirru-edn "|a b"
@@ -163,11 +164,12 @@
           :code $ quote $ defn test-edn-comment () (log-title "|Testing edn comment")
             assert=
               [] 1 2 (; comment) 3
-              parse-cirru-edn "|[] 1 2 (; comment) 3"
+              .unwrap $ &try-parse-cirru-edn Result "|[] 1 2 (; comment) 3"
             assert=
               {} (:a 1) (:b 2) (; comment)
-              parse-cirru-edn "|{} (:a 1) (:b 2)"
-            assert= (:: :a 1) (parse-cirru-edn "|:: :a (; comment) 1")
+              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b 2)"
+            assert= (:: :a 1)
+              .unwrap $ &try-parse-cirru-edn Result "|:: :a (; comment) 1"
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-imported-type-names $ %{} 'CodeEntry (:doc |)
@@ -249,13 +251,11 @@
             let
                 value $ DemoEnum :err |oops
                 wire $ format-cirru-edn value
-                parsed $ parse-cirru-edn wire $ {} (:DemoEnum DemoEnum)
+                parsed $ parse-cirru-edn-as wire DemoEnum
               assert= value $ decode-map-as value DemoEnum
               assert= value $ decode-map-as parsed DemoEnum
               assert= true $ .err? $ try-decode-map-as (:: :err |oops) DemoEnum
-              assert= true $ .err? $ try-decode-map-as
-                parse-cirru-edn "|%:: :DemoEnum :err 42" $ {} $ :DemoEnum DemoEnum
-                , DemoEnum
+              assert= true $ .err? $ try-parse-cirru-edn-as "|%:: :DemoEnum :err 42" DemoEnum
               , &unit
             do
               assert= true $ result:ok? $ try-decode-map-as

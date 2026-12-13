@@ -276,7 +276,7 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
                 (map? x) (&map:count x)
                 (number? x) (&+ x 1)
                 (nil? x) 0
-                (&= (type-of x) :tag) 7
+                (&= (&type-of x) :tag) 7
                 true 99
           :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
             :cases

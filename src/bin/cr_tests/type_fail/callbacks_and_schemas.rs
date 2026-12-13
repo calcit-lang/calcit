@@ -618,7 +618,7 @@ fn type_fail_schema_mismatch_fixtures_report_error_code() {
 fn hint_fn_rejects_two_arguments_before_reading_either() {
   run_with_large_stack(|| {
     for (source, expected_coord) in [
-      ("type-of $ hint-fn ({} (:args ([])) (:return (quote Number))) (:: fn () 1)", None),
+      ("&type-of $ hint-fn ({} (:args ([])) (:return (quote Number))) (:: fn () 1)", None),
       ("let ((f $ fn () 1)) (hint-fn f (:: fn () 1))", Some(vec![3, 2, 1])),
     ] {
       let entries = load_snippet_entries(source);

@@ -1894,16 +1894,11 @@ mod type_query_tests {
       .into_iter()
       .map(|(descriptor, contract)| context_method(descriptor, contract))
       .collect::<Vec<_>>();
-    for (name, result) in [
-      (".parse-json", "type calcit.core/Result<dynamic, string>"),
-      (".parse-cirru-edn", "type calcit.core/Result<dynamic, string>"),
-    ] {
-      let method = methods.iter().find(|method| method.name == name).expect("parse method");
-      assert_eq!(method.status, "open");
-      assert_eq!(method.parameter_types, Some(vec![]));
-      assert_eq!(method.return_type.as_deref(), Some(result));
-      assert!(method.call_types.is_none(), "declared open types do not prove a closed call");
-      assert!(render_context_method(method).contains(&format!("() -> {result}")));
+    for retired in [".parse-json", ".parse-cirru-edn"] {
+      assert!(
+        !methods.iter().any(|method| method.name == retired),
+        "retired open parse method {retired} should be removed from String"
+      );
     }
     // Since 0.35.0 the Cirru rows are `List CirruNode` (#2556), so the result is closed.
     let rows = methods

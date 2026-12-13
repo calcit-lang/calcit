@@ -1067,7 +1067,7 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
                 r3 $ c3 4 0
               if (string? (last-text 1 ([] |first |last))) &unit $ raise |lost-recur-result-type
               if (number? (last-text 1 ([]))) &unit $ raise |lost-entry-result-type
-              println $ str (if same-fn? |T |F) |: r1 |: r2 |: r3 |: c1 |: (= (type-of chosen) :fn)
+              println $ str (if same-fn? |T |F) |: r1 |: r2 |: r3 |: c1 |: (= (&type-of chosen) :fn)
               , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)

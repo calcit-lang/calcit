@@ -551,8 +551,8 @@ pub(super) fn legacy_migration_advisory_for_core_name(
         ))
       }
     }
-    "type-of" | "data-view" | "bool?" | "number?" | "string?" | "tag?" | "symbol?" | "list?" | "map?" | "set?" | "fn?" | "struct?" | "enum?"
-    | "tuple?" | "buffer?" | "buf-list?" | "ref?" | "struct-def?" | "enum-def?" => {
+    "type-of" | "&type-of" | "data-view" | "bool?" | "number?" | "string?" | "tag?" | "symbol?" | "list?" | "map?" | "set?" | "fn?"
+    | "struct?" | "&struct?" | "enum?" | "tuple?" | "buffer?" | "buf-list?" | "ref?" | "struct-def?" | "enum-def?" => {
       if allow_runtime_predicate_warning {
         Some((
           crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,

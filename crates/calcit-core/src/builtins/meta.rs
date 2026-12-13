@@ -510,34 +510,6 @@ pub fn format_cirru_one_liner(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
-pub fn parse_cirru_edn(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  match xs.first() {
-    Some(Calcit::Str(s)) => match cirru_edn::parse(s) {
-      Ok(nodes) => match xs.get(1) {
-        Some(options) => Ok(edn::edn_to_calcit(&nodes, options)),
-        None => Ok(edn::edn_to_calcit(&nodes, &Calcit::Nil)),
-      },
-      Err(e) => CalcitErr::err_str(CalcitErrKind::Syntax, format!("parse-cirru-edn failed:\n{e}")),
-    },
-    Some(a) => {
-      let msg = format!(
-        "parse-cirru-edn requires a string, but received: {}",
-        type_of(std::slice::from_ref(a))?.lisp_str()
-      );
-      let hint = format_proc_examples_hint(&CalcitProc::ParseCirruEdn).unwrap_or_default();
-      CalcitErr::err_str_with_hint(CalcitErrKind::Type, msg, hint)
-    }
-    None => {
-      let hint = format_proc_examples_hint(&CalcitProc::ParseCirruEdn).unwrap_or_default();
-      CalcitErr::err_str_with_hint(
-        CalcitErrKind::Arity,
-        "parse-cirru-edn requires 1 argument, but received none".to_string(),
-        hint,
-      )
-    }
-  }
-}
-
 pub fn format_cirru_edn(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   match xs.first() {
     Some(a) => {
@@ -3379,18 +3351,6 @@ mod tests {
       );
       assert!(error.msg.contains("line 1, column 1"), "missing source location: {}", error.msg);
     }
-  }
-
-  #[test]
-  fn cirru_edn_parse_errors_keep_parser_context_in_the_error_value() {
-    let error = parse_cirru_edn(&[Calcit::new_str(")")]).expect_err("invalid Cirru EDN must fail");
-    assert!(error.msg.contains("parse-cirru-edn failed"));
-    assert!(
-      error.msg.contains("Unexpected closing parenthesis"),
-      "missing parser detail: {}",
-      error.msg
-    );
-    assert!(error.msg.contains("line 1, column 1"), "missing source location: {}", error.msg);
   }
 
   #[test]

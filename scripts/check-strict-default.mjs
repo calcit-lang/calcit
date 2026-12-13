@@ -51,7 +51,7 @@ for (const [label, source, diagnostic] of [
   ["wrapped body schema", "fn (value) (hint-fn (:: 'Fn ({} (:args ([] 'String)) (:return 'String)))) value", /hint-fn expects a function type/],
   ["callback wrapper", "hint-fn ({} (:args ([])) (:return 'Number)) (:: fn () 1)", /E_LEGACY_HINT_FN_TARGET.*inside the body of the function it describes/],
   ["local target", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number))) (f)", /E_LEGACY_HINT_FN_TARGET.*`hint-fn f schema` was removed in 0\.32\.0/],
-  ["numeric local target", "let ((f 7)) (hint-fn f ({} (:args ([])) (:return 'Number))) (type-of f)", /E_LEGACY_HINT_FN_TARGET/],
+  ["numeric local target", "let ((f 7)) (hint-fn f ({} (:args ([])) (:return 'Number))) (&type-of f)", /E_LEGACY_HINT_FN_TARGET/],
 ]) {
   const invalid = run(["eval", source]);
   expectStatus(invalid, 1, label);
@@ -712,7 +712,7 @@ if (!resultMethod.stdout.split("\n").some((line) => line.trim().endsWith(": (%::
 
 const genericEnumCallback = run(["eval", `let
     error $ assert-type (Result :err |oops) (Result Number String)
-  assert-type (error .map-err turn-tag) $ Result Number Tag`]);
+  assert-type (error .map-err to-tag) $ Result Number Tag`]);
 expectStatus(genericEnumCallback, 0, "first-class generic callback in an enum method");
 assert.match(genericEnumCallback.stdout, /:err :oops/);
 

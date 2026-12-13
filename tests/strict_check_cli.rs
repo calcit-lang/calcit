@@ -2901,7 +2901,10 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     ("&= (&{} :a 0) (&{} :a false)", "E_WASM_NIL_TYPE_EVIDENCE"),
-    ("&= (json-parse \"|[1,2]\") ([] 1 2)", "E_WASM_NIL_TYPE_EVIDENCE"),
+    (
+      "&= (.unwrap (&try-parse-json Result \"|[1,2]\")) ([] 1 2)",
+      "E_WASM_NIL_TYPE_EVIDENCE",
+    ),
     (
       "let ((d $ assert-type (&{} :a 1) Dynamic)) (&= d (&{} :a :b))",
       "E_WASM_NIL_TYPE_EVIDENCE",
@@ -2911,7 +2914,7 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     (
-      "let ((d $ json-parse \"|[\\\"some\\\",0]\")) (&= d (Some 0))",
+      "let ((d $ .unwrap (&try-parse-json Result \"|[\\\"some\\\",0]\"))) (&= d (Some 0))",
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     (
@@ -3995,7 +3998,7 @@ fn wasm_try_parse_json_rejects_an_unproven_result_prototype() {
   edit_definition(
     &snapshot,
     "check-prototype",
-    "quote $ defwasm-export check-prototype () (if (.ok? (&try-parse-json (json-parse |1) |1)) 1 0)",
+    "quote $ defwasm-export check-prototype () (if (.ok? (&try-parse-json (.unwrap (&try-parse-json Result |1)) |1)) 1 0)",
     false,
   );
   edit_schema(&snapshot, "check-prototype", "Number");
@@ -4097,17 +4100,17 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
     ),
     (
       "check-json-non-string-traps",
-      "quote $ defwasm-export check-json-non-string-traps () (if (.err? (&try-parse-json Result (json-parse |1))) 1 0)",
+      "quote $ defwasm-export check-json-non-string-traps () (if (.err? (&try-parse-json Result (.unwrap (&try-parse-json Result |1)))) 1 0)",
     ),
     (
       "check-boxed-scalar-eq",
       concat!(
         "quote $ defwasm-export check-boxed-scalar-eq ()\n",
         "  let\n",
-        "      b $ assert-type (json-parse \"|false\") Bool\n",
-        "      n $ assert-type (json-parse \"|null\") Bool\n",
-        "      nilv $ assert-type (json-parse \"|null\") Nil\n",
-        "      z $ assert-type (json-parse \"|0\") Number\n",
+        "      b $ assert-type (.unwrap (&try-parse-json Result \"|false\")) Bool\n",
+        "      n $ assert-type (.unwrap (&try-parse-json Result \"|null\")) Bool\n",
+        "      nilv $ assert-type (.unwrap (&try-parse-json Result \"|null\")) Nil\n",
+        "      z $ assert-type (.unwrap (&try-parse-json Result \"|0\")) Number\n",
         "    if (and (&= b false) (not (&= n false)) (&= nilv nil) (&= z 0)) 1 0",
       ),
     ),
@@ -4115,14 +4118,14 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       "check-foldl-compare-false",
       concat!(
         "quote $ defwasm-export check-foldl-compare-false ()\n",
-        "  if (foldl-compare ([] 1 2) 0 (fn (_a _b) (assert-type (json-parse \"|false\") Bool))) 1 0",
+        "  if (foldl-compare ([] 1 2) 0 (fn (_a _b) (assert-type (.unwrap (&try-parse-json Result \"|false\")) Bool))) 1 0",
       ),
     ),
     (
       "check-foldl-compare-true",
       concat!(
         "quote $ defwasm-export check-foldl-compare-true ()\n",
-        "  if (foldl-compare ([] 1 2) 0 (fn (_a _b) (assert-type (json-parse \"|true\") Bool))) 1 0",
+        "  if (foldl-compare ([] 1 2) 0 (fn (_a _b) (assert-type (.unwrap (&try-parse-json Result \"|true\")) Bool))) 1 0",
       ),
     ),
     (
@@ -4130,8 +4133,8 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       concat!(
         "quote $ defwasm-export check-dynamic-decode ()\n",
         "  let\n",
-        "      d $ decode-map-as (json-parse \"|{\\\"payload\\\":false,\\\"empty\\\":null,\\\"n\\\":16392}\") DynBox\n",
-        "    if (and (= (type-of (:payload d)) :bool) (= (type-of (:empty d)) :nil) (= (type-of (:n d)) :number) (= (assert-type (:payload d) Bool) false) (= (assert-type (:n d) Number) 16392)) 1 0",
+        "      d $ decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"payload\\\":false,\\\"empty\\\":null,\\\"n\\\":16392}\")) DynBox\n",
+        "    if (and (= (&type-of (:payload d)) :bool) (= (&type-of (:empty d)) :nil) (= (&type-of (:n d)) :number) (= (assert-type (:payload d) Bool) false) (= (assert-type (:n d) Number) 16392)) 1 0",
       ),
     ),
     (
@@ -4139,11 +4142,11 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       concat!(
         "quote $ defwasm-export check-strict-nil-bool-json-decode ()\n",
         "  let\n",
-        "      err-nil $ try-decode-map-as (json-parse \"|{\\\"v\\\":0}\") NilBox\n",
-        "      ok-nil $ try-decode-map-as (json-parse \"|{\\\"v\\\":null}\") NilBox\n",
-        "      err-bool0 $ try-decode-map-as (json-parse \"|{\\\"b\\\":0}\") BoolBox\n",
-        "      err-bool1 $ try-decode-map-as (json-parse \"|{\\\"b\\\":1}\") BoolBox\n",
-        "      ok-bool $ try-decode-map-as (json-parse \"|{\\\"b\\\":false}\") BoolBox\n",
+        "      err-nil $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"v\\\":0}\")) NilBox\n",
+        "      ok-nil $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"v\\\":null}\")) NilBox\n",
+        "      err-bool0 $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"b\\\":0}\")) BoolBox\n",
+        "      err-bool1 $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"b\\\":1}\")) BoolBox\n",
+        "      ok-bool $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"b\\\":false}\")) BoolBox\n",
         "    if (and (.err? err-nil) (.ok? ok-nil) (.err? err-bool0) (.err? err-bool1) (.ok? ok-bool)) 1 0",
       ),
     ),
@@ -4151,7 +4154,7 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       "check-dup-key-flat-json",
       concat!(
         "quote $ defwasm-export check-dup-key-flat-json ()\n",
-        "  match (try-parse-json (big-json))\n",
+        "  match (&try-parse-json Result (big-json))\n",
         "    (:err _e) 0\n",
         "    (:ok v)\n",
         "      let\n",
@@ -4163,7 +4166,7 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       "check-json-oom",
       concat!(
         "quote $ defwasm-export check-json-oom ()\n",
-        "  if (.err? (try-parse-json (oom-json))) 1 0",
+        "  if (.err? (&try-parse-json Result (oom-json))) 1 0",
       ),
     ),
     (
@@ -4171,15 +4174,15 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       concat!(
         "quote $ defwasm-export check-boxed-json-numbers ()\n",
         "  let\n",
-        "      _b1 $ json-parse \"|999\"\n",
-        "      _b2 $ json-parse \"|999\"\n",
-        "      s-err $ try-decode-map-as (json-parse \"|{\\\"s\\\":16392}\") StrBox\n",
+        "      _b1 $ .unwrap (&try-parse-json Result \"|999\")\n",
+        "      _b2 $ .unwrap (&try-parse-json Result \"|999\")\n",
+        "      s-err $ try-decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"s\\\":16392}\")) StrBox\n",
         "      raw-ok $ loop ((n 16384) (ok true))\n",
         "        if (> n 16600) ok\n",
         "          let\n",
         "              next-ok $ and ok (= (json-stringify n) (str n)) (not (= n (&+ n 16)))\n",
         "            recur (&+ n 1) next-ok\n",
-        "    if (and (= (type-of (json-parse \"|16392\")) :number) (= (:n (decode-map-as (json-parse \"|{\\\"n\\\":16392}\") NumBox)) 16392) (.err? s-err) raw-ok) 1 0",
+        "    if (and (= (&type-of (.unwrap (&try-parse-json Result \"|16392\"))) :number) (= (:n (decode-map-as (.unwrap (&try-parse-json Result \"|{\\\"n\\\":16392}\")) NumBox)) 16392) (.err? s-err) raw-ok) 1 0",
       ),
     ),
     (
@@ -4189,9 +4192,9 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
         "  let\n",
         "      one $ map ([] (encode-map-as (PairBox :name |a :count 1) PairBox)) (fn (row) (json-stringify row))\n",
         "      two $ map ([] (encode-map-as (PairBox :name |a :count 1) PairBox) (encode-map-as (PairBox :name |b :count 2) PairBox)) (fn (row) (json-stringify row))\n",
-        "      d1 $ decode-map-as (json-parse (&list:nth one 0)) PairBox\n",
-        "      d2 $ decode-map-as (json-parse (&list:nth two 1)) PairBox\n",
-        "    if (and (.ok? (try-parse-json \"|{\\\"\\\":1}\")) (= 7) (= (count one) 1) (= (count two) 2) (= (:name d1) |a) (= (:count d1) 1) (= (:name d2) |b) (= (:count d2) 2)) 1 0",
+        "      d1 $ decode-map-as (.unwrap (&try-parse-json Result (&list:nth one 0))) PairBox\n",
+        "      d2 $ decode-map-as (.unwrap (&try-parse-json Result (&list:nth two 1))) PairBox\n",
+        "    if (and (.ok? (&try-parse-json Result \"|{\\\"\\\":1}\")) (= 7) (= (count one) 1) (= (count two) 2) (= (:name d1) |a) (= (:count d1) 1) (= (:name d2) |b) (= (:count d2) 2)) 1 0",
       ),
     ),
     (
@@ -4199,9 +4202,9 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       concat!(
         "quote $ defwasm-export check-not-zero-and-boxed ()\n",
         "  let\n",
-        "      bf $ assert-type (json-parse \"|false\") Bool\n",
-        "      bt $ assert-type (json-parse \"|true\") Bool\n",
-        "      nz $ assert-type (json-parse \"|0\") Number\n",
+        "      bf $ assert-type (.unwrap (&try-parse-json Result \"|false\")) Bool\n",
+        "      bt $ assert-type (.unwrap (&try-parse-json Result \"|true\")) Bool\n",
+        "      nz $ assert-type (.unwrap (&try-parse-json Result \"|0\")) Number\n",
         "    if (and (= (not false) true) (= (not true) false) (= (not bf) true) (= (not bt) false) (not (if bf true false)) (if bt true false) (= nz 0) (number? nz)) 1 0",
       ),
     ),
@@ -4210,7 +4213,7 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
       concat!(
         "quote $ defwasm-export check-midpoint-scratch-oom ()\n",
         "  loop ()\n",
-        "    match (try-parse-json \"|0.1234567890123456789012345\")\n",
+        "    match (&try-parse-json Result \"|0.1234567890123456789012345\")\n",
         "      (:err _e) 1\n",
         "      (:ok _v) (recur)",
       ),
@@ -8267,17 +8270,17 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
       :defs $ {{}}
         'open-wire-reader $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn open-wire-reader (raw)
-            parse-cirru-edn raw
+            &try-parse-cirru-edn Result raw
           :schema $ quote $ Fn String (-> Dynamic) (:open :decode)
         'bad-json $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-json (raw)
             let
-                _parsed $ json-parse raw
+                _parsed $ &try-parse-json Result raw
               , 0
           :schema $ quote $ Fn String (-> Number)
         'bad-try-edn $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-try-edn (raw)
-            match (try-parse-cirru-edn raw)
+            match (&try-parse-cirru-edn Result raw)
               (:ok _v) 1
               (:err _e) 0
           :schema $ quote $ Fn String (-> Number)
@@ -8298,7 +8301,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
         'ok-isolated-open $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn ok-isolated-open (raw)
             let
-                _parsed $ json-parse raw
+                _parsed $ &try-parse-json Result raw
               , 1
           :schema $ quote $ Fn String (-> Number) (:open :decode)
         'main! $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
@@ -8497,7 +8500,49 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
     );
   }
 
-  // 3. `analyze weak-types --only deprecated-call` surfaces all 7 `:deprecated` 0.62 APIs including `try` syntax.
+  // 3. Stage 3.2: the 7 previously deprecated open APIs are physically removed and report E_REMOVED_CORE_FUNCTION.
+  for (name, call_expr, expected_hint) in [
+    ("json-parse", "json-parse \"|1\"", "json:parse"),
+    ("try-parse-json", "try-parse-json \"|1\"", "json:parse"),
+    ("parse-cirru-edn", "parse-cirru-edn \"|1\"", "edn:parse"),
+    ("try-parse-cirru-edn", "try-parse-cirru-edn \"|1\"", "edn:parse"),
+    ("type-of", "type-of 1", "any:downcast"),
+    ("struct?", "struct? 1", "try-struct->map"),
+    ("turn-tag", "turn-tag |ok", "to-tag"),
+  ] {
+    fs::write(
+      &snapshot,
+      format!(
+        r#"
+{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {{}} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {{}}
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let ((_v $ {call_expr}))
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+"#
+      ),
+    )
+    .expect("write retired stage 3.2 snapshot");
+    let res = run_calcit(&snapshot, &["--check-only"]);
+    assert!(!res.status.success(), "retired Stage 3.2 API `{name}` must fail check-only");
+    let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
+    assert!(
+      out.contains("E_REMOVED_CORE_FUNCTION") && out.contains(expected_hint),
+      "retired `{name}`: expected E_REMOVED_CORE_FUNCTION + `{expected_hint}`:\n{out}"
+    );
+  }
+
+  // 4. `analyze weak-types --only deprecated-call` still surfaces `try` syntax.
   fs::write(
     &snapshot,
     r#"
@@ -8514,13 +8559,7 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
         |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             let
-                _a $ json-parse "|1"
-                _b $ try-parse-json "|1"
-                _c $ parse-cirru-edn "|1"
-                _d $ try-parse-cirru-edn "|1"
                 _e $ try 1 (fn (_err) 0)
-                _f $ type-of 1
-                _g $ turn-tag :ok
               , &unit
           :schema $ quote $ Fn (-> Unit)
 "#,
@@ -8533,18 +8572,8 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
   assert_success(&audit, "analyze deprecated-call");
   let report: serde_json::Value = serde_json::from_slice(&audit.stdout).expect("parse deprecated-call json");
   let json_text = report.to_string();
-  for expected in [
-    "calcit.core/json-parse",
-    "calcit.core/try-parse-json",
-    "calcit.core/parse-cirru-edn",
-    "calcit.core/try-parse-cirru-edn",
-    "calcit.core/try",
-    "calcit.core/type-of",
-    "calcit.core/turn-tag",
-  ] {
-    assert!(
-      json_text.contains(&format!("\"{expected}\"")),
-      "expected deprecated API `{expected}` in report: {json_text}"
-    );
-  }
+  assert!(
+    json_text.contains("\"calcit.core/try\""),
+    "expected deprecated API `calcit.core/try` in report: {json_text}"
+  );
 }

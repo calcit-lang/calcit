@@ -4,7 +4,7 @@
   :package |app
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
-      :feature-policy $ {} (:dynamic :allow)
+      :feature-policy $ {} $ :dynamic :allow
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'app.main
@@ -394,7 +394,7 @@
                 advance-number $ assert-type (indexed-value 2) Dynamic
             %{} 'TestEntry (:name |option-roundtrip)
               :code $ quote $ assert= 1
-                advance-number $ .unwrap $ Option :some (indexed-value 2)
+                advance-number $ .unwrap $ Some (indexed-value 2)
             %{} 'TestEntry (:name |map-roundtrip)
               :code $ quote $ assert= 1
                 advance-number $ .unwrap $ get
@@ -403,7 +403,7 @@
             %{} 'TestEntry (:name |match-joins-boxed-and-raw)
               :code $ quote $ assert= 1
                 advance-number $ match
-                  Option :some $ indexed-value 2
+                  Some $ indexed-value 2
                   (:some x) x
                   (:none) -2
             %{} 'TestEntry (:name |heterogeneous-map-roundtrip)
@@ -490,12 +490,12 @@
                 a $
                   fn (x)
                     hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
-                    type-of x
+                    &type-of x
                   &list:nth (&list:nth rows 0) 0
                 b $
                   fn (x)
                     hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
-                    type-of x
+                    &type-of x
                   &list:nth (&list:nth rows 1) 0
               assert= (#{} :nil :tag) (#{} a b)
         'make-score $ %{} 'CodeEntry (:doc |)
@@ -790,6 +790,74 @@
                 &enum:params $ :: :choices false true
               assert= ([] |first |next)
                 &enum:params $ :: :words |first |next
+        'probe-nested-paths $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe-nested-paths ()
+            let
+                tree $ {}
+                  :meta $ {} (:nil nil) (:false false) (:zero 0) (:empty |)
+                  :items $ [] (:: :leaf 10)
+                    {} (:flag true) (:count 2)
+                  :pair $ Change :assoc :age 11
+                open-empty $ []
+              assert= (Some false)
+                &get-in tree $ [] :meta :false
+              assert= (Some 0)
+                &get-in tree $ [] :meta :zero
+              assert= None $ &get-in tree $ [] :meta :nil
+              assert= None $ &get-in tree $ [] :meta :missing
+              assert= (Some 10)
+                &get-in tree $ [] :items 0 1
+              assert= (Some 11)
+                &get-in tree $ [] :pair 2
+              assert= (Some tree) (&get-in tree open-empty)
+              assert= None $ &get-in nil open-empty
+              assert= false $ .ok? $ get-in tree ([] :meta :nil)
+              assert= true $ .ok? $ get-in tree ([] :meta :false)
+              assert= true $ .ok? $ get-in tree ([] :meta :zero)
+              assert= (Result :ok 2)
+                get-in tree $ [] :items 1 :count
+              assert= 0 $ .unwrap-or
+                get-in tree $ [] :meta :zero 0
+                , 0
+              assert=
+                Result :err $ PathError :missing
+                get-in tree $ [] :missing :deep
+              assert= true $ contains-in? tree $ [] :meta :nil
+              assert= true $ contains-in? tree $ [] :meta :false
+              assert= true $ contains-in? tree $ [] :meta :zero
+              assert= false $ contains-in? tree $ [] :meta :missing
+              assert= true $ contains-in? tree $ [] :items 0 1
+              assert= false $ contains-in? tree $ [] :items 9
+              assert= true $ contains-in? tree $ [] :pair 2
+              assert= false $ contains-in? tree $ [] :pair 3
+              assert= true $ contains-in? tree open-empty
+              assert=
+                {} $ :a 1
+                dissoc-in
+                  {} $ :a 1
+                  [] :missing :nested
+              assert=
+                {} $ :a $ [] 1 3
+                dissoc-in
+                  {} $ :a $ [] 1 2 3
+                  [] :a 1
+              assert=
+                {} $ :a $ {} (:b 3)
+                update-in
+                  {} $ :a $ {} (:b 1)
+                  [] :a :b
+                  fn (current)
+                    &+ (.unwrap current) 2
+              assert=
+                {} $ :profile $ {} (:visits 1)
+                update-in ({}) ([] :profile :visits)
+                  fn (current)
+                    if (.none? current) 1 0
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |portable-nested-path-ops)
+            :code $ quote $ probe-nested-paths
         'rebind-false $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn rebind-false (v go?)
             if go? (recur false false) v
@@ -799,7 +867,7 @@
           :code $ quote $ defn rebound-head-kind (e step?)
             if step?
               recur (:: false 1) false
-              type-of $ &enum:nth e 0
+              &type-of $ &enum:nth e 0
           :examples $ []
           :schema $ quote $ Fn AnyEnum Bool (-> Tag) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |named-loop-keeps-rebound-type)
@@ -820,7 +888,7 @@
           :schema $ quote $ Fn (List Dynamic) Bool (-> Dynamic) (:open :reflect)
         'rest-head-kind $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn rest-head-kind (e & xs)
-            type-of $ &enum:nth e 0
+            &type-of $ &enum:nth e 0
           :examples $ []
           :schema $ quote $ Fn AnyEnum (& Number) (-> Tag) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |nominal-with-rest)
@@ -883,7 +951,7 @@
         'scalar-change? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn scalar-change? (x)
             let
-                kind $ type-of x
+                kind $ &type-of x
               or (= kind :number) (= kind :bool)
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:open :reflect)
@@ -908,7 +976,7 @@
               :code $ quote $ assert= false (returns-tag-after-swap?)
             %{} 'TestEntry (:name |reflects-rebound-head-inside-loop)
               :code $ quote $ assert= :bool
-                (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (type-of (&enum:nth e 0))))
+                (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (&type-of (&enum:nth e 0))))
                   Pair :pair true false
                   , true
         'switch-list $ %{} 'CodeEntry (:doc |)
@@ -998,53 +1066,5 @@
               []
                 zero-after-step? (:: :start 0) false
                 zero-after-step? (:: :start 0) true
-        'probe-nested-paths $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn probe-nested-paths ()
-            let
-                tree $ {}
-                  :meta $ {} (:nil nil) (:false false) (:zero 0) (:empty |)
-                  :items $ [] (:: :leaf 10) ({} (:flag true) (:count 2))
-                  :pair $ Change :assoc :age 11
-                open-empty $ []
-              assert= (Some false) (&get-in tree ([] :meta :false))
-              assert= (Some 0) (&get-in tree ([] :meta :zero))
-              assert= None (&get-in tree ([] :meta :nil))
-              assert= None (&get-in tree ([] :meta :missing))
-              assert= (Some 10) (&get-in tree ([] :items 0 1))
-              assert= (Some 11) (&get-in tree ([] :pair 2))
-              assert= (Some tree) (&get-in tree open-empty)
-              assert= None (&get-in nil open-empty)
-              assert= false $ .ok? $ get-in tree ([] :meta :nil)
-              assert= true $ .ok? $ get-in tree ([] :meta :false)
-              assert= true $ .ok? $ get-in tree ([] :meta :zero)
-              assert= (Result :ok 2) $ get-in tree ([] :items 1 :count)
-              assert= 0 $ .unwrap-or (get-in tree ([] :meta :zero 0)) 0
-              assert= (Result :err (PathError :missing)) (get-in tree ([] :missing :deep))
-              assert= true $ contains-in? tree ([] :meta :nil)
-              assert= true $ contains-in? tree ([] :meta :false)
-              assert= true $ contains-in? tree ([] :meta :zero)
-              assert= false $ contains-in? tree ([] :meta :missing)
-              assert= true $ contains-in? tree ([] :items 0 1)
-              assert= false $ contains-in? tree ([] :items 9)
-              assert= true $ contains-in? tree ([] :pair 2)
-              assert= false $ contains-in? tree ([] :pair 3)
-              assert= true $ contains-in? tree open-empty
-              assert=
-                {} (:a 1)
-                dissoc-in ({} (:a 1)) ([] :missing :nested)
-              assert=
-                {} (:a $ [] 1 3)
-                dissoc-in ({} (:a $ [] 1 2 3)) ([] :a 1)
-              assert=
-                {} (:a $ {} (:b 3))
-                update-in ({} (:a $ {} (:b 1))) ([] :a :b) $ fn (current) (&+ (.unwrap current) 2)
-              assert=
-                {} (:profile $ {} (:visits 1))
-                update-in ({}) ([] :profile :visits) $ fn (current) (if (.none? current) 1 0)
-              , &unit
-          :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:open :reflect)
-          :tests $ [] $ %{} 'TestEntry (:name |portable-nested-path-ops)
-            :code $ quote $ probe-nested-paths
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)

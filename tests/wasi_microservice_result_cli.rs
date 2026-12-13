@@ -497,7 +497,7 @@ async fn wasi_http_db_handler_let_try_end_to_end() {
       "        let\n",
       "            res $ let?\n",
       "                raw $ map-http-err (extract-body-text body) 400\n",
-      "                decoded $ map-http-err (try-parse-json raw) 400\n",
+      "                decoded $ map-http-err (json:parse raw) 400\n",
       "                payload $ map-http-err (try-decode-map-as decoded app.main/CreateItemPayload) 400\n",
       "                _ $ if (.blank? (:name payload)) (Result :err (plain-response 400 |empty-name)) (Result :ok true)\n",
       "                exec-res $ map-db-err $ sql-exec \"|INSERT INTO items (name) VALUES (?)\" ([] (DbParam :text-value (:name payload)))\n",

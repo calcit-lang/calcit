@@ -393,7 +393,7 @@ fn core_api_028_preset_composes_nested_leaf_renames_and_is_idempotent() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ defn api-alias-summary (xs)\n  api-summary-label $ to-string $ turn-tag $ to-string $ turn-symbol $ &str:concat |n $ to-string $ &list:count $ &list:append xs 3",
+      "quote $ defn api-alias-summary (xs)\n  api-summary-label $ to-string $ &turn-tag $ to-string $ turn-symbol $ &str:concat |n $ to-string $ &list:count $ &list:append xs 3",
     ],
     vec![
       "edit",
@@ -692,7 +692,7 @@ fn core_api_preset_labels_attached_regions_by_contributing_rule() {
         "--input-format",
         "cirru",
         "--code",
-        "quote $ assert= :a $ turn-tag |a",
+        "quote $ assert= :a $ &turn-tag |a",
       ],
     ),
     "attach labelled test",

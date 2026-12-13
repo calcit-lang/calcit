@@ -124,7 +124,7 @@ try {
     assert.equal(tests.length, 2, `${name} must retain both deep success and rejection tests`);
     return tests.map(test => test.code);
   });
-  for (const name of ["try-parse-json", "try-parse-cirru", "try-parse-cirru-edn", "try-parse-cirru-list", "parse-float"]) {
+  for (const name of ["try-parse-cirru", "try-parse-cirru-list", "parse-float"]) {
     const target = `calcit.core/${name}`;
     run("test", target, "--require-match");
     const response = JSON.parse(run("query", "def", target, "--format", "json"));

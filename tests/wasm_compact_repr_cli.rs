@@ -1183,9 +1183,9 @@ fn boxed_json_parse_proc_and_bool_unboxing_paths() {
         'verify-json-proc $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export verify-json-proc ()
             let
-                x $ json-parse "|false"
+                x $ .unwrap (&try-parse-json Result "|false")
                 c1 $ if (bool? x) (if (assert-type x Bool) 1 2) 3
-                xs $ assert-type (json-parse "|[false,true]") (List Bool)
+                xs $ assert-type (.unwrap (&try-parse-json Result "|[false,true]")) (List Bool)
                 mapped $ map xs flag->num
                 opt-b $ if (bool? x) (Some (assert-type x Bool)) None
                 matched $ match opt-b
@@ -1517,7 +1517,7 @@ fn runtime_struct_store_field_unboxes_boxed_json_bool() {
         'verify-rt-bool-store $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export verify-rt-bool-store ()
             let
-                xs $ assert-type (json-parse "|[false,true]") (List Bool)
+                xs $ assert-type (.unwrap (&try-parse-json Result "|[false,true]")) (List Bool)
                 b-true $ BoolFlag :flag true
                 b-false $ BoolFlag :flag false
                 nf $ NumFlag :flag 7
@@ -2986,14 +2986,14 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
         'parsed-json-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export parsed-json-map ()
             let
-                parsed $ json-parse "|{\"a\":1}"
+                parsed $ .unwrap (&try-parse-json Result "|{\"a\":1}")
               &buf-list:push (&buf-list:new) parsed
           :examples $ []
           :schema $ quote $ Fn (-> BufList)
         'promote-boxed-json-bool-hof $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export promote-boxed-json-bool-hof ()
             let
-                raw $ json-parse "|[true,false]"
+                raw $ .unwrap (&try-parse-json Result "|[true,false]")
                 typed-xs $ assert-type raw (List Bool)
                 mapped $ map typed-xs (fn (x) x)
                 direct $ [] (&list:nth typed-xs 0)

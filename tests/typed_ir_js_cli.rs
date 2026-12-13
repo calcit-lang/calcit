@@ -2497,7 +2497,7 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
           :schema $ quote StructDef
         'decode-wire-row $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-wire-row (raw-json)
-            match (.parse-json raw-json)
+            match (json:parse raw-json)
               (:ok payload) (try-decode-map-as payload WireRow)
               (:err msg) (Result :err msg)
           :examples $ []
@@ -2786,7 +2786,7 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 r-bare-err $ result:err? (try-decode-map-as 7 (Ref Number))
                 u-str $ encode-map-as (assert-type |ready StatusOrStr) StatusOrStr
                 u-ok-str $ encode-map-as (assert-type (MapRowStr :x |ok) RowStrOrMap) RowStrOrMap
-                plain-edn-map $ try-decode-map-as (parse-cirru-edn "|{{}} (:id 7)") WireRec
+                plain-edn-map $ match (edn:parse "|{{}} (:id 7)") ((:ok v) (try-decode-map-as v WireRec)) ((:err e) (Result :err e))
                 c-paren-dollar $ parse-cirru-list "|outer (a $ b)"
                 c-indent4 $ parse-cirru-list "|a\n    b"
                 c-bad-q $ result:err? $ try-parse-cirru-list (str "|a " (char-from-code 34) (char-from-code 92) |q (char-from-code 34))
