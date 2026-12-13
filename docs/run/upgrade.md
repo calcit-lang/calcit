@@ -24,15 +24,18 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 待发布：Union Option 裸 `nil` 解码、JS 封闭线协议严格校验与 Perceus 默认 WASM/WASI 后端
+## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 
-- 含 `Option T` 成员的 `defunion` 在 `try-decode-map-as` / `decode-map-as` 下将裸 `nil` 与封闭线协议空值（`EdnValue :nil`、`JsonValue :null`）统一解码为 `None`，Native 与 JS 行为一致，同时不会把普通标量隐式包装进 `Option`。
-- JS 端封闭线协议解码对齐 Native 的严格校验：拒绝归一化后键冲突的 `EdnValue :map` / `JsonValue :object`、重复元素的 `EdnValue :set` 及载荷类型或变体元数不合法的畸形宿主 wire 对象；编译期同步拦截经 `deftype` 别名隐藏的嵌套 `Option<Option<T>>` 解码目标（`E_DECODER_DERIVE`）。
-- `calcit wasm` 与 `calcit wasi` 默认切换为 Perceus RC 后端（支持闭包、无环 `Ref<T>`、WASI 0.3.1 Command / Realtime、WASI HTTP 0.2.12 流式与 DB/Upstream 组合、Preview 1 `--boundary native` 文件/环境/参数及异步 Component 导入导出）；`--perceus` 保留为兼容别名，过渡期可通过 `--legacy-wasm` 或 `CALCIT_LEGACY_WASM=1` 临时回退至旧版后端。
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.6`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-alpha.5` 基础上继续收紧静态核心检查并推进 Perceus WASM 覆盖，用户可见变化如下：
+
+1. **静态效果边界检查补齐**：变参 `:pass`、`:cases`、`match` 分支与 `let`/`set!` 绑定统一纳入静态 `:features` 效果边界校验，修复此前遗漏的跨分支/变参效果传播。
+2. **`match` 可达性与泛型别名校验对齐**：对齐 `match` 分支可达性与 `deftype` 泛型别名边界检查，同时落地 Post-`0.62.0-alpha.5` 静态核心架构路线图 RFC。
+3. **Typed Core 与 Core Lint 修复**：保留别名 `Enum` 名义身份、修复 Union/泛型 lowering 与回调 Tuple 特化，并新增 `try-struct-assoc` 受检结构更新边界。
+4. **Perceus WASM/WASI 覆盖提升**：Core 测试覆盖率提升至 88.3%（新增 196 项 core tests），并修复 Unicode 与解析边界检查；同时解耦 `emit_wasm` 公共纯模块。
 
 ## 0.62.0-alpha.5 npm 默认导出函数调用合同与跨后端解码一致
 
-试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.5`。npm 的预发布渠道为 `next`。本版本主要补齐生态迁移中遇到的边界，用户可见变化如下：
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.5`。npm 的预发布渠道为 `next`。本版本将默认 `calcit wasm` / `calcit wasi` 后端切换为 Perceus RC（`--perceus` 保留为兼容别名，过渡期可通过 `--legacy-wasm` 或 `CALCIT_LEGACY_WASM=1` 临时回退），并补齐生态迁移中遇到的边界，用户可见变化如下：
 
 1. **npm 默认导出函数可以声明调用合同**：`ns` 里用 `|pkg :default hud!` 导入的 npm 函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会被 `calcit js` 拒绝（`dynamic call target must have a closed Fn type`）。现在可以在带 `:features :js-ffi` 的适配函数里，用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名（见下方示例）。非函数值在 `js-cast` 时抛 `TypeError`，在 `try-js-cast` 时得到 `Option :none`。签名只接受闭合的 JS FFI 类型，不接受泛型、`:rest` 和 `:cases`。详见 [JavaScript 互操作](../features/js-interop.md)。
 2. **`Option` 位置的 `nil` 在 Native 与 JS 中解码一致**：`try-decode-map-as` / `decode-map-as` 把 `Option` 位置上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）解码为 `None`；内层类型接受 `nil` 时（如 `Option Nil`）得到 `Some nil`。过去 Native 对裸 `nil` 报错而 JS 返回 `None`。

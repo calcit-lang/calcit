@@ -2855,7 +2855,7 @@ fn wasm_and_wasi_reject_set_comparisons_that_erase_scalar_kinds() {
     assert_success(&run_calcit(&snapshot, &[]), expression);
     for target in ["wasm", "wasi"] {
       let emit = directory.0.join(target);
-      let output = run_calcit(&snapshot, &[target, "--emit-path", emit.to_str().unwrap()]);
+      let output = run_calcit(&snapshot, &[target, "--legacy-wasm", "--emit-path", emit.to_str().unwrap()]);
       let stderr = String::from_utf8_lossy(&output.stderr);
       assert!(!output.status.success(), "{target} accepted {expression}");
       assert!(stderr.contains("E_WASM_SET_ELEMENT_KIND"), "{target}: {stderr}");
@@ -2924,7 +2924,7 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
     assert_success(&run_calcit(&snapshot, &[]), expression);
     for target in ["wasm", "wasi"] {
       let emit = directory.0.join(target);
-      let output = run_calcit(&snapshot, &[target, "--emit-path", emit.to_str().unwrap()]);
+      let output = run_calcit(&snapshot, &[target, "--legacy-wasm", "--emit-path", emit.to_str().unwrap()]);
       let stderr = String::from_utf8_lossy(&output.stderr);
       assert!(!output.status.success(), "{target} accepted {expression}");
       assert!(stderr.contains(expected_code), "{target} ({expression}): {stderr}");
@@ -3110,7 +3110,7 @@ fn wasm_and_wasi_boxed_open_scalar_equality_matches_native() {
 
   let wasi_dir = directory.0.join("wasi-boxed-eq");
   assert_success(
-    &run_calcit(&snapshot, &["wasi", "--emit-path", wasi_dir.to_str().unwrap()]),
+    &run_calcit(&snapshot, &["wasi", "--legacy-wasm", "--emit-path", wasi_dir.to_str().unwrap()]),
     "compile wasi component for boxed open scalar equality checks",
   );
   let wasi_bytes = fs::read(wasi_dir.join("program.wasm")).expect("compiled wasi program.wasm should exist");
@@ -3158,7 +3158,7 @@ fn wasm_and_wasi_boxed_open_scalar_equality_matches_native() {
 
   let wasm_dir = directory.0.join("wasm-boxed-eq");
   assert_success(
-    &run_calcit(&snapshot, &["wasm", "--emit-path", wasm_dir.to_str().unwrap()]),
+    &run_calcit(&snapshot, &["wasm", "--legacy-wasm", "--emit-path", wasm_dir.to_str().unwrap()]),
     "compile wasm module for boxed open scalar equality checks",
   );
   let wasm_bytes = fs::read(wasm_dir.join("program.wasm")).expect("compiled program.wasm should exist");
@@ -4000,7 +4000,15 @@ fn wasm_try_parse_json_rejects_an_unproven_result_prototype() {
   );
   edit_schema(&snapshot, "check-prototype", "Number");
   let output_dir = directory.0.join("unknown-prototype-wasm");
-  let emitted = run_calcit(&snapshot, &["wasm", "--emit-path", output_dir.to_str().expect("UTF-8 output path")]);
+  let emitted = run_calcit(
+    &snapshot,
+    &[
+      "wasm",
+      "--legacy-wasm",
+      "--emit-path",
+      output_dir.to_str().expect("UTF-8 output path"),
+    ],
+  );
   assert!(!emitted.status.success(), "an unproven enum prototype must not be ignored");
   let stderr = String::from_utf8_lossy(&emitted.stderr);
   assert!(stderr.contains("E_WASM_EDN_TYPE"), "{stderr}");
@@ -4222,7 +4230,10 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
   }
 
   let out_dir = directory.0.join("wasm-out");
-  let emit = run_calcit(&snapshot, &["wasm", "--emit-path", out_dir.to_str().expect("utf8 emit path")]);
+  let emit = run_calcit(
+    &snapshot,
+    &["wasm", "--legacy-wasm", "--emit-path", out_dir.to_str().expect("utf8 emit path")],
+  );
   assert_success(&emit, "compile wasm module for JSON codec and scalar identity checks");
 
   let wasm_bytes = fs::read(out_dir.join("program.wasm")).expect("compiled program.wasm should exist");

@@ -599,13 +599,13 @@ impl CalcitTypeAnnotation {
       },
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
         if a_name != b_name {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, false) else {
               return false;
             };
             return actual.compatible_with_bindings(expected, bindings);
           }
-          if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
             let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, false) else {
               return false;
             };
@@ -648,13 +648,13 @@ impl CalcitTypeAnnotation {
       (Self::Ref(a, _), Self::Ref(b, _)) => a.compatible_with_bindings(b, bindings),
       (Self::TypeRef(name, args), Self::Struct(base, other_args)) | (Self::Struct(base, other_args), Self::TypeRef(name, args)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
               return false;
             };
             return actual.compatible_with_bindings(expected, bindings);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
             return false;
           };
@@ -686,13 +686,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(name, args), Self::Enum(base, other_args)) | (Self::Enum(base, other_args), Self::TypeRef(name, args)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
               return false;
             };
             return actual.compatible_with_bindings(expected, bindings);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
             return false;
           };
@@ -724,13 +724,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(name, _), Self::StructValue(base)) | (Self::StructValue(base), Self::TypeRef(name, _)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
               return false;
             };
             return actual.compatible_with_bindings(expected, bindings);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
             return false;
           };
@@ -746,13 +746,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(name, _), Self::EnumValue(base)) | (Self::EnumValue(base), Self::TypeRef(name, _)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
               return false;
             };
             return actual.compatible_with_bindings(expected, bindings);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
             return false;
           };
@@ -1168,13 +1168,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
         if a_name != b_name {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, true) else {
               return NeedsBoundary(Boundary::RecursiveTypeAlias);
             };
             return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
           }
-          if let Some(expected_expanded) = expected.expand_single_type_alias() {
+          if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
             let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, true) else {
               return NeedsBoundary(Boundary::RecursiveTypeAlias);
             };
@@ -1204,7 +1204,7 @@ impl CalcitTypeAnnotation {
         Self::prove_slices_in_fresh(a_args, b_args, bindings, bind_never_vars)
       }
       (Self::TypeRef(name, actual_args), Self::Struct(base, expected_args)) => {
-        if let Some(actual) = self.expand_single_type_alias() {
+        if let Some(actual) = self.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
@@ -1222,7 +1222,7 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::Struct(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
@@ -1240,7 +1240,7 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::TypeRef(name, actual_args), Self::Enum(base, expected_args)) => {
-        if let Some(actual) = self.expand_single_type_alias() {
+        if let Some(actual) = self.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
@@ -1258,7 +1258,7 @@ impl CalcitTypeAnnotation {
         }
       }
       (Self::Enum(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
@@ -1277,13 +1277,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(name, args), Self::StructValue(base)) | (Self::StructValue(base), Self::TypeRef(name, args)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
               return NeedsBoundary(Boundary::RecursiveTypeAlias);
             };
             return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
@@ -1298,13 +1298,13 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(name, args), Self::EnumValue(base)) | (Self::EnumValue(base), Self::TypeRef(name, args)) => {
         if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.expand_single_type_alias() {
+          if let Some(actual) = self.resolve_non_constructor_type_alias() {
             let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
               return NeedsBoundary(Boundary::RecursiveTypeAlias);
             };
             return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
           }
-        } else if let Some(expected_expanded) = expected.expand_single_type_alias() {
+        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
           let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
             return NeedsBoundary(Boundary::RecursiveTypeAlias);
           };
