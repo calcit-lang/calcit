@@ -636,6 +636,7 @@ pub(crate) struct CodecModulePlan {
   uses_json_parse: bool,
   uses_cirru_parser: bool,
   uses_edn_value_parse: bool,
+  uses_number_parse: bool,
 
   fn_sb_new: u32,
   fn_sb_ensure: u32,
@@ -1844,7 +1845,20 @@ fn scan_expr_for_codecs(
         scan_expr_for_codecs(owner, a, local_types, plan, registry)?;
       }
     }
-    PerceusExprKind::AnyBox { value, .. } | PerceusExprKind::DynBox { value, .. } => {
+    PerceusExprKind::AnyBox { value, .. } => {
+      scan_expr_for_codecs(owner, value, local_types, plan, registry)?;
+    }
+    PerceusExprKind::DynBox { value, trait_def } => {
+      let t_name = trait_def.name.ref_str().trim_start_matches(':');
+      if matches!(t_name, "Debug" | "ToString") {
+        let v_eff = resolve_effective_expr_type(value, local_types);
+        if is_numeric_str_format_target(v_eff.as_ref()) {
+          plan.uses_number_format = true;
+        }
+        if is_compound_str_format_target(v_eff.as_ref()) {
+          let _ = register_edn_formatter_for_type(owner, &v_eff, plan, registry, 0);
+        }
+      }
       scan_expr_for_codecs(owner, value, local_types, plan, registry)?;
     }
     PerceusExprKind::AnyDowncast { boxed, .. } => {
@@ -1865,6 +1879,8 @@ fn scan_expr_for_codecs(
         {
           scan_combinator_core_callback(owner, recv, cb, local_types, plan, registry)?;
         }
+      } else if callee_ns.as_ref() == "calcit.internal" && callee_def.as_ref() == "&core-debug-value" {
+        scan_core_codec_op(owner, &expr.ty, "&str", args, local_types, plan, registry)?;
       }
       for a in args {
         scan_expr_for_codecs(owner, a, local_types, plan, registry)?;
@@ -1895,9 +1911,12 @@ fn scan_expr_for_codecs(
         CalcitProc::NativeNumberFormat => {
           plan.uses_number_format = true;
         }
-        CalcitProc::NativeStr | CalcitProc::TurnString => {
-          if let Some(a0) = args.first() {
-            let a_eff = resolve_effective_expr_type(a0, local_types);
+        CalcitProc::ParseFloat => {
+          plan.uses_number_parse = true;
+        }
+        CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrConcat => {
+          for a in args {
+            let a_eff = resolve_effective_expr_type(a, local_types);
             if is_numeric_str_format_target(a_eff.as_ref()) {
               plan.uses_number_format = true;
             }
@@ -2087,6 +2106,9 @@ fn scan_core_codec_op(
     "&number:format" | "format-number" => {
       plan.uses_number_format = true;
     }
+    "parse-float" => {
+      plan.uses_number_parse = true;
+    }
     "join-str" | "join-string" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
@@ -2159,6 +2181,14 @@ impl CodecModulePlan {
     }
   }
 
+  pub(crate) fn number_parse_fn(&self) -> Option<u32> {
+    self.number_parse_idx
+  }
+
+  pub(crate) fn number_validator_fn(&self) -> Option<u32> {
+    self.edn_number_validator_idx
+  }
+
   fn plan_number_functions(&mut self, mut base: u32, stack_global: u32) -> Result<(), PerceusCodegenError> {
     if self.uses_number_format || !self.json_serializers.is_empty() || self.uses_edn_number_format {
       let (format, data) = number_format::load_number_functions(base, stack_global)
@@ -2168,12 +2198,12 @@ impl CodecModulePlan {
       base += format.fns.len() as u32;
       self.number_fns.extend(format.fns);
     }
-    if self.uses_json_parse || self.uses_cirru_parser {
+    if self.uses_json_parse || self.uses_cirru_parser || self.uses_number_parse {
       self
         .number_fns
         .extend(compile_number_parse_slice(base, number_format::NUMBER_SCRATCH));
       self.number_parse_idx = Some(base + 2);
-      if self.uses_cirru_parser {
+      if self.uses_cirru_parser || self.uses_number_parse {
         self.edn_number_validator_idx = Some(base + 3);
         self.number_fns.push(compile_number_parse_slice_validator());
       }
@@ -6827,6 +6857,20 @@ fn build_fn_edn_formatter(
         f.instruction(&Instruction::I32Const(b')' as i32));
         f.instruction(&Instruction::Call(plan.fn_sb_push_u8));
         f.instruction(&Instruction::End);
+      } else if matches!(
+        ty,
+        CalcitTypeAnnotation::Buffer
+          | CalcitTypeAnnotation::Any
+          | CalcitTypeAnnotation::AnonymousEnum
+          | CalcitTypeAnnotation::EnumDef(_)
+          | CalcitTypeAnnotation::StructDef(_)
+      ) || matches!(ty, CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
+        || is_nominal_named(ty, "CirruNode")
+      {
+        // Opaque / runtime-tagged values in EDN formatting fallback.
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'|' as i32));
+        f.instruction(&Instruction::Call(plan.fn_sb_push_u8));
       } else {
         return Err(PerceusCodegenError::new(
           "$edn_fmt",

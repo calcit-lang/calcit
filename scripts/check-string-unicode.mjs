@@ -104,12 +104,16 @@ try {
     assert.equal(kind, "function");
     (imports[namespace] ??= {})[name] = () => { throw new Error(`Unexpected host call: ${namespace}.${name}`); };
   }
+  const isPerceus = WebAssembly.Module.exports(module).some((item) => item.name === "__perceus_live_allocs");
   const captureString = (ptr) => {
     const memory = new DataView(wasm.exports.memory.buffer);
-    const length = memory.getFloat64(ptr, true);
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(memory.buffer, ptr + 8, length));
+    const [offset, length] = isPerceus
+      ? [ptr + 12, memory.getInt32(ptr + 8, true)]
+      : [ptr + 8, memory.getFloat64(ptr, true)];
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(memory.buffer, offset, length));
     assert.ok(expectedTrace.includes(text), `unexpected WASM output: ${text}`);
     wasmTrace.push(text);
+    return 0;
   };
   if (imports.io?.log_value) imports.io.log_value = captureString;
   if (imports.io?.log_str) imports.io.log_str = captureString;

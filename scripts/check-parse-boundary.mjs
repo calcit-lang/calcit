@@ -215,7 +215,10 @@ try {
   }
   new WebAssembly.Instance(module, imports).exports["format-modes"]();
 
+  const isPerceus = WebAssembly.Module.exports(module).some((item) => item.name === "__perceus_live_allocs");
   // Capability failures need backend checks, not weakened shared assertions.
+  // Perceus RC WASM supports both non-inline and runtime-selected container formatting,
+  // whereas legacy WASM rejects them explicitly with E_WASM_EDN_FORMAT_MODE.
   for (const [name, args, flag] of [["non-inline", [], "false"], ["runtime", ["inline?"], "inline?"]]) {
     mutate([
       ["edit", "def", exportName, "--overwrite", "--input-format", "json-ast", "--code",
@@ -223,11 +226,28 @@ try {
       ["edit", "schema", exportName, "--input-format", "cirru", "--code",
         `quote $ Fn ${args.length ? "Bool " : ""}(-> Unit)`],
     ]);
-    const rejectedOutput = join(project, `wasm-${name}`);
-    const rejected = spawnSync(binary, [...wasmArgs, "--emit-path", rejectedOutput], options);
-    assert.notEqual(rejected.status, 0, `${name} container formatting must fail explicitly`);
-    assert.match(rejected.stderr, /E_WASM_EDN_FORMAT_MODE/);
-    await assert.rejects(readFile(join(rejectedOutput, "program.wasm")), { code: "ENOENT" });
+    const modeOutput = join(project, `wasm-${name}`);
+    const emitted = spawnSync(binary, [...wasmArgs, "--emit-path", modeOutput], options);
+    if (isPerceus) {
+      assert.equal(emitted.status, 0, `${name} container formatting must compile on Perceus WASM:\n${emitted.stderr}`);
+      const modeModule = new WebAssembly.Module(await readFile(join(modeOutput, "program.wasm")));
+      const modeImports = {};
+      for (const { module: ns, name: fnName, kind } of WebAssembly.Module.imports(modeModule)) {
+        assert.equal(kind, "function");
+        (modeImports[ns] ??= {})[fnName] = () => 0;
+      }
+      const modeInstance = new WebAssembly.Instance(modeModule, modeImports);
+      if (args.length > 0) {
+        modeInstance.exports["format-modes"](0);
+        modeInstance.exports["format-modes"](1);
+      } else {
+        modeInstance.exports["format-modes"]();
+      }
+    } else {
+      assert.notEqual(emitted.status, 0, `${name} container formatting must fail explicitly`);
+      assert.match(emitted.stderr, /E_WASM_EDN_FORMAT_MODE/);
+      await assert.rejects(readFile(join(modeOutput, "program.wasm")), { code: "ENOENT" });
+    }
   }
   console.log("Shared formatter assertions passed on WASM; unsupported container modes produced no artifact");
 } finally {
