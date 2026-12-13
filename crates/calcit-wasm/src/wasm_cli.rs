@@ -754,6 +754,7 @@ where
     let mut prgm = program::PROGRAM_CODE_DATA.write().expect("open program data");
     *prgm = program::extract_program_data(&snapshot)?;
   }
+  program::clear_runtime_caches_for_reload(Arc::from(init_ns.as_str()), Arc::from(reload_ns.as_str()), true)?;
 
   codegen::set_codegen_mode(true);
   let _perceus_ref_safe_guard = runner::preprocess::PerceusRefSafeModeGuard::enabled();

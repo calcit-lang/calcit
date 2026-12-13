@@ -78,7 +78,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
     rust: !docsOnly,
     rustTests: docsOnly ? [] : selectIntegrationTests(changed, testSources),
     wasi: matches(WASI),
-    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/perceus_component\.rs$/]),
+    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/(?:perceus_(?:codegen|component)|wasm_cli)\.rs$/]),
     platform: matches(PLATFORM),
   };
 }

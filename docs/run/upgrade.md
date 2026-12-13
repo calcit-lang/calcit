@@ -29,7 +29,10 @@ related:
 - **物理移除旧版 `emit_wasm` 半空间拷贝后端与 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关**：
   - Perceus RC 线性内存后端已完成 100%（668/668）`calcit-core.cirru` `:tests` 对齐，现在是 `calcit wasm` 与 `calcit wasi` 的唯一后端。
   - `--perceus` 继续作为兼容别名保留（与默认行为一致）；移除 `--legacy-wasm` CLI 参数与 `CALCIT_LEGACY_WASM` 环境变量，传入 `--legacy-wasm` 会被 CLI 参数解析直接拒绝。
-  - **迁移步骤**：从脚本与 CI 命令中删除 `--legacy-wasm` 与 `CALCIT_LEGACY_WASM=1`，直接使用 `calcit wasm` / `calcit wasi`。
+  - **Rust API 移除与迁移**：移除 `calcit::codegen::emit_wasm` 及 `calcit::wasm` 下的 `emit_wasm`、`emit_wasm_with_world`、`check_wasi_component`、`check_wasm_command_component`、`validate_wasm_target`、`validate_wasm_target_with_world`、`validate_wasm_boundary`、`validate_wasm_boundary_with_world`。Rust 侧调用方改用：
+    - Snapshot 文件整包编译：`calcit::wasm::run(&WasmCliOptions { ... }, WasmTarget::Core | WasmTarget::Wasi)`（与 `calcit::wasm::wasm_cli::run` 等价）。
+    - 已预处理程序校验与代码生成：先通过 `calcit::wasm::validate_perceus_target_in_program(...)` 校验目标能力，再将 `CompiledProgram` lower 为 `TypedProgram` 后调用 `calcit::wasm::emit_perceus_wasm_module(&typed_program, &PerceusWasmOptions { ... })`（注意输入契约已从 `(init_ns, init_def, emit_path)` 变更为 `(&TypedProgram, &PerceusWasmOptions)` 并直接返回 `Vec<u8>`）。
+  - **CLI 迁移步骤**：从脚本与 CI 命令中删除 `--legacy-wasm` 与 `CALCIT_LEGACY_WASM=1`，直接使用 `calcit wasm` / `calcit wasi`。
 
 - **物理移除 7 个已弃用开放解析与动态反射 API**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移目标）：
   - `json-parse`、`try-parse-json`（含 `String .parse-json`）→ 改用 `json:parse`（返回封闭 `Result JsonValue String`）配合 `try-decode-map-as` / `decode-map-as`。

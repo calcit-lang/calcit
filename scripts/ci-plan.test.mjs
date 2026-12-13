@@ -51,7 +51,7 @@ test("light pull requests pick jobs by path", () => {
 });
 
 test("the streaming business replay runs for its inputs and full checks", () => {
-  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "crates/calcit-wasm/src/perceus_component.rs", ".github/workflows/test.yaml"]) {
+  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "crates/calcit-wasm/src/perceus_component.rs", "crates/calcit-wasm/src/perceus_codegen.rs", "crates/calcit-wasm/src/wasm_cli.rs", ".github/workflows/test.yaml"]) {
     assert.equal(pr([path]).stream, true, path);
   }
   assert.equal(pr(["docs/intro.md"]).stream, false);

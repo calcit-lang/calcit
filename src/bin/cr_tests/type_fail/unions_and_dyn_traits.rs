@@ -1660,7 +1660,7 @@ defn hash-any (x)
 
 defwasm-export check-colliding-scalars ()
   hint-fn $ Fn (-> Number)
-  hash-any (pick-mix true)
+  if (and (&= (hash-any (pick-mix true)) (&hash true)) (&= (hash-any (pick-mix false)) (&hash 42))) 1 0
 
 defn main! ()
   hint-fn $ Fn (-> Unit)
@@ -1675,9 +1675,13 @@ defn main! ()
       calcit::wasm::WasmBoundary::Native,
       calcit::wasm::WasiWorld::Command,
     );
-    // Perceus tagged unions either compile and hash cleanly or return a structured error.
+    // Perceus tagged unions either compile and hash each branch accurately or return a structured error.
     if let Ok(bytes) = colliding_wasm {
-      let _ = call_core_wasm_f64(&bytes, "check-colliding-scalars");
+      assert_eq!(
+        call_core_wasm_f64(&bytes, "check-colliding-scalars"),
+        1.0,
+        "ScalarMix Bool/Number union dispatch must match direct member hashes on both branches"
+      );
     }
   });
 }
