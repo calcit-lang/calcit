@@ -20,6 +20,7 @@ fn run_native_strict_cli(home: &Path, snapshot: &Path, use_env: bool) -> (bool, 
     cmd.env("CALCIT_NATIVE_TYPED_IR", "1");
     cmd.args(["--tips-level", "none"]);
   } else {
+    cmd.env_remove("CALCIT_NATIVE_TYPED_IR");
     cmd.args(["--tips-level", "none", "--strict-typed-ir"]);
   }
   cmd.arg(snapshot);
@@ -242,6 +243,7 @@ fn strict_typed_ir_cross_backend_parity_on_static_core_program() {
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
     .args(["--tips-level", "none", "--check-only", "--strict-typed-ir"])
     .arg(&snapshot)
     .output()
@@ -258,6 +260,7 @@ fn strict_typed_ir_cross_backend_parity_on_static_core_program() {
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
     .args(["--tips-level", "none", "--strict-typed-ir"])
     .arg(&snapshot)
     .args(["test", "--require-match"])
@@ -337,6 +340,7 @@ fn strict_typed_ir_cross_backend_rejects_dynamic_leakage() {
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
     .args(["--tips-level", "none"])
     .arg(&snapshot)
     .output()
@@ -366,18 +370,29 @@ fn strict_typed_ir_cross_backend_rejects_dynamic_leakage() {
     "native CALCIT_NATIVE_TYPED_IR=1 must reject Dynamic leakage:\nstdout:\n{stdout_env}\nstderr:\n{stderr_env}"
   );
 
-  // 4. Native --check-only --strict-typed-ir rejects Dynamic leakage
+  // 4. Native --check-only --strict-typed-ir rejects Dynamic leakage without printing `✓ Check passed`
   let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
     .args(["--tips-level", "none", "--check-only", "--strict-typed-ir"])
     .arg(&snapshot)
     .output()
     .expect("run calcit --check-only --strict-typed-ir");
+  let check_stdout = String::from_utf8_lossy(&check_only.stdout);
+  let check_stderr = String::from_utf8_lossy(&check_only.stderr);
   assert!(
     !check_only.status.success(),
     "native --check-only --strict-typed-ir must reject Dynamic leakage"
+  );
+  assert!(
+    !check_stdout.contains("Check passed"),
+    "failing strict --check-only must not print Check passed banner:\nstdout:\n{check_stdout}"
+  );
+  assert!(
+    check_stderr.contains("E_NATIVE_TYPED_IR"),
+    "failing strict --check-only must preserve E_NATIVE_TYPED_IR code:\nstderr:\n{check_stderr}"
   );
 
   // 5. Typed Core JS (`calcit js`) also rejects Dynamic leakage
@@ -407,6 +422,7 @@ fn strict_typed_ir_eval_executes_static_core_expression() {
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
     .args(["--tips-level", "none", "--strict-typed-ir", "eval", "let ((x 20)) (&+ x 22)"])
     .output()
     .expect("run calcit --strict-typed-ir eval");

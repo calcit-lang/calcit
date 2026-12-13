@@ -76,7 +76,7 @@ pub fn arm_stack_guard(stack_size: usize) {
   STACK_GUARD.with(|cell| cell.set(Some(guard)));
 }
 
-fn check_stack_budget(call_stack: &CallStackList) -> Result<(), CalcitErr> {
+pub(crate) fn check_stack_budget(call_stack: &CallStackList) -> Result<(), CalcitErr> {
   let Some(guard) = STACK_GUARD.with(Cell::get) else {
     return Ok(());
   };
@@ -114,7 +114,7 @@ fn with_shutdown_check_suspended<T>(f: impl FnOnce() -> T) -> T {
   f()
 }
 
-fn check_shutdown(call_stack: &CallStackList) -> Result<(), CalcitErr> {
+pub(crate) fn check_shutdown(call_stack: &CallStackList) -> Result<(), CalcitErr> {
   if SHUTDOWN_CHECK_SUSPENDED.with(Cell::get) > 0 {
     return Ok(());
   }

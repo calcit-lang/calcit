@@ -18,8 +18,8 @@
 //!    export/import forms.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use cirru_edn::EdnTag;
 
@@ -43,7 +43,8 @@ const NATIVE_TYPED_IR_ERROR_CODE: &str = "E_NATIVE_TYPED_IR";
 const NATIVE_TYPED_IR_UNSUPPORTED_CODE: &str = "E_NATIVE_TYPED_IR_UNSUPPORTED";
 
 static NATIVE_TYPED_IR_MODE: AtomicBool = AtomicBool::new(false);
-static NATIVE_TYPED_IR_EVAL_WRAPPER: AtomicBool = AtomicBool::new(false);
+static NATIVE_TYPED_IR_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Enable or disable strict Native Typed Core IR mode process-wide.
 pub fn set_native_typed_ir_mode(enabled: bool) {
@@ -53,7 +54,7 @@ pub fn set_native_typed_ir_mode(enabled: bool) {
 /// Returns `true` when strict Native Typed Core IR execution is active via CLI flag
 /// (`--strict-typed-ir`), scoped [`NativeTypedIrGuard`], or `CALCIT_NATIVE_TYPED_IR=1|true`.
 pub fn native_typed_ir_mode_enabled() -> bool {
-  if NATIVE_TYPED_IR_MODE.load(Ordering::SeqCst) {
+  if NATIVE_TYPED_IR_MODE.load(Ordering::SeqCst) || NATIVE_TYPED_IR_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
     return true;
   }
   matches!(
@@ -63,9 +64,11 @@ pub fn native_typed_ir_mode_enabled() -> bool {
 }
 
 /// RAII guard that activates strict Native Typed Core IR mode for the current scope.
+///
+/// Uses reference counts so overlapping or out-of-order guard drops keep strict mode
+/// active until the last guard exits.
 pub struct NativeTypedIrGuard {
-  previous: bool,
-  previous_eval_wrapper: bool,
+  is_eval_wrapper: bool,
 }
 
 impl NativeTypedIrGuard {
@@ -74,19 +77,20 @@ impl NativeTypedIrGuard {
   }
 
   pub fn enabled_with_eval_wrapper(is_eval_wrapper: bool) -> Self {
-    let previous = NATIVE_TYPED_IR_MODE.swap(true, Ordering::SeqCst);
-    let previous_eval_wrapper = NATIVE_TYPED_IR_EVAL_WRAPPER.swap(is_eval_wrapper, Ordering::SeqCst);
-    Self {
-      previous,
-      previous_eval_wrapper,
+    NATIVE_TYPED_IR_GUARD_COUNT.fetch_add(1, Ordering::SeqCst);
+    if is_eval_wrapper {
+      NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT.fetch_add(1, Ordering::SeqCst);
     }
+    Self { is_eval_wrapper }
   }
 }
 
 impl Drop for NativeTypedIrGuard {
   fn drop(&mut self) {
-    NATIVE_TYPED_IR_MODE.store(self.previous, Ordering::SeqCst);
-    NATIVE_TYPED_IR_EVAL_WRAPPER.store(self.previous_eval_wrapper, Ordering::SeqCst);
+    NATIVE_TYPED_IR_GUARD_COUNT.fetch_sub(1, Ordering::SeqCst);
+    if self.is_eval_wrapper {
+      NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
   }
 }
 
@@ -350,7 +354,7 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
   // return type isn't declared in source. Refine only those synthetic wrappers' return types
   // to the body's synthesized static type so clean static-core snippets/tests pass Core Lint
   // while `Dynamic` bodies are still rejected.
-  let is_synthetic_wrapper = NATIVE_TYPED_IR_EVAL_WRAPPER.load(Ordering::SeqCst) || init_def.starts_with("&calcit:test:");
+  let is_synthetic_wrapper = NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT.load(Ordering::SeqCst) > 0 || init_def.starts_with("&calcit:test:");
   if is_synthetic_wrapper
     && let Some(entry_def) = typed_program.modules.get_mut(init_ns).and_then(|m| m.defs.get_mut(init_def))
     && let TypedDefKind::Function(func) = &mut entry_def.kind
@@ -409,6 +413,45 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
     ));
   }
 
+  // Reject reachable foreign host imports/bindings during verification as well so
+  // `--check-only --strict-typed-ir` matches strict Native evaluation fail-closed behavior.
+  let mut unsupported_exports = Vec::new();
+  for (ns, module) in &typed_program.modules {
+    for (def_name, def) in &module.defs {
+      if let TypedDefKind::Function(func) = &def.kind {
+        match &func.export_kind {
+          TypedExportKind::WasmImport {
+            module: import_mod,
+            symbol,
+          } => {
+            unsupported_exports.push(format!(
+              "{ns}/{def_name} [wasm-import]: cannot execute WASM host import `{import_mod}`.`{symbol}` in Native Typed Core IR"
+            ));
+          }
+          TypedExportKind::JsFfi { .. } => {
+            unsupported_exports.push(format!(
+              "{ns}/{def_name} [js-ffi]: cannot execute `:js-ffi` boundary function in Native Typed Core IR"
+            ));
+          }
+          TypedExportKind::Normal | TypedExportKind::WasmExport { .. } => {}
+        }
+      }
+    }
+  }
+  if !unsupported_exports.is_empty() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Unexpected,
+      format!(
+        "Native strict Typed Core IR rejected unsupported host declaration(s) reachable from `{init_ns}/{init_def}` ({} issue(s)):\n  - {}",
+        unsupported_exports.len(),
+        unsupported_exports.join("\n  - ")
+      ),
+      NATIVE_TYPED_IR_UNSUPPORTED_CODE,
+      &CallStackList::default(),
+      None,
+    ));
+  }
+
   Ok(VerifiedNativeTypedProgram {
     program: typed_program,
     lint_report,
@@ -438,6 +481,7 @@ struct TypedClosure {
   name: Arc<str>,
   func: TypedFn,
   captured_scope: CalcitScope,
+  owner: Weak<CalcitFn>,
 }
 
 /// Prototype direct evaluator for verified [`TypedProgram`] modules.
@@ -554,6 +598,8 @@ impl<'a> TypedIrEvaluator<'a> {
     let checkpoint = fn_scope.frame_checkpoint();
 
     loop {
+      runner::check_shutdown(call_stack)?;
+      runner::check_stack_budget(call_stack)?;
       fn_scope.restore_frame(checkpoint);
       bind_fn_params(fn_name, func, &current_args, &mut fn_scope, call_stack)?;
 
@@ -596,6 +642,8 @@ impl<'a> TypedIrEvaluator<'a> {
     current_ns: &Arc<str>,
     call_stack: &CallStackList,
   ) -> Result<EvalOutcome, CalcitErr> {
+    runner::check_shutdown(call_stack)?;
+    runner::check_stack_budget(call_stack)?;
     let loc = || expr.location.as_deref().cloned();
     match &expr.kind {
       TypedExprKind::Literal(lit) => Ok(EvalOutcome::Value(eval_literal(lit))),
@@ -1095,15 +1143,17 @@ impl<'a> TypedIrEvaluator<'a> {
         TypedDefKind::Function(func) => self.make_closure(ns, def_name, func, &CalcitScope::default()),
         TypedDefKind::Const(expr) => self.eval_expr(expr, &CalcitScope::default(), ns, call_stack)?,
         TypedDefKind::GlobalRef { init, .. } => {
-          // Prefer the live runtime Ref when already seeded so `defref` identity matches
-          // any `calcit.core` helpers that inspect the same global ref.
-          if let Ok(existing @ Calcit::Ref(..)) =
-            runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack)
-          {
-            existing
-          } else {
-            let init_val = self.eval_expr(init, &CalcitScope::default(), ns, call_stack)?;
-            builtins::quick_build_atom(init_val)
+          // Prefer the live runtime Ref when already registered so `defref` identity matches
+          // any `calcit.core` helpers that inspect the same global ref. If evaluating the
+          // runtime cell fails with a non-Var error, propagate it without re-running `init`.
+          match runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack) {
+            Ok(existing @ Calcit::Ref(..)) => existing,
+            Ok(other) => other,
+            Err(err) if err.kind == CalcitErrKind::Var => {
+              let init_val = self.eval_expr(init, &CalcitScope::default(), ns, call_stack)?;
+              builtins::quick_build_atom(init_val)
+            }
+            Err(err) => return Err(err),
           }
         }
         TypedDefKind::StructDef(s) => Calcit::StructDef(resolve_runtime_struct_def(s, call_stack)),
@@ -1202,20 +1252,17 @@ impl<'a> TypedIrEvaluator<'a> {
   }
 
   fn make_closure(&mut self, ns: &Arc<str>, name: &Arc<str>, func: &TypedFn, captured_scope: &CalcitScope) -> Calcit {
-    let id = gen_core_id();
-    self.closures.insert(
-      id.clone(),
-      TypedClosure {
-        ns: ns.clone(),
-        name: name.clone(),
-        func: func.clone(),
-        captured_scope: captured_scope.clone(),
-      },
-    );
+    // Reclaim entries whose corresponding `Calcit::Fn` values have been dropped so tail
+    // loops that allocate transient lambdas do not accumulate closure state.
+    if self.closures.len() >= 256 {
+      self.closures.retain(|_, entry| entry.owner.strong_count() > 0);
+    }
 
-    // Also synthesize a matching `Calcit::Fn` body so if this closure is passed to a
+    let id = gen_core_id();
+
+    // Synthesize a matching `Calcit::Fn` body so if this closure is passed to a
     // `calcit.core` higher-order function (like `map`/`filter`/`foldl`), `runner::run_fn`
-    // can invoke it seamlessly.
+    // can invoke it accurately (or raise an explicit unsupported error instead of returning Nil).
     let mut arg_types: Vec<Arc<CalcitTypeAnnotation>> = func.params.iter().map(|p| p.ty.clone()).collect();
     let fn_args = if let Some(rest) = &func.rest_param {
       let mut marked: Vec<CalcitArgLabel> = func.params.iter().map(|p| CalcitArgLabel::Idx(p.idx)).collect();
@@ -1230,24 +1277,34 @@ impl<'a> TypedIrEvaluator<'a> {
     let call_shape = CalcitFnCallShape::from_parts(&fn_args, &arg_types, rest_type.is_some());
     let body = func.body.iter().map(|expr| lower_typed_expr_to_calcit_fallback(expr, ns)).collect();
 
-    Calcit::Fn {
-      id,
-      info: Arc::new(CalcitFn {
+    let info = Arc::new(CalcitFn {
+      name: name.clone(),
+      def_ns: ns.clone(),
+      def_ref: None,
+      usage: CalcitFnUsageMeta::default(),
+      scope: Arc::new(captured_scope.clone()),
+      args: Arc::new(fn_args),
+      call_shape,
+      body,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      return_type: func.return_ty.clone(),
+      arg_types,
+      rest_type,
+    });
+
+    self.closures.insert(
+      id.clone(),
+      TypedClosure {
+        ns: ns.clone(),
         name: name.clone(),
-        def_ns: ns.clone(),
-        def_ref: None,
-        usage: CalcitFnUsageMeta::default(),
-        scope: Arc::new(captured_scope.clone()),
-        args: Arc::new(fn_args),
-        call_shape,
-        body,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        return_type: func.return_ty.clone(),
-        arg_types,
-        rest_type,
-      }),
-    }
+        func: func.clone(),
+        captured_scope: captured_scope.clone(),
+        owner: Arc::downgrade(&info),
+      },
+    );
+
+    Calcit::Fn { id, info }
   }
 }
 
@@ -1452,8 +1509,62 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       }
       Calcit::from(list)
     }
+    TypedExprKind::StructFieldGet { target, field, .. } => Calcit::from(vec![
+      Calcit::Method(Arc::from(field.ref_str()), crate::calcit::MethodKind::TagAccess),
+      lower_typed_expr_to_calcit_fallback(target, current_ns),
+    ]),
+    TypedExprKind::CallMethod { receiver, method, args } => {
+      let mut list = Vec::with_capacity(args.len() + 2);
+      list.push(Calcit::Method(
+        method.clone(),
+        crate::calcit::MethodKind::Invoke(receiver.ty.clone()),
+      ));
+      list.push(lower_typed_expr_to_calcit_fallback(receiver, current_ns));
+      for a in args {
+        list.push(lower_typed_expr_to_calcit_fallback(a, current_ns));
+      }
+      Calcit::from(list)
+    }
+    TypedExprKind::TupleNth { tuple, index } => Calcit::from(vec![
+      Calcit::Proc(crate::calcit::CalcitProc::NativeListNth),
+      lower_typed_expr_to_calcit_fallback(tuple, current_ns),
+      Calcit::Number(*index as f64),
+    ]),
+    TypedExprKind::MapLiteral { entries, .. } => {
+      let mut list = Vec::with_capacity(entries.len() * 2 + 1);
+      list.push(Calcit::Proc(crate::calcit::CalcitProc::NativeMap));
+      for (k, v) in entries {
+        list.push(lower_typed_expr_to_calcit_fallback(k, current_ns));
+        list.push(lower_typed_expr_to_calcit_fallback(v, current_ns));
+      }
+      Calcit::from(list)
+    }
+    TypedExprKind::SetLiteral { elements, .. } => {
+      let mut list = Vec::with_capacity(elements.len() + 1);
+      list.push(Calcit::Proc(crate::calcit::CalcitProc::Set));
+      for e in elements {
+        list.push(lower_typed_expr_to_calcit_fallback(e, current_ns));
+      }
+      Calcit::from(list)
+    }
+    TypedExprKind::TypeValue(tv) => match tv {
+      TypedTypeValue::StructDef(s) => Calcit::StructDef(s.clone()),
+      TypedTypeValue::EnumDef(e) => Calcit::EnumDef(e.clone()),
+      TypedTypeValue::Trait(t) => Calcit::Trait(t.clone()),
+      TypedTypeValue::Impl(i) => Calcit::Impl(i.clone()),
+    },
+    TypedExprKind::ResetRef { target, value } => Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::Reset, current_ns.clone()),
+      lower_typed_expr_to_calcit_fallback(target, current_ns),
+      lower_typed_expr_to_calcit_fallback(value, current_ns),
+    ]),
     TypedExprKind::Opaque(raw) => raw.clone(),
-    _ => Calcit::Nil,
+    other => Calcit::from(vec![
+      Calcit::Proc(crate::calcit::CalcitProc::Raise),
+      Calcit::Str(Arc::from(format!(
+        "[{NATIVE_TYPED_IR_UNSUPPORTED_CODE}] escaping Typed Core IR callback form `{other:?}` cannot be executed via legacy runner fallback"
+      ))),
+    ]),
   }
 }
 
@@ -1742,6 +1853,7 @@ mod tests {
 
   #[test]
   fn eval_any_box_and_downcast_and_rejects_opaque() {
+    let _program_guard = program::lock_program_test_state();
     let core = crate::core_snapshot().expect("load core snapshot");
     let program_data = program::extract_program_data(core).expect("extract core program data");
     *program::PROGRAM_CODE_DATA.write().expect("write core program data") = program_data;
