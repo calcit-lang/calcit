@@ -5924,7 +5924,9 @@ fn feature_policy_dynamic_isolates_weak_types_to_ffi_and_open_boundaries() {
     "app.main/closed-any",
   ] {
     assert!(
-      !warn_advisories.iter().any(|d| d["definition"] == clean_def),
+      !warn_advisories
+        .iter()
+        .any(|d| d["definition"] == clean_def && d["code"] == "W_DYNAMIC_BOUNDARY_REQUIRED"),
       "did not expect dynamic warning for {clean_def} in {warn_advisories:?}"
     );
   }

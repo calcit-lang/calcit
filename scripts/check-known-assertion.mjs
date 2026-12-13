@@ -2081,12 +2081,18 @@ try {
       const truthinessOriginal = await readFile(truthinessCore);
       const truthinessRun = (...args) => execFileSync(binary, [truthinessCore, ...args], options);
       const truthinessReport = JSON.parse(truthinessRun("test", "--tag", "truthiness", "--summary-only", "--require-match", "--format", "json"));
-      assert.equal(truthinessReport.selected, 13);
-      assert.equal(truthinessReport.passed, 13);
+      assert.equal(truthinessReport.selected, 15);
+      assert.equal(truthinessReport.passed, 15);
       const truthinessTests = ["if", "or", "and"].flatMap(name =>
         JSON.parse(truthinessRun("query", "def", `calcit.core/${name}`, "--format", "json")).data.tests
           .filter(test => test.tags.includes("truthiness")));
-      assert.equal(truthinessTests.length, 13);
+      assert.equal(truthinessTests.length, 15);
+      const truthinessTrapTests = new Set([
+        "condition-and-selected-branch-errors-propagate",
+        "then-branch-error-propagates",
+        "else-branch-error-propagates",
+      ]);
+      const replayableTruthinessTests = truthinessTests.filter(test => !truthinessTrapTests.has(test.name));
       const truthinessSnapshot = join(project, "truthiness.cirru");
       await copyFile(truthinessCore, truthinessSnapshot);
       const replay = (...args) => execFileSync(binary, [truthinessSnapshot, ...args], options);
@@ -2119,7 +2125,7 @@ try {
         ["edit", "schema", "calcit.core-truthiness/choose-bool", "--input-format", "cirru", "--code",
           "quote $ :: 'Fn $ {} (:args ([] 'Bool)) (:return 'String)"],
         ["edit", "def", "calcit.core-truthiness/run-tests", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "run-tests", [], ...truthinessTests.map(test => test.code),
+          JSON.stringify(["defn", "run-tests", [], ...replayableTruthinessTests.map(test => test.code),
             ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"])],
         ["edit", "schema", "calcit.core-truthiness/run-tests", "--input-format", "cirru", "--code",
           "quote $ Fn (-> Unit) (:open :reflect)"],
@@ -2135,7 +2141,7 @@ try {
       const openTruthinessJs = spawnSync(binary, [truthinessSnapshot, ...truthinessEntry, "--emit-path", truthinessOutput, "js"], options);
       assert.equal(openTruthinessJs.status, 1, "Typed Core IR JS rejects open Fn Dynamic truthiness helpers");
       assert.match(openTruthinessJs.stdout + openTruthinessJs.stderr, /Dynamic/);
-      const staticTruthinessTests = truthinessTests.filter(
+      const staticTruthinessTests = replayableTruthinessTests.filter(
         test =>
           test.name !== "rejects-non-bool-operands-at-runtime" &&
           test.name !== "rejects-non-bool-conditions-at-runtime" &&
