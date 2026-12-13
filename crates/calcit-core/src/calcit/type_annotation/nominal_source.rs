@@ -209,7 +209,21 @@ pub fn resolve_type_def_from_code(code: &Calcit) -> Option<Calcit> {
   if is_def_head(head)
     && let Some(value) = items.get(2)
   {
-    return resolve_type_def_from_code(value);
+    let resolved = resolve_type_def_from_code(value)?;
+    // When `def <DefName> (defstruct|defenum <TypeName> ...)` declares a nominal type
+    // directly under a different definition name than its type tag, align the static
+    // `definition_ref` with the runtime `with_runtime_definition_ref(ns, DefName)` identity.
+    // Aliases (`def Alias Base`) preserve the target's canonical `definition_ref`.
+    if code_declares_data_definition(value)
+      && let Some(Calcit::Symbol { sym: def_sym, info, .. }) = items.get(1)
+    {
+      return Some(match resolved {
+        Calcit::StructDef(s) => Calcit::StructDef(Arc::new(s.as_ref().clone().with_definition_ref(&info.at_ns, def_sym))),
+        Calcit::EnumDef(e) => Calcit::EnumDef(Arc::new(e.as_ref().clone().with_definition_ref(&info.at_ns, def_sym))),
+        other => other,
+      });
+    }
+    return Some(resolved);
   }
   if is_impl_traits_head(head)
     && let Some(value) = items.get(1)
@@ -569,7 +583,16 @@ pub(super) fn resolve_calcit_value(form: &Calcit) -> Option<Calcit> {
 
       let resolved = lookup_runtime_ready_registered(namespace, definition)
         .map(|value| resolve_type_def_from_code(&value).unwrap_or(value))
-        .or_else(|| lookup_def_code_registered(namespace, definition).map(|value| resolve_type_def_from_code(&value).unwrap_or(value)));
+        .or_else(|| lookup_def_code_registered(namespace, definition).map(|value| resolve_type_def_from_code(&value).unwrap_or(value)))
+        .map(|value| match value {
+          Calcit::StructDef(struct_def) if struct_def.definition_ref.is_none() => {
+            Calcit::StructDef(Arc::new(struct_def.as_ref().clone().with_definition_ref(namespace, definition)))
+          }
+          Calcit::EnumDef(enum_def) if enum_def.definition_ref().is_none() => {
+            Calcit::EnumDef(Arc::new(enum_def.as_ref().clone().with_definition_ref(namespace, definition)))
+          }
+          other => other,
+        });
 
       if pushed {
         IMPORT_RESOLUTION_STACK.with(|stack| {

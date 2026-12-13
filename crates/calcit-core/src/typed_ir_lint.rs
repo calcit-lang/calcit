@@ -405,7 +405,11 @@ fn qualify_struct_def(
   def_name: &str,
   core_file: &crate::snapshot::FileInSnapShot,
 ) -> Arc<CalcitStructDef> {
-  let mut cloned = raw.clone().with_definition_ref(ns, def_name);
+  let mut cloned = if raw.definition_ref.is_some() {
+    raw.clone()
+  } else {
+    raw.clone().with_definition_ref(ns, def_name)
+  };
   let qualified_fields: Vec<Arc<CalcitTypeAnnotation>> =
     cloned.field_types.iter().map(|ft| qualify_core_type_refs(ft, core_file)).collect();
   cloned.field_types = Arc::new(qualified_fields);
@@ -432,7 +436,10 @@ fn qualify_enum_def(raw: &CalcitEnumDef, ns: &str, def_name: &str, core_file: &c
     }
   }
   let mut struct_ref = CalcitStructDef::from_fields(raw.name().clone(), fields);
-  struct_ref.definition_ref = Some(Arc::from(format!("{ns}/{def_name}")));
+  struct_ref.definition_ref = raw
+    .definition_ref()
+    .cloned()
+    .or_else(|| Some(Arc::from(format!("{ns}/{def_name}"))));
   struct_ref.generics = Arc::new(raw.generics().to_vec());
   struct_ref.where_bounds = Arc::new(raw.where_bounds().to_vec());
   let struct_val = crate::calcit::CalcitStructValue::from_values(Arc::new(struct_ref), values);
@@ -9490,39 +9497,6 @@ fn check_single_fn_case(
       && ctx.env.resolve_to_fn(expected_tmpl, ctx.ns).is_some()
       && matches!(ctx.env.unfold_type_alias(a, ctx.ns).as_ref(), CalcitTypeAnnotation::Fn(sig) if !sig.generics.is_empty())
   };
-  // Phase 1: bind callee generics from monomorphic arguments (and bare value parameters). A
-  // polymorphic callback passed to an expected `Fn` slot carries its own type variables, which
-  // must be instantiated in Phase 2 instead of leaking into the callee's bindings.
-  for (idx, actual_arg) in arg_tys.iter().enumerate() {
-    let expected_tmpl = if idx < fixed_count {
-      &fn_sig.arg_types[idx]
-    } else if let Some(rest_ty) = &fn_sig.rest_type {
-      rest_ty
-    } else {
-      break;
-    };
-    if is_deferred_poly_callback(actual_arg, expected_tmpl) {
-      continue;
-    }
-    if !bind_generic_vars(ctx.env, expected_tmpl, actual_arg, generics, &mut bindings, ctx.ns) {
-      push_err(
-        errors,
-        ctx.owner,
-        CoreLintErrorKind::TypeMismatch,
-        format!(
-          "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
-          actual_arg.to_brief_string(),
-          expected_tmpl.to_brief_string()
-        ),
-      );
-    }
-  }
-  let phase1_solved_generics: HashSet<String> = generics
-    .iter()
-    .map(|g| canonical_type_var_name(g).to_owned())
-    .filter(|bare| bindings.contains_key(bare.as_str()) || bindings.contains_key(format!("'{bare}").as_str()))
-    .collect();
-
   // Allow return-only or still-unsolved callee type variables to bind from `expected_ret_hint`
   // before/after polymorphic callback instantiation (e.g. `json:parse`, `&fn:map identity identity`).
   // Freshen the hint's quantified variables to `#hint_gen_{hi}_{bare}` so spelling matches against
@@ -9547,6 +9521,51 @@ fn check_single_fn_case(
   } else {
     expected_ret_hint.clone()
   };
+
+  // Phase 1: bind callee generics from monomorphic arguments (and bare value parameters). A
+  // polymorphic callback passed to an expected `Fn` slot carries its own type variables, which
+  // must be instantiated in Phase 2 instead of leaking into the callee's bindings.
+  for (idx, actual_arg) in arg_tys.iter().enumerate() {
+    let expected_tmpl = if idx < fixed_count {
+      &fn_sig.arg_types[idx]
+    } else if let Some(rest_ty) = &fn_sig.rest_type {
+      rest_ty
+    } else {
+      break;
+    };
+    if is_deferred_poly_callback(actual_arg, expected_tmpl) {
+      continue;
+    }
+    if !bind_generic_vars(ctx.env, expected_tmpl, actual_arg, generics, &mut bindings, ctx.ns) {
+      let mut resolved_via_ret_hint = false;
+      if !generics.is_empty() && !contains_dynamic_type(&effective_ret_hint) {
+        let mut trial = bindings.clone();
+        if bind_generic_vars(ctx.env, &fn_sig.return_type, &effective_ret_hint, generics, &mut trial, ctx.ns)
+          && bind_generic_vars(ctx.env, expected_tmpl, actual_arg, generics, &mut trial, ctx.ns)
+        {
+          bindings = trial;
+          resolved_via_ret_hint = true;
+        }
+      }
+      if !resolved_via_ret_hint {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!(
+            "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
+            actual_arg.to_brief_string(),
+            expected_tmpl.to_brief_string()
+          ),
+        );
+      }
+    }
+  }
+  let phase1_solved_generics: HashSet<String> = generics
+    .iter()
+    .map(|g| canonical_type_var_name(g).to_owned())
+    .filter(|bare| bindings.contains_key(bare.as_str()) || bindings.contains_key(format!("'{bare}").as_str()))
+    .collect();
 
   // Phase 2: instantiate each polymorphic callback against the partially solved parameter type,
   // revisiting deferred callbacks until bindings reach a fixed point regardless of callback order
@@ -14271,5 +14290,199 @@ mod tests {
     assert_eq!(normalize_core_lint_owner("demo.ops/<"), "demo.ops/<");
     assert_eq!(normalize_core_lint_owner("demo.ops/<=/<lambda>"), "demo.ops/<=");
     assert_eq!(normalize_core_lint_owner("demo.app/f/<lambda>/<lambda>"), "demo.app/f");
+  }
+
+  #[test]
+  fn aliased_defenum_preserves_canonical_definition_ref_in_match() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.geo/main!) (:mode :native) (:reload-fn 'demo.geo/main!) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.geo
+    %{} 'FileEntry
+      :defs $ {}
+        'Ga3Base $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def Ga3Base $ defenum Ga3
+            :s Number
+            :v Number Number
+          :examples $ []
+          :schema $ quote EnumDef
+        'Ga3 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def Ga3 Ga3Base
+          :examples $ []
+          :schema $ quote EnumDef
+        'extract $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn extract (x)
+            match x
+              (:s n) n
+              (:v a b) (+ a b)
+          :examples $ []
+          :schema $ quote $ Fn Ga3 (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            extract $ Ga3 :s 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.geo
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.geo", &["Ga3Base", "Ga3", "extract", "main!"]);
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("aliased defenum match must pass Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 4);
+  }
+
+  #[test]
+  fn union_match_returning_smaller_union_of_two_structs_passes_core_lint() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ui/render-content) (:mode :native) (:reload-fn 'demo.ui/render-content) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ui
+    %{} 'FileEntry
+      :defs $ {}
+        'Elem $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Elem
+            :text String
+          :examples $ []
+          :schema $ quote StructDef
+        'Comp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Comp
+            :label String
+          :examples $ []
+          :schema $ quote StructDef
+        'Content $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Content String Elem Comp
+          :examples $ []
+          :schema $ quote UnionDef
+        'ContentNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ContentNode Elem Comp
+          :examples $ []
+          :schema $ quote UnionDef
+        'render-content $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn render-content (content)
+            match content
+              (String s) (Elem :text s)
+              (Elem e) e
+              (Comp c) c
+          :examples $ []
+          :schema $ quote $ Fn Content (-> ContentNode)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ui
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.ui", &["Elem", "Comp", "Content", "ContentNode", "render-content"]);
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("union match returning smaller union of structs must pass Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 3);
+  }
+
+  #[test]
+  fn match_with_option_none_arm_coerced_to_union_updates_match_annotation() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.style/style-map) (:mode :native) (:reload-fn 'demo.style/style-map) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.style
+    %{} 'FileEntry
+      :defs $ {}
+        'InlineStyleValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion InlineStyleValue String (Option String)
+          :examples $ []
+          :schema $ quote UnionDef
+        'Opts $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Opts
+            :width $ Option String
+          :examples $ []
+          :schema $ quote StructDef
+        'style-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn style-map (options)
+            assert-type
+              {}
+                :width $ match options
+                  (:some o) (:width o)
+                  (:none) (Option :none)
+              Map Tag InlineStyleValue
+          :examples $ []
+          :schema $ quote $ Fn (Option Opts) (-> (Map Tag InlineStyleValue))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.style
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.style", &["InlineStyleValue", "Opts", "style-map"]);
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("match with Option :none coerced into union must pass Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 2);
+  }
+
+  #[test]
+  fn heterogeneous_list_literal_with_generic_type_var_lowers_to_tuple_not_list() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.gen/make-pair) (:mode :native) (:reload-fn 'demo.gen/make-pair) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.gen
+    %{} 'FileEntry
+      :defs $ {}
+        'make-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-pair (control)
+            [] 1 control
+          :examples $ []
+          :schema $ quote $ Fn Control (-> (Tuple Number Control)) (:generics Control)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.gen
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.gen", &["make-pair"]);
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("heterogeneous list literal [1, control] must lower to Tuple and pass Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 1);
+  }
+
+  #[test]
+  fn polymorphic_concat_with_two_struct_tuples_recovers_via_return_hint() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cat/combine) (:mode :native) (:reload-fn 'demo.cat/combine) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cat
+    %{} 'FileEntry
+      :defs $ {}
+        'Elem $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Elem
+            :text String
+          :examples $ []
+          :schema $ quote StructDef
+        'Comp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Comp
+            :label String
+          :examples $ []
+          :schema $ quote StructDef
+        'combine $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn combine ()
+            count $ concat
+              [] $ [] 0 $ Comp :label |a
+              [] $ [] 1 $ Elem :text |b
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cat
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.cat", &["Elem", "Comp", "combine"]);
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("concat with two struct-tuple lists must recover via return hint in Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 3);
   }
 }
