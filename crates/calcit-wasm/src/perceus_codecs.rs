@@ -11609,15 +11609,16 @@ fn build_cirru_try_entry_wrapper(
   }
   f.instruction(&Instruction::End);
 
-  // Allocate 80-byte out_box: +8..+16 = decoded value, +16 = err_path_len, +20..+80 = up to 15 reversed list indices.
-  f.instruction(&Instruction::I32Const(80));
+  // Allocate 96-byte out_box: +8..+16 = decoded value, +16..+24 = number/f64 scratch slot,
+  // +24 = err_path_len, +28..+88 = up to 15 reversed list indices.
+  f.instruction(&Instruction::I32Const(96));
   f.instruction(&Instruction::Call(io + FN_ALLOC));
   f.instruction(&Instruction::LocalTee(2));
-  f.instruction(&Instruction::I32Const(80 << 16));
+  f.instruction(&Instruction::I32Const(96 << 16));
   f.instruction(&Instruction::I32Store(mem_i32(4)));
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32Store(mem_i32(16)));
+  f.instruction(&Instruction::I32Store(mem_i32(24)));
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::LocalGet(1));
@@ -11677,7 +11678,7 @@ fn build_cirru_try_entry_wrapper(
     f.instruction(&Instruction::I32Store(mem_i32(8)));
     if plan.uses_sb {
       f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Load(mem_i32(16)));
+      f.instruction(&Instruction::I32Load(mem_i32(24)));
       f.instruction(&Instruction::LocalTee(7));
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::I32GtS);
@@ -11711,7 +11712,7 @@ fn build_cirru_try_entry_wrapper(
           f.instruction(&Instruction::I32Const(2));
           f.instruction(&Instruction::I32Shl);
           f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::I32Load(mem_i32(20)));
+          f.instruction(&Instruction::I32Load(mem_i32(28)));
           f.instruction(&Instruction::LocalSet(8));
 
           // Decimal u32 formatting into `sb` (`local 6`).
@@ -12530,9 +12531,9 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
         if !is_set {
-          // Record failing element index (`local 9 - 1`) in out_box error path stack (`local 2`).
+          // Record failing element index (`local 9 - 1`) in out_box error path stack (`local 2`, offset 24/28).
           f.instruction(&Instruction::LocalGet(2));
-          f.instruction(&Instruction::I32Load(mem_i32(16)));
+          f.instruction(&Instruction::I32Load(mem_i32(24)));
           f.instruction(&Instruction::LocalTee(12));
           f.instruction(&Instruction::I32Const(15));
           f.instruction(&Instruction::I32LtS);
@@ -12545,12 +12546,12 @@ fn build_fn_edn_decode_node(
           f.instruction(&Instruction::LocalGet(9));
           f.instruction(&Instruction::I32Const(1));
           f.instruction(&Instruction::I32Sub);
-          f.instruction(&Instruction::I32Store(mem_i32(20)));
+          f.instruction(&Instruction::I32Store(mem_i32(28)));
           f.instruction(&Instruction::LocalGet(2));
           f.instruction(&Instruction::LocalGet(12));
           f.instruction(&Instruction::I32Const(1));
           f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::I32Store(mem_i32(16)));
+          f.instruction(&Instruction::I32Store(mem_i32(24)));
           f.instruction(&Instruction::End);
         }
         f.instruction(&Instruction::LocalGet(11));

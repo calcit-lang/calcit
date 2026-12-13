@@ -2,7 +2,7 @@
 # ci-check-all.mjs inlines these lines, so CI can run them in parallel and selects the
 # step when a fixture named here changes. Lines starting with # are comments.
 
-# Full calcit-core.cirru stdlib replay on native, Typed Core JS, and Perceus RC WASM (Stage 1.4 100% parity).
+# Full calcit-core.cirru stdlib replay on native, Typed Core JS, and Perceus RC WASM (100% parity on non-excluded WASM tests: 668/668, 257 excluded).
 node scripts/run-core-tests.mjs
 node scripts/run-core-tests.mjs --snapshot calcit/test-struct.cirru --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-edn.cirru --tag closed-wire --backend native,js
