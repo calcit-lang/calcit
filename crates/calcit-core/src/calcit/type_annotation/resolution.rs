@@ -885,6 +885,25 @@ impl CalcitTypeAnnotation {
     Some(super::type_refs::qualify_namespace_type_refs(schema, &ns))
   }
 
+  /// Follows `deftype` and non-constructor schema alias chains to their target
+  /// while rejecting cycles and unbounded growing recursive aliases (returning
+  /// `None`), stopping before nominal constructor metadata.
+  pub(crate) fn resolve_non_constructor_type_alias(&self) -> Option<Arc<Self>> {
+    let mut visited: Vec<Arc<Self>> = Vec::new();
+    let mut current: Option<Arc<Self>> = None;
+    loop {
+      let node = current.as_deref().unwrap_or(self);
+      let Some(next) = node.expand_single_type_alias() else {
+        return current;
+      };
+      if visited.len() >= 256 || visited.iter().any(|seen| seen.as_ref() == node) {
+        return None;
+      }
+      visited.push(Arc::new(node.clone()));
+      current = Some(next);
+    }
+  }
+
   /// Follows `TypeSlot` and `deftype` / non-constructor schema alias chains
   /// until reaching a concrete type, nominal reference (`Struct`, `Enum`,
   /// `Union`, `Trait`), or unexpanded root, stopping before constructor
