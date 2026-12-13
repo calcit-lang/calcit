@@ -1887,3 +1887,478 @@ fn cli_wasm_component_perceus_omits_unused_sibling_defwasm_import() {
     "unreferenced sibling `defwasm-import` must not be emitted into standalone component imports"
   );
 }
+
+#[test]
+fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_and_imports() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+
+  // 1. Multi-entry fixture `tests/fixtures/wasi-command-03.cirru` contains unreachable negative-test
+  // sibling definitions (`app.main/main-unsupported!`). Default `main!` must pass `--perceus --check-only`.
+  let check_default = run_calcit(
+    home.path(),
+    &["wasi", "tests/fixtures/wasi-command-03.cirru", "--perceus", "--check-only"],
+  );
+  assert!(
+    check_default.status.success(),
+    "`tests/fixtures/wasi-command-03.cirru` default entry failed `wasi --perceus --check-only`:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_default.stdout),
+    String::from_utf8_lossy(&check_default.stderr)
+  );
+
+  // Explicit `-i app.main/main-unsupported!` must still fail-closed under `--perceus`.
+  let check_unsupported = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "tests/fixtures/wasi-command-03.cirru",
+      "--perceus",
+      "--init-fn",
+      "app.main/main-unsupported!",
+      "--check-only",
+    ],
+  );
+  assert!(!check_unsupported.status.success());
+
+  // 2. `--world command --perceus` must reject `defwasm-export` with `E_WASI_COMMAND_EXPORT`.
+  let export_snap = work.path().join("cmd-with-export.cirru");
+  fs::write(
+    &export_snap,
+    r#"{} (:package |cmd-export-neg)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-export $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export bad-export () 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write export_snap");
+  let export_out = run_calcit(home.path(), &["wasi", export_snap.to_str().unwrap(), "--perceus", "--check-only"]);
+  assert!(!export_out.status.success());
+  let export_err = String::from_utf8_lossy(&export_out.stderr);
+  assert!(export_err.contains("E_WASI_COMMAND_EXPORT"), "{export_err}");
+
+  // 3. `--world command --perceus` must reject custom `defwasm-import` without `--emit-core` (`E_WASM_CAPABILITY`).
+  let import_snap = work.path().join("cmd-with-import.cirru");
+  fs::write(
+    &import_snap,
+    r#"{} (:package |cmd-import-neg)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import bad-import (x) |acme:custom/api@0.1.0 |ping
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write import_snap");
+  let import_out = run_calcit(home.path(), &["wasi", import_snap.to_str().unwrap(), "--perceus", "--check-only"]);
+  assert!(!import_out.status.success());
+  let import_err = String::from_utf8_lossy(&import_out.stderr);
+  assert!(import_err.contains("E_WASM_CAPABILITY"), "{import_err}");
+}
+
+#[test]
+fn cli_wasi_command_perceus_supports_wait_ms_and_bounded_walk_dir() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let host = work.path().join("host");
+  let workspace = host.join("workspace");
+  let alpha = workspace.join("alpha");
+  let deep = alpha.join("deep");
+  let zeta = workspace.join("zeta");
+  let empty_sub = workspace.join("empty-sub");
+  let outside = work.path().join("outside");
+  for p in [&deep, &zeta, &empty_sub, &outside] {
+    fs::create_dir_all(p).expect("create test directory");
+  }
+  fs::write(workspace.join("top.txt"), "top").unwrap();
+  fs::write(alpha.join("a.txt"), "a").unwrap();
+  fs::write(deep.join("leaf.txt"), "leaf").unwrap();
+  fs::write(zeta.join("z.txt"), "z").unwrap();
+  fs::write(outside.join("secret.txt"), "secret").unwrap();
+
+  let mut at_limit = host.join("at-limit");
+  let mut too_deep = host.join("too-deep");
+  for depth in 1..=64 {
+    at_limit = at_limit.join(format!("d{depth:02}"));
+    too_deep = too_deep.join(format!("d{depth:02}"));
+  }
+  too_deep = too_deep.join("d65");
+  fs::create_dir_all(&at_limit).unwrap();
+  fs::create_dir_all(&too_deep).unwrap();
+  fs::write(at_limit.join("leaf.txt"), "ok").unwrap();
+  fs::write(too_deep.join("leaf.txt"), "too-deep").unwrap();
+
+  #[cfg(unix)]
+  {
+    std::os::unix::fs::symlink(&outside, workspace.join("link-dir")).expect("create directory symlink");
+  }
+
+  // 1. Preview 1 `wait-ms` / `&wait-ms` module build & validation.
+  let wait_p1_snap = work.path().join("wait-p1.cirru");
+  fs::write(
+    &wait_p1_snap,
+    r#"{} (:package |wasi-wait-p1)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            assert= (Result :ok &unit) (wait-ms 0)
+            assert= (Result :ok &unit) (wait-ms 2)
+            assert= true $ result:err? (wait-ms 1.5)
+            assert= true $ result:err? (wait-ms -1)
+            assert= true $ result:err? (wait-ms 4294967296)
+            assert= true $ result:err? (&wait-ms Result 0.25 |bad-ms)
+            println |perceus-wait-p1-ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .unwrap();
+  let wait_p1_wasm = work.path().join("wait_p1.wasm");
+  let build_p1 = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      wait_p1_snap.to_str().unwrap(),
+      "--boundary",
+      "native",
+      "--perceus",
+      "-o",
+      wait_p1_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(build_p1.status.success(), "{}", String::from_utf8_lossy(&build_p1.stderr));
+  let _ = Module::from_file(&Engine::default(), &wait_p1_wasm).expect("valid Preview 1 wait-ms module");
+
+  // 2. WASI 0.3.1 Component `wait-ms` + `.read-dir` + `.walk-dir` + `try-read-dir` + `&fs-read-dir`.
+  let expected_shallow = if cfg!(unix) {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/link-dir) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta))"
+  } else {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta))"
+  };
+  let expected_recursive = if cfg!(unix) {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/alpha/a.txt) (fs:path |host/workspace/alpha/deep) (fs:path |host/workspace/alpha/deep/leaf.txt) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/link-dir) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta) (fs:path |host/workspace/zeta/z.txt))"
+  } else {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/alpha/a.txt) (fs:path |host/workspace/alpha/deep) (fs:path |host/workspace/alpha/deep/leaf.txt) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta) (fs:path |host/workspace/zeta/z.txt))"
+  };
+  let walk_snap = work.path().join("walk-03.cirru");
+  fs::write(
+    &walk_snap,
+    format!(
+      r#"{{}} (:package |wasi-walk-perceus)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            assert= (Result :ok &unit) (wait-ms 0)
+            assert= (Result :ok &unit) (wait-ms 2)
+            assert= true $ result:err? (wait-ms 1.5)
+            assert= true $ result:err? (wait-ms -1)
+            assert= true $ result:err? (wait-ms 4294967296)
+            let
+                expected-shallow {expected_shallow}
+                expected-recursive {expected_recursive}
+                dyn-true $ not (empty? (get-args))
+                dyn-false $ not dyn-true
+                shallow $ .read-dir (fs:path |host/workspace)
+                walked $ .walk-dir (fs:path |host/workspace)
+                dyn-shallow $ &fs-read-dir Result (do (println |proto-once) FsPath) |host/workspace |walk-err dyn-false
+                dyn-walked $ &fs-read-dir Result FsPath |host/workspace |walk-err dyn-true
+                compat-walked $ try-read-dir |host/workspace/zeta (Option :some true)
+              assert= (Result :ok expected-shallow) shallow
+              assert= (Result :ok expected-recursive) walked
+              assert= (Result :ok expected-shallow) dyn-shallow
+              assert= (Result :ok expected-recursive) dyn-walked
+              assert= (Result :ok ([] |host/workspace/zeta/z.txt)) compat-walked
+              assert= true $ result:err? $ .walk-dir (fs:path |host/workspace/missing)
+              assert= true $ result:err? $ .walk-dir (fs:path |host/workspace/../../outside)
+              assert= true $ result:ok? $ .walk-dir (fs:path |host/at-limit)
+              assert= true $ result:err? $ .walk-dir (fs:path |host/too-deep)
+              println |perceus-walk-03-ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+    ),
+  )
+  .unwrap();
+  let walk_wasm = work.path().join("walk_03.wasm");
+  let build_walk = run_calcit(
+    home.path(),
+    &["wasi", walk_snap.to_str().unwrap(), "--perceus", "-o", walk_wasm.to_str().unwrap()],
+  );
+  assert!(build_walk.status.success(), "{}", String::from_utf8_lossy(&build_walk.stderr));
+  Component::from_file(&build_p3_component_engine(), &walk_wasm).expect("valid WASI 0.3.1 walk-dir/wait-ms Component");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let p1_run = Command::new(&wasmtime_cli)
+    .arg("run")
+    .arg(&wait_p1_wasm)
+    .output()
+    .expect("run Preview 1 wait-ms module");
+  assert!(p1_run.status.success(), "{}", String::from_utf8_lossy(&p1_run.stderr));
+  assert_eq!(String::from_utf8_lossy(&p1_run.stdout).trim(), "perceus-wait-p1-ok");
+
+  let preopen_arg = format!("{}::host", host.display());
+  let comp_run = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+      "--dir",
+      &preopen_arg,
+    ])
+    .arg(&walk_wasm)
+    .output()
+    .expect("run WASI 0.3.1 Perceus walk-dir/wait-ms Component");
+  assert!(
+    comp_run.status.success(),
+    "stdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&comp_run.stdout),
+    String::from_utf8_lossy(&comp_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&comp_run.stdout).trim(), "proto-once\nperceus-walk-03-ok");
+}
+
+#[test]
+fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_unused_upstream() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+
+  let make_http_snap = |extra_defs: &str| -> String {
+    format!(
+      r#"{{}} (:package |http-contract-perceus)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'app.main/handle) (:mode :native) (:reload-fn 'app.main/handle)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+{extra_defs}
+        'handle $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (_req)
+            Result :ok $ HttpResponse :status 200 :headers ([]) :body (HttpBody :text |ok)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+    )
+  };
+
+  // 1. Arbitrary custom import without `--emit-core` must fail with `E_WASM_CAPABILITY`.
+  let custom_snap = work.path().join("http-custom.cirru");
+  fs::write(
+    &custom_snap,
+    make_http_snap(
+      r#"        'custom-call $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import custom-call (x) |acme:service/rpc@0.1.0 |call
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)"#,
+    ),
+  )
+  .unwrap();
+  let custom_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      custom_snap.to_str().unwrap(),
+      "--world",
+      "http",
+      "--perceus",
+      "--check-only",
+    ],
+  );
+  assert!(!custom_out.status.success());
+  let custom_err = String::from_utf8_lossy(&custom_out.stderr);
+  assert!(custom_err.contains("E_WASM_CAPABILITY"), "{custom_err}");
+
+  // 2. Reserved `wasi:*` import with `--emit-core` must fail with `E_WASI_HTTP_IMPORT`.
+  let reserved_snap = work.path().join("http-reserved.cirru");
+  fs::write(
+    &reserved_snap,
+    make_http_snap(
+      r#"        'override-now $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import override-now () |wasi:clocks/monotonic-clock@0.2.12 |now
+          :examples $ []
+          :schema $ quote $ Fn (-> UInt64)"#,
+    ),
+  )
+  .unwrap();
+  let reserved_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      reserved_snap.to_str().unwrap(),
+      "--world",
+      "http",
+      "--emit-core",
+      "--perceus",
+      "--check-only",
+    ],
+  );
+  assert!(!reserved_out.status.success());
+  let reserved_err = String::from_utf8_lossy(&reserved_out.stderr);
+  assert!(reserved_err.contains("E_WASI_HTTP_IMPORT"), "{reserved_err}");
+
+  // 3. Unsupported Canonical ABI type on `calcit:db/sql@0.1.0` must report both
+  // `E_WASI_HTTP_DB_IMPORT` and `E_COMPONENT_ABI_UNSUPPORTED_TYPE`.
+  let bad_db_cabi = work.path().join("http-bad-db-cabi.cirru");
+  fs::write(
+    &bad_db_cabi,
+    make_http_snap(
+      r#"        'db-query $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import db-query (sql params) |calcit:db/sql@0.1.0 |query
+          :examples $ []
+          :schema $ quote $ Fn String (Map String String) (-> String)"#,
+    ),
+  )
+  .unwrap();
+  let bad_db_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      bad_db_cabi.to_str().unwrap(),
+      "--world",
+      "http",
+      "--perceus",
+      "--check-only",
+    ],
+  );
+  assert!(!bad_db_out.status.success());
+  let bad_db_err = String::from_utf8_lossy(&bad_db_out.stderr);
+  assert!(
+    bad_db_err.contains("E_WASI_HTTP_DB_IMPORT") && bad_db_err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
+    "{bad_db_err}"
+  );
+
+  // 4. Invalid `calcit:http/upstream@0.1.0` signature must fail with `E_WASI_HTTP_UPSTREAM`.
+  let bad_upstream = work.path().join("http-bad-upstream.cirru");
+  fs::write(
+    &bad_upstream,
+    make_http_snap(
+      r#"        'send $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import send (url) |calcit:http/upstream@0.1.0 |send
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)"#,
+    ),
+  )
+  .unwrap();
+  let bad_up_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      bad_upstream.to_str().unwrap(),
+      "--world",
+      "http",
+      "--perceus",
+      "--check-only",
+    ],
+  );
+  assert!(!bad_up_out.status.success());
+  let bad_up_err = String::from_utf8_lossy(&bad_up_out.stderr);
+  assert!(bad_up_err.contains("E_WASI_HTTP_UPSTREAM"), "{bad_up_err}");
+
+  // 5. Valid but unreferenced `calcit:http/upstream@0.1.0` import passes validation and is pruned
+  // from the emitted Component so `wasi:http/outgoing-handler` is not imported.
+  let unused_upstream = work.path().join("http-unused-upstream.cirru");
+  fs::write(
+    &unused_upstream,
+    make_http_snap(
+      r#"        'Method $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Method (:get) (:post)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Header $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Header (:name String) (:value Buffer)
+          :examples $ []
+          :schema $ quote StructDef
+        'Response $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Response (:body Buffer) (:headers (List app.main/Header)) (:status UInt16)
+          :examples $ []
+          :schema $ quote StructDef
+        'Failure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Failure (:capability-denied) (:deadline) (:invalid-limit) (:invalid-target) (:request-too-large) (:response-too-large) (:transport String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'send $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import send (method path body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send
+          :examples $ []
+          :schema $ quote $ Fn app.main/Method String Buffer UInt32 UInt32 (-> (Result app.main/Response app.main/Failure))"#,
+    ),
+  )
+  .unwrap();
+  let unused_up_wasm = work.path().join("unused_upstream.wasm");
+  let unused_up_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      unused_upstream.to_str().unwrap(),
+      "--world",
+      "http",
+      "--perceus",
+      "-o",
+      unused_up_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(unused_up_out.status.success(), "{}", String::from_utf8_lossy(&unused_up_out.stderr));
+  let engine = build_p3_component_engine();
+  let comp = Component::from_file(&engine, &unused_up_wasm).expect("valid HTTP proxy component");
+  assert!(
+    !comp
+      .component_type()
+      .imports(&engine)
+      .any(|(name, _)| name.starts_with("wasi:http/outgoing-handler")),
+    "unreferenced `calcit:http/upstream@0.1.0` must not pull `wasi:http/outgoing-handler` into the emitted Component"
+  );
+}

@@ -3012,6 +3012,17 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         comp_plan.preview1_random_idx = Some(next_import_idx);
         next_import_idx += 1;
       }
+      if comp_plan.uses_preview1_poll {
+        let poll_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "poll_oneoff", EntityType::Function(poll_sig));
+        comp_plan.preview1_poll_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
     } else if registry.uses_stdio_line {
       let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       import_sec.import("io", "log_line", EntityType::Function(log_sig));
@@ -6090,6 +6101,7 @@ impl TypeRegistry {
       return resolve_type_slot(slot.as_ref()).and_then(|resolved| self.monomorphized_type_key(resolved.as_ref(), depth + 1));
     }
     match ty {
+      CalcitTypeAnnotation::Never => Some("never".to_owned()),
       CalcitTypeAnnotation::Nil => Some("nil".to_owned()),
       CalcitTypeAnnotation::Unit => Some("unit".to_owned()),
       CalcitTypeAnnotation::Bool => Some("bool".to_owned()),
@@ -11727,6 +11739,7 @@ fn build_rt_dispatch_eq_borrow(
   cg.block_depth -= 1;
 
   let desc_a = cg.alloc_local(ValType::I32);
+  let desc_b = cg.alloc_local(ValType::I32);
   cg.emit(Instruction::LocalGet(a_local));
   cg.emit(Instruction::I32Load(mem_i32(4)));
   cg.emit(Instruction::I32Const(0xFFFF));
@@ -11736,9 +11749,213 @@ fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::I32Load(mem_i32(4)));
   cg.emit(Instruction::I32Const(0xFFFF));
   cg.emit(Instruction::I32And);
+  cg.emit(Instruction::LocalTee(desc_b));
   cg.emit(Instruction::I32Ne);
   cg.emit(Instruction::If(BlockType::Empty));
   cg.block_depth += 1;
+  {
+    // Nominal enums with the same `base_key` can be monomorphized into distinct
+    // `desc_id`s when an unconstructed variant carries `Never` (for example,
+    // `(Result :ok &unit)` as `Result<Unit, Never>` vs `(wait-ms 0)` as
+    // `Result<Unit, String>`). Compare them structurally when both descriptors
+    // belong to the same enum family and the active variant's payload classes match.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum EnumPayloadEqClass {
+      HeapPtr,
+      F64,
+      Bool,
+      Tag,
+      Nil,
+      Unit,
+      StructDef,
+      EnumDef,
+      Never,
+      OtherI32,
+    }
+    fn classify_enum_payload_eq(ty: &CalcitTypeAnnotation, vt: ValType, own: RcOwnershipClass) -> EnumPayloadEqClass {
+      if let CalcitTypeAnnotation::TypeSlot(slot) = ty
+        && let Some(resolved) = resolve_type_slot(slot.as_ref())
+      {
+        return classify_enum_payload_eq(resolved.as_ref(), vt, own);
+      }
+      if let Some(expanded) = unwrap_schema_alias(ty) {
+        return classify_enum_payload_eq(expanded.as_ref(), vt, own);
+      }
+      if own.is_heap_managed() && vt == ValType::I32 {
+        return EnumPayloadEqClass::HeapPtr;
+      }
+      if vt == ValType::F64 {
+        return EnumPayloadEqClass::F64;
+      }
+      match ty {
+        CalcitTypeAnnotation::Bool => EnumPayloadEqClass::Bool,
+        CalcitTypeAnnotation::Tag => EnumPayloadEqClass::Tag,
+        CalcitTypeAnnotation::Nil => EnumPayloadEqClass::Nil,
+        CalcitTypeAnnotation::Unit => EnumPayloadEqClass::Unit,
+        CalcitTypeAnnotation::StructDef(_) => EnumPayloadEqClass::StructDef,
+        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct-def") => {
+          EnumPayloadEqClass::StructDef
+        }
+        CalcitTypeAnnotation::EnumDef(_) => EnumPayloadEqClass::EnumDef,
+        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum-def") => {
+          EnumPayloadEqClass::EnumDef
+        }
+        CalcitTypeAnnotation::Never => EnumPayloadEqClass::Never,
+        _ => EnumPayloadEqClass::OtherI32,
+      }
+    }
+
+    let mut enum_groups: Vec<(&str, Vec<&EnumLayout>)> = Vec::new();
+    for layout in &env.registry.enums {
+      if let Some((_, group)) = enum_groups.iter_mut().find(|(k, _)| *k == layout.base_key.as_str()) {
+        group.push(layout);
+      } else {
+        enum_groups.push((layout.base_key.as_str(), vec![layout]));
+      }
+    }
+    for (_, group) in enum_groups {
+      if group.len() < 2 {
+        continue;
+      }
+      // Check if both `desc_a` and `desc_b` belong to this enum family.
+      for (i, layout) in group.iter().enumerate() {
+        cg.emit(Instruction::LocalGet(desc_a));
+        cg.emit(Instruction::I32Const(layout.desc_id));
+        cg.emit(Instruction::I32Eq);
+        if i > 0 {
+          cg.emit(Instruction::I32Or);
+        }
+      }
+      for (i, layout) in group.iter().enumerate() {
+        cg.emit(Instruction::LocalGet(desc_b));
+        cg.emit(Instruction::I32Const(layout.desc_id));
+        cg.emit(Instruction::I32Eq);
+        if i > 0 {
+          cg.emit(Instruction::I32Or);
+        }
+      }
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      {
+        let tag_a = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalGet(a_local));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::LocalTee(tag_a));
+        cg.emit(Instruction::LocalGet(b_local));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::I32Ne);
+        cg.emit(Instruction::If(BlockType::Empty));
+        cg.block_depth += 1;
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::Return);
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+
+        let num_variants = group[0].variants.len();
+        for v_idx in 0..num_variants {
+          cg.emit(Instruction::LocalGet(tag_a));
+          cg.emit(Instruction::I32Const(v_idx as i32));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          {
+            let mut buckets: Vec<(Vec<EnumPayloadEqClass>, Vec<i32>)> = Vec::new();
+            for layout in &group {
+              let Some(variant) = layout.variants.get(v_idx) else {
+                continue;
+              };
+              let classes: Vec<EnumPayloadEqClass> = variant
+                .payloads
+                .iter()
+                .enumerate()
+                .map(|(p_idx, &(vt, own))| classify_enum_payload_eq(variant.payload_types[p_idx].as_ref(), vt, own))
+                .collect();
+              if classes.contains(&EnumPayloadEqClass::Never) {
+                continue;
+              }
+              if let Some((_, desc_ids)) = buckets.iter_mut().find(|(c, _)| *c == classes) {
+                desc_ids.push(layout.desc_id);
+              } else {
+                buckets.push((classes, vec![layout.desc_id]));
+              }
+            }
+            for (classes, desc_ids) in buckets {
+              if desc_ids.len() < 2 {
+                continue;
+              }
+              for (i, &did) in desc_ids.iter().enumerate() {
+                cg.emit(Instruction::LocalGet(desc_a));
+                cg.emit(Instruction::I32Const(did));
+                cg.emit(Instruction::I32Eq);
+                if i > 0 {
+                  cg.emit(Instruction::I32Or);
+                }
+              }
+              for (i, &did) in desc_ids.iter().enumerate() {
+                cg.emit(Instruction::LocalGet(desc_b));
+                cg.emit(Instruction::I32Const(did));
+                cg.emit(Instruction::I32Eq);
+                if i > 0 {
+                  cg.emit(Instruction::I32Or);
+                }
+              }
+              cg.emit(Instruction::I32And);
+              cg.emit(Instruction::If(BlockType::Empty));
+              cg.block_depth += 1;
+              {
+                for (p_idx, &cls) in classes.iter().enumerate() {
+                  let offset = EnumLayout::payload_offset(p_idx);
+                  match cls {
+                    EnumPayloadEqClass::HeapPtr => {
+                      cg.emit(Instruction::LocalGet(a_local));
+                      cg.emit(Instruction::I32Load(mem_i32(offset)));
+                      cg.emit(Instruction::LocalGet(b_local));
+                      cg.emit(Instruction::I32Load(mem_i32(offset)));
+                      cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+                    }
+                    EnumPayloadEqClass::F64 => {
+                      cg.emit(Instruction::LocalGet(a_local));
+                      cg.emit(Instruction::F64Load(mem_f64(offset)));
+                      cg.emit(Instruction::LocalGet(b_local));
+                      cg.emit(Instruction::F64Load(mem_f64(offset)));
+                      cg.emit(Instruction::F64Eq);
+                    }
+                    _ => {
+                      cg.emit(Instruction::LocalGet(a_local));
+                      cg.emit(Instruction::I32Load(mem_i32(offset)));
+                      cg.emit(Instruction::LocalGet(b_local));
+                      cg.emit(Instruction::I32Load(mem_i32(offset)));
+                      cg.emit(Instruction::I32Eq);
+                    }
+                  }
+                  cg.emit(Instruction::I32Eqz);
+                  cg.emit(Instruction::If(BlockType::Empty));
+                  cg.block_depth += 1;
+                  cg.emit(Instruction::I32Const(0));
+                  cg.emit(Instruction::Return);
+                  cg.emit(Instruction::End);
+                  cg.block_depth -= 1;
+                }
+                cg.emit(Instruction::I32Const(1));
+                cg.emit(Instruction::Return);
+              }
+              cg.emit(Instruction::End);
+              cg.block_depth -= 1;
+            }
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::Return);
+          }
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::Return);
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+  }
   cg.emit(Instruction::I32Const(0));
   cg.emit(Instruction::Return);
   cg.emit(Instruction::End);
@@ -20343,10 +20560,22 @@ impl<'a> FnCodegen<'a> {
         Ok(out)
       }
       CalcitTypeAnnotation::Buffer => self.emit_format_buffer_to_str(val_local),
-      _ => Err(PerceusCodegenError::new(
-        self.owner,
-        format!("cannot format type `{ty:?}` to string in Perceus RC WASM backend"),
-      )),
+      CalcitTypeAnnotation::Never => {
+        let out = self.alloc_local(ValType::I32);
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(out));
+        Ok(out)
+      }
+      _ => {
+        if allow_nil_and_unit && let Some(out) = crate::perceus_codecs::try_emit_local_compound_to_str(self, val_local, ty)? {
+          return Ok(out);
+        }
+        Err(PerceusCodegenError::new(
+          self.owner,
+          format!("cannot format type `{ty:?}` to string in Perceus RC WASM backend"),
+        ))
+      }
     }
   }
 

@@ -8913,6 +8913,44 @@ fn verify_proc_call(
       }
       return Some(Arc::new(CalcitTypeAnnotation::Bool));
     }
+    CalcitProc::NativeFsReadDir => {
+      let r_proto = ctx.env.unfold_type_alias(&arg_tys[0], ctx.ns);
+      let p_proto = ctx.env.unfold_type_alias(&arg_tys[1], ctx.ns);
+      for (idx, actual_arg) in [(2usize, &arg_tys[2]), (3usize, &arg_tys[3])] {
+        if !ctx.env.is_subtype(actual_arg, &CalcitTypeAnnotation::String, ctx.ns) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!("{label} argument #{idx} expects `String`, got `{}`", actual_arg.to_brief_string()),
+          );
+        }
+      }
+      if let Some(recursive_arg) = arg_tys.get(4)
+        && !ctx.env.is_subtype(recursive_arg, &CalcitTypeAnnotation::Bool, ctx.ns)
+      {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!("{label} argument #4 expects `Bool`, got `{}`", recursive_arg.to_brief_string()),
+        );
+      }
+      if let Some(ret_ty) = crate::typed_ir::synthesize_fs_read_dir_type_from_prototypes(&r_proto, &p_proto) {
+        return Some(ret_ty);
+      }
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::TypeMismatch,
+        format!(
+          "{label} expects `(Result-enum-def, FsPath-struct-def, ...)` prototypes, got `({}, {})`",
+          arg_tys[0].to_brief_string(),
+          arg_tys[1].to_brief_string()
+        ),
+      );
+      return None;
+    }
     CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable => {
       return Some(Arc::new(CalcitTypeAnnotation::Never));
     }

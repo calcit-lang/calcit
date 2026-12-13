@@ -438,13 +438,16 @@ fn resolve_cabi_type_at_depth(
       }
       Err(PerceusCodegenError::new(
         owner,
-        format!("unsupported Canonical ABI nominal type `{}`", clean.to_brief_string()),
+        format!(
+          "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{owner}` uses unsupported Canonical ABI nominal type `{}`",
+          clean.to_brief_string()
+        ),
       ))
     }
     _ => Err(PerceusCodegenError::new(
       owner,
       format!(
-        "type `{}` is not representable on the Component Model Canonical ABI boundary",
+        "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{owner}` uses `{}`, which is not representable on the Component Model Canonical ABI boundary",
         clean.to_brief_string()
       ),
     )),
@@ -592,6 +595,7 @@ struct CabiExportAdapter {
 struct CabiImportAdapter {
   module: String,
   symbol: String,
+  is_async: bool,
   params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
   result: (CabiType, Arc<CalcitTypeAnnotation>),
   host_import_idx: u32,
@@ -624,8 +628,10 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) uses_preview1_quit: bool,
   pub(crate) uses_preview1_clock: bool,
   pub(crate) uses_preview1_random: bool,
+  pub(crate) uses_preview1_poll: bool,
   pub(crate) preview1_clock_idx: Option<u32>,
   pub(crate) preview1_random_idx: Option<u32>,
+  pub(crate) preview1_poll_idx: Option<u32>,
   is_component: bool,
   needs_utf8_validator: bool,
   is_wasi: bool,
@@ -639,6 +645,8 @@ pub(crate) struct ComponentModulePlan {
   uses_stdin: bool,
   uses_fs_read: bool,
   uses_fs_write: bool,
+  uses_fs_read_dir: bool,
+  uses_wait: bool,
   uses_monotonic_clock: bool,
   uses_wall_clock: bool,
   uses_random: bool,
@@ -657,13 +665,14 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) fn_str_from_cabi: Option<u32>,
   pub(crate) fn_buf_from_cabi: Option<u32>,
 
-  // WASI 0.3.1 CLI / FS / Random helper function indices
+  // WASI 0.3.1 CLI / FS / Random / Wait helper function indices
   pub(crate) fn_cli_write_stdout: Option<u32>,
   pub(crate) fn_cli_write_stderr: Option<u32>,
   pub(crate) fn_cli_get_args: Option<u32>,
   pub(crate) fn_cli_get_env: Option<u32>,
   pub(crate) fn_cli_read_stdin: Option<u32>,
   pub(crate) fn_wasi_random_bytes: Option<u32>,
+  pub(crate) fn_wasi_wait: Option<u32>,
   fn_fs_route_path: Option<u32>,
   fn_fs_select_preopen: Option<u32>,
   fn_fs_open_at: Option<u32>,
@@ -671,6 +680,7 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) fn_fs_read_text: Option<u32>,
   pub(crate) fn_fs_read_bytes: Option<u32>,
   pub(crate) fn_fs_write_bytes: Option<u32>,
+  pub(crate) fn_fs_read_dir: Option<u32>,
   fn_wasi_cli_run: Option<(u32, u32, bool, bool)>, // (run_idx, entry_idx, entry_ret_is_heap, is_async)
 
   // WASI HTTP 0.2.12 helper function indices & streaming state
@@ -682,9 +692,12 @@ pub(crate) struct ComponentModulePlan {
 
   // Pre-registered Perceus layouts for WASI / HTTP types
   opt_string_layout: Option<EnumLayout>,
+  opt_bool_layout: Option<EnumLayout>,
   res_string_string_layout: Option<EnumLayout>,
   res_buffer_string_layout: Option<EnumLayout>,
   res_unit_string_layout: Option<EnumLayout>,
+  res_list_fs_path_string_layout: Option<EnumLayout>,
+  res_list_string_string_layout: Option<EnumLayout>,
   fs_path_layout: Option<StructLayout>,
   http_header_layout: Option<StructLayout>,
   http_request_layout: Option<StructLayout>,
@@ -727,7 +740,13 @@ impl ComponentModulePlan {
   }
 
   fn uses_async_wasi_cli(&self) -> bool {
-    self.uses_stdout || self.uses_stderr || self.uses_stdin || self.uses_fs_read || self.uses_fs_write
+    self.uses_stdout
+      || self.uses_stderr
+      || self.uses_stdin
+      || self.uses_fs_read
+      || self.uses_fs_write
+      || self.uses_fs_read_dir
+      || self.uses_wait
   }
 
   pub(crate) fn assign_globals(&mut self, base_global: u32) {
@@ -818,9 +837,37 @@ pub(crate) fn prepare_component_for_program(
       match &def.kind {
         PerceusDefKind::Function(pf) => {
           scan_fn_wasi_usage(&owner, pf, options, &mut plan, registry)?;
+          if !plan.is_component
+            && options.wasi
+            && options.world == WasiWorld::Command
+            && !options.emit_core
+            && let TypedExportKind::WasmImport { module, .. } = &pf.export_kind
+          {
+            let resolved_module = if module.is_empty() {
+              resolve_wasm_import_module_symbol(ns, def_name)
+                .map(|(m, _)| m)
+                .unwrap_or_else(|| module.clone())
+            } else {
+              module.clone()
+            };
+            return Err(PerceusCodegenError::new(
+              &owner,
+              format!(
+                "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{resolved_module}`; `calcit wasi --world command` does not permit custom host imports without `--emit-core`"
+              ),
+            ));
+          }
           if plan.is_component {
             match &pf.export_kind {
               TypedExportKind::WasmExport { interface, symbol } => {
+                if options.wasi && options.world == WasiWorld::Command {
+                  return Err(PerceusCodegenError::new(
+                    &owner,
+                    format!(
+                      "E_WASI_COMMAND_EXPORT: `{owner}` declares a generic Component export; `calcit wasi --boundary component` only exports `wasi:cli/run@0.3.1`"
+                    ),
+                  ));
+                }
                 if options.wasi && options.world == WasiWorld::Http {
                   return Err(PerceusCodegenError::new(
                     &owner,
@@ -866,16 +913,42 @@ pub(crate) fn prepare_component_for_program(
                 } else {
                   (module.clone(), symbol.clone())
                 };
+                if options.wasi && options.world == WasiWorld::Command && !options.emit_core {
+                  return Err(PerceusCodegenError::new(
+                    &owner,
+                    format!(
+                      "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{resolved_module}`; `calcit wasi --world command` does not permit custom host imports without `--emit-core`"
+                    ),
+                  ));
+                }
+                let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
+                let is_http_db = options.wasi
+                  && options.world == WasiWorld::Http
+                  && matches!(resolved_module.as_str(), "calcit:db/sql@0.1.0" | "calcit:db/kv@0.1.0");
+                let wrap_cabi_err = |err: PerceusCodegenError| {
+                  if is_http_db {
+                    PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASI_HTTP_DB_IMPORT: `{owner} ({resolved_module}.{resolved_symbol})` violates the pinned `calcit:db@0.1.0` contract: {}",
+                        err.message
+                      ),
+                    )
+                  } else {
+                    err
+                  }
+                };
                 let mut params = Vec::with_capacity(pf.params.len());
                 for p in &pf.params {
-                  params.push(resolve_cabi_type(&owner, &p.ty, registry)?);
+                  params.push(resolve_cabi_type(&owner, &p.ty, registry).map_err(wrap_cabi_err)?);
                 }
-                let result = resolve_cabi_type(&owner, &pf.return_ty, registry)?;
+                let result = resolve_cabi_type(&owner, &pf.return_ty, registry).map_err(wrap_cabi_err)?;
                 plan.import_adapters.insert(
                   owner.clone(),
                   CabiImportAdapter {
                     module: resolved_module,
                     symbol: resolved_symbol,
+                    is_async,
                     params,
                     result,
                     host_import_idx: 0,
@@ -906,6 +979,15 @@ pub(crate) fn prepare_component_for_program(
     }
   }
 
+  if options.wasi && options.world == WasiWorld::Http {
+    validate_perceus_http_imports(options.emit_core, &plan.import_adapters)?;
+    let mut referenced = collect_referenced_program_defs(program);
+    if let Some((entry_ns, entry_def)) = options.entry.as_ref() {
+      referenced.insert(format!("{entry_ns}/{entry_def}"));
+    }
+    plan.import_adapters.retain(|owner, _| referenced.contains(owner));
+  }
+
   if options.wasi && options.world == WasiWorld::Realtime {
     validate_perceus_realtime_component(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
   }
@@ -925,10 +1007,20 @@ pub(crate) fn prepare_component_for_program(
   if plan.uses_fs_write {
     let _ = registry.intern_string(FS_WRITE_ERR_MSG);
   }
+  if plan.uses_fs_read_dir {
+    let _ = registry.intern_string(b"fs-path:read-dir failed");
+    let _ = registry.intern_string(b"fs-path:walk-dir failed");
+    let _ = registry.intern_string(b"try-read-dir failed");
+  }
+  if plan.uses_wait || plan.uses_preview1_poll {
+    let _ = registry.intern_string(b"wait-ms failed");
+    let _ = registry.intern_string(b"wait-ms expected an integer millisecond duration in 0..4294967295");
+  }
 
   let str_ty = Arc::new(CalcitTypeAnnotation::String);
   let buf_ty = Arc::new(CalcitTypeAnnotation::Buffer);
   let unit_ty = Arc::new(CalcitTypeAnnotation::Unit);
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
 
   if plan.uses_env {
     let opt_str = Arc::new(CalcitTypeAnnotation::TypeRef(
@@ -951,16 +1043,36 @@ pub(crate) fn prepare_component_for_program(
     ));
     plan.res_buffer_string_layout = ensure_enum_layout(registry, None, res_buf.as_ref());
   }
-  if plan.uses_fs_write {
+  if plan.uses_fs_write || plan.uses_wait || plan.uses_preview1_poll {
     let res_unit = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Result"),
       Arc::new(vec![unit_ty, str_ty.clone()]),
     ));
     plan.res_unit_string_layout = ensure_enum_layout(registry, None, res_unit.as_ref());
   }
-  if plan.uses_fs_read || plan.uses_fs_write || plan.fs_path_layout.is_some() {
+  if plan.uses_fs_read || plan.uses_fs_write || plan.uses_fs_read_dir || plan.fs_path_layout.is_some() {
     let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
     plan.fs_path_layout = ensure_struct_layout(registry, None, fsp.as_ref());
+  }
+  if plan.uses_fs_read_dir {
+    let opt_bool = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![bool_ty]),
+    ));
+    plan.opt_bool_layout = ensure_enum_layout(registry, None, opt_bool.as_ref());
+    let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
+    let list_fsp = Arc::new(CalcitTypeAnnotation::List(fsp));
+    let res_list_fsp = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![list_fsp, str_ty.clone()]),
+    ));
+    plan.res_list_fs_path_string_layout = ensure_enum_layout(registry, None, res_list_fsp.as_ref());
+    let list_str = Arc::new(CalcitTypeAnnotation::List(str_ty.clone()));
+    let res_list_str = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![list_str, str_ty.clone()]),
+    ));
+    plan.res_list_string_string_layout = ensure_enum_layout(registry, None, res_list_str.as_ref());
   }
 
   if plan.is_component && plan.is_wasi && plan.world == WasiWorld::Http {
@@ -1018,6 +1130,14 @@ pub(crate) fn prepare_component_for_program(
           if plan.uses_monotonic_clock {
             plan.add_import("wasi:clocks/monotonic-clock@0.3.1", "now", vec![], vec![ValType::I64]);
           }
+          if plan.uses_wait {
+            plan.add_import(
+              "wasi:clocks/monotonic-clock@0.3.1",
+              "[async-lower]wait-for",
+              vec![ValType::I64],
+              vec![ValType::I32],
+            );
+          }
           if plan.uses_wall_clock {
             plan.add_import("wasi:clocks/system-clock@0.3.1", "now", vec![ValType::I32], vec![]);
           }
@@ -1047,7 +1167,7 @@ pub(crate) fn prepare_component_for_program(
             );
             plan.add_import(m, "[future-drop-readable-1]read-via-stream", vec![ValType::I32], vec![]);
           }
-          if plan.uses_fs_read || plan.uses_fs_write {
+          if plan.uses_fs_read || plan.uses_fs_write || plan.uses_fs_read_dir {
             plan.add_import("wasi:filesystem/preopens@0.3.1", "get-directories", vec![ValType::I32], vec![]);
             let ft = "wasi:filesystem/types@0.3.1";
             plan.add_import(ft, "[resource-drop]descriptor", vec![ValType::I32], vec![]);
@@ -1118,6 +1238,33 @@ pub(crate) fn prepare_component_for_program(
               plan.add_import(
                 ft,
                 "[future-drop-readable-1][method]descriptor.write-via-stream",
+                vec![ValType::I32],
+                vec![],
+              );
+            }
+            if plan.uses_fs_read_dir {
+              plan.add_import(ft, "[method]descriptor.read-directory", vec![ValType::I32, ValType::I32], vec![]);
+              plan.add_import(
+                ft,
+                "[async-lower][stream-read-0][method]descriptor.read-directory",
+                vec![ValType::I32, ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+              plan.add_import(
+                ft,
+                "[stream-drop-readable-0][method]descriptor.read-directory",
+                vec![ValType::I32],
+                vec![],
+              );
+              plan.add_import(
+                ft,
+                "[future-read-1][method]descriptor.read-directory",
+                vec![ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+              plan.add_import(
+                ft,
+                "[future-drop-readable-1][method]descriptor.read-directory",
                 vec![ValType::I32],
                 vec![],
               );
@@ -1365,6 +1512,688 @@ fn require_wasi_component_capability(
     ));
   }
   Ok(())
+}
+
+fn require_wasi_wait_capability(owner: &str, op: &str, options: &PerceusWasmOptions) -> Result<(), PerceusCodegenError> {
+  if !options.wasi {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi --perceus` and is unavailable on freestanding `calcit wasm`"),
+    ));
+  }
+  if options.world == WasiWorld::Http {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
+    ));
+  }
+  if options.world == WasiWorld::Realtime {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        crate::emit_wasm::realtime_server::MODULE
+      ),
+    ));
+  }
+  Ok(())
+}
+
+const PERCEUS_WASI_DB_SQL_MODULE: &str = "calcit:db/sql@0.1.0";
+const PERCEUS_WASI_DB_KV_MODULE: &str = "calcit:db/kv@0.1.0";
+
+fn is_perceus_reserved_wasi_http_module(module: &str) -> bool {
+  ["wasi:http/", "wasi:io/", "wasi:clocks/", "wasi:cli/", "wasi:random/"]
+    .iter()
+    .any(|prefix| module.starts_with(prefix))
+}
+
+fn is_valid_cabi_http_header_struct(ty: &CabiType) -> bool {
+  let CabiType::Struct { wit_fields, .. } = ty else {
+    return false;
+  };
+  matches!(
+    wit_fields.as_slice(),
+    [(n0, CabiType::String), (n1, CabiType::Buffer)] if n0.ref_str() == "name" && n1.ref_str() == "value"
+  )
+}
+
+fn validate_perceus_http_upstream_import(owner: &str, adapter: &CabiImportAdapter) -> Result<(), PerceusCodegenError> {
+  use CalcitNumericRefinement::{UInt16, UInt32};
+  let module = crate::emit_wasm::http_outgoing::MODULE;
+  let err = || {
+    PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_HTTP_UPSTREAM: {owner} must match synchronous {module}.send (method, path, body, timeout-ms, max-response-bytes), {module}.send-with-headers (method, path, headers, body, timeout-ms, max-response-bytes), or {module}.send-to (upstream, method, path, headers, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>"
+      ),
+    )
+  };
+  if adapter.is_async {
+    return Err(err());
+  }
+  let params: Vec<&CabiType> = adapter.params.iter().map(|(t, _)| t).collect();
+  let method_variants = match (adapter.symbol.as_str(), params.as_slice()) {
+    (
+      "send",
+      [
+        CabiType::Enum {
+          wit_variants: method_vars, ..
+        },
+        CabiType::String,
+        CabiType::Buffer,
+        CabiType::Numeric(UInt32),
+        CabiType::Numeric(UInt32),
+      ],
+    ) => method_vars,
+    (
+      "send-with-headers",
+      [
+        CabiType::Enum {
+          wit_variants: method_vars, ..
+        },
+        CabiType::String,
+        CabiType::List(req_hdr),
+        CabiType::Buffer,
+        CabiType::Numeric(UInt32),
+        CabiType::Numeric(UInt32),
+      ],
+    ) if is_valid_cabi_http_header_struct(req_hdr.as_ref()) => method_vars,
+    (
+      "send-to",
+      [
+        CabiType::String,
+        CabiType::Enum {
+          wit_variants: method_vars, ..
+        },
+        CabiType::String,
+        CabiType::List(req_hdr),
+        CabiType::Buffer,
+        CabiType::Numeric(UInt32),
+        CabiType::Numeric(UInt32),
+      ],
+    ) if is_valid_cabi_http_header_struct(req_hdr.as_ref()) => method_vars,
+    _ => return Err(err()),
+  };
+  let CabiType::Result(ok_ty, fail_ty) = &adapter.result.0 else {
+    return Err(err());
+  };
+  let (
+    CabiType::Struct {
+      wit_fields: resp_fields, ..
+    },
+    CabiType::Enum {
+      wit_variants: fail_variants,
+      ..
+    },
+  ) = (ok_ty.as_ref(), fail_ty.as_ref())
+  else {
+    return Err(err());
+  };
+  let [
+    (f0, CabiType::Buffer),
+    (f1, CabiType::List(hdr_item)),
+    (f2, CabiType::Numeric(UInt16)),
+  ] = resp_fields.as_slice()
+  else {
+    return Err(err());
+  };
+  if [f0.ref_str(), f1.ref_str(), f2.ref_str()] != ["body", "headers", "status"] || !is_valid_cabi_http_header_struct(hdr_item.as_ref())
+  {
+    return Err(err());
+  }
+  let method_ok = method_variants
+    .iter()
+    .map(|(t, p)| (t.ref_str(), p.as_slice()))
+    .eq([("get", &[][..]), ("post", &[][..])]);
+  let failure_ok = fail_variants.iter().map(|(t, p)| (t.ref_str(), p.as_slice())).eq([
+    ("capability-denied", &[][..]),
+    ("deadline", &[][..]),
+    ("invalid-limit", &[][..]),
+    ("invalid-target", &[][..]),
+    ("request-too-large", &[][..]),
+    ("response-too-large", &[][..]),
+    ("transport", &[CabiType::String][..]),
+  ]);
+  if !method_ok || !failure_ok {
+    return Err(err());
+  }
+  Ok(())
+}
+
+fn pin_perceus_db_nominal_id<'a>(
+  owner: &str,
+  slot: &mut Option<&'a str>,
+  id: &'a str,
+  label: &str,
+  context: &str,
+) -> Result<(), PerceusCodegenError> {
+  if let Some(expected) = *slot
+    && expected != id
+  {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` must reuse the shared `{label}` nominal type `{expected}`, got `{id}`"),
+    ));
+  }
+  *slot = Some(id);
+  Ok(())
+}
+
+fn validate_perceus_db_error_type<'a>(
+  owner: &str,
+  ty: &'a CabiType,
+  slot: &mut Option<&'a str>,
+  context: &str,
+) -> Result<(), PerceusCodegenError> {
+  const EXPECTED: [&str; 8] = [
+    "backend",
+    "capability-denied",
+    "constraint-violation",
+    "decode-error",
+    "invalid-query",
+    "timeout",
+    "tx-error",
+    "unsupported",
+  ];
+  let CabiType::Enum {
+    base_key, wit_variants, ..
+  } = ty
+  else {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` error type must be nominal enum `DbError`"),
+    ));
+  };
+  let ok = wit_variants.len() == EXPECTED.len()
+    && wit_variants
+      .iter()
+      .zip(EXPECTED.iter())
+      .all(|((tag, payload), exp)| tag.ref_str() == *exp && matches!(payload.as_slice(), [CabiType::String]));
+  if !ok {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbError` enum `{base_key}` must define alphabetical variants `{}` each carrying `String`",
+        EXPECTED.join(", ")
+      ),
+    ));
+  }
+  pin_perceus_db_nominal_id(owner, slot, base_key.as_str(), "DbError", context)
+}
+
+fn validate_perceus_db_param_list<'a>(
+  owner: &str,
+  ty: &'a CabiType,
+  slot: &mut Option<&'a str>,
+  context: &str,
+) -> Result<(), PerceusCodegenError> {
+  let CabiType::List(item) = ty else {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` SQL params argument must be `List DbParam`"),
+    ));
+  };
+  let CabiType::Enum {
+    base_key, wit_variants: v, ..
+  } = item.as_ref()
+  else {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` SQL params item type must be nominal enum `DbParam`"),
+    ));
+  };
+  let ok = v.len() == 6
+    && v[0].0.ref_str() == "bool-value"
+    && matches!(v[0].1.as_slice(), [CabiType::Bool])
+    && v[1].0.ref_str() == "bytes-value"
+    && matches!(v[1].1.as_slice(), [CabiType::Buffer])
+    && v[2].0.ref_str() == "float-value"
+    && matches!(v[2].1.as_slice(), [CabiType::Numeric(CalcitNumericRefinement::Float64)])
+    && v[3].0.ref_str() == "int-value"
+    && matches!(v[3].1.as_slice(), [CabiType::Numeric(CalcitNumericRefinement::Int64)])
+    && v[4].0.ref_str() == "null-value"
+    && v[4].1.is_empty()
+    && v[5].0.ref_str() == "text-value"
+    && matches!(v[5].1.as_slice(), [CabiType::String]);
+  if !ok {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbParam` enum `{base_key}` must define exact alphabetical variants `:bool-value Bool`, `:bytes-value Buffer`, `:float-value Float64`, `:int-value Int64`, `:null-value`, `:text-value String`"
+      ),
+    ));
+  }
+  pin_perceus_db_nominal_id(owner, slot, base_key.as_str(), "DbParam", context)
+}
+
+fn validate_perceus_db_exec_result<'a>(
+  owner: &str,
+  ty: &'a CabiType,
+  slot: &mut Option<&'a str>,
+  context: &str,
+) -> Result<(), PerceusCodegenError> {
+  let CabiType::Struct { base_key, wit_fields, .. } = ty else {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be nominal struct `DbExecResult`"),
+    ));
+  };
+  let ok = matches!(
+    wit_fields.as_slice(),
+    [(f0, CabiType::Option(inner)), (f1, CabiType::Numeric(CalcitNumericRefinement::UInt64))]
+      if f0.ref_str() == "last-insert-id"
+        && matches!(inner.as_ref(), CabiType::Numeric(CalcitNumericRefinement::Int64))
+        && f1.ref_str() == "rows-affected"
+  );
+  if !ok {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbExecResult` struct `{base_key}` must define `(:last-insert-id (Option Int64)) (:rows-affected UInt64)`"
+      ),
+    ));
+  }
+  pin_perceus_db_nominal_id(owner, slot, base_key.as_str(), "DbExecResult", context)
+}
+
+fn validate_perceus_db_query_result<'a>(
+  owner: &str,
+  ty: &'a CabiType,
+  slot: &mut Option<&'a str>,
+  context: &str,
+) -> Result<(), PerceusCodegenError> {
+  let CabiType::Struct { base_key, wit_fields, .. } = ty else {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be nominal struct `DbQueryResult`"),
+    ));
+  };
+  let ok = matches!(
+    wit_fields.as_slice(),
+    [(f0, CabiType::List(col)), (f1, CabiType::String)]
+      if f0.ref_str() == "columns" && matches!(col.as_ref(), CabiType::String) && f1.ref_str() == "rows-json"
+  );
+  if !ok {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbQueryResult` struct `{base_key}` must define `(:columns (List String)) (:rows-json String)`"
+      ),
+    ));
+  }
+  pin_perceus_db_nominal_id(owner, slot, base_key.as_str(), "DbQueryResult", context)
+}
+
+fn validate_perceus_http_imports(
+  allow_custom_imports: bool,
+  import_adapters: &HashMap<String, CabiImportAdapter>,
+) -> Result<(), PerceusCodegenError> {
+  let mut owners: Vec<&String> = import_adapters.keys().collect();
+  owners.sort();
+
+  let mut db_error_id: Option<&str> = None;
+  let mut db_param_id: Option<&str> = None;
+  let mut db_exec_result_id: Option<&str> = None;
+  let mut db_query_result_id: Option<&str> = None;
+
+  for owner_key in owners {
+    let owner = owner_key.as_str();
+    let adapter = &import_adapters[owner_key];
+    if adapter.module == crate::emit_wasm::http_outgoing::MODULE {
+      validate_perceus_http_upstream_import(owner, adapter)?;
+      continue;
+    }
+    if !matches!(adapter.module.as_str(), PERCEUS_WASI_DB_SQL_MODULE | PERCEUS_WASI_DB_KV_MODULE) {
+      if allow_custom_imports {
+        if is_perceus_reserved_wasi_http_module(&adapter.module) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!(
+              "E_WASI_HTTP_IMPORT: `{owner}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
+              adapter.module
+            ),
+          ));
+        }
+        if adapter.is_async {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_IMPORT: async `defwasm-import` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
+          ));
+        }
+        continue;
+      }
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http` (pass `--emit-core` to emit a composable core module)",
+          adapter.module
+        ),
+      ));
+    }
+
+    let context = format!("{owner} ({}.{})", adapter.module, adapter.symbol);
+    if adapter.is_async {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASI_HTTP_DB_IMPORT: `{context}` must be a synchronous import; async Task imports are not supported on `calcit:db@0.1.0`"
+        ),
+      ));
+    }
+    let CabiType::Result(ok_type, err_type) = &adapter.result.0 else {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!("E_WASI_HTTP_DB_IMPORT: `{context}` return schema must be `Result <Ok> DbError`"),
+      ));
+    };
+    validate_perceus_db_error_type(owner, err_type.as_ref(), &mut db_error_id, &context)?;
+
+    let params: Vec<&CabiType> = adapter.params.iter().map(|(t, _)| t).collect();
+    match (adapter.module.as_str(), adapter.symbol.as_str()) {
+      (PERCEUS_WASI_DB_SQL_MODULE, sym @ ("query" | "exec")) => {
+        let [sql, sql_params] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, List DbParam)` parameters"),
+          ));
+        };
+        if !matches!(sql, CabiType::String) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` first parameter must be `String`"),
+          ));
+        }
+        validate_perceus_db_param_list(owner, sql_params, &mut db_param_id, &context)?;
+        if sym == "query" {
+          validate_perceus_db_query_result(owner, ok_type.as_ref(), &mut db_query_result_id, &context)?;
+        } else {
+          validate_perceus_db_exec_result(owner, ok_type.as_ref(), &mut db_exec_result_id, &context)?;
+        }
+      }
+      (PERCEUS_WASI_DB_SQL_MODULE, "tx-begin") => {
+        if !params.is_empty() {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects 0 parameters"),
+          ));
+        }
+        if !matches!(ok_type.as_ref(), CabiType::Numeric(CalcitNumericRefinement::UInt64)) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `UInt64`"),
+          ));
+        }
+      }
+      (PERCEUS_WASI_DB_SQL_MODULE, sym @ ("tx-query" | "tx-exec")) => {
+        let [tx_id, sql, sql_params] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
+          ));
+        };
+        if !matches!(tx_id, CabiType::Numeric(CalcitNumericRefinement::UInt64)) || !matches!(sql, CabiType::String) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
+          ));
+        }
+        validate_perceus_db_param_list(owner, sql_params, &mut db_param_id, &context)?;
+        if sym == "tx-query" {
+          validate_perceus_db_query_result(owner, ok_type.as_ref(), &mut db_query_result_id, &context)?;
+        } else {
+          validate_perceus_db_exec_result(owner, ok_type.as_ref(), &mut db_exec_result_id, &context)?;
+        }
+      }
+      (PERCEUS_WASI_DB_SQL_MODULE, "tx-commit" | "tx-rollback") => {
+        let [tx_id] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64)` parameter"),
+          ));
+        };
+        if !matches!(tx_id, CabiType::Numeric(CalcitNumericRefinement::UInt64)) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `UInt64`"),
+          ));
+        }
+        if !matches!(ok_type.as_ref(), CabiType::Unit) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Unit`"),
+          ));
+        }
+      }
+      (PERCEUS_WASI_DB_KV_MODULE, "get") => {
+        let [key] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String)` parameter"),
+          ));
+        };
+        if !matches!(key, CabiType::String) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `String`"),
+          ));
+        }
+        if !matches!(ok_type.as_ref(), CabiType::Option(inner) if matches!(inner.as_ref(), CabiType::Buffer)) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Option Buffer`"),
+          ));
+        }
+      }
+      (PERCEUS_WASI_DB_KV_MODULE, "set") => {
+        let [key, value, ttl_ms] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
+          ));
+        };
+        let ttl_ok = matches!(
+          ttl_ms,
+          CabiType::Option(inner) if matches!(inner.as_ref(), CabiType::Numeric(CalcitNumericRefinement::UInt64))
+        );
+        if !matches!(key, CabiType::String) || !matches!(value, CabiType::Buffer) || !ttl_ok {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
+          ));
+        }
+        if !matches!(ok_type.as_ref(), CabiType::Unit) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Unit`"),
+          ));
+        }
+      }
+      (PERCEUS_WASI_DB_KV_MODULE, "delete") => {
+        let [key] = params.as_slice() else {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String)` parameter"),
+          ));
+        };
+        if !matches!(key, CabiType::String) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `String`"),
+          ));
+        }
+        if !matches!(ok_type.as_ref(), CabiType::Bool) {
+          return Err(PerceusCodegenError::new(
+            owner,
+            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Bool`"),
+          ));
+        }
+      }
+      _ => {
+        return Err(PerceusCodegenError::new(
+          owner,
+          format!("E_WASI_HTTP_DB_IMPORT: `{context}` is not part of the pinned `calcit:db@0.1.0` contract"),
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
+fn collect_referenced_expr_defs(expr: &PerceusExpr, out: &mut HashSet<String>) {
+  match &expr.kind {
+    PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
+      collect_referenced_expr_defs(body, out);
+    }
+    PerceusExprKind::Let { init, body, .. } => {
+      collect_referenced_expr_defs(init, out);
+      for b in body {
+        collect_referenced_expr_defs(b, out);
+      }
+    }
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_referenced_expr_defs(cond, out);
+      collect_referenced_expr_defs(then_branch, out);
+      collect_referenced_expr_defs(else_branch, out);
+    }
+    PerceusExprKind::Do(items)
+    | PerceusExprKind::Recur(items)
+    | PerceusExprKind::ListLiteral { elements: items, .. }
+    | PerceusExprKind::SetLiteral { elements: items, .. } => {
+      for item in items {
+        collect_referenced_expr_defs(item, out);
+      }
+    }
+    PerceusExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_referenced_expr_defs(k, out);
+        collect_referenced_expr_defs(v, out);
+      }
+    }
+    PerceusExprKind::Lambda { func, .. } => {
+      for b in &func.body {
+        collect_referenced_expr_defs(b, out);
+      }
+    }
+    PerceusExprKind::CallDynamic { callee, args } => {
+      collect_referenced_expr_defs(callee, out);
+      for a in args {
+        collect_referenced_expr_defs(a, out);
+      }
+    }
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      out.insert(format!("{callee_ns}/{callee_def}"));
+      for a in args {
+        collect_referenced_expr_defs(a, out);
+      }
+    }
+    PerceusExprKind::GlobalRef { ns, def, .. } => {
+      out.insert(format!("{ns}/{def}"));
+    }
+    PerceusExprKind::CallProc { args, .. } | PerceusExprKind::EnumConstruct { payloads: args, .. } => {
+      for a in args {
+        collect_referenced_expr_defs(a, out);
+      }
+    }
+    PerceusExprKind::CallMethod { receiver, args, .. } => {
+      collect_referenced_expr_defs(receiver, out);
+      for a in args {
+        collect_referenced_expr_defs(a, out);
+      }
+    }
+    PerceusExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_referenced_expr_defs(trait_ref, out);
+      collect_referenced_expr_defs(receiver, out);
+      for a in args {
+        collect_referenced_expr_defs(a, out);
+      }
+    }
+    PerceusExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_referenced_expr_defs(v, out);
+      }
+    }
+    PerceusExprKind::StructFieldGet { target, .. }
+    | PerceusExprKind::AnyBox { value: target, .. }
+    | PerceusExprKind::AnyDowncast { boxed: target, .. }
+    | PerceusExprKind::DynBox { value: target, .. } => {
+      collect_referenced_expr_defs(target, out);
+    }
+    PerceusExprKind::StructFieldUpdate { target, updates } => {
+      collect_referenced_expr_defs(target, out);
+      for u in updates {
+        collect_referenced_expr_defs(&u.value, out);
+      }
+    }
+    PerceusExprKind::ReuseAlloc { kind, .. } => match kind {
+      calcit_core::perceus_rc::ReuseAllocKind::StructUpdate { updates } => {
+        for u in updates {
+          collect_referenced_expr_defs(&u.value, out);
+        }
+      }
+      calcit_core::perceus_rc::ReuseAllocKind::StructConstruct { fields, .. } => {
+        for (_, v) in fields {
+          collect_referenced_expr_defs(v, out);
+        }
+      }
+      calcit_core::perceus_rc::ReuseAllocKind::EnumConstruct { payloads, .. } => {
+        for p in payloads {
+          collect_referenced_expr_defs(p, out);
+        }
+      }
+    },
+    PerceusExprKind::Match { scrutinee, arms, .. } => {
+      collect_referenced_expr_defs(scrutinee, out);
+      for arm in arms {
+        collect_referenced_expr_defs(&arm.body, out);
+      }
+    }
+    PerceusExprKind::ResetRef { target, value } => {
+      collect_referenced_expr_defs(target, out);
+      collect_referenced_expr_defs(value, out);
+    }
+    _ => {}
+  }
+}
+
+fn collect_referenced_program_defs(program: &PerceusProgram) -> HashSet<String> {
+  let mut out = HashSet::new();
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      match &def.kind {
+        PerceusDefKind::Function(pf) => {
+          if !matches!(pf.export_kind, TypedExportKind::WasmImport { .. }) {
+            for e in &pf.body {
+              collect_referenced_expr_defs(e, &mut out);
+            }
+          }
+        }
+        PerceusDefKind::GlobalRef { init, .. } => {
+          collect_referenced_expr_defs(init, &mut out);
+        }
+        PerceusDefKind::Const(init) => {
+          collect_referenced_expr_defs(init, &mut out);
+        }
+        PerceusDefKind::ImplDef(impl_block) => {
+          for (_, m) in &impl_block.methods {
+            collect_referenced_expr_defs(m, &mut out);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  out
 }
 
 fn validate_perceus_realtime_outbound_frame(definition: &str, ty: &CabiType) -> Result<(), PerceusCodegenError> {
@@ -1794,7 +2623,12 @@ fn scan_expr_wasi_usage(
             plan.uses_stdin = true;
           }
           "wait-ms" | "&wait-ms" => {
-            require_wasi_component_capability(owner, "&wait-ms", options, false)?;
+            require_wasi_wait_capability(owner, callee_def.as_ref(), options)?;
+            if options.boundary == WasmBoundary::Component {
+              plan.uses_wait = true;
+            } else {
+              plan.uses_preview1_poll = true;
+            }
           }
           "monotonic-time-ms" => {
             require_wasi_clock_or_random_capability(owner, "monotonic-time-ms", options)?;
@@ -1836,8 +2670,9 @@ fn scan_expr_wasi_usage(
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
           }
-          "read-dir" | "&fs-read-dir" | "fs-path:read-dir" => {
+          "read-dir" | "&fs-read-dir" | "fs-path:read-dir" | "fs-path:walk-dir" | "try-read-dir" => {
             require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+            plan.uses_fs_read_dir = true;
           }
           "consume-readable-byte-stream" => {
             validate_consume_stream_call_static(owner, args, options, plan)?;
@@ -1892,7 +2727,12 @@ fn scan_expr_wasi_usage(
           plan.uses_stdin = true;
         }
         CalcitProc::NativeWaitMs => {
-          require_wasi_component_capability(owner, "&wait-ms", options, false)?;
+          require_wasi_wait_capability(owner, "&wait-ms", options)?;
+          if options.boundary == WasmBoundary::Component {
+            plan.uses_wait = true;
+          } else {
+            plan.uses_preview1_poll = true;
+          }
         }
         CalcitProc::MonotonicTimeMs => {
           require_wasi_clock_or_random_capability(owner, "monotonic-time-ms", options)?;
@@ -1928,6 +2768,7 @@ fn scan_expr_wasi_usage(
         }
         CalcitProc::NativeFsReadDir => {
           require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+          plan.uses_fs_read_dir = true;
         }
         _ => {}
       }
@@ -1949,8 +2790,9 @@ fn scan_expr_wasi_usage(
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
           }
-          "read-dir" => {
+          "read-dir" | "walk-dir" => {
             require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+            plan.uses_fs_read_dir = true;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());
@@ -1983,8 +2825,9 @@ fn scan_expr_wasi_usage(
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
           }
-          "read-dir" => {
+          "read-dir" | "walk-dir" => {
             require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+            plan.uses_fs_read_dir = true;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());
@@ -2223,10 +3066,13 @@ impl ComponentModulePlan {
       if self.uses_random {
         self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
       }
+      if self.uses_wait {
+        self.fn_wasi_wait = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
+      }
       if self.uses_stdin {
         self.fn_cli_read_stdin = Some(reg_fn(vec![], vec![ValType::I32]));
       }
-      if self.uses_fs_read || self.uses_fs_write {
+      if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
         self.fn_fs_route_path = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
         self.fn_fs_select_preopen = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
         self.fn_fs_open_at = Some(reg_fn(
@@ -2240,6 +3086,12 @@ impl ComponentModulePlan {
         }
         if self.uses_fs_write {
           self.fn_fs_write_bytes = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+        }
+        if self.uses_fs_read_dir {
+          self.fn_fs_read_dir = Some(reg_fn(
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
         }
       }
 
@@ -2375,10 +3227,13 @@ impl ComponentModulePlan {
       if self.uses_random {
         code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, "wasi:random/random@0.3.1"));
       }
+      if self.uses_wait {
+        code_sec.function(&self.build_wasi_03_wait_fn(env.import_offset));
+      }
       if self.uses_stdin {
         code_sec.function(&self.build_wasi_03_read_stdin_fn(env));
       }
-      if self.uses_fs_read || self.uses_fs_write {
+      if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
         code_sec.function(&build_wasi_03_route_path_fn());
         code_sec.function(&self.build_wasi_03_select_preopen_fn());
         code_sec.function(&self.build_wasi_03_open_at_fn());
@@ -2389,6 +3244,9 @@ impl ComponentModulePlan {
         }
         if self.uses_fs_write {
           code_sec.function(&self.build_wasi_03_fs_write_fn(env));
+        }
+        if self.uses_fs_read_dir {
+          code_sec.function(&self.build_wasi_03_fs_read_dir_fn(env));
         }
       }
       if let Some((_, entry_func_idx, entry_ret_is_heap, is_async)) = self.fn_wasi_cli_run {
@@ -2520,8 +3378,14 @@ pub(crate) fn package_perceus_component(
   }
   match options.world {
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
-    WasiWorld::Http => crate::emit_wasm::http_outgoing::package_wasi_http_component(bytes, !plan.import_adapters.is_empty())
-      .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e)),
+    WasiWorld::Http => {
+      let has_non_upstream_custom_imports = plan
+        .import_adapters
+        .values()
+        .any(|a| a.module != crate::emit_wasm::http_outgoing::MODULE);
+      crate::emit_wasm::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports)
+        .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e))
+    }
     WasiWorld::Realtime => crate::emit_wasm::realtime_server::package_realtime_component(bytes)
       .map_err(|e| PerceusCodegenError::new("package_wasi_realtime", e)),
   }
@@ -4957,6 +5821,23 @@ impl ComponentModulePlan {
       Instruction::I32Const(0),
       Instruction::Return,
       Instruction::End,
+      // An exact match on a named preopen produces `rel_len == 0`:
+      // reject it for file opens, and open `"."` for directory opens (`open_flags & 2 != 0`).
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(1),
+      Instruction::I32Const(2),
+      Instruction::I32And,
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::Call(drop_desc),
+      Instruction::I32Const(0),
+      Instruction::Return,
+      Instruction::End,
     ]);
     for (sz, align, loc) in [(24, 4, params), (32, 4, result), (8, 8, event)] {
       b.extend([
@@ -4976,6 +5857,22 @@ impl ComponentModulePlan {
       Instruction::LocalGet(params),
       Instruction::I32Const(0),
       Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(3),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(b'.' as i32),
+      Instruction::I32Store8(mem_u8(20)),
+      Instruction::LocalGet(params),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(20),
+      Instruction::I32Add,
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(params),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(12)),
+      Instruction::Else,
       Instruction::LocalGet(params),
       Instruction::LocalGet(3),
       Instruction::I32Load(mem_i32(4)),
@@ -4984,6 +5881,7 @@ impl ComponentModulePlan {
       Instruction::LocalGet(3),
       Instruction::I32Load(mem_i32(8)),
       Instruction::I32Store(mem_i32(12)),
+      Instruction::End,
       Instruction::LocalGet(params),
       Instruction::LocalGet(1),
       Instruction::I32Store8(mem_u8(16)),
@@ -5590,6 +6488,1269 @@ impl ComponentModulePlan {
     b.finish()
   }
 
+  /// Suspend WASI 0.3.1 command task for `ms` milliseconds (`(ms: f64, err_str: i32) -> Result<Unit, String>`).
+  /// Consumes `err_str` (`rc` transferred on `:err`, or `FN_RC_DROP`ped on `:ok`).
+  fn build_wasi_03_wait_fn(&self, import_offset: u32) -> Function {
+    let wait_for_idx = self.imp("wasi:clocks/monotonic-clock@0.3.1", "[async-lower]wait-for");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let ws_new = self.imp("$root", "[waitable-set-new]");
+    let ws_wait = self.imp("$root", "[waitable-set-wait]");
+    let ws_drop = self.imp("$root", "[waitable-set-drop]");
+    let w_join = self.imp("$root", "[waitable-join]");
+    let sub_drop = self.imp("$root", "[subtask-drop]");
+    let res_layout = self.res_unit_string_layout.as_ref().expect("Result<Unit, String>");
+    let res_hdr = res_layout.kind_and_size;
+    let ok_idx = res_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+    // params: 0 = ms (f64), 1 = err_str (i32)
+    let mut b = RawFnBuilder::new(2);
+    let status = b.i32();
+    let subtask = b.i32();
+    let ws = b.i32();
+    let event = b.i32();
+    let ok_flag = b.i32();
+    let res_ptr = b.i32();
+
+    b.extend([
+      Instruction::I32Const(0),
+      Instruction::LocalSet(ok_flag),
+      Instruction::LocalGet(0),
+      Instruction::LocalGet(0),
+      Instruction::F64Trunc,
+      Instruction::F64Ne,
+      Instruction::LocalGet(0),
+      Instruction::F64Const(Ieee64::from(0.0)),
+      Instruction::F64Lt,
+      Instruction::I32Or,
+      Instruction::LocalGet(0),
+      Instruction::F64Const(Ieee64::from(4_294_967_295.0)),
+      Instruction::F64Gt,
+      Instruction::I32Or,
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(0),
+      Instruction::F64Const(Ieee64::from(0.0)),
+      Instruction::F64Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(ok_flag),
+      Instruction::Else,
+      Instruction::LocalGet(0),
+      Instruction::I64TruncF64U,
+      Instruction::I64Const(1_000_000),
+      Instruction::I64Mul,
+      Instruction::Call(wait_for_idx),
+      Instruction::LocalTee(status),
+      Instruction::I32Const(15),
+      Instruction::I32And,
+      Instruction::I32Const(2),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(status),
+      Instruction::I32Const(15),
+      Instruction::I32And,
+      Instruction::I32Const(1),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(status),
+      Instruction::I32Const(4),
+      Instruction::I32ShrU,
+      Instruction::LocalTee(subtask),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(8),
+      Instruction::I32Const(8),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(event),
+      Instruction::Call(ws_new),
+      Instruction::LocalSet(ws),
+      Instruction::LocalGet(subtask),
+      Instruction::LocalGet(ws),
+      Instruction::Call(w_join),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(ws),
+      Instruction::LocalGet(event),
+      Instruction::Call(ws_wait),
+      Instruction::I32Const(1),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalGet(subtask),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::I32Const(2),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(ok_flag),
+      Instruction::Br(2),
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::I32Const(1),
+      Instruction::I32GtU,
+      Instruction::BrIf(1),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(subtask),
+      Instruction::I32Const(0),
+      Instruction::Call(w_join),
+      Instruction::LocalGet(subtask),
+      Instruction::Call(sub_drop),
+      Instruction::LocalGet(ws),
+      Instruction::Call(ws_drop),
+      Instruction::LocalGet(event),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+      Instruction::Else,
+      Instruction::LocalGet(status),
+      Instruction::I32Const(2),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::I32Const(1),
+      Instruction::LocalSet(ok_flag),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::I32Const(res_layout.total_bytes),
+      Instruction::Call(import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::I32Const(res_hdr),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(ok_flag),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(1),
+      Instruction::Call(import_offset + FN_RC_DROP),
+      Instruction::LocalGet(res_ptr),
+      Instruction::I32Const(ok_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::Else,
+      Instruction::LocalGet(res_ptr),
+      Instruction::I32Const(err_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(1),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::End,
+      Instruction::LocalGet(res_ptr),
+    ]);
+    b.finish()
+  }
+
+  /// Bounded WASI 0.3.1 directory listing & recursive walk (`(path_str, err_str, recursive, wrap_fs_path) -> Result`).
+  /// Consumes both `path_str` and `err_str`, enforces max depth 64 without following symlinks,
+  /// skips `.` and `..`, sorts entries lexicographically by UTF-8 bytes, and frees all CABI allocations.
+  fn build_wasi_03_fs_read_dir_fn(&self, env: &CompileEnv<'_>) -> Function {
+    const WASI_DIR_ENTRY_LIMIT: i32 = 4096;
+    const WASI_DIR_NAME_LIMIT: i32 = 4096;
+    const WASI_DIR_PATH_BYTES_LIMIT: i32 = 4 * 1024 * 1024;
+    const WASI_DIR_MAX_WALK_DEPTH: i32 = 64;
+    const BATCH_ENTRIES: i32 = 16;
+    const BATCH_BYTES: i32 = BATCH_ENTRIES * 24;
+
+    let ft = "wasi:filesystem/types@0.3.1";
+    let open_idx = self.fn_fs_open_at.expect("fs_open_at");
+    let read_dir_idx = self.imp(ft, "[method]descriptor.read-directory");
+    let stream_read_idx = self.imp(ft, "[async-lower][stream-read-0][method]descriptor.read-directory");
+    let stream_drop_idx = self.imp(ft, "[stream-drop-readable-0][method]descriptor.read-directory");
+    let future_read_idx = self.imp(ft, "[future-read-1][method]descriptor.read-directory");
+    let future_drop_idx = self.imp(ft, "[future-drop-readable-1][method]descriptor.read-directory");
+    let drop_desc_idx = self.imp(ft, "[resource-drop]descriptor");
+    let ws_new = self.imp("$root", "[waitable-set-new]");
+    let ws_wait = self.imp("$root", "[waitable-set-wait]");
+    let ws_drop = self.imp("$root", "[waitable-set-drop]");
+    let w_join = self.imp("$root", "[waitable-join]");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let utf8_idx = self.fn_utf8_valid.expect("utf8_valid");
+
+    let fsp_layout = self.fs_path_layout.as_ref().expect("FsPath layout");
+    let res_fsp_layout = self
+      .res_list_fs_path_string_layout
+      .as_ref()
+      .expect("Result<List<FsPath>, String> layout");
+    let res_str_layout = self
+      .res_list_string_string_layout
+      .as_ref()
+      .expect("Result<List<String>, String> layout");
+    let fsp_ok_idx = res_fsp_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let fsp_err_idx = res_fsp_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+    let str_ok_idx = res_str_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let str_err_idx = res_str_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+    // params: 0 = path_str, 1 = err_str, 2 = recursive (0/1), 3 = wrap_fs_path (0/1)
+    let mut b = RawFnBuilder::new(4);
+    let path_len = b.i32();
+    let list_ptr = b.i32();
+    let queue_bytes = b.i32();
+    let queue = b.i32();
+    let q_head = b.i32();
+    let q_tail = b.i32();
+    let cur_path = b.i32();
+    let cur_depth = b.i32();
+    let separator_len = b.i32();
+    let opened = b.i32();
+    let pair = b.i32();
+    let entries = b.i32();
+    let future_result = b.i32();
+    let event = b.i32();
+    let fd = b.i32();
+    let stream = b.i32();
+    let future = b.i32();
+    let ws = b.i32();
+    let count = b.i32();
+    let total_path_bytes = b.i32();
+    let done = b.i32();
+    let valid = b.i32();
+    let status = b.i32();
+    let kind = b.i32();
+    let progress = b.i32();
+    let entry_idx = b.i32();
+    let entry = b.i32();
+    let entry_type = b.i32();
+    let name = b.i32();
+    let name_len = b.i32();
+    let entry_valid = b.i32();
+    let name_index = b.i32();
+    let name_byte = b.i32();
+    let skip = b.i32();
+    let new_len = b.i32();
+    let aligned = b.i32();
+    let size_tag = b.i32();
+    let child_str = b.i32();
+    let len_a = b.i32();
+    let len_b = b.i32();
+    let min_len = b.i32();
+    let cmp_ge = b.i32();
+    let ci = b.i32();
+    let ba = b.i32();
+    let bb = b.i32();
+    let stream_owned = b.i32();
+    let future_status = b.i32();
+    let wi = b.i32();
+    let fsp_ptr = b.i32();
+    let res_ptr = b.i32();
+    let res_hdr = b.i32();
+    let res_ok = b.i32();
+    let res_err = b.i32();
+
+    // Select Result<List<FsPath>, String> vs Result<List<String>, String> metadata.
+    b.extend([
+      Instruction::I32Const(res_fsp_layout.kind_and_size),
+      Instruction::I32Const(res_str_layout.kind_and_size),
+      Instruction::LocalGet(3),
+      Instruction::Select,
+      Instruction::LocalSet(res_hdr),
+      Instruction::I32Const(fsp_ok_idx),
+      Instruction::I32Const(str_ok_idx),
+      Instruction::LocalGet(3),
+      Instruction::Select,
+      Instruction::LocalSet(res_ok),
+      Instruction::I32Const(fsp_err_idx),
+      Instruction::I32Const(str_err_idx),
+      Instruction::LocalGet(3),
+      Instruction::Select,
+      Instruction::LocalSet(res_err),
+    ]);
+
+    // Reject empty or oversized root path immediately.
+    b.extend([
+      Instruction::LocalGet(0),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalTee(path_len),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(path_len),
+      Instruction::I32Const(WASI_DIR_PATH_BYTES_LIMIT),
+      Instruction::I32GtU,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(0),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::I32Const(res_fsp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(res_hdr),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(res_err),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(1),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::Return,
+      Instruction::End,
+    ]);
+
+    // Allocate empty Perceus DESC_LIST_HEAP (16 bytes, count = 0).
+    b.extend([
+      Instruction::I32Const(16),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(list_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Const((16 << 16) | DESC_LIST_HEAP),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(12)),
+      Instruction::I32Const((WASI_DIR_ENTRY_LIMIT + 1) * 8),
+      Instruction::I32Const(8),
+      Instruction::LocalGet(2),
+      Instruction::Select,
+      Instruction::LocalSet(queue_bytes),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(4),
+      Instruction::LocalGet(queue_bytes),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(queue),
+    ]);
+    for (sz, align, loc) in [
+      (12, 4, opened),
+      (8, 4, pair),
+      (BATCH_BYTES, 4, entries),
+      (32, 4, future_result),
+      (8, 8, event),
+    ] {
+      b.extend([
+        Instruction::I32Const(0),
+        Instruction::I32Const(0),
+        Instruction::I32Const(align),
+        Instruction::I32Const(sz),
+        Instruction::Call(realloc_idx),
+        Instruction::LocalSet(loc),
+      ]);
+    }
+
+    // Seed BFS queue[0] = (path_str, depth=0), transferring caller's ownership of path_str.
+    b.extend([
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(0),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(queue),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(q_head),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(q_tail),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(count),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(total_path_bytes),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(valid),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(valid),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(q_head),
+      Instruction::LocalGet(q_tail),
+      Instruction::I32GeU,
+      Instruction::I32Or,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(q_head),
+      Instruction::I32Const(8),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalSet(cur_path),
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(q_head),
+      Instruction::I32Const(8),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(cur_depth),
+      Instruction::LocalGet(q_head),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(q_head),
+      Instruction::LocalGet(cur_path),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(path_len),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(separator_len),
+      Instruction::LocalGet(cur_path),
+      Instruction::I32Const(11),
+      Instruction::I32Add,
+      Instruction::LocalGet(path_len),
+      Instruction::I32Add,
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(b'/' as i32),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(separator_len),
+      Instruction::End,
+      Instruction::LocalGet(cur_path),
+      Instruction::I32Const(2), // open-flags::directory
+      Instruction::I32Const(1), // descriptor-flags::read
+      Instruction::LocalGet(opened),
+      Instruction::Call(open_idx),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::Else,
+      Instruction::LocalGet(opened),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalTee(fd),
+      Instruction::LocalGet(pair),
+      Instruction::Call(read_dir_idx),
+      Instruction::LocalGet(pair),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalSet(stream),
+      Instruction::LocalGet(pair),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(future),
+      Instruction::Call(ws_new),
+      Instruction::LocalSet(ws),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(done),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(done),
+      Instruction::LocalGet(valid),
+      Instruction::I32Eqz,
+      Instruction::I32Or,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(stream),
+      Instruction::LocalGet(entries),
+      Instruction::I32Const(BATCH_ENTRIES),
+      Instruction::Call(stream_read_idx),
+      Instruction::LocalTee(status),
+      Instruction::I32Const(-1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(stream),
+      Instruction::LocalGet(ws),
+      Instruction::Call(w_join),
+      Instruction::LocalGet(ws),
+      Instruction::LocalGet(event),
+      Instruction::Call(ws_wait),
+      Instruction::I32Const(2),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalGet(stream),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(status),
+      Instruction::LocalGet(stream),
+      Instruction::I32Const(0),
+      Instruction::Call(w_join),
+      Instruction::End,
+      Instruction::LocalGet(status),
+      Instruction::I32Const(15),
+      Instruction::I32And,
+      Instruction::LocalSet(kind),
+      Instruction::LocalGet(status),
+      Instruction::I32Const(4),
+      Instruction::I32ShrU,
+      Instruction::LocalTee(progress),
+      Instruction::I32Const(BATCH_ENTRIES),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::I32Const(0),
+      Instruction::LocalSet(entry_idx),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(entry_idx),
+      Instruction::LocalGet(progress),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(entries),
+      Instruction::LocalGet(entry_idx),
+      Instruction::I32Const(24),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::LocalTee(entry),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::LocalTee(entry_type),
+      Instruction::I32Const(7),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load8U(mem_u8(4)),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(12)),
+      Instruction::Call(free_idx),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::LocalSet(name),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(20)),
+      Instruction::LocalSet(name_len),
+      Instruction::LocalGet(valid),
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(entry_valid),
+      Instruction::LocalGet(name_len),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(name_len),
+      Instruction::I32Const(WASI_DIR_NAME_LIMIT),
+      Instruction::I32GtU,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(entry_valid),
+      Instruction::Else,
+      Instruction::LocalGet(name),
+      Instruction::LocalGet(name_len),
+      Instruction::Call(utf8_idx),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(entry_valid),
+      Instruction::Else,
+      Instruction::I32Const(0),
+      Instruction::LocalSet(name_index),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(name_index),
+      Instruction::LocalGet(name_len),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(name),
+      Instruction::LocalGet(name_index),
+      Instruction::I32Add,
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::LocalTee(name_byte),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(name_byte),
+      Instruction::I32Const(b'/' as i32),
+      Instruction::I32Eq,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(entry_valid),
+      Instruction::Br(2),
+      Instruction::End,
+      Instruction::LocalGet(name_index),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(name_index),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(entry_valid),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::Else,
+      Instruction::I32Const(0),
+      Instruction::LocalSet(skip),
+      Instruction::LocalGet(name_len),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(name),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(b'.' as i32),
+      Instruction::I32Eq,
+      Instruction::LocalSet(skip),
+      Instruction::End,
+      Instruction::LocalGet(name_len),
+      Instruction::I32Const(2),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(name),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(b'.' as i32),
+      Instruction::I32Eq,
+      Instruction::LocalGet(name),
+      Instruction::I32Load8U(mem_u8(1)),
+      Instruction::I32Const(b'.' as i32),
+      Instruction::I32Eq,
+      Instruction::I32And,
+      Instruction::LocalSet(skip),
+      Instruction::End,
+      Instruction::LocalGet(skip),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(WASI_DIR_ENTRY_LIMIT),
+      Instruction::I32GeU,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::Else,
+      Instruction::LocalGet(path_len),
+      Instruction::LocalGet(separator_len),
+      Instruction::I32Add,
+      Instruction::LocalGet(name_len),
+      Instruction::I32Add,
+      Instruction::LocalTee(new_len),
+      Instruction::LocalGet(total_path_bytes),
+      Instruction::I32Add,
+      Instruction::LocalTee(total_path_bytes),
+      Instruction::I32Const(WASI_DIR_PATH_BYTES_LIMIT),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::Else,
+      // Allocate Perceus DESC_STRING `child_str` for `cur_path[/]name`.
+      Instruction::LocalGet(new_len),
+      Instruction::I32Const(12 + 7),
+      Instruction::I32Add,
+      Instruction::I32Const(!7),
+      Instruction::I32And,
+      Instruction::LocalTee(aligned),
+      Instruction::I32Const(MIN_ALLOC_BYTES),
+      Instruction::I32LtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(MIN_ALLOC_BYTES),
+      Instruction::LocalSet(aligned),
+      Instruction::End,
+      Instruction::LocalGet(aligned),
+      Instruction::I32Const(LARGE_BLOCK_SIZE_TAG),
+      Instruction::LocalGet(aligned),
+      Instruction::I32Const(FREE_LIST_MAX_BYTES),
+      Instruction::I32LtU,
+      Instruction::Select,
+      Instruction::LocalSet(size_tag),
+      Instruction::LocalGet(aligned),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(child_str),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(child_str),
+      Instruction::LocalGet(size_tag),
+      Instruction::I32Const(16),
+      Instruction::I32Shl,
+      Instruction::I32Const(DESC_STRING),
+      Instruction::I32Or,
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(child_str),
+      Instruction::LocalGet(new_len),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(child_str),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalGet(cur_path),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalGet(path_len),
+      Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 },
+      Instruction::LocalGet(separator_len),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(child_str),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalGet(path_len),
+      Instruction::I32Add,
+      Instruction::I32Const(b'/' as i32),
+      Instruction::I32Store8(mem_u8(0)),
+      Instruction::End,
+      Instruction::LocalGet(child_str),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalGet(path_len),
+      Instruction::I32Add,
+      Instruction::LocalGet(separator_len),
+      Instruction::I32Add,
+      Instruction::LocalGet(name),
+      Instruction::LocalGet(name_len),
+      Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 },
+      // Append `child_str` to `list_ptr`; sort once in O(n log n) after traversal completes.
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Const(DESC_LIST_HEAP),
+      Instruction::Call(env.import_offset + FN_LIST_PREPARE_APPEND),
+      Instruction::LocalSet(list_ptr),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::LocalGet(child_str),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(count),
+      // Enqueue genuine subdirectories (descriptor-type::directory == 2) only; never follow symlinks (4).
+      Instruction::LocalGet(2),
+      Instruction::LocalGet(entry_type),
+      Instruction::I32Const(2),
+      Instruction::I32Eq,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(cur_depth),
+      Instruction::I32Const(WASI_DIR_MAX_WALK_DEPTH),
+      Instruction::I32GeU,
+      Instruction::LocalGet(q_tail),
+      Instruction::I32Const(WASI_DIR_ENTRY_LIMIT),
+      Instruction::I32GtU,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::Else,
+      Instruction::LocalGet(child_str),
+      Instruction::Call(env.import_offset + FN_RC_DUP),
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(q_tail),
+      Instruction::I32Const(8),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::LocalGet(child_str),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(q_tail),
+      Instruction::I32Const(8),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::LocalGet(cur_depth),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(q_tail),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(q_tail),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(name),
+      Instruction::LocalGet(name_len),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(entry_idx),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(entry_idx),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(kind),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(done),
+      Instruction::End,
+      Instruction::LocalGet(kind),
+      Instruction::I32Const(0),
+      Instruction::I32Ne,
+      Instruction::LocalGet(kind),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(progress),
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::I32Or,
+      Instruction::LocalGet(kind),
+      Instruction::I32Const(1),
+      Instruction::I32Ne,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::End,
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(valid),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(stream),
+      Instruction::Call(stream_drop_idx),
+      Instruction::End,
+      Instruction::LocalGet(valid),
+      Instruction::LocalSet(stream_owned),
+      Instruction::LocalGet(future),
+      Instruction::LocalGet(future_result),
+      Instruction::Call(future_read_idx),
+      Instruction::LocalTee(future_status),
+      Instruction::I32Const(-1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(future),
+      Instruction::LocalGet(ws),
+      Instruction::Call(w_join),
+      Instruction::LocalGet(ws),
+      Instruction::LocalGet(event),
+      Instruction::Call(ws_wait),
+      Instruction::I32Const(4),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalGet(future),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(future_status),
+      Instruction::LocalGet(future),
+      Instruction::I32Const(0),
+      Instruction::Call(w_join),
+      Instruction::End,
+      Instruction::LocalGet(future_status),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::LocalGet(valid),
+      Instruction::I32And,
+      Instruction::LocalGet(done),
+      Instruction::I32And,
+      Instruction::LocalSet(valid),
+      Instruction::LocalGet(future_status),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load8U(mem_u8(4)),
+      Instruction::I32Const(36),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load8U(mem_u8(8)),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load(mem_i32(12)),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::Call(free_idx),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(stream_owned),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(stream),
+      Instruction::Call(stream_drop_idx),
+      Instruction::End,
+      Instruction::LocalGet(future),
+      Instruction::Call(future_drop_idx),
+      Instruction::LocalGet(ws),
+      Instruction::Call(ws_drop),
+      Instruction::LocalGet(fd),
+      Instruction::Call(drop_desc_idx),
+      Instruction::End,
+      Instruction::LocalGet(cur_path),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+    ]);
+
+    // Drain any remaining unpopped queue strings and free all CABI buffers.
+    b.extend([
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(q_head),
+      Instruction::LocalGet(q_tail),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(q_head),
+      Instruction::I32Const(8),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(q_head),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(q_head),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(queue),
+      Instruction::LocalGet(queue_bytes),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(opened),
+      Instruction::I32Const(12),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(pair),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(entries),
+      Instruction::I32Const(BATCH_BYTES),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(future_result),
+      Instruction::I32Const(32),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(event),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+    ]);
+
+    // Finalize Result<List<FsPath|String>, String>.
+    // Sort entries once in-place with O(n log n) heapsort before optional FsPath wrapping.
+    let heap_start = b.i32();
+    let heap_len = b.i32();
+    let heap_root = b.i32();
+    let heap_left = b.i32();
+    let heap_right = b.i32();
+    let heap_largest = b.i32();
+    let heap_largest_str = b.i32();
+    let heap_cand_str = b.i32();
+    let heap_swap_tmp = b.i32();
+
+    let emit_str_gt = |b: &mut RawFnBuilder, str_a: u32, str_b: u32| {
+      b.extend([
+        Instruction::LocalGet(str_a),
+        Instruction::I32Load(mem_i32(8)),
+        Instruction::LocalSet(len_a),
+        Instruction::LocalGet(str_b),
+        Instruction::I32Load(mem_i32(8)),
+        Instruction::LocalTee(len_b),
+        Instruction::LocalGet(len_a),
+        Instruction::LocalGet(len_b),
+        Instruction::LocalGet(len_a),
+        Instruction::I32LtU,
+        Instruction::Select,
+        Instruction::LocalSet(min_len),
+        Instruction::LocalGet(len_a),
+        Instruction::LocalGet(len_b),
+        Instruction::I32GtU,
+        Instruction::LocalSet(cmp_ge),
+        Instruction::I32Const(0),
+        Instruction::LocalSet(ci),
+        Instruction::Block(BlockType::Empty),
+        Instruction::Loop(BlockType::Empty),
+        Instruction::LocalGet(ci),
+        Instruction::LocalGet(min_len),
+        Instruction::I32GeU,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(str_a),
+        Instruction::LocalGet(ci),
+        Instruction::I32Add,
+        Instruction::I32Load8U(mem_u8(12)),
+        Instruction::LocalSet(ba),
+        Instruction::LocalGet(str_b),
+        Instruction::LocalGet(ci),
+        Instruction::I32Add,
+        Instruction::I32Load8U(mem_u8(12)),
+        Instruction::LocalTee(bb),
+        Instruction::LocalGet(ba),
+        Instruction::I32Ne,
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(ba),
+        Instruction::LocalGet(bb),
+        Instruction::I32GtU,
+        Instruction::LocalSet(cmp_ge),
+        Instruction::Br(2),
+        Instruction::End,
+        Instruction::LocalGet(ci),
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalSet(ci),
+        Instruction::Br(0),
+        Instruction::End,
+        Instruction::End,
+      ]);
+    };
+
+    let emit_sift_down = |b: &mut RawFnBuilder| {
+      b.extend([
+        Instruction::Block(BlockType::Empty),
+        Instruction::Loop(BlockType::Empty),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(1),
+        Instruction::I32Shl,
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalTee(heap_left),
+        Instruction::LocalGet(heap_len),
+        Instruction::I32GeU,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(heap_root),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_left),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_cand_str),
+      ]);
+      emit_str_gt(b, heap_cand_str, heap_largest_str);
+      b.extend([
+        Instruction::LocalGet(cmp_ge),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(heap_left),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(heap_cand_str),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::End,
+        Instruction::LocalGet(heap_left),
+        Instruction::I32Const(1),
+        Instruction::I32Add,
+        Instruction::LocalTee(heap_right),
+        Instruction::LocalGet(heap_len),
+        Instruction::I32LtU,
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_right),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_cand_str),
+      ]);
+      emit_str_gt(b, heap_cand_str, heap_largest_str);
+      b.extend([
+        Instruction::LocalGet(cmp_ge),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(heap_right),
+        Instruction::LocalSet(heap_largest),
+        Instruction::LocalGet(heap_cand_str),
+        Instruction::LocalSet(heap_largest_str),
+        Instruction::End,
+        Instruction::End,
+        Instruction::LocalGet(heap_largest),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Eq,
+        Instruction::BrIf(1),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::I32Load(mem_i32(16)),
+        Instruction::LocalSet(heap_swap_tmp),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_root),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::LocalGet(heap_largest_str),
+        Instruction::I32Store(mem_i32(16)),
+        Instruction::LocalGet(list_ptr),
+        Instruction::LocalGet(heap_largest),
+        Instruction::I32Const(3),
+        Instruction::I32Shl,
+        Instruction::I32Add,
+        Instruction::LocalGet(heap_swap_tmp),
+        Instruction::I32Store(mem_i32(16)),
+        Instruction::LocalGet(heap_largest),
+        Instruction::LocalSet(heap_root),
+        Instruction::Br(0),
+        Instruction::End,
+        Instruction::End,
+      ]);
+    };
+
+    b.extend([
+      Instruction::I32Const(res_fsp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(res_hdr),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(valid),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::LocalSet(heap_len),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32ShrU,
+      Instruction::LocalSet(heap_start),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(heap_start),
+      Instruction::I32Eqz,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(heap_start),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalTee(heap_start),
+      Instruction::LocalSet(heap_root),
+    ]);
+    emit_sift_down(&mut b);
+    b.extend([
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalSet(heap_len),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Eqz,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::LocalSet(heap_swap_tmp),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::LocalGet(heap_swap_tmp),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(heap_root),
+    ]);
+    emit_sift_down(&mut b);
+    b.extend([
+      Instruction::LocalGet(heap_len),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalSet(heap_len),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(3),
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(wi),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(wi),
+      Instruction::LocalGet(count),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::I32Const(fsp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(fsp_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(fsp_ptr),
+      Instruction::I32Const(fsp_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(fsp_ptr),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(wi),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(list_ptr),
+      Instruction::LocalGet(wi),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::LocalGet(fsp_ptr),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(wi),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(wi),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(1),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(res_ok),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(list_ptr),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::Else,
+      Instruction::LocalGet(list_ptr),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(res_err),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_ptr),
+      Instruction::LocalGet(1),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::End,
+      Instruction::LocalGet(res_ptr),
+    ]);
+    b.finish()
+  }
+
   fn build_wasi_03_cli_run_fn(
     &self,
     import_offset: u32,
@@ -5790,16 +7951,19 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::I32Const(0),
     Instruction::Return,
     Instruction::End,
-    // Named preopen requires `path` to start with `<name>/` and have a non-empty relative tail.
+    // Named preopen matches either exact `<name>` (returning `name_len`, so `rel_len == 0`)
+    // or `<name>/...` (returning `name_len + 1`).
     Instruction::LocalGet(path_len),
     Instruction::LocalGet(name_len),
-    Instruction::I32Const(1),
-    Instruction::I32Add,
     Instruction::I32LtU,
     Instruction::If(BlockType::Empty),
     Instruction::I32Const(-1),
     Instruction::Return,
     Instruction::End,
+    Instruction::LocalGet(path_len),
+    Instruction::LocalGet(name_len),
+    Instruction::I32GtU,
+    Instruction::If(BlockType::Empty),
     Instruction::LocalGet(path_data),
     Instruction::LocalGet(name_len),
     Instruction::I32Add,
@@ -5809,6 +7973,7 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::If(BlockType::Empty),
     Instruction::I32Const(-1),
     Instruction::Return,
+    Instruction::End,
     Instruction::End,
     Instruction::I32Const(0),
     Instruction::LocalSet(index),
@@ -5838,9 +8003,16 @@ fn build_wasi_03_route_path_fn() -> Function {
     Instruction::Br(0),
     Instruction::End,
     Instruction::End,
+    Instruction::LocalGet(path_len),
+    Instruction::LocalGet(name_len),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Result(ValType::I32)),
+    Instruction::LocalGet(name_len),
+    Instruction::Else,
     Instruction::LocalGet(name_len),
     Instruction::I32Const(1),
     Instruction::I32Add,
+    Instruction::End,
   ]);
   b.finish()
 }
@@ -9292,10 +11464,12 @@ impl ComponentModulePlan {
     _type_sec: &mut TypeSection,
     _sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
   ) -> Result<Function, PerceusCodegenError> {
-    let adapter = self
-      .import_adapters
-      .get(owner)
-      .ok_or_else(|| PerceusCodegenError::new(owner, "missing Canonical ABI import adapter"))?;
+    let Some(adapter) = self.import_adapters.get(owner) else {
+      // Unreferenced `defwasm-import` was validated and pruned from host imports; emit unreachable stub.
+      let mut b = RawFnBuilder::new(perceus_fn.params.len() as u32);
+      b.emit(Instruction::Unreachable);
+      return Ok(b.finish());
+    };
     let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
     let free_idx = self.fn_cabi_free.expect("cabi_free");
 
@@ -9650,6 +11824,14 @@ pub(crate) fn try_emit_wasi_proc(
       emit_wasi_secure_random_bytes_expr(ctx, args)?;
       Ok(true)
     }
+    CalcitProc::NativeWaitMs => {
+      emit_wasi_wait_proc_expr(ctx, args)?;
+      Ok(true)
+    }
+    CalcitProc::NativeFsReadDir => {
+      emit_wasi_fs_read_dir_proc_expr(ctx, args)?;
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -9692,6 +11874,16 @@ pub(crate) fn try_emit_wasi_method(
       ctx.emit(Instruction::LocalGet(a_loc));
       let fn_idx = ctx.component.fn_fs_write_bytes.expect("fn_fs_write_bytes");
       ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    "read-dir" => {
+      ctx.expect_arity(".read-dir", args, 0)?;
+      emit_wasi_fs_path_read_dir_expr(ctx, receiver, false)?;
+      Ok(true)
+    }
+    "walk-dir" => {
+      ctx.expect_arity(".walk-dir", args, 0)?;
+      emit_wasi_fs_path_read_dir_expr(ctx, receiver, true)?;
       Ok(true)
     }
     "to-string" => {
@@ -9765,9 +11957,35 @@ pub(crate) fn try_emit_wasi_core_call(
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
+    "fs-path:read-dir" => {
+      ctx.expect_arity(name, args, 1)?;
+      emit_wasi_fs_path_read_dir_expr(ctx, &args[0], false)?;
+      Ok(true)
+    }
+    "fs-path:walk-dir" => {
+      ctx.expect_arity(name, args, 1)?;
+      emit_wasi_fs_path_read_dir_expr(ctx, &args[0], true)?;
+      Ok(true)
+    }
+    "try-read-dir" => {
+      emit_wasi_try_read_dir_expr(ctx, args)?;
+      Ok(true)
+    }
+    "&fs-read-dir" => {
+      emit_wasi_fs_read_dir_proc_expr(ctx, args)?;
+      Ok(true)
+    }
     "fs-path:to-string" => {
       ctx.expect_arity(name, args, 1)?;
       emit_fs_path_to_string(ctx, &args[0])?;
+      Ok(true)
+    }
+    "wait-ms" => {
+      emit_wasi_public_wait_ms_expr(ctx, args)?;
+      Ok(true)
+    }
+    "&wait-ms" => {
+      emit_wasi_wait_proc_expr(ctx, args)?;
       Ok(true)
     }
     "monotonic-time-ms" => {
@@ -9794,6 +12012,427 @@ pub(crate) fn try_emit_wasi_core_call(
     }
     _ => Ok(false),
   }
+}
+
+fn emit_drop_ignored_expr(ctx: &mut PerceusWasmCtx<'_>, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+  let eff = ctx.effective_type(expr);
+  let is_heap = effective_ownership(expr.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+  ctx.emit_expr(expr)?;
+  if is_heap {
+    ctx.emit(Instruction::Call(FN_RC_DROP));
+  } else {
+    ctx.emit(Instruction::Drop);
+  }
+  Ok(())
+}
+
+fn emit_wasi_fs_path_read_dir_expr(
+  ctx: &mut PerceusWasmCtx<'_>,
+  fspath_expr: &PerceusExpr,
+  recursive: bool,
+) -> Result<(), PerceusCodegenError> {
+  let path_str = ctx.alloc_local(ValType::I32);
+  emit_fs_path_to_string(ctx, fspath_expr)?;
+  ctx.emit(Instruction::LocalSet(path_str));
+  let msg: &[u8] = if recursive {
+    b"fs-path:walk-dir failed"
+  } else {
+    b"fs-path:read-dir failed"
+  };
+  let (ra, rl) = ctx.registry.lookup_string(msg);
+  let err_str = ctx.alloc_local(ValType::I32);
+  ctx.emit(Instruction::I32Const(ra));
+  ctx.emit(Instruction::I32Const(rl));
+  ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+  ctx.emit(Instruction::LocalSet(err_str));
+  let fn_idx = ctx.component.fn_fs_read_dir.expect("fn_fs_read_dir");
+  ctx.emit(Instruction::LocalGet(path_str));
+  ctx.emit(Instruction::LocalGet(err_str));
+  ctx.emit(Instruction::I32Const(i32::from(recursive)));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit_raw(Instruction::Call(fn_idx));
+  Ok(())
+}
+
+fn emit_wasi_try_read_dir_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  if args.is_empty() || args.len() > 2 {
+    return Err(PerceusCodegenError::new(
+      ctx.owner,
+      format!("try-read-dir expects 1 or 2 arguments, got {}", args.len()),
+    ));
+  }
+  let path_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit_expr(&args[0])?;
+  ctx.emit(Instruction::LocalSet(path_loc));
+
+  let rec_loc = ctx.alloc_local(ValType::I32);
+  if args.len() == 2 {
+    let opt_layout = ctx.component.opt_bool_layout.as_ref().expect("Option<Bool> layout").clone();
+    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+    let opt_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit_expr(&args[1])?;
+    ctx.emit(Instruction::LocalTee(opt_ptr));
+    ctx.emit(Instruction::I32Load(mem_i32(8)));
+    ctx.emit(Instruction::I32Const(some_idx));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    ctx.emit(Instruction::LocalGet(opt_ptr));
+    ctx.emit(Instruction::I32Load(mem_i32(EnumLayout::payload_offset(0))));
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::I32Const(0));
+    ctx.emit(Instruction::End);
+    ctx.emit(Instruction::LocalSet(rec_loc));
+    ctx.emit(Instruction::LocalGet(opt_ptr));
+    ctx.emit(Instruction::Call(FN_RC_DROP));
+  } else {
+    ctx.emit(Instruction::I32Const(0));
+    ctx.emit(Instruction::LocalSet(rec_loc));
+  }
+
+  let (ra, rl) = ctx.registry.lookup_string(b"try-read-dir failed");
+  let err_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit(Instruction::I32Const(ra));
+  ctx.emit(Instruction::I32Const(rl));
+  ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+  ctx.emit(Instruction::LocalSet(err_loc));
+
+  let fn_idx = ctx.component.fn_fs_read_dir.expect("fn_fs_read_dir");
+  ctx.emit(Instruction::LocalGet(path_loc));
+  ctx.emit(Instruction::LocalGet(err_loc));
+  ctx.emit(Instruction::LocalGet(rec_loc));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit_raw(Instruction::Call(fn_idx));
+  Ok(())
+}
+
+fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  if args.len() != 4 && args.len() != 5 {
+    return Err(PerceusCodegenError::new(
+      ctx.owner,
+      format!("&fs-read-dir expects 4 or 5 arguments, got {}", args.len()),
+    ));
+  }
+  let is_core_result_proto = |ty: &CalcitTypeAnnotation| -> bool {
+    match ty {
+      CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::EnumValue(def) | CalcitTypeAnnotation::Enum(def, _) => {
+        def.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Result") || def.name().ref_str() == "Result"
+      }
+      CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/Result" | "Result"),
+      _ => false,
+    }
+  };
+  let is_core_fspath_proto = |ty: &CalcitTypeAnnotation| -> bool {
+    match ty {
+      CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::StructValue(def) | CalcitTypeAnnotation::Struct(def, _) => {
+        def.definition_ref.as_deref() == Some("calcit.core/FsPath") || def.name.ref_str() == "FsPath"
+      }
+      CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/FsPath" | "FsPath"),
+      _ => false,
+    }
+  };
+  let result_proto_ty = ctx.effective_type(&args[0]);
+  let path_proto_ty = ctx.effective_type(&args[1]);
+  if !is_core_result_proto(result_proto_ty.as_ref()) || !is_core_fspath_proto(path_proto_ty.as_ref()) {
+    return Err(PerceusCodegenError::new(
+      ctx.owner,
+      "E_WASI_COMMAND_CAPABILITY: `&fs-read-dir` on Perceus WASI requires core `calcit.core/Result` and `calcit.core/FsPath` prototypes",
+    ));
+  }
+  // Evaluate Result and FsPath prototype expressions in strict source order before I/O.
+  emit_drop_ignored_expr(ctx, &args[0])?;
+  emit_drop_ignored_expr(ctx, &args[1])?;
+  let path_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit_expr(&args[2])?;
+  ctx.emit(Instruction::LocalSet(path_loc));
+  let err_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit_expr(&args[3])?;
+  ctx.emit(Instruction::LocalSet(err_loc));
+  let rec_loc = ctx.alloc_local(ValType::I32);
+  if args.len() == 5 {
+    ctx.emit_expr(&args[4])?;
+    ctx.emit(Instruction::LocalSet(rec_loc));
+  } else {
+    ctx.emit(Instruction::I32Const(0));
+    ctx.emit(Instruction::LocalSet(rec_loc));
+  }
+  let fn_idx = ctx.component.fn_fs_read_dir.expect("fn_fs_read_dir");
+  ctx.emit(Instruction::LocalGet(path_loc));
+  ctx.emit(Instruction::LocalGet(err_loc));
+  ctx.emit(Instruction::LocalGet(rec_loc));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit_raw(Instruction::Call(fn_idx));
+  Ok(())
+}
+
+fn emit_wasi_public_wait_ms_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  ctx.expect_arity("wait-ms", args, 1)?;
+  let ms_loc = ctx.alloc_local(ValType::F64);
+  ctx.emit_expr(&args[0])?;
+  ctx.emit(Instruction::LocalSet(ms_loc));
+
+  let res_layout = ctx
+    .component
+    .res_unit_string_layout
+    .as_ref()
+    .expect("Result<Unit, String> layout")
+    .clone();
+  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Trunc);
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
+  ctx.emit(Instruction::F64Lt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(4_294_967_295.0)));
+  ctx.emit(Instruction::F64Gt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  {
+    let (ra, rl) = ctx
+      .registry
+      .lookup_string(b"wait-ms expected an integer millisecond duration in 0..4294967295");
+    let err_str = ctx.alloc_local(ValType::I32);
+    let res_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(ra));
+    ctx.emit(Instruction::I32Const(rl));
+    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+    ctx.emit(Instruction::LocalSet(err_str));
+    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+    ctx.emit(Instruction::Call(FN_ALLOC));
+    ctx.emit(Instruction::LocalTee(res_ptr));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32Store(mem_i32(0)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+    ctx.emit(Instruction::I32Store(mem_i32(4)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(err_idx));
+    ctx.emit(Instruction::I32Store(mem_i32(8)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::LocalGet(err_str));
+    ctx.emit(Instruction::I32Store(mem_i32(16)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+  }
+  ctx.emit(Instruction::Else);
+  {
+    let (ha, hl) = ctx.registry.lookup_string(b"wait-ms failed");
+    let err_loc = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(ha));
+    ctx.emit(Instruction::I32Const(hl));
+    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+    ctx.emit(Instruction::LocalSet(err_loc));
+    emit_wasi_wait_from_locals(ctx, ms_loc, err_loc)?;
+  }
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
+fn emit_wasi_wait_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  ctx.expect_arity("&wait-ms", args, 3)?;
+  emit_drop_ignored_expr(ctx, &args[0])?;
+  let ms_loc = ctx.alloc_local(ValType::F64);
+  ctx.emit_expr(&args[1])?;
+  ctx.emit(Instruction::LocalSet(ms_loc));
+  let err_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit_expr(&args[2])?;
+  ctx.emit(Instruction::LocalSet(err_loc));
+  emit_wasi_wait_from_locals(ctx, ms_loc, err_loc)
+}
+
+fn emit_wasi_wait_from_locals(ctx: &mut PerceusWasmCtx<'_>, ms_loc: u32, err_loc: u32) -> Result<(), PerceusCodegenError> {
+  if ctx.boundary == WasmBoundary::Component {
+    let fn_idx = ctx.component.fn_wasi_wait.expect("fn_wasi_wait");
+    ctx.emit(Instruction::LocalGet(ms_loc));
+    ctx.emit(Instruction::LocalGet(err_loc));
+    ctx.emit_raw(Instruction::Call(fn_idx));
+    return Ok(());
+  }
+
+  let poll_idx = ctx.component.preview1_poll_idx.expect("preview1 poll_oneoff import");
+  let res_layout = ctx
+    .component
+    .res_unit_string_layout
+    .as_ref()
+    .expect("Result<Unit, String> layout")
+    .clone();
+  let ok_idx = res_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Trunc);
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
+  ctx.emit(Instruction::F64Lt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(ms_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(4_294_967_295.0)));
+  ctx.emit(Instruction::F64Gt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  {
+    let res_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+    ctx.emit(Instruction::Call(FN_ALLOC));
+    ctx.emit(Instruction::LocalTee(res_ptr));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32Store(mem_i32(0)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+    ctx.emit(Instruction::I32Store(mem_i32(4)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(err_idx));
+    ctx.emit(Instruction::I32Store(mem_i32(8)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::LocalGet(err_loc));
+    ctx.emit(Instruction::I32Store(mem_i32(16)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+  }
+  ctx.emit(Instruction::Else);
+  {
+    ctx.emit(Instruction::LocalGet(ms_loc));
+    ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    ctx.emit(Instruction::F64Eq);
+    ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    {
+      let res_ptr = ctx.alloc_local(ValType::I32);
+      ctx.emit(Instruction::LocalGet(err_loc));
+      ctx.emit(Instruction::Call(FN_RC_DROP));
+      ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+      ctx.emit(Instruction::Call(FN_ALLOC));
+      ctx.emit(Instruction::LocalTee(res_ptr));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Store(mem_i32(0)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+      ctx.emit(Instruction::I32Store(mem_i32(4)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(ok_idx));
+      ctx.emit(Instruction::I32Store(mem_i32(8)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+    }
+    ctx.emit(Instruction::Else);
+    {
+      // Allocate 96-byte temporary block (8-byte Perceus header + 88-byte subscription/event/nevents).
+      let hdr = ctx.alloc_local(ValType::I32);
+      let sub = ctx.alloc_local(ValType::I32);
+      let ev = ctx.alloc_local(ValType::I32);
+      let nev = ctx.alloc_local(ValType::I32);
+      let ok_flag = ctx.alloc_local(ValType::I32);
+      let res_ptr = ctx.alloc_local(ValType::I32);
+
+      ctx.emit(Instruction::I32Const(96));
+      ctx.emit(Instruction::Call(FN_ALLOC));
+      ctx.emit(Instruction::LocalTee(hdr));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Store(mem_i32(0)));
+      ctx.emit(Instruction::LocalGet(hdr));
+      ctx.emit(Instruction::I32Const(96 << 16));
+      ctx.emit(Instruction::I32Store(mem_i32(4)));
+      ctx.emit(Instruction::LocalGet(hdr));
+      ctx.emit(Instruction::I32Const(8));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalTee(sub));
+      ctx.emit(Instruction::I32Const(48));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalSet(ev));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I32Const(80));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalSet(nev));
+
+      // __wasi_subscription_t (48 bytes): userdata@0, tag=0(CLOCK)@8, clock_id=1(MONOTONIC)@16, timeout@24, precision@32, flags=0@40.
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I64Const(0x4341_4c43_4954_5741));
+      ctx.emit(Instruction::I64Store(mem_i64(0)));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Store8(mem_u8(8)));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::LocalGet(ms_loc));
+      ctx.emit(Instruction::I64TruncF64U);
+      ctx.emit(Instruction::I64Const(1_000_000));
+      ctx.emit(Instruction::I64Mul);
+      ctx.emit(Instruction::I64Store(mem_i64(24)));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I64Const(1_000_000));
+      ctx.emit(Instruction::I64Store(mem_i64(32)));
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Store16(mem_i16(40)));
+
+      ctx.emit(Instruction::LocalGet(sub));
+      ctx.emit(Instruction::LocalGet(ev));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::LocalGet(nev));
+      ctx.emit_raw(Instruction::Call(poll_idx));
+      ctx.emit(Instruction::I32Eqz);
+      ctx.emit(Instruction::LocalGet(nev));
+      ctx.emit(Instruction::I32Load(mem_i32(0)));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::LocalGet(ev));
+      ctx.emit(Instruction::I64Load(mem_i64(0)));
+      ctx.emit(Instruction::I64Const(0x4341_4c43_4954_5741));
+      ctx.emit(Instruction::I64Eq);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::LocalGet(ev));
+      ctx.emit(Instruction::I32Load16U(mem_i16(8)));
+      ctx.emit(Instruction::I32Eqz);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::LocalGet(ev));
+      ctx.emit(Instruction::I32Load8U(mem_u8(10)));
+      ctx.emit(Instruction::I32Eqz);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::LocalSet(ok_flag));
+
+      ctx.emit(Instruction::LocalGet(hdr));
+      ctx.emit(Instruction::Call(FN_FREE));
+
+      ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+      ctx.emit(Instruction::Call(FN_ALLOC));
+      ctx.emit(Instruction::LocalTee(res_ptr));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Store(mem_i32(0)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+      ctx.emit(Instruction::I32Store(mem_i32(4)));
+      ctx.emit(Instruction::LocalGet(ok_flag));
+      ctx.emit(Instruction::If(BlockType::Empty));
+      ctx.emit(Instruction::LocalGet(err_loc));
+      ctx.emit(Instruction::Call(FN_RC_DROP));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(ok_idx));
+      ctx.emit(Instruction::I32Store(mem_i32(8)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(err_idx));
+      ctx.emit(Instruction::I32Store(mem_i32(8)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::LocalGet(err_loc));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::LocalGet(res_ptr));
+    }
+    ctx.emit(Instruction::End);
+  }
+  ctx.emit(Instruction::End);
+  Ok(())
 }
 
 fn require_wasi_clock_or_random_capability(owner: &str, op: &str, options: &PerceusWasmOptions) -> Result<(), PerceusCodegenError> {
