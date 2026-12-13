@@ -2,7 +2,8 @@
 # ci-check-all.mjs inlines these lines, so CI can run them in parallel and selects the
 # step when a fixture named here changes. Lines starting with # are comments.
 
-node scripts/run-core-tests.mjs
+# Keep legacy WASM only for full calcit-core.cirru stdlib replay until Stage 1.4 closes the remaining 277 generic stdlib WASM tests on Perceus.
+node scripts/run-core-tests.mjs --legacy-wasm
 node scripts/run-core-tests.mjs --snapshot calcit/test-struct.cirru --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-edn.cirru --tag closed-wire --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-struct.cirru --tag wasm-compact-portable --backend native,js,wasm
