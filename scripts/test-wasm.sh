@@ -67,8 +67,8 @@ if [[ -e "$LOWERING_FAIL_OUT/program.wasm" ]]; then
   exit 1
 fi
 
-if ! grep -Fq "[wasm] target function app.main/" <<<"$lowering_failure_out" ||
-  ! grep -Fq "is not compilable" <<<"$lowering_failure_out"; then
+if ! grep -Fq "app.main/" <<<"$lowering_failure_out" ||
+  { ! grep -Fq "is not compilable" <<<"$lowering_failure_out" && ! grep -Fq "rejected unsupported" <<<"$lowering_failure_out"; }; then
   echo "WASM target lowering failure lost its definition context" >&2
   echo "$lowering_failure_out" >&2
   exit 1

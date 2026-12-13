@@ -3597,7 +3597,11 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   emit_rt_fn(&mut code_sec, build_rt_map_remove_at(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_set_remove_at(), import_offset);
   code_sec.function(&build_rt_str_char_to_byte());
-  emit_rt_fn(&mut code_sec, build_rt_f64_to_str(), import_offset);
+  emit_rt_fn(
+    &mut code_sec,
+    build_rt_f64_to_str(codec_plan.number_format_idx.expect("number_format_idx")),
+    import_offset,
+  );
   code_sec.function(&build_rt_pow_f64());
   code_sec.function(&build_rt_wasi_write_all(native_wasi));
   let any_eq_fn = build_rt_any_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
@@ -10797,12 +10801,9 @@ fn emit_scratch_literal_return(f: &mut Function, text: &[u8]) {
 /// `$f64_to_str(val: f64) -> i32`:
 /// Formats `val` as a fresh Perceus RC `DESC_STRING` (`NaN`, `inf`, `-inf`, `-0`,
 /// integers, fixed decimals in `[1e-6, 1e16)`, and scientific notation outside that range).
-fn build_rt_f64_to_str() -> Function {
+fn build_rt_f64_to_str(number_format_idx: u32) -> Function {
   // Param 0: val (f64)
-  // Locals (i32): 1=neg, 2=pos, 3=width, 4=sci_mode, 5=exp10, 6=exp_abs, 7=cnt
-  // Locals (f64): 8=abs_val, 9=int_f64, 10=scale_f64
-  // Locals (i64): 11=int_u64, 12=frac_u64, 13=scale_u64
-  let mut f = Function::new([(7, ValType::I32), (3, ValType::F64), (3, ValType::I64)]);
+  let mut f = Function::new([]);
 
   // NaN
   f.instruction(&Instruction::LocalGet(0));
@@ -10837,476 +10838,12 @@ fn build_rt_f64_to_str() -> Function {
   emit_scratch_literal_return(&mut f, b"-0");
   f.instruction(&Instruction::End);
 
-  // +0.0
+  // Finite value: call `number-format.wasm`'s exact Rust `f64::to_string()`.
+  // `RtCallShiftReencoder` only shifts indices `< RUNTIME_FN_COUNT`, so pass `number_format_idx` directly.
+  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-  f.instruction(&Instruction::F64Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  emit_scratch_literal_return(&mut f, b"0");
-  f.instruction(&Instruction::End);
-
-  // neg = val < 0.0; abs_val = abs(val); pos = F64_FMT_SCRATCH_END - 1
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-  f.instruction(&Instruction::F64Lt);
-  f.instruction(&Instruction::LocalSet(1));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::F64Abs);
-  f.instruction(&Instruction::LocalSet(8));
-
-  f.instruction(&Instruction::I32Const(F64_FMT_SCRATCH_END - 1));
-  f.instruction(&Instruction::LocalSet(2));
-
-  // sci_mode = (abs_val >= 1e16) || (abs_val < 1e-6)
-  f.instruction(&Instruction::LocalGet(8));
-  f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-  f.instruction(&Instruction::F64Ge);
-  f.instruction(&Instruction::LocalGet(8));
-  f.instruction(&Instruction::F64Const(Ieee64::from(1e-6)));
-  f.instruction(&Instruction::F64Lt);
-  f.instruction(&Instruction::I32Or);
-  f.instruction(&Instruction::LocalTee(4));
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    // Normalize abs_val into [1.0, 10.0) using exact powers of 10 where possible.
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(5));
-
-    // while abs_val >= 1e16 { abs_val /= 1e16; exp10 += 16; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Lt);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val >= 10.0 { abs_val /= 10.0; exp10 += 1; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Lt);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val < 1e-16 { abs_val *= 1e16; exp10 -= 16; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e-16)));
-      f.instruction(&Instruction::F64Ge);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1e16)));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // while abs_val < 1.0 { abs_val *= 10.0; exp10 -= 1; }
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-      f.instruction(&Instruction::F64Ge);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(5));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    // scaled = nearest(abs_val * 1e12) in [1e12, 1e13], guaranteed < u64::MAX
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::F64Const(Ieee64::from(1_000_000_000_000.0)));
-    f.instruction(&Instruction::F64Mul);
-    f.instruction(&Instruction::F64Nearest);
-    f.instruction(&Instruction::I64TruncF64U);
-    f.instruction(&Instruction::LocalTee(12));
-    f.instruction(&Instruction::I64Const(10_000_000_000_000));
-    f.instruction(&Instruction::I64GeU);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::I64Const(1));
-      f.instruction(&Instruction::LocalSet(11));
-      f.instruction(&Instruction::I64Const(0));
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(3));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(5));
-    }
-    f.instruction(&Instruction::Else);
-    {
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(1_000_000_000_000));
-      f.instruction(&Instruction::I64DivU);
-      f.instruction(&Instruction::LocalSet(11));
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(1_000_000_000_000));
-      f.instruction(&Instruction::I64RemU);
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::LocalSet(3));
-    }
-    f.instruction(&Instruction::End);
-
-    // Emit `e[+-]exp10` suffix right-to-left
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32LtS);
-    f.instruction(&Instruction::Select);
-    f.instruction(&Instruction::LocalSet(6));
-
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(10));
-      f.instruction(&Instruction::I32RemU);
-      f.instruction(&Instruction::I32Const(b'0' as i32));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(10));
-      f.instruction(&Instruction::I32DivU);
-      f.instruction(&Instruction::LocalTee(6));
-      f.instruction(&Instruction::I32Eqz);
-      f.instruction(&Instruction::BrIf(1));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32LtS);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(b'-' as i32));
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-    }
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'e' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::Else);
-  {
-    // Fixed/integer range: abs_val in [1e-6, 1e16), so trunc(abs_val) < 1e16 < u64::MAX.
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::F64Trunc);
-    f.instruction(&Instruction::LocalTee(9));
-    f.instruction(&Instruction::I64TruncF64U);
-    f.instruction(&Instruction::LocalSet(11));
-
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::F64Eq);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::I64Const(0));
-      f.instruction(&Instruction::LocalSet(12));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(3));
-    }
-    f.instruction(&Instruction::Else);
-    {
-      // Count integer digits of int_u64 so total significant digits stay <= 15 (frac places <= 12).
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(7));
-      f.instruction(&Instruction::LocalGet(11));
-      f.instruction(&Instruction::LocalSet(13));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Eqz);
-        f.instruction(&Instruction::BrIf(1));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(7));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Const(10));
-        f.instruction(&Instruction::I64DivU);
-        f.instruction(&Instruction::LocalSet(13));
-        f.instruction(&Instruction::Br(0));
-      }
-      f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
-
-      // width = clamp(15 - cnt, 0, 12)
-      f.instruction(&Instruction::I32Const(15));
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::I32LtS);
-      f.instruction(&Instruction::Select);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::I32GtS);
-      f.instruction(&Instruction::Select);
-      f.instruction(&Instruction::LocalSet(3));
-
-      // scale = 10^width
-      f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-      f.instruction(&Instruction::LocalSet(10));
-      f.instruction(&Instruction::I64Const(1));
-      f.instruction(&Instruction::LocalSet(13));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(6));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
-        f.instruction(&Instruction::LocalGet(10));
-        f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
-        f.instruction(&Instruction::F64Mul);
-        f.instruction(&Instruction::LocalSet(10));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I64Const(10));
-        f.instruction(&Instruction::I64Mul);
-        f.instruction(&Instruction::LocalSet(13));
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(6));
-        f.instruction(&Instruction::Br(0));
-      }
-      f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::F64Sub);
-      f.instruction(&Instruction::LocalGet(10));
-      f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::F64Nearest);
-      f.instruction(&Instruction::I64TruncF64U);
-      f.instruction(&Instruction::LocalTee(12));
-      f.instruction(&Instruction::LocalGet(13));
-      f.instruction(&Instruction::I64GeU);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Add);
-        f.instruction(&Instruction::LocalSet(11));
-        f.instruction(&Instruction::I64Const(0));
-        f.instruction(&Instruction::LocalSet(12));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::LocalSet(3));
-      }
-      f.instruction(&Instruction::End);
-    }
-    f.instruction(&Instruction::End);
-  }
-  f.instruction(&Instruction::End);
-
-  // Strip trailing fractional zeros
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(12));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64RemU);
-    f.instruction(&Instruction::I64Const(0));
-    f.instruction(&Instruction::I64Ne);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(12));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64DivU);
-    f.instruction(&Instruction::LocalSet(12));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(3));
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  // Emit fractional digits + '.' if width > 0
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Eqz);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(10));
-      f.instruction(&Instruction::I64RemU);
-      f.instruction(&Instruction::I32WrapI64);
-      f.instruction(&Instruction::I32Const(b'0' as i32));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(2));
-
-      f.instruction(&Instruction::LocalGet(12));
-      f.instruction(&Instruction::I64Const(10));
-      f.instruction(&Instruction::I64DivU);
-      f.instruction(&Instruction::LocalSet(12));
-
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Sub);
-      f.instruction(&Instruction::LocalSet(3));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'.' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::End);
-
-  // Emit integer part right-to-left (at least 1 digit for 0)
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::LocalGet(11));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64RemU);
-    f.instruction(&Instruction::I32WrapI64);
-    f.instruction(&Instruction::I32Const(b'0' as i32));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-
-    f.instruction(&Instruction::LocalGet(11));
-    f.instruction(&Instruction::I64Const(10));
-    f.instruction(&Instruction::I64DivU);
-    f.instruction(&Instruction::LocalTee(11));
-    f.instruction(&Instruction::I64Eqz);
-    f.instruction(&Instruction::BrIf(1));
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  // Leading '-' if negative
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(b'-' as i32));
-    f.instruction(&Instruction::I32Store8(mem_u8(0)));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::LocalSet(2));
-  }
-  f.instruction(&Instruction::End);
-
-  // start = pos + 1; len = F64_FMT_SCRATCH_END - start
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalTee(2));
-  f.instruction(&Instruction::I32Const(F64_FMT_SCRATCH_END));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
+  f.instruction(&Instruction::Call(number_format_idx));
   f.instruction(&Instruction::Call(FN_STR_FROM_RODATA));
   f.instruction(&Instruction::End);
   f
@@ -14137,7 +13674,7 @@ impl<'a> FnCodegen<'a> {
           } else if (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "do" | "Result" | "Option"))
             || matches!(
               expr.ty.as_ref(),
-              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::Trait(_)
             )
             || self.registry.named_traits.contains_key(&qualified)
             || self.registry.named_enums.contains_key(&qualified)
@@ -17790,7 +17327,67 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_equals_proc(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
-    self.expect_arity("&=", args, 2)?;
+    if args.len() < 2 {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!("`&=` expects at least 2 arguments, got {}", args.len()),
+      ));
+    }
+    if args.len() > 2 {
+      // Evaluate every operand once, pairwise-compare `args[0]` against `args[1..]`, then drop all.
+      let mut evaluated: Vec<(u32, Arc<CalcitTypeAnnotation>, ValType, RcOwnershipClass)> = Vec::with_capacity(args.len());
+      for arg in args {
+        let eff = self.effective_type(arg);
+        let vt = wasm_val_type(eff.as_ref());
+        let own = classify_ownership(eff.as_ref());
+        self.emit_expr(arg)?;
+        let loc = self.alloc_local(vt);
+        self.emit(Instruction::LocalSet(loc));
+        evaluated.push((loc, eff, vt, own));
+      }
+      let eq_acc = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::LocalSet(eq_acc));
+      let (loc_0, eff_0, vt_0, own_0) = &evaluated[0];
+      for (loc_i, eff_i, vt_i, own_i) in &evaluated[1..] {
+        self.emit(Instruction::LocalGet(eq_acc));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        if *vt_0 != *vt_i || own_0.is_scalar() != own_i.is_scalar() {
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(eq_acc));
+        } else if own_0.is_scalar() && own_i.is_scalar() {
+          self.emit(Instruction::LocalGet(*loc_0));
+          self.emit(Instruction::LocalGet(*loc_i));
+          match *vt_0 {
+            ValType::F64 => self.emit(Instruction::F64Eq),
+            ValType::I32 => self.emit(Instruction::I32Eq),
+            _ => unreachable!(),
+          }
+          self.emit(Instruction::LocalSet(eq_acc));
+        } else {
+          if matches!(eff_0.as_ref(), CalcitTypeAnnotation::Dynamic) || matches!(eff_i.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            self.emit(Instruction::LocalGet(*loc_0));
+            self.emit(Instruction::LocalGet(*loc_i));
+            self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+          } else {
+            let merged_ty = merge_type_evidence(eff_0, eff_i);
+            self.emit_borrowed_equals(merged_ty.as_ref(), *loc_0, *loc_i, 0)?;
+          }
+          self.emit(Instruction::LocalSet(eq_acc));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      for (loc, _, vt, own) in evaluated {
+        if own.is_heap_managed() && vt == ValType::I32 {
+          self.emit(Instruction::LocalGet(loc));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+      }
+      self.emit(Instruction::LocalGet(eq_acc));
+      return Ok(());
+    }
     let eff_a = self.effective_type(&args[0]);
     let eff_b = self.effective_type(&args[1]);
     let lhs_ty = wasm_val_type(eff_a.as_ref());
@@ -17997,7 +17594,7 @@ impl<'a> FnCodegen<'a> {
         let a = self.alloc_local(ValType::F64);
         self.emit(Instruction::LocalTee(a));
         self.emit(Instruction::LocalGet(a));
-        self.emit(Instruction::F64Trunc);
+        self.emit(Instruction::F64Floor);
         self.emit(Instruction::F64Sub);
         Ok(())
       }
@@ -18317,13 +17914,16 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::StructQuestion => {
         self.expect_arity("struct?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some();
+        let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
         self.emit_static_type_predicate(&args[0], ok)
       }
       CalcitProc::EnumQuestion => {
         self.expect_arity("enum?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some() || is_anonymous_enum_type_or_def(None, eff.as_ref());
+        let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
+          || is_anonymous_enum_type_or_def(None, eff.as_ref())
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
         self.emit_static_type_predicate(&args[0], ok)
       }
       CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::Todo | CalcitProc::Raise => {
@@ -21919,6 +21519,25 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalSet(s_tmp));
 
     self.emit_expr(&args[1])?;
+    let from_f = self.alloc_local(ValType::F64);
+    self.emit(Instruction::LocalTee(from_f));
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Trunc);
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Lt);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(2_147_483_647.0)));
+    self.emit(Instruction::F64Gt);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::LocalGet(from_f));
     self.emit(Instruction::I32TruncSatF64S);
     let from_char = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(from_char));
@@ -21926,6 +21545,25 @@ impl<'a> FnCodegen<'a> {
     let end_byte = self.alloc_local(ValType::I32);
     if args.len() == 3 {
       self.emit_expr(&args[2])?;
+      let to_f = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalTee(to_f));
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Ne);
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Lt);
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::LocalGet(to_f));
+      self.emit(Instruction::F64Const(Ieee64::from(2_147_483_647.0)));
+      self.emit(Instruction::F64Gt);
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::LocalGet(to_f));
       self.emit(Instruction::I32TruncSatF64S);
       let to_char = self.alloc_local(ValType::I32);
       self.emit(Instruction::LocalSet(to_char));
@@ -25711,6 +25349,8 @@ impl<'a> FnCodegen<'a> {
     pad_expr: &PerceusExpr,
     is_left: bool,
   ) -> Result<(), PerceusCodegenError> {
+    const MAX_PADDED_LEN: f64 = 536_870_888.0;
+
     self.emit_expr(s_expr)?;
     let s_ptr = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(s_ptr));
@@ -25721,52 +25361,230 @@ impl<'a> FnCodegen<'a> {
     let pad_ptr = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(pad_ptr));
 
-    // Validate pad non-empty when padding is needed.
-    let acc = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalGet(s_ptr));
-    self.emit(Instruction::LocalSet(acc));
+    // Match native `pad_target_len`: reject > MAX_PADDED_LEN, map NaN or <= 0 to 0, else floor.
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Const(Ieee64::from(MAX_PADDED_LEN)));
+    self.emit(Instruction::F64Gt);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
 
-    self.emit(Instruction::Block(BlockType::Empty));
-    self.emit(Instruction::Loop(BlockType::Empty));
-    self.block_depth += 2;
+    let target_chars = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Le);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(target_f));
+    self.emit(Instruction::F64Floor);
+    self.emit(Instruction::I32TruncSatF64S);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::LocalSet(target_chars));
+
+    let s_chars = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(s_ptr));
+    self.emit(Instruction::Call(FN_RC_DUP));
+    self.emit(Instruction::LocalGet(s_ptr));
+    self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+    self.emit(Instruction::I32TruncSatF64S);
+    self.emit(Instruction::LocalSet(s_chars));
+
+    let pad_bytes = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(pad_ptr));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(pad_bytes));
+
+    let res_ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(pad_bytes));
+    self.emit(Instruction::I32Eqz);
+    self.emit(Instruction::LocalGet(s_chars));
+    self.emit(Instruction::LocalGet(target_chars));
+    self.emit(Instruction::I32GeS);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
     {
-      self.emit(Instruction::LocalGet(acc));
-      self.emit(Instruction::Call(FN_RC_DUP));
-      self.emit(Instruction::LocalGet(acc));
-      self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
-      self.emit(Instruction::LocalGet(target_f));
-      self.emit(Instruction::F64Ge);
-      self.emit(Instruction::BrIf(1));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(s_ptr));
+      self.emit(Instruction::LocalSet(res_ptr));
+    }
+    self.emit(Instruction::Else);
+    {
+      let needed_chars = self.alloc_local(ValType::I32);
+      let pad_chars = self.alloc_local(ValType::I32);
+      let full_reps = self.alloc_local(ValType::I32);
+      let rem_chars = self.alloc_local(ValType::I32);
+      let rem_bytes = self.alloc_local(ValType::I32);
+      let s_bytes = self.alloc_local(ValType::I32);
+      let total_bytes = self.alloc_local(ValType::I32);
+      let aligned = self.alloc_local(ValType::I32);
+      let dst_off = self.alloc_local(ValType::I32);
+      let rep_i = self.alloc_local(ValType::I32);
+
+      self.emit(Instruction::LocalGet(target_chars));
+      self.emit(Instruction::LocalGet(s_chars));
+      self.emit(Instruction::I32Sub);
+      self.emit(Instruction::LocalSet(needed_chars));
 
       self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DUP));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+      self.emit(Instruction::I32TruncSatF64S);
+      self.emit(Instruction::LocalSet(pad_chars));
+
+      self.emit(Instruction::LocalGet(needed_chars));
+      self.emit(Instruction::LocalGet(pad_chars));
+      self.emit(Instruction::I32DivU);
+      self.emit(Instruction::LocalSet(full_reps));
+
+      self.emit(Instruction::LocalGet(needed_chars));
+      self.emit(Instruction::LocalGet(pad_chars));
+      self.emit(Instruction::I32RemU);
+      self.emit(Instruction::LocalSet(rem_chars));
+
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::LocalGet(rem_chars));
+      self.emit(Instruction::Call(FN_STR_CHAR_TO_BYTE));
+      self.emit(Instruction::LocalSet(rem_bytes));
+
+      self.emit(Instruction::LocalGet(s_ptr));
       self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::LocalSet(s_bytes));
+
+      self.emit(Instruction::LocalGet(full_reps));
+      self.emit(Instruction::LocalGet(pad_bytes));
+      self.emit(Instruction::I32Mul);
+      self.emit(Instruction::LocalGet(rem_bytes));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(s_bytes));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(total_bytes));
+
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(19));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Const(-8));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalTee(aligned));
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(res_ptr));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Store(mem_i32(0)));
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::LocalGet(aligned));
+      self.emit(Instruction::I32Const(0xFFFF));
+      self.emit(Instruction::I32GtU);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::I32Const(DESC_STRING));
+      self.emit(Instruction::Else);
+      self.emit(Instruction::LocalGet(aligned));
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(DESC_STRING));
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::I32Store(mem_i32(4)));
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::I32Const(12));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(dst_off));
+
+      if !is_left {
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+      }
+
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(rep_i));
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(rep_i));
+        self.emit(Instruction::LocalGet(full_reps));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(pad_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+        self.emit(Instruction::LocalGet(rep_i));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(rep_i));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(rem_bytes));
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
-      self.emit(Instruction::Unreachable);
+      {
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(rem_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(rem_bytes));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_off));
+      }
       self.emit(Instruction::End);
       self.block_depth -= 1;
 
-      self.emit(Instruction::LocalGet(pad_ptr));
-      self.emit(Instruction::Call(FN_RC_DUP));
       if is_left {
-        self.emit(Instruction::LocalGet(pad_ptr));
-        self.emit(Instruction::LocalGet(acc));
-      } else {
-        self.emit(Instruction::LocalGet(acc));
-        self.emit(Instruction::LocalGet(pad_ptr));
+        self.emit(Instruction::LocalGet(dst_off));
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(s_bytes));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
       }
-      self.emit(Instruction::Call(FN_STR_CONCAT));
-      self.emit(Instruction::LocalSet(acc));
-      self.emit(Instruction::Br(0));
+
+      self.emit(Instruction::LocalGet(s_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(pad_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
     }
     self.emit(Instruction::End);
-    self.emit(Instruction::End);
-    self.block_depth -= 2;
+    self.block_depth -= 1;
 
-    self.emit(Instruction::LocalGet(pad_ptr));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(acc));
+    self.emit(Instruction::LocalGet(res_ptr));
     Ok(())
   }
 
@@ -29502,14 +29320,8 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::Call(FN_RC_DROP));
 
     self.emit(Instruction::LocalGet(k_tmp));
-    self.emit(Instruction::LocalGet(k_tmp));
-    self.emit(Instruction::F64Trunc);
-    self.emit(Instruction::F64Eq);
-
-    self.emit(Instruction::LocalGet(k_tmp));
     self.emit(Instruction::F64Const(Ieee64::from(0.0)));
     self.emit(Instruction::F64Ge);
-    self.emit(Instruction::I32And);
 
     self.emit(Instruction::LocalGet(k_tmp));
     self.emit(Instruction::LocalGet(count_i));
@@ -29680,29 +29492,69 @@ impl<'a> FnCodegen<'a> {
     let b_tmp = self.alloc_local(b_vt);
     self.emit(Instruction::LocalSet(b_tmp));
 
-    let same = match (
-      self.resolve_struct_layout(None, a_eff.as_ref(), None),
-      self.resolve_struct_layout(None, b_eff.as_ref(), None),
-    ) {
-      (Ok(la), Ok(lb)) => la.struct_def_id != 0 && la.struct_def_id == lb.struct_def_id,
-      (Ok(la), Err(_)) => match b_eff.as_ref() {
-        CalcitTypeAnnotation::StructDef(def) => {
-          let b_key = def.definition_ref.as_deref().unwrap_or_else(|| def.name.ref_str());
-          let b_id = self.registry.struct_def_ids.get(b_key).copied().unwrap_or(-1);
-          la.struct_def_id == b_id
-        }
-        _ => false,
-      },
-      (Err(_), Ok(lb)) => match a_eff.as_ref() {
-        CalcitTypeAnnotation::StructDef(def) => {
-          let a_key = def.definition_ref.as_deref().unwrap_or_else(|| def.name.ref_str());
-          let a_id = self.registry.struct_def_ids.get(a_key).copied().unwrap_or(-1);
-          lb.struct_def_id == a_id
-        }
-        _ => false,
-      },
-      _ => false,
+    let is_struct_def_ty = |t: &CalcitTypeAnnotation| -> bool {
+      matches!(t, CalcitTypeAnnotation::StructDef(_))
+        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct-def"))
     };
+    let is_any_struct_ty = |t: &CalcitTypeAnnotation| -> bool {
+      matches!(t, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any)
+        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct"))
+    };
+
+    // Helper: emit `struct_def_id` (0 if not a struct) for a runtime struct/StructDef operand.
+    let emit_struct_def_id = |cg: &mut Self, eff: &CalcitTypeAnnotation, tmp: u32, is_heap: bool| -> Option<u32> {
+      if let Ok(layout) = cg.resolve_struct_layout(None, eff, None) {
+        let id_loc = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(layout.struct_def_id));
+        cg.emit(Instruction::LocalSet(id_loc));
+        return Some(id_loc);
+      }
+      if is_struct_def_ty(eff) {
+        return Some(tmp);
+      }
+      if is_heap && is_any_struct_ty(eff) {
+        let desc = cg.alloc_local(ValType::I32);
+        let id_loc = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(id_loc));
+        cg.emit(Instruction::LocalGet(tmp));
+        cg.emit(Instruction::I32Load(mem_i32(4)));
+        cg.emit(Instruction::I32Const(0xFFFF));
+        cg.emit(Instruction::I32And);
+        cg.emit(Instruction::LocalSet(desc));
+        let layouts: Vec<(i32, i32)> = cg.registry.structs.iter().map(|s| (s.desc_id, s.struct_def_id)).collect();
+        for (d_id, s_id) in layouts {
+          cg.emit(Instruction::LocalGet(desc));
+          cg.emit(Instruction::I32Const(d_id));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::I32Const(s_id));
+          cg.emit(Instruction::LocalSet(id_loc));
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+        return Some(id_loc);
+      }
+      None
+    };
+
+    let res_local = self.alloc_local(ValType::I32);
+    let a_id_opt = emit_struct_def_id(self, a_eff.as_ref(), a_tmp, a_heap);
+    let b_id_opt = emit_struct_def_id(self, b_eff.as_ref(), b_tmp, b_heap);
+    if let (Some(a_id), Some(b_id)) = (a_id_opt, b_id_opt) {
+      self.emit(Instruction::LocalGet(a_id));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::LocalGet(a_id));
+      self.emit(Instruction::LocalGet(b_id));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalSet(res_local));
+    } else {
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(res_local));
+    }
 
     if a_heap {
       self.emit(Instruction::LocalGet(a_tmp));
@@ -29712,7 +29564,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(b_tmp));
       self.emit(Instruction::Call(FN_RC_DROP));
     }
-    self.emit(Instruction::I32Const(i32::from(same)));
+    self.emit(Instruction::LocalGet(res_local));
     Ok(())
   }
 
