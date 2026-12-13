@@ -345,32 +345,51 @@
         'edn-parse-main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn edn-parse-main! ()
             let
-                results $ edn-parse-scalars
-              assert= true $ result:ok? $ &list:nth results 0
-              assert= true $ result:ok? $ &list:nth results 1
-              assert= true $ result:ok? $ &list:nth results 2
-              assert= true $ result:ok? $ &list:nth results 3
-              assert= true $ result:ok? $ &list:nth results 4
-              assert= 42 $ result:unwrap-or (&list:nth results 0) 0
-              assert= |hello $ result:unwrap-or (&list:nth results 1) |fallback
-              assert= :ready $ result:unwrap-or (&list:nth results 2) :paused
-              assert= true $ result:unwrap-or (&list:nth results 3) false
-              assert= true $ result:err? $ &list:nth results 5
-              assert= true $ result:err? $ &list:nth results 6
-              assert= true $ result:err? $ &list:nth results 7
-              assert= true $ result:err? $ &list:nth results 8
-              assert= true $ result:err? $ &list:nth results 9
-              assert= "|hello world" $ result:unwrap-or (&list:nth results 10) |fallback
+                r0 $ try-parse-cirru-edn-as "|do 42" $ quote Int32
+                r1 $ try-parse-cirru-edn-as "|do |hello" $ quote String
+                r2 $ try-parse-cirru-edn-as "|do :ready" $ quote Tag
+                r3 $ try-parse-cirru-edn-as "|do true" $ quote Bool
+                r4 $ try-parse-cirru-edn-as "|do nil" $ quote Nil
+                r5 $ try-parse-cirru-edn-as "|do 128" $ quote Int8
+                r6 $ try-parse-cirru-edn-as "|do 1.5" $ quote Int8
+                r7 $ try-parse-cirru-edn-as "|do |bad" $ quote Int32
+                r8 $ try-parse-cirru-edn-as "|do :wasi-typed-edn-unknown" $ quote Tag
+                r9 $ try-parse-cirru-edn-as "|do nil" $ quote Unit
+                r10 $ try-parse-cirru-edn-as (format-cirru-edn "|hello world") (quote String)
+                r11 $ try-parse-cirru-edn-as
+                  format-cirru-edn $ str |line (char-from-code 10) |next
+                  quote String
+                r12 $ try-parse-cirru-edn-as
+                  format-cirru-edn $ str |a (char-from-code 9) (char-from-code 34) (char-from-code 92) |z
+                  quote String
+                r13 $ try-parse-cirru-edn-as
+                  str "|do " (char-from-code 34) ||bad (char-from-code 92) |q $ char-from-code 34
+                  quote String
+              assert= true $ result:ok? r0
+              assert= true $ result:ok? r1
+              assert= true $ result:ok? r2
+              assert= true $ result:ok? r3
+              assert= true $ result:ok? r4
+              assert= 42 $ result:unwrap-or r0 0
+              assert= |hello $ result:unwrap-or r1 |fallback
+              assert= :ready $ result:unwrap-or r2 :paused
+              assert= true $ result:unwrap-or r3 false
+              assert= true $ result:err? r5
+              assert= true $ result:err? r6
+              assert= true $ result:err? r7
+              assert= true $ result:err? r8
+              assert= true $ result:err? r9
+              assert= "|hello world" $ result:unwrap-or r10 |fallback
               assert=
                 str |line (char-from-code 10) |next
-                result:unwrap-or (&list:nth results 11) |fallback
+                result:unwrap-or r11 |fallback
               assert=
                 str |a (char-from-code 9) (char-from-code 34) (char-from-code 92) |z
-                result:unwrap-or (&list:nth results 12) |fallback
-              assert= true $ result:err? $ &list:nth results 13
+                result:unwrap-or r12 |fallback
+              assert= true $ result:err? r13
               println |WASI-typed-EDN-scalars:-ok
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :decode)
+          :schema $ quote $ Fn (-> Unit) (:features :io)
         'edn-parse-map-main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn edn-parse-map-main! ()
             let

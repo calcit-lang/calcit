@@ -321,9 +321,12 @@ pub struct EmitWasmCommand {
   /// validate the core module without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
-  /// preview: emit standalone linear-memory WebAssembly via Typed Core IR and Perceus RC
+  /// compatibility alias (Perceus RC is now the default WebAssembly backend)
   #[argh(switch, long = "perceus")]
   pub perceus: bool,
+  /// temporary fallback to the legacy bump-allocator WebAssembly backend (scheduled for retirement)
+  #[argh(switch, long = "legacy-wasm")]
+  pub legacy_wasm: bool,
 }
 
 /// emit a WebAssembly command module for a WASI host
@@ -360,9 +363,12 @@ pub struct EmitWasiCommand {
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
-  /// preview: emit standalone linear-memory WASI module or Component (`command`, `http`, `realtime`) via Typed Core IR and Perceus RC
+  /// compatibility alias (Perceus RC is now the default WASI backend)
   #[argh(switch, long = "perceus")]
   pub perceus: bool,
+  /// temporary fallback to the legacy bump-allocator WASI backend (scheduled for retirement)
+  #[argh(switch, long = "legacy-wasm")]
+  pub legacy_wasm: bool,
 }
 
 /// diagnostic compiler output; not an application execution target
@@ -2370,6 +2376,7 @@ mod wasm_command_tests {
     assert_eq!(options.boundary, "native");
     assert!(options.check_only);
     assert!(!options.perceus);
+    assert!(!options.legacy_wasm);
 
     let perceus_wasm = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--perceus", "-o", "dist/perceus.wasm"])
       .expect("parse calcit <snapshot> wasm --perceus");
@@ -2378,8 +2385,17 @@ mod wasm_command_tests {
       panic!("expected wasm subcommand");
     };
     assert!(perceus_opts.perceus);
+    assert!(!perceus_opts.legacy_wasm);
     assert_eq!(perceus_opts.output.as_deref(), Some("dist/perceus.wasm"));
     assert_eq!(perceus_opts.boundary, "native");
+
+    let legacy_wasm = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--legacy-wasm", "-o", "dist/legacy.wasm"])
+      .expect("parse calcit <snapshot> wasm --legacy-wasm");
+    let Some(CalcitCommand::EmitWasm(legacy_opts)) = legacy_wasm.subcommand else {
+      panic!("expected wasm subcommand");
+    };
+    assert!(legacy_opts.legacy_wasm);
+    assert!(!legacy_opts.perceus);
 
     let component =
       ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "--boundary", "component"]).expect("parse component boundary");
@@ -2540,12 +2556,22 @@ mod wasm_command_tests {
       panic!("expected wasi subcommand");
     };
     assert!(options.perceus);
+    assert!(!options.legacy_wasm);
     assert_eq!(options.output.as_deref(), Some("dist/app.wasm"));
+
+    let legacy_wasi =
+      ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--legacy-wasm"]).expect("parse wasi --legacy-wasm");
+    let Some(CalcitCommand::EmitWasi(legacy_options)) = legacy_wasi.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert!(legacy_options.legacy_wasm);
+    assert!(!legacy_options.perceus);
 
     let default_wasi = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi"]).expect("parse default wasi");
     let Some(CalcitCommand::EmitWasi(default_options)) = default_wasi.subcommand else {
       panic!("expected wasi subcommand");
     };
     assert!(!default_options.perceus);
+    assert!(!default_options.legacy_wasm);
   }
 }

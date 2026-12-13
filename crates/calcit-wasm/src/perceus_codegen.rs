@@ -23,7 +23,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use calcit_core::calcit::{
-  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, resolve_type_slot,
+  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
+  resolve_type_slot,
 };
 use calcit_core::perceus_rc::{
   PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,
@@ -94,7 +95,7 @@ pub struct PerceusWasmOptions {
 /// verification, then compile it into a standalone linear-memory WebAssembly module.
 pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
   let scoped = scope_realtime_foreign_exports_and_imports(program, options);
-  let prepared = prepare_typed_program_for_perceus(&scoped);
+  let prepared = prepare_typed_program_for_perceus(&scoped)?;
   let perceus = lower_perceus_program(&prepared);
   if let Err(errors) = verify_perceus_program(&perceus) {
     let summary = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
@@ -1719,10 +1720,32 @@ fn mangle_mono_ty(ty: &CalcitTypeAnnotation) -> String {
     .collect()
 }
 
+fn mono_type_nesting_depth(ty: &CalcitTypeAnnotation) -> usize {
+  match ty {
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner) => 1 + mono_type_nesting_depth(inner),
+    CalcitTypeAnnotation::Map(k, v) => 1 + mono_type_nesting_depth(k).max(mono_type_nesting_depth(v)),
+    CalcitTypeAnnotation::Tuple(items) => 1 + items.iter().map(|i| mono_type_nesting_depth(i)).max().unwrap_or(0),
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      1 + args.iter().map(|a| mono_type_nesting_depth(a)).max().unwrap_or(0)
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      let arg_d = sig.arg_types.iter().map(|a| mono_type_nesting_depth(a)).max().unwrap_or(0);
+      1 + arg_d.max(mono_type_nesting_depth(&sig.return_type))
+    }
+    _ => 1,
+  }
+}
+
 struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
   specialized: BTreeMap<(Arc<str>, Arc<str>), TypedDef>,
   worklist: Vec<(Arc<str>, Arc<str>)>,
+  active_stack: Vec<(Arc<str>, Arc<str>, usize)>,
+  overflow_error: Option<PerceusCodegenError>,
 }
 
 impl<'a> MonoState<'a> {
@@ -1733,6 +1756,9 @@ impl<'a> MonoState<'a> {
     self_owner: Option<&SelfRecurSpec>,
     arg_tys: &[Arc<CalcitTypeAnnotation>],
   ) -> Option<(Arc<str>, Arc<CalcitTypeAnnotation>)> {
+    if self.overflow_error.is_some() {
+      return None;
+    }
     if let Some((self_ns, self_orig, self_param_tys, self_ret_ty)) = self_owner
       && self_ns == callee_ns
       && self_orig == callee_def
@@ -1807,6 +1833,22 @@ impl<'a> MonoState<'a> {
       return Some((spec_name, ret_ty));
     }
 
+    let cur_depth = concrete_param_tys.iter().map(|t| mono_type_nesting_depth(t)).max().unwrap_or(1);
+    let growing_occurrences = self
+      .active_stack
+      .iter()
+      .filter(|(n, d, prev_depth)| n == callee_ns && d == callee_def && cur_depth > *prev_depth)
+      .count();
+    if cur_depth > 20 || growing_occurrences >= 3 {
+      self.overflow_error = Some(PerceusCodegenError::new(
+        format!("{callee_ns}/{callee_def}"),
+        format!(
+          "E_WASM_POLYMORPHIC_GROWTH: `{callee_ns}/{callee_def}` triggers unbounded recursive growing specialization with expanding type arguments"
+        ),
+      ));
+      return None;
+    }
+
     let mut cloned_fn = tmpl_fn.clone();
     let mut local_env: HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>> = HashMap::new();
     for (p, c_ty) in cloned_fn.params.iter_mut().zip(concrete_param_tys.iter()) {
@@ -1836,9 +1878,14 @@ impl<'a> MonoState<'a> {
       },
     );
 
+    self.active_stack.push((callee_ns.clone(), callee_def.clone(), cur_depth));
     let self_ctx = (callee_ns.clone(), callee_def.clone(), concrete_param_tys, ret_ty);
     for body_expr in &mut cloned_fn.body {
       self.rewrite_expr(body_expr, &bindings, &mut local_env, Some(&self_ctx));
+    }
+    self.active_stack.pop();
+    if self.overflow_error.is_some() {
+      return None;
     }
     if let Some(tail) = cloned_fn.body.last() {
       cloned_fn.return_ty = merge_type_evidence(&cloned_fn.return_ty, &tail.ty);
@@ -2160,7 +2207,7 @@ impl<'a> MonoState<'a> {
   }
 }
 
-fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
+fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProgram, PerceusCodegenError> {
   let mut out = program.clone();
 
   // Phase 1a: Variadic rest parameter desugaring (`rest_param` -> trailing `List<T>` param)
@@ -2369,7 +2416,7 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
   }
   if templates.is_empty() {
     specialize_hof_lambda_params_in_program(&mut out);
-    return out;
+    return Ok(out);
   }
 
   let empty_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
@@ -2377,6 +2424,8 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
     templates: &templates,
     specialized: BTreeMap::new(),
     worklist: Vec::new(),
+    active_stack: Vec::new(),
+    overflow_error: None,
   };
 
   for (ns, module) in &mut out.modules {
@@ -2413,6 +2462,9 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
     }
   }
 
+  if let Some(err) = mono.overflow_error {
+    return Err(err);
+  }
   // Drain worklist (already specialized during instantiate_call, kept for completeness).
   mono.worklist.clear();
 
@@ -2429,7 +2481,7 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
   }
 
   specialize_hof_lambda_params_in_program(&mut out);
-  out
+  Ok(out)
 }
 
 fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
@@ -2470,6 +2522,178 @@ fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
         _ => {}
       }
     }
+  }
+  eta_expand_core_fn_global_refs_in_program(program);
+}
+
+fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &mut tf.body {
+            eta_expand_core_fn_global_refs_in_expr(e);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init),
+        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init),
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m_expr) in &mut impl_def.methods {
+            eta_expand_core_fn_global_refs_in_expr(m_expr);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
+  match &mut expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ns.as_ref() == "calcit.core"
+        && !matches!(def.as_ref(), "do" | "Result" | "Option")
+        && !matches!(
+          expr.ty.as_ref(),
+          CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+        )
+        && let Some(sig) = expr.ty.resolve_to_fn()
+        && sig.generics.is_empty()
+        && sig.rest_type.is_none()
+      {
+        let callee_ns = ns.clone();
+        let callee_def = def.clone();
+        let params: Vec<calcit_core::typed_ir::TypedParam> = sig
+          .arg_types
+          .iter()
+          .enumerate()
+          .map(|(i, ty)| calcit_core::typed_ir::TypedParam {
+            sym: Arc::from(format!("__eta_p{i}")),
+            idx: (59_000 + i) as u16,
+            ty: ty.clone(),
+          })
+          .collect();
+        let call_args: Vec<TypedExpr> = params
+          .iter()
+          .map(|p| TypedExpr {
+            ty: p.ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: p.sym.clone(),
+              idx: p.idx,
+            },
+            location: None,
+          })
+          .collect();
+        expr.kind = TypedExprKind::Lambda(TypedFn {
+          params,
+          rest_param: None,
+          return_ty: sig.return_type.clone(),
+          body: vec![TypedExpr {
+            ty: sig.return_type.clone(),
+            kind: TypedExprKind::CallDirect {
+              callee_ns,
+              callee_def,
+              args: call_args,
+            },
+            location: None,
+          }],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        });
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(init);
+      for e in body {
+        eta_expand_core_fn_global_refs_in_expr(e);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      eta_expand_core_fn_global_refs_in_expr(cond);
+      eta_expand_core_fn_global_refs_in_expr(then_branch);
+      eta_expand_core_fn_global_refs_in_expr(else_branch);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        eta_expand_core_fn_global_refs_in_expr(x);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. } => {
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      eta_expand_core_fn_global_refs_in_expr(callee);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(receiver);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      eta_expand_core_fn_global_refs_in_expr(trait_ref);
+      eta_expand_core_fn_global_refs_in_expr(receiver);
+      for a in args {
+        eta_expand_core_fn_global_refs_in_expr(a);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        eta_expand_core_fn_global_refs_in_expr(v);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+      for u in updates {
+        eta_expand_core_fn_global_refs_in_expr(&mut u.value);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        eta_expand_core_fn_global_refs_in_expr(k);
+        eta_expand_core_fn_global_refs_in_expr(v);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      eta_expand_core_fn_global_refs_in_expr(scrutinee);
+      for arm in arms {
+        eta_expand_core_fn_global_refs_in_expr(&mut arm.body);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for e in &mut f.body {
+        eta_expand_core_fn_global_refs_in_expr(e);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      eta_expand_core_fn_global_refs_in_expr(target);
+      eta_expand_core_fn_global_refs_in_expr(value);
+    }
+    _ => {}
   }
 }
 
@@ -3021,6 +3245,87 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         );
         import_sec.import("wasi_snapshot_preview1", "poll_oneoff", EntityType::Function(poll_sig));
         comp_plan.preview1_poll_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_args {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "args_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "args_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_env {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "environ_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "environ_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_fs_read || comp_plan.uses_preview1_fs_write || comp_plan.uses_preview1_fs_read_dir {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_get", EntityType::Function(sig2));
+        comp_plan.preview1_prestat_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let sig3 = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_dir_name", EntityType::Function(sig3));
+        comp_plan.preview1_prestat_dir_name_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let path_open_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::I32,
+            ValType::I32,
+          ],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "path_open", EntityType::Function(path_open_sig));
+        comp_plan.preview1_path_open_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        if comp_plan.uses_preview1_fs_read {
+          import_sec.import("wasi_snapshot_preview1", "fd_filestat_get", EntityType::Function(sig2));
+          comp_plan.preview1_fd_filestat_get_idx = Some(next_import_idx);
+          next_import_idx += 1;
+          let read_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_read", EntityType::Function(read_sig));
+          comp_plan.preview1_fd_read_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        if comp_plan.uses_preview1_fs_read_dir {
+          let readdir_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_readdir", EntityType::Function(readdir_sig));
+          comp_plan.preview1_fd_readdir_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        let close_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_close", EntityType::Function(close_sig));
+        comp_plan.preview1_fd_close_idx = Some(next_import_idx);
         next_import_idx += 1;
       }
     } else if registry.uses_stdio_line {
@@ -4837,10 +5142,12 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
       }
       "str" | "to-string" | "subs" | "trim" | "replace" | "strip-prefix" | "strip-suffix" | "json:stringify" | "json-stringify"
       | "json:pretty" | "json-pretty" | "format-cirru-edn" | "edn:format" | "buffer->utf8" => Arc::new(CalcitTypeAnnotation::String),
-      "&buffer" => Arc::new(CalcitTypeAnnotation::Buffer),
+      "&buffer" | "str:to-utf8-bytes" | "&buffer:from-utf8" => Arc::new(CalcitTypeAnnotation::Buffer),
       "println" | "echo" | "eprintln" => Arc::new(CalcitTypeAnnotation::Unit),
       "integer?" | "starts-with?" | "ends-with?" | "blank?" => Arc::new(CalcitTypeAnnotation::Bool),
-      "pow" | "&buffer:count" | "count" | "len" | "monotonic-time-ms" | "unix-time-ms" => Arc::new(CalcitTypeAnnotation::Number),
+      "pow" | "&buffer:count" | "str:utf8-byte-count" | "count" | "len" | "monotonic-time-ms" | "unix-time-ms" => {
+        Arc::new(CalcitTypeAnnotation::Number)
+      }
       "get-args" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
       "get-env" => Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("calcit.core/Option"),
@@ -5517,6 +5824,7 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
       )),
       CalcitProc::Pow | CalcitProc::NativeStrFindIndex | CalcitProc::NativeStrCompare => Arc::new(CalcitTypeAnnotation::Number),
       CalcitProc::IsInteger
+      | CalcitProc::NativeNumberFits
       | CalcitProc::NativeStrContains
       | CalcitProc::NativeStrIncludes
       | CalcitProc::StartsWith
@@ -7222,10 +7530,11 @@ impl TypeRegistry {
           }
           if matches!(callee_def.as_ref(), "try-parse-cirru-edn-as" | "parse-cirru-edn-as") {
             self.intern_string(b"EDN decode error");
-            if let Some(PerceusExpr {
-              kind: PerceusExprKind::Literal(TypedLiteral::Str(s)),
-              ..
-            }) = args.first()
+            if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
+              && let Some(PerceusExpr {
+                kind: PerceusExprKind::Literal(TypedLiteral::Str(s)),
+                ..
+              }) = args.first()
             {
               match cirru_edn::parse(s) {
                 Ok(edn) => self.collect_edn_value(&edn),
@@ -7319,10 +7628,11 @@ impl TypeRegistry {
             if let Some(ok_ty) = extract_applied_type_args(eff_expr_ty.as_ref()).into_iter().next() {
               self.collect_type(ok_ty.as_ref());
             }
-            if let Some(PerceusExpr {
-              kind: PerceusExprKind::Literal(TypedLiteral::Str(edn_text)),
-              ..
-            }) = args.first()
+            if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
+              && let Some(PerceusExpr {
+                kind: PerceusExprKind::Literal(TypedLiteral::Str(edn_text)),
+                ..
+              }) = args.first()
             {
               match cirru_edn::parse(edn_text) {
                 Ok(edn_val) => self.collect_edn_value(&edn_val),
@@ -7483,6 +7793,23 @@ impl TypeRegistry {
           }
           CalcitProc::TypeOf => {
             self.uses_type_of = true;
+          }
+          CalcitProc::NativeNumberFits => {
+            for refinement in [
+              CalcitNumericRefinement::Int8,
+              CalcitNumericRefinement::UInt8,
+              CalcitNumericRefinement::Int16,
+              CalcitNumericRefinement::UInt16,
+              CalcitNumericRefinement::Int32,
+              CalcitNumericRefinement::UInt32,
+              CalcitNumericRefinement::Int64,
+              CalcitNumericRefinement::UInt64,
+              CalcitNumericRefinement::Float32,
+              CalcitNumericRefinement::Float64,
+              CalcitNumericRefinement::Char,
+            ] {
+              self.intern_tag(&EdnTag::new(refinement.tag_name()));
+            }
           }
           CalcitProc::NativeEnum | CalcitProc::NativeEnumAssoc => {
             self.uses_anon_enum = true;
@@ -18034,6 +18361,104 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32And);
         Ok(())
       }
+      CalcitProc::NativeNumberFits => {
+        self.expect_arity("&number:fits?", args, 2)?;
+        self.emit_expr(&args[0])?;
+        let value = self.alloc_local(ValType::F64);
+        self.emit(Instruction::LocalSet(value));
+        self.emit_expr(&args[1])?;
+        let target = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(target));
+        let result = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(result));
+        for refinement in [
+          CalcitNumericRefinement::Int8,
+          CalcitNumericRefinement::UInt8,
+          CalcitNumericRefinement::Int16,
+          CalcitNumericRefinement::UInt16,
+          CalcitNumericRefinement::Int32,
+          CalcitNumericRefinement::UInt32,
+          CalcitNumericRefinement::Int64,
+          CalcitNumericRefinement::UInt64,
+          CalcitNumericRefinement::Float32,
+          CalcitNumericRefinement::Float64,
+          CalcitNumericRefinement::Char,
+        ] {
+          let Some(&tag_id) = self.registry.tag_ids.get(refinement.tag_name()) else {
+            continue;
+          };
+          self.emit(Instruction::LocalGet(target));
+          self.emit(Instruction::I32Const(tag_id));
+          self.emit(Instruction::I32Eq);
+          self.emit(Instruction::If(BlockType::Empty));
+          match refinement {
+            CalcitNumericRefinement::Float64 => {
+              self.emit(Instruction::I32Const(1));
+            }
+            CalcitNumericRefinement::Float32 => {
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F32DemoteF64);
+              self.emit(Instruction::F64PromoteF32);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+            }
+            CalcitNumericRefinement::Char => {
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+              self.emit(Instruction::F64Ge);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(0x10_FFFF as f64)));
+              self.emit(Instruction::F64Le);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Trunc);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::I32TruncF64U);
+              self.emit(Instruction::I32Const(-0x800));
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::I32Const(0xD800));
+              self.emit(Instruction::I32Ne);
+              self.emit(Instruction::Else);
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::End);
+            }
+            other => {
+              let (min, max) = match other {
+                CalcitNumericRefinement::Int8 => (-128.0, 127.0),
+                CalcitNumericRefinement::UInt8 => (0.0, 255.0),
+                CalcitNumericRefinement::Int16 => (-32_768.0, 32_767.0),
+                CalcitNumericRefinement::UInt16 => (0.0, 65_535.0),
+                CalcitNumericRefinement::Int32 => (f64::from(i32::MIN), f64::from(i32::MAX)),
+                CalcitNumericRefinement::UInt32 => (0.0, f64::from(u32::MAX)),
+                CalcitNumericRefinement::Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
+                CalcitNumericRefinement::UInt64 => (0.0, 9_007_199_254_740_991.0),
+                CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 | CalcitNumericRefinement::Char => unreachable!(),
+              };
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(min)));
+              self.emit(Instruction::F64Ge);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Const(Ieee64::from(max)));
+              self.emit(Instruction::F64Le);
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Trunc);
+              self.emit(Instruction::LocalGet(value));
+              self.emit(Instruction::F64Eq);
+              self.emit(Instruction::I32And);
+            }
+          }
+          self.emit(Instruction::LocalSet(result));
+          self.emit(Instruction::End);
+        }
+        self.emit(Instruction::LocalGet(result));
+        Ok(())
+      }
       CalcitProc::NativeStr => {
         self.expect_arity("&str", args, 1)?;
         let eff = self.effective_type(&args[0]);
@@ -19843,6 +20268,14 @@ impl<'a> FnCodegen<'a> {
       "buffer->utf8" => {
         self.expect_arity("buffer->utf8", args, 1)?;
         self.emit_buffer_recode(&args[0], DESC_STRING)
+      }
+      "str:to-utf8-bytes" | "&buffer:from-utf8" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_buffer_recode(&args[0], DESC_BUFFER)
+      }
+      "str:utf8-byte-count" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_call_proc(expr_ty, CalcitProc::NativeStrUtf8ByteCount, args)
       }
       "decode-map-as" => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {

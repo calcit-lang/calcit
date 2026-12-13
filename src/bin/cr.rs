@@ -1039,11 +1039,7 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
 
 #[cfg(feature = "wasm")]
 fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -> Result<(), String> {
-  let cmd_label = if is_wasi {
-    "calcit wasi --perceus"
-  } else {
-    "calcit wasm --perceus"
-  };
+  let cmd_label = if is_wasi { "calcit wasi" } else { "calcit wasm" };
   if is_wasi {
     if options.world == calcit::wasm::WasiWorld::Realtime && options.boundary != calcit::wasm::WasmBoundary::Component {
       return Err(
@@ -1051,15 +1047,10 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       );
     }
     if options.world == calcit::wasm::WasiWorld::Http && options.boundary != calcit::wasm::WasmBoundary::Component {
-      return Err(
-        "`calcit wasi --world http --perceus` targets `wasi:http/proxy@0.2.12` and requires `--boundary component`.".to_owned(),
-      );
+      return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".to_owned());
     }
     if options.emit_core && options.boundary != calcit::wasm::WasmBoundary::Component {
-      return Err(
-        "`calcit wasi --boundary native --perceus` already emits a standalone linear-memory WASI command module; omit `--emit-core`."
-          .to_owned(),
-      );
+      return Err("E_WASI_EMIT_CORE: `--emit-core` requires `--boundary component`".to_owned());
     }
   } else if options.emit_core {
     return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".to_owned());
@@ -1071,7 +1062,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       || std::path::Path::new(output_file).is_dir())
   {
     return Err(format!(
-      "`--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory."
+      "E_WASM_OUTPUT_PATH: `--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory"
     ));
   }
 
@@ -1358,6 +1349,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
 
   let compiled = program::clone_reachable_compiled_program_snapshot()?;
+  calcit_wasm::validate_perceus_target_in_program(&compiled, &reachable_namespaces, &init_ns, &init_def, is_wasi)?;
   let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
     let is_entry_ns = ns.as_ref() == init_ns.as_str();
@@ -1385,6 +1377,11 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
   normalize_typed_program_for_perceus(&mut typed_program);
 
+  let wasi_dep_prefix = if is_wasi && options.world == calcit::wasm::WasiWorld::Command {
+    "E_WASI_COMMAND_DEPENDENCY: "
+  } else {
+    ""
+  };
   let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
   if !lint_errors.is_empty() {
     let details = lint_errors
@@ -1393,7 +1390,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       .collect::<Vec<_>>()
       .join("\n  - ");
     return Err(format!(
-      "{cmd_label} rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
+      "{wasi_dep_prefix}{cmd_label} rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
       lint_errors.len(),
       details
     ));
@@ -1412,7 +1409,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       details.push(format!("{item} [dynamic-leakage]: untyped Dynamic expression"));
     }
     return Err(format!(
-      "{cmd_label} requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
+      "{wasi_dep_prefix}{cmd_label} requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
       details.len(),
       details.join("\n  - ")
     ));
@@ -1680,10 +1677,15 @@ fn run_cli() -> Result<(), String> {
         command.check_only,
       )?;
       options.boundary = command.boundary.parse()?;
-      if command.perceus {
-        return run_perceus_wasm_cli(&options, false);
+      if command.perceus && command.legacy_wasm {
+        return Err("cannot combine `--perceus` with `--legacy-wasm` on `calcit wasm`".to_owned());
       }
-      return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
+      let use_legacy = command.legacy_wasm
+        || (!command.perceus && std::env::var("CALCIT_LEGACY_WASM").is_ok_and(|v| matches!(v.trim(), "1" | "true")));
+      if use_legacy {
+        return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
+      }
+      return run_perceus_wasm_cli(&options, false);
     }
     #[cfg(feature = "wasm")]
     Some(CalcitCommand::EmitWasi(command)) => {
@@ -1706,10 +1708,15 @@ fn run_cli() -> Result<(), String> {
       options.world = command.world.parse()?;
       options.emit_core = command.emit_core;
       options.boundary = command.boundary.parse()?;
-      if command.perceus {
-        return run_perceus_wasm_cli(&options, true);
+      if command.perceus && command.legacy_wasm {
+        return Err("cannot combine `--perceus` with `--legacy-wasm` on `calcit wasi`".to_owned());
       }
-      return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
+      let use_legacy = command.legacy_wasm
+        || (!command.perceus && std::env::var("CALCIT_LEGACY_WASM").is_ok_and(|v| matches!(v.trim(), "1" | "true")));
+      if use_legacy {
+        return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
+      }
+      return run_perceus_wasm_cli(&options, true);
     }
     #[cfg(not(feature = "wasm"))]
     Some(CalcitCommand::EmitWasm(_)) | Some(CalcitCommand::EmitWasi(_)) => {

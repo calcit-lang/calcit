@@ -79,7 +79,11 @@ const wasi = {
   },
   fd_filestat_get(fd, statPtr) {
     assert.equal(fd, 5);
-    assert.equal(statPtr, memory.buffer.byteLength - 64, "filestat must use reserved scratch memory");
+    if ("__perceus_live_allocs" in instance.exports) {
+      assert.ok(statPtr > 0 && statPtr + 64 <= memory.buffer.byteLength && statPtr % 8 === 0, "filestat must use aligned scratch memory");
+    } else {
+      assert.equal(statPtr, memory.buffer.byteLength - 64, "filestat must use reserved scratch memory");
+    }
     view().setBigUint64(statPtr + 32, BigInt(input.length), true);
     return 0;
   },
