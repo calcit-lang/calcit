@@ -621,7 +621,7 @@ struct EdnFormatSpec {
 #[derive(Default)]
 pub(crate) struct CodecModulePlan {
   number_fns: Vec<CompiledFn>,
-  number_format_idx: Option<u32>,
+  pub(crate) number_format_idx: Option<u32>,
   number_parse_idx: Option<u32>,
   edn_number_validator_idx: Option<u32>,
   pub(crate) number_format_data: Vec<u8>,
@@ -2097,7 +2097,7 @@ impl CodecModulePlan {
   }
 
   fn plan_number_functions(&mut self, mut base: u32, stack_global: u32) -> Result<(), PerceusCodegenError> {
-    if !self.json_serializers.is_empty() || self.uses_edn_number_format {
+    {
       let (format, data) = number_format::load_number_functions(base, stack_global)
         .map_err(|err| PerceusCodegenError::new("Perceus number formatter", err))?;
       self.number_format_idx = Some(format.format_f64_idx);
