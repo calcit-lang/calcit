@@ -3788,7 +3788,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         entries.push(format!("{key}: {val}"));
       }
       if let Some(s) = struct_def
-        && s.definition_ref.is_none()
+        && (s.definition_ref.is_none() || id.starts_with("calcit.core/"))
       {
         format!(
           "$withStructDef({{ {} }}, {})",

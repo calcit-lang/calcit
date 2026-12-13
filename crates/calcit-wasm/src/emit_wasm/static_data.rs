@@ -894,6 +894,16 @@ pub(super) fn build_string_pool(
   )
 }
 
+fn expr_uses_struct_try_with(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::Proc(CalcitProc::NativeStructTryWith) => true,
+    Calcit::Import(imp) if imp.ns.as_ref() == calcit_core::calcit::CORE_NS && imp.def.as_ref() == "try-struct-assoc" => true,
+    Calcit::List(items) => items.iter().any(expr_uses_struct_try_with),
+    Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_struct_try_with),
+    _ => false,
+  }
+}
+
 pub(super) fn detect_static_pool_options(
   fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
   value_imports: &HashMap<String, Calcit>,
@@ -971,6 +981,17 @@ pub(super) fn build_string_pool_with_extras(
   }
   if options.needs_json_parse {
     strings.push("E_WASM_EDN_SYNTAX: invalid JSON input".into());
+  }
+  let needs_struct_try_with = fn_defs.iter().any(|(ns, name, _, body)| {
+    (ns == calcit_core::calcit::CORE_NS && name.as_str() == "try-struct-assoc") || body.iter().any(expr_uses_struct_try_with)
+  }) || value_imports.values().any(expr_uses_struct_try_with)
+    || extra_exprs.iter().any(expr_uses_struct_try_with);
+  if needs_struct_try_with {
+    strings.push("&struct:try-with requires a struct value as prototype".into());
+    strings.push("&struct:try-with requires field in string/tag".into());
+    strings.push("&struct:try-with unexpected field".into());
+    strings.push("&struct:try-with field type mismatch".into());
+    strings.extend(tag_index.keys().cloned());
   }
   if options.needs_value_formatting || needs_edn_format || needs_edn_parse || needs_json_format {
     strings.push("true".into());

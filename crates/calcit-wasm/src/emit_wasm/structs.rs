@@ -1296,6 +1296,343 @@ pub(super) fn emit_struct_with_at(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   Ok(())
 }
 
+/// Checked non-throwing struct field update (`&struct:try-with` / `try-struct-assoc`)
+/// returning `Result<S, String>` in legacy WASM codegen.
+pub(super) fn emit_struct_try_with(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
+    return Err("&struct:try-with requires a struct and one or more key/value pairs".into());
+  }
+  let str_local = |ctx: &mut WasmGenCtx, text: &str| -> Result<u32, String> {
+    let ptr = ctx
+      .string_pool
+      .get(text)
+      .copied()
+      .ok_or_else(|| format!("&struct:try-with literal missing from string pool: {text:?}"))?;
+    let local = ctx.alloc_local();
+    ctx.emit(f64_const(ptr as f64));
+    ctx.emit(Instruction::LocalSet(local));
+    Ok(local)
+  };
+
+  let receiver = ctx.alloc_local();
+  emit_expr(ctx, &args[0])?;
+  ctx.emit(Instruction::LocalSet(receiver));
+
+  let pair_count = (args.len() - 1) / 2;
+  let mut pairs = Vec::with_capacity(pair_count);
+  for j in 0..pair_count {
+    let k_expr = &args[1 + j * 2];
+    let v_expr = &args[2 + j * 2];
+    let k_local = ctx.alloc_local();
+    emit_expr(ctx, k_expr)?;
+    ctx.emit(Instruction::LocalSet(k_local));
+    let v_local = ctx.alloc_local();
+    emit_expr(ctx, v_expr)?;
+    ctx.emit(Instruction::LocalSet(v_local));
+    let k_ev = infer_wasm_evidence(ctx, k_expr);
+    let k_ty = expand_wasm_value_type(k_ev.scalar_origin.as_ref().unwrap_or(&k_ev.annotation));
+    let v_ev = infer_wasm_evidence(ctx, v_expr);
+    let v_ty = expand_wasm_value_type(v_ev.scalar_origin.as_ref().unwrap_or(&v_ev.annotation));
+    pairs.push((k_local, k_ty, v_local, v_ty));
+  }
+
+  let err_proto = str_local(ctx, "&struct:try-with requires a struct value as prototype")?;
+  let err_key = str_local(ctx, "&struct:try-with requires field in string/tag")?;
+  let err_missing = str_local(ctx, "&struct:try-with unexpected field")?;
+  let err_type = str_local(ctx, "&struct:try-with field type mismatch")?;
+
+  let r_ev = infer_wasm_evidence(ctx, &args[0]);
+  let r_ty = expand_wasm_value_type(r_ev.scalar_origin.as_ref().unwrap_or(&r_ev.annotation));
+  let statically_non_struct = matches!(
+    r_ty.as_ref(),
+    CalcitTypeAnnotation::Number
+      | CalcitTypeAnnotation::Numeric(_)
+      | CalcitTypeAnnotation::Bool
+      | CalcitTypeAnnotation::Tag
+      | CalcitTypeAnnotation::Nil
+      | CalcitTypeAnnotation::Unit
+      | CalcitTypeAnnotation::String
+      | CalcitTypeAnnotation::List(_)
+      | CalcitTypeAnnotation::Map(_, _)
+      | CalcitTypeAnnotation::Set(_)
+      | CalcitTypeAnnotation::Enum(_, _)
+      | CalcitTypeAnnotation::EnumValue(_)
+  );
+  if statically_non_struct {
+    emit_result_enum(ctx, "err", err_proto)?;
+    return Ok(());
+  }
+
+  emit_type_of_local(ctx, receiver);
+  ctx.emit(f64_const(get_type_tag(ctx, "struct")));
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  emit_result_enum(ctx, "err", err_proto)?;
+  ctx.emit(Instruction::Else);
+
+  let mut tag_id_to_name: HashMap<u32, String> = HashMap::new();
+  for (name, &tid) in &ctx.tag_index {
+    tag_id_to_name.insert(tid, name.clone());
+  }
+  let mut struct_entries: Vec<(u32, Vec<u32>, StructLayout)> = ctx
+    .struct_layouts
+    .field_tags
+    .iter()
+    .filter_map(|(&id, fields)| {
+      let layout = ctx.struct_layouts.layouts.get(&id)?.clone();
+      Some((id, fields.clone(), layout))
+    })
+    .collect();
+  struct_entries.sort_by_key(|(id, ..)| *id);
+
+  // err_code: 0 = ok, 1 = bad key, 2 = unexpected field, 3 = field type mismatch
+  let err_code = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(err_code));
+
+  ctx.emit(Instruction::Block(wasm_encoder::BlockType::Empty));
+  for (k_local, k_ty, v_local, v_ty) in &pairs {
+    let key_mode = match k_ty.as_ref() {
+      CalcitTypeAnnotation::Tag => 1u8,    // tag
+      CalcitTypeAnnotation::String => 2u8, // string
+      CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => 3u8,
+      _ => 0u8, // statically invalid key
+    };
+    if key_mode == 0 {
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::LocalSet(err_code));
+      ctx.emit(Instruction::Br(0));
+      continue;
+    }
+
+    let src = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(receiver));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::LocalSet(src));
+    let layout_local = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(src));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+    ctx.emit(Instruction::LocalSet(layout_local));
+
+    let k_is_str = if key_mode == 3 {
+      Some(emit_has_heap_tag(ctx, *k_local, "string"))
+    } else {
+      None
+    };
+
+    ctx.emit(Instruction::Block(wasm_encoder::BlockType::Empty));
+    for (layout_id, field_tag_ids, layout) in &struct_entries {
+      ctx.emit(Instruction::LocalGet(layout_local));
+      ctx.emit(Instruction::I32Const(*layout_id as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+
+      for (f_idx, &field_tag_id) in field_tag_ids.iter().enumerate() {
+        let Some(&field_layout) = layout.fields.get(f_idx) else {
+          continue;
+        };
+        let field_name = tag_id_to_name.get(&field_tag_id).cloned();
+        let field_name_ptr = field_name.as_deref().and_then(|n| ctx.string_pool.get(n).copied());
+
+        match key_mode {
+          1 => {
+            ctx.emit(Instruction::LocalGet(*k_local));
+            ctx.emit(f64_const(field_tag_id as f64));
+            ctx.emit(Instruction::F64Eq);
+          }
+          2 => {
+            if let Some(ptr) = field_name_ptr {
+              ctx.emit(Instruction::LocalGet(*k_local));
+              ctx.emit(f64_const(ptr as f64));
+              ctx.call_rt("__rt_value_equal");
+            } else {
+              ctx.emit(Instruction::I32Const(0));
+            }
+          }
+          _ => {
+            ctx.emit(Instruction::LocalGet(k_is_str.unwrap()));
+            ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+            if let Some(ptr) = field_name_ptr {
+              ctx.emit(Instruction::LocalGet(*k_local));
+              ctx.emit(f64_const(ptr as f64));
+              ctx.call_rt("__rt_value_equal");
+            } else {
+              ctx.emit(Instruction::I32Const(0));
+            }
+            ctx.emit(Instruction::Else);
+            ctx.emit(Instruction::LocalGet(*k_local));
+            ctx.emit(f64_const(field_tag_id as f64));
+            ctx.emit(Instruction::F64Eq);
+            ctx.emit(Instruction::End);
+          }
+        }
+
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+        // Validate value compatibility with field_layout.kind
+        let emit_val_ok = |ctx: &mut WasmGenCtx| match field_layout.kind {
+          StructFieldKind::BoxedF64 => {
+            ctx.emit(Instruction::I32Const(1));
+          }
+          StructFieldKind::BoolU8 => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Bool => ctx.emit(Instruction::I32Const(1)),
+            CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => {
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(f64_const(get_type_tag(ctx, "bool")));
+              ctx.emit(Instruction::F64Eq);
+            }
+            _ => ctx.emit(Instruction::I32Const(0)),
+          },
+          StructFieldKind::TagU32 => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Tag => ctx.emit(Instruction::I32Const(1)),
+            CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => {
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(f64_const(get_type_tag(ctx, "tag")));
+              ctx.emit(Instruction::F64Eq);
+            }
+            _ => ctx.emit(Instruction::I32Const(0)),
+          },
+          StructFieldKind::UnitZero => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Unit => ctx.emit(Instruction::I32Const(1)),
+            CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => {
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(f64_const(get_type_tag(ctx, "unit")));
+              ctx.emit(Instruction::F64Eq);
+            }
+            _ => ctx.emit(Instruction::I32Const(0)),
+          },
+          StructFieldKind::ScalarF64
+          | StructFieldKind::Int8
+          | StructFieldKind::UInt8
+          | StructFieldKind::Int16
+          | StructFieldKind::UInt16
+          | StructFieldKind::Int32
+          | StructFieldKind::UInt32
+          | StructFieldKind::Int64
+          | StructFieldKind::UInt64 => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => ctx.emit(Instruction::I32Const(1)),
+            CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => {
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(f64_const(get_type_tag(ctx, "number")));
+              ctx.emit(Instruction::F64Eq);
+            }
+            _ => ctx.emit(Instruction::I32Const(0)),
+          },
+          StructFieldKind::HeapPtrI32 => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Number
+            | CalcitTypeAnnotation::Numeric(_)
+            | CalcitTypeAnnotation::Bool
+            | CalcitTypeAnnotation::Tag
+            | CalcitTypeAnnotation::Nil
+            | CalcitTypeAnnotation::Unit => ctx.emit(Instruction::I32Const(0)),
+            _ => {
+              let t_local = ctx.alloc_local();
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(Instruction::LocalSet(t_local));
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "number")));
+              ctx.emit(Instruction::F64Ne);
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "bool")));
+              ctx.emit(Instruction::F64Ne);
+              ctx.emit(Instruction::I32And);
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "tag")));
+              ctx.emit(Instruction::F64Ne);
+              ctx.emit(Instruction::I32And);
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "nil")));
+              ctx.emit(Instruction::F64Ne);
+              ctx.emit(Instruction::I32And);
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "unit")));
+              ctx.emit(Instruction::F64Ne);
+              ctx.emit(Instruction::I32And);
+            }
+          },
+          StructFieldKind::OptionHeapPtrI32 => match v_ty.as_ref() {
+            CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) => {
+              ctx.emit(Instruction::I32Const(1));
+            }
+            CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => {
+              let t_local = ctx.alloc_local();
+              emit_type_of_local(ctx, *v_local);
+              ctx.emit(Instruction::LocalSet(t_local));
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "nil")));
+              ctx.emit(Instruction::F64Eq);
+              ctx.emit(Instruction::LocalGet(t_local));
+              ctx.emit(f64_const(get_type_tag(ctx, "enum")));
+              ctx.emit(Instruction::F64Eq);
+              ctx.emit(Instruction::I32Or);
+            }
+            _ => ctx.emit(Instruction::I32Const(0)),
+          },
+        };
+
+        emit_val_ok(ctx);
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+        let payload_i32 = i32::try_from(layout.payload_bytes).map_err(|_| "Struct layout is too large for WASM allocation")?;
+        let payload_bytes_local = ctx.alloc_local_typed(ValType::I32);
+        ctx.emit(Instruction::I32Const(payload_i32));
+        ctx.emit(Instruction::LocalSet(payload_bytes_local));
+        let dst = ctx.alloc_local_typed(ValType::I32);
+        emit_bump_alloc_dynamic(ctx, payload_bytes_local, dst, "struct");
+        ctx.emit(Instruction::LocalGet(dst));
+        ctx.emit(Instruction::LocalGet(src));
+        ctx.emit(Instruction::LocalGet(payload_bytes_local));
+        ctx.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+        emit_store_struct_field_from_f64_local(ctx, dst, field_layout, *v_local);
+        ctx.emit(Instruction::LocalGet(dst));
+        ctx.emit(Instruction::F64ConvertI32U);
+        ctx.emit(Instruction::LocalSet(receiver));
+        // Break out of inner pair block (depths: 0=if(val_ok), 1=if(field_match), 2=if(layout_match), 3=pair_block)
+        ctx.emit(Instruction::Br(3));
+        ctx.emit(Instruction::Else);
+        ctx.emit(Instruction::I32Const(3));
+        ctx.emit(Instruction::LocalSet(err_code));
+        // Break out of outer block (depth 4)
+        ctx.emit(Instruction::Br(4));
+        ctx.emit(Instruction::End);
+
+        ctx.emit(Instruction::End);
+      }
+
+      ctx.emit(Instruction::End);
+    }
+    // No field matched -> unexpected field
+    ctx.emit(Instruction::I32Const(2));
+    ctx.emit(Instruction::LocalSet(err_code));
+    ctx.emit(Instruction::Br(1));
+    ctx.emit(Instruction::End);
+  }
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::LocalGet(err_code));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  emit_result_enum(ctx, "ok", receiver)?;
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(err_code));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  emit_result_enum(ctx, "err", err_key)?;
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(err_code));
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  emit_result_enum(ctx, "err", err_missing)?;
+  ctx.emit(Instruction::Else);
+  emit_result_enum(ctx, "err", err_type)?;
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
 pub(super) fn emit_struct_update_from_locals(
   ctx: &mut WasmGenCtx,
   receiver: u32,
