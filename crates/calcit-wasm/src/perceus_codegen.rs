@@ -1997,11 +1997,10 @@ fn is_polymorphic_local_lambda(
   {
     return true;
   }
-  func
-    .params
-    .iter()
-    .any(|p| ty_has_poly_or_any_enum(sub_mono_ty(&p.ty, bindings).as_ref()))
-    || ty_has_poly_or_any_enum(sub_mono_ty(&func.return_ty, bindings).as_ref())
+  func.params.iter().any(|p| {
+    let sp = sub_mono_ty(&p.ty, bindings);
+    ty_has_poly_or_any_enum(sp.as_ref()) || matches!(sp.as_ref(), CalcitTypeAnnotation::Dynamic)
+  }) || ty_has_poly_or_any_enum(sub_mono_ty(&func.return_ty, bindings).as_ref())
 }
 
 fn expr_references_local(expr: &TypedExpr, target_idx: u16, target_sym: &Arc<str>) -> bool {
@@ -2087,6 +2086,7 @@ fn expr_references_local(expr: &TypedExpr, target_idx: u16, target_sym: &Arc<str
 }
 
 type LocalGenericLambdaEnv = HashMap<(u16, Arc<str>), Vec<(Arc<CalcitTypeAnnotation>, TypedFn)>>;
+type LocalCoreAliasEnv = HashMap<(u16, Arc<str>), Vec<(Arc<str>, Arc<str>)>>;
 
 struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
@@ -2094,6 +2094,7 @@ struct MonoState<'a> {
   worklist: Vec<(Arc<str>, Arc<str>)>,
   active_stack: Vec<(Arc<str>, Arc<str>, usize)>,
   local_generic_lambdas: LocalGenericLambdaEnv,
+  local_core_aliases: LocalCoreAliasEnv,
   local_lambda_depth: usize,
   overflow_error: Option<PerceusCodegenError>,
 }
@@ -2303,8 +2304,39 @@ impl<'a> MonoState<'a> {
           None
         };
 
+        let local_core_alias = if let TypedExprKind::GlobalRef { ns, def, .. } = &init.kind
+          && ns.as_ref() == "calcit.core"
+          && matches!(def.as_ref(), "slice")
+        {
+          Some((ns.clone(), def.clone()))
+        } else {
+          None
+        };
+
         let key = (binding.idx, binding.sym.clone());
-        if let Some(tmpl) = local_poly_template {
+        if let Some(alias) = local_core_alias {
+          self.local_core_aliases.entry(key.clone()).or_default().push(alias);
+          local_env.entry(key.clone()).or_default().push(binding.ty.clone());
+          for e in body.iter_mut() {
+            self.rewrite_expr(e, bindings, local_env, self_owner);
+          }
+          if let Some(tail) = body.last() {
+            expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
+          }
+          if let Some(stack) = local_env.get_mut(&key) {
+            stack.pop();
+          }
+          if let Some(stack) = self.local_core_aliases.get_mut(&key) {
+            stack.pop();
+          }
+          let still_used = body.iter().any(|e| expr_references_local(e, binding.idx, &binding.sym));
+          if !still_used {
+            let taken_body = std::mem::take(body);
+            expr.kind = TypedExprKind::Do(taken_body);
+          } else {
+            self.rewrite_expr(init, bindings, local_env, self_owner);
+          }
+        } else if let Some(tmpl) = local_poly_template {
           self.local_generic_lambdas.entry(key.clone()).or_default().push(tmpl);
           local_env.entry(key.clone()).or_default().push(binding.ty.clone());
           for e in body.iter_mut() {
@@ -2500,6 +2532,17 @@ impl<'a> MonoState<'a> {
         for a in args.iter_mut() {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
+        if let TypedExprKind::Local { sym, idx } = &callee.kind
+          && let Some((c_ns, c_def)) = self.local_core_aliases.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned()
+        {
+          let taken_args = std::mem::take(args);
+          expr.kind = TypedExprKind::CallDirect {
+            callee_ns: c_ns,
+            callee_def: c_def,
+            args: taken_args,
+          };
+          return;
+        }
         let mut inner_bindings_override: Option<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>> = None;
         if self.local_lambda_depth < 8
           && let TypedExprKind::Local { sym, idx } = &callee.kind
@@ -2617,12 +2660,43 @@ impl<'a> MonoState<'a> {
         for a in args.iter_mut() {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
+        // Specialize local polymorphic lambdas passed as callbacks to core higher-order calls.
+        if self.local_lambda_depth < 8
+          && callee_ns.as_ref() == "calcit.core"
+          && args.len() >= 2
+          && matches!(
+            callee_def.as_ref(),
+            "map" | "&list:map" | "filter" | "&list:filter" | "any?" | "every?" | "mapcat" | "flat-map" | "each" | "for-each"
+          )
+        {
+          let coll_ty = args[0].ty.clone();
+          let cb_elem_ty = extract_list_elem_type(coll_ty.as_ref())
+            .or_else(|| extract_set_elem_type(coll_ty.as_ref()))
+            .or_else(|| {
+              extract_map_kv_types(coll_ty.as_ref()).map(|(k, v)| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k, v]))))
+            })
+            .or_else(|| {
+              if coll_ty.is_option_type() {
+                extract_applied_type_args(coll_ty.as_ref()).into_iter().next()
+              } else {
+                None
+              }
+            });
+          if let Some(elem_ty) = cb_elem_ty {
+            self.try_specialize_local_lambda_expr(&mut args[1], &[elem_ty], bindings, local_env);
+          }
+        }
         let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| a.ty.clone()).collect();
         if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
-          if let Some(spec_entry) = self.specialized.get(&(callee_ns.clone(), spec_def.clone()))
+          if let Some(spec_entry) = self.specialized.get(&(callee_ns.clone(), spec_def.clone())).cloned()
             && let TypedDefKind::Function(spec_fn) = &spec_entry.kind
           {
             for (arg, p) in args.iter_mut().zip(spec_fn.params.iter()) {
+              if let Some(p_fn) = p.ty.resolve_to_fn()
+                && !p_fn.arg_types.is_empty()
+              {
+                self.try_specialize_local_lambda_expr(arg, &p_fn.arg_types, bindings, local_env);
+              }
               arg.ty = merge_type_evidence(&p.ty, &arg.ty);
               if let TypedExprKind::ListLiteral { elem_ty, .. } = &mut arg.kind
                 && let Some(p_elem) = extract_list_elem_type(p.ty.as_ref())
@@ -2637,6 +2711,90 @@ impl<'a> MonoState<'a> {
       }
       TypedExprKind::JsHostBoundary(_) => {}
     }
+  }
+
+  fn try_specialize_local_lambda_expr(
+    &mut self,
+    arg: &mut TypedExpr,
+    expected_arg_tys: &[Arc<CalcitTypeAnnotation>],
+    bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+    local_env: &mut HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>,
+  ) {
+    if self.local_lambda_depth >= 8 {
+      return;
+    }
+    let TypedExprKind::Local { sym, idx } = &arg.kind else {
+      return;
+    };
+    let Some((fn_ty, mut tmpl_lfn)) = self.local_generic_lambdas.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned() else {
+      return;
+    };
+    if tmpl_lfn.params.len() != expected_arg_tys.len() {
+      return;
+    }
+    let mut inner_bindings = bindings.clone();
+    if let Some(sig) = fn_ty.resolve_to_fn() {
+      for (p_ty, a_ty) in sig.arg_types.iter().zip(expected_arg_tys.iter()) {
+        unify_poly_pattern(p_ty.as_ref(), a_ty, &mut inner_bindings);
+      }
+    }
+    for (p, a_ty) in tmpl_lfn.params.iter().zip(expected_arg_tys.iter()) {
+      unify_poly_pattern(p.ty.as_ref(), a_ty, &mut inner_bindings);
+    }
+    if let Some(sig) = fn_ty.resolve_to_fn() {
+      for g in sig.generics.iter() {
+        let clean: Arc<str> = Arc::from(clean_type_var_name(g));
+        if !inner_bindings.contains_key(g) && !inner_bindings.contains_key(&clean) {
+          let never = Arc::new(CalcitTypeAnnotation::Never);
+          inner_bindings.insert(g.clone(), never.clone());
+          inner_bindings.insert(clean, never);
+        }
+      }
+    }
+    self.local_lambda_depth += 1;
+    let mut pushed = Vec::new();
+    for (p, a_ty) in tmpl_lfn.params.iter_mut().zip(expected_arg_tys.iter()) {
+      let sub_p = sub_mono_ty(&p.ty, &inner_bindings);
+      p.ty = if matches!(
+        sub_p.as_ref(),
+        CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
+      ) {
+        a_ty.clone()
+      } else {
+        merge_type_evidence(&sub_p, a_ty)
+      };
+      let key = (p.idx, p.sym.clone());
+      local_env.entry(key.clone()).or_default().push(p.ty.clone());
+      pushed.push(key);
+    }
+    tmpl_lfn.return_ty = sub_mono_ty(&tmpl_lfn.return_ty, &inner_bindings);
+    for e in &mut tmpl_lfn.body {
+      self.rewrite_expr(e, &inner_bindings, local_env, None);
+    }
+    if let Some(tail) = tmpl_lfn.body.last() {
+      tmpl_lfn.return_ty = merge_type_evidence(&tmpl_lfn.return_ty, &tail.ty);
+    }
+    for key in pushed {
+      if let Some(stack) = local_env.get_mut(&key) {
+        stack.pop();
+      }
+    }
+    self.local_lambda_depth -= 1;
+    let concrete_sig = CalcitTypeAnnotation::Fn(Arc::new(calcit_core::calcit::CalcitFnTypeAnnotation {
+      generics: Arc::new(Vec::new()),
+      where_bounds: Arc::new(Vec::new()),
+      arg_types: tmpl_lfn.params.iter().map(|p| p.ty.clone()).collect(),
+      return_type: tmpl_lfn.return_ty.clone(),
+      fn_kind: calcit_core::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+      runtime_arity: None,
+      open_reason: Default::default(),
+      guard: None,
+      cases: Arc::new(Vec::new()),
+    }));
+    arg.ty = Arc::new(concrete_sig);
+    arg.kind = TypedExprKind::Lambda(tmpl_lfn);
   }
 }
 
@@ -2703,6 +2861,8 @@ fn is_perceus_core_intrinsic(name: &str) -> bool {
       | "last"
       | "rest"
       | "reverse"
+      | "pairs-map"
+      | "nil->option"
       | "slice"
       | "subs"
       | "replace"
@@ -3381,6 +3541,7 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProg
     worklist: Vec::new(),
     active_stack: Vec::new(),
     local_generic_lambdas: HashMap::new(),
+    local_core_aliases: HashMap::new(),
     local_lambda_depth: 0,
     overflow_error: None,
   };
@@ -3484,31 +3645,46 @@ fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
 }
 
 fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
+  let mut synth_defs: BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef> = BTreeMap::new();
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           for e in &mut tf.body {
-            eta_expand_core_fn_global_refs_in_expr(e);
+            eta_expand_core_fn_global_refs_in_expr(e, &mut synth_defs);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init),
-        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init),
+        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init, &mut synth_defs),
+        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init, &mut synth_defs),
         TypedDefKind::ImplDef(impl_def) => {
           for (_, m_expr) in &mut impl_def.methods {
-            eta_expand_core_fn_global_refs_in_expr(m_expr);
+            eta_expand_core_fn_global_refs_in_expr(m_expr, &mut synth_defs);
           }
         }
         _ => {}
       }
     }
   }
+  if !synth_defs.is_empty() {
+    let core_ns: Arc<str> = Arc::from("calcit.core");
+    let core_mod = program
+      .modules
+      .entry(core_ns.clone())
+      .or_insert_with(|| calcit_core::typed_ir::TypedModule {
+        namespace: core_ns,
+        defs: BTreeMap::new(),
+      });
+    for (name, def) in synth_defs {
+      core_mod.defs.entry(name).or_insert(def);
+    }
+  }
 }
 
-fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
+fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef>) {
   match &mut expr.kind {
     TypedExprKind::GlobalRef { ns, def, .. } => {
       if ns.as_ref() == "calcit.core"
+        && !def.starts_with("$eta$")
         && !matches!(
           def.as_ref(),
           "do"
@@ -3562,28 +3738,52 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
             location: None,
           })
           .collect();
-        expr.kind = TypedExprKind::Lambda(TypedFn {
+        let is_concrete_sig =
+          sig.generics.is_empty() && !sig.arg_types.iter().any(|t| t.contains_type_var()) && !sig.return_type.contains_type_var();
+        let eta_fn = TypedFn {
           params,
           rest_param: None,
           return_ty: sig.return_type.clone(),
           body: vec![TypedExpr {
             ty: sig.return_type.clone(),
             kind: TypedExprKind::CallDirect {
-              callee_ns,
-              callee_def,
+              callee_ns: callee_ns.clone(),
+              callee_def: callee_def.clone(),
               args: call_args,
             },
             location: None,
           }],
           export_kind: TypedExportKind::Normal,
           is_async: false,
-        });
+        };
+        if is_concrete_sig {
+          let sanitize = |s: &str| -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect() };
+          let sig_suffix: Vec<String> = sig.arg_types.iter().map(|t| sanitize(&t.to_string())).collect();
+          let ret_suffix = sanitize(&sig.return_type.to_string());
+          let synth_name: Arc<str> = Arc::from(format!("$eta${callee_def}${}_{ret_suffix}", sig_suffix.join("_")));
+          synth_defs
+            .entry(synth_name.clone())
+            .or_insert_with(|| calcit_core::typed_ir::TypedDef {
+              ns: callee_ns.clone(),
+              name: synth_name.clone(),
+              kind: TypedDefKind::Function(eta_fn),
+              schema: expr.ty.clone(),
+              effects: Default::default(),
+            });
+          expr.kind = TypedExprKind::GlobalRef {
+            ns: callee_ns,
+            def: synth_name,
+            def_id: None,
+          };
+        } else {
+          expr.kind = TypedExprKind::Lambda(eta_fn);
+        }
       }
     }
     TypedExprKind::Let { init, body, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(init);
+      eta_expand_core_fn_global_refs_in_expr(init, synth_defs);
       for e in body {
-        eta_expand_core_fn_global_refs_in_expr(e);
+        eta_expand_core_fn_global_refs_in_expr(e, synth_defs);
       }
     }
     TypedExprKind::If {
@@ -3591,9 +3791,9 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
       then_branch,
       else_branch,
     } => {
-      eta_expand_core_fn_global_refs_in_expr(cond);
-      eta_expand_core_fn_global_refs_in_expr(then_branch);
-      eta_expand_core_fn_global_refs_in_expr(else_branch);
+      eta_expand_core_fn_global_refs_in_expr(cond, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(then_branch, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(else_branch, synth_defs);
     }
     TypedExprKind::Do(xs)
     | TypedExprKind::Recur(xs)
@@ -3603,38 +3803,38 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
     | TypedExprKind::CallProc { args: xs, .. }
     | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
       for x in xs {
-        eta_expand_core_fn_global_refs_in_expr(x);
+        eta_expand_core_fn_global_refs_in_expr(x, synth_defs);
       }
     }
     TypedExprKind::CallDirect { args, .. } => {
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a);
+        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      eta_expand_core_fn_global_refs_in_expr(callee);
+      eta_expand_core_fn_global_refs_in_expr(callee, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a);
+        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(receiver);
+      eta_expand_core_fn_global_refs_in_expr(receiver, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a);
+        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      eta_expand_core_fn_global_refs_in_expr(trait_ref);
-      eta_expand_core_fn_global_refs_in_expr(receiver);
+      eta_expand_core_fn_global_refs_in_expr(trait_ref, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(receiver, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a);
+        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, v) in fields {
-        eta_expand_core_fn_global_refs_in_expr(v);
+        eta_expand_core_fn_global_refs_in_expr(v, synth_defs);
       }
     }
     TypedExprKind::StructFieldGet { target, .. }
@@ -3642,34 +3842,34 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
     | TypedExprKind::DynBox { value: target, .. }
     | TypedExprKind::AnyBox { value: target, .. }
     | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(target);
+      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      eta_expand_core_fn_global_refs_in_expr(target);
+      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
       for u in updates {
-        eta_expand_core_fn_global_refs_in_expr(&mut u.value);
+        eta_expand_core_fn_global_refs_in_expr(&mut u.value, synth_defs);
       }
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        eta_expand_core_fn_global_refs_in_expr(k);
-        eta_expand_core_fn_global_refs_in_expr(v);
+        eta_expand_core_fn_global_refs_in_expr(k, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(v, synth_defs);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(scrutinee);
+      eta_expand_core_fn_global_refs_in_expr(scrutinee, synth_defs);
       for arm in arms {
-        eta_expand_core_fn_global_refs_in_expr(&mut arm.body);
+        eta_expand_core_fn_global_refs_in_expr(&mut arm.body, synth_defs);
       }
     }
     TypedExprKind::Lambda(f) => {
       for e in &mut f.body {
-        eta_expand_core_fn_global_refs_in_expr(e);
+        eta_expand_core_fn_global_refs_in_expr(e, synth_defs);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      eta_expand_core_fn_global_refs_in_expr(target);
-      eta_expand_core_fn_global_refs_in_expr(value);
+      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(value, synth_defs);
     }
     _ => {}
   }
@@ -7533,6 +7733,12 @@ impl TypeRegistry {
       CalcitTypeAnnotation::Buffer => Some("buffer".to_owned()),
       CalcitTypeAnnotation::BufList => Some("buf-list".to_owned()),
       CalcitTypeAnnotation::CirruQuote => Some("cirru-quote".to_owned()),
+      CalcitTypeAnnotation::EnumDef(_) => Some("enum-def".to_owned()),
+      CalcitTypeAnnotation::StructDef(_) => Some("struct-def".to_owned()),
+      CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+        calcit_core::Calcit::Tag(t) => Some(format!("custom-tag:{}", t.ref_str())),
+        _ => None,
+      },
       CalcitTypeAnnotation::Any => Some("any".to_owned()),
       CalcitTypeAnnotation::List(elem) => {
         let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
@@ -7557,6 +7763,10 @@ impl TypeRegistry {
       CalcitTypeAnnotation::Ref(elem, _) => {
         let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
         Some(format!("ref<{inner}>"))
+      }
+      CalcitTypeAnnotation::Nullable(elem, _) => {
+        let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
+        Some(format!("nullable<{inner}>"))
       }
       CalcitTypeAnnotation::DynTrait(trait_def) => Some(format!("dyn:{}", self.trait_canonical_key(trait_def))),
       CalcitTypeAnnotation::Fn(sig) if sig.generics.is_empty() && sig.cases.is_empty() => {
@@ -7896,8 +8106,25 @@ impl TypeRegistry {
   pub(crate) fn ensure_scalar_format_strings(&mut self) {
     if self.uses_type_of {
       for t in [
-        "number", "bool", "string", "tag", "symbol", "nil", "unit", "list", "map", "set", "tuple", "struct", "enum", "fn", "ref",
-        "buffer", "buf-list", "any", "dyn",
+        "number",
+        "bool",
+        "string",
+        "tag",
+        "symbol",
+        "nil",
+        "unit",
+        "list",
+        "map",
+        "set",
+        "tuple",
+        "struct",
+        "enum",
+        "fn",
+        "ref",
+        "buffer",
+        "buf-list",
+        "any-box",
+        "dyn-trait",
       ] {
         self.intern_tag(&EdnTag::new(t));
       }
@@ -7905,7 +8132,20 @@ impl TypeRegistry {
     if !self.uses_str_format {
       return;
     }
-    for lit in ["true", "false", "nil", "&unit", "(&fn)", "(&buffer)", "", " ", "\n"] {
+    for lit in [
+      "true",
+      "false",
+      "nil",
+      "&unit",
+      "(&fn)",
+      "(&buffer)",
+      "(&any-box)",
+      "(&buf-list count=",
+      ")",
+      "",
+      " ",
+      "\n",
+    ] {
       self.intern_string(lit.as_bytes());
     }
     let tag_names: Vec<String> = self.tag_ids.keys().cloned().collect();
@@ -8230,7 +8470,12 @@ impl TypeRegistry {
         }
         self.collect_type(elem.as_ref());
       }
-      CalcitTypeAnnotation::Nullable(elem, _) | CalcitTypeAnnotation::Variadic(elem) => {
+      CalcitTypeAnnotation::Nullable(elem, _) => {
+        self.collect_type(elem.as_ref());
+        let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![elem.clone()]));
+        self.register_enum_spec(None, &opt_ty, None);
+      }
+      CalcitTypeAnnotation::Variadic(elem) => {
         self.collect_type(elem.as_ref());
       }
       CalcitTypeAnnotation::Map(k, v) => {
@@ -8870,6 +9115,15 @@ impl TypeRegistry {
       }
       PerceusExprKind::CallProc { proc, args } => {
         match proc {
+          CalcitProc::TurnSymbol => {
+            if let Some(PerceusExpr {
+              kind: PerceusExprKind::Literal(TypedLiteral::Str(s)),
+              ..
+            }) = args.first()
+            {
+              self.intern_tag(&EdnTag::new(s.as_ref()));
+            }
+          }
           CalcitProc::Ref => {
             if args.first().is_some_and(|a| {
               let a_eff = resolve_effective_expr_type(a, local_types);
@@ -12973,6 +13227,44 @@ fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::If(BlockType::Empty));
   cg.block_depth += 1;
   {
+    // Empty Lists, Sets, and Maps with different element/key/value ownership descriptors
+    // (e.g. `([])` as DESC_LIST_SCALAR vs `List<String>` as DESC_LIST_HEAP, or `(&{})` as
+    // DESC_MAP_SS vs `Map<Number, String>` as DESC_MAP_SH) are structurally equal when
+    // both have length 0.
+    for (lo, hi) in [
+      (DESC_LIST_SCALAR, DESC_LIST_HEAP),
+      (DESC_SET_SCALAR, DESC_SET_HEAP),
+      (DESC_MAP_SS, DESC_MAP_HH),
+    ] {
+      cg.emit(Instruction::LocalGet(desc_a));
+      cg.emit(Instruction::I32Const(lo));
+      cg.emit(Instruction::I32GeU);
+      cg.emit(Instruction::LocalGet(desc_a));
+      cg.emit(Instruction::I32Const(hi));
+      cg.emit(Instruction::I32LeU);
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::LocalGet(desc_b));
+      cg.emit(Instruction::I32Const(lo));
+      cg.emit(Instruction::I32GeU);
+      cg.emit(Instruction::LocalGet(desc_b));
+      cg.emit(Instruction::I32Const(hi));
+      cg.emit(Instruction::I32LeU);
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      cg.emit(Instruction::LocalGet(a_local));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::I32Eqz);
+      cg.emit(Instruction::LocalGet(b_local));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::I32Eqz);
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+
     // Nominal enums with the same `base_key` can be monomorphized into distinct
     // `desc_id`s when an unconstructed variant carries `Never` (for example,
     // `(Result :ok &unit)` as `Result<Unit, Never>` vs `(wait-ms 0)` as
@@ -13161,6 +13453,63 @@ fn build_rt_dispatch_eq_borrow(
               }
               cg.emit(Instruction::End);
               cg.block_depth -= 1;
+            }
+            // Cross-compare Option<Nil> (`Some nil`) against Option<Nullable(T)> (`Some (Option::none)`).
+            let nil_descs: Vec<i32> = group
+              .iter()
+              .filter(|l| {
+                l.variants
+                  .get(v_idx)
+                  .is_some_and(|v| v.payload_types.len() == 1 && matches!(v.payload_types[0].as_ref(), CalcitTypeAnnotation::Nil))
+              })
+              .map(|l| l.desc_id)
+              .collect();
+            let nullable_descs: Vec<(i32, i32)> = group
+              .iter()
+              .filter_map(|l| {
+                let v = l.variants.get(v_idx)?;
+                if v.payload_types.len() == 1
+                  && let CalcitTypeAnnotation::Nullable(inner, _) = v.payload_types[0].as_ref()
+                {
+                  let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+                  let none_idx = env
+                    .registry
+                    .lookup_enum_spec(None, &opt_ty, None)
+                    .and_then(|ol| ol.resolve_variant_index(&EdnTag::new("none"), None))
+                    .unwrap_or(0) as i32;
+                  Some((l.desc_id, none_idx))
+                } else {
+                  None
+                }
+              })
+              .collect();
+            if !nil_descs.is_empty() && !nullable_descs.is_empty() {
+              for (null_local, nil_d, null_d) in [(b_local, desc_a, desc_b), (a_local, desc_b, desc_a)] {
+                for &(null_desc, none_idx) in &nullable_descs {
+                  for (i, &did) in nil_descs.iter().enumerate() {
+                    cg.emit(Instruction::LocalGet(nil_d));
+                    cg.emit(Instruction::I32Const(did));
+                    cg.emit(Instruction::I32Eq);
+                    if i > 0 {
+                      cg.emit(Instruction::I32Or);
+                    }
+                  }
+                  cg.emit(Instruction::LocalGet(null_d));
+                  cg.emit(Instruction::I32Const(null_desc));
+                  cg.emit(Instruction::I32Eq);
+                  cg.emit(Instruction::I32And);
+                  cg.emit(Instruction::If(BlockType::Empty));
+                  cg.block_depth += 1;
+                  cg.emit(Instruction::LocalGet(null_local));
+                  cg.emit(Instruction::I32Load(mem_i32(EnumLayout::payload_offset(0))));
+                  cg.emit(Instruction::I32Load(mem_i32(8)));
+                  cg.emit(Instruction::I32Const(none_idx));
+                  cg.emit(Instruction::I32Eq);
+                  cg.emit(Instruction::Return);
+                  cg.emit(Instruction::End);
+                  cg.block_depth -= 1;
+                }
+              }
             }
             cg.emit(Instruction::I32Const(0));
             cg.emit(Instruction::Return);
@@ -14445,10 +14794,9 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::End);
 
   const INV_PIO2: f64 = std::f64::consts::FRAC_2_PI;
-  const PIO2_1: f64 = f64::from_bits(0x3FF9_21FB_5400_0000);
-  const PIO2_2: f64 = f64::from_bits(0x3E11_0B46_1100_0000);
-  const PIO2_3: f64 = f64::from_bits(0x3C44_C4C6_6200_0000);
-  const PIO2_4: f64 = f64::from_bits(0x3A71_701B_839A_2520);
+  const PIO2_1: f64 = f64::from_bits(0x3FF9_21FB_5440_0000);
+  const PIO2_2: f64 = f64::from_bits(0x3DD0_B461_1A60_0000);
+  const PIO2_3: f64 = f64::from_bits(0x3BA3_198A_2E03_7073);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::F64Const(Ieee64::from(INV_PIO2)));
@@ -14467,10 +14815,6 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_3)));
-  f.instruction(&Instruction::F64Mul);
-  f.instruction(&Instruction::F64Sub);
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_4)));
   f.instruction(&Instruction::F64Mul);
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalTee(1)); // r
@@ -14503,87 +14847,55 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Result(ValType::F64)));
   {
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::LocalSet(3));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::LocalSet(4));
-    f.instruction(&Instruction::I32Const(2));
-    f.instruction(&Instruction::LocalSet(8));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32GtU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::F64Neg);
+    // Horner evaluation of sin(r) = r * (1 + r^2 * (-1/3! + r^2 * (1/5! - ... + r^2 * (1/17!))))
+    const SIN_COEFFS: [f64; 8] = [
+      1.0 / 355_687_428_096_000.0,
+      -1.0 / 1_307_674_368_000.0,
+      1.0 / 6_227_020_800.0,
+      -1.0 / 39_916_800.0,
+      1.0 / 362_880.0,
+      -1.0 / 5_040.0,
+      1.0 / 120.0,
+      -1.0 / 6.0,
+    ];
+    f.instruction(&Instruction::F64Const(Ieee64::from(SIN_COEFFS[0])));
+    for &c in &SIN_COEFFS[1..] {
       f.instruction(&Instruction::LocalGet(2));
       f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Mul);
-      f.instruction(&Instruction::F64ConvertI32U);
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::F64Const(Ieee64::from(c)));
       f.instruction(&Instruction::F64Add);
-      f.instruction(&Instruction::LocalSet(4));
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(2));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::Br(0));
     }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::F64Mul);
+    f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
+    f.instruction(&Instruction::F64Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::F64Mul);
   }
   f.instruction(&Instruction::Else);
   {
-    f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-    f.instruction(&Instruction::LocalSet(3));
-    f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
-    f.instruction(&Instruction::LocalSet(4));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::LocalSet(8));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(15));
-      f.instruction(&Instruction::I32GtU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::F64Neg);
+    // Horner evaluation of cos(r) = 1 + r^2 * (-1/2! + r^2 * (1/4! - ... + r^2 * (1/16!)))
+    const COS_COEFFS: [f64; 8] = [
+      1.0 / 20_922_789_888_000.0,
+      -1.0 / 87_178_291_200.0,
+      1.0 / 479_001_600.0,
+      -1.0 / 3_628_800.0,
+      1.0 / 40_320.0,
+      -1.0 / 720.0,
+      1.0 / 24.0,
+      -0.5,
+    ];
+    f.instruction(&Instruction::F64Const(Ieee64::from(COS_COEFFS[0])));
+    for &c in &COS_COEFFS[1..] {
       f.instruction(&Instruction::LocalGet(2));
       f.instruction(&Instruction::F64Mul);
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Mul);
-      f.instruction(&Instruction::F64ConvertI32U);
-      f.instruction(&Instruction::F64Div);
-      f.instruction(&Instruction::LocalTee(3));
-      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::F64Const(Ieee64::from(c)));
       f.instruction(&Instruction::F64Add);
-      f.instruction(&Instruction::LocalSet(4));
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(2));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(8));
-      f.instruction(&Instruction::Br(0));
     }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::F64Mul);
+    f.instruction(&Instruction::F64Const(Ieee64::from(1.0)));
+    f.instruction(&Instruction::F64Add);
   }
   f.instruction(&Instruction::End);
 
@@ -14616,10 +14928,14 @@ fn build_dyn_vtable_trampoline(
     let method = tramp.method_name.as_str();
     if matches!(
       (decl, method),
-      ("calcit.core/Hash", "hash") | ("calcit.core/Debug", "debug") | ("calcit.core/ToString", "to-string")
+      ("calcit.core/Hash", "hash")
+        | ("calcit.core/Debug", "debug")
+        | ("calcit.core/ToString", "to-string")
+        | ("calcit.core/Countable", "count")
     ) {
       let is_hash = method == "hash";
-      let ret_ty = if is_hash {
+      let is_count = method == "count";
+      let ret_ty = if is_hash || is_count {
         Arc::new(CalcitTypeAnnotation::Number)
       } else {
         Arc::new(CalcitTypeAnnotation::String)
@@ -14654,6 +14970,76 @@ fn build_dyn_vtable_trampoline(
         cg.emit(Instruction::Call(FN_RC_DROP));
         cg.emit(Instruction::LocalGet(h_local));
         cg.emit(Instruction::F64ConvertI32U);
+      } else if is_count {
+        match tramp.concrete_ty.as_ref() {
+          CalcitTypeAnnotation::String => {
+            cg.emit(Instruction::LocalGet(inner_local));
+            cg.emit(Instruction::Call(FN_RC_DUP));
+            cg.emit(Instruction::LocalGet(0));
+            cg.emit(Instruction::Call(FN_RC_DROP));
+            cg.emit(Instruction::LocalGet(inner_local));
+            cg.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+          }
+          CalcitTypeAnnotation::List(_)
+          | CalcitTypeAnnotation::Map(_, _)
+          | CalcitTypeAnnotation::Set(_)
+          | CalcitTypeAnnotation::Buffer => {
+            let len_local = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(inner_local));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalSet(len_local));
+            cg.emit(Instruction::LocalGet(0));
+            cg.emit(Instruction::Call(FN_RC_DROP));
+            cg.emit(Instruction::LocalGet(len_local));
+            cg.emit(Instruction::F64ConvertI32U);
+          }
+          CalcitTypeAnnotation::BufList => {
+            let len_local = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(inner_local));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalSet(len_local));
+            cg.emit(Instruction::LocalGet(0));
+            cg.emit(Instruction::Call(FN_RC_DROP));
+            cg.emit(Instruction::LocalGet(len_local));
+            cg.emit(Instruction::F64ConvertI32U);
+          }
+          _ if env.registry.lookup_enum_spec(None, tramp.concrete_ty.as_ref(), None).is_some() => {
+            let layout = env
+              .registry
+              .lookup_enum_spec(None, tramp.concrete_ty.as_ref(), None)
+              .expect("enum spec checked");
+            let tag_local = cg.alloc_local(ValType::I32);
+            let count_local = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(inner_local));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalSet(tag_local));
+            cg.emit(Instruction::I32Const(1));
+            cg.emit(Instruction::LocalSet(count_local));
+            for (v_idx, v) in layout.variants.iter().enumerate() {
+              let arity = (1 + v.payload_types.len()) as i32;
+              if arity != 1 {
+                cg.emit(Instruction::LocalGet(tag_local));
+                cg.emit(Instruction::I32Const(v_idx as i32));
+                cg.emit(Instruction::I32Eq);
+                cg.emit(Instruction::If(BlockType::Empty));
+                cg.emit(Instruction::I32Const(arity));
+                cg.emit(Instruction::LocalSet(count_local));
+                cg.emit(Instruction::End);
+              }
+            }
+            cg.emit(Instruction::LocalGet(0));
+            cg.emit(Instruction::Call(FN_RC_DROP));
+            cg.emit(Instruction::LocalGet(count_local));
+            cg.emit(Instruction::F64ConvertI32U);
+          }
+          _ => {
+            return Err(PerceusCodegenError::new(
+              owner_label,
+              format!("missing trait implementation method for concrete type `{}`", tramp.concrete_key),
+            ));
+          }
+        }
       } else {
         if inner_is_heap {
           cg.emit(Instruction::LocalGet(inner_local));
@@ -14661,7 +15047,8 @@ fn build_dyn_vtable_trampoline(
         }
         cg.emit(Instruction::LocalGet(0));
         cg.emit(Instruction::Call(FN_RC_DROP));
-        let out_str = cg.emit_local_to_str(inner_local, tramp.concrete_ty.as_ref(), true, true)?;
+        let include_colon = method != "to-string";
+        let out_str = cg.emit_local_to_str(inner_local, tramp.concrete_ty.as_ref(), include_colon, true)?;
         cg.emit(Instruction::LocalGet(out_str));
       }
       return Ok(cg.finish());
@@ -15001,6 +15388,149 @@ impl<'a> FnCodegen<'a> {
       .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot resolve nominal enum layout for type {ty:?}")))
   }
 
+  fn static_bool_condition(&mut self, cond: &PerceusExpr) -> Option<bool> {
+    match &cond.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(b)) => Some(*b),
+      PerceusExprKind::CallProc { proc, args } if args.len() == 1 => {
+        let eff = self.effective_type(&args[0]);
+        let is_union = eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32;
+        match proc {
+          CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
+            Some(extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)))
+          }
+          CalcitProc::MapQuestion => Some(extract_map_kv_types(eff.as_ref()).is_some()),
+          CalcitProc::SetQuestion => Some(extract_set_elem_type(eff.as_ref()).is_some()),
+          CalcitProc::StringQuestion if !is_union => Some(matches!(eff.as_ref(), CalcitTypeAnnotation::String)),
+          CalcitProc::NumberQuestion if !is_union => Some(matches!(
+            eff.as_ref(),
+            CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+          )),
+          CalcitProc::BoolQuestion
+            if !is_union && !matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Bool))
+          }
+          CalcitProc::TagQuestion
+            if !is_union && !matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
+          }
+          CalcitProc::FnQuestion if !is_union => Some(eff.resolve_to_fn().is_some()),
+          CalcitProc::StructQuestion if !is_union => {
+            let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
+            Some(ok)
+          }
+          CalcitProc::EnumQuestion if !is_union => {
+            let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
+              || is_anonymous_enum_type_or_def(None, eff.as_ref())
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
+            Some(ok)
+          }
+          CalcitProc::NilQuestion
+            if !is_union
+              && !matches!(
+                eff.as_ref(),
+                CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic
+              ) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
+          }
+          _ => None,
+        }
+      }
+      _ => None,
+    }
+  }
+
+  fn emit_option_none_alloc(&mut self, opt_layout: &EnumLayout) {
+    let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+    let ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(opt_layout.total_bytes));
+    self.emit(Instruction::Call(FN_ALLOC));
+    self.emit(Instruction::LocalTee(ptr));
+    self.emit(Instruction::I32Const(opt_layout.kind_and_size));
+    self.emit(Instruction::I32Store(mem_i32(4)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(none_idx));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+  }
+
+  fn emit_option_some_alloc(&mut self, opt_layout: &EnumLayout, val_local: u32, val_vt: ValType) {
+    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+    let ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(opt_layout.total_bytes));
+    self.emit(Instruction::Call(FN_ALLOC));
+    self.emit(Instruction::LocalTee(ptr));
+    self.emit(Instruction::I32Const(opt_layout.kind_and_size));
+    self.emit(Instruction::I32Store(mem_i32(4)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(some_idx));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::LocalGet(val_local));
+    self.emit_store_slot(EnumLayout::payload_offset(0), val_vt);
+    self.emit(Instruction::LocalGet(ptr));
+  }
+
+  fn emit_expr_coerced(&mut self, expr: &PerceusExpr, expected_ty: &CalcitTypeAnnotation) -> Result<(), PerceusCodegenError> {
+    let actual_ty = self.effective_type(expr);
+    if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Never) {
+      self.emit_expr(expr)?;
+      if wasm_val_type(expected_ty) != wasm_val_type(actual_ty.as_ref()) {
+        self.emit(Instruction::Drop);
+        self.emit(Instruction::Unreachable);
+      }
+      return Ok(());
+    }
+    if let CalcitTypeAnnotation::Nullable(inner, _) = expected_ty {
+      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+        return self.emit_expr(expr);
+      }
+      let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+      let opt_layout = self.resolve_enum_layout(None, &opt_ty, None)?.clone();
+      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nil) {
+        self.emit_expr(expr)?;
+        self.emit(Instruction::Drop);
+        self.emit_option_none_alloc(&opt_layout);
+        return Ok(());
+      }
+      let val_vt = wasm_val_type(inner.as_ref());
+      let val_tmp = self.alloc_local(val_vt);
+      self.emit_expr(expr)?;
+      self.emit(Instruction::LocalSet(val_tmp));
+      self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
+      return Ok(());
+    }
+    self.emit_expr(expr)
+  }
+
+  fn emit_nil_to_option(&mut self, expr_ty: &CalcitTypeAnnotation, arg: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    let arg_eff = self.effective_type(arg);
+    if matches!(arg_eff.as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+      return self.emit_expr(arg);
+    }
+    let opt_layout = self.resolve_enum_layout(None, expr_ty, None)?.clone();
+    if matches!(arg_eff.as_ref(), CalcitTypeAnnotation::Nil) {
+      self.emit_expr(arg)?;
+      self.emit(Instruction::Drop);
+      self.emit_option_none_alloc(&opt_layout);
+      return Ok(());
+    }
+    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1);
+    let val_vt = opt_layout
+      .variants
+      .get(some_idx)
+      .and_then(|v| v.payloads.first().map(|(vt, _)| *vt))
+      .unwrap_or_else(|| wasm_val_type(arg_eff.as_ref()));
+    let val_tmp = self.alloc_local(val_vt);
+    self.emit_expr(arg)?;
+    self.emit(Instruction::LocalSet(val_tmp));
+    self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
+    Ok(())
+  }
+
   pub(crate) fn emit_load_slot(&mut self, offset: u64, ty: ValType) {
     match ty {
       ValType::F64 => self.emit(Instruction::F64Load(mem_f64(offset))),
@@ -15067,6 +15597,11 @@ impl<'a> FnCodegen<'a> {
       },
 
       PerceusExprKind::Local { sym, idx } => {
+        let eff_ty = self.effective_type(expr);
+        if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Unreachable);
+          return Ok(());
+        }
         let local = PerceusLocal::new(sym.clone(), *idx);
         let wasm_idx = self.lookup_local(&local)?;
         self.emit(Instruction::LocalGet(wasm_idx));
@@ -15259,13 +15794,24 @@ impl<'a> FnCodegen<'a> {
         else_branch,
       } => {
         let eff_ty = self.effective_type(expr);
+        if let Some(static_cond) = self.static_bool_condition(cond) {
+          self.emit_expr(cond)?;
+          self.emit(Instruction::Drop);
+          let live_branch = if static_cond { then_branch } else { else_branch };
+          self.emit_expr_coerced(live_branch, eff_ty.as_ref())?;
+          if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+            self.emit(Instruction::Drop);
+            self.emit(Instruction::Unreachable);
+          }
+          return Ok(());
+        }
         self.emit_expr(cond)?;
         let res_ty = wasm_val_type(eff_ty.as_ref());
         self.emit(Instruction::If(BlockType::Result(res_ty)));
         self.block_depth += 1;
-        self.emit_expr(then_branch)?;
+        self.emit_expr_coerced(then_branch, eff_ty.as_ref())?;
         self.emit(Instruction::Else);
-        self.emit_expr(else_branch)?;
+        self.emit_expr_coerced(else_branch, eff_ty.as_ref())?;
         self.emit(Instruction::End);
         self.block_depth -= 1;
         if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
@@ -15308,6 +15854,10 @@ impl<'a> FnCodegen<'a> {
         callee_def,
         args,
       } => {
+        if callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "nil->option" && args.len() == 1 {
+          let eff_ty = self.effective_type(expr);
+          return self.emit_nil_to_option(eff_ty.as_ref(), &args[0]);
+        }
         if let Some(info) = self.user_fns.get(&(callee_ns.to_string(), callee_def.to_string())) {
           if args.len() != info.param_types.len() {
             return Err(PerceusCodegenError::new(
@@ -15584,8 +16134,12 @@ impl<'a> FnCodegen<'a> {
         }
 
         let mut payload_tmps = Vec::with_capacity(payloads.len());
-        for (p_expr, &(p_ty, _)) in payloads.iter().zip(v_layout.payloads.iter()) {
-          self.emit_expr(p_expr)?;
+        for (j, (p_expr, &(p_ty, _))) in payloads.iter().zip(v_layout.payloads.iter()).enumerate() {
+          if let Some(expected_pt) = v_layout.payload_types.get(j) {
+            self.emit_expr_coerced(p_expr, expected_pt.as_ref())?;
+          } else {
+            self.emit_expr(p_expr)?;
+          }
           let tmp = self.alloc_local(p_ty);
           self.emit(Instruction::LocalSet(tmp));
           payload_tmps.push((tmp, p_ty));
@@ -15615,6 +16169,12 @@ impl<'a> FnCodegen<'a> {
       PerceusExprKind::Match { scrutinee, enum_def, arms } => {
         let scrut_eff = self.effective_type(scrutinee);
         let expr_eff = self.effective_type(expr);
+        if matches!(scrut_eff.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(scrutinee)?;
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
+          return Ok(());
+        }
         if is_anonymous_enum_type_or_def(enum_def.as_ref(), scrut_eff.as_ref()) {
           return self.emit_anon_enum_match(expr_eff.as_ref(), scrutinee, enum_def.as_ref(), arms);
         }
@@ -15965,8 +16525,12 @@ impl<'a> FnCodegen<'a> {
         }
 
         let mut payload_tmps = Vec::with_capacity(payloads.len());
-        for (p_expr, &(p_ty, _)) in payloads.iter().zip(v_layout.payloads.iter()) {
-          self.emit_expr(p_expr)?;
+        for (j, (p_expr, &(p_ty, _))) in payloads.iter().zip(v_layout.payloads.iter()).enumerate() {
+          if let Some(expected_pt) = v_layout.payload_types.get(j) {
+            self.emit_expr_coerced(p_expr, expected_pt.as_ref())?;
+          } else {
+            self.emit_expr(p_expr)?;
+          }
           let tmp = self.alloc_local(p_ty);
           self.emit(Instruction::LocalSet(tmp));
           payload_tmps.push((tmp, p_ty));
@@ -16011,18 +16575,30 @@ impl<'a> FnCodegen<'a> {
     fallback_elem_ty: Option<&CalcitTypeAnnotation>,
     elements: &[PerceusExpr],
   ) -> Result<(), PerceusCodegenError> {
+    let target_elem_ty = extract_list_elem_type(list_ty);
+    let target_is_nullable = target_elem_ty
+      .as_ref()
+      .is_some_and(|et| matches!(et.as_ref(), CalcitTypeAnnotation::Nullable(_, _)));
     let mut evaluated: Vec<(u32, ValType)> = Vec::with_capacity(elements.len());
-    let mut any_elem_heap = false;
+    let mut any_elem_heap = target_is_nullable;
     for elem in elements {
-      let elem_eff = self.effective_type(elem);
-      if effective_ownership(elem.ownership, elem_eff.as_ref()).is_heap_managed() {
-        any_elem_heap = true;
+      if target_is_nullable {
+        let et = target_elem_ty.as_ref().expect("nullable elem");
+        self.emit_expr_coerced(elem, et.as_ref())?;
+        let tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(tmp));
+        evaluated.push((tmp, ValType::I32));
+      } else {
+        let elem_eff = self.effective_type(elem);
+        if effective_ownership(elem.ownership, elem_eff.as_ref()).is_heap_managed() {
+          any_elem_heap = true;
+        }
+        let v_ty = wasm_val_type(elem_eff.as_ref());
+        self.emit_expr(elem)?;
+        let tmp = self.alloc_local(v_ty);
+        self.emit(Instruction::LocalSet(tmp));
+        evaluated.push((tmp, v_ty));
       }
-      let v_ty = wasm_val_type(elem_eff.as_ref());
-      self.emit_expr(elem)?;
-      let tmp = self.alloc_local(v_ty);
-      self.emit(Instruction::LocalSet(tmp));
-      evaluated.push((tmp, v_ty));
     }
 
     let is_heap = if !elements.is_empty() {
@@ -16667,6 +17243,18 @@ impl<'a> FnCodegen<'a> {
       let tmp = self.alloc_local(v_ty);
       self.emit(Instruction::LocalSet(tmp));
       evaluated_args.push((tmp, v_ty));
+    }
+    if let Some(sig) = &fn_sig
+      && args.len() < sig.arg_types.len()
+      && sig.arg_types[args.len()..].iter().all(|t| t.is_option_type())
+    {
+      for opt_ty in &sig.arg_types[args.len()..] {
+        let opt_layout = self.resolve_enum_layout(None, opt_ty.as_ref(), None)?.clone();
+        self.emit_option_none_alloc(&opt_layout);
+        let tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(tmp));
+        evaluated_args.push((tmp, ValType::I32));
+      }
     }
 
     let ret_eff = if let Some(sig) = &fn_sig {
@@ -17864,6 +18452,111 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  fn emit_pairs_map(&mut self, expr_ty: &CalcitTypeAnnotation, xs_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    let xs_eff = self.effective_type(xs_expr);
+    let pair_ty = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let (mut k_ty, mut v_ty) = match pair_ty.as_ref() {
+      CalcitTypeAnnotation::Tuple(slots) if slots.len() >= 2 => (slots[0].clone(), slots[1].clone()),
+      other => {
+        if let Some(et) = extract_list_elem_type(other) {
+          (et.clone(), et)
+        } else {
+          (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never))
+        }
+      }
+    };
+    if let Some((ek, ev)) = extract_map_kv_types(expr_ty) {
+      k_ty = merge_type_evidence(&k_ty, &ek);
+      v_ty = merge_type_evidence(&v_ty, &ev);
+    }
+    let k_vt = wasm_val_type(k_ty.as_ref());
+    let v_vt = wasm_val_type(v_ty.as_ref());
+    let k_is_heap = classify_ownership(k_ty.as_ref()).is_heap_managed() && k_vt == ValType::I32;
+    let v_is_heap = classify_ownership(v_ty.as_ref()).is_heap_managed() && v_vt == ValType::I32;
+    let map_desc = map_desc_id(k_is_heap, v_is_heap);
+
+    self.emit_expr(xs_expr)?;
+    let xs_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(xs_tmp));
+    let len_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(xs_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len_tmp));
+
+    let zero = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(zero));
+    let acc = self.emit_alloc_map_of_len(zero, map_desc);
+
+    let i_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      let pair_ptr = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load(mem_i32(16)));
+      self.emit(Instruction::LocalTee(pair_ptr));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::I32Const(2));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      let k_tmp = self.alloc_local(k_vt);
+      self.emit(Instruction::LocalGet(pair_ptr));
+      self.emit_load_slot(16, k_vt);
+      self.emit(Instruction::LocalSet(k_tmp));
+      if k_is_heap {
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+
+      let v_tmp = self.alloc_local(v_vt);
+      self.emit(Instruction::LocalGet(pair_ptr));
+      self.emit_load_slot(24, v_vt);
+      self.emit(Instruction::LocalSet(v_tmp));
+      if v_is_heap {
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+
+      let next_acc = self.emit_map_put_kv(acc, k_tmp, v_tmp, k_ty.as_ref(), v_ty.as_ref(), true)?;
+      self.emit(Instruction::LocalGet(next_acc));
+      self.emit(Instruction::LocalSet(acc));
+
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(i_tmp));
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    if !xs_expr.borrowed {
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
+    self.emit(Instruction::LocalGet(acc));
+    Ok(())
+  }
+
   fn emit_map_assoc(
     &mut self,
     expr_ty: &CalcitTypeAnnotation,
@@ -18626,7 +19319,8 @@ impl<'a> FnCodegen<'a> {
     }
 
     if let CalcitTypeAnnotation::Nullable(inner, _) = ty {
-      return self.emit_borrowed_equals(inner.as_ref(), a_local, b_local, depth + 1);
+      let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+      return self.emit_borrowed_equals(&opt_ty, a_local, b_local, depth + 1);
     }
     if matches!(ty, CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic)
       || ty.resolve_to_union().is_some()
@@ -19107,6 +19801,46 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  fn emit_any_type_predicate(&mut self, arg: &PerceusExpr, expected_ty: &CalcitTypeAnnotation) -> Result<(), PerceusCodegenError> {
+    let eff = self.effective_type(arg);
+    let ptr = self.alloc_local(ValType::I32);
+    let res = self.alloc_local(ValType::I32);
+    self.emit_expr(arg)?;
+    self.emit(Instruction::LocalSet(ptr));
+    if let Some(expected_id) = self.registry.lookup_any_type_id(expected_ty, "") {
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::I32Load(mem_i32(4)));
+      self.emit(Instruction::I32Const(0xFFFF));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::I32Const(DESC_ANY));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::I32Const(expected_id));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::Else);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::LocalSet(res));
+    } else {
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(res));
+    }
+    if !arg.borrowed && effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() {
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
+    self.emit(Instruction::LocalGet(res));
+    Ok(())
+  }
+
   fn emit_union_descriptor_predicate(&mut self, arg: &PerceusExpr, expected_desc: i32) -> Result<(), PerceusCodegenError> {
     let eff = self.effective_type(arg);
     let is_heap = effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
@@ -19251,27 +19985,98 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalSet(b));
 
         match lhs_ty {
-          ValType::F64 => self.emit_f64_eq_locals(a, b),
-          ValType::I32 => {
+          ValType::F64 => {
             self.emit(Instruction::LocalGet(a));
             self.emit(Instruction::LocalGet(b));
-            self.emit(Instruction::I32Eq);
-            if eff_a.resolve_to_fn().is_some() && eff_b.resolve_to_fn().is_some() {
-              // Zero-capture lifted functions / GlobalFn singletons share identity by `table_idx`!
+            self.emit(Instruction::F64Eq);
+          }
+          ValType::I32 => {
+            let a_str = matches!(eff_a.as_ref(), CalcitTypeAnnotation::String);
+            let b_str = matches!(eff_b.as_ref(), CalcitTypeAnnotation::String);
+            let a_dyn = matches!(eff_a.as_ref(), CalcitTypeAnnotation::Dynamic);
+            let b_dyn = matches!(eff_b.as_ref(), CalcitTypeAnnotation::Dynamic);
+            if a_str && b_str {
               self.emit(Instruction::LocalGet(a));
-              self.emit(Instruction::I32Load(mem_i32(12)));
-              self.emit(Instruction::I32Eqz);
               self.emit(Instruction::LocalGet(b));
-              self.emit(Instruction::I32Load(mem_i32(12)));
-              self.emit(Instruction::I32Eqz);
+              self.emit(Instruction::Call(FN_STR_EQ_BORROW));
+            } else if (a_str && b_dyn) || (a_dyn && b_str) {
+              let dyn_local = if a_dyn { a } else { b };
+              self.emit(Instruction::LocalGet(dyn_local));
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::I32Ne);
+              self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+              self.block_depth += 1;
+              self.emit(Instruction::LocalGet(dyn_local));
+              self.emit(Instruction::I32Load(mem_i32(4)));
+              self.emit(Instruction::I32Const(0xFFFF));
               self.emit(Instruction::I32And);
-              self.emit(Instruction::LocalGet(a));
-              self.emit(Instruction::I32Load(mem_i32(8)));
-              self.emit(Instruction::LocalGet(b));
-              self.emit(Instruction::I32Load(mem_i32(8)));
+              self.emit(Instruction::I32Const(DESC_STRING));
               self.emit(Instruction::I32Eq);
-              self.emit(Instruction::I32And);
-              self.emit(Instruction::I32Or);
+              self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+              self.block_depth += 1;
+              self.emit(Instruction::LocalGet(a));
+              self.emit(Instruction::LocalGet(b));
+              self.emit(Instruction::Call(FN_STR_EQ_BORROW));
+              self.emit(Instruction::Else);
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::End);
+              self.block_depth -= 1;
+              self.emit(Instruction::Else);
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::End);
+              self.block_depth -= 1;
+            } else {
+              self.emit(Instruction::LocalGet(a));
+              self.emit(Instruction::LocalGet(b));
+              self.emit(Instruction::I32Eq);
+              if (eff_a.resolve_to_fn().is_some()
+                || matches!(eff_a.as_ref(), CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Dynamic))
+                && (eff_b.resolve_to_fn().is_some()
+                  || matches!(eff_b.as_ref(), CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Dynamic))
+              {
+                // Zero-capture lifted functions / GlobalFn singletons share identity by `table_idx`!
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::I32Const(0));
+                self.emit(Instruction::I32Ne);
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I32Const(0));
+                self.emit(Instruction::I32Ne);
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+                self.block_depth += 1;
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::I32Load(mem_i32(4)));
+                self.emit(Instruction::I32Const(0xFFFF));
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::I32Const(DESC_CLOSURE_SCALAR));
+                self.emit(Instruction::I32Eq);
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I32Load(mem_i32(4)));
+                self.emit(Instruction::I32Const(0xFFFF));
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::I32Const(DESC_CLOSURE_SCALAR));
+                self.emit(Instruction::I32Eq);
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::I32Load(mem_i32(12)));
+                self.emit(Instruction::I32Eqz);
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I32Load(mem_i32(12)));
+                self.emit(Instruction::I32Eqz);
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::I32Load(mem_i32(8)));
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I32Load(mem_i32(8)));
+                self.emit(Instruction::I32Eq);
+                self.emit(Instruction::I32And);
+                self.emit(Instruction::Else);
+                self.emit(Instruction::I32Const(0));
+                self.emit(Instruction::End);
+                self.block_depth -= 1;
+                self.emit(Instruction::I32Or);
+              }
             }
           }
           _ => unreachable!(),
@@ -19683,7 +20488,11 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::BoolQuestion => {
         self.expect_arity("bool?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Bool))
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+          self.emit_any_type_predicate(&args[0], &CalcitTypeAnnotation::Bool)
+        } else {
+          self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Bool))
+        }
       }
       CalcitProc::StringQuestion => {
         self.expect_arity("string?", args, 1)?;
@@ -19697,7 +20506,10 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
         self.expect_arity("list?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], extract_list_elem_type(eff.as_ref()).is_some())
+        self.emit_static_type_predicate(
+          &args[0],
+          extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)),
+        )
       }
       CalcitProc::MapQuestion => {
         self.expect_arity("map?", args, 1)?;
@@ -19717,7 +20529,11 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::TagQuestion => {
         self.expect_arity("tag?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+          self.emit_any_type_predicate(&args[0], &CalcitTypeAnnotation::Tag)
+        } else {
+          self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
+        }
       }
       CalcitProc::TurnTag => Err(PerceusCodegenError::new(
         self.owner.to_owned(),
@@ -19726,9 +20542,50 @@ impl<'a> FnCodegen<'a> {
           self.owner
         ),
       )),
+      CalcitProc::TurnSymbol => {
+        self.expect_arity("turn-symbol", args, 1)?;
+        if let PerceusExprKind::Literal(TypedLiteral::Str(s)) = &args[0].kind {
+          let id = self.registry.tag_ids.get(s.as_ref()).copied().unwrap_or(0);
+          self.emit(Instruction::I32Const(id));
+          Ok(())
+        } else {
+          let eff = self.effective_type(&args[0]);
+          self.emit_expr(&args[0])?;
+          if matches!(eff.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Symbol) {
+            Ok(())
+          } else {
+            if !args[0].borrowed && effective_ownership(args[0].ownership, eff.as_ref()).is_heap_managed() {
+              self.emit(Instruction::Call(FN_RC_DROP));
+            } else {
+              self.emit(Instruction::Drop);
+            }
+            self.emit(Instruction::I32Const(0));
+            Ok(())
+          }
+        }
+      }
       CalcitProc::NilQuestion => {
         self.expect_arity("nil?", args, 1)?;
         let eff = self.effective_type(&args[0]);
+        if let CalcitTypeAnnotation::Nullable(inner, _) = eff.as_ref() {
+          let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+          let opt_layout = self.resolve_enum_layout(None, &opt_ty, None)?;
+          let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+          let ptr = self.alloc_local(ValType::I32);
+          let is_nil = self.alloc_local(ValType::I32);
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::I32Const(none_idx));
+          self.emit(Instruction::I32Eq);
+          self.emit(Instruction::LocalSet(is_nil));
+          if !args[0].borrowed {
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+          self.emit(Instruction::LocalGet(is_nil));
+          return Ok(());
+        }
         if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
           return Err(PerceusCodegenError::new(
             self.owner.to_owned(),
@@ -20460,6 +21317,13 @@ impl<'a> FnCodegen<'a> {
           self.emit_round_half_away_from_zero();
           Ok(())
         }
+        "empty" => {
+          self.expect_arity(".empty", args, 0)?;
+          self.emit_expr(receiver)?;
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+          Ok(())
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Number method `.{method}` in Perceus RC WASM prototype backend"),
@@ -20587,6 +21451,20 @@ impl<'a> FnCodegen<'a> {
         "to-utf8-bytes" => {
           self.expect_arity(".to-utf8-bytes", args, 0)?;
           self.emit_buffer_recode(receiver, DESC_BUFFER)
+        }
+        "empty" => {
+          self.expect_arity(".empty", args, 0)?;
+          self.emit_expr(receiver)?;
+          if !receiver.borrowed {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+          let (addr, len) = self.registry.lookup_string(b"");
+          self.emit(Instruction::I32Const(addr));
+          self.emit(Instruction::I32Const(len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          Ok(())
         }
         _ => Err(PerceusCodegenError::new(
           self.owner,
@@ -21022,15 +21900,15 @@ impl<'a> FnCodegen<'a> {
         }
         "contains?" | "contains-index?" => {
           self.expect_arity(".contains?", args, 1)?;
-          return self.emit_enum_contains(receiver, &args[0]);
+          return self.emit_enum_contains(receiver, &args[0], method == "contains-index?");
         }
         _ => {}
       }
     }
 
-    if is_anonymous_enum_type_or_def(None, recv_ty) && method == "contains?" {
+    if is_anonymous_enum_type_or_def(None, recv_ty) && matches!(method, "contains?" | "contains-index?") {
       self.expect_arity(".contains?", args, 1)?;
-      return self.emit_enum_contains(receiver, &args[0]);
+      return self.emit_enum_contains(receiver, &args[0], method == "contains-index?");
     }
 
     if args.is_empty()
@@ -21410,7 +22288,7 @@ impl<'a> FnCodegen<'a> {
         } else if self.registry.resolve_enum_template(None, recv_eff.as_ref()).is_some()
           || is_anonymous_enum_type_or_def(None, recv_eff.as_ref())
         {
-          self.emit_enum_contains(&args[0], &args[1])
+          self.emit_enum_contains(&args[0], &args[1], name == "contains-index?")
         } else if self.registry.resolve_struct_template(None, recv_eff.as_ref()).is_some() {
           self.emit_struct_contains_field(&args[0], &args[1])
         } else {
@@ -21563,6 +22441,10 @@ impl<'a> FnCodegen<'a> {
             format!("unsupported `reverse` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
+      }
+      "pairs-map" => {
+        self.expect_arity("pairs-map", args, 1)?;
+        self.emit_pairs_map(expr_ty, &args[0])
       }
       "slice" => {
         if args.len() < 2 || args.len() > 3 {
@@ -22746,6 +23628,7 @@ impl<'a> FnCodegen<'a> {
         Ok(out)
       }
       CalcitTypeAnnotation::Buffer => self.emit_format_buffer_to_str(val_local),
+      CalcitTypeAnnotation::BufList => self.emit_format_buf_list_to_str(val_local),
       CalcitTypeAnnotation::DynTrait(trait_def) => {
         self.emit(Instruction::LocalGet(val_local));
         self.emit(Instruction::Call(FN_RC_DROP));
@@ -22758,7 +23641,18 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalSet(out));
         Ok(out)
       }
-      CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Any => {
+      CalcitTypeAnnotation::Any => {
+        self.emit(Instruction::LocalGet(val_local));
+        self.emit(Instruction::Call(FN_RC_DROP));
+        let (addr, len) = self.registry.lookup_string(b"(&any-box)");
+        let out = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(addr));
+        self.emit(Instruction::I32Const(len));
+        self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        self.emit(Instruction::LocalSet(out));
+        Ok(out)
+      }
+      CalcitTypeAnnotation::AnonymousEnum => {
         self.emit(Instruction::LocalGet(val_local));
         self.emit(Instruction::Call(FN_RC_DROP));
         let (addr, len) = self.registry.lookup_string(b"");
@@ -23085,6 +23979,32 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::End);
     self.block_depth -= 1;
     Ok(())
+  }
+
+  fn emit_format_buf_list_to_str(&mut self, buf_list_local: u32) -> Result<u32, PerceusCodegenError> {
+    let len_loc = self.alloc_local(ValType::I32);
+    let out = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(buf_list_local));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len_loc));
+    self.emit(Instruction::LocalGet(buf_list_local));
+    self.emit(Instruction::Call(FN_RC_DROP));
+    let (p_addr, p_len) = self.registry.lookup_string(b"(&buf-list count=");
+    self.emit(Instruction::I32Const(p_addr));
+    self.emit(Instruction::I32Const(p_len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::LocalGet(len_loc));
+    self.emit(Instruction::F64ConvertI32U);
+    self.emit(Instruction::Call(FN_F64_TO_STR));
+    self.emit(Instruction::Call(FN_STR_CONCAT));
+    let (s_addr, s_len) = self.registry.lookup_string(b")");
+    self.emit(Instruction::I32Const(s_addr));
+    self.emit(Instruction::I32Const(s_len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::Call(FN_STR_CONCAT));
+    self.emit(Instruction::LocalSet(out));
+    Ok(out)
   }
 
   fn emit_format_buffer_to_str(&mut self, buf_local: u32) -> Result<u32, PerceusCodegenError> {
@@ -25503,7 +26423,7 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
-  fn emit_alloc_list_of_len(&mut self, len_local: u32, desc_id: i32) -> u32 {
+  pub(crate) fn emit_alloc_list_of_len(&mut self, len_local: u32, desc_id: i32) -> u32 {
     self.emit(Instruction::LocalGet(len_local));
     self.emit(Instruction::I32Const((i32::MAX - 16) >> 3));
     self.emit(Instruction::I32GtU);
@@ -26947,8 +27867,8 @@ impl<'a> FnCodegen<'a> {
       CalcitTypeAnnotation::BufList => "buf-list",
       CalcitTypeAnnotation::Ref(_, _) => "ref",
       CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn",
-      CalcitTypeAnnotation::Any => "any",
-      CalcitTypeAnnotation::DynTrait(_) => "dyn",
+      CalcitTypeAnnotation::Any => "any-box",
+      CalcitTypeAnnotation::DynTrait(_) => "dyn-trait",
       other => {
         if extract_list_elem_type(other).is_some() {
           "list"
@@ -26957,7 +27877,7 @@ impl<'a> FnCodegen<'a> {
         } else if extract_map_kv_types(other).is_some() {
           "map"
         } else if matches!(other, CalcitTypeAnnotation::Tuple(_)) {
-          "tuple"
+          "list"
         } else if self.registry.resolve_struct_template(None, other).is_some() {
           "struct"
         } else if self.registry.resolve_enum_template(None, other).is_some() || is_anonymous_enum_type_or_def(None, other) {
@@ -27144,6 +28064,49 @@ impl<'a> FnCodegen<'a> {
     self.emit_expr(prec_expr)?;
     let prec_f = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalSet(prec_f));
+
+    if let Some(fixed_idx) = self.codecs.number_format_fixed_idx {
+      self.emit(Instruction::LocalGet(prec_f));
+      self.emit(Instruction::LocalGet(prec_f));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Eq);
+      self.emit(Instruction::LocalGet(prec_f));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Ge);
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalGet(prec_f));
+      self.emit(Instruction::F64Const(Ieee64::from(100.0)));
+      self.emit(Instruction::F64Le);
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      let prec = self.alloc_local(ValType::I32);
+      let len = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(prec_f));
+      self.emit(Instruction::I32TruncF64U);
+      self.emit(Instruction::LocalSet(prec));
+      self.emit(Instruction::LocalGet(val_f));
+      self.emit(Instruction::LocalGet(prec));
+      self.emit(Instruction::I32Const(crate::number_format::NUMBER_SCRATCH));
+      self.emit_raw(Instruction::Call(fixed_idx));
+      self.emit(Instruction::LocalTee(len));
+      self.emit(Instruction::I32Const(crate::number_format::NUMBER_SCRATCH_LIMIT));
+      self.emit(Instruction::I32GtU);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::I32Const(crate::number_format::NUMBER_SCRATCH));
+      self.emit(Instruction::LocalGet(len));
+      self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+      return Ok(());
+    }
 
     self.emit(Instruction::LocalGet(prec_f));
     self.emit(Instruction::LocalGet(prec_f));
@@ -30097,7 +31060,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(elem_tmp));
         self.emit(Instruction::Call(FN_RC_DUP));
       }
-      let item_str = self.emit_local_to_str(elem_tmp, elem_ty.as_ref(), false, false)?;
+      let item_str = self.emit_local_to_str(elem_tmp, elem_ty.as_ref(), true, true)?;
       self.emit(Instruction::LocalGet(acc));
       self.emit(Instruction::LocalGet(item_str));
       self.emit(Instruction::Call(FN_STR_CONCAT));
@@ -32775,6 +33738,36 @@ impl<'a> FnCodegen<'a> {
     let in_k_heap = classify_ownership(in_k_ty.as_ref()).is_heap_managed() && in_k_vt == ValType::I32;
     let in_v_heap = classify_ownership(in_v_ty.as_ref()).is_heap_managed() && in_v_vt == ValType::I32;
 
+    if matches!(fn_sig.return_type.as_ref(), CalcitTypeAnnotation::Never) {
+      self.emit_expr(map_expr)?;
+      let map_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(map_tmp));
+      self.emit_expr(fn_expr)?;
+      let cb_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(cb_tmp));
+      self.emit(Instruction::LocalGet(map_tmp));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      if !map_expr.borrowed {
+        self.emit(Instruction::LocalGet(map_tmp));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      if !fn_expr.borrowed {
+        self.emit(Instruction::LocalGet(cb_tmp));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      let zero = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(zero));
+      let out = self.emit_alloc_map_of_len(zero, DESC_MAP_SS);
+      self.emit(Instruction::LocalGet(out));
+      return Ok(());
+    }
+
     let decision_layout = self.resolve_enum_layout(None, fn_sig.return_type.as_ref(), None)?;
     let keep_idx = decision_layout
       .resolve_variant_index(&EdnTag::new("keep"), None)
@@ -34033,7 +35026,12 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
-  fn emit_enum_contains(&mut self, receiver: &PerceusExpr, key_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+  fn emit_enum_contains(
+    &mut self,
+    receiver: &PerceusExpr,
+    key_expr: &PerceusExpr,
+    require_integer: bool,
+  ) -> Result<(), PerceusCodegenError> {
     let recv_eff = self.effective_type(receiver);
     let key_eff = self.effective_type(key_expr);
     let key_vt = wasm_val_type(key_eff.as_ref());
@@ -34094,6 +35092,14 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::F64ConvertI32U);
     self.emit(Instruction::F64Lt);
     self.emit(Instruction::I32And);
+
+    if require_integer {
+      self.emit(Instruction::LocalGet(k_tmp));
+      self.emit(Instruction::LocalGet(k_tmp));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Eq);
+      self.emit(Instruction::I32And);
+    }
     Ok(())
   }
 
