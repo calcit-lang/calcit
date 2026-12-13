@@ -342,3 +342,73 @@ fn literal_match_in_loop_with_empty_accumulator_passes_check_only_and_typed_ir_s
   assert_eq!(ir_doc["data"]["core_lint"]["verified"], true);
   assert_eq!(ir_doc["data"]["core_lint"]["error_count"], 0);
 }
+
+#[test]
+fn literal_match_preserves_expected_enum_type_for_zero_payload_variants() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot = write_snapshot(
+    root.path(),
+    r#"        'Status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:ok) (:err)
+          :examples $ []
+          :schema $ quote EnumDef
+        'to-status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-status (tag)
+            match tag
+              :a :ok
+              _ :err
+          :examples $ []
+          :schema $ quote $ Fn Tag (-> Status)
+        'describe-status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe-status (s)
+            match s
+              (:ok) |ok
+              (:err) |err
+          :examples $ []
+          :schema $ quote $ Fn Status (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                a $ to-status :a
+                b $ to-status :other
+              assert= a $ Status :ok
+              assert= b $ Status :err
+              assert= (describe-status a) |ok
+              assert= (describe-status b) |err
+              str (describe-status a) |: (describe-status b)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)"#,
+  );
+
+  let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
+  let check_stdout = String::from_utf8_lossy(&check.stdout);
+  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  assert!(
+    check.status.success(),
+    "expected --check-only to pass for zero-payload enum variants in literal match:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+  );
+
+  let typed_ir = run_calcit(
+    root.path(),
+    &snapshot,
+    &["analyze", "typed-ir", "--ns", "demo.main", "--strict", "--format", "json"],
+  );
+  let ir_stdout = String::from_utf8_lossy(&typed_ir.stdout);
+  let ir_stderr = String::from_utf8_lossy(&typed_ir.stderr);
+  assert!(
+    typed_ir.status.success(),
+    "expected analyze typed-ir --strict to pass for zero-payload enum variants in literal match:\nstdout:\n{ir_stdout}\nstderr:\n{ir_stderr}"
+  );
+  let ir_doc: serde_json::Value = serde_json::from_str(ir_stdout.trim()).expect("single JSON report");
+  assert_eq!(ir_doc["data"]["portable_ready"], true);
+  assert_eq!(ir_doc["data"]["core_lint"]["verified"], true);
+  assert_eq!(ir_doc["data"]["core_lint"]["error_count"], 0);
+
+  let run = run_calcit(root.path(), &snapshot, &[]);
+  let run_stdout = String::from_utf8_lossy(&run.stdout);
+  let run_stderr = String::from_utf8_lossy(&run.stderr);
+  assert!(
+    run.status.success(),
+    "expected runtime execution to construct Status enum values:\nstdout:\n{run_stdout}\nstderr:\n{run_stderr}"
+  );
+}

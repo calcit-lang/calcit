@@ -906,8 +906,7 @@ pub(super) fn try_lower_literal_match(
     );
   }
   let lowered = generated_let(value_sym, args[0].to_owned(), chain, file_ns);
-  // The lowered form stands for the match, so its branches take the same expected type.
-  let _tail = tail_context::TailScope::forward();
+  // `phase.process()` forwards the current expected-type offer to the lowered form in Check mode.
   let processed = phase.process(
     &lowered,
     PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
@@ -1149,7 +1148,6 @@ pub(super) fn try_lower_data_view_match(
     note_legacy_migration_core_call(calcit::CORE_NS, "data-view", derive_list_call_expr_location(call), file_ns);
   }
   let lowered = generated_let(value_sym, call[1].to_owned(), chain, file_ns);
-  let _tail = tail_context::TailScope::forward();
   Ok(Some(phase.process(
     &lowered,
     PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
