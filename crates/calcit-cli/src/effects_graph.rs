@@ -2866,6 +2866,7 @@ mod tests {
 
   #[test]
   fn fixture_reports_declared_effects_and_unknown_targets() {
+    let _global_guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let _guard = calcit_core::program::lock_program_test_state();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../calcit/test-effects-graph.cirru");
     let content = std::fs::read_to_string(&path).expect("read effects-graph fixture");
@@ -2983,6 +2984,7 @@ mod tests {
 
   #[test]
   fn expand_store_schema_when_msg_buffer_available() {
+    let _global_guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let _guard = calcit_core::program::lock_program_test_state();
     let path = std::path::Path::new("/Users/jon.chen/repo/termina/msg-buffer/calcit.cirru");
     if !path.exists() {

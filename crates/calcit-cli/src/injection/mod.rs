@@ -3492,6 +3492,7 @@ mod async_callback_tests {
     use calcit_core::program::{PROGRAM_CODE_DATA, ProgramDefEntry, ProgramFileData, lock_program_test_state};
     use cirru_edn::EdnTag;
 
+    let _global_guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let _guard = lock_program_test_state();
     let result_prototype = CalcitStructValue {
       struct_ref: Arc::new(CalcitStructDef {

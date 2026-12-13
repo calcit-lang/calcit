@@ -1360,12 +1360,32 @@ export let _SHA__$M_ = (...xs: CalcitValue[]): CalcitValue => {
 };
 
 let idCounter = 0;
+const defaultIdCharset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-export let generate_id_$x_ = (): string => {
-  // TODO use nanoid.. this code is wrong
-  idCounter = idCounter + 1;
-  let time = Date.now();
-  return `gen_id_${idCounter}_${time}`;
+export let generate_id_$x_ = (size?: number, charset?: string): string => {
+  if (size === undefined) {
+    idCounter = idCounter + 1;
+    let time = Date.now();
+    return `gen_id_${idCounter}_${time}`;
+  }
+  if (typeof size !== "number" || !Number.isFinite(size) || !Number.isInteger(size) || size < 0) {
+    throw new TypeError(`generate-id! expected a non-negative integer size, got ${size}`);
+  }
+  const sourceCharset = charset === undefined ? defaultIdCharset : charset;
+  if (typeof sourceCharset !== "string") {
+    throw new TypeError(`generate-id! expected a string for charset, got ${typeof sourceCharset}`);
+  }
+  const chars = Array.from(sourceCharset);
+  if (chars.length === 0) {
+    throw new Error("generate-id! charset cannot be empty");
+  }
+  let out = "";
+  for (let i = 0; i < size; i++) {
+    idCounter = (idCounter + 1) >>> 0;
+    const idx = Math.floor(Math.random() * chars.length);
+    out += chars[idx];
+  }
+  return out;
 };
 
 export let _$n_display_stack = (): void => {

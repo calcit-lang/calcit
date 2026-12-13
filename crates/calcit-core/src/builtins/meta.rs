@@ -202,8 +202,47 @@ pub fn js_gensym(name: &str) -> String {
   chunk
 }
 
-/// TODO, move to registered functions
+const DEFAULT_ID_CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const MAX_GENERATE_ID_SIZE: usize = 65_536;
+static CUSTOM_ID_COUNTER: atomic::AtomicU64 = atomic::AtomicU64::new(1);
+
+fn generate_id_with_charset(size: usize, charset: &str) -> Result<Arc<str>, CalcitErr> {
+  if size > MAX_GENERATE_ID_SIZE {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Type,
+      format!("generate-id! size {size} exceeds maximum supported length {MAX_GENERATE_ID_SIZE}"),
+    ));
+  }
+  let chars: Vec<char> = charset.chars().collect();
+  if chars.is_empty() {
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, "generate-id! charset cannot be empty"));
+  }
+  let mut out = String::with_capacity(size);
+  let mut state = CUSTOM_ID_COUNTER
+    .fetch_add(1, atomic::Ordering::Relaxed)
+    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+  for _ in 0..size {
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let idx = (z as usize) % chars.len();
+    out.push(chars[idx]);
+  }
+  Ok(out.into())
+}
+
+/// Generate a unique identifier string; optional `(size)` and `(size charset)` arguments
+/// align with the JS Typed-IR runtime contract (#3180).
 pub fn generate_id(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() > 2 {
+    return CalcitErr::err_nodes(
+      CalcitErrKind::Arity,
+      "generate-id! expected 0 to 2 arguments (size, charset), but received:",
+      xs,
+    );
+  }
   let size = match xs.first() {
     Some(Calcit::Number(n)) => match f64_to_usize(*n) {
       Ok(size) => Some(size),
@@ -215,19 +254,17 @@ pub fn generate_id(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
         format!("generate-id! expected a number for size, but received: {a}"),
       );
     }
-    None => None, // nanoid defaults to 21
+    None => None,
   };
 
   match (size, xs.get(1)) {
     (None, None) => Ok(Calcit::Str(gen_core_id())),
-    (Some(_n), None) => Ok(Calcit::Str(gen_core_id())),
-    (Some(_n), Some(Calcit::Str(s))) => {
-      let mut charset: Vec<char> = Vec::with_capacity(s.len());
-      for c in s.chars() {
-        charset.push(c);
-      }
-      Ok(Calcit::Str(gen_core_id()))
-    }
+    (Some(n), None) => Ok(Calcit::Str(generate_id_with_charset(n, DEFAULT_ID_CHARSET)?)),
+    (Some(n), Some(Calcit::Str(s))) => Ok(Calcit::Str(generate_id_with_charset(n, s)?)),
+    (Some(_), Some(other)) => CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("generate-id! expected a string for charset, but received: {other}"),
+    ),
     (a, b) => CalcitErr::err_str(
       CalcitErrKind::Arity,
       format!("generate-id! expected a number for size or a string for charset, but received: {a:?} {b:?}"),
@@ -3731,5 +3768,41 @@ mod tests {
       assert_eq!(type_err.kind, CalcitErrKind::Type);
       assert!(type_err.msg.contains("&buffer:count expected a Buffer"));
     }
+  }
+
+  #[test]
+  fn generate_id_honors_size_charset_and_validates_bounds() {
+    let default_a = generate_id(&[]).expect("0-arg generate-id!");
+    let default_b = generate_id(&[]).expect("0-arg generate-id! second call");
+    assert_ne!(default_a, default_b);
+
+    let Calcit::Str(sized) = generate_id(&[Calcit::Number(8.0)]).expect("1-arg generate-id!") else {
+      panic!("expected string");
+    };
+    assert_eq!(sized.chars().count(), 8);
+
+    let Calcit::Str(custom) = generate_id(&[Calcit::Number(12.0), Calcit::new_str("ab")]).expect("2-arg generate-id!") else {
+      panic!("expected string");
+    };
+    assert_eq!(custom.chars().count(), 12);
+    assert!(custom.chars().all(|c| c == 'a' || c == 'b'), "got {custom}");
+
+    let Calcit::Str(empty_len) = generate_id(&[Calcit::Number(0.0), Calcit::new_str("ab")]).expect("0-length generate-id!") else {
+      panic!("expected string");
+    };
+    assert!(empty_len.is_empty());
+
+    let empty_charset = generate_id(&[Calcit::Number(4.0), Calcit::new_str("")]).expect_err("empty charset must fail");
+    assert_eq!(empty_charset.kind, CalcitErrKind::Type);
+    assert!(empty_charset.msg.contains("charset cannot be empty"));
+
+    let bad_charset = generate_id(&[Calcit::Number(4.0), Calcit::Number(1.0)]).expect_err("non-string charset must fail");
+    assert_eq!(bad_charset.kind, CalcitErrKind::Type);
+
+    let neg_size = generate_id(&[Calcit::Number(-1.0)]).expect_err("negative size must fail");
+    assert_eq!(neg_size.kind, CalcitErrKind::Type);
+
+    let too_many = generate_id(&[Calcit::Number(4.0), Calcit::new_str("ab"), Calcit::Number(1.0)]).expect_err("3 args must fail");
+    assert_eq!(too_many.kind, CalcitErrKind::Arity);
   }
 }

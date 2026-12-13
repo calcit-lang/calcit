@@ -5754,6 +5754,30 @@
                 assert= true $ .err? $ &edn:parse-pure "|[]\t1"
                 assert= true $ .err? $ edn:parse "|[]\t1"
               :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |stage22-edn-value-nested-roundtrip-and-errors
+              :code $ quote $ let
+                  nested $ EdnValue :map $ {}
+                      EdnValue :tag |meta
+                      EdnValue :map $ {}
+                          EdnValue :tag |kind
+                          EdnValue :tag |nested
+                        (EdnValue :tag |count) (EdnValue :number 3)
+                    (EdnValue :tag |items)
+                      EdnValue :list $ []
+                        EdnValue :string |alpha
+                        EdnValue :bool true
+                        EdnValue :nil
+                    (EdnValue :tag |labels)
+                      EdnValue :set $ #{} (EdnValue :tag |v1) (EdnValue :symbol |s1)
+                assert-type nested EdnValue
+                assert= (Result :ok nested)
+                  edn:parse $ .to-edn nested
+                assert= (Result :ok nested)
+                  edn:parse $ edn:format nested
+                assert= true $ .err? $ edn:parse "|{} :odd"
+                assert= true $ .err? $ edn:parse "|do 1e500"
+              :tags $ #{} :core :stage22 :unit
         'EdnValueOps $ %{} 'CodeEntry
           :doc "|Internal method contract for closed EdnValue formatting."
           :code $ quote $ deftrait EdnValueOps
@@ -6159,6 +6183,26 @@
                   json:parse "|[-0.25, 1e-5, 1e6]"
                 assert= true $ .err? $ json:parse |1e400
               :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |stage22-json-value-nested-roundtrip-and-errors
+              :code $ quote $ let
+                  nested $ JsonValue :object $ {}
+                    |meta $ JsonValue :object $ {}
+                      |kind $ JsonValue :string |nested
+                      |count $ JsonValue :number 3
+                    |items $ JsonValue :array $ []
+                      JsonValue :string |alpha
+                      JsonValue :bool true
+                      JsonValue :null
+                    |empty $ JsonValue :array $ []
+                assert-type nested JsonValue
+                assert= (Result :ok nested)
+                  json:parse $ .to-json nested
+                assert= (Result :ok nested)
+                  json:parse $ .to-json-pretty nested
+                assert= true $ .err? $ json:parse "|{\"unterminated\":"
+                assert= true $ .err? $ json:parse "|[1, 2,]"
+              :tags $ #{} :core :stage22 :unit
         'JsonValueOps $ %{} 'CodeEntry
           :doc "|Internal method contract for closed JsonValue formatting."
           :code $ quote $ deftrait JsonValueOps
@@ -8845,6 +8889,38 @@
                 assert-type decoded-set $ Set Tag
                 assert= true $ identical? original-set decoded-set
               :tags $ #{} :core :types :unit
+            %{} 'TestEntry
+              :name |stage22-closed-nested-struct-enum-option-list-map
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :nested
+                  entry-some $ MapEntry :key |present :value (Some meta)
+                  entry-none $ MapEntry :key |absent :value None
+                  ok-res $ Result :ok meta
+                  err-res $ Result :err |boom
+                  rows $ [] meta (RuntimeMapMeta :kind :leaf)
+                  nested-map $ {}
+                    |a $ [] 1 2
+                    |b $ [] 3
+                assert= meta $ decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
+                assert= entry-some $ decode-map-as
+                  encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
+                  MapEntry String (Option RuntimeMapMeta)
+                assert= entry-none $ decode-map-as
+                  encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
+                  MapEntry String (Option RuntimeMapMeta)
+                assert= ok-res $ decode-map-as
+                  encode-map-as ok-res $ Result RuntimeMapMeta String
+                  Result RuntimeMapMeta String
+                assert= err-res $ decode-map-as
+                  encode-map-as err-res $ Result RuntimeMapMeta String
+                  Result RuntimeMapMeta String
+                assert= rows $ decode-map-as
+                  encode-map-as rows $ List RuntimeMapMeta
+                  List RuntimeMapMeta
+                assert= nested-map $ decode-map-as
+                  encode-map-as nested-map $ Map String (List Number)
+                  Map String (List Number)
+              :tags $ #{} :core :stage22 :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
           :examples $ []
@@ -10130,6 +10206,40 @@
                   assert= present $ decode-map-as direct-parsed $ MapEntry String (Option Number)
                   assert= "|[\"ok\",{\"key\":\"ok\",\"value\":7}]" json-ok
               :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |stage22-closed-nested-shapes-roundtrip
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :nested
+                  entry-some $ MapEntry :key |item :value (Some meta)
+                  entry-none $ MapEntry :key |empty :value None
+                  ok-res $ Result :ok entry-some
+                  err-res $ Result :err |failed
+                  nested-map $ {}
+                    |first $ [] meta
+                    |second $ [] (RuntimeMapMeta :kind :leaf)
+                assert= (Result :ok meta)
+                  try-decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
+                assert= (Result :ok entry-some)
+                  try-decode-map-as
+                    encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
+                    MapEntry String (Option RuntimeMapMeta)
+                assert= (Result :ok entry-none)
+                  try-decode-map-as
+                    encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
+                    MapEntry String (Option RuntimeMapMeta)
+                assert= (Result :ok ok-res)
+                  try-decode-map-as
+                    encode-map-as ok-res $ Result (MapEntry String (Option RuntimeMapMeta)) String
+                    Result (MapEntry String (Option RuntimeMapMeta)) String
+                assert= (Result :ok err-res)
+                  try-decode-map-as
+                    encode-map-as err-res $ Result (MapEntry String (Option RuntimeMapMeta)) String
+                    Result (MapEntry String (Option RuntimeMapMeta)) String
+                assert= (Result :ok nested-map)
+                  try-decode-map-as
+                    encode-map-as nested-map $ Map String (List RuntimeMapMeta)
+                    Map String (List RuntimeMapMeta)
+              :tags $ #{} :core :stage22 :unit
         'ends-with? $ %{} 'CodeEntry
           :doc "|internal function for checking string suffix\nSyntax: (ends-with? s suffix)\nParams: s (string), suffix (string)\nReturns: boolean\nReturns true if string ends with suffix"
           :code $ quote &runtime-implementation
@@ -11345,7 +11455,7 @@
                 assert= |assets/data.cirru $ :value $ fs:path |assets/data.cirru
               :tags $ #{} :core :unit
         'generate-id! $ %{} 'CodeEntry
-          :doc "|internal function for generating unique IDs\nSyntax: (generate-id!)\nParams: none\nReturns: unique string ID\nGenerates a unique identifier string for runtime use"
+          :doc "|Generate a unique identifier string.\nSyntax: (generate-id!), (generate-id! size), or (generate-id! size charset)\nParams: size (optional non-negative integer), charset (optional non-empty string)\nReturns: unique string ID"
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Number String (-> String)
@@ -16655,6 +16765,35 @@
                       assert= true $ identical? original decoded
                   (:err msg) (raise msg)
               :tags $ #{} :core :types :unit
+            %{} 'TestEntry
+              :name |stage22-closed-roundtrip-and-error-branches
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :nested
+                  entry-some $ MapEntry :key |k :value (Some meta)
+                  entry-none $ MapEntry :key |k :value None
+                  empty-tag-map $ dissoc ({} (:kind :ok)) :kind
+                  wrong-field-type $ {} (:kind 123)
+                  extra-field $ {} (:kind :ok) (:extra :bad)
+                assert= (Result :ok meta)
+                  try-decode-map-as (encode-map-as meta RuntimeMapMeta) RuntimeMapMeta
+                assert= (Result :ok entry-some)
+                  try-decode-map-as
+                    encode-map-as entry-some $ MapEntry String (Option RuntimeMapMeta)
+                    MapEntry String (Option RuntimeMapMeta)
+                assert= (Result :ok entry-none)
+                  try-decode-map-as
+                    encode-map-as entry-none $ MapEntry String (Option RuntimeMapMeta)
+                    MapEntry String (Option RuntimeMapMeta)
+                assert= true $ .err? $ try-decode-map-as |bad Number
+                match
+                  try-decode-map-as ([] ([] |bad)) (List (List Number))
+                  (:err msg) (assert= true $ .includes? msg |[0][0])
+                  (:ok _) (raise "|expected nested list mismatch")
+                assert= true $ .err? $ try-decode-map-as ({} (|k |bad)) (Map String Number)
+                assert= true $ .err? $ try-decode-map-as empty-tag-map RuntimeMapMeta
+                assert= true $ .err? $ try-decode-map-as wrong-field-type RuntimeMapMeta
+                assert= true $ .err? $ try-decode-map-as extra-field RuntimeMapMeta
+              :tags $ #{} :core :stage22 :unit
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
