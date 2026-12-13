@@ -2163,70 +2163,6 @@ try {
       assert.doesNotMatch(truthinessCode, /_calcit_truthy/, "conditional lowering must not require a new runtime export");
       assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);
 
-      // Replay the pure WASM-compatible strict-Bool contracts + runtime error propagation traps.
-      const truthinessWasmTests = truthinessTests.filter(test => [
-        "typed-bool-conditions-preserve-both-branches",
-        "nested-expression-and-tail-conditions",
-        "narrows-non-nil-and-bool-predicates",
-        "evaluates-bool-disjunction",
-        "evaluates-bool-conjunction",
-      ].includes(test.name));
-      assert.equal(truthinessWasmTests.length, 5);
-      // Preserve the stored error expressions, but leave the native/JS try handler
-      // outside the WASM boundary: raise must propagate as a real runtime trap.
-      const truthinessErrorTest = truthinessTests.find(test => test.name === "condition-and-selected-branch-errors-propagate");
-      assert.ok(truthinessErrorTest);
-      assert.equal(truthinessErrorTest.code[0], "do");
-      assert.equal(truthinessErrorTest.code.length, 4);
-      const truthinessTraps = ["condition", "then", "else"].map((name, index) => {
-        const assertion = truthinessErrorTest.code[index + 1];
-        assert.equal(assertion[0], "assert=");
-        assert.equal(assertion[1], `|${name}-failure`);
-        assert.equal(assertion[2][0], "try");
-        const expression = assertion[2][1];
-        assert.equal(expression[0], "if");
-        assert.equal(expression.length, 4);
-        assert.deepEqual(expression[index + 1], ["raise", `|${name}-failure`]);
-        return { name: `trap-${name}`, expression };
-      });
-      const truthinessWasmSnapshot = join(project, "truthiness-wasm.cirru");
-      await copyFile(truthinessCore, truthinessWasmSnapshot);
-      const truthinessWasmRun = (...args) => execFileSync(binary, [truthinessWasmSnapshot, ...args], options);
-      const truthinessWasmOperations = [
-        ["edit", "add-ns", "calcit.core-truthiness-wasm"],
-        ["edit", "def", "calcit.core-truthiness-wasm/run-tests", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defwasm-export", "run-tests", [], ...truthinessWasmTests.map(test => test.code), "&unit"])],
-        ["edit", "schema", "calcit.core-truthiness-wasm/run-tests", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Unit) (:open :reflect)"],
-        ...truthinessTraps.flatMap(({ name, expression }) => [
-          ["edit", "def", `calcit.core-truthiness-wasm/${name}`, "--input-format", "json-ast", "--code",
-            JSON.stringify(["defwasm-export", name, [], expression])],
-          ["edit", "schema", `calcit.core-truthiness-wasm/${name}`, "--input-format", "cirru", "--code",
-            "quote $ Fn (-> String)"],
-        ]),
-      ];
-      const truthinessWasmRevision = JSON.parse(truthinessWasmRun("query", "config", "--format", "json")).revision;
-      const truthinessWasmTransaction = ["edit", "transaction", "--code", JSON.stringify(truthinessWasmOperations),
-        "--expect-revision", truthinessWasmRevision, "--format", "json"];
-      truthinessWasmRun(...truthinessWasmTransaction, "--dry-run");
-      truthinessWasmRun(...truthinessWasmTransaction);
-      const truthinessWasmOutput = join(project, "truthiness-wasm");
-      // Open (:open :reflect) dynamic truthiness replay targets legacy WASM; Perceus enforces Static Core.
-      execFileSync(binary, ["wasm", "--legacy-wasm", truthinessWasmSnapshot, "--init-fn", "calcit.core-truthiness-wasm/run-tests",
-        "--reload-fn", "calcit.core-truthiness-wasm/run-tests", "--emit-path", truthinessWasmOutput], options);
-      const truthinessWasmModule = new WebAssembly.Module(await readFile(join(truthinessWasmOutput, "program.wasm")));
-      const truthinessWasmImports = {};
-      for (const { module, name, kind } of WebAssembly.Module.imports(truthinessWasmModule)) {
-        assert.equal(kind, "function");
-        (truthinessWasmImports[module] ??= {})[name] = () => { throw new Error(`unexpected truthiness host call: ${module}/${name}`); };
-      }
-      new WebAssembly.Instance(truthinessWasmModule, truthinessWasmImports).exports["run-tests"]();
-      for (const { name } of truthinessTraps) {
-        assert.throws(() => new WebAssembly.Instance(truthinessWasmModule, truthinessWasmImports).exports[name](),
-          WebAssembly.RuntimeError, `${name}: the original condition or selected branch error must trap`);
-      }
-      assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);
-
       // Verify single-evaluation condition semantics and branch selection with Bool conditions across backends,
       // and confirm Number conditions fail preprocessing with E_CONSTANT_TRUTHY_CONDITION (#2881).
       const effectsSnapshot = join(project, "truthiness-effects.cirru");
@@ -3378,12 +3314,6 @@ try {
       assert.equal(openRefJs.status, 1, "Typed Core IR JS rejects open Ref Dynamic alias test");
       assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
       setBody([["try-decode-map-as", "nil", ["::", "'Ref", "'Number"]]]);
-      const refWasmOutput = join(project, "ref-decode-wasm");
-      const refWasm = spawnSync(binary, [snapshot, "wasm", "--legacy-wasm", "--emit-path", refWasmOutput], options);
-      if (refWasm.error) throw refWasm.error;
-      assert.notEqual(refWasm.status, 0, `${refWasm.stdout}\n${refWasm.stderr}`);
-      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /E_WASM_EDN_SHAPE: Ref\(\d+\) is not yet supported by the typed map decoder/);
-      await assert.rejects(readFile(join(refWasmOutput, "program.wasm")), { code: "ENOENT" });
       // Perceus WASM supports static typed validation of `try-decode-map-as` into `Ref<T>`.
       const refPerceusOutput = join(project, "ref-decode-perceus-wasm");
       const refPerceus = spawnSync(binary, [snapshot, "wasm", "--emit-path", refPerceusOutput], options);
@@ -4198,107 +4128,12 @@ try {
       if (half === 0) return;
       setBody(nominalTests.map(test => test.code));
 
-      // Raw WASM exports let the host supply malformed pointers despite source
-      // schemas. Keep ordinary method calls and probe the allocation boundary.
-      for (const [name, parameters, body, schema] of [
-        ["make-state", [], ["WriteState", ":count", "1", ":label", "|kept"], "quote $ Fn (-> WriteState)"],
-        ["make-list", ["layout"], ["[]", "layout", "9"], "quote $ Fn Number (-> $ List Number)"],
-        ["raw-write", ["receiver"], ["receiver", ".assoc", ":count", "2"], "quote $ Fn WriteState (-> WriteState)"],
-      ]) {
-        run("edit", "def", `calcit.assert-evidence/${name}`, "--input-format", "json-ast", "--code",
-          JSON.stringify(["defwasm-export", name, parameters, body]));
-        run("edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", schema);
-      }
-      // Legacy bump-allocator Scratch-backed Struct layout and header-guard checks.
-      run("wasm", "--legacy-wasm", "--emit-path", nominalWasmOutput);
-      const guardedModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
-      const forgedInstance = new WebAssembly.Instance(guardedModule, imports);
-      const forgedState = forgedInstance.exports["make-state"]();
-      const forgedMemory = new DataView(forgedInstance.exports.memory.buffer);
-      const forgedList = forgedInstance.exports["make-list"](forgedMemory.getUint32(forgedState + 4, true));
-      assert.throws(() => forgedInstance.exports["raw-write"](forgedList), WebAssembly.RuntimeError,
-        "a List must not become a Struct");
-      const forgedKindList = forgedInstance.exports["make-list"](0);
-      forgedMemory.setUint32(forgedKindList, forgedMemory.getUint32(forgedState, true), true);
-      forgedMemory.setUint32(forgedKindList + 4, forgedMemory.getUint32(forgedState + 4, true), true);
-      assert.throws(() => forgedInstance.exports["raw-write"](forgedKindList), WebAssembly.RuntimeError,
-        "a List carrying matching Struct count and layout_id must still fail allocation-kind validation");
-      const controlInstance = new WebAssembly.Instance(guardedModule, imports);
-      const controlOriginal = controlInstance.exports["make-state"]();
-      const controlHeapAfterMake = controlInstance.exports.__heap_ptr.value;
-      assert.ok(controlHeapAfterMake > controlOriginal, "make-state must allocate a Scratch-backed Struct");
-      const controlUpdated = controlInstance.exports["raw-write"](controlOriginal);
-      assert.notEqual(controlUpdated, controlOriginal, "valid WriteState update allocates a fresh Struct");
-      assert.ok(
-        controlInstance.exports.__heap_ptr.value > controlHeapAfterMake,
-        "valid WriteState update advances __heap_ptr past controlHeapAfterMake",
-      );
-      assert.equal(new DataView(controlInstance.exports.memory.buffer).getFloat64(controlUpdated + 8, true), 2);
-      for (const count of [-1, 0, 1, 3]) {
-        const instance = new WebAssembly.Instance(guardedModule, imports);
-        const original = instance.exports["make-state"]();
-        const heapAfterMake = instance.exports.__heap_ptr.value;
-        assert.ok(heapAfterMake > original, "make-state must allocate in Scratch before raw-write");
-        const memory = new DataView(instance.exports.memory.buffer);
-        memory.setUint32(original, count, true);
-        assert.throws(() => instance.exports["raw-write"](original), WebAssembly.RuntimeError, `wrong count: ${count}`);
-        assert.equal(memory.getFloat64(original + 8, true), 1, "rejected updates preserve the source field");
-        assert.equal(
-          instance.exports.__heap_ptr.value,
-          heapAfterMake,
-          "rejected updates must not advance __heap_ptr past make-state",
-        );
-        assert.equal(
-          instance.exports["make-state"](),
-          heapAfterMake + 8,
-          "next allocation starts at heapAfterMake + 8 without clobbering the live receiver",
-        );
-      }
-      for (const malformed of ["magic", "fractional", "unaligned", "outside", "nan", "negative"]) {
-        const instance = new WebAssembly.Instance(guardedModule, imports);
-        const original = instance.exports["make-state"]();
-        const memory = new DataView(instance.exports.memory.buffer);
-        if (malformed === "magic") memory.setUint32(original - 8, 0, true);
-        const receiver = malformed === "fractional" ? original + 0.5
-          : malformed === "unaligned" ? original + 1
-          : malformed === "outside" ? memory.byteLength
-          : malformed === "nan" ? NaN
-          : malformed === "negative" ? -1 : original;
-        assert.throws(() => instance.exports["raw-write"](receiver), WebAssembly.RuntimeError, malformed);
-      }
-      for (const offset of [8, 16]) {
-        const instance = new WebAssembly.Instance(guardedModule, imports);
-        const original = instance.exports["make-state"]();
-        const heapAfterMake = instance.exports.__heap_ptr.value;
-        assert.ok(heapAfterMake > original, "make-state must allocate in Scratch before raw-write");
-        const memory = new DataView(instance.exports.memory.buffer);
-        const magic = memory.getUint32(original - 8, true);
-        const kind = memory.getUint32(original - 4, true);
-        const layout = memory.getUint32(original + 4, true);
-        const receiver = original + offset;
-        memory.setUint32(receiver - 8, magic, true);
-        memory.setUint32(receiver - 4, kind, true);
-        memory.setUint32(receiver, 2, true);
-        memory.setUint32(receiver + 4, layout, true);
-        assert.throws(() => instance.exports["raw-write"](receiver), WebAssembly.RuntimeError,
-          "a forged prefix or copy span beyond the allocated heap must trap");
-        assert.equal(
-          instance.exports.__heap_ptr.value,
-          heapAfterMake,
-          "heap-span rejection must not advance __heap_ptr past make-state",
-        );
-        assert.equal(
-          instance.exports["make-state"](),
-          heapAfterMake + 8,
-          "next allocation starts at heapAfterMake + 8 after heap-span rejection",
-        );
-      }
-
-      // Low-level stale metadata must trap instead of overwriting another field.
+      // Low-level stale metadata is rejected statically by Typed Core IR lint before WASM emission.
       setBody([["&struct:assoc-at", ["WriteState", ":count", "1", ":label", "|kept"], "1", ":count", "2"]]);
-      run("wasm", "--legacy-wasm", "--emit-path", nominalWasmOutput);
-      const staleModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
-      assert.throws(() => new WebAssembly.Instance(staleModule, imports).exports["run-tests"](), WebAssembly.RuntimeError);
+      const staleWasm = spawnSync(binary, [snapshot, "wasm", "--emit-path", nominalWasmOutput], options);
+      if (staleWasm.error) throw staleWasm.error;
+      assert.notEqual(staleWasm.status, 0, `${staleWasm.stdout}\n${staleWasm.stderr}`);
+      assert.match(`${staleWasm.stdout}\n${staleWasm.stderr}`, /invalid-struct-op.*WriteState.*count/);
     }),
     async () => {
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);

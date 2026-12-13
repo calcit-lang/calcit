@@ -113,7 +113,6 @@ fn async_component_export_returns_once_through_canonical_task_return() {
       "none",
       "tests/fixtures/component-wasm-async-export.cirru",
       "wasm",
-      "--legacy-wasm",
       "--boundary",
       "component",
       "--emit-path",
@@ -183,12 +182,9 @@ WebAssembly.instantiate(module, { "[export]$root": canonical }).then(result => {
   if (JSON.stringify(wideCompletion) !== JSON.stringify(expectedWide)) {
     throw new Error(`indirect async typed Struct did not round-trip: ${JSON.stringify(wideCompletion)}`);
   }
-  if (instance.exports.__heap_ptr.value !== instance.exports.__arena_base.value) {
-    throw new Error(`async stackful export did not reset arena watermark: ${instance.exports.__heap_ptr.value} !== ${instance.exports.__arena_base.value}`);
+  if (instance.exports.__perceus_live_allocs() !== 0) {
+    throw new Error(`async stackful export leaked allocations: ${instance.exports.__perceus_live_allocs()}`);
   }
-  const reclaimedAsyncWide = instance.exports.cabi_realloc(0, 0, 8, 17 * 8);
-  if (reclaimedAsyncWide > wideReturnPtr) throw new Error(`stackful async task.return did not reclaim its result area: ${reclaimedAsyncWide} > ${wideReturnPtr}`);
-  instance.exports.cabi_realloc(reclaimedAsyncWide, 17 * 8, 8, 0);
   const syncWidePtr = instance.exports["load-wide-sync"]();
   const syncWideMemory = new DataView(instance.exports.memory.buffer);
   const syncWide = Array.from({ length: 17 }, (_, index) => syncWideMemory.getFloat64(syncWidePtr + index * 8, true));
@@ -196,8 +192,8 @@ WebAssembly.instantiate(module, { "[export]$root": canonical }).then(result => {
     throw new Error(`indirect sync typed Struct did not round-trip: ${JSON.stringify(syncWide)}`);
   }
   instance.exports["cabi_post_load-wide-sync"](syncWidePtr);
-  if (instance.exports.__heap_ptr.value !== instance.exports.__arena_base.value) {
-    throw new Error(`sync post-return did not reset arena watermark: ${instance.exports.__heap_ptr.value} !== ${instance.exports.__arena_base.value}`);
+  if (instance.exports.__perceus_live_allocs() !== 0) {
+    throw new Error(`sync post-return leaked allocations: ${instance.exports.__perceus_live_allocs()}`);
   }
   const repeatedSyncWidePtr = instance.exports["load-wide-sync"]();
   const repeatedSyncWideMemory = new DataView(instance.exports.memory.buffer);
@@ -206,16 +202,13 @@ WebAssembly.instantiate(module, { "[export]$root": canonical }).then(result => {
     throw new Error(`repeated indirect sync typed Struct did not round-trip: ${JSON.stringify(repeatedSyncWide)}`);
   }
   instance.exports["cabi_post_load-wide-sync"](repeatedSyncWidePtr);
-  if (instance.exports.__heap_ptr.value !== instance.exports.__arena_base.value) {
-    throw new Error(`repeated sync post-return did not reset arena watermark: ${instance.exports.__heap_ptr.value} !== ${instance.exports.__arena_base.value}`);
+  if (instance.exports.__perceus_live_allocs() !== 0) {
+    throw new Error(`repeated sync post-return leaked allocations: ${instance.exports.__perceus_live_allocs()}`);
   }
   const thirdSyncWidePtr = instance.exports["load-wide-sync"]();
-  if (thirdSyncWidePtr !== repeatedSyncWidePtr) {
-    throw new Error(`sync post-return did not reuse the indirect return area: ${repeatedSyncWidePtr} -> ${thirdSyncWidePtr}`);
-  }
   instance.exports["cabi_post_load-wide-sync"](thirdSyncWidePtr);
-  if (instance.exports.__heap_ptr.value !== instance.exports.__arena_base.value) {
-    throw new Error(`third sync post-return did not reset arena watermark: ${instance.exports.__heap_ptr.value} !== ${instance.exports.__arena_base.value}`);
+  if (instance.exports.__perceus_live_allocs() !== 0) {
+    throw new Error(`third sync post-return leaked allocations: ${instance.exports.__perceus_live_allocs()}`);
   }
 }).catch(error => {
   console.error(error);
@@ -655,305 +648,6 @@ async fn packaged_component_invokes_sync_post_return_in_wasmtime() {
 }
 
 #[test]
-fn async_component_import_waits_for_subtask_and_drops_lifecycle_handles() {
-  let output = TestDirectory::create();
-  let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args([
-      "--tips-level",
-      "none",
-      "tests/fixtures/component-wasm-async-import.cirru",
-      "wasm",
-      "--legacy-wasm",
-      "--boundary",
-      "component",
-      "--emit-path",
-    ])
-    .arg(&output.0)
-    .output()
-    .expect("async Component import fixture should compile");
-  assert!(
-    compile.status.success(),
-    "async Component import compile failed\nstdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&compile.stdout),
-    String::from_utf8_lossy(&compile.stderr)
-  );
-
-  let wasm = output.0.join("program.wasm");
-  let script = r#"
-const fs = require("fs");
-const bytes = fs.readFileSync(process.argv[1]);
-const module = new WebAssembly.Module(bytes);
-const imports = WebAssembly.Module.imports(module).map(({ module, name }) => `${module}/${name}`).sort();
-const expectedImports = [
-  "host/[async-lower]flag",
-  "host/[async-lower]combine",
-  "host/[async-lower]load",
-  "calcit:wasi-http/client/[async-lower]request",
-  "$root/[subtask-drop]",
-  "$root/[async-lower][subtask-cancel]",
-  "$root/[context-get-0]",
-  "$root/[context-set-0]",
-  "[export]$root/[task-return]call-host-combine",
-  "[export]$root/[task-return]call-host-flag",
-  "[export]$root/[task-return]call-host-http-request",
-  "[export]$root/[task-return]call-host-load",
-  "[export]$root/[task-cancel]",
-  "$root/[waitable-set-drop]",
-  "$root/[waitable-set-new]",
-  "$root/[waitable-join]",
-].sort();
-if (JSON.stringify(imports) !== JSON.stringify(expectedImports)) {
-  throw new Error(`unexpected imports: ${JSON.stringify(imports)}`);
-}
-
-let instance;
-let nextWaitableSet = 40;
-let completions = [];
-let boolCompletions = [];
-let combineCompletions = [];
-let lifecycle = {
-  new: 0,
-  join: 0,
-  wait: 0,
-  subtaskDrop: 0,
-  setDrop: 0,
-  contextGet: 0,
-  contextSet: 0,
-  subtaskCancel: 0,
-  taskCancel: 0,
-};
-const pending = new Map();
-const joined = new Map();
-let currentContext = 0;
-
-const allocateText = text => {
-  const bytes = Buffer.from(text, "utf8");
-  const ptr = instance.exports.cabi_realloc(0, 0, 1, bytes.length);
-  new Uint8Array(instance.exports.memory.buffer, ptr, bytes.length).set(bytes);
-  return [ptr, bytes.length];
-};
-const readText = (ptr, len) => Buffer.from(instance.exports.memory.buffer, ptr, len).toString("utf8");
-const writeResult = (outPtr, discriminant, text) => {
-  const [ptr, len] = allocateText(text);
-  const memory = new DataView(instance.exports.memory.buffer);
-  memory.setUint8(outPtr, discriminant);
-  memory.setUint32(outPtr + 4, ptr, true);
-  memory.setUint32(outPtr + 8, len, true);
-};
-
-const host = {
-  "[async-lower]combine": (argsPtr, outPtr) => {
-    const memory = new DataView(instance.exports.memory.buffer);
-    const left = readText(memory.getUint32(argsPtr, true), memory.getUint32(argsPtr + 4, true));
-    const right = readText(memory.getUint32(argsPtr + 8, true), memory.getUint32(argsPtr + 12, true));
-    const count = memory.getFloat64(argsPtr + 16, true);
-    const enabled = memory.getUint8(argsPtr + 24) === 1;
-    const [ptr, len] = allocateText(`${left}:${right}:${count}:${enabled}`);
-    memory.setUint32(outPtr, ptr, true);
-    memory.setUint32(outPtr + 4, len, true);
-    return 2;
-  },
-  "[async-lower]flag": (flag, outPtr) => {
-    const memory = new DataView(instance.exports.memory.buffer);
-    memory.setUint8(outPtr, flag === 0 ? 1 : 0);
-    memory.setUint8(outPtr + 1, 0xff);
-    memory.setUint8(outPtr + 2, 0xff);
-    memory.setUint8(outPtr + 3, 0xff);
-    return 2;
-  },
-  "[async-lower]load": (inputPtr, inputLen, outPtr) => {
-    const marker = readText(inputPtr, inputLen);
-    if (marker === "immediate-ok") {
-      writeResult(outPtr, 0, "ready-now");
-      return 2;
-    }
-    if (marker === "delayed-ok") {
-      pending.set(7, { inputPtr, inputLen, outPtr, discriminant: 0, text: "ready-later" });
-      return (7 << 4) | 0;
-    }
-    if (marker === "delayed-error") {
-      pending.set(8, { inputPtr, inputLen, outPtr, discriminant: 1, text: "typed-error" });
-      return (8 << 4) | 1;
-    }
-    if (marker === "cancelled") {
-      pending.set(9, { inputPtr, inputLen, outPtr, discriminant: 1, text: "unused", cancelBlocked: true });
-      return (9 << 4) | 1;
-    }
-    throw new Error(`unexpected host input ${marker}`);
-  },
-};
-const http = {
-  "[async-lower]request": () => {
-    throw new Error("HTTP request adapter should not run in the generic async lifecycle smoke");
-  },
-};
-const canonical = {
-  "[task-return]call-host-combine": (ptr, len) => {
-    combineCompletions.push(readText(ptr, len));
-  },
-  "[task-return]call-host-flag": flag => {
-    boolCompletions.push(flag);
-  },
-  "[task-return]call-host-http-request": () => {
-    throw new Error("HTTP request completion should not run in the generic async lifecycle smoke");
-  },
-  "[task-return]call-host-load": (discriminant, ptr, len) => {
-    completions.push([discriminant, readText(ptr, len)]);
-  },
-  "[waitable-set-new]": () => {
-    lifecycle.new += 1;
-    return nextWaitableSet++;
-  },
-  "[waitable-join]": (subtask, set) => {
-    lifecycle.join += 1;
-    for (const [currentSet, currentSubtask] of joined) {
-      if (currentSubtask === subtask) joined.delete(currentSet);
-    }
-    if (set !== 0) joined.set(set, subtask);
-  },
-  "[waitable-set-wait]": (set, eventPtr) => {
-    lifecycle.wait += 1;
-    throw new Error(`stackless callback export must not block on waitable set ${set} at ${eventPtr}`);
-  },
-  "[subtask-drop]": subtask => {
-    lifecycle.subtaskDrop += 1;
-    pending.delete(subtask);
-  },
-  "[waitable-set-drop]": set => {
-    lifecycle.setDrop += 1;
-    joined.delete(set);
-  },
-  "[context-get-0]": () => {
-    lifecycle.contextGet += 1;
-    return currentContext;
-  },
-  "[context-set-0]": context => {
-    lifecycle.contextSet += 1;
-    currentContext = context;
-  },
-  "[async-lower][subtask-cancel]": subtask => {
-    lifecycle.subtaskCancel += 1;
-    const task = pending.get(subtask);
-    if (!task) throw new Error(`missing cancelled subtask ${subtask}`);
-    if (task.cancelBlocked) {
-      task.cancelBlocked = false;
-      return -1;
-    }
-    return 4;
-  },
-  "[task-cancel]": () => {
-    lifecycle.taskCancel += 1;
-  },
-};
-
-WebAssembly.instantiate(module, { host, "calcit:wasi-http/client": http, "$root": canonical, "[export]$root": canonical }).then(result => {
-  instance = result;
-  const heapBeforeAllocatorProbe = instance.exports.__heap_ptr.value;
-  const probe = instance.exports.cabi_realloc(0, 0, 8, 24);
-  const heapAfterFirstProbe = instance.exports.__heap_ptr.value;
-  instance.exports.cabi_realloc(probe, 24, 8, 0);
-  const reusedProbe = instance.exports.cabi_realloc(0, 0, 8, 24);
-  if (reusedProbe !== probe || instance.exports.__heap_ptr.value !== heapAfterFirstProbe) {
-    throw new Error(`cabi_realloc did not reuse a released block: ${probe}, ${reusedProbe}`);
-  }
-  if (heapAfterFirstProbe <= heapBeforeAllocatorProbe) throw new Error("allocator probe did not reserve memory");
-  instance.exports.cabi_realloc(reusedProbe, 24, 8, 0);
-  const start = marker => {
-    const [ptr, len] = allocateText(marker);
-    const status = instance.exports["[async-lift]call-host-load"](ptr, len);
-    return { status, context: currentContext, inputPtr: ptr, inputLen: len };
-  };
-  const callback = instance.exports["[callback][async-lift]call-host-load"];
-  const resume = (task, subtask, state) => {
-    currentContext = task.context;
-    const pendingTask = pending.get(subtask);
-    if (state === 1) readText(pendingTask.inputPtr, pendingTask.inputLen);
-    if (state === 2) writeResult(pendingTask.outPtr, pendingTask.discriminant, pendingTask.text);
-    const status = callback(1, subtask, state);
-    if ((state === 2 || state === 4) && status === 0) {
-      instance.exports.cabi_realloc(task.inputPtr, task.inputLen, 1, 0);
-    }
-    return status;
-  };
-
-  const immediate = start("immediate-ok");
-  if (immediate.status !== 0) throw new Error("immediate stackless export did not exit");
-  instance.exports.cabi_realloc(immediate.inputPtr, immediate.inputLen, 1, 0);
-  const delayedOk = start("delayed-ok");
-  const delayedError = start("delayed-error");
-  if (delayedOk.context === delayedError.context) throw new Error("stackless tasks reused one context record");
-  if (delayedOk.status !== ((40 << 4) | 2) || delayedError.status !== ((41 << 4) | 2)) {
-    throw new Error(`unexpected wait statuses: ${delayedOk.status}, ${delayedError.status}`);
-  }
-  if (resume(delayedOk, 7, 0) !== delayedOk.status) throw new Error("started subtask did not keep waiting");
-  if (resume(delayedOk, 7, 1) !== delayedOk.status) throw new Error("returned subtask did not keep waiting");
-  if (resume(delayedError, 8, 2) !== 0) throw new Error("error subtask did not exit");
-  if (resume(delayedOk, 7, 2) !== 0) throw new Error("successful subtask did not exit");
-  if (JSON.stringify(completions) !== JSON.stringify([[0, "ready-now"], [1, "typed-error"], [0, "ready-later"]])) {
-    throw new Error(`unexpected completions: ${JSON.stringify(completions)}`);
-  }
-  instance.exports["[async-lift]call-host-flag"](1);
-  instance.exports["[async-lift]call-host-flag"](0);
-  if (JSON.stringify(boolCompletions) !== JSON.stringify([0, 1])) {
-    throw new Error(`async Bool result read beyond one byte: ${JSON.stringify(boolCompletions)}`);
-  }
-  const [leftPtr, leftLen] = allocateText("left");
-  const [rightPtr, rightLen] = allocateText("right");
-  instance.exports["[async-lift]call-host-combine"](leftPtr, leftLen, rightPtr, rightLen, 3, 1);
-  if (JSON.stringify(combineCompletions) !== JSON.stringify(["left:right:3:true"])) {
-    throw new Error(`indirect async parameters did not round-trip: ${JSON.stringify(combineCompletions)}`);
-  }
-  const cancelled = start("cancelled");
-  currentContext = cancelled.context;
-  if (callback(6, 0, 0) !== cancelled.status) throw new Error("blocked child cancellation did not resume waiting");
-  if (resume(cancelled, 9, 4) !== 0) throw new Error("cancelled child did not exit");
-  const expectedLifecycle = {
-    new: 3,
-    join: 8,
-    wait: 0,
-    subtaskDrop: 3,
-    setDrop: 3,
-    contextGet: 6,
-    contextSet: 6,
-    subtaskCancel: 1,
-    taskCancel: 1,
-  };
-  if (JSON.stringify(lifecycle) !== JSON.stringify(expectedLifecycle)) {
-    throw new Error(`unexpected lifecycle: ${JSON.stringify(lifecycle)}`);
-  }
-  for (const [marker, subtask] of [["delayed-ok", 7], ["delayed-error", 8]]) {
-    const task = start(marker);
-    if (resume(task, subtask, 2) !== 0) throw new Error(`warm-up task ${marker} did not exit`);
-  }
-  const heapBeforeReuse = instance.exports.__heap_ptr.value;
-  for (let index = 0; index < 32; index += 1) {
-    const task = start(index % 2 === 0 ? "delayed-ok" : "delayed-error");
-    const subtask = index % 2 === 0 ? 7 : 8;
-    if (resume(task, subtask, 2) !== 0) throw new Error(`repeated task ${index} did not exit`);
-  }
-  if (instance.exports.__heap_ptr.value !== heapBeforeReuse) {
-    throw new Error(`repeated post-return calls grew the heap: ${heapBeforeReuse} -> ${instance.exports.__heap_ptr.value}`);
-  }
-}).catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
-"#;
-  let runtime = Command::new("node")
-    .args(["-e", script])
-    .arg(&wasm)
-    .output()
-    .expect("Node.js should validate and instantiate the async Component import core module");
-  assert!(
-    runtime.status.success(),
-    "async Component import runtime failed\nstdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&runtime.stdout),
-    String::from_utf8_lossy(&runtime.stderr)
-  );
-}
-
-#[test]
 fn buffered_http_component_uses_real_network_capabilities_and_bounds_in_js() {
   let listener = TcpListener::bind("127.0.0.1:0").expect("local HTTP fixture should bind");
   let origin = format!("http://{}", listener.local_addr().expect("local HTTP address should resolve"));
@@ -1219,7 +913,6 @@ fn component_boundary_round_trips_variants_lists_and_scalar_values() {
       "none",
       "tests/fixtures/component-wasm.cirru",
       "wasm",
-      "--legacy-wasm",
       "--boundary",
       "component",
       "--check-only",
@@ -1239,7 +932,6 @@ fn component_boundary_round_trips_variants_lists_and_scalar_values() {
       "none",
       "tests/fixtures/component-wasm.cirru",
       "wasm",
-      "--legacy-wasm",
       "--boundary",
       "component",
       "--emit-path",
@@ -1801,22 +1493,7 @@ WebAssembly.instantiate(module, { host }).then(async result => {
     (itemPtr, itemLen) => Buffer.from(e.memory.buffer, itemPtr, itemLen).toString("utf8"),
   );
   if (JSON.stringify(textResult) !== JSON.stringify(textValues)) throw new Error(`String List adapter returned ${textResult}`);
-  const heapBeforePostTexts = e.__heap_ptr.value;
   e["cabi_post_echo-texts"](textResultRet);
-  if (e.__heap_ptr.value > e.__arena_base.value || e.__heap_ptr.value >= heapBeforePostTexts) {
-    throw new Error(`recursive List<String> post-return did not reclaim scratch and result buffers: __heap_ptr=${e.__heap_ptr.value}, __arena_base=${e.__arena_base.value}`);
-  }
-  const reclaimedRoot = e.cabi_realloc(0, 0, 4, 8);
-  const reclaimedBacking = e.cabi_realloc(0, 0, 4, textListLen * 8);
-  const reclaimedLongItem = e.cabi_realloc(0, 0, 1, Buffer.byteLength("世界"));
-  const reclaimedShortItem = e.cabi_realloc(0, 0, 1, Buffer.byteLength("alpha"));
-  if (reclaimedRoot >= textResultRet) {
-    throw new Error(`post-return did not reclaim below result pointer: ${reclaimedRoot} >= ${textResultRet}`);
-  }
-  e.cabi_realloc(reclaimedRoot, 8, 4, 0);
-  e.cabi_realloc(reclaimedBacking, textListLen * 8, 4, 0);
-  e.cabi_realloc(reclaimedLongItem, Buffer.byteLength("世界"), 1, 0);
-  e.cabi_realloc(reclaimedShortItem, Buffer.byteLength("alpha"), 1, 0);
   const bufferValues = [[0, 255], [], [17, 0, 128]];
   const bufferPairs = bufferValues.map(allocateBytes);
   const [bufferListPtr, bufferListLen] = allocatePairList(bufferPairs);
@@ -1968,12 +1645,6 @@ WebAssembly.instantiate(module, { host }).then(async result => {
   if (!invalidHostNumbersTrapped) throw new Error("out-of-bounds imported Number List result did not trap");
   const growthInst = await WebAssembly.instantiate(module, { host });
   const ge = growthInst.exports;
-  const headerBoundary = ge.memory.buffer.byteLength;
-  ge.__heap_ptr.value = headerBoundary;
-  const boundaryPtr = ge.cabi_realloc(0, 0, 1, 1);
-  if (boundaryPtr !== headerBoundary + 8 || boundaryPtr + 1 > ge.memory.buffer.byteLength) {
-    throw new Error(`cabi_realloc did not grow memory before writing a boundary header: ${boundaryPtr}`);
-  }
   const pagesBefore = ge.memory.buffer.byteLength / 65536;
   const largeSize = ge.memory.buffer.byteLength + 1;
   const largePtr = ge.cabi_realloc(0, 0, 1, largeSize);

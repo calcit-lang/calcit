@@ -24,7 +24,6 @@ fn run_calcit(home: &Path, args: &[&str]) -> Output {
     .current_dir(repo_root())
     .env("HOME", home)
     .env("NO_COLOR", "1")
-    .env_remove("CALCIT_LEGACY_WASM")
     .args(["--tips-level", "none"])
     .args(args)
     .output()
@@ -2367,14 +2366,14 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
 }
 
 #[test]
-fn default_wasm_and_wasi_emit_perceus_and_honor_legacy_wasm_escape_hatch() {
+fn default_wasm_and_wasi_emit_perceus_and_reject_removed_legacy_flag() {
   let home = tempfile::tempdir().unwrap();
   let work = tempfile::tempdir().unwrap();
   let snap = work.path().join("default_perceus.cirru");
   fs::write(
     &snap,
     r#"{} (:package |app)
-  :about "|Verify Perceus RC is the default WASM/WASI backend and --legacy-wasm falls back cleanly."
+  :about "|Verify Perceus RC is the sole WASM/WASI backend and --legacy-wasm is rejected."
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
       :feature-policy $ {}
@@ -2431,37 +2430,17 @@ fn default_wasm_and_wasi_emit_perceus_and_honor_legacy_wasm_escape_hatch() {
     "`calcit wasm` and `calcit wasm --perceus` must emit identical Perceus binaries"
   );
 
-  // 3. `--legacy-wasm` routes to the transitional legacy backend (`__arena_base`).
-  let legacy_dir = work.path().join("legacy-out");
-  fs::create_dir_all(&legacy_dir).unwrap();
-  let out_legacy = run_calcit(
-    home.path(),
-    &[
-      "wasm",
-      "--legacy-wasm",
-      snap.to_str().unwrap(),
-      "--emit-path",
-      legacy_dir.to_str().unwrap(),
-    ],
-  );
-  assert!(out_legacy.status.success(), "{}", String::from_utf8_lossy(&out_legacy.stderr));
-  let mod_legacy = Module::from_file(&engine, legacy_dir.join("program.wasm")).expect("valid legacy WASM");
-  let legacy_exports: HashSet<String> = mod_legacy.exports().map(|e| e.name().to_owned()).collect();
+  // 3. `--legacy-wasm` is rejected after legacy `emit_wasm` removal.
+  let out_legacy = run_calcit(home.path(), &["wasm", "--legacy-wasm", snap.to_str().unwrap(), "--check-only"]);
   assert!(
-    legacy_exports.contains("__arena_base"),
-    "`calcit wasm --legacy-wasm` must route to legacy bump-arena backend, got {legacy_exports:?}"
+    !out_legacy.status.success(),
+    "`calcit wasm --legacy-wasm` must fail after retirement"
   );
 
-  // 4. Combining `--perceus` and `--legacy-wasm` is rejected explicitly.
-  let out_conflict = run_calcit(
-    home.path(),
-    &["wasm", "--perceus", "--legacy-wasm", snap.to_str().unwrap(), "--check-only"],
-  );
-  assert!(!out_conflict.status.success(), "`--perceus --legacy-wasm` must fail");
+  let out_legacy_wasi = run_calcit(home.path(), &["wasi", "--legacy-wasm", snap.to_str().unwrap(), "--check-only"]);
   assert!(
-    String::from_utf8_lossy(&out_conflict.stderr).contains("cannot combine `--perceus` with `--legacy-wasm`"),
-    "unexpected conflict diagnostic: {}",
-    String::from_utf8_lossy(&out_conflict.stderr)
+    !out_legacy_wasi.status.success(),
+    "`calcit wasi --legacy-wasm` must fail after retirement"
   );
 
   // 5. Default `calcit wasi` (no `--perceus` flag) emits a valid WASI 0.3.1 Component via Perceus RC.

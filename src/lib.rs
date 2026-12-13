@@ -24,8 +24,6 @@ pub mod codegen {
   pub use calcit_core::codegen::*;
   pub use calcit_js::emit_js;
   pub use calcit_js::typed_ir_codegen;
-  #[cfg(feature = "wasm")]
-  pub use calcit_wasm::emit_wasm;
 }
 
 pub mod wasm {
@@ -37,8 +35,7 @@ pub mod wasm {
 
   #[cfg(feature = "wasm")]
   pub use calcit_wasm::{
-    WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget, check_wasi_component, check_wasm_command_component, emit_wasm,
-    emit_wasm_with_world, run, validate_wasm_boundary, validate_wasm_boundary_with_world, validate_wasm_target,
-    validate_wasm_target_with_world, wasm_cli,
+    PerceusCodegenError, PerceusWasmOptions, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget, emit_perceus_program_to_wasm,
+    emit_perceus_wasm_module, run, validate_perceus_target_in_program, wasm_cli,
   };
 }

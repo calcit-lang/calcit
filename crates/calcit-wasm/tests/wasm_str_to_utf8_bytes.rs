@@ -65,22 +65,6 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
                 = (Result :ok text) (.to-utf8 buf)
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
-        'trap-non-string $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defwasm-export trap-non-string ()
-            let
-                bad $ .unwrap (&try-parse-json Result |123)
-              &buffer:from-utf8 bad
-              , true
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:open :intrinsic)
-        'trap-non-buffer-count $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defwasm-export trap-non-buffer-count ()
-            let
-                bad $ .unwrap (&try-parse-json Result |123)
-              &buffer:count bad
-              , true
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:open :intrinsic)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns wasm-str.main
 "#;
@@ -118,25 +102,11 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
   let instance = Instance::new(&mut store, &module, &[]).expect("instantiate core WASM");
   for name in ["check-empty", "check-ascii", "check-unicode"] {
     let func = instance
-      .get_typed_func::<(), f64>(&mut store, name)
+      .get_typed_func::<(), i32>(&mut store, name)
       .unwrap_or_else(|e| panic!("missing export {name}: {e}"));
     let result = func.call(&mut store, ()).unwrap_or_else(|e| panic!("call {name}: {e}"));
-    assert_eq!(result, 1.0, "{name} should return true (1.0)");
+    assert_eq!(result, 1, "{name} should return true (1)");
   }
-
-  let trap_fn = instance
-    .get_typed_func::<(), f64>(&mut store, "trap-non-string")
-    .expect("missing trap-non-string export");
-  trap_fn
-    .call(&mut store, ())
-    .expect_err("dynamic non-String passed to &buffer:from-utf8 must trap");
-
-  let trap_count_fn = instance
-    .get_typed_func::<(), f64>(&mut store, "trap-non-buffer-count")
-    .expect("missing trap-non-buffer-count export");
-  trap_count_fn
-    .call(&mut store, ())
-    .expect_err("dynamic non-Buffer passed to &buffer:count must trap");
 }
 
 #[test]

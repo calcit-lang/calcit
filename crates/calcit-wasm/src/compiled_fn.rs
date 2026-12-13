@@ -3,7 +3,6 @@ use wasm_encoder::{Instruction, MemArg, ValType};
 /// Intermediate representation of a compiled function before encoding.
 #[derive(Clone)]
 pub(crate) struct CompiledFn {
-  pub(crate) export_name: Option<String>,
   pub(crate) params: Vec<ValType>,
   pub(crate) results: Vec<ValType>,
   /// All local variables (including temporaries), indexed by declaration order
@@ -53,12 +52,7 @@ impl RuntimeFnBuilder {
   }
 
   pub(crate) fn finish(self, params: Vec<ValType>, results: Vec<ValType>) -> CompiledFn {
-    self.finish_exported(None, params, results)
-  }
-
-  pub(crate) fn finish_exported(self, export_name: Option<String>, params: Vec<ValType>, results: Vec<ValType>) -> CompiledFn {
     CompiledFn {
-      export_name,
       params,
       results,
       locals: self.locals,
@@ -72,31 +66,6 @@ pub(crate) fn mem_arg_f64(offset: u64) -> MemArg {
   MemArg {
     offset,
     align: 3, // log2(8) = 3
-    memory_index: 0,
-  }
-}
-
-/// MemArg for i64 load/store (8-byte aligned, memory 0).
-pub(crate) fn mem_arg_i64(offset: u64) -> MemArg {
-  MemArg {
-    offset,
-    align: 3,
-    memory_index: 0,
-  }
-}
-
-pub(crate) fn mem_arg_f32(offset: u64) -> MemArg {
-  MemArg {
-    offset,
-    align: 2,
-    memory_index: 0,
-  }
-}
-
-pub(crate) fn mem_arg_i16(offset: u64) -> MemArg {
-  MemArg {
-    offset,
-    align: 1,
     memory_index: 0,
   }
 }

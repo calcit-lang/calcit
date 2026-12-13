@@ -62,18 +62,10 @@ const parseArgs = (argv) => {
       case "--report-unexpected-pass": options.reportUnexpectedPass = true; break;
       case "--results-json": options.resultsJson = value(); break;
       case "--perceus": options.explicitPerceus = true; break;
-      case "--legacy-wasm": options.explicitLegacyWasm = true; break;
       default: throw new Error(`unknown argument: ${flag}`);
     }
   }
-  if (options.explicitPerceus && options.explicitLegacyWasm) {
-    throw new Error("cannot combine `--perceus` with `--legacy-wasm`");
-  }
-  // Match Rust `str::trim()` (Unicode White_Space without stripping U+FEFF BOM).
-  const rawEnvLegacy = (process.env.CALCIT_LEGACY_WASM ?? "").replace(/^(?:(?!\uFEFF)\s)+|(?:(?!\uFEFF)\s)+$/g, "");
-  const envLegacy = rawEnvLegacy === "1" || rawEnvLegacy === "true";
-  options.perceus = options.explicitPerceus || (!options.explicitLegacyWasm && process.env.CALCIT_WASM_PERCEUS === "1");
-  options.legacyWasm = options.explicitLegacyWasm || (!options.explicitPerceus && envLegacy);
+  options.perceus = options.explicitPerceus || process.env.CALCIT_WASM_PERCEUS === "1";
   for (const backend of options.backends) {
     if (!BACKENDS.includes(backend)) throw new Error(`unknown backend: ${backend}`);
   }
@@ -506,7 +498,7 @@ const runWasi = (tests) => runMarked("wasi", tests, {
   head: "defn",
   compile: ({ snapshot, entry }) => {
     const output = join(fixture, `wasi-${wasiIndex++}`);
-    const wasiCmd = options.legacyWasm ? ["wasi", "--legacy-wasm"] : (options.perceus ? ["wasi", "--perceus"] : ["wasi"]);
+    const wasiCmd = options.perceus ? ["wasi", "--perceus"] : ["wasi"];
     const emitted = attempt(...wasiCmd, snapshot, ...entry, "--emit-path", output);
     return emitted.status === 0 ? { ok: true, output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
   },
@@ -581,7 +573,7 @@ const runWasm = async (tests) => {
     // a separate namespace, as user code calls core.
     const { snapshot, entry } = await buildSnapshot(subset, { withMain: false, owner: false });
     const output = join(fixture, `wasm-${buildIndex++}`);
-    const wasmCmd = options.legacyWasm ? ["wasm", "--legacy-wasm"] : (options.perceus ? ["wasm", "--perceus"] : ["wasm"]);
+    const wasmCmd = options.perceus ? ["wasm", "--perceus"] : ["wasm"];
     const emitted = attempt(...wasmCmd, snapshot, ...entry, "--emit-path", output);
     if (emitted.status !== 0) return { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
     // Codegen success is not enough: the engine must also accept the module.

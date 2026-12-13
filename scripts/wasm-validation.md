@@ -231,11 +231,10 @@ defn fibo (n)
 
 ## 实现位置
 
-- `src/wasm/emit_wasm.rs` — WASM 二进制代码生成（via wasm-encoder）
-- `src/wasm/emit_wasm/memory.rs` — 双区线性内存布局、`defref` 持久区晋升、半空间压缩与请求级 Arena 回收
-- `src/codegen.rs` — 模块注册
-- `src/cli_args.rs` — `EmitWasmCommand` CLI 定义
-- `src/wasm/wasm_cli.rs` — 两个公开命令与内部回归 harness 共用的加载和编译流程
+- `crates/calcit-wasm/src/perceus_codegen.rs` — Perceus RC WASM 二进制代码生成与原地内存复用（via wasm-encoder）
+- `crates/calcit-wasm/src/perceus_component.rs` — WASI 0.3 / HTTP / Realtime Component Canonical ABI 打包
+- `crates/calcit-wasm/src/wasm_cli.rs` — 两个公开命令与内部回归 harness 共用的加载和编译流程
+- `crates/calcit-cli/src/cli_args.rs` — `EmitWasmCommand` / `EmitWasiCommand` CLI 定义
 - `src/bin/wasi_preprocess_harness.rs` — 仅在 `internal-wasi-preprocess-harness` feature 下构建的内部回归 harness
 - `calcit/test-wasm.cirru` — 测试用例
 - `scripts/test-wasm.sh` — WASM 验证脚本（生成 + Node.js 验证，集成在 `yarn check-all` 中）

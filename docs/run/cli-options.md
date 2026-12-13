@@ -735,9 +735,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
 - 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
 
-### Perceus RC 默认线性内存后端（`--perceus` / `--legacy-wasm`）
+### Perceus RC 线性内存后端（默认 / `--perceus`）
 
-`calcit wasm` 与 `calcit wasi` 默认通过统一的 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），过渡期内可通过 `--legacy-wasm`（或环境变量 `CALCIT_LEGACY_WASM=1`）显式回退至旧版半空间拷贝压缩后端：
+`calcit wasm` 与 `calcit wasi` 统一通过 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），旧版半空间拷贝压缩后端及 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关已移除：
 
 ```bash
 # 默认通过 Perceus RC 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）
@@ -748,9 +748,6 @@ calcit calcit.cirru wasm --check-only
 # 默认通过 Perceus RC 生成可直接由 Wasmtime 运行的 WASI 0.3.1 command 组件
 calcit calcit.cirru wasi -o target/perceus-wasi/program.wasm
 wasmtime run -S p3 -W component-model-async-stackful=y -W component-model-more-async-builtins=y target/perceus-wasi/program.wasm
-
-# 过渡期单周期回退开关（与 --perceus 互斥）
-calcit calcit.cirru wasm --legacy-wasm --emit-path target/legacy-wasm
 ```
 
 `calcit wasm`（支持默认 `--boundary native` 与生成 Canonical ABI 核心模块的 `--boundary component`，含同步/异步 `defwasm-import`、`defwasm-export` 及受限异步 `ReadableByteStream` 流式导出）与 `calcit wasi` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、`Buffer`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、变长参数与 `apply`、DataShape `encode-map-as` / `try-decode-map-as`、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi` 默认生成 WASI 0.3.1 command 组件，支持标准流、参数、环境变量、`wait-ms`、时钟、安全随机数和已预开放的文件系统（含 `FsPath` `.read-text`、`.read-bytes`、`.write-text!`、`.write-bytes!`、`.read-dir`、`.walk-dir` 与 `.to-string`）；也可使用 `--world http` 生成 `wasi:http/proxy@0.2.12` 服务组件（含缓冲与流式请求体、SQLite/KV 与受控出站 HTTP）、`--world realtime` 生成 `calcit:realtime@0.1.0` 有状态实时组件，或用 `--boundary native` 生成 WASI Preview 1 模块。

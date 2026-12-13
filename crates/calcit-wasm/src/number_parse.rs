@@ -1270,14 +1270,6 @@ pub(crate) fn build_rt_parse_float_midpoint_with_scratch(
   )
 }
 
-/// `__rt_parse_float(s: f64) → f64`
-///
-/// Parses decimal strings to correctly rounded f64 values using 128-bit integer
-/// decimal-to-binary scaling with an exact big-integer midpoint fallback.
-pub(crate) fn build_rt_parse_float(parse_float_exact_idx: u32) -> CompiledFn {
-  build_rt_parse_float_impl(parse_float_exact_idx, false)
-}
-
 pub(crate) fn build_rt_parse_float_from_slice(parse_float_exact_idx: u32) -> CompiledFn {
   build_rt_parse_float_impl(parse_float_exact_idx, true)
 }
@@ -1798,10 +1790,6 @@ fn build_rt_parse_float_impl(parse_float_exact_idx: u32, raw_slice: bool) -> Com
 /// case, or digits with an optional fraction (at least one digit overall) and
 /// an optional exponent with at least one digit. No surrounding whitespace.
 #[allow(clippy::vec_init_then_push)]
-pub(crate) fn build_rt_parse_float_valid() -> CompiledFn {
-  build_rt_parse_float_valid_impl(false)
-}
-
 pub(crate) fn build_rt_parse_float_valid_from_slice() -> CompiledFn {
   build_rt_parse_float_valid_impl(true)
 }
@@ -2015,7 +2003,6 @@ fn build_rt_parse_float_valid_impl(raw_slice: bool) -> CompiledFn {
   b.push(Instruction::F64ConvertI32U);
 
   CompiledFn {
-    export_name: None,
     params: if raw_slice {
       vec![ValType::I32, ValType::I32]
     } else {
