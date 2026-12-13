@@ -517,26 +517,6 @@ pub(super) fn build_rt_str_ends_with() -> CompiledFn {
 }
 
 // ---------------------------------------------------------------------------
-// Helper: emit "is ASCII whitespace" check for local `loc` → leaves i32 on stack.
-// Whitespace: 0x09 (tab), 0x0A (LF), 0x0D (CR), 0x20 (space).
-pub(super) fn emit_is_ws_check(b: &mut Vec<Instruction<'static>>, loc: u32) {
-  b.push(Instruction::LocalGet(loc));
-  b.push(Instruction::I32Const(0x09));
-  b.push(Instruction::I32Eq);
-  b.push(Instruction::LocalGet(loc));
-  b.push(Instruction::I32Const(0x0A));
-  b.push(Instruction::I32Eq);
-  b.push(Instruction::I32Or);
-  b.push(Instruction::LocalGet(loc));
-  b.push(Instruction::I32Const(0x0D));
-  b.push(Instruction::I32Eq);
-  b.push(Instruction::I32Or);
-  b.push(Instruction::LocalGet(loc));
-  b.push(Instruction::I32Const(0x20));
-  b.push(Instruction::I32Eq);
-  b.push(Instruction::I32Or);
-}
-
 /// `__rt_trim_ws(s: f64) → f64`
 ///
 /// Strips leading and trailing ASCII whitespace from a heap string.

@@ -14,7 +14,9 @@ use calcit_core::typed_ir::TypedLiteral;
 use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, CodeSection, Function, FunctionSection, Ieee64, Instruction, TypeSection, ValType};
 
-use crate::emit_wasm::{CompiledFn, compile_number_parse_slice, compile_number_parse_slice_validator, number_format};
+use crate::compiled_fn::CompiledFn;
+use crate::number_format;
+use crate::number_parse::{compile_number_parse_slice, compile_number_parse_slice_validator};
 use crate::perceus_codegen::{
   CompileEnv, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR,
   DESC_STRING, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT,

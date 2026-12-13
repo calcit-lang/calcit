@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use wasm_encoder::{
@@ -52,14 +51,13 @@ mod control_flow;
 mod dyn_trait;
 mod edn_parse;
 mod equality;
-pub(crate) mod http_outgoing;
+mod http_outgoing;
 mod http_proxy;
 mod link;
 mod math_ops;
 mod memory;
 mod methods;
-pub(crate) mod number_format;
-pub(crate) mod realtime_server;
+mod realtime_server;
 mod runtime;
 mod specialization;
 mod static_data;
@@ -127,57 +125,9 @@ fn f64_const(v: f64) -> Instruction<'static> {
   Instruction::F64Const(Ieee64::from(v))
 }
 
-/// MemArg for f64 load/store (8-byte aligned, memory 0).
-fn mem_arg_f64(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 3, // log2(8) = 3
-    memory_index: 0,
-  }
-}
-
-/// MemArg for i64 load/store (8-byte aligned, memory 0).
-fn mem_arg_i64(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 3,
-    memory_index: 0,
-  }
-}
-
-fn mem_arg_f32(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 2,
-    memory_index: 0,
-  }
-}
-
-fn mem_arg_i16(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 1,
-    memory_index: 0,
-  }
-}
-
-/// MemArg for i32 load/store (4-byte aligned, memory 0).
-fn mem_arg_i32(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 2, // log2(4) = 2
-    memory_index: 0,
-  }
-}
-
-/// MemArg for single-byte load/store (1-byte aligned, memory 0).
-fn mem_arg_byte(offset: u64) -> wasm_encoder::MemArg {
-  wasm_encoder::MemArg {
-    offset,
-    align: 0, // 2^0 = 1 byte
-    memory_index: 0,
-  }
-}
+use crate::compiled_fn::{CompiledFn, emit_is_ws_check, mem_arg_byte, mem_arg_f32, mem_arg_f64, mem_arg_i16, mem_arg_i32, mem_arg_i64};
+use crate::number_format;
+pub use crate::target::{WasiWorld, WasmBoundary, WasmTarget};
 
 mod edn;
 /// Emit a WASM binary module from the compiled program.
@@ -195,10 +145,11 @@ use self::specialization::*;
 use self::type_evidence::*;
 use self::validation::*;
 pub use self::validation::{
-  validate_perceus_target_in_program, validate_wasm_boundary, validate_wasm_boundary_with_options, validate_wasm_boundary_with_world,
-  validate_wasm_target, validate_wasm_target_with_options, validate_wasm_target_with_world,
+  validate_wasm_boundary, validate_wasm_boundary_with_options, validate_wasm_boundary_with_world, validate_wasm_target,
+  validate_wasm_target_with_options, validate_wasm_target_with_world,
 };
 use self::wasi_io::*;
+pub use crate::perceus_validation::validate_perceus_target_in_program;
 
 use edn::*;
 #[allow(unused_imports)]
@@ -208,87 +159,6 @@ use lists::*;
 use maps::*;
 use sets::*;
 use strings::*;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum WasmTarget {
-  #[default]
-  Core,
-  Wasi,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum WasmBoundary {
-  #[default]
-  Native,
-  Component,
-}
-
-impl FromStr for WasmBoundary {
-  type Err = String;
-
-  fn from_str(value: &str) -> Result<Self, Self::Err> {
-    match value {
-      "native" => Ok(Self::Native),
-      "component" => Ok(Self::Component),
-      _ => Err(format!(
-        "E_WASM_BOUNDARY: unknown WASM boundary `{value}`; expected `native` or `component`"
-      )),
-    }
-  }
-}
-
-impl FromStr for WasmTarget {
-  type Err = String;
-
-  fn from_str(value: &str) -> Result<Self, Self::Err> {
-    match value {
-      "core" => Ok(Self::Core),
-      "wasi" => Ok(Self::Wasi),
-      _ => Err(format!("E_WASM_TARGET: unknown WASM target `{value}`; expected `core` or `wasi`")),
-    }
-  }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum WasiWorld {
-  #[default]
-  Command,
-  Http,
-  Realtime,
-}
-
-impl FromStr for WasiWorld {
-  type Err = String;
-
-  fn from_str(value: &str) -> Result<Self, Self::Err> {
-    match value {
-      "command" => Ok(Self::Command),
-      "http" => Ok(Self::Http),
-      "realtime" => Ok(Self::Realtime),
-      _ => Err(format!(
-        "E_WASI_WORLD: unknown WASI world `{value}`; expected `command`, `http`, or `realtime`"
-      )),
-    }
-  }
-}
-
-fn deterministic_namespace_order(program_data: &program::CompiledProgram, first: Option<&str>) -> Vec<String> {
-  let mut namespaces = program_data.keys().map(|namespace| namespace.to_string()).collect::<Vec<_>>();
-  namespaces.sort_unstable();
-  if let Some(first) = first
-    && let Ok(index) = namespaces.binary_search_by(|namespace| namespace.as_str().cmp(first))
-  {
-    let first = namespaces.remove(index);
-    namespaces.insert(0, first);
-  }
-  namespaces
-}
-
-fn deterministic_definition_order(file: &program::CompiledFileData) -> Vec<(&Arc<str>, &program::CompiledDef)> {
-  let mut definitions = file.defs.iter().collect::<Vec<_>>();
-  definitions.sort_unstable_by_key(|(name, _)| *name);
-  definitions
-}
 
 pub fn emit_wasm(init_ns: &str, init_def: &str, emit_path: &str, target: WasmTarget, boundary: WasmBoundary) -> Result<(), String> {
   emit_wasm_with_world(init_ns, init_def, emit_path, target, boundary, WasiWorld::Command)
@@ -2340,30 +2210,6 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   Ok(())
 }
 
-/// Intermediate representation of a compiled function before encoding.
-#[derive(Clone)]
-pub(crate) struct CompiledFn {
-  export_name: Option<String>,
-  pub(crate) params: Vec<ValType>,
-  pub(crate) results: Vec<ValType>,
-  /// All local variables (including temporaries), indexed by declaration order
-  pub(crate) locals: Vec<ValType>,
-  /// Instruction sequence for the function body
-  pub(crate) instructions: Vec<Instruction<'static>>,
-}
-
-pub(crate) fn compile_number_parse_slice(base: u32, scratch: i32) -> [CompiledFn; 3] {
-  [
-    runtime::build_rt_bigint_mul_add(),
-    runtime::build_rt_parse_float_midpoint_in_scratch(base, scratch),
-    runtime::build_rt_parse_float_from_slice(base + 1),
-  ]
-}
-
-pub(crate) fn compile_number_parse_slice_validator() -> CompiledFn {
-  runtime::build_rt_parse_float_valid_from_slice()
-}
-
 /// Internal unboxed WASM value representation for closed scalars, integer
 /// refinements, and known non-null heap pointers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2514,10 +2360,6 @@ fn extract_fn_parts(code: &Calcit) -> Result<(CalcitFnArgs, Vec<Calcit>), String
     }
     _ => Err(format!("expected preprocessed defn form, got: {code}")),
   }
-}
-
-fn is_wasm_export_def(code: &Calcit) -> bool {
-  matches!(code, Calcit::List(xs) if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::DefWasmExport, _))))
 }
 
 fn must_reject_extraction_failure(init_ns: &str, ns: &str, code: &Calcit) -> bool {
@@ -4903,17 +4745,6 @@ fn emit_body_as_repr(ctx: &mut WasmGenCtx, exprs: &[Calcit], dst_repr: NativeVal
     }
   }
   Ok(())
-}
-
-fn is_quoted_leaf(expr: &Calcit) -> bool {
-  match expr {
-    Calcit::List(items) => {
-      items.len() == 2
-        && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
-        && matches!(items.get(1), Some(Calcit::Symbol { .. }))
-    }
-    _ => false,
-  }
 }
 
 fn is_inline_closure_assert_type(ctx: &WasmGenCtx, expr: &Calcit) -> bool {

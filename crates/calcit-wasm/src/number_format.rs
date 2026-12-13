@@ -1,16 +1,19 @@
-use super::*;
 use wasm_encoder::reencode::{Error as ReencodeError, Reencode};
+use wasm_encoder::{Instruction, ValType};
 use wasmparser::{DataKind, Operator, Parser, Payload, TypeRef};
+
+use crate::compiled_fn::CompiledFn;
 
 pub(crate) const NUMBER_TABLE_BASE: i32 = 8192;
 pub(crate) const NUMBER_STACK_TOP: i32 = 2048;
 pub(crate) const NUMBER_SCRATCH: i32 = 4096;
 pub(crate) const NUMBER_SCRATCH_LIMIT: i32 = 512;
+const NUMBER_TABLE_END_LIMIT: usize = 16 * 1024;
 
 pub(crate) struct NumberFormatFunctions {
   pub(crate) fns: Vec<CompiledFn>,
   pub(crate) format_f64_idx: u32,
-  pub(super) format_f64_fixed_idx: u32,
+  pub(crate) format_f64_fixed_idx: u32,
 }
 
 /// The embedded object is regenerated from wasm-runtime/number-format.
@@ -151,7 +154,7 @@ pub(crate) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
   if imports != 1 || globals != 1 || data.is_none() || function_types.len() != bodies.len() {
     return Err("Number formatter object does not match its pinned ABI".into());
   }
-  if NUMBER_TABLE_BASE as usize + data.as_ref().expect("validated data segment").len() > HEAP_BASE as usize {
+  if NUMBER_TABLE_BASE as usize + data.as_ref().expect("validated data segment").len() > NUMBER_TABLE_END_LIMIT {
     return Err("Number formatter read-only table overlaps Calcit heap".into());
   }
   let mut converter = NumberReencoder {
@@ -210,7 +213,7 @@ pub(crate) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
   ))
 }
 
-pub(super) fn number_table_data() -> Result<&'static [u8], String> {
+pub(crate) fn number_table_data() -> Result<&'static [u8], String> {
   for payload in Parser::new(0).parse_all(NUMBER_OBJECT) {
     if let Payload::DataSection(section) = payload.map_err(|error| error.to_string())? {
       let mut segments = section.into_iter();

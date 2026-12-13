@@ -919,7 +919,7 @@ pub(crate) fn prepare_component_for_program(
                     &owner,
                     format!(
                       "E_WASI_REALTIME_SIGNATURE: `{owner}` in `--world realtime` (`{}`) must be synchronous",
-                      crate::emit_wasm::realtime_server::MODULE
+                      crate::realtime_server::MODULE
                     ),
                   ));
                 }
@@ -1677,7 +1677,7 @@ fn require_wasi_component_capability(
       owner,
       format!(
         "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
-        crate::emit_wasm::realtime_server::MODULE
+        crate::realtime_server::MODULE
       ),
     ));
   }
@@ -1702,7 +1702,7 @@ fn require_wasi_wait_capability(owner: &str, op: &str, options: &PerceusWasmOpti
       owner,
       format!(
         "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
-        crate::emit_wasm::realtime_server::MODULE
+        crate::realtime_server::MODULE
       ),
     ));
   }
@@ -1730,7 +1730,7 @@ fn is_valid_cabi_http_header_struct(ty: &CabiType) -> bool {
 
 fn validate_perceus_http_upstream_import(owner: &str, adapter: &CabiImportAdapter) -> Result<(), PerceusCodegenError> {
   use CalcitNumericRefinement::{UInt16, UInt32};
-  let module = crate::emit_wasm::http_outgoing::MODULE;
+  let module = crate::http_outgoing::MODULE;
   let err = || {
     PerceusCodegenError::new(
       owner,
@@ -2010,7 +2010,7 @@ fn validate_perceus_http_imports(
   for owner_key in owners {
     let owner = owner_key.as_str();
     let adapter = &import_adapters[owner_key];
-    if adapter.module == crate::emit_wasm::http_outgoing::MODULE {
+    if adapter.module == crate::http_outgoing::MODULE {
       validate_perceus_http_upstream_import(owner, adapter)?;
       continue;
     }
@@ -2461,7 +2461,7 @@ fn validate_perceus_realtime_engine_error(definition: &str, ty: &CabiType) -> Re
 }
 
 fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> Result<(), PerceusCodegenError> {
-  use crate::emit_wasm::realtime_server::{MODULE, REQUIRED_EXPORTS};
+  use crate::realtime_server::{MODULE, REQUIRED_EXPORTS};
   use CalcitNumericRefinement::{UInt32, UInt64};
 
   let param_types: Vec<&CabiType> = adapter.params.iter().map(|(t, _)| t).collect();
@@ -2556,7 +2556,7 @@ fn validate_perceus_realtime_component(
   import_adapters: &HashMap<String, CabiImportAdapter>,
   export_adapters: &[CabiExportAdapter],
 ) -> Result<(), PerceusCodegenError> {
-  use crate::emit_wasm::realtime_server::{MODULE, REQUIRED_EXPORTS};
+  use crate::realtime_server::{MODULE, REQUIRED_EXPORTS};
 
   if !allow_custom_imports && !import_adapters.is_empty() {
     let mut owners: Vec<&String> = import_adapters.keys().collect();
@@ -2730,7 +2730,7 @@ fn scan_expr_wasi_usage(
                 owner,
                 format!(
                   "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
-                  crate::emit_wasm::realtime_server::MODULE
+                  crate::realtime_server::MODULE
                 ),
               ));
             }
@@ -2744,7 +2744,7 @@ fn scan_expr_wasi_usage(
                 owner,
                 format!(
                   "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
-                  crate::emit_wasm::realtime_server::MODULE
+                  crate::realtime_server::MODULE
                 ),
               ));
             }
@@ -2796,7 +2796,7 @@ fn scan_expr_wasi_usage(
                 owner,
                 format!(
                   "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
-                  crate::emit_wasm::realtime_server::MODULE
+                  crate::realtime_server::MODULE
                 ),
               ));
             }
@@ -2927,7 +2927,7 @@ fn scan_expr_wasi_usage(
               owner,
               format!(
                 "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
-                crate::emit_wasm::realtime_server::MODULE
+                crate::realtime_server::MODULE
               ),
             ));
           }
@@ -3715,15 +3715,13 @@ pub(crate) fn package_perceus_component(
   match options.world {
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
     WasiWorld::Http => {
-      let has_non_upstream_custom_imports = plan
-        .import_adapters
-        .values()
-        .any(|a| a.module != crate::emit_wasm::http_outgoing::MODULE);
-      crate::emit_wasm::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports)
+      let has_non_upstream_custom_imports = plan.import_adapters.values().any(|a| a.module != crate::http_outgoing::MODULE);
+      crate::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports)
         .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e))
     }
-    WasiWorld::Realtime => crate::emit_wasm::realtime_server::package_realtime_component(bytes)
-      .map_err(|e| PerceusCodegenError::new("package_wasi_realtime", e)),
+    WasiWorld::Realtime => {
+      crate::realtime_server::package_realtime_component(bytes).map_err(|e| PerceusCodegenError::new("package_wasi_realtime", e))
+    }
   }
 }
 
@@ -15635,7 +15633,7 @@ fn require_wasi_clock_or_random_capability(owner: &str, op: &str, options: &Perc
       owner,
       format!(
         "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
-        crate::emit_wasm::realtime_server::MODULE
+        crate::realtime_server::MODULE
       ),
     ));
   }
@@ -16217,7 +16215,7 @@ fn validate_consume_stream_call_static(
       owner,
       format!(
         "E_WASI_REALTIME_CAPABILITY: `consume-readable-byte-stream` is not supported in `--world realtime` (`{}`)",
-        crate::emit_wasm::realtime_server::MODULE
+        crate::realtime_server::MODULE
       ),
     ));
   }
