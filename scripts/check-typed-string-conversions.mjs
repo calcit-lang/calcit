@@ -221,7 +221,13 @@ try {
   const instance = new WebAssembly.Instance(wasmModule, imports);
   const readWasmString = (pointer) => {
     const memory = instance.exports.memory.buffer;
-    const length = new DataView(memory).getFloat64(pointer, true);
+    const view = new DataView(memory);
+    if (typeof instance.exports.__perceus_live_allocs === "function") {
+      const length = view.getInt32(pointer + 8, true);
+      assert.ok(Number.isSafeInteger(length) && length >= 0, "WASM string length must be a nonnegative safe integer");
+      return new TextDecoder().decode(new Uint8Array(memory, pointer + 12, length));
+    }
+    const length = view.getFloat64(pointer, true);
     assert.ok(Number.isSafeInteger(length) && length >= 0, "WASM string length must be a nonnegative safe integer");
     return new TextDecoder().decode(new Uint8Array(memory, pointer + 8, length));
   };
@@ -303,7 +309,7 @@ try {
   // before WASM-specific specialization can run.
   assert.match(spread.stderr, /expected 1 args in to-string.*got spreading form/);
   assert.match(spread.stderr, /test-wasm\.main\/test-to-string-spread/);
-  assert.match(spread.stderr, /Found 1 errors during preprocessing/);
+  assert.match(spread.stderr, /Found 1 error(?:\(s\)|s) during preprocessing/);
 } finally {
   await rm(output, { recursive: true, force: true });
 }
