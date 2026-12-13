@@ -10,13 +10,12 @@ mod numfmt;
 mod strings;
 mod wasi_io;
 
+pub(super) use crate::compiled_fn::RuntimeFnBuilder;
 use collections::*;
 use json_parse::*;
 use numfmt::*;
-pub(super) use numfmt::{
-  build_rt_bigint_mul_add, build_rt_parse_float, build_rt_parse_float_exact_midpoint, build_rt_parse_float_from_slice,
-  build_rt_parse_float_midpoint_in_scratch, build_rt_parse_float_valid_from_slice,
-};
+#[cfg(test)]
+pub(super) use numfmt::{build_rt_bigint_mul_add, build_rt_parse_float, build_rt_parse_float_exact_midpoint};
 use strings::*;
 pub(super) use wasi_io::*;
 
@@ -1543,61 +1542,6 @@ pub(super) fn build_runtime_fns(
     number_format_fn_count,
     math_ops_fn_count,
   })
-}
-
-pub(super) struct RuntimeFnBuilder {
-  locals: Vec<ValType>,
-  next_local: u32,
-  pub(super) instructions: Vec<Instruction<'static>>,
-}
-
-impl RuntimeFnBuilder {
-  pub(super) fn new(param_count: u32) -> Self {
-    Self {
-      locals: Vec::new(),
-      next_local: param_count,
-      instructions: Vec::new(),
-    }
-  }
-
-  pub(super) fn alloc_i32(&mut self) -> u32 {
-    let idx = self.next_local;
-    self.next_local += 1;
-    self.locals.push(ValType::I32);
-    idx
-  }
-
-  pub(super) fn alloc_i64(&mut self) -> u32 {
-    let idx = self.next_local;
-    self.next_local += 1;
-    self.locals.push(ValType::I64);
-    idx
-  }
-
-  pub(super) fn alloc_f64(&mut self) -> u32 {
-    let idx = self.next_local;
-    self.next_local += 1;
-    self.locals.push(ValType::F64);
-    idx
-  }
-
-  pub(super) fn emit(&mut self, instr: Instruction<'static>) {
-    self.instructions.push(instr);
-  }
-
-  pub(super) fn finish(self, params: Vec<ValType>, results: Vec<ValType>) -> CompiledFn {
-    self.finish_exported(None, params, results)
-  }
-
-  pub(super) fn finish_exported(self, export_name: Option<String>, params: Vec<ValType>, results: Vec<ValType>) -> CompiledFn {
-    CompiledFn {
-      export_name,
-      params,
-      results,
-      locals: self.locals,
-      instructions: self.instructions,
-    }
-  }
 }
 
 pub(super) fn rt_emit_alloc_const(builder: &mut RuntimeFnBuilder, byte_size: i32, dst_local: u32, type_tag: i32) {

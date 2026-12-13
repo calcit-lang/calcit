@@ -465,7 +465,7 @@ fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &
     if let Some(owned) = options.entry_package_namespaces.as_ref() {
       owned.contains(ns)
     } else {
-      crate::emit_wasm::realtime_server::same_package(ns, entry_ns)
+      crate::realtime_server::same_package(ns, entry_ns)
     }
   };
   let has_foreign = program.modules.keys().any(|ns| !is_entry_pkg(ns));
@@ -3990,7 +3990,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         mutable: true,
         shared: false,
       },
-      &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_STACK_TOP),
+      &ConstExpr::i32_const(crate::number_format::NUMBER_STACK_TOP),
     );
   }
   for _ in 0..comp_plan.extra_i32_globals_count() {
@@ -4107,7 +4107,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     if !codec_plan.number_format_data.is_empty() {
       data_sec.active(
         0,
-        &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_TABLE_BASE),
+        &ConstExpr::i32_const(crate::number_format::NUMBER_TABLE_BASE),
         codec_plan.number_format_data.iter().copied(),
       );
     }
@@ -11138,9 +11138,9 @@ fn build_rt_f64_to_str(number_format_idx: Option<u32>) -> Function {
 
   // Finite value: call `number-format.wasm`'s exact Rust `f64::to_string()`.
   // `RtCallShiftReencoder` only shifts indices `< RUNTIME_FN_COUNT`, so pass `number_format_idx` directly.
-  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
+  f.instruction(&Instruction::I32Const(crate::number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(crate::emit_wasm::number_format::NUMBER_SCRATCH));
+  f.instruction(&Instruction::I32Const(crate::number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::Call(number_format_idx));
   f.instruction(&Instruction::Call(FN_STR_FROM_RODATA));
   f.instruction(&Instruction::End);
