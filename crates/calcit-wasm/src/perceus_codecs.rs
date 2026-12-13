@@ -645,6 +645,7 @@ pub(crate) struct CodecModulePlan {
   fn_sb_push_json_f64: u32,
   fn_sb_push_edn_f64: u32,
   uses_edn_number_format: bool,
+  uses_number_format: bool,
   fn_sb_finish: u32,
   fn_sb_free: u32,
 
@@ -1881,9 +1882,15 @@ fn scan_expr_for_codecs(
             register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
           }
         }
-        CalcitProc::NativeStr => {
+        CalcitProc::NativeNumberFormat => {
+          plan.uses_number_format = true;
+        }
+        CalcitProc::NativeStr | CalcitProc::TurnString => {
           if let Some(a0) = args.first() {
             let a_eff = resolve_effective_expr_type(a0, local_types);
+            if is_numeric_str_format_target(a_eff.as_ref()) {
+              plan.uses_number_format = true;
+            }
             if is_compound_str_format_target(a_eff.as_ref()) {
               let _ = register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0);
             }
@@ -1907,6 +1914,14 @@ fn scan_expr_for_codecs(
         }
         "to-edn" => {
           register_edn_formatter_for_type(owner, &recv_eff, plan, registry, 0)?;
+        }
+        "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
+          plan.uses_number_format = true;
+        }
+        "join-str" => {
+          if extract_list_elem_type(recv_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {
+            plan.uses_number_format = true;
+          }
         }
         "map" | "and-then" => {
           if let Some(cb) = args.first() {
@@ -1938,6 +1953,9 @@ fn scan_expr_for_codecs(
         }
         "to-edn" => {
           register_edn_formatter_for_type(owner, &recv_eff, plan, registry, 0)?;
+        }
+        "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
+          plan.uses_number_format = true;
         }
         _ => {}
       }
@@ -2026,11 +2044,25 @@ fn scan_core_codec_op(
         register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
       }
     }
-    "str" | "str-spaced" | "println" | "eprintln" | "echo" | "&str" => {
+    "str" | "str-spaced" | "println" | "eprintln" | "echo" | "&str" | "to-string" | "turn-string" | "assert=" | "assert!=" => {
       for a in args {
         let a_eff = resolve_effective_expr_type(a, local_types);
+        if is_numeric_str_format_target(a_eff.as_ref()) {
+          plan.uses_number_format = true;
+        }
         if is_compound_str_format_target(a_eff.as_ref()) {
           let _ = register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0);
+        }
+      }
+    }
+    "&number:format" | "format-number" => {
+      plan.uses_number_format = true;
+    }
+    "join-str" => {
+      if let Some(a0) = args.first() {
+        let a_eff = resolve_effective_expr_type(a0, local_types);
+        if extract_list_elem_type(a_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {
+          plan.uses_number_format = true;
         }
       }
     }
@@ -2099,7 +2131,7 @@ impl CodecModulePlan {
   }
 
   fn plan_number_functions(&mut self, mut base: u32, stack_global: u32) -> Result<(), PerceusCodegenError> {
-    {
+    if self.uses_number_format || !self.json_serializers.is_empty() || self.uses_edn_number_format {
       let (format, data) = number_format::load_number_functions(base, stack_global)
         .map_err(|err| PerceusCodegenError::new("Perceus number formatter", err))?;
       self.number_format_idx = Some(format.format_f64_idx);
@@ -2801,6 +2833,22 @@ fn emit_edn_format_call(
   cg.emit(Instruction::LocalGet(sb));
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
   Ok(())
+}
+
+fn is_numeric_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return is_numeric_str_format_target(expanded.as_ref());
+  }
+  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
+    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+  {
+    return is_numeric_str_format_target(resolved.as_ref());
+  }
+  match ty {
+    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => true,
+    CalcitTypeAnnotation::Nullable(inner, _) => is_numeric_str_format_target(inner.as_ref()),
+    _ => false,
+  }
 }
 
 fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {

@@ -3597,11 +3597,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   emit_rt_fn(&mut code_sec, build_rt_map_remove_at(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_set_remove_at(), import_offset);
   code_sec.function(&build_rt_str_char_to_byte());
-  emit_rt_fn(
-    &mut code_sec,
-    build_rt_f64_to_str(codec_plan.number_format_idx.expect("number_format_idx")),
-    import_offset,
-  );
+  emit_rt_fn(&mut code_sec, build_rt_f64_to_str(codec_plan.number_format_idx), import_offset);
   code_sec.function(&build_rt_pow_f64());
   code_sec.function(&build_rt_wasi_write_all(native_wasi));
   let any_eq_fn = build_rt_any_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
@@ -10811,7 +10807,13 @@ fn emit_scratch_literal_return(f: &mut Function, text: &[u8]) {
 /// `$f64_to_str(val: f64) -> i32`:
 /// Formats `val` as a fresh Perceus RC `DESC_STRING` (`NaN`, `inf`, `-inf`, `-0`,
 /// integers, fixed decimals in `[1e-6, 1e16)`, and scientific notation outside that range).
-fn build_rt_f64_to_str(number_format_idx: u32) -> Function {
+fn build_rt_f64_to_str(number_format_idx: Option<u32>) -> Function {
+  let Some(number_format_idx) = number_format_idx else {
+    let mut f = Function::new([]);
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+    return f;
+  };
   // Param 0: val (f64)
   let mut f = Function::new([]);
 
