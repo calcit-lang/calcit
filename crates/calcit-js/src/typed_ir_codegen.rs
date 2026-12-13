@@ -8273,12 +8273,53 @@ function $tryStructToMap(v) {
   return $isStruct(v) ? $some($structToMap(v)) : $noneVal();
 }
 
+function $substCmpKey(ty, bindings) {
+  if (!Array.isArray(ty) || ty.length === 0 || !bindings) return ty;
+  switch (ty[0]) {
+    case 4:
+      return Object.prototype.hasOwnProperty.call(bindings, ty[1]) ? bindings[ty[1]] : ty;
+    case 5:
+    case 6:
+    case 9:
+      return [ty[0], $substCmpKey(ty[1], bindings)];
+    case 7:
+      return [7, $substCmpKey(ty[1], bindings), $substCmpKey(ty[2], bindings)];
+    case 8:
+      return [8, Array.isArray(ty[1]) ? ty[1].map((s) => $substCmpKey(s, bindings)) : []];
+    case 11:
+      return [11, ty[1], $substCmpKey(ty[2], bindings)];
+    case 13:
+    case 14:
+      return [ty[0], ty[1], Array.isArray(ty[2]) ? ty[2].map((a) => $substCmpKey(a, bindings)) : []];
+    default:
+      return ty;
+  }
+}
+
+function $matchesNumericRefinement(v, kind) {
+  if (typeof v !== "number") return false;
+  switch (kind) {
+    case "int8": return Number.isInteger(v) && v >= -128 && v <= 127;
+    case "uint8": return Number.isInteger(v) && v >= 0 && v <= 255;
+    case "int16": return Number.isInteger(v) && v >= -32768 && v <= 32767;
+    case "uint16": return Number.isInteger(v) && v >= 0 && v <= 65535;
+    case "int32": return Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
+    case "uint32": return Number.isInteger(v) && v >= 0 && v <= 4294967295;
+    case "int64": return Number.isSafeInteger(v);
+    case "uint64": return Number.isSafeInteger(v) && v >= 0;
+    case "float32": return !Number.isNaN(v) && (v === Infinity || v === -Infinity || Math.abs(v) <= 3.4028234663852886e+38);
+    case "float64": return true;
+    default: return false;
+  }
+}
+
 function $matchesCmpKeyType(v, ty) {
-  if (!Array.isArray(ty) || ty.length === 0) return true;
+  if (!Array.isArray(ty) || ty.length === 0) return false;
   switch (ty[0]) {
     case 0:
-    case 4:
       return true;
+    case 4:
+      return false;
     case 1:
       switch (ty[1]) {
         case "Nil": return v === null;
@@ -8292,10 +8333,10 @@ function $matchesCmpKeyType(v, ty) {
         case "CirruQuote": return $isCirruQuote(v);
         case "Any": return v !== null && typeof v === "object" && v.__kind === "any-box";
         case "Never": return false;
-        default: return true;
+        default: return false;
       }
     case 2:
-      return typeof v === "number";
+      return $matchesNumericRefinement(v, ty[1]);
     case 3:
       return typeof v === "function";
     case 5:
@@ -8310,16 +8351,57 @@ function $matchesCmpKeyType(v, ty) {
       return v !== null && typeof v === "object" && v.__kind === "ref" && $matchesCmpKeyType(v.value, ty[1]);
     case 11:
       return v === null || v === undefined || $matchesCmpKeyType(v, ty[2]);
-    case 13:
-      if (!$isStruct(v)) return false;
-      if (!Array.isArray(ty[1])) return true;
-      return ty[1][0] ? v.__struct === ty[1][0] : v.__struct === ty[1][1];
-    case 14:
-      if (!$isEnum(v)) return false;
-      if (!Array.isArray(ty[1])) return true;
-      return ty[1][0] ? v.__enum === ty[1][0] : v.__enum === ty[1][1];
-    default:
+    case 13: {
+      if (!$isStruct(v) || !Array.isArray(ty[1])) return false;
+      const expectedName = ty[1][0] || ty[1][1];
+      if (!expectedName || v.__struct !== expectedName) return false;
+      const fields = Array.isArray(ty[1][2]) ? ty[1][2] : null;
+      const fTypes = Array.isArray(ty[1][3]) ? ty[1][3] : null;
+      const generics = Array.isArray(ty[1][4]) ? ty[1][4] : [];
+      const applied = Array.isArray(ty[2]) ? ty[2] : [];
+      if (generics.length > 0 && applied.length !== generics.length) return false;
+      if (fields && fTypes) {
+        let bindings = null;
+        if (generics.length > 0) {
+          bindings = Object.create(null);
+          for (let i = 0; i < generics.length; i++) bindings[generics[i]] = applied[i];
+        }
+        for (let i = 0; i < fields.length; i++) {
+          const fname = fields[i];
+          if (!Object.prototype.hasOwnProperty.call(v, fname)) return false;
+          const ft = bindings ? $substCmpKey(fTypes[i], bindings) : fTypes[i];
+          if (!$matchesCmpKeyType(v[fname], ft)) return false;
+        }
+      }
       return true;
+    }
+    case 14: {
+      if (!$isEnum(v) || !Array.isArray(ty[1])) return false;
+      const expectedName = ty[1][0] || ty[1][1];
+      if (!expectedName || v.__enum !== expectedName) return false;
+      const generics = Array.isArray(ty[1][2]) ? ty[1][2] : [];
+      const variants = Array.isArray(ty[1][4]) ? ty[1][4] : null;
+      const applied = Array.isArray(ty[2]) ? ty[2] : [];
+      if (!variants || (generics.length > 0 && applied.length !== generics.length)) return false;
+      const hit = variants.find((entry) => Array.isArray(entry) && entry[0] === v.tag);
+      if (!hit || !Array.isArray(hit[1])) return false;
+      const payloadTys = hit[1];
+      if (!Array.isArray(v.fields) || v.fields.length !== payloadTys.length) return false;
+      let bindings = null;
+      if (generics.length > 0) {
+        bindings = Object.create(null);
+        for (let i = 0; i < generics.length; i++) bindings[generics[i]] = applied[i];
+      }
+      for (let i = 0; i < payloadTys.length; i++) {
+        const pt = bindings ? $substCmpKey(payloadTys[i], bindings) : payloadTys[i];
+        if (!$matchesCmpKeyType(v.fields[i], pt)) return false;
+      }
+      return true;
+    }
+    case 22:
+      return false;
+    default:
+      return false;
   }
 }
 
@@ -8333,7 +8415,7 @@ function $structTryWith(proto, ...xs) {
   const def = proto[$STRUCT_DEF_SYM] ?? $structDefs.get(proto.__struct);
   const cmpFields = def && Array.isArray(def.cmpKey) && Array.isArray(def.cmpKey[2]) ? def.cmpKey[2] : null;
   const cmpTypes = def && Array.isArray(def.cmpKey) && Array.isArray(def.cmpKey[3]) ? def.cmpKey[3] : null;
-  const patch = {};
+  const patch = Object.create(null);
   for (let i = 0; i < xs.length; i += 2) {
     const rawKey = xs[i];
     let key;
@@ -14603,6 +14685,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
 
   #[test]
   fn try_struct_assoc_and_try_with_runtime_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
     let snapshot_text = r#"
 {} (:about |) (:package |demo.trystruct) (:version |0.1.0)
   :entries $ {} $ :default

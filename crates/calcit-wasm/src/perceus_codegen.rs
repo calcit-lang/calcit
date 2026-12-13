@@ -30426,7 +30426,17 @@ impl<'a> FnCodegen<'a> {
       }
     };
 
-    let Ok(s_layout) = self.resolve_struct_layout(None, s_eff.as_ref(), None) else {
+    let s_def_opt = match s_eff.as_ref() {
+      CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::TypeRef(_, _) => {
+        s_eff.resolve_to_struct()
+      }
+      _ => None,
+    };
+    let s_layout_opt = s_def_opt
+      .as_ref()
+      .and_then(|_| self.resolve_struct_layout(None, s_eff.as_ref(), None).ok())
+      .filter(|layout| layout.base_key != "calcit.core/Tuple");
+    let (Some(s_def), Some(s_layout)) = (s_def_opt, s_layout_opt) else {
       if s_heap {
         self.emit(Instruction::LocalGet(cur_struct));
         self.emit(Instruction::Call(FN_RC_DROP));
@@ -30435,6 +30445,30 @@ impl<'a> FnCodegen<'a> {
       emit_result_err(self, b"&struct:try-with requires a struct value as prototype");
       return Ok(());
     };
+    let applied_args = extract_applied_type_args(s_eff.as_ref());
+    let mut generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+    for (g, arg) in s_def.generics.iter().zip(applied_args.iter()) {
+      generic_bindings.insert(g.clone(), arg.clone());
+    }
+    let semantic_field_types: Vec<Arc<CalcitTypeAnnotation>> = s_layout
+      .fields
+      .iter()
+      .map(|f| {
+        s_def
+          .fields
+          .iter()
+          .position(|sf| sf == &f.tag)
+          .and_then(|pos| s_def.field_types.get(pos))
+          .map(|ft| {
+            if generic_bindings.is_empty() {
+              ft.clone()
+            } else {
+              ft.substitute_type_vars(&generic_bindings)
+            }
+          })
+          .unwrap_or_else(|| f.ty.clone())
+      })
+      .collect();
 
     if pairs
       .iter()
@@ -30478,8 +30512,10 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::LocalGet(eq_tmp));
         }
         self.emit(Instruction::If(BlockType::Empty));
+        let semantic_ty = &semantic_field_types[f_idx];
         let compatible = p.v_vt == field.val_type
-          && (matches!(field.ty.as_ref(), CalcitTypeAnnotation::Dynamic) || p.v_eff.as_ref().is_proven_for(field.ty.as_ref()));
+          && (matches!(semantic_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+            || (!semantic_ty.contains_type_var() && p.v_eff.as_ref().is_proven_for(semantic_ty.as_ref())));
         if compatible {
           let dst_ptr = self.alloc_local(ValType::I32);
           self.emit(Instruction::I32Const(s_layout.total_bytes));
@@ -33737,6 +33773,7 @@ mod tests {
 
   #[test]
   fn try_struct_assoc_and_try_with_zero_leaks() {
+    let _guard = calcit_core::program::lock_program_test_state();
     let snapshot = r#"
 {} (:about |) (:package |demo.trystruct) (:version |0.1.0)
   :entries $ {} $ :default
