@@ -242,7 +242,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out1.status.success(), "expected :js-ffi snapshot to fail --perceus");
   let stderr1 = String::from_utf8_lossy(&out1.stderr);
   assert!(
-    stderr1.contains("calcit wasm --perceus") && stderr1.contains("js-host-boundary"),
+    stderr1.contains("calcit wasm") && stderr1.contains("js-host-boundary"),
     "expected clear js-host-boundary error message, got stderr:\n{stderr1}"
   );
   assert!(!js_out_file.exists(), "failed build must not write .wasm artifact");
@@ -283,7 +283,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out2.status.success(), "expected host quit! snapshot to fail --perceus");
   let stderr2 = String::from_utf8_lossy(&out2.stderr);
   assert!(
-    stderr2.contains("calcit wasm --perceus") && stderr2.contains("quit!"),
+    stderr2.contains("calcit wasm") && stderr2.contains("quit!"),
     "expected clear unsupported host proc error mentioning `quit!`, got stderr:\n{stderr2}"
   );
   assert!(!io_out_file.exists(), "failed build must not write .wasm artifact");
@@ -322,7 +322,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out_math.status.success(), "expected unsupported proc snapshot to fail --perceus");
   let stderr_math = String::from_utf8_lossy(&out_math.stderr);
   assert!(
-    stderr_math.contains("calcit wasm --perceus failed") && stderr_math.contains("&get-os"),
+    stderr_math.contains("E_WASM_TARGET") && stderr_math.contains("&get-os"),
     "expected clear Perceus codegen error mentioning `&get-os`, got stderr:\n{stderr_math}"
   );
   assert!(!math_out_file.exists(), "failed build must not write .wasm artifact");
@@ -353,7 +353,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out_emit_core.status.success());
   let stderr_emit_core = String::from_utf8_lossy(&out_emit_core.stderr);
   assert!(
-    stderr_emit_core.contains("omit `--emit-core`"),
+    stderr_emit_core.contains("E_WASI_EMIT_CORE"),
     "expected --emit-core rejection on wasi --boundary native --perceus, got stderr:\n{stderr_emit_core}"
   );
 }
