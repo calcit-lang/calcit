@@ -122,10 +122,10 @@ core 中与服务端和边界解码相关的 API 已直接提供 `Result` / `Opt
 | 场景 | 推荐入口 | 返回契约 |
 | --- | --- | --- |
 | 浮点数解析 | `parse-float` / `String .parse-float` | `Result Number String` |
-| JSON 文本解析 | `try-parse-json` / `String .parse-json` | `Result Dynamic String`（随后配合 `try-decode-map-as` 收窄） |
-| 闭合 Cirru EDN 解码 | `try-parse-cirru-edn-as text Type` | `Result T String` |
+| JSON 文本解析 | `json:parse` | `Result JsonValue String`（闭合 AST，可直接 `match` 或配合 `try-decode-map-as` 收窄） |
+| 闭合 Cirru EDN 解析 / 解码 | `edn:parse`、`try-parse-cirru-edn-as text Type` | `Result EdnValue String` / `Result T String` |
 | 开放值闭合解码 | `try-decode-map-as value Type` | `Result T String` |
-| Cirru 源码 / EDN 列表（native / JS） | `try-parse-cirru`、`.parse-cirru-edn`、`.parse-cirru-list` | `Result<..., String>` |
+| Cirru 源码 / 列表解析（native / JS） | `try-parse-cirru`、`try-parse-cirru-list` | `Result<..., String>` |
 | 深层容器路径读取 | `get-in value path` | `Result Dynamic PathError` |
 | 集合索引 / 环境变量 | `get`、`first`、`last`、`nth`、`get-env` | `Option T` |
 | 文件与目录读取 | `FsPath .read-text`、`.read-dir`、`.write-text!`、`read-stdin-text` | `Result<..., String>` |
