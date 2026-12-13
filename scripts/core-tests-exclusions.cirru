@@ -194,8 +194,7 @@
   :wasm $ {}
     :tags $ {} (:enum-definition-equality "|unsupported: first-class EnumDef creation requires &enum-def:new, rejected by WASM codegen (#1863)")
       :short-circuit-proof "|unsupported: untyped-dynamic-rejected-by-perceus-wasm: app.short-circuit fixtures take open Dynamic inputs"
-    :tests $ {} (|calcit.core/&+#preserves-primitive-schema-in-local-binding "|unsupported: unsupported WASM expression: (&proc &+)")
-      |calcit.core/&display-stack#returns-unit-and-evaluates-legacy-arguments "|unsupported: unsupported proc in WASM: &display-stack"
+    :tests $ {} (|calcit.core/&display-stack#returns-unit-and-evaluates-legacy-arguments "|unsupported: unsupported proc in WASM: &display-stack")
       |calcit.core/struct-match#evaluates-subject-once-and-keeps-body-errors "|unsupported: first-class local prototype uses unsupported proc in WASM: &struct-def:new"
       |calcit.core/struct-match#rejects-invalid-input-with-original-failure-text "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.core/assert#keeps-unit-and-original-failure-text "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
@@ -372,20 +371,11 @@
       |calcit.test/is=#rejects-different-values "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.test/throws?#detects-raised-errors "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.test/throws?#detects-success "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
-      |test-types-inference.main/empty-field-box#known-function-alias-context "|unsupported: perceus-wasm prototype backend does not yet support first-class GlobalRef function alias"
-      |test-types-inference.main/option-recur-sum#omitted-option-preserves-recursion "|unsupported: perceus-wasm prototype backend does not yet support omitted optional parameters"
-      |test-types-inference.main/option-recur-sum#immediate-option-completion "|unsupported: perceus-wasm prototype backend does not yet support optional parameter calling convention"
-      |test-types-inference.main/option-recursive-count#omitted-option-preserves-recursion "|unsupported: perceus-wasm prototype backend does not yet support omitted optional parameters"
-      |test-types-inference.main/slice-with-contract#custom-omitted-end "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-specified-end "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-method-and-trait "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-function-reference "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
       |app.wasm-alias/bump#lexical-alias-chain-shadow-and-capture "|parity: Perceus WASM lexical function alias chain shadow/capture indirect call signature"
       |app.wasm-alias/sum-tail#known-rest-alias-keeps-arity-spread-and-order "|parity: Perceus WASM variadic rest function alias indirect call signature"
   :wasi $ {}
     :tags $ {} $ :enum-definition-equality "|unsupported: first-class EnumDef creation requires &enum-def:new, rejected by the shared WASM codegen (#1863)"
-    :tests $ {} (|calcit.core/&+#preserves-primitive-schema-in-local-binding "|unsupported: unsupported WASM expression: (&proc &+)")
-      |calcit.core/&display-stack#returns-unit-and-evaluates-legacy-arguments "|unsupported: unsupported proc in WASM: &display-stack"
+    :tests $ {} (|calcit.core/&display-stack#returns-unit-and-evaluates-legacy-arguments "|unsupported: unsupported proc in WASM: &display-stack")
       |calcit.core/struct-match#evaluates-subject-once-and-keeps-body-errors "|unsupported: first-class local prototype uses unsupported proc in WASM: &struct-def:new"
       |calcit.core/struct-match#rejects-invalid-input-with-original-failure-text "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.core/assert#keeps-unit-and-original-failure-text "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
@@ -581,12 +571,5 @@
       |calcit.test/is=#rejects-different-values "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.test/throws?#detects-raised-errors "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
       |calcit.test/throws?#detects-success "|unsupported: E_WASM_UNSUPPORTED_TRY: try is retired on WASM/WASI"
-      |test-types-inference.main/empty-field-box#known-function-alias-context "|unsupported: perceus-wasm prototype backend does not yet support first-class GlobalRef function alias"
-      |test-types-inference.main/option-recur-sum#omitted-option-preserves-recursion "|unsupported: perceus-wasm prototype backend does not yet support omitted optional parameters"
-      |test-types-inference.main/option-recursive-count#omitted-option-preserves-recursion "|unsupported: perceus-wasm prototype backend does not yet support omitted optional parameters"
-      |test-types-inference.main/slice-with-contract#custom-omitted-end "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-specified-end "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-method-and-trait "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
-      |test-types-inference.main/slice-with-contract#custom-function-reference "|unsupported: perceus-wasm prototype backend does not yet support optional/rest parameter definitions"
       |app.wasm-alias/bump#lexical-alias-chain-shadow-and-capture "|parity: Perceus WASI lexical function alias chain shadow/capture indirect call signature"
       |app.wasm-alias/sum-tail#known-rest-alias-keeps-arity-spread-and-order "|parity: Perceus WASI variadic rest function alias indirect call signature"

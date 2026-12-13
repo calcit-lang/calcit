@@ -2667,10 +2667,17 @@ impl<'a> MonoState<'a> {
         };
 
         let local_core_alias = if let TypedExprKind::GlobalRef { ns, def, .. } = &init.kind
-          && ns.as_ref() == "calcit.core"
-          && matches!(def.as_ref(), "slice" | "+")
+          && (self.templates.contains_key(&(ns.clone(), def.clone()))
+            || (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "slice" | "+")))
         {
           Some((ns.clone(), def.clone()))
+        } else if let TypedExprKind::Local { sym, idx } = &init.kind {
+          self
+            .local_core_aliases
+            .get(&(*idx, sym.clone()))
+            .and_then(|s| s.last())
+            .and_then(|o| o.as_ref())
+            .cloned()
         } else {
           None
         };
@@ -2939,7 +2946,7 @@ impl<'a> MonoState<'a> {
             .and_then(|o| o.as_ref())
             .cloned()
         {
-          let taken_args = std::mem::take(args);
+          let mut taken_args = std::mem::take(args);
           // Variadic `+` calls may already have their trailing arguments packed into a `List<Number>`
           // by `canonicalize_variadic_fn_types_in_program`; route those through `&apply-proc "&+"`.
           if c_ns.as_ref() == "calcit.core"
@@ -2959,9 +2966,32 @@ impl<'a> MonoState<'a> {
               args: apply_args,
             };
           } else {
+            let mut target_def = c_def;
+            let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = taken_args.iter().map(|a| a.ty.clone()).collect();
+            if let Some((spec_def, spec_ret)) = self.instantiate_call(&c_ns, &target_def, self_owner, &arg_tys) {
+              if let Some(spec_entry) = self.specialized.get(&(c_ns.clone(), spec_def.clone())).cloned()
+                && let TypedDefKind::Function(spec_fn) = &spec_entry.kind
+              {
+                for (arg, p) in taken_args.iter_mut().zip(spec_fn.params.iter()) {
+                  if let Some(p_fn) = p.ty.resolve_to_fn()
+                    && !p_fn.arg_types.is_empty()
+                  {
+                    self.try_specialize_local_lambda_expr(arg, &p_fn.arg_types, bindings, local_env);
+                  }
+                  arg.ty = merge_type_evidence(&p.ty, &arg.ty);
+                  if let TypedExprKind::ListLiteral { elem_ty, .. } = &mut arg.kind
+                    && let Some(p_elem) = extract_list_elem_type(p.ty.as_ref())
+                  {
+                    *elem_ty = merge_type_evidence(&p_elem, elem_ty);
+                  }
+                }
+              }
+              target_def = spec_def;
+              expr.ty = merge_type_evidence(&expr.ty, &spec_ret);
+            }
             expr.kind = TypedExprKind::CallDirect {
               callee_ns: c_ns,
-              callee_def: c_def,
+              callee_def: target_def,
               args: taken_args,
             };
           }
@@ -4135,20 +4165,30 @@ fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
 }
 
 fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
+  let mut poly_templates: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if let TypedDefKind::Function(tf) = &def.kind
+        && is_polymorphic_template_def(def, tf)
+      {
+        poly_templates.insert((ns.clone(), def_name.clone()));
+      }
+    }
+  }
   let mut synth_defs: BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef> = BTreeMap::new();
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           for e in &mut tf.body {
-            eta_expand_core_fn_global_refs_in_expr(e, &mut synth_defs);
+            eta_expand_core_fn_global_refs_in_expr(e, &poly_templates, &mut synth_defs);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init, &mut synth_defs),
-        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init, &mut synth_defs),
+        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &mut synth_defs),
+        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &mut synth_defs),
         TypedDefKind::ImplDef(impl_def) => {
           for (_, m_expr) in &mut impl_def.methods {
-            eta_expand_core_fn_global_refs_in_expr(m_expr, &mut synth_defs);
+            eta_expand_core_fn_global_refs_in_expr(m_expr, &poly_templates, &mut synth_defs);
           }
         }
         _ => {}
@@ -4170,10 +4210,14 @@ fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
   }
 }
 
-fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef>) {
+fn eta_expand_core_fn_global_refs_in_expr(
+  expr: &mut TypedExpr,
+  poly_templates: &HashSet<(Arc<str>, Arc<str>)>,
+  synth_defs: &mut BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef>,
+) {
   match &mut expr.kind {
     TypedExprKind::GlobalRef { ns, def, .. } => {
-      if ns.as_ref() == "calcit.core"
+      let is_core_eta_target = ns.as_ref() == "calcit.core"
         && !def.starts_with("$eta$")
         && !matches!(
           def.as_ref(),
@@ -4198,7 +4242,9 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
             | "include"
             | "exclude"
             | "slice"
-        )
+        );
+      let is_poly_template_target = poly_templates.contains(&(ns.clone(), def.clone()));
+      if (is_core_eta_target || is_poly_template_target)
         && !matches!(
           expr.ty.as_ref(),
           CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
@@ -4206,6 +4252,11 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
         && let Some(sig) = expr.ty.resolve_to_fn()
         && sig.rest_type.is_none()
       {
+        let is_concrete_sig =
+          sig.generics.is_empty() && !sig.arg_types.iter().any(|t| t.contains_type_var()) && !sig.return_type.contains_type_var();
+        if is_poly_template_target && !is_concrete_sig {
+          return;
+        }
         let callee_ns = ns.clone();
         let callee_def = def.clone();
         let params: Vec<calcit_core::typed_ir::TypedParam> = sig
@@ -4229,8 +4280,6 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
             location: None,
           })
           .collect();
-        let is_concrete_sig =
-          sig.generics.is_empty() && !sig.arg_types.iter().any(|t| t.contains_type_var()) && !sig.return_type.contains_type_var();
         let eta_fn = TypedFn {
           params,
           rest_param: None,
@@ -4247,7 +4296,7 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
           export_kind: TypedExportKind::Normal,
           is_async: false,
         };
-        if is_concrete_sig {
+        if is_core_eta_target && is_concrete_sig {
           let sanitize = |s: &str| -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect() };
           let sig_suffix: Vec<String> = sig.arg_types.iter().map(|t| sanitize(&t.to_string())).collect();
           let ret_suffix = sanitize(&sig.return_type.to_string());
@@ -4272,9 +4321,9 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
       }
     }
     TypedExprKind::Let { init, body, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(init, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(init, poly_templates, synth_defs);
       for e in body {
-        eta_expand_core_fn_global_refs_in_expr(e, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, synth_defs);
       }
     }
     TypedExprKind::If {
@@ -4282,9 +4331,9 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
       then_branch,
       else_branch,
     } => {
-      eta_expand_core_fn_global_refs_in_expr(cond, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(then_branch, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(else_branch, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(cond, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(then_branch, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(else_branch, poly_templates, synth_defs);
     }
     TypedExprKind::Do(xs)
     | TypedExprKind::Recur(xs)
@@ -4294,38 +4343,38 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
     | TypedExprKind::CallProc { args: xs, .. }
     | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
       for x in xs {
-        eta_expand_core_fn_global_refs_in_expr(x, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(x, poly_templates, synth_defs);
       }
     }
     TypedExprKind::CallDirect { args, .. } => {
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      eta_expand_core_fn_global_refs_in_expr(callee, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(callee, poly_templates, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(receiver, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      eta_expand_core_fn_global_refs_in_expr(trait_ref, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(receiver, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(trait_ref, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, v) in fields {
-        eta_expand_core_fn_global_refs_in_expr(v, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, synth_defs);
       }
     }
     TypedExprKind::StructFieldGet { target, .. }
@@ -4333,34 +4382,34 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr, synth_defs: &mut
     | TypedExprKind::DynBox { value: target, .. }
     | TypedExprKind::AnyBox { value: target, .. }
     | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
       for u in updates {
-        eta_expand_core_fn_global_refs_in_expr(&mut u.value, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(&mut u.value, poly_templates, synth_defs);
       }
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        eta_expand_core_fn_global_refs_in_expr(k, synth_defs);
-        eta_expand_core_fn_global_refs_in_expr(v, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(k, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, synth_defs);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(scrutinee, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(scrutinee, poly_templates, synth_defs);
       for arm in arms {
-        eta_expand_core_fn_global_refs_in_expr(&mut arm.body, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(&mut arm.body, poly_templates, synth_defs);
       }
     }
     TypedExprKind::Lambda(f) => {
       for e in &mut f.body {
-        eta_expand_core_fn_global_refs_in_expr(e, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, synth_defs);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      eta_expand_core_fn_global_refs_in_expr(target, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(value, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(value, poly_templates, synth_defs);
     }
     _ => {}
   }
@@ -24269,10 +24318,7 @@ impl<'a> FnCodegen<'a> {
         } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
           self.emit_str_slice(args)
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `slice` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "slice", &args[1..])
         }
       }
       "subs" => self.emit_str_slice(args),

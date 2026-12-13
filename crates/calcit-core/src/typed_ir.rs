@@ -653,6 +653,111 @@ impl TypedJsHostOp {
       }
     }
   }
+
+  /// Mutably visit all direct child [`TypedExpr`] operands of this JS host boundary operation.
+  pub fn for_each_child_mut(&mut self, mut f: impl FnMut(&mut TypedExpr)) {
+    match self {
+      Self::Global { .. } | Self::ModuleImport { .. } | Self::RawCode(_) => {}
+      Self::GlobalCall { args, .. } | Self::ArrayLiteral(args) => {
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::Typeof(inner)
+      | Self::JsStrCheck(inner)
+      | Self::UnsafeCoerce(inner)
+      | Self::JsStringNew(inner)
+      | Self::JsStrToUpperCase { value: inner, .. }
+      | Self::JsStrToLowerCase { value: inner, .. }
+      | Self::JsCallableCheck(inner)
+      | Self::NullishCheck { value: inner, .. }
+      | Self::NullishToOption(inner)
+      | Self::Await(inner)
+      | Self::Exists(inner)
+      | Self::JsCast { value: inner, .. }
+      | Self::TryJsCast { value: inner, .. }
+      | Self::JsCastFn { value: inner, .. }
+      | Self::TryJs { body: inner, .. }
+      | Self::ToCirruEdn(inner)
+      | Self::PropGet { target: inner, .. } => f(inner),
+      Self::New { ctor, args } => {
+        f(ctor);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::ObjectLiteral(pairs) => {
+        for (k, v) in pairs {
+          f(k);
+          f(v);
+        }
+      }
+      Self::IndexGet { target, key, .. } | Self::Delete { target, key } => {
+        f(target);
+        f(key);
+      }
+      Self::PropSet { target, value, .. } | Self::SetVar { target, value } => {
+        f(target);
+        f(value);
+      }
+      Self::ForAwait { iterable, callback } => {
+        f(iterable);
+        f(callback);
+      }
+      Self::TimeoutCall { ms, callback } => {
+        f(ms);
+        f(callback);
+      }
+      Self::ToJsData { value, options } | Self::ExtractCirruEdn { value, options } => {
+        f(value);
+        if let Some(opt) = options {
+          f(opt);
+        }
+      }
+      Self::ToCalcitData { value, no_keyword } => {
+        f(value);
+        if let Some(nk) = no_keyword {
+          f(nk);
+        }
+      }
+      Self::IndexSet { target, key, value } => {
+        f(target);
+        f(key);
+        f(value);
+      }
+      Self::MethodCall { receiver, args, .. } => {
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::JsStrReplace {
+        value,
+        pattern,
+        replacement,
+        ..
+      } => {
+        f(value);
+        f(pattern);
+        f(replacement);
+      }
+      Self::JsStrReplaceRegex {
+        value, regex, callback, ..
+      } => {
+        f(value);
+        f(regex);
+        f(callback);
+      }
+      Self::JsStrCharCodeAt { value, index, .. } => {
+        f(value);
+        f(index);
+      }
+      Self::InstanceOf { ctor, value } => {
+        f(ctor);
+        f(value);
+      }
+    }
+  }
 }
 
 /// An explicitly typed expression node.
@@ -1500,7 +1605,381 @@ pub fn lower_compiled_program(
       }
     }
   }
-  Ok(TypedProgram { modules, external_schemas })
+  let mut program = TypedProgram { modules, external_schemas };
+  pad_trailing_option_calls_in_program(&mut program, compiled);
+  Ok(program)
+}
+
+type TrailingOptionParamMap = HashMap<(Arc<str>, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>;
+type CoreTrailingOptionCache = HashMap<Arc<str>, Option<Vec<Arc<CalcitTypeAnnotation>>>>;
+
+fn pad_trailing_option_calls_in_program(program: &mut TypedProgram, compiled: &program::CompiledProgram) {
+  let option_enum = program::lookup_runtime_ready(CORE_NS, "Option").and_then(|v| match v {
+    Calcit::EnumDef(e) => Some(e),
+    _ => None,
+  });
+
+  // Collect fixed-arity function parameter types for every definition that has trailing `Option<T>` params.
+  let mut fn_param_map: TrailingOptionParamMap = HashMap::new();
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if let TypedDefKind::Function(tf) = &def.kind
+        && tf.rest_param.is_none()
+      {
+        let schema_args = def
+          .schema
+          .resolve_to_fn()
+          .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == tf.params.len())
+          .map(|sig| sig.arg_types.clone());
+        let param_types: Vec<Arc<CalcitTypeAnnotation>> = tf
+          .params
+          .iter()
+          .enumerate()
+          .map(|(i, p)| {
+            if p.ty.is_option_type() {
+              p.ty.clone()
+            } else if let Some(s_ty) = schema_args.as_ref().and_then(|v| v.get(i))
+              && s_ty.is_option_type()
+            {
+              s_ty.clone()
+            } else {
+              p.ty.clone()
+            }
+          })
+          .collect();
+        if crate::calcit::trailing_option_arg_count(&param_types, param_types.len()) > 0 {
+          fn_param_map.insert((ns.clone(), def_name.clone()), param_types);
+        }
+      }
+    }
+  }
+  for ((ns, def_name), schema) in &program.external_schemas {
+    if fn_param_map.contains_key(&(ns.clone(), def_name.clone())) {
+      continue;
+    }
+    if let Some(sig) = schema.resolve_to_fn()
+      && sig.rest_type.is_none()
+      && crate::calcit::trailing_option_arg_count(&sig.arg_types, sig.arg_types.len()) > 0
+    {
+      fn_param_map.insert((ns.clone(), def_name.clone()), sig.arg_types.clone());
+    }
+  }
+
+  let mut core_schema_cache: CoreTrailingOptionCache = HashMap::new();
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          let recur_params = if tf.rest_param.is_none() {
+            let schema_args = def
+              .schema
+              .resolve_to_fn()
+              .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == tf.params.len())
+              .map(|sig| sig.arg_types.clone());
+            let pts: Vec<Arc<CalcitTypeAnnotation>> = tf
+              .params
+              .iter()
+              .enumerate()
+              .map(|(i, p)| {
+                if p.ty.is_option_type() {
+                  p.ty.clone()
+                } else if let Some(s_ty) = schema_args.as_ref().and_then(|v| v.get(i))
+                  && s_ty.is_option_type()
+                {
+                  s_ty.clone()
+                } else {
+                  p.ty.clone()
+                }
+              })
+              .collect();
+            Some(pts)
+          } else {
+            None
+          };
+          for expr in &mut tf.body {
+            pad_trailing_option_calls_in_expr(
+              expr,
+              recur_params.as_deref(),
+              &fn_param_map,
+              &mut core_schema_cache,
+              compiled,
+              option_enum.as_ref(),
+            );
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => {
+          pad_trailing_option_calls_in_expr(init, None, &fn_param_map, &mut core_schema_cache, compiled, option_enum.as_ref());
+        }
+        TypedDefKind::Const(init) => {
+          pad_trailing_option_calls_in_expr(init, None, &fn_param_map, &mut core_schema_cache, compiled, option_enum.as_ref());
+        }
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m_expr) in &mut impl_def.methods {
+            pad_trailing_option_calls_in_expr(m_expr, None, &fn_param_map, &mut core_schema_cache, compiled, option_enum.as_ref());
+          }
+        }
+        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
+  }
+}
+
+fn pad_args_with_trailing_option_none(
+  args: &mut Vec<TypedExpr>,
+  param_types: &[Arc<CalcitTypeAnnotation>],
+  option_enum: Option<&Arc<CalcitEnumDef>>,
+) {
+  let optional_count = crate::calcit::trailing_option_arg_count(param_types, param_types.len());
+  let required_len = param_types.len().saturating_sub(optional_count);
+  if optional_count == 0 || args.len() < required_len || args.len() >= param_types.len() {
+    return;
+  }
+  let mut tv_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (p_ty, a) in param_types.iter().zip(args.iter()) {
+    if p_ty.contains_type_var() {
+      collect_type_var_bindings(p_ty.as_ref(), &a.ty, &mut tv_bindings);
+    }
+  }
+  let variant = EdnTag::new("none");
+  let variant_index = option_enum
+    .and_then(|e| e.variants().iter().position(|v| v.tag == variant))
+    .or(Some(1));
+  for missing_ty in &param_types[args.len()..] {
+    let resolved_ty = if missing_ty.contains_type_var() && !tv_bindings.is_empty() {
+      missing_ty.substitute_type_vars(&tv_bindings)
+    } else {
+      missing_ty.clone()
+    };
+    args.push(TypedExpr {
+      ty: resolved_ty,
+      kind: TypedExprKind::EnumConstruct {
+        enum_def: option_enum.cloned(),
+        variant: variant.clone(),
+        variant_index,
+        payloads: vec![],
+      },
+      location: None,
+    });
+  }
+}
+
+fn pad_trailing_option_calls_in_expr(
+  expr: &mut TypedExpr,
+  recur_params: Option<&[Arc<CalcitTypeAnnotation>]>,
+  fn_param_map: &TrailingOptionParamMap,
+  core_schema_cache: &mut CoreTrailingOptionCache,
+  compiled: &program::CompiledProgram,
+  option_enum: Option<&Arc<CalcitEnumDef>>,
+) {
+  match &mut expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+    TypedExprKind::Let { init, body, .. } => {
+      pad_trailing_option_calls_in_expr(init, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for e in body {
+        pad_trailing_option_calls_in_expr(e, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      pad_trailing_option_calls_in_expr(cond, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      pad_trailing_option_calls_in_expr(then_branch, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      pad_trailing_option_calls_in_expr(else_branch, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::Recur(args) => {
+      for a in args.iter_mut() {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+      if let Some(pts) = recur_params {
+        pad_args_with_trailing_option_none(args, pts, option_enum);
+      }
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      for a in args.iter_mut() {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+      if let Some(pts) = fn_param_map.get(&(callee_ns.clone(), callee_def.clone())) {
+        pad_args_with_trailing_option_none(args, pts, option_enum);
+      } else if callee_ns.as_ref() == CORE_NS {
+        let cached = core_schema_cache.entry(callee_def.clone()).or_insert_with(|| {
+          let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(callee_ns, callee_def, compiled));
+          ty.resolve_to_fn()
+            .filter(|sig| sig.rest_type.is_none() && crate::calcit::trailing_option_arg_count(&sig.arg_types, sig.arg_types.len()) > 0)
+            .map(|sig| sig.arg_types.clone())
+        });
+        if let Some(pts) = cached.as_deref() {
+          pad_args_with_trailing_option_none(args, pts, option_enum);
+        }
+      }
+    }
+    TypedExprKind::CallProc { args, .. } => {
+      for a in args {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      pad_trailing_option_calls_in_expr(callee, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for a in args.iter_mut() {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+      if let TypedExprKind::Lambda(lfn) = &callee.kind {
+        if lfn.rest_param.is_none() {
+          let sig_args = callee
+            .ty
+            .resolve_to_fn()
+            .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == lfn.params.len())
+            .map(|sig| sig.arg_types.clone());
+          let pts: Vec<Arc<CalcitTypeAnnotation>> = lfn
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+              if p.ty.is_option_type() {
+                p.ty.clone()
+              } else if let Some(s_ty) = sig_args.as_ref().and_then(|v| v.get(i))
+                && s_ty.is_option_type()
+              {
+                s_ty.clone()
+              } else {
+                p.ty.clone()
+              }
+            })
+            .collect();
+          pad_args_with_trailing_option_none(args, &pts, option_enum);
+        }
+      } else if let Some(sig) = callee.ty.resolve_to_fn()
+        && sig.rest_type.is_none()
+      {
+        pad_args_with_trailing_option_none(args, &sig.arg_types, option_enum);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      pad_trailing_option_calls_in_expr(receiver, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for a in args {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      trait_ref,
+      method,
+      receiver,
+      args,
+    } => {
+      pad_trailing_option_calls_in_expr(trait_ref, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      pad_trailing_option_calls_in_expr(receiver, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for a in args.iter_mut() {
+        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+      if let Some(td) = trait_def
+        && let Some(pos) = td.methods.iter().position(|m| m == method)
+        && let Some(m_ty) = td.method_types.get(pos)
+        && let Some(sig) = m_ty.resolve_to_fn()
+        && sig.rest_type.is_none()
+        && sig.arg_types.len() > 1
+      {
+        pad_args_with_trailing_option_none(args, &sig.arg_types[1..], option_enum);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        pad_trailing_option_calls_in_expr(v, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } => {
+      pad_trailing_option_calls_in_expr(target, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      pad_trailing_option_calls_in_expr(target, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for u in updates {
+        pad_trailing_option_calls_in_expr(&mut u.value, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        pad_trailing_option_calls_in_expr(p, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      pad_trailing_option_calls_in_expr(scrutinee, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      for arm in arms {
+        pad_trailing_option_calls_in_expr(&mut arm.body, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. }
+    | TypedExprKind::Do(elements) => {
+      for e in elements {
+        pad_trailing_option_calls_in_expr(e, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::TupleNth { tuple, .. } => {
+      pad_trailing_option_calls_in_expr(tuple, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        pad_trailing_option_calls_in_expr(k, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+        pad_trailing_option_calls_in_expr(v, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      pad_trailing_option_calls_in_expr(value, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::AnyDowncast { boxed, .. } => {
+      pad_trailing_option_calls_in_expr(boxed, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::Lambda(lfn) => {
+      let inner_recur = if lfn.rest_param.is_none() {
+        let sig_args = expr
+          .ty
+          .resolve_to_fn()
+          .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == lfn.params.len())
+          .map(|sig| sig.arg_types.clone());
+        let pts: Vec<Arc<CalcitTypeAnnotation>> = lfn
+          .params
+          .iter()
+          .enumerate()
+          .map(|(i, p)| {
+            if p.ty.is_option_type() {
+              p.ty.clone()
+            } else if let Some(s_ty) = sig_args.as_ref().and_then(|v| v.get(i))
+              && s_ty.is_option_type()
+            {
+              s_ty.clone()
+            } else {
+              p.ty.clone()
+            }
+          })
+          .collect();
+        Some(pts)
+      } else {
+        None
+      };
+      for e in &mut lfn.body {
+        pad_trailing_option_calls_in_expr(e, inner_recur.as_deref(), fn_param_map, core_schema_cache, compiled, option_enum);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      pad_trailing_option_calls_in_expr(target, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      pad_trailing_option_calls_in_expr(value, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child_mut(|child| {
+        pad_trailing_option_calls_in_expr(child, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
+      });
+    }
+  }
 }
 
 fn collect_external_targets_in_expr(
@@ -16356,6 +16835,77 @@ mod tests {
       "generic tuple-pair map callback must infer Tuple<String, 'Child> without GeneratedFnHint List<Dynamic> downgrade, got dynamic={:?} opaque={:?}",
       audit.dynamic_expressions,
       audit.opaque_expressions
+    );
+  }
+
+  #[test]
+  fn pads_omitted_trailing_option_args_in_direct_and_dynamic_calls() {
+    let snapshot_text = r#"
+{} (:about "|trailing option padding test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.opt/main!) (:mode :native) (:reload-fn |demo.opt/main!) (:version |0.0.1) (:modules $ [])
+  :files $ {}
+    |demo.opt $ %{} 'FileEntry
+      :defs $ {}
+        'sum-opt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-opt (n acc)
+            if (&<= n 0) (acc.unwrap-or 0)
+              recur (dec n) (Some (&+ (acc.unwrap-or 0) n))
+          :examples $ []
+          :schema $ quote $ Fn Number (Option Number) (-> Number)
+        'call-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-direct ()
+            sum-opt 3
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'call-alias $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-alias ()
+            let
+                f sum-opt
+              f 3
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &+ (call-direct) (call-alias)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.opt
+"#;
+    let defs = ["sum-opt", "call-direct", "call-alias", "main!"];
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.opt", &defs);
+    let module = ir.modules.get("demo.opt").expect("demo.opt module");
+    let direct_def = module.defs.get("call-direct").expect("call-direct def");
+    let TypedDefKind::Function(direct_fn) = &direct_def.kind else {
+      panic!("expected Function for call-direct");
+    };
+    assert!(
+      direct_fn.body.iter().any(|e| expr_contains(e, &|node| {
+        matches!(
+          &node.kind,
+          TypedExprKind::CallDirect { callee_def, args, .. }
+            if callee_def.as_ref() == "sum-opt"
+              && args.len() == 2
+              && matches!(&args[1].kind, TypedExprKind::EnumConstruct { variant, payloads, .. } if variant.ref_str() == "none" && payloads.is_empty())
+        )
+      })),
+      "expected direct call `sum-opt 3` to be padded with explicit Option :none"
+    );
+    let alias_def = module.defs.get("call-alias").expect("call-alias def");
+    let TypedDefKind::Function(alias_fn) = &alias_def.kind else {
+      panic!("expected Function for call-alias");
+    };
+    assert!(
+      alias_fn.body.iter().any(|e| expr_contains(e, &|node| {
+        matches!(
+          &node.kind,
+          TypedExprKind::CallDynamic { args, .. }
+            if args.len() == 2
+              && matches!(&args[1].kind, TypedExprKind::EnumConstruct { variant, payloads, .. } if variant.ref_str() == "none" && payloads.is_empty())
+        )
+      })),
+      "expected aliased call `f 3` to be padded with explicit Option :none"
     );
   }
 }
