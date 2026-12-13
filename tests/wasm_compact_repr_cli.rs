@@ -46,7 +46,7 @@ fn compile_wasm_with_boundary(dir: &TestDirectory, source: &str, boundary: &str)
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--boundary", boundary, "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--boundary", boundary, "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("WASM compilation command should run");
@@ -1801,7 +1801,7 @@ fn native_wasi_export_name_preserves_qualification_when_uncalled_same_named_fn_i
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasi", "--boundary", "native", "--emit-path"])
+    .args(["wasi", "--legacy-wasm", "--boundary", "native", "--emit-path"])
     .arg(&out_dir)
     .output()
     .expect("WASI (native) compilation command should run");
@@ -2683,7 +2683,7 @@ fn option_niche_branch_keeps_defref_reset_state_branch_local() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&bad_snapshot_path)
-    .args(["wasm", "--boundary", "native", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--boundary", "native", "--emit-path"])
     .arg(&bad_out)
     .output()
     .expect("compile runs");
@@ -3564,7 +3564,7 @@ fn non_colliding_union_equality_works_and_check_only_catches_colliding_unions() 
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--check-only", "--emit-path"])
+    .args(["wasm", "--legacy-wasm", "--check-only", "--emit-path"])
     .arg(&check_out_dir)
     .output()
     .expect("wasm --check-only should run");
@@ -3644,8 +3644,8 @@ fn non_colliding_union_equality_works_and_check_only_catches_colliding_unions() 
     fs::create_dir(&out_dir).expect("create out");
 
     for extra_args in [
-      &["wasm", "--check-only"][..],
-      &["wasm", "--emit-path", out_dir.to_str().unwrap()][..],
+      &["wasm", "--legacy-wasm", "--check-only"][..],
+      &["wasm", "--legacy-wasm", "--emit-path", out_dir.to_str().unwrap()][..],
     ] {
       let out = Command::new(env!("CARGO_BIN_EXE_calcit"))
         .env("NO_COLOR", "1")
@@ -4297,7 +4297,7 @@ fn option_normalized_open_map_fields_pass_through_erased_cache_boundary_preservi
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--check-only"])
+    .args(["wasm", "--legacy-wasm", "--check-only"])
     .output()
     .expect("WASM check-only command should run");
   assert!(
@@ -4375,7 +4375,7 @@ fn wasm_identical_boxed_dynamic_vs_conditional_scalars_with_try_parse_json() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--check-only"])
+    .args(["wasm", "--legacy-wasm", "--check-only"])
     .output()
     .expect("WASM check-only command should run");
   assert!(
@@ -4523,7 +4523,7 @@ fn wasm_closed_defunion_recursive_boxing_in_dynamic_map_and_enum_payload() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--check-only"])
+    .args(["wasm", "--legacy-wasm", "--check-only"])
     .output()
     .expect("WASM check-only command should run");
   assert!(
@@ -4671,7 +4671,7 @@ fn wasm_rejects_ambiguous_scalar_defunion_recursive_cycle_and_open_defref_map() 
       .env("NO_COLOR", "1")
       .args(["--tips-level", "none"])
       .arg(&snapshot_path)
-      .args(["wasm", "--check-only"])
+      .args(["wasm", "--legacy-wasm", "--check-only"])
       .output()
       .expect("WASM check-only command should run");
     assert!(

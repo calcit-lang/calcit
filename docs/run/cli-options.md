@@ -735,26 +735,27 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
 - 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
 
-### Perceus RC 线性内存后端（`--perceus`）
+### Perceus RC 默认线性内存后端（`--perceus` / `--legacy-wasm`）
 
-在 `calcit wasm` 或 `calcit wasi` 中传入 `--perceus`，可通过统一的 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器：
+`calcit wasm` 与 `calcit wasi` 默认通过统一的 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），过渡期内可通过 `--legacy-wasm`（或环境变量 `CALCIT_LEGACY_WASM=1`）显式回退至旧版半空间拷贝压缩后端：
 
 ```bash
-# 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）
-calcit calcit.cirru wasm --perceus --emit-path target/perceus-wasm
-calcit calcit.cirru wasm --perceus -o target/perceus-wasm/program.wasm
-calcit calcit.cirru wasm --perceus --check-only
+# 默认通过 Perceus RC 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）
+calcit calcit.cirru wasm --emit-path target/perceus-wasm
+calcit calcit.cirru wasm -o target/perceus-wasm/program.wasm
+calcit calcit.cirru wasm --check-only
 
-# 生成可直接由 Wasmtime 运行的 WASI 0.3.1 command 组件
-calcit calcit.cirru wasi --perceus -o target/perceus-wasi/program.wasm
+# 默认通过 Perceus RC 生成可直接由 Wasmtime 运行的 WASI 0.3.1 command 组件
+calcit calcit.cirru wasi -o target/perceus-wasi/program.wasm
 wasmtime run -S p3 -W component-model-async-stackful=y -W component-model-more-async-builtins=y target/perceus-wasi/program.wasm
+
+# 过渡期单周期回退开关（与 --perceus 互斥）
+calcit calcit.cirru wasm --legacy-wasm --emit-path target/legacy-wasm
 ```
 
-`calcit wasm --perceus`（支持默认 `--boundary native` 与生成 Canonical ABI 核心模块的 `--boundary component`）与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、`Buffer`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、变长参数与 `apply`、DataShape `encode-map-as` / `try-decode-map-as`、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 默认生成 WASI 0.3.1 command 组件，支持标准流、参数、环境变量、时钟、安全随机数和已预开放的文件系统；也可使用 `--world http` 生成 `wasi:http/proxy@0.2.12` 服务组件、`--world realtime` 生成 `calcit:realtime@0.1.0` 有状态实时组件，或用 `--boundary native` 生成 WASI Preview 1 模块。
+`calcit wasm`（支持默认 `--boundary native` 与生成 Canonical ABI 核心模块的 `--boundary component`，含同步/异步 `defwasm-import`、`defwasm-export` 及受限异步 `ReadableByteStream` 流式导出）与 `calcit wasi` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、`Buffer`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、变长参数与 `apply`、DataShape `encode-map-as` / `try-decode-map-as`、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi` 默认生成 WASI 0.3.1 command 组件，支持标准流、参数、环境变量、`wait-ms`、时钟、安全随机数和已预开放的文件系统（含 `FsPath` `.read-text`、`.read-bytes`、`.write-text!`、`.write-bytes!`、`.read-dir`、`.walk-dir` 与 `.to-string`）；也可使用 `--world http` 生成 `wasi:http/proxy@0.2.12` 服务组件（含缓冲与流式请求体、SQLite/KV 与受控出站 HTTP）、`--world realtime` 生成 `calcit:realtime@0.1.0` 有状态实时组件，或用 `--boundary native` 生成 WASI Preview 1 模块。
 
-Perceus 的 `FsPath` 支持 `.read-text`、`.read-bytes`、`.write-text!`、`.write-bytes!` 与 `.to-string`。需要 `.read-dir` 或 `.walk-dir` 时，使用主 WASI 后端并选择支持目录访问的边界。
-
-`calcit wasm --perceus` 与 `calcit wasi --perceus --emit-core` 的 core module 导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于测试内存释放和原地复用。默认打包的 WASI Component 只向宿主提供 WIT world 的公开接口。
+`calcit wasm` 与 `calcit wasi --emit-core` 的 core module 导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于测试内存释放和原地复用。默认打包的 WASI Component 只向宿主提供 WIT world 的公开接口。
 
 ## Markdown 代码块检查
 
@@ -800,6 +801,6 @@ Recommended block modes:
 ## 限制
 
 - `calcit js`（含 `:mode :js` 与 `calcit js --check-only`）拒绝可达定义中的未收窄 `Dynamic`、未降级 `Opaque`、`defwasm-import` 与未授权 `:js-ffi` 宿主调用。
-- `calcit wasm --perceus` 与 `calcit wasi --perceus` 仅接受通过静态核心 IR 审计的闭合类型程序，包含开放 `Dynamic` 或 `:js-ffi` 宿主边界的快照会在编译阶段报错退出。
-- `calcit wasm --perceus` 生成无宿主依赖的纯计算模块，标准流输出需改用 `calcit wasi --perceus`。
-- `calcit wasi --perceus` 支持 `command`、`http` 和 `realtime`。类型化解码为 `Tag` 时，输入名称必须已在模块中注册。完全来自运行时的新名称可使用 `String`，避免把不同名称解码成同一身份。
+- `calcit wasm` 与 `calcit wasi` 默认的 Perceus RC 后端仅接受通过静态核心 IR 审计的闭合类型程序，包含未收口 `Dynamic` 或 `:js-ffi` 宿主边界的快照会在编译阶段报错退出。
+- `calcit wasm` 生成无默认宿主依赖的纯计算或 Component core 模块，标准流输出需改用 `calcit wasi`。
+- `calcit wasi` 支持 `command`、`http` 和 `realtime`。类型化解码为 `Tag` 时，输入名称必须已在模块中注册。完全来自运行时的新名称可使用 `String`，避免把不同名称解码成同一身份。

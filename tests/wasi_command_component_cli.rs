@@ -935,8 +935,28 @@ fn wasi_command_selective_linking_prunes_unused_number_format_and_preserves_floa
 "#,
   )
   .expect("write float WASI snapshot");
-  let compile_fmt = calcit(
+  let compile_default = calcit(
     &[float_snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    out_fmt.path(),
+  );
+  assert!(
+    compile_default.status.success(),
+    "{}",
+    String::from_utf8_lossy(&compile_default.stderr)
+  );
+  let default_fmt_bytes = fs::read(out_fmt.path().join("program.wasm")).expect("read default float wasi component");
+  wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+    .validate_all(&default_fmt_bytes)
+    .expect("default Perceus float WASI component must validate cleanly");
+
+  let compile_fmt = calcit(
+    &[
+      float_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     out_fmt.path(),
   );
   assert!(compile_fmt.status.success(), "{}", String::from_utf8_lossy(&compile_fmt.stderr));
@@ -1061,7 +1081,13 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
   )
   .expect("write WASI closure snapshot");
   let compile = calcit(
-    &[snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    &[
+      snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     out.path(),
   );
   assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
@@ -1209,7 +1235,16 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
   )
   .expect("write closure edges snapshot");
 
-  let compile = calcit(&[snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"], &out);
+  let compile = calcit(
+    &[
+      snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
+    &out,
+  );
   assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
   if let Some(cli) = std::env::var_os("WASMTIME_CLI") {
     let run = Command::new(cli)
@@ -1283,7 +1318,13 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
   )
   .expect("write bad defref snapshot");
   let bad_compile = calcit(
-    &[bad_snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    &[
+      bad_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     &bad_out,
   );
   assert!(!bad_compile.status.success(), "defref to unsupported fn must fail");
@@ -1329,7 +1370,13 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
   )
   .expect("write anon defref snapshot");
   let anon_compile = calcit(
-    &[anon_snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    &[
+      anon_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     &anon_out,
   );
   assert!(!anon_compile.status.success(), "anonymous closure in defref must fail");
@@ -1380,7 +1427,13 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
   )
   .expect("write anon reset ok snapshot");
   let reset_ok_compile = calcit(
-    &[reset_ok_snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    &[
+      reset_ok_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     &reset_ok_out,
   );
   assert!(
@@ -1454,6 +1507,7 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
     &[
       reset_branch_snapshot.to_str().expect("utf8 path"),
       "wasi",
+      "--legacy-wasm",
       "--boundary",
       "component",
     ],
@@ -1508,8 +1562,25 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
 "#,
   )
   .expect("write call defref snapshot");
-  let call_compile = calcit(
+  let perceus_call_compile = calcit(
     &[call_snapshot.to_str().expect("utf8 path"), "wasi", "--boundary", "component"],
+    &call_out,
+  );
+  assert!(!perceus_call_compile.status.success(), "Perceus must reject Ref<Fn> cycle hazard");
+  assert!(
+    String::from_utf8_lossy(&perceus_call_compile.stderr).contains("E_REF_CYCLE_UNSAFE"),
+    "expected E_REF_CYCLE_UNSAFE on default Perceus backend, got: {}",
+    String::from_utf8_lossy(&perceus_call_compile.stderr)
+  );
+
+  let call_compile = calcit(
+    &[
+      call_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--legacy-wasm",
+      "--boundary",
+      "component",
+    ],
     &call_out,
   );
   assert!(!call_compile.status.success(), "call closure in defref must fail");
@@ -1953,7 +2024,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
   let snapshot = dir.path().join("input.cirru");
   fs::copy("tests/fixtures/wasm-enum-definition.cirru", &snapshot).unwrap();
   let path = snapshot.to_str().unwrap();
-  let compiled = calcit(&[path, "wasi"], dir.path());
+  let compiled = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
 
   let edit = |field: &str, target: &str, code: &str| {
@@ -1970,7 +2041,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
     "app.main/main!",
     "quote $ defn main! () (println (parameters (:: :mixed 0 false)))",
   );
-  let rejected = calcit(&[path, "wasi"], dir.path());
+  let rejected = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(!rejected.status.success());
   assert!(String::from_utf8_lossy(&rejected.stderr).contains("&enum:params requires a known homogeneous enum payload"));
 
@@ -1984,7 +2055,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
     "app.main/zero-after-step?",
     "quote $ defn zero-after-step? (e advance?) (if advance? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))",
   );
-  let changed = calcit(&[path, "wasi"], dir.path());
+  let changed = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(
     !changed.status.success(),
     "the back edge changes the enum payload from Number to Bool"
@@ -2005,7 +2076,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
     "app.main/main!",
     "quote $ defn main! () (assert= false (&= ([] 0) (&enum:params (zero-after-step? (:: :start 0) true))))",
   );
-  let returned = calcit(&[path, "wasi"], dir.path());
+  let returned = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(!returned.status.success());
   assert!(String::from_utf8_lossy(&returned.stderr).contains("statically non-colliding list element types"));
   edit(
@@ -2017,7 +2088,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
     :: :next false
   , &unit",
   );
-  let folded = calcit(&[path, "wasi"], dir.path());
+  let folded = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(!folded.status.success());
   assert!(String::from_utf8_lossy(&folded.stderr).contains("statically non-colliding list element types"));
   edit(
@@ -2028,7 +2099,7 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
     (fn (e step?) (if step? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))) (:: :start 0) true
   , &unit",
   );
-  let immediate = calcit(&[path, "wasi"], dir.path());
+  let immediate = calcit(&[path, "wasi", "--legacy-wasm"], dir.path());
   assert!(!immediate.status.success());
   assert!(String::from_utf8_lossy(&immediate.stderr).contains("statically non-colliding list element types"));
 }
