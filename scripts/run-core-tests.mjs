@@ -69,7 +69,8 @@ const parseArgs = (argv) => {
   if (options.explicitPerceus && options.explicitLegacyWasm) {
     throw new Error("cannot combine `--perceus` with `--legacy-wasm`");
   }
-  const rawEnvLegacy = (process.env.CALCIT_LEGACY_WASM ?? "").trim();
+  // Match Rust `str::trim()` (Unicode White_Space without stripping U+FEFF BOM).
+  const rawEnvLegacy = (process.env.CALCIT_LEGACY_WASM ?? "").replace(/^(?:(?!\uFEFF)\s)+|(?:(?!\uFEFF)\s)+$/g, "");
   const envLegacy = rawEnvLegacy === "1" || rawEnvLegacy === "true";
   options.perceus = options.explicitPerceus || (!options.explicitLegacyWasm && process.env.CALCIT_WASM_PERCEUS === "1");
   options.legacyWasm = options.explicitLegacyWasm || (!options.explicitPerceus && envLegacy);

@@ -94,7 +94,11 @@ pub struct PerceusWasmOptions {
 /// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
 /// verification, then compile it into a standalone linear-memory WebAssembly module.
 pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
-  let scoped = scope_realtime_foreign_exports_and_imports(program, options);
+  let mut scoped = scope_realtime_foreign_exports_and_imports(program, options);
+  fold_static_enum_matches_in_typed_program(&mut scoped);
+  if options.wasi && options.world == crate::WasiWorld::Http {
+    prune_unreachable_http_functions(&mut scoped, options);
+  }
   let prepared = prepare_typed_program_for_perceus(&scoped)?;
   let perceus = lower_perceus_program(&prepared);
   if let Err(errors) = verify_perceus_program(&perceus) {
@@ -207,6 +211,246 @@ fn collect_direct_def_refs_in_typed_expr(expr: &TypedExpr, out: &mut HashSet<(Ar
     | TypedExprKind::TypeValue(_)
     | TypedExprKind::Opaque(_)
     | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn fold_static_enum_matches_in_expr(expr: &mut TypedExpr, known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>) {
+  match &mut expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      fold_static_enum_matches_in_expr(init, known_unit_variants);
+      let key = (binding.sym.clone(), binding.idx);
+      let prev = if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &init.kind
+        && payloads.is_empty()
+      {
+        known_unit_variants.insert(key.clone(), variant.clone())
+      } else {
+        known_unit_variants.remove(&key)
+      };
+      for e in body {
+        fold_static_enum_matches_in_expr(e, known_unit_variants);
+      }
+      match prev {
+        Some(v) => {
+          known_unit_variants.insert(key, v);
+        }
+        None => {
+          known_unit_variants.remove(&key);
+        }
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      fold_static_enum_matches_in_expr(scrutinee, known_unit_variants);
+      let known_tag = match &scrutinee.kind {
+        TypedExprKind::Local { sym, idx } => known_unit_variants.get(&(sym.clone(), *idx)).cloned(),
+        TypedExprKind::EnumConstruct { variant, payloads, .. } if payloads.is_empty() => Some(variant.clone()),
+        _ => None,
+      };
+      if let Some(tag) = known_tag
+        && let Some(matched_idx) = arms.iter().position(|arm| match &arm.pattern {
+          calcit_core::typed_ir::TypedMatchPattern::Variant {
+            tag: arm_tag, bindings, ..
+          } => *arm_tag == tag && bindings.is_empty(),
+          calcit_core::typed_ir::TypedMatchPattern::Wildcard => true,
+        })
+      {
+        let mut chosen = arms.swap_remove(matched_idx).body;
+        fold_static_enum_matches_in_expr(&mut chosen, known_unit_variants);
+        *expr = chosen;
+        return;
+      }
+      for arm in arms {
+        let shadowed = match &arm.pattern {
+          calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } => bindings
+            .iter()
+            .map(|b| {
+              let k = (b.sym.clone(), b.idx);
+              let prev = known_unit_variants.remove(&k);
+              (k, prev)
+            })
+            .collect::<Vec<_>>(),
+          calcit_core::typed_ir::TypedMatchPattern::Wildcard => Vec::new(),
+        };
+        fold_static_enum_matches_in_expr(&mut arm.body, known_unit_variants);
+        for (k, prev) in shadowed {
+          match prev {
+            Some(v) => {
+              known_unit_variants.insert(k, v);
+            }
+            None => {
+              known_unit_variants.remove(&k);
+            }
+          }
+        }
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      fold_static_enum_matches_in_expr(cond, known_unit_variants);
+      fold_static_enum_matches_in_expr(then_branch, known_unit_variants);
+      fold_static_enum_matches_in_expr(else_branch, known_unit_variants);
+    }
+    TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::Recur(items) => {
+      for e in items {
+        fold_static_enum_matches_in_expr(e, known_unit_variants);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args }
+    | TypedExprKind::CallMethod {
+      receiver: callee, args, ..
+    } => {
+      fold_static_enum_matches_in_expr(callee, known_unit_variants);
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      fold_static_enum_matches_in_expr(trait_ref, known_unit_variants);
+      fold_static_enum_matches_in_expr(receiver, known_unit_variants);
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        fold_static_enum_matches_in_expr(k, known_unit_variants);
+        fold_static_enum_matches_in_expr(v, known_unit_variants);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        fold_static_enum_matches_in_expr(v, known_unit_variants);
+      }
+    }
+    TypedExprKind::TupleNth { tuple: inner, .. }
+    | TypedExprKind::StructFieldGet { target: inner, .. }
+    | TypedExprKind::DynBox { value: inner, .. }
+    | TypedExprKind::AnyBox { value: inner, .. }
+    | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
+      fold_static_enum_matches_in_expr(inner, known_unit_variants);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      fold_static_enum_matches_in_expr(target, known_unit_variants);
+      for u in updates {
+        fold_static_enum_matches_in_expr(&mut u.value, known_unit_variants);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      fold_static_enum_matches_in_expr(target, known_unit_variants);
+      fold_static_enum_matches_in_expr(value, known_unit_variants);
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        fold_static_enum_matches_in_expr(p, known_unit_variants);
+      }
+    }
+    TypedExprKind::Lambda(inner) => {
+      let mut lambda_known = HashMap::new();
+      for e in &mut inner.body {
+        fold_static_enum_matches_in_expr(e, &mut lambda_known);
+      }
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn fold_static_enum_matches_in_typed_program(program: &mut TypedProgram) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      let mut known = HashMap::new();
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &mut tf.body {
+            fold_static_enum_matches_in_expr(e, &mut known);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => fold_static_enum_matches_in_expr(init, &mut known),
+        TypedDefKind::Const(e) => fold_static_enum_matches_in_expr(e, &mut known),
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m) in &mut impl_def.methods {
+            fold_static_enum_matches_in_expr(m, &mut known);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn prune_unreachable_http_functions(program: &mut TypedProgram, options: &PerceusWasmOptions) {
+  let Some((entry_ns, entry_def)) = options.entry.as_ref() else {
+    return;
+  };
+  let mut reached: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+  let entry_key = (Arc::from(entry_ns.as_str()), Arc::from(entry_def.as_str()));
+  if reached.insert(entry_key.clone()) {
+    queue.push(entry_key);
+  }
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if matches!(
+        def.kind,
+        TypedDefKind::GlobalRef { .. } | TypedDefKind::Const(_) | TypedDefKind::ImplDef(_)
+      ) {
+        let key = (ns.clone(), def_name.clone());
+        if reached.insert(key.clone()) {
+          queue.push(key);
+        }
+      }
+    }
+  }
+  while let Some((cur_ns, cur_def)) = queue.pop() {
+    let Some(def) = program.modules.get(&cur_ns).and_then(|m| m.defs.get(&cur_def)) else {
+      continue;
+    };
+    let mut edges = HashSet::new();
+    match &def.kind {
+      TypedDefKind::Function(tf) => {
+        for e in &tf.body {
+          collect_direct_def_refs_in_typed_expr(e, &mut edges);
+        }
+      }
+      TypedDefKind::GlobalRef { init, .. } => collect_direct_def_refs_in_typed_expr(init, &mut edges),
+      TypedDefKind::Const(e) => collect_direct_def_refs_in_typed_expr(e, &mut edges),
+      TypedDefKind::ImplDef(impl_def) => {
+        for (_, m) in &impl_def.methods {
+          collect_direct_def_refs_in_typed_expr(m, &mut edges);
+        }
+      }
+      _ => {}
+    }
+    for edge in edges {
+      if reached.insert(edge.clone()) {
+        queue.push(edge);
+      }
+    }
+  }
+  for (ns, module) in &mut program.modules {
+    module.defs.retain(|def_name, def| match &def.kind {
+      TypedDefKind::Function(tf) if matches!(tf.export_kind, TypedExportKind::Normal) => {
+        reached.contains(&(ns.clone(), def_name.clone()))
+      }
+      _ => true,
+    });
   }
 }
 
