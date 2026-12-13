@@ -1984,11 +1984,117 @@ fn mono_type_nesting_depth(ty: &CalcitTypeAnnotation) -> usize {
   }
 }
 
+fn is_polymorphic_local_lambda(
+  binding_ty: &Arc<CalcitTypeAnnotation>,
+  init_ty: &Arc<CalcitTypeAnnotation>,
+  func: &TypedFn,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> bool {
+  let sub_binding = sub_mono_ty(binding_ty, bindings);
+  let sub_init = sub_mono_ty(init_ty, bindings);
+  if sub_binding.resolve_to_fn().is_some_and(|sig| !sig.generics.is_empty())
+    || sub_init.resolve_to_fn().is_some_and(|sig| !sig.generics.is_empty())
+  {
+    return true;
+  }
+  func
+    .params
+    .iter()
+    .any(|p| ty_has_poly_or_any_enum(sub_mono_ty(&p.ty, bindings).as_ref()))
+    || ty_has_poly_or_any_enum(sub_mono_ty(&func.return_ty, bindings).as_ref())
+}
+
+fn expr_references_local(expr: &TypedExpr, target_idx: u16, target_sym: &Arc<str>) -> bool {
+  match &expr.kind {
+    TypedExprKind::Local { idx, sym } => *idx == target_idx && sym == target_sym,
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => false,
+    TypedExprKind::Let { binding, init, body } => {
+      if expr_references_local(init, target_idx, target_sym) {
+        return true;
+      }
+      if binding.idx == target_idx && &binding.sym == target_sym {
+        return false;
+      }
+      body.iter().any(|e| expr_references_local(e, target_idx, target_sym))
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      expr_references_local(cond, target_idx, target_sym)
+        || expr_references_local(then_branch, target_idx, target_sym)
+        || expr_references_local(else_branch, target_idx, target_sym)
+    }
+    TypedExprKind::Do(items)
+    | TypedExprKind::Recur(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::EnumConstruct { payloads: items, .. }
+    | TypedExprKind::CallDirect { args: items, .. }
+    | TypedExprKind::CallProc { args: items, .. } => items.iter().any(|e| expr_references_local(e, target_idx, target_sym)),
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| expr_references_local(k, target_idx, target_sym) || expr_references_local(v, target_idx, target_sym)),
+    TypedExprKind::TupleNth { tuple, .. }
+    | TypedExprKind::StructFieldGet { target: tuple, .. }
+    | TypedExprKind::DynBox { value: tuple, .. }
+    | TypedExprKind::AnyBox { value: tuple, .. }
+    | TypedExprKind::AnyDowncast { boxed: tuple, .. } => expr_references_local(tuple, target_idx, target_sym),
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_references_local(v, target_idx, target_sym)),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_references_local(target, target_idx, target_sym)
+        || updates.iter().any(|u| expr_references_local(&u.value, target_idx, target_sym))
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      if expr_references_local(scrutinee, target_idx, target_sym) {
+        return true;
+      }
+      arms.iter().any(|arm| {
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern
+          && bindings.iter().any(|b| b.idx == target_idx && &b.sym == target_sym)
+        {
+          return false;
+        }
+        expr_references_local(&arm.body, target_idx, target_sym)
+      })
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      expr_references_local(target, target_idx, target_sym) || expr_references_local(value, target_idx, target_sym)
+    }
+    TypedExprKind::Lambda(lfn) => {
+      if lfn.params.iter().any(|p| p.idx == target_idx && &p.sym == target_sym) {
+        return false;
+      }
+      lfn.body.iter().any(|e| expr_references_local(e, target_idx, target_sym))
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      expr_references_local(callee, target_idx, target_sym) || args.iter().any(|a| expr_references_local(a, target_idx, target_sym))
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      expr_references_local(receiver, target_idx, target_sym) || args.iter().any(|a| expr_references_local(a, target_idx, target_sym))
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      expr_references_local(trait_ref, target_idx, target_sym)
+        || expr_references_local(receiver, target_idx, target_sym)
+        || args.iter().any(|a| expr_references_local(a, target_idx, target_sym))
+    }
+    TypedExprKind::JsHostBoundary(_) => true,
+  }
+}
+
+type LocalGenericLambdaEnv = HashMap<(u16, Arc<str>), Vec<(Arc<CalcitTypeAnnotation>, TypedFn)>>;
+
 struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
   specialized: BTreeMap<(Arc<str>, Arc<str>), TypedDef>,
   worklist: Vec<(Arc<str>, Arc<str>)>,
   active_stack: Vec<(Arc<str>, Arc<str>, usize)>,
+  local_generic_lambdas: LocalGenericLambdaEnv,
+  local_lambda_depth: usize,
   overflow_error: Option<PerceusCodegenError>,
 }
 
@@ -2184,26 +2290,63 @@ impl<'a> MonoState<'a> {
         }
       }
       TypedExprKind::Let { binding, init, body } => {
-        self.rewrite_expr(init, bindings, local_env, self_owner);
-        let sub_b = sub_mono_ty(&binding.ty, bindings);
-        binding.ty = if matches!(
-          sub_b.as_ref(),
-          CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-        ) {
-          init.ty.clone()
+        let local_poly_template = if let TypedExprKind::Lambda(lfn) = &init.kind
+          && is_polymorphic_local_lambda(&binding.ty, &init.ty, lfn, bindings)
+        {
+          let fn_ty = if binding.ty.resolve_to_fn().is_some_and(|s| !s.generics.is_empty()) {
+            binding.ty.clone()
+          } else {
+            init.ty.clone()
+          };
+          Some((fn_ty, lfn.clone()))
         } else {
-          merge_type_evidence(&sub_b, &init.ty)
+          None
         };
+
         let key = (binding.idx, binding.sym.clone());
-        local_env.entry(key.clone()).or_default().push(binding.ty.clone());
-        for e in body.iter_mut() {
-          self.rewrite_expr(e, bindings, local_env, self_owner);
-        }
-        if let Some(tail) = body.last() {
-          expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
-        }
-        if let Some(stack) = local_env.get_mut(&key) {
-          stack.pop();
+        if let Some(tmpl) = local_poly_template {
+          self.local_generic_lambdas.entry(key.clone()).or_default().push(tmpl);
+          local_env.entry(key.clone()).or_default().push(binding.ty.clone());
+          for e in body.iter_mut() {
+            self.rewrite_expr(e, bindings, local_env, self_owner);
+          }
+          if let Some(tail) = body.last() {
+            expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
+          }
+          if let Some(stack) = local_env.get_mut(&key) {
+            stack.pop();
+          }
+          if let Some(stack) = self.local_generic_lambdas.get_mut(&key) {
+            stack.pop();
+          }
+          let still_used = body.iter().any(|e| expr_references_local(e, binding.idx, &binding.sym));
+          if !still_used {
+            let taken_body = std::mem::take(body);
+            expr.kind = TypedExprKind::Do(taken_body);
+          } else {
+            self.rewrite_expr(init, bindings, local_env, self_owner);
+          }
+        } else {
+          self.rewrite_expr(init, bindings, local_env, self_owner);
+          let sub_b = sub_mono_ty(&binding.ty, bindings);
+          binding.ty = if matches!(
+            sub_b.as_ref(),
+            CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
+          ) {
+            init.ty.clone()
+          } else {
+            merge_type_evidence(&sub_b, &init.ty)
+          };
+          local_env.entry(key.clone()).or_default().push(binding.ty.clone());
+          for e in body.iter_mut() {
+            self.rewrite_expr(e, bindings, local_env, self_owner);
+          }
+          if let Some(tail) = body.last() {
+            expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
+          }
+          if let Some(stack) = local_env.get_mut(&key) {
+            stack.pop();
+          }
         }
       }
       TypedExprKind::If {
@@ -2357,12 +2500,45 @@ impl<'a> MonoState<'a> {
         for a in args.iter_mut() {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
+        let mut inner_bindings_override: Option<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>> = None;
+        if self.local_lambda_depth < 8
+          && let TypedExprKind::Local { sym, idx } = &callee.kind
+          && let Some((fn_ty, tmpl_lfn)) = self.local_generic_lambdas.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned()
+          && tmpl_lfn.params.len() == args.len()
+        {
+          let mut inner_bindings = bindings.clone();
+          if let Some(sig) = fn_ty.resolve_to_fn() {
+            for (p_ty, a) in sig.arg_types.iter().zip(args.iter()) {
+              unify_poly_pattern(p_ty.as_ref(), &a.ty, &mut inner_bindings);
+            }
+          }
+          for (p, a) in tmpl_lfn.params.iter().zip(args.iter()) {
+            unify_poly_pattern(p.ty.as_ref(), &a.ty, &mut inner_bindings);
+          }
+          if let Some(sig) = fn_ty.resolve_to_fn() {
+            for g in sig.generics.iter() {
+              let clean: Arc<str> = Arc::from(clean_type_var_name(g));
+              if !inner_bindings.contains_key(g) && !inner_bindings.contains_key(&clean) {
+                let never = Arc::new(CalcitTypeAnnotation::Never);
+                inner_bindings.insert(g.clone(), never.clone());
+                inner_bindings.insert(clean, never);
+              }
+            }
+          }
+          callee.ty = sub_mono_ty(&fn_ty, &inner_bindings);
+          callee.kind = TypedExprKind::Lambda(tmpl_lfn);
+          inner_bindings_override = Some(inner_bindings);
+        }
+        let active_bindings = inner_bindings_override.as_ref().unwrap_or(bindings);
         if let TypedExprKind::Lambda(lfn) = &mut callee.kind
           && lfn.params.len() == args.len()
         {
+          if inner_bindings_override.is_some() {
+            self.local_lambda_depth += 1;
+          }
           let mut pushed = Vec::new();
           for (p, a) in lfn.params.iter_mut().zip(args.iter()) {
-            let sub_p = sub_mono_ty(&p.ty, bindings);
+            let sub_p = sub_mono_ty(&p.ty, active_bindings);
             p.ty = if matches!(
               sub_p.as_ref(),
               CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
@@ -2375,9 +2551,9 @@ impl<'a> MonoState<'a> {
             local_env.entry(key.clone()).or_default().push(p.ty.clone());
             pushed.push(key);
           }
-          lfn.return_ty = sub_mono_ty(&lfn.return_ty, bindings);
+          lfn.return_ty = sub_mono_ty(&lfn.return_ty, active_bindings);
           for e in &mut lfn.body {
-            self.rewrite_expr(e, bindings, local_env, None);
+            self.rewrite_expr(e, active_bindings, local_env, None);
           }
           if let Some(tail) = lfn.body.last() {
             lfn.return_ty = merge_type_evidence(&lfn.return_ty, &tail.ty);
@@ -2387,7 +2563,7 @@ impl<'a> MonoState<'a> {
               stack.pop();
             }
           }
-          callee.ty = sub_mono_ty(&callee.ty, bindings);
+          callee.ty = sub_mono_ty(&callee.ty, active_bindings);
           if let Some(sig) = callee.ty.resolve_to_fn() {
             let mut s = sig.as_ref().clone();
             s.arg_types = lfn.params.iter().map(|p| p.ty.clone()).collect();
@@ -2395,6 +2571,9 @@ impl<'a> MonoState<'a> {
             callee.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(s)));
           }
           expr.ty = merge_type_evidence(&expr.ty, &lfn.return_ty);
+          if inner_bindings_override.is_some() {
+            self.local_lambda_depth -= 1;
+          }
         } else {
           self.rewrite_expr(callee, bindings, local_env, self_owner);
         }
@@ -2473,6 +2652,7 @@ fn is_perceus_core_intrinsic(name: &str) -> bool {
       | "!="
       | "not="
       | "/="
+      | "non-nil?"
       | "+"
       | "*"
       | "-"
@@ -2749,9 +2929,242 @@ fn pull_reachable_core_defs_for_perceus(out: &mut TypedProgram) {
   }
 }
 
+fn expr_contains_nil_predicate(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NilQuestion,
+      ..
+    } => true,
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      (callee_ns.as_ref() == "calcit.core" && matches!(callee_def.as_ref(), "nil?" | "non-nil?"))
+        || args.iter().any(expr_contains_nil_predicate)
+    }
+    TypedExprKind::Local { .. }
+    | TypedExprKind::Literal(_)
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => false,
+    TypedExprKind::Let { init, body, .. } => expr_contains_nil_predicate(init) || body.iter().any(expr_contains_nil_predicate),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_contains_nil_predicate(cond) || expr_contains_nil_predicate(then_branch) || expr_contains_nil_predicate(else_branch),
+    TypedExprKind::Do(items)
+    | TypedExprKind::Recur(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::EnumConstruct { payloads: items, .. }
+    | TypedExprKind::CallProc { args: items, .. } => items.iter().any(expr_contains_nil_predicate),
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| expr_contains_nil_predicate(k) || expr_contains_nil_predicate(v)),
+    TypedExprKind::TupleNth { tuple, .. }
+    | TypedExprKind::StructFieldGet { target: tuple, .. }
+    | TypedExprKind::DynBox { value: tuple, .. }
+    | TypedExprKind::AnyBox { value: tuple, .. }
+    | TypedExprKind::AnyDowncast { boxed: tuple, .. } => expr_contains_nil_predicate(tuple),
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_contains_nil_predicate(v)),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_contains_nil_predicate(target) || updates.iter().any(|u| expr_contains_nil_predicate(&u.value))
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      expr_contains_nil_predicate(scrutinee) || arms.iter().any(|arm| expr_contains_nil_predicate(&arm.body))
+    }
+    TypedExprKind::ResetRef { target, value } => expr_contains_nil_predicate(target) || expr_contains_nil_predicate(value),
+    TypedExprKind::Lambda(lfn) => lfn.body.iter().any(expr_contains_nil_predicate),
+    TypedExprKind::CallDynamic { callee, args } => expr_contains_nil_predicate(callee) || args.iter().any(expr_contains_nil_predicate),
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      expr_contains_nil_predicate(receiver) || args.iter().any(expr_contains_nil_predicate)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      expr_contains_nil_predicate(trait_ref) || expr_contains_nil_predicate(receiver) || args.iter().any(expr_contains_nil_predicate)
+    }
+  }
+}
+
+fn check_no_poly_nil_spread_in_expr(
+  expr: &TypedExpr,
+  caller: &str,
+  poly_nil_defs: &HashSet<(Arc<str>, Arc<str>)>,
+) -> Result<(), PerceusCodegenError> {
+  match &expr.kind {
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if callee_ns.as_ref() == "calcit.core"
+        && matches!(callee_def.as_ref(), "&call-spread" | "apply")
+        && let Some(first) = args.first()
+        && let TypedExprKind::GlobalRef {
+          ns: target_ns,
+          def: target_def,
+          ..
+        } = &first.kind
+        && poly_nil_defs.contains(&(target_ns.clone(), target_def.clone()))
+      {
+        return Err(PerceusCodegenError::new(
+          caller.to_owned(),
+          format!(
+            "E_WASM_NIL_TYPE_EVIDENCE: `{target_ns}/{target_def}` cannot be called through a spread call before its generic argument type is known"
+          ),
+        ));
+      }
+      for a in args {
+        check_no_poly_nil_spread_in_expr(a, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      check_no_poly_nil_spread_in_expr(init, caller, poly_nil_defs)?;
+      for e in body {
+        check_no_poly_nil_spread_in_expr(e, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      check_no_poly_nil_spread_in_expr(cond, caller, poly_nil_defs)?;
+      check_no_poly_nil_spread_in_expr(then_branch, caller, poly_nil_defs)?;
+      check_no_poly_nil_spread_in_expr(else_branch, caller, poly_nil_defs)?;
+    }
+    TypedExprKind::Do(items)
+    | TypedExprKind::Recur(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::EnumConstruct { payloads: items, .. }
+    | TypedExprKind::CallProc { args: items, .. } => {
+      for it in items {
+        check_no_poly_nil_spread_in_expr(it, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        check_no_poly_nil_spread_in_expr(k, caller, poly_nil_defs)?;
+        check_no_poly_nil_spread_in_expr(v, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::TupleNth { tuple, .. }
+    | TypedExprKind::StructFieldGet { target: tuple, .. }
+    | TypedExprKind::DynBox { value: tuple, .. }
+    | TypedExprKind::AnyBox { value: tuple, .. }
+    | TypedExprKind::AnyDowncast { boxed: tuple, .. } => {
+      check_no_poly_nil_spread_in_expr(tuple, caller, poly_nil_defs)?;
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        check_no_poly_nil_spread_in_expr(v, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      check_no_poly_nil_spread_in_expr(target, caller, poly_nil_defs)?;
+      for u in updates {
+        check_no_poly_nil_spread_in_expr(&u.value, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      check_no_poly_nil_spread_in_expr(scrutinee, caller, poly_nil_defs)?;
+      for arm in arms {
+        check_no_poly_nil_spread_in_expr(&arm.body, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      check_no_poly_nil_spread_in_expr(target, caller, poly_nil_defs)?;
+      check_no_poly_nil_spread_in_expr(value, caller, poly_nil_defs)?;
+    }
+    TypedExprKind::Lambda(lfn) => {
+      for e in &lfn.body {
+        check_no_poly_nil_spread_in_expr(e, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      check_no_poly_nil_spread_in_expr(callee, caller, poly_nil_defs)?;
+      for a in args {
+        check_no_poly_nil_spread_in_expr(a, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      check_no_poly_nil_spread_in_expr(receiver, caller, poly_nil_defs)?;
+      for a in args {
+        check_no_poly_nil_spread_in_expr(a, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      check_no_poly_nil_spread_in_expr(trait_ref, caller, poly_nil_defs)?;
+      check_no_poly_nil_spread_in_expr(receiver, caller, poly_nil_defs)?;
+      for a in args {
+        check_no_poly_nil_spread_in_expr(a, caller, poly_nil_defs)?;
+      }
+    }
+    TypedExprKind::Local { .. }
+    | TypedExprKind::Literal(_)
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+  }
+  Ok(())
+}
+
+fn validate_no_polymorphic_nil_spread_calls(program: &TypedProgram) -> Result<(), PerceusCodegenError> {
+  let mut poly_nil_defs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if let TypedDefKind::Function(tf) = &def.kind
+        && is_polymorphic_template_def(def, tf)
+        && tf.body.iter().any(expr_contains_nil_predicate)
+      {
+        poly_nil_defs.insert((ns.clone(), def_name.clone()));
+      }
+    }
+  }
+  if poly_nil_defs.is_empty() {
+    return Ok(());
+  }
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      let caller = format!("{ns}/{def_name}");
+      match &def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &tf.body {
+            check_no_poly_nil_spread_in_expr(e, &caller, &poly_nil_defs)?;
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => {
+          check_no_poly_nil_spread_in_expr(init, &caller, &poly_nil_defs)?;
+        }
+        TypedDefKind::Const(init) => {
+          check_no_poly_nil_spread_in_expr(init, &caller, &poly_nil_defs)?;
+        }
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m_expr) in &impl_def.methods {
+            check_no_poly_nil_spread_in_expr(m_expr, &caller, &poly_nil_defs)?;
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  Ok(())
+}
+
 fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProgram, PerceusCodegenError> {
   let mut out = program.clone();
   pull_reachable_core_defs_for_perceus(&mut out);
+  validate_no_polymorphic_nil_spread_calls(&out)?;
 
   // Phase 1a: Variadic rest parameter desugaring (`rest_param` -> trailing `List<T>` param)
   // across top-level functions, closures, and trait/impl methods, plus call-site packing
@@ -2961,17 +3374,14 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProg
       }
     }
   }
-  if templates.is_empty() {
-    specialize_hof_lambda_params_in_program(&mut out);
-    return Ok(out);
-  }
-
   let empty_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   let mut mono = MonoState {
     templates: &templates,
     specialized: BTreeMap::new(),
     worklist: Vec::new(),
     active_stack: Vec::new(),
+    local_generic_lambdas: HashMap::new(),
+    local_lambda_depth: 0,
     overflow_error: None,
   };
 
@@ -3128,8 +3538,6 @@ fn eta_expand_core_fn_global_refs_in_expr(expr: &mut TypedExpr) {
         )
         && let Some(sig) = expr.ty.resolve_to_fn()
         && sig.rest_type.is_none()
-        && sig.arg_types.iter().all(|a| !ty_has_poly_or_any_enum(a.as_ref()))
-        && !ty_has_poly_or_any_enum(sig.return_type.as_ref())
       {
         let callee_ns = ns.clone();
         let callee_def = def.clone();
@@ -19134,9 +19542,22 @@ impl<'a> FnCodegen<'a> {
         let eff = self.effective_type(&args[0]);
         self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
       }
+      CalcitProc::TurnTag => Err(PerceusCodegenError::new(
+        self.owner.to_owned(),
+        format!(
+          "E_WASM_TARGET: reachable `{}` cannot compile: E_WASM_TAG_CONVERSION: turn-tag/to-tag requires runtime tag interning, which WASM does not support",
+          self.owner
+        ),
+      )),
       CalcitProc::NilQuestion => {
         self.expect_arity("nil?", args, 1)?;
         let eff = self.effective_type(&args[0]);
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
+          return Err(PerceusCodegenError::new(
+            self.owner.to_owned(),
+            format!("E_WASM_NIL_TYPE_EVIDENCE: nil? requires a statically proven argument type in the current scalar ABI, got `{eff}`"),
+          ));
+        }
         self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
       }
       CalcitProc::StructQuestion => {
@@ -20495,6 +20916,17 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Eqz);
         Ok(())
       }
+      "non-nil?" => {
+        self.expect_arity("non-nil?", args, 1)?;
+        let eff = self.effective_type(&args[0]);
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
+          return Err(PerceusCodegenError::new(
+            self.owner.to_owned(),
+            format!("E_WASM_NIL_TYPE_EVIDENCE: nil? requires a statically proven argument type in the current scalar ABI, got `{eff}`"),
+          ));
+        }
+        self.emit_static_type_predicate(&args[0], !matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
+      }
       "+" => {
         if args.is_empty() {
           self.emit(Instruction::F64Const(Ieee64::from(0.0)));
@@ -21039,6 +21471,13 @@ impl<'a> FnCodegen<'a> {
       "&str-spaced" => self.emit_internal_str_spaced(args),
       "to-string" => {
         self.expect_arity("to-string", args, 1)?;
+        let eff = self.effective_type(&args[0]);
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
+          return Err(PerceusCodegenError::new(
+            self.owner.to_owned(),
+            format!("E_WASM_TRAIT_TYPE_EVIDENCE: `calcit.core/to-string` requires concrete receiver type evidence, got `{eff}`"),
+          ));
+        }
         self.emit_call_proc(expr_ty, CalcitProc::TurnString, args)
       }
       "pow" => self.emit_call_proc(expr_ty, CalcitProc::Pow, args),
