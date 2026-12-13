@@ -388,9 +388,38 @@ pub(super) fn lower_union_match(
   // The tested value is held as Dynamic so the generated kind tests stay
   // ordinary predicate calls; each branch rebinds it with the member type.
   let value_local = typed_local(&value_sym_symbol, calcit::DYNAMIC_TYPE.clone());
+  let scrutinee_local = match value_form {
+    Calcit::Local(local) => Some(local),
+    _ => None,
+  };
+  let narrow_scrutinee = |body: Calcit, member_type: &Arc<CalcitTypeAnnotation>, binding: Option<&Calcit>| -> Calcit {
+    let Some(scrutinee) = scrutinee_local else {
+      return body;
+    };
+    if matches!(binding, Some(Calcit::Local(bound)) if bound.sym == scrutinee.sym) {
+      return body;
+    }
+    let narrowed = Calcit::Local(CalcitLocal {
+      idx: scrutinee.idx,
+      sym: scrutinee.sym.to_owned(),
+      info: scrutinee.info.to_owned(),
+      location: scrutinee.location.to_owned(),
+      type_info: member_type.to_owned(),
+    });
+    generated_let(narrowed, value_local.to_owned(), body, file_ns)
+  };
 
   let mut chain = match wildcard {
-    Some(body) => body.to_owned(),
+    Some(body) => {
+      let remaining: Vec<usize> = (0..members.len())
+        .filter(|index| !arms.iter().any(|(seen, _, _)| seen == index))
+        .collect();
+      if remaining.len() == 1 {
+        narrow_scrutinee(body.to_owned(), &members[remaining[0]].annotation, None)
+      } else {
+        body.to_owned()
+      }
+    }
     None if covers_all => generated_call(vec![
       Calcit::Proc(CalcitProc::Raise),
       Calcit::Str(Arc::from(format!("match: value is not a member of union {union_name}"))),
@@ -414,9 +443,10 @@ pub(super) fn lower_union_match(
     }
   };
   for (member_index, binding, body) in arms.iter().rev() {
+    let body = narrow_scrutinee((*body).to_owned(), &members[*member_index].annotation, binding.as_ref());
     let body = match binding {
-      Some(local) => generated_let(local.to_owned(), value_local.to_owned(), (*body).to_owned(), file_ns),
-      None => (*body).to_owned(),
+      Some(local) => generated_let(local.to_owned(), value_local.to_owned(), body, file_ns),
+      None => body,
     };
     let test = member_test(&members[*member_index], &value_local, file_ns, &def_name);
     chain = generated_if(test, body, chain, file_ns);

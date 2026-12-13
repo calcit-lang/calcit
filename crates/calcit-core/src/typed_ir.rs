@@ -4140,6 +4140,17 @@ fn lower_list_expr(
       }
       let raw_args: Vec<&Calcit> = items.iter().skip(1).collect();
       let mut args: Vec<TypedExpr> = raw_args.iter().map(|e| lower_expr(e, scope, compiled)).collect();
+      if let TypedExprKind::Lambda(lambda) = &callee.kind {
+        for (arg, param) in args.iter_mut().zip(lambda.params.iter()) {
+          if !is_dynamic_expr_type(&param.ty)
+            && !param.ty.contains_type_var()
+            && !type_has_empty_never_slot(&param.ty)
+            && (is_empty_container_expr(arg) || type_has_empty_never_slot(&arg.ty))
+          {
+            coerce_expr_to_expected_type(arg, &param.ty);
+          }
+        }
+      }
       if matches!(callee.kind, TypedExprKind::Lambda(_)) && args.iter().all(|a| !is_dynamic_expr_type(&a.ty)) {
         let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| a.ty.clone()).collect();
         specialize_callback_expr_arg_inner(head, &mut callee, &arg_tys, None, true, scope, compiled);
@@ -4944,25 +4955,31 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       _ => {}
     },
     CalcitTypeAnnotation::List(elem_expected) => {
-      if let TypedExprKind::ListLiteral { elem_ty, elements } = &mut expr.kind
-        && !elements.is_empty()
-      {
-        for el in elements.iter_mut() {
-          coerce_expr_to_expected_type(el, elem_expected);
+      if let TypedExprKind::ListLiteral { elem_ty, elements } = &mut expr.kind {
+        if !elements.is_empty() {
+          for el in elements.iter_mut() {
+            coerce_expr_to_expected_type(el, elem_expected);
+          }
+          *elem_ty = elem_expected.clone();
+          expr.ty = expected.clone();
+        } else if !is_dynamic_expr_type(elem_expected) && !elem_expected.contains_type_var() {
+          *elem_ty = elem_expected.clone();
+          expr.ty = expected.clone();
         }
-        *elem_ty = elem_expected.clone();
-        expr.ty = expected.clone();
       }
     }
     CalcitTypeAnnotation::Set(elem_expected) => {
-      if let TypedExprKind::SetLiteral { elem_ty, elements } = &mut expr.kind
-        && !elements.is_empty()
-      {
-        for el in elements.iter_mut() {
-          coerce_expr_to_expected_type(el, elem_expected);
+      if let TypedExprKind::SetLiteral { elem_ty, elements } = &mut expr.kind {
+        if !elements.is_empty() {
+          for el in elements.iter_mut() {
+            coerce_expr_to_expected_type(el, elem_expected);
+          }
+          *elem_ty = elem_expected.clone();
+          expr.ty = expected.clone();
+        } else if !is_dynamic_expr_type(elem_expected) && !elem_expected.contains_type_var() {
+          *elem_ty = elem_expected.clone();
+          expr.ty = expected.clone();
         }
-        *elem_ty = elem_expected.clone();
-        expr.ty = expected.clone();
       }
     }
     CalcitTypeAnnotation::Map(k_expected, v_expected) => match &mut expr.kind {
@@ -4971,6 +4988,17 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
           coerce_expr_to_expected_type(k, k_expected);
           coerce_expr_to_expected_type(v, v_expected);
         }
+        *key_ty = k_expected.clone();
+        *val_ty = v_expected.clone();
+        expr.ty = expected.clone();
+      }
+      TypedExprKind::MapLiteral { key_ty, val_ty, entries }
+        if entries.is_empty()
+          && !is_dynamic_expr_type(k_expected)
+          && !is_dynamic_expr_type(v_expected)
+          && !k_expected.contains_type_var()
+          && !v_expected.contains_type_var() =>
+      {
         *key_ty = k_expected.clone();
         *val_ty = v_expected.clone();
         expr.ty = expected.clone();
@@ -5018,6 +5046,14 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       _ => {}
     },
     _ => {
+      if type_has_empty_never_slot(&expr.ty)
+        && !is_dynamic_expr_type(expected)
+        && !expected.contains_type_var()
+        && !type_has_empty_never_slot(expected)
+        && expr.ty.as_ref().is_proven_for(expected.as_ref())
+      {
+        expr.ty = expected.clone();
+      }
       if matches!(&expr.kind, TypedExprKind::MapLiteral { entries, .. } if !entries.is_empty()) {
         // Preserve the named union: expanding its schema can yield the
         // `UnionDef` constructor type rather than its value members.
@@ -9795,6 +9831,70 @@ fn extract_internal_impl_method_name(def_name: &str) -> Option<String> {
   if method.is_empty() { None } else { Some(method.to_owned()) }
 }
 
+fn is_empty_container_expr(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => elements.is_empty(),
+    TypedExprKind::MapLiteral { entries, .. } => entries.is_empty(),
+    _ => false,
+  }
+}
+
+fn type_has_empty_never_slot(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  let empty = |inner: &Arc<T>| matches!(inner.as_ref(), T::Never) || type_has_empty_never_slot(inner);
+  match ty {
+    T::List(member) | T::Set(member) => empty(member),
+    T::Map(key, value) => empty(key) || empty(value),
+    T::Enum(_, args) | T::TypeRef(_, args) if ty.resolve_to_enum().is_some() => args.iter().any(empty),
+    _ => false,
+  }
+}
+
+/// Converge an empty container accumulator (`[]`, `{}`, `#{}`, `Option :none`)
+/// in a fold call to the closed accumulator type returned by its callback, and
+/// coerce the seed expression so downstream codegen sees the closed container.
+fn converge_fold_empty_seed(
+  seed: &mut TypedExpr,
+  callback_expr: &TypedExpr,
+  elem_tys: &[Arc<CalcitTypeAnnotation>],
+) -> Arc<CalcitTypeAnnotation> {
+  if !is_empty_container_expr(seed) && !type_has_empty_never_slot(&seed.ty) {
+    return seed.ty.clone();
+  }
+  let Some(callback) = callback_expr.ty.resolve_to_fn() else {
+    return seed.ty.clone();
+  };
+  let mut witness_args = Vec::with_capacity(1 + elem_tys.len());
+  witness_args.push(TypedExpr {
+    ty: seed.ty.clone(),
+    kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    location: None,
+  });
+  for elem_ty in elem_tys {
+    witness_args.push(TypedExpr {
+      ty: elem_ty.clone(),
+      kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
+    });
+  }
+  let result = instantiate_fn_signature_return(&callback, &witness_args);
+  let same_empty_container = match (&seed.kind, CalcitTypeAnnotation::expand_schema_alias(&result).as_ref()) {
+    (TypedExprKind::ListLiteral { elements, .. }, CalcitTypeAnnotation::List(_)) => elements.is_empty(),
+    (TypedExprKind::SetLiteral { elements, .. }, CalcitTypeAnnotation::Set(_)) => elements.is_empty(),
+    (TypedExprKind::MapLiteral { entries, .. }, CalcitTypeAnnotation::Map(_, _)) => entries.is_empty(),
+    _ => false,
+  };
+  if !is_dynamic_expr_type(&result)
+    && !result.contains_type_var()
+    && !type_has_empty_never_slot(&result)
+    && (same_empty_container || seed.ty.as_ref().is_proven_for(result.as_ref()))
+  {
+    coerce_expr_to_expected_type(seed, &result);
+    return result;
+  }
+  seed.ty.clone()
+}
+
 fn specialize_proc_hof_callbacks(
   proc: CalcitProc,
   raw_args: &[&Calcit],
@@ -9811,51 +9911,25 @@ fn specialize_proc_hof_callbacks(
     }
     NativeListFoldl | Foldl if args.len() == 3 => match CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
       CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {
-        let seed = args[1].ty.clone();
-        let acc = if let TypedExprKind::ListLiteral { elements, elem_ty } = &mut args[1].kind
-          && elements.is_empty()
-          && matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never)
-          && let Some(callback) = args[2].ty.resolve_to_fn()
-        {
-          let witness = TypedExpr {
-            ty: elem.clone(),
-            kind: TypedExprKind::Literal(TypedLiteral::Unit),
-            location: None,
-          };
-          let initial = TypedExpr {
-            ty: seed.clone(),
-            kind: TypedExprKind::Literal(TypedLiteral::Unit),
-            location: None,
-          };
-          let result = instantiate_fn_signature_return(&callback, &[initial, witness]);
-          if let CalcitTypeAnnotation::List(result_elem) = result.as_ref()
-            && !is_dynamic_expr_type(result_elem)
-            && !result_elem.contains_type_var()
-          {
-            *elem_ty = result_elem.clone();
-            args[1].ty = result.clone();
-            result
-          } else {
-            seed
-          }
-        } else {
-          seed
-        };
-        specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem.clone()], Some(&acc), scope, compiled);
+        let elem = elem.clone();
+        let (seed_slice, cb_slice) = args.split_at_mut(2);
+        let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], std::slice::from_ref(&elem));
+        specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem], Some(&acc), scope, compiled);
+      }
+      CalcitTypeAnnotation::Map(k, v) => {
+        let pair = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])));
+        let (seed_slice, cb_slice) = args.split_at_mut(2);
+        let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], std::slice::from_ref(&pair));
+        specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), pair], Some(&acc), scope, compiled);
       }
       _ => {}
     },
     NativeMapFoldKv if args.len() == 3 => {
       if let CalcitTypeAnnotation::Map(k, v) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
-        let acc = args[1].ty.clone();
-        specialize_callback_expr_arg(
-          raw_args[2],
-          &mut args[2],
-          &[acc.clone(), k.clone(), v.clone()],
-          Some(&acc),
-          scope,
-          compiled,
-        );
+        let (k, v) = (k.clone(), v.clone());
+        let (seed_slice, cb_slice) = args.split_at_mut(2);
+        let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], &[k.clone(), v.clone()]);
+        specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), k, v], Some(&acc), scope, compiled);
       }
     }
     NativeListFoldlShortcut | FoldrShortcut if args.len() == 4 => {
@@ -9964,12 +10038,15 @@ fn specialize_import_hof_callbacks(
       }
       ("fold" | "foldl" | "reduce" | "&list:foldl", 3) => match first_expanded.as_ref() {
         CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {
-          let acc = args[1].ty.clone();
-          specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem.clone()], Some(&acc), scope, compiled);
+          let elem = elem.clone();
+          let (seed_slice, cb_slice) = args.split_at_mut(2);
+          let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], std::slice::from_ref(&elem));
+          specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem], Some(&acc), scope, compiled);
         }
         CalcitTypeAnnotation::Map(k, v) => {
-          let acc = args[1].ty.clone();
           let pair = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])));
+          let (seed_slice, cb_slice) = args.split_at_mut(2);
+          let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], std::slice::from_ref(&pair));
           specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), pair], Some(&acc), scope, compiled);
         }
         _ => {}
@@ -11543,8 +11620,10 @@ fn specialize_method_hof_callbacks(
       specialize_callback_expr_arg(raw_args[0], &mut args[0], &[elem.clone(), elem.clone()], None, scope, compiled);
     }
     (CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem), "fold" | "foldl" | "reduce", 2) => {
-      let acc = args[0].ty.clone();
-      specialize_callback_expr_arg(raw_args[1], &mut args[1], &[acc.clone(), elem.clone()], Some(&acc), scope, compiled);
+      let elem = elem.clone();
+      let (seed_slice, cb_slice) = args.split_at_mut(1);
+      let acc = converge_fold_empty_seed(&mut seed_slice[0], &cb_slice[0], std::slice::from_ref(&elem));
+      specialize_callback_expr_arg(raw_args[1], &mut args[1], &[acc.clone(), elem], Some(&acc), scope, compiled);
     }
     (CalcitTypeAnnotation::Map(k, v), "map-list" | "filter", 1) => {
       let pair = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])));
@@ -15789,6 +15868,93 @@ mod tests {
     assert_eq!(
       pick_fn.body[0].ty, then_branch.ty,
       "equal branches must keep their own type rather than being widened to the declared union"
+    );
+  }
+
+  #[test]
+  fn bidirectional_hof_loop_and_union_narrowing_lower_to_closed_typed_ir() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |demo-bidir)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bidir/main!) (:mode :native) (:reload-fn 'demo.bidir/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bidir
+    %{} 'FileEntry
+      :defs $ {}
+        'Cells $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Cells String (List Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'pipeline-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pipeline-map ()
+            -> ({} (:a 1) (:b 2) (:c 3))
+              filter $ fn (pair) (> (nth pair 1) 1)
+              map $ fn (pair) ([] (nth pair 0) (* (nth pair 1) 10))
+              foldl 0 $ fn (acc pair) (+ acc (nth pair 1))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'fold-empty-seeds $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fold-empty-seeds ()
+            let
+                xs $ foldl ([] 1 2 3) ([]) (fn (acc x) (conj acc (* x 2)))
+                mp $ foldl ([] :a :b) ({}) (fn (acc k) (assoc acc k 1))
+                st $ foldl ([] 1 2) (#{}) (fn (acc x) (include acc x))
+                opt $ foldl ([] 1 2) (Option :none) (fn (_acc x) (Option :some x))
+              + (+ (count xs) (count mp)) (+ (count st) (match opt ((:some v) v) ((:none) 0)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'loop-empty-accumulators $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn loop-empty-accumulators ()
+            let
+                xs $ loop ((i 0) (acc ([])))
+                  if (>= i 3) acc
+                    let ((sum (foldl acc 0 (fn (s x) (+ s x)))))
+                      recur (+ i 1) (conj acc (+ i sum))
+                st $ loop ((i 0) (acc (#{})))
+                  if (>= i 3) acc
+                    recur (+ i 1) (include acc i)
+                opt $ loop ((i 0) (found (Option :none)))
+                  if (>= i 3) found
+                    recur (+ i 1) (Option :some i)
+              + (+ (count xs) (count st)) (match opt ((:some v) v) ((:none) 0))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'union-scrutinee-narrowing $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn union-scrutinee-narrowing (x)
+            match x
+              (String) (count x)
+              _ $ foldl x 0 (fn (a b) (+ a b))
+          :examples $ []
+          :schema $ quote $ Fn demo.bidir/Cells (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            pipeline-map
+            fold-empty-seeds
+            loop-empty-accumulators
+            union-scrutinee-narrowing ([] 1 2 3)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bidir
+"#;
+    let defs = [
+      "Cells",
+      "pipeline-map",
+      "fold-empty-seeds",
+      "loop-empty-accumulators",
+      "union-scrutinee-narrowing",
+      "main!",
+    ];
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.bidir", &defs);
+    let audit = audit_static_core_ir(&ir);
+    assert!(
+      audit.dynamic_expressions.is_empty() && audit.opaque_expressions.is_empty(),
+      "bidirectional HOF, loop empty-accumulator, and defunion narrowing defs must lower with zero Dynamic/Opaque issues, got dynamic={:?} opaque={:?}",
+      audit.dynamic_expressions,
+      audit.opaque_expressions
     );
   }
 }

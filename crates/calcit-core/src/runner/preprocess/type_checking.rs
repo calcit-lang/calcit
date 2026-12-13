@@ -2755,6 +2755,16 @@ pub(super) fn callback_tail_tuple(
   tuple_literal_evidence(result_tail(tail), expected_return, scope_types)
 }
 
+/// Positional tuple evidence for an expression (unwrapping `&let` chains)
+/// checked against an expected `Tuple` return type.
+pub(super) fn body_tail_tuple_evidence(
+  expr: &Calcit,
+  expected_return: &CalcitTypeAnnotation,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  tuple_literal_evidence(result_tail(expr), expected_return, scope_types)
+}
+
 /// The expression whose value a `&let` chain returns, so
 /// `let[] (k v) pair $ [] k v` still exposes its final pair literal.
 fn result_tail(mut expr: &Calcit) -> &Calcit {

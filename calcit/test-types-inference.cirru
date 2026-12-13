@@ -1538,6 +1538,24 @@
               &inspect-type output
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+          :tests $ [] $ %{} 'TestEntry (:name |pipeline-filter-map-kv-into-map-and-foldl)
+            :code $ quote $ do
+              let
+                  mapped $ ->
+                    {} (:a 1) (:b 2) (:c 3)
+                    filter-map-kv $ fn (k v)
+                      if (> v 1)
+                        MapEntryDecision :keep k $ * v 10
+                        MapEntryDecision :drop
+                    map $ fn (pair)
+                      [] (nth pair 0)
+                        str $ nth pair 1
+                  joined $ foldl mapped | $ fn (acc pair)
+                    str acc $ nth pair 1
+                assert-type mapped $ Map Tag String
+                assert-type joined String
+                assert= 2 $ count mapped
+            :tags $ #{} :types :unit
         'test-fn-inference $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-fn-inference ()
             let
@@ -1990,6 +2008,62 @@
                 assert= ([] 1 2 3)
                   &list:concat ([] 1) & ([]) ([] 2) & $ [] $ [] 3
               :tags $ #{} :spread-element-contract :unit
+            %{} 'TestEntry
+              :name |loop-empty-container-accumulators-converge-from-recur
+              :code $ quote $ do
+                let
+                    via-conj $ loop
+                        i 0
+                        acc $ []
+                      if (>= i 3) acc $ let
+                          sum $ foldl acc 0 $ fn (s x) (+ s x)
+                        recur (+ i 1)
+                          conj acc $ + i sum
+                    via-concat $ loop
+                        i 0
+                        acc $ []
+                      if (>= i 3) acc $ let
+                          sum $ foldl acc 0 $ fn (s x) (+ s x)
+                        recur (+ i 1)
+                          concat acc $ [] $ + i sum
+                    via-merge $ loop
+                        i 0
+                        acc $ {}
+                      if (>= i 3) acc $ let
+                          lens $ map-list-kv acc $ fn (k v)
+                            + k $ count v
+                        recur (+ i 1)
+                          merge acc $ {} $ i
+                            str $ + i $ count lens
+                    via-include $ loop
+                        i 0
+                        acc $ #{}
+                      if (>= i 3) acc $ let
+                          doubled $ map acc $ fn (x) (* x 2)
+                        recur (+ i 1)
+                          include acc $ + i $ count doubled
+                    via-option $ loop
+                        i 0
+                        found $ Option :none
+                      if (>= i 3) found $ let
+                          next $ match found
+                            (:some v)
+                              Option :some $ + v i
+                            (:none) (Option :some i)
+                        recur (+ i 1) next
+                  assert-type via-conj $ List Number
+                  assert-type via-concat $ List Number
+                  assert-type via-merge $ Map Number String
+                  assert-type via-include $ Set Number
+                  assert-type via-option $ Option Number
+                  assert= ([] 0 1 3) via-conj
+                  assert= ([] 0 1 3) via-concat
+                  assert=
+                    {} (0 |0) (1 |2) (2 |4)
+                    , via-merge
+                  assert= (#{} 0 2 4) via-include
+                  assert= (Option :some 3) via-option
+              :tags $ #{} :types :unit
         'test-map-inference $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-map-inference ()
             let
@@ -2007,6 +2081,23 @@
                 &inspect-type m5
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+          :tests $ [] $ %{} 'TestEntry
+            :name |pipeline-map-filter-map-foldl-preserves-closed-types
+            :code $ quote $ do
+              let
+                  mapped $ ->
+                    {} (:a 1) (:b 2) (:c 3)
+                    filter $ fn (pair)
+                      > (nth pair 1) 1
+                    map $ fn (pair)
+                      [] (nth pair 0)
+                        * (nth pair 1) 10
+                  total $ foldl mapped 0 $ fn (acc pair)
+                    + acc $ nth pair 1
+                assert-type mapped $ Map Tag Number
+                assert-type total Number
+                assert= 50 total
+            :tags $ #{} :types :unit
         'test-ref-inference $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-ref-inference ()
             let

@@ -597,6 +597,14 @@ pub(super) fn solve(
       &mut constraints,
     )?;
     source_replay::Scope::rewind_function();
+    let refined = templates
+      .iter()
+      .map(|annotation| constraints.resolve(annotation))
+      .collect::<Vec<_>>();
+    if refined != current {
+      current = refined;
+      continue;
+    }
     let transfers = type_inference::lexical_recur_inputs(&prepared, &types, initial.len());
     if constraints.tail_transfers && transfers.is_empty() {
       // Without a tail transfer, call constraints are the only slot evidence.

@@ -2092,6 +2092,24 @@ pub fn preprocess_defn(
       {
         detected_return_type = inferred;
       }
+      if infer_contextual_callback
+        && matches!(
+          detected_return_type.as_ref(),
+          CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Dynamic
+        )
+        && let Some(expected_return) = expected_fn_schema.as_ref().map(|schema| &schema.return_type)
+        && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(expected_return).as_ref(),
+          CalcitTypeAnnotation::Tuple(_)
+        )
+        && let Some(body) = processed_body
+          .iter()
+          .rev()
+          .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
+        && let Some(tuple_return) = type_checking::body_tail_tuple_evidence(body, expected_return, &body_types)
+      {
+        detected_return_type = tuple_return;
+      }
       // Without the hint the context's open result would be inferred from the
       // body; the hint only repeats it when that inference already agrees.
       if let Some((written_return, location)) = redundant_hint_pending
