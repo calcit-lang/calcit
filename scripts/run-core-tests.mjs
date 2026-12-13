@@ -678,7 +678,7 @@ const runWasm = async (tests) => {
         }
       } catch (error) {
         const message = String(error?.stack ?? error).split("\n").slice(0, 2);
-        record(test, "wasm", "fail", [...trace, ...message, ...trapsReached(test)].join("\n"), trace);
+        record(test, "wasm", "fail", [...stderrTrace.filter((line) => line.trim() !== ""), ...trace, ...message, ...trapsReached(test)].join("\n"), trace);
         // A trap may leave the shared instance inconsistent; continue on a fresh one.
         instance = new WebAssembly.Instance(module, imports);
       }

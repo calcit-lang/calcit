@@ -624,6 +624,7 @@ struct EdnFormatSpec {
 pub(crate) struct CodecModulePlan {
   number_fns: Vec<CompiledFn>,
   pub(crate) number_format_idx: Option<u32>,
+  pub(crate) number_format_fixed_idx: Option<u32>,
   number_parse_idx: Option<u32>,
   edn_number_validator_idx: Option<u32>,
   pub(crate) number_format_data: Vec<u8>,
@@ -973,7 +974,9 @@ fn register_edn_formatter_for_type(
     },
   );
 
-  if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
+  if let CalcitTypeAnnotation::Nullable(inner, _) = norm.as_ref() {
+    register_edn_formatter_for_type(owner, inner, plan, registry, depth + 1)?;
+  } else if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
     register_edn_formatter_for_type(owner, &elem, plan, registry, depth + 1)?;
   } else if let Some((kt, vt)) = extract_map_kv_types(norm.as_ref()) {
     register_edn_formatter_for_type(owner, &kt, plan, registry, depth + 1)?;
@@ -2050,6 +2053,446 @@ fn scan_combinator_core_callback(
   Ok(())
 }
 
+fn static_check_typed_value_against_shape(
+  input_ty: &CalcitTypeAnnotation,
+  graph: &ShapeGraph,
+  node_idx: usize,
+  path: &str,
+) -> Result<(), String> {
+  if let Some(expanded) = unwrap_schema_alias(input_ty) {
+    return static_check_typed_value_against_shape(expanded.as_ref(), graph, node_idx, path);
+  }
+  if let CalcitTypeAnnotation::TypeSlot(slot) = input_ty
+    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+  {
+    return static_check_typed_value_against_shape(resolved.as_ref(), graph, node_idx, path);
+  }
+  match &graph.nodes[node_idx] {
+    ShapeNode::Ref(inner) => static_check_typed_value_against_shape(input_ty, graph, *inner, path),
+    ShapeNode::Dynamic => Ok(()),
+    ShapeNode::Nil => {
+      if matches!(input_ty, CalcitTypeAnnotation::Nil) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected nil, got {input_ty}"))
+      }
+    }
+    ShapeNode::Unit => {
+      if matches!(input_ty, CalcitTypeAnnotation::Unit) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected unit, got {input_ty}"))
+      }
+    }
+    ShapeNode::Bool => {
+      if matches!(input_ty, CalcitTypeAnnotation::Bool) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected bool, got {input_ty}"))
+      }
+    }
+    ShapeNode::Number | ShapeNode::Numeric(_) => {
+      if matches!(input_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected number, got {input_ty}"))
+      }
+    }
+    ShapeNode::String => {
+      if matches!(input_ty, CalcitTypeAnnotation::String) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected string, got {input_ty}"))
+      }
+    }
+    ShapeNode::Tag => {
+      if matches!(input_ty, CalcitTypeAnnotation::Tag) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected tag, got {input_ty}"))
+      }
+    }
+    ShapeNode::MapOption { inner, .. } => {
+      if matches!(input_ty, CalcitTypeAnnotation::Nil) {
+        Ok(())
+      } else {
+        static_check_typed_value_against_shape(input_ty, graph, *inner, path)
+      }
+    }
+    ShapeNode::List(elem_node) => {
+      if let Some(elem_ty) = extract_list_elem_type(input_ty) {
+        if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          Ok(())
+        } else {
+          static_check_typed_value_against_shape(elem_ty.as_ref(), graph, *elem_node, &format!("{path}[0]"))
+        }
+      } else if let CalcitTypeAnnotation::Tuple(slots) = input_ty {
+        for (idx, slot_ty) in slots.iter().enumerate() {
+          static_check_typed_value_against_shape(slot_ty.as_ref(), graph, *elem_node, &format!("{path}[{idx}]"))?;
+        }
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected list, got {input_ty}"))
+      }
+    }
+    ShapeNode::Tuple(expected_slots) => {
+      if let CalcitTypeAnnotation::Tuple(actual_slots) = input_ty {
+        if actual_slots.len() != expected_slots.len() {
+          return Err(format!(
+            "decode-map-as failed at {path}: expected tuple of length {}, got {}",
+            expected_slots.len(),
+            actual_slots.len()
+          ));
+        }
+        for (idx, (a, e)) in actual_slots.iter().zip(expected_slots.iter()).enumerate() {
+          static_check_typed_value_against_shape(a.as_ref(), graph, *e, &format!("{path}[{idx}]"))?;
+        }
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected tuple, got {input_ty}"))
+      }
+    }
+    _ => Err(format!("decode-map-as failed at {path}: incompatible input type `{input_ty}`")),
+  }
+}
+
+fn emit_cg_numeric_refinement_fits(cg: &mut PerceusWasmCtx<'_>, kind: CalcitNumericRefinement, val_f64: u32) {
+  use CalcitNumericRefinement::*;
+  let (min, max) = match kind {
+    Int8 => (-128.0, 127.0),
+    UInt8 => (0.0, 255.0),
+    Int16 => (-32_768.0, 32_767.0),
+    UInt16 => (0.0, 65_535.0),
+    Int32 => (-2_147_483_648.0, 2_147_483_647.0),
+    UInt32 => (0.0, 4_294_967_295.0),
+    Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
+    UInt64 => (0.0, 9_007_199_254_740_991.0),
+    Char => (0.0, 1_114_111.0),
+    Float64 => {
+      cg.emit(Instruction::I32Const(1));
+      return;
+    }
+    Float32 => {
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::F64Eq);
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::F64Abs);
+      cg.emit(Instruction::F64Const(Ieee64::from(f32::MAX as f64)));
+      cg.emit(Instruction::F64Le);
+      cg.emit(Instruction::I32And);
+      return;
+    }
+  };
+  // Finite, integer, and within [min, max].
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Trunc);
+  cg.emit(Instruction::F64Eq);
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Const(Ieee64::from(min)));
+  cg.emit(Instruction::F64Ge);
+  cg.emit(Instruction::I32And);
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Const(Ieee64::from(max)));
+  cg.emit(Instruction::F64Le);
+  cg.emit(Instruction::I32And);
+  if matches!(kind, Char) {
+    // Reject UTF-16 surrogate code points 0xD800..=0xDFFF.
+    cg.emit(Instruction::LocalGet(val_f64));
+    cg.emit(Instruction::F64Const(Ieee64::from(0xD800 as f64)));
+    cg.emit(Instruction::F64Lt);
+    cg.emit(Instruction::LocalGet(val_f64));
+    cg.emit(Instruction::F64Const(Ieee64::from(0xDFFF as f64)));
+    cg.emit(Instruction::F64Gt);
+    cg.emit(Instruction::I32Or);
+    cg.emit(Instruction::I32And);
+  }
+}
+
+fn emit_static_try_decode_map_as(
+  cg: &mut PerceusWasmCtx<'_>,
+  expr_ty: &CalcitTypeAnnotation,
+  input_arg: &PerceusExpr,
+  in_eff: &CalcitTypeAnnotation,
+  shape_json: &str,
+  unwrap_or_trap: bool,
+) -> Result<(), PerceusCodegenError> {
+  let graph = parse_shape_graph_json(shape_json).map_err(|msg| PerceusCodegenError::new(cg.owner, msg))?;
+  let check_res = static_check_typed_value_against_shape(in_eff, &graph, graph.root, "$");
+  if unwrap_or_trap {
+    match check_res {
+      Ok(()) => {
+        cg.emit_expr(input_arg)?;
+        return Ok(());
+      }
+      Err(_) => {
+        cg.emit_expr(input_arg)?;
+        if effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && wasm_val_type(in_eff) == ValType::I32 {
+          cg.emit(Instruction::Call(FN_RC_DROP));
+        } else {
+          cg.emit(Instruction::Drop);
+        }
+        cg.emit(Instruction::Unreachable);
+        return Ok(());
+      }
+    }
+  }
+  let r_layout = cg.resolve_enum_layout(None, expr_ty, None)?.clone();
+  let ok_idx = r_layout
+    .resolve_variant_index(&EdnTag::new("ok"), None)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:ok`"))?;
+  let err_idx = r_layout
+    .resolve_variant_index(&EdnTag::new("err"), None)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:err`"))?;
+  match check_res {
+    Ok(()) => {
+      let ok_ty = extract_applied_type_args(expr_ty).into_iter().next();
+      if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
+        let num_tmp = cg.alloc_local(ValType::F64);
+        cg.emit_expr(input_arg)?;
+        cg.emit(Instruction::LocalSet(num_tmp));
+        emit_cg_numeric_refinement_fits(cg, *kind, num_tmp);
+        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        cg.block_depth += 1;
+        {
+          let ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(r_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(ptr));
+          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::I32Const(ok_idx as i32));
+          cg.emit(Instruction::I32Store(mem_i32(8)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::LocalGet(num_tmp));
+          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::F64);
+          cg.emit(Instruction::LocalGet(ptr));
+        }
+        cg.emit(Instruction::Else);
+        {
+          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+          let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
+          let msg_tmp = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(addr));
+          cg.emit(Instruction::I32Const(len));
+          cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          cg.emit(Instruction::LocalSet(msg_tmp));
+          let ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(r_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(ptr));
+          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::I32Const(err_idx as i32));
+          cg.emit(Instruction::I32Store(mem_i32(8)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::LocalGet(msg_tmp));
+          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+          cg.emit(Instruction::LocalGet(ptr));
+        }
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+        return Ok(());
+      }
+      let wraps_list_to_option = if let (Some(in_elem), Some(out_elem)) = (
+        extract_list_elem_type(in_eff),
+        ok_ty.as_ref().and_then(|t| extract_list_elem_type(t.as_ref())),
+      ) && out_elem.is_option_type()
+        && !in_elem.is_option_type()
+      {
+        Some((in_elem, out_elem))
+      } else {
+        None
+      };
+      let wraps_direct_option = if let Some(out_t) = ok_ty.as_ref()
+        && out_t.is_option_type()
+        && !in_eff.is_option_type()
+      {
+        Some(out_t.clone())
+      } else {
+        None
+      };
+      let ok_vt = r_layout
+        .variants
+        .get(ok_idx)
+        .and_then(|v| v.payloads.first().map(|(vt, _)| *vt))
+        .unwrap_or_else(|| wasm_val_type(in_eff));
+      let val_tmp = cg.alloc_local(ok_vt);
+      if let Some((in_elem, out_elem)) = wraps_list_to_option {
+        let opt_layout = cg.resolve_enum_layout(None, out_elem.as_ref(), None)?.clone();
+        let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+        let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+        let opt_inner = extract_applied_type_args(out_elem.as_ref()).into_iter().next();
+        let inner_accepts_nil = opt_inner.as_ref().is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nil));
+        let in_elem_is_nullable = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nullable(_, _));
+        let in_elem_is_nil = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nil);
+        let in_elem_vt = wasm_val_type(in_elem.as_ref());
+        let in_elem_heap = classify_ownership(in_elem.as_ref()).is_heap_managed() && in_elem_vt == ValType::I32;
+        cg.emit_expr(input_arg)?;
+        let src_tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalSet(src_tmp));
+        let len_tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalGet(src_tmp));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::LocalSet(len_tmp));
+        let dst_tmp = cg.emit_alloc_list_of_len(len_tmp, DESC_LIST_HEAP);
+        let i_tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(i_tmp));
+        cg.emit(Instruction::Block(BlockType::Empty));
+        cg.emit(Instruction::Loop(BlockType::Empty));
+        cg.block_depth += 2;
+        {
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::LocalGet(len_tmp));
+          cg.emit(Instruction::I32GeU);
+          cg.emit(Instruction::BrIf(1));
+          let e_tmp = cg.alloc_local(in_elem_vt);
+          cg.emit(Instruction::LocalGet(src_tmp));
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::I32Const(3));
+          cg.emit(Instruction::I32Shl);
+          cg.emit(Instruction::I32Add);
+          cg.emit_load_slot(16, in_elem_vt);
+          cg.emit(Instruction::LocalSet(e_tmp));
+          if in_elem_heap {
+            cg.emit(Instruction::LocalGet(e_tmp));
+            cg.emit(Instruction::Call(FN_RC_DUP));
+          }
+          let elem_out_ptr = if in_elem_is_nullable {
+            // `Nullable<T>` is already represented as `Option<T>`.
+            e_tmp
+          } else {
+            let opt_ptr = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(opt_layout.total_bytes));
+            cg.emit(Instruction::Call(FN_ALLOC));
+            cg.emit(Instruction::LocalTee(opt_ptr));
+            cg.emit(Instruction::I32Const(opt_layout.kind_and_size));
+            cg.emit(Instruction::I32Store(mem_i32(4)));
+            if in_elem_is_nil && !inner_accepts_nil {
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::I32Const(none_idx));
+              cg.emit(Instruction::I32Store(mem_i32(8)));
+            } else {
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::I32Const(some_idx));
+              cg.emit(Instruction::I32Store(mem_i32(8)));
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::LocalGet(e_tmp));
+              cg.emit_store_slot(EnumLayout::payload_offset(0), in_elem_vt);
+            }
+            opt_ptr
+          };
+          cg.emit(Instruction::LocalGet(dst_tmp));
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::I32Const(3));
+          cg.emit(Instruction::I32Shl);
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::LocalGet(elem_out_ptr));
+          cg.emit_store_slot(16, ValType::I32);
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::I32Const(1));
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::LocalSet(i_tmp));
+          cg.emit(Instruction::Br(0));
+        }
+        cg.emit(Instruction::End);
+        cg.emit(Instruction::End);
+        cg.block_depth -= 2;
+        if !input_arg.borrowed {
+          cg.emit(Instruction::LocalGet(src_tmp));
+          cg.emit(Instruction::Call(FN_RC_DROP));
+        }
+        cg.emit(Instruction::LocalGet(dst_tmp));
+        cg.emit(Instruction::LocalSet(val_tmp));
+      } else if let Some(out_opt_ty) = wraps_direct_option {
+        if matches!(in_eff, CalcitTypeAnnotation::Nullable(_, _)) {
+          cg.emit_expr(input_arg)?;
+          cg.emit(Instruction::LocalSet(val_tmp));
+        } else {
+          let opt_layout = cg.resolve_enum_layout(None, out_opt_ty.as_ref(), None)?.clone();
+          let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+          let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+          let opt_inner = extract_applied_type_args(out_opt_ty.as_ref()).into_iter().next();
+          let inner_accepts_nil = opt_inner.as_ref().is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nil));
+          let in_vt = wasm_val_type(in_eff);
+          let raw_tmp = cg.alloc_local(in_vt);
+          cg.emit_expr(input_arg)?;
+          cg.emit(Instruction::LocalSet(raw_tmp));
+          let opt_ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(opt_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(opt_ptr));
+          cg.emit(Instruction::I32Const(opt_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          if matches!(in_eff, CalcitTypeAnnotation::Nil) && !inner_accepts_nil {
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::I32Const(none_idx));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+          } else {
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::I32Const(some_idx));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::LocalGet(raw_tmp));
+            cg.emit_store_slot(EnumLayout::payload_offset(0), in_vt);
+          }
+          cg.emit(Instruction::LocalGet(opt_ptr));
+          cg.emit(Instruction::LocalSet(val_tmp));
+        }
+      } else {
+        cg.emit_expr(input_arg)?;
+        cg.emit(Instruction::LocalSet(val_tmp));
+      }
+      let ptr = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::I32Const(r_layout.total_bytes));
+      cg.emit(Instruction::Call(FN_ALLOC));
+      cg.emit(Instruction::LocalTee(ptr));
+      cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+      cg.emit(Instruction::I32Store(mem_i32(4)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Const(ok_idx as i32));
+      cg.emit(Instruction::I32Store(mem_i32(8)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::LocalGet(val_tmp));
+      cg.emit_store_slot(EnumLayout::payload_offset(0), ok_vt);
+      cg.emit(Instruction::LocalGet(ptr));
+      Ok(())
+    }
+    Err(msg) => {
+      cg.emit_expr(input_arg)?;
+      if effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && wasm_val_type(in_eff) == ValType::I32 {
+        cg.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        cg.emit(Instruction::Drop);
+      }
+      let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
+      let msg_tmp = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::I32Const(addr));
+      cg.emit(Instruction::I32Const(len));
+      cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+      cg.emit(Instruction::LocalSet(msg_tmp));
+      let ptr = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::I32Const(r_layout.total_bytes));
+      cg.emit(Instruction::Call(FN_ALLOC));
+      cg.emit(Instruction::LocalTee(ptr));
+      cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+      cg.emit(Instruction::I32Store(mem_i32(4)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Const(err_idx as i32));
+      cg.emit(Instruction::I32Store(mem_i32(8)));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::LocalGet(msg_tmp));
+      cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+      cg.emit(Instruction::LocalGet(ptr));
+      Ok(())
+    }
+  }
+}
+
 fn scan_core_codec_op(
   owner: &str,
   expr_ty: &Arc<CalcitTypeAnnotation>,
@@ -2146,7 +2589,22 @@ fn scan_core_codec_op(
         ));
       };
       let in_eff = resolve_effective_expr_type(input_arg, local_types);
-      if name == "decode-map-as" && classify_map_decode_input(owner, in_eff.as_ref()).is_err() {
+      if classify_map_decode_input(owner, in_eff.as_ref()).is_err() {
+        if name == "decode-map-as" {
+          return Ok(());
+        }
+        let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+        registry.register_enum_spec(None, expr_ty.as_ref(), None);
+        if let Some(ok_t) = extract_applied_type_args(expr_ty.as_ref()).into_iter().next() {
+          registry.collect_type(ok_t.as_ref());
+        }
+        if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
+          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+          registry.intern_string(msg.as_bytes());
+        }
+        if let Err(msg) = static_check_typed_value_against_shape(in_eff.as_ref(), &graph, graph.root, "$") {
+          registry.intern_string(msg.as_bytes());
+        }
         return Ok(());
       }
       register_map_shape_decoder(owner, in_eff.as_ref(), shape_json.as_ref(), plan, registry)?;
@@ -2194,6 +2652,7 @@ impl CodecModulePlan {
       let (format, data) = number_format::load_number_functions(base, stack_global)
         .map_err(|err| PerceusCodegenError::new("Perceus number formatter", err))?;
       self.number_format_idx = Some(format.format_f64_idx);
+      self.number_format_fixed_idx = Some(format.format_f64_fixed_idx);
       self.number_format_data = data;
       base += format.fns.len() as u32;
       self.number_fns.extend(format.fns);
@@ -2539,7 +2998,7 @@ pub(crate) fn try_emit_codec_method(
     }
     "to-edn" => {
       cg.expect_arity(".to-edn", args, 0)?;
-      emit_edn_format_call(cg, receiver, recv_ty, None)?;
+      emit_edn_format_call(cg, receiver, recv_ty, None, false)?;
       Ok(true)
     }
     _ => Ok(false),
@@ -2586,7 +3045,7 @@ pub(crate) fn try_emit_codec_core_call(
         ));
       }
       let val_eff = cg.effective_type(&args[0]);
-      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1))?;
+      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), name == "format-cirru-edn")?;
       Ok(true)
     }
     "json:parse" | "&try-parse-json-value" => {
@@ -2638,7 +3097,10 @@ pub(crate) fn try_emit_codec_core_call(
       let (in_tag, _) = match classify_map_decode_input(cg.owner, in_eff.as_ref()) {
         Ok(pair) => pair,
         Err(_) if name == "decode-map-as" => return Ok(false),
-        Err(err) => return Err(err),
+        Err(_) => {
+          emit_static_try_decode_map_as(cg, expr_ty, &args[0], in_eff.as_ref(), shape_json.as_ref(), false)?;
+          return Ok(true);
+        }
       };
       let key = format!("{in_tag}::{shape_json}");
       let spec = cg
@@ -2790,6 +3252,7 @@ fn emit_edn_format_call(
   val_expr: &PerceusExpr,
   val_ty: &CalcitTypeAnnotation,
   flag_expr: Option<&PerceusExpr>,
+  wrap_newlines: bool,
 ) -> Result<(), PerceusCodegenError> {
   let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
   let base_key = cg
@@ -2823,10 +3286,12 @@ fn emit_edn_format_call(
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
   cg.emit(Instruction::LocalSet(sb));
 
-  // Leading '\n'
-  cg.emit(Instruction::LocalGet(sb));
-  cg.emit(Instruction::I32Const(b'\n' as i32));
-  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_push_u8));
+  if wrap_newlines {
+    // Leading '\n'
+    cg.emit(Instruction::LocalGet(sb));
+    cg.emit(Instruction::I32Const(b'\n' as i32));
+    cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_push_u8));
+  }
 
   if is_edn_top_level_scalar(norm.as_ref()) {
     let (do_addr, do_len) = cg.registry.lookup_string(b"do ");
@@ -2870,10 +3335,12 @@ fn emit_edn_format_call(
   cg.emit(Instruction::I32Const(0));
   cg.emit_raw(Instruction::Call(fn_idx));
 
-  // Trailing '\n'
-  cg.emit(Instruction::LocalGet(sb));
-  cg.emit(Instruction::I32Const(b'\n' as i32));
-  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_push_u8));
+  if wrap_newlines {
+    // Trailing '\n'
+    cg.emit(Instruction::LocalGet(sb));
+    cg.emit(Instruction::I32Const(b'\n' as i32));
+    cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_push_u8));
+  }
 
   if is_heap {
     cg.emit(Instruction::LocalGet(val_tmp));
@@ -2930,6 +3397,7 @@ fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Enum(_, _)
       | CalcitTypeAnnotation::EnumValue(_)
       | CalcitTypeAnnotation::TypeRef(_, _)
+      | CalcitTypeAnnotation::Nullable(_, _)
       | CalcitTypeAnnotation::Any
   )
 }
@@ -6125,7 +6593,36 @@ fn build_fn_edn_formatter(
     CalcitTypeAnnotation::Never => {
       f.instruction(&Instruction::Unreachable);
     }
-    CalcitTypeAnnotation::Nil => {
+    CalcitTypeAnnotation::Nullable(inner, _) => {
+      let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+      let layout = env
+        .registry
+        .lookup_enum_spec(None, &opt_ty, None)
+        .ok_or_else(|| PerceusCodegenError::new("$edn_fmt", format!("missing Option layout for Nullable({inner:?})")))?;
+      let none_idx = layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+      let inner_vt = wasm_val_type(inner.as_ref());
+      let inner_fn = lookup_edn_fmt_fn(plan, env.registry, inner.as_ref())?;
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Const(none_idx));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
+      f.instruction(&Instruction::Else);
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::LocalGet(1));
+      match inner_vt {
+        ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
+        _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+      };
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::Call(inner_fn));
+      f.instruction(&Instruction::End);
+    }
+    CalcitTypeAnnotation::Nil
+    | CalcitTypeAnnotation::EnumDef(_)
+    | CalcitTypeAnnotation::StructDef(_)
+    | CalcitTypeAnnotation::Custom(_) => {
       emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
     }
     CalcitTypeAnnotation::Unit => {
