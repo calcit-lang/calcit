@@ -2099,7 +2099,7 @@ fn cli_wasi_command_perceus_supports_wait_ms_and_bounded_walk_dir() {
             let
                 expected-shallow {expected_shallow}
                 expected-recursive {expected_recursive}
-                dyn-true $ empty? (get-args)
+                dyn-true $ not (empty? (get-args))
                 dyn-false $ not dyn-true
                 shallow $ .read-dir (fs:path |host/workspace)
                 walked $ .walk-dir (fs:path |host/workspace)
