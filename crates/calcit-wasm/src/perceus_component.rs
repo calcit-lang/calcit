@@ -7729,6 +7729,12 @@ impl ComponentModulePlan {
       Instruction::I32Const(WASI_TEXT_FILE_LIMIT),
       Instruction::I32LeU,
       Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(4),
+      Instruction::I32Const(16),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(iov),
       Instruction::LocalGet(path_str),
       Instruction::I32Const(9),          // OFLAGS_CREAT | OFLAGS_TRUNC
       Instruction::I64Const(1_i64 << 6), // RIGHTS_FD_WRITE
@@ -7737,12 +7743,6 @@ impl ComponentModulePlan {
       Instruction::I32Const(0),
       Instruction::I32GeS,
       Instruction::If(BlockType::Empty),
-      Instruction::I32Const(0),
-      Instruction::I32Const(0),
-      Instruction::I32Const(4),
-      Instruction::I32Const(16),
-      Instruction::Call(realloc_idx),
-      Instruction::LocalSet(iov),
       Instruction::I32Const(0),
       Instruction::LocalSet(offset),
       Instruction::I32Const(1),
@@ -7806,10 +7806,10 @@ impl ComponentModulePlan {
       Instruction::LocalGet(write_ok),
       Instruction::LocalSet(ok_flag),
       Instruction::End,
+      Instruction::End,
       Instruction::LocalGet(iov),
       Instruction::I32Const(16),
       Instruction::Call(free_idx),
-      Instruction::End,
       Instruction::End,
       Instruction::LocalGet(0),
       Instruction::Call(env.import_offset + FN_RC_DROP),
@@ -8921,7 +8921,10 @@ impl ComponentModulePlan {
       Instruction::End,
       Instruction::LocalGet(fd),
       Instruction::Call(close_idx),
-      Instruction::Drop,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(valid),
+      Instruction::End,
       Instruction::End,
       Instruction::LocalGet(cur_path),
       Instruction::Call(env.import_offset + FN_RC_DROP),
@@ -15698,8 +15701,21 @@ fn extract_perceus_stream_consumer(
   let (handler_ns, handler_def) = match &handler_arg.kind {
     PerceusExprKind::GlobalRef { ns, def, .. } => (ns.to_string(), def.to_string()),
     PerceusExprKind::Lambda { captures, func } if captures.is_empty() && func.body.len() == 1 => {
-      match &unwrap_perceus_rc_wrappers(&func.body[0]).kind {
-        PerceusExprKind::CallDirect { callee_ns, callee_def, .. } => (callee_ns.to_string(), callee_def.to_string()),
+      let body = unwrap_perceus_rc_wrappers(&func.body[0]);
+      match &body.kind {
+        PerceusExprKind::CallDirect {
+          callee_ns,
+          callee_def,
+          args: call_args,
+        } if func.params.len() == 1
+          && call_args.len() == 1
+          && matches!(
+            &unwrap_perceus_rc_wrappers(&call_args[0]).kind,
+            PerceusExprKind::Local { sym, idx } if *sym == func.params[0].sym && *idx == func.params[0].idx
+          ) =>
+        {
+          (callee_ns.to_string(), callee_def.to_string())
+        }
         _ => {
           return Err(PerceusCodegenError::new(
             owner,

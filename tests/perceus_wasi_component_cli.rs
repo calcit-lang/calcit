@@ -24,6 +24,7 @@ fn run_calcit(home: &Path, args: &[&str]) -> Output {
     .current_dir(repo_root())
     .env("HOME", home)
     .env("NO_COLOR", "1")
+    .env_remove("CALCIT_LEGACY_WASM")
     .args(["--tips-level", "none"])
     .args(args)
     .output()

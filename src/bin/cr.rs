@@ -1537,7 +1537,15 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
 
   let compiled = program::clone_reachable_compiled_program_snapshot()?;
-  calcit_wasm::validate_perceus_target_in_program(&compiled, &reachable_namespaces, &init_ns, &init_def, is_wasi)?;
+  let retained_defs_filter = if export_all_entry_ns { None } else { Some(&visited_defs) };
+  calcit_wasm::validate_perceus_target_in_program(
+    &compiled,
+    &reachable_namespaces,
+    retained_defs_filter,
+    &init_ns,
+    &init_def,
+    is_wasi,
+  )?;
   let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
     let is_entry_ns = ns.as_ref() == init_ns.as_str();

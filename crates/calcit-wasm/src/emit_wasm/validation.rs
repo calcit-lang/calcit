@@ -22,6 +22,7 @@ pub fn validate_wasm_target_with_options(
 pub fn validate_perceus_target_in_program(
   program_data: &program::CompiledProgram,
   reachable_namespaces: &HashSet<String>,
+  retained_defs: Option<&HashSet<String>>,
   init_ns: &str,
   init_def: &str,
   is_wasi: bool,
@@ -34,6 +35,11 @@ pub fn validate_perceus_target_in_program(
       continue;
     };
     for (definition, compiled) in deterministic_definition_order(file) {
+      if let Some(retained) = retained_defs
+        && !retained.contains(&format!("{namespace}/{definition}"))
+      {
+        continue;
+      }
       if program::lookup_def_ffi(&namespace, definition)
         .as_ref()
         .is_some_and(|ffi| calcit_core::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
@@ -75,12 +81,6 @@ pub fn validate_perceus_target_in_program(
     }
     if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_file) {
       return Err("E_WASM_CAPABILITY: filesystem effects are unavailable for the core WASM target".into());
-    }
-    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_stdin) {
-      return Err("E_WASM_CAPABILITY: host stdin reads are unavailable for the core WASM target".into());
-    }
-    if reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_env) {
-      return Err("E_WASM_CAPABILITY: process environment variables are unavailable for the core WASM target".into());
     }
   }
   validate_reachable_wasm_runtime_constructs(program_data, init_ns, init_def, target)

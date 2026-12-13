@@ -1839,7 +1839,7 @@ impl<'a> MonoState<'a> {
       .iter()
       .filter(|(n, d, prev_depth)| n == callee_ns && d == callee_def && cur_depth > *prev_depth)
       .count();
-    if cur_depth > 20 || growing_occurrences >= 3 {
+    if (!self.active_stack.is_empty() && cur_depth > 20) || growing_occurrences >= 3 {
       self.overflow_error = Some(PerceusCodegenError::new(
         format!("{callee_ns}/{callee_def}"),
         format!(
@@ -17982,22 +17982,13 @@ impl<'a> FnCodegen<'a> {
         let result = self.alloc_local(ValType::I32);
         self.emit(Instruction::I32Const(0));
         self.emit(Instruction::LocalSet(result));
-        for refinement in [
-          CalcitNumericRefinement::Int8,
-          CalcitNumericRefinement::UInt8,
-          CalcitNumericRefinement::Int16,
-          CalcitNumericRefinement::UInt16,
-          CalcitNumericRefinement::Int32,
-          CalcitNumericRefinement::UInt32,
-          CalcitNumericRefinement::Int64,
-          CalcitNumericRefinement::UInt64,
-          CalcitNumericRefinement::Float32,
-          CalcitNumericRefinement::Float64,
-          CalcitNumericRefinement::Char,
-        ] {
-          let Some(&tag_id) = self.registry.tag_ids.get(refinement.tag_name()) else {
-            continue;
-          };
+        let refinement_tags: Vec<(i32, CalcitNumericRefinement)> = self
+          .registry
+          .tag_ids
+          .iter()
+          .filter_map(|(tag_name, &tag_id)| CalcitNumericRefinement::from_name(tag_name).map(|r| (tag_id, r)))
+          .collect();
+        for (tag_id, refinement) in refinement_tags {
           self.emit(Instruction::LocalGet(target));
           self.emit(Instruction::I32Const(tag_id));
           self.emit(Instruction::I32Eq);
@@ -25494,11 +25485,11 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Store(mem_i32(0)));
       self.emit(Instruction::LocalGet(res_ptr));
       self.emit(Instruction::LocalGet(aligned));
-      self.emit(Instruction::I32Const(0xFFFF));
-      self.emit(Instruction::I32GtU);
+      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      self.emit(Instruction::I32GeU);
       self.emit(Instruction::If(BlockType::Result(ValType::I32)));
       self.block_depth += 1;
-      self.emit(Instruction::I32Const(DESC_STRING));
+      self.emit(Instruction::I32Const((LARGE_BLOCK_SIZE_TAG << 16) | DESC_STRING));
       self.emit(Instruction::Else);
       self.emit(Instruction::LocalGet(aligned));
       self.emit(Instruction::I32Const(16));

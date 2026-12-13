@@ -38,8 +38,10 @@ const parseArgs = (argv) => {
     snapshot: "crates/calcit-core/cirru/calcit-core.cirru", entry: undefined, exclusions: "scripts/core-tests-exclusions.cirru",
     supportMatrix: "docs/installation/wasm-support.md",
     reportUnexpectedPass: false, resultsJson: undefined,
-    perceus: process.env.CALCIT_WASM_PERCEUS === "1",
-    legacyWasm: process.env.CALCIT_LEGACY_WASM === "1" || process.env.CALCIT_LEGACY_WASM === "true",
+    perceus: false,
+    legacyWasm: false,
+    explicitPerceus: false,
+    explicitLegacyWasm: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -59,11 +61,17 @@ const parseArgs = (argv) => {
       case "--support-matrix": options.supportMatrix = value(); break;
       case "--report-unexpected-pass": options.reportUnexpectedPass = true; break;
       case "--results-json": options.resultsJson = value(); break;
-      case "--perceus": options.perceus = true; break;
-      case "--legacy-wasm": options.legacyWasm = true; break;
+      case "--perceus": options.explicitPerceus = true; break;
+      case "--legacy-wasm": options.explicitLegacyWasm = true; break;
       default: throw new Error(`unknown argument: ${flag}`);
     }
   }
+  if (options.explicitPerceus && options.explicitLegacyWasm) {
+    throw new Error("cannot combine `--perceus` with `--legacy-wasm`");
+  }
+  const envLegacy = process.env.CALCIT_LEGACY_WASM === "1" || process.env.CALCIT_LEGACY_WASM === "true";
+  options.perceus = options.explicitPerceus || (!options.explicitLegacyWasm && process.env.CALCIT_WASM_PERCEUS === "1");
+  options.legacyWasm = options.explicitLegacyWasm || (!options.explicitPerceus && envLegacy);
   for (const backend of options.backends) {
     if (!BACKENDS.includes(backend)) throw new Error(`unknown backend: ${backend}`);
   }

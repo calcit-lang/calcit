@@ -11733,13 +11733,22 @@ fn lower_closed_wire_scrutinee(
     }
     Calcit::Import(imp) => {
       let callee_ty = lower_expr(&Calcit::Import(imp.clone()), scope, compiled).ty;
+      let fn_sig_opt = callee_ty.resolve_to_fn();
       let raw_args: Vec<&Calcit> = xs.iter().skip(1).collect();
       let mut args = Vec::with_capacity(raw_args.len());
       args.push(inner_expr);
-      for ra in xs.iter().skip(2) {
-        args.push(lower_expr(ra, scope, compiled));
+      for (i, ra) in xs.iter().skip(2).enumerate() {
+        let mut lowered = lower_expr(ra, scope, compiled);
+        if let Some(fn_sig) = fn_sig_opt.as_ref()
+          && let Some(param_ty) = fn_sig.arg_types.get(i + 1)
+          && !is_dynamic_expr_type(param_ty)
+          && !param_ty.contains_type_var()
+        {
+          coerce_expr_to_expected_type(&mut lowered, param_ty);
+        }
+        args.push(lowered);
       }
-      if let Some(fn_sig) = callee_ty.resolve_to_fn() {
+      if let Some(fn_sig) = fn_sig_opt {
         specialize_fn_sig_callbacks(&fn_sig, &raw_args, &mut args, scope, compiled);
       }
       let ret_ty = infer_import_call_return_type(imp, &callee_ty, &args);
