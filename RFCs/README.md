@@ -1,6 +1,6 @@
 # RFC 整理索引
 
-更新时间：2026-11-29
+更新时间：2026-12-13
 
 ## 当前入口与状态
 
@@ -49,6 +49,7 @@
 | `09-19-external-object-declaration-shorthand-rfc.md` | Implemented | `defexternal` 简写声明 external-object trait，lowering 为等价 `deftrait` + `:ffi` 元数据；P1、P2 已落地，P3 为可选，已延后。 |
 | `10-03-trait-requires-rfc.md` | Implemented | `deftrait` / `defexternal` 的 `requires` 子句；js-ffi 已改用 `requires`。 |
 | `11-16-trait-defimpl-self-rfc.md` | Implemented | `defimpl Type Trait` 内联方法的 `hint-fn` 把 `Self` 隐式绑定为实现类型，省略 `(:generics Self)` 与显式写法等价；能力挂载仍由 `(:impls …)` 显式声明（#2727）。 |
+| `12-13-static-core-architecture-roadmap-rfc.md` | Active | Post-`0.62.0-alpha.5` Static Core 架构路线图：梳理 Typed Core IR / Perceus RC / `Any` / `(Dyn Trait)` / `defunion` 基线、`Unknown` 与 `Dynamic` 分离、`match`/`Never` 可达性对齐、`:features` 效应降级、双向推断边界与跨后端分阶段验证。 |
 
 ## 历史状态与后续维护
 
