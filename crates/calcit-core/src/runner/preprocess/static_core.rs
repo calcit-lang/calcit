@@ -2959,8 +2959,13 @@ fn collect_deprecated_legacy_dynamic_in_expr(
         }
         _ => {}
       }
+      let child_allow_top_level = allow_top_level_nominal
+        && matches!(
+          items.first(),
+          Some(Calcit::Proc(CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits))
+        );
       for item in items.iter() {
-        collect_deprecated_legacy_dynamic_in_expr(item, ns, def, false, def_location, out);
+        collect_deprecated_legacy_dynamic_in_expr(item, ns, def, child_allow_top_level, def_location, out);
       }
     }
     Calcit::Fn { info, .. } => {

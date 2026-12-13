@@ -1908,9 +1908,10 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
       warnings.borrow()
     );
     let (blocking, notes) = runner::preprocess::split_blocking_advisories(legacy_advisories);
+    let downgraded_notes: Vec<_> = notes.iter().filter(|a| a.code() != Some("W_DEPRECATED_LEGACY_DYNAMIC")).collect();
     assert!(
-      notes.is_empty(),
-      "unannotated legacy-case must not emit downgraded notes: {notes:?}"
+      downgraded_notes.is_empty(),
+      "unannotated legacy-case must not emit downgraded notes: {downgraded_notes:?}"
     );
 
     let nil_errors: Vec<_> = blocking

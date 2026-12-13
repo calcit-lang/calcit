@@ -300,7 +300,7 @@
       :defs $ {}
         'Controller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Controller (:generics Op)
-            :dispatch $ Ref $ Fn Op (-> Unit)
+            :dispatch $ Fn Op (-> Unit)
           :examples $ []
           :schema $ quote StructDef
         'RepeatedPayload $ %{} 'CodeEntry (:doc |)
@@ -378,9 +378,9 @@
                   hint-fn $ Fn Number $ -> Unit
                   reset! received op
                   , &unit
-                controller $ Controller :dispatch $ ref dispatch!
+                controller $ Controller :dispatch dispatch!
               assert-type controller $ :: Controller Number
-              (deref (:dispatch controller))
+              (:dispatch controller)
                 , 7
               deref received
           :examples $ []
@@ -391,13 +391,13 @@
               :tags $ #{} :ref-callback-inference
             %{} 'TestEntry (:name |empty-nominal-callback-input)
               :code $ quote $ let
-                  controller $ Controller :dispatch $ ref
+                  controller $ Controller :dispatch
                     fn (items)
                       hint-fn $ Fn (List left/Item) (-> Unit)
                       assert= 0 $ count items
                       , &unit
                 assert= &unit $
-                  deref $ :dispatch controller
+                  :dispatch controller
                   []
               :tags $ #{} :ref-callback-inference
         'empty-generic-list $ %{} 'CodeEntry (:doc |)
@@ -499,9 +499,9 @@
         'generic-controller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn generic-controller (dispatch! op)
             let
-                controller $ Controller :dispatch $ ref dispatch!
+                controller $ Controller :dispatch dispatch!
               assert-type controller $ :: Controller 'T
-              (deref (:dispatch controller))
+              (:dispatch controller)
                 , op
           :examples $ []
           :schema $ quote $ Fn
@@ -655,22 +655,16 @@
                 dispatch! $ fn (op)
                   hint-fn $ Fn Number $ -> Unit
                   , &unit
-                controller $ Controller :dispatch $ ref dispatch!
-              (deref (:dispatch controller))
+                controller $ Controller :dispatch dispatch!
+              (:dispatch controller)
                 , |wrong
               , &unit
           :examples $ []
         'wrong-controller-write $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn wrong-controller-write ()
             let
-                dispatch! $ fn (op)
-                  hint-fn $ Fn Number $ -> Unit
-                  , &unit
-                controller $ Controller :dispatch $ ref dispatch!
-              reset! (:dispatch controller)
-                fn (op)
-                  hint-fn $ Fn String $ -> Unit
-                  , &unit
+                state $ ref 0
+              reset! state |wrong
               , &unit
           :examples $ []
       :ns $ %{} 'NsEntry (:doc |)

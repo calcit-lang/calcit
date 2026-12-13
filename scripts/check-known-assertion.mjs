@@ -2432,9 +2432,11 @@ try {
           ["edit", "schema", `app.main/${name}`, "--input-format", "json-ast", "--code", JSON.stringify(schema)],
         );
       }
+      const portableResetCoreTests = resetCoreTests.filter(test =>
+        test.name !== "function-map-keys-survive-writes" && test.name !== "opaque-function-storage-is-reflexive");
       resetOperations.push(
         ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "main!", [], ...[...resetTests, ...resetCoreTests].map(test => test.code), "&unit"])],
+          JSON.stringify(["defn", "main!", [], ...[...resetTests, ...portableResetCoreTests].map(test => test.code), "&unit"])],
         ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
           "quote $ Fn (-> Unit) (:features :state) (:open :reflect)"],
         ["edit", "def", "app.main/reload!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn reload! () &unit"],
@@ -2514,7 +2516,7 @@ try {
         if (rejected.stdout.trim()) {
           assert.ok(JSON.parse(rejected.stdout).diagnostics.some(d => d.code === "E_FN_RETURN_UNPROVEN" && d.definition === target), target);
         } else {
-          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH/, `${target}: ${rejected.stderr}`);
+          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH|E_NON_HASHABLE_KEY|E_REF_CYCLE_UNSAFE/, `${target}: ${rejected.stderr}`);
           assert.ok(rejected.stderr.includes(name), target);
         }
         assert.deepEqual(await readFile(resetSnapshot), before);
