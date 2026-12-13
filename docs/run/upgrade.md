@@ -54,6 +54,15 @@ related:
       calcit <snapshot> test --require-match
       ```
 
+- **Static-WASM 语言健全性守卫升级与遗留动态特性弃用提醒**：
+  - **默认启用 `RefSafe` 无环校验（`E_REF_CYCLE_UNSAFE`）**：预处理默认拒绝在 `Ref<T>` 中存放具体可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`，以及包含这些字段的名义 `Struct`/`Enum`/`Union`），不再仅在 `--static-core` 或 WASM 编译期报错。显式标注 `(:open :cache)` 的遗留 `Ref Dynamic` 在默认模式下仍可过渡，但在 `--static-core` 与 WASM/WASI 下会被拒绝。
+  - **编译期拒绝函数值作为 `Map` 键或 `Set` 元素（`E_NON_HASHABLE_KEY`）**：函数/闭包（`Fn`/`AnyFn`）没有结构化的 `Eq`/`Hash` 实现，预处理阶段直接拒绝在 `{}`、`assoc`/`&map:assoc`、`#{}`、`include`/`&include` 及 `Map`/`Set` 类型注解中将其作为键或元素；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
+  - **遗留动态写法新增非阻断弃用告警（`W_DEPRECATED_LEGACY_DYNAMIC`）**：
+    - `(:open :cache)`：建议迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)` 或具体名义类型。
+    - `add-watch!` / `remove-watch!`：与无环 Perceus RC 不兼容，建议改用显式纯更新函数与确定性状态投影。
+    - 局部非顶层 `defstruct` / `defenum` / `defunion` / `impl-traits`：建议将名义类型与 `defimpl` 提升至模块顶层声明。
+    - Map 后缀 `.:field` 键访问简写：建议改用 `(.get m :field)` 显式返回 `Option<V>`，或定义名义 `defstruct`。
+
 ## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.6`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-alpha.5` 基础上继续收紧静态核心检查并推进 Perceus WASM 覆盖，用户可见变化如下：

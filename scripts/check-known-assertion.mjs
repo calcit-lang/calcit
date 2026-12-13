@@ -4784,7 +4784,7 @@ try {
         ["missing", oneType, "onearg", ["callback"], /expects 1 args, got 0/],
         ["alias", oneType, "onearg", ["let", [["alias", "callback"]], ["alias", "7", "8"]], /expects 1 args, got 2/],
         ["capture", oneType, "onearg", ["let", [["captured", ["fn", [], ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Number"]]], ["callback", "7", "8"]]]], ["captured"]], /expects 1 args, got 2/],
-        ["computed", oneType, "onearg", ["let", [["stored", ["ref", "callback"]]], [["deref", "stored"], "7", "8"]], /expects 1 args, got 2/],
+        ["computed", oneType, "onearg", ["let", [["getter", ["fn", [], ["hint-fn", ["{}", [":args", ["[]"]], [":return", oneType]]], "callback"]]], [["getter"], "7", "8"]], /expects 1 args, got 2/],
         ["zero-extra", zeroType, "zeroarg", ["callback", "7"], /expects 0 args, got 1/],
         ["optional-missing", optionalType, "optional-arg", ["callback"], /expects 1\.\.=2 args, got 0/],
         ["optional-extra", optionalType, "optional-arg", ["callback", "7", ["Option", ":some", "2"], "9"], /expects 1\.\.=2 args, got 3/],
@@ -4826,13 +4826,10 @@ try {
           const detail = mode[0] === "js"
             ? await readFile(join(output, "calcit.build-errors.mjs"), "utf8")
             : `${rejected.stdout}\n${rejected.stderr}`;
-          const isRefCallableOnWasm = name === "computed" && (mode[0] === "wasm" || mode[0] === "wasi");
-          const expectedDiag = isRefCallableOnWasm ? /E_REF_CYCLE_UNSAFE/ : diagnostic;
-          const expectedMsg = isRefCallableOnWasm ? /Ref<fn\(:number\) -> :number>.*RefSafe/ : message;
-          assert.match(detail, expectedDiag);
-          assert.match(detail, expectedMsg);
+          assert.match(detail, diagnostic);
+          assert.match(detail, message);
           assert.doesNotMatch(rejected.stdout, /^arity-side-effect-must-not-run$/m);
-          await assertRejectedArtifacts(output, name, expectedDiag);
+          await assertRejectedArtifacts(output, name, diagnostic);
         }
         assert.deepEqual(await readFile(snapshot), original);
       }

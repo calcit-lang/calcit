@@ -34,6 +34,7 @@ pub const STATIC_CORE_BOUNDARY_ERROR: &str = "E_STATIC_CORE_BOUNDARY";
 pub const DYNAMIC_POLICY: &str = "dynamic";
 pub const DYNAMIC_BOUNDARY_WARNING: &str = "W_DYNAMIC_BOUNDARY_REQUIRED";
 pub const DYNAMIC_BOUNDARY_ERROR: &str = "E_DYNAMIC_BOUNDARY_REQUIRED";
+pub const DEPRECATED_LEGACY_DYNAMIC_WARNING: &str = "W_DEPRECATED_LEGACY_DYNAMIC";
 
 static STATIC_CORE_MODE: AtomicBool = AtomicBool::new(false);
 static STATIC_CORE_GUARD_STATE: Mutex<StaticCoreGuardState> = Mutex::new(StaticCoreGuardState {
@@ -1242,7 +1243,7 @@ fn is_js_backed_import(import: &CalcitImport) -> bool {
 fn forbidden_core_import_message(import: &CalcitImport, file_ns: &str, def_name: &str) -> String {
   match import.def.as_ref() {
     "add-watch!" | "remove-watch!" => format!(
-      "`{}/{}` is a legacy implicit ref-watch callback API and is not allowed in Static Core `{file_ns}/{def_name}`; use explicit pure updater functions and deterministic state projection instead",
+      "`{}/{}` is a legacy implicit ref-watch callback API that is incompatible with acyclic Perceus RC and is not allowed in Static Core `{file_ns}/{def_name}`; use explicit pure updater functions and deterministic state projection instead",
       import.ns, import.def
     ),
     "%{}" | "?{}" => format!(
@@ -1444,6 +1445,12 @@ pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation
         return Some("JS-FFI capability feature `:js-ffi`".to_owned());
       }
       if let Some(reason) = signature.open_reason.0 {
+        if reason == calcit::FnOpenReason::Cache {
+          return Some(format!(
+            "deprecated open boundary reason `(:open {})` (migrate to closed `Any` via `any:box`/`any:downcast` or concrete nominal types)",
+            reason.as_str()
+          ));
+        }
         return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
       }
       for arg in signature.arg_types.iter() {
@@ -1463,6 +1470,12 @@ pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation
     }
     CalcitTypeAnnotation::Ref(inner, open_reason) => {
       if let Some(reason) = open_reason.0 {
+        if reason == calcit::FnOpenReason::Cache {
+          return Some(format!(
+            "deprecated open boundary reason `(:open {})` (migrate to closed `Any` via `any:box`/`any:downcast` or concrete nominal types)",
+            reason.as_str()
+          ));
+        }
         return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
       }
       find_non_static_core_type_reason(inner.as_ref(), visited)
@@ -2820,6 +2833,194 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     .map(weak_use_warning)
     .into_iter()
     .collect()
+}
+
+fn annotation_uses_open_cache(ty: &CalcitTypeAnnotation) -> bool {
+  let mut found = false;
+  ty.walk_components(&mut |component| {
+    if found {
+      return false;
+    }
+    match component {
+      CalcitTypeAnnotation::Fn(sig) if sig.open_reason.0 == Some(calcit::FnOpenReason::Cache) => {
+        found = true;
+        false
+      }
+      CalcitTypeAnnotation::Ref(_, open_reason) if open_reason.0 == Some(calcit::FnOpenReason::Cache) => {
+        found = true;
+        false
+      }
+      _ => true,
+    }
+  });
+  found
+}
+
+fn collect_deprecated_legacy_dynamic_in_expr(
+  expr: &Calcit,
+  ns: &str,
+  def: &str,
+  allow_top_level_nominal: bool,
+  def_location: &NodeLocation,
+  out: &mut Vec<LocatedWarning>,
+) {
+  let push_warn = |out: &mut Vec<LocatedWarning>, msg: String, loc: Option<NodeLocation>| {
+    out.push(LocatedWarning::new_with_detail(
+      format!("[Warn] {msg}"),
+      loc.unwrap_or_else(|| def_location.clone()),
+      Some(DEPRECATED_LEGACY_DYNAMIC_WARNING.to_owned()),
+      None,
+    ));
+  };
+
+  match expr {
+    Calcit::Import(import)
+      if import.ns.as_ref() == calcit::CORE_NS && matches!(import.def.as_ref(), "add-watch!" | "remove-watch!") =>
+    {
+      push_warn(
+        out,
+        format!(
+          "`{}/{}` in `{ns}/{def}` is deprecated and incompatible with acyclic Perceus RC; use explicit pure updater functions and deterministic state projection instead",
+          import.ns, import.def
+        ),
+        expr.get_location(),
+      );
+    }
+    Calcit::List(items) if !items.is_empty() => {
+      if matches!(
+        items.first(),
+        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _))
+      ) {
+        return;
+      }
+      if let CalcitCallKind::TypedFnHint(sig, _) = items.call_kind()
+        && annotation_uses_open_cache(&CalcitTypeAnnotation::Fn(sig.clone()))
+      {
+        push_warn(
+          out,
+          format!(
+            "`(:open :cache)` in `{ns}/{def}` is deprecated; migrate to closed `Any` (`any:box`/`any:downcast`), `(Dyn Trait)`, or concrete nominal types"
+          ),
+          items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+        );
+      }
+      match items.first() {
+        Some(Calcit::Proc(proc @ (CalcitProc::AddWatch | CalcitProc::RemoveWatch))) => {
+          push_warn(
+            out,
+            format!(
+              "`{}` in `{ns}/{def}` is deprecated and incompatible with acyclic Perceus RC; use explicit pure updater functions and deterministic state projection instead",
+              proc.as_ref()
+            ),
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          );
+        }
+        Some(Calcit::Method(field_name, MethodKind::TagAccess)) => {
+          push_warn(
+            out,
+            format!(
+              "postfix `.:{field_name}` map-key shorthand in `{ns}/{def}` is deprecated; use `(.get m :{field_name})` for explicit `Option<V>` lookup or define a nominal `defstruct`"
+            ),
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          );
+        }
+        Some(Calcit::Proc(
+          proc @ (CalcitProc::NativeStructNew
+          | CalcitProc::NativeEnumNew
+          | CalcitProc::NativeUnionNew
+          | CalcitProc::NativeStructImplTraits
+          | CalcitProc::NativeEnumImplTraits),
+        )) if !allow_top_level_nominal => {
+          let kind = match proc {
+            CalcitProc::NativeStructNew => "defstruct",
+            CalcitProc::NativeEnumNew => "defenum",
+            CalcitProc::NativeUnionNew => "defunion",
+            CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits => "impl-traits",
+            _ => unreachable!(),
+          };
+          push_warn(
+            out,
+            format!(
+              "local non-top-level `{kind}` in `{ns}/{def}` is deprecated; declare nominal types (`defstruct`/`defenum`/`defunion`) and `defimpl` at module top level"
+            ),
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          );
+        }
+        Some(Calcit::Import(import))
+          if !allow_top_level_nominal && import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "impl-traits" =>
+        {
+          push_warn(
+            out,
+            format!(
+              "local non-top-level `impl-traits` in `{ns}/{def}` is deprecated; declare nominal types (`defstruct`/`defenum`/`defunion`) and `defimpl` at module top level"
+            ),
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          );
+        }
+        _ => {}
+      }
+      for item in items.iter() {
+        collect_deprecated_legacy_dynamic_in_expr(item, ns, def, false, def_location, out);
+      }
+    }
+    Calcit::Fn { info, .. } => {
+      if info.arg_types.iter().any(|t| annotation_uses_open_cache(t.as_ref())) || annotation_uses_open_cache(info.return_type.as_ref())
+      {
+        push_warn(
+          out,
+          format!(
+            "`(:open :cache)` in `{ns}/{def}` is deprecated; migrate to closed `Any` (`any:box`/`any:downcast`), `(Dyn Trait)`, or concrete nominal types"
+          ),
+          expr.get_location(),
+        );
+      }
+      for body_item in &info.body {
+        collect_deprecated_legacy_dynamic_in_expr(body_item, ns, def, false, def_location, out);
+      }
+    }
+    _ => {}
+  }
+}
+
+/// Emit non-breaking deprecation advisories (`W_DEPRECATED_LEGACY_DYNAMIC`) for
+/// legacy dynamic warts that conflict with Static Portable Core and acyclic
+/// Perceus RC: `(:open :cache)`, `add-watch!`/`remove-watch!`, local
+/// non-top-level `defstruct`/`defenum`/`defunion`/`impl-traits`, and postfix
+/// `.:field` map-key shorthand.
+pub(super) fn check_deprecated_legacy_dynamic_advisories(
+  ns: &str,
+  def: &str,
+  source: &Calcit,
+  resolved: &Calcit,
+) -> Vec<LocatedWarning> {
+  if is_core_or_replay_ns(ns) {
+    return vec![];
+  }
+  if matches!(calcit_root_head(source), Some("defmacro" | "deftype-slot")) {
+    return vec![];
+  }
+
+  let def_location = NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]));
+  let mut out = Vec::new();
+
+  let raw_schema = program::lookup_def_schema(ns, def);
+  if !snapshot::schema_annotation_is_missing(&raw_schema) {
+    let declared = super::resolve_namespace_type_refs_for_body(raw_schema, ns);
+    if annotation_uses_open_cache(declared.as_ref()) {
+      out.push(LocatedWarning::new_with_detail(
+        format!(
+          "[Warn] `(:open :cache)` in `{ns}/{def}` is deprecated; migrate to closed `Any` (`any:box`/`any:downcast`), `(Dyn Trait)`, or concrete nominal types"
+        ),
+        def_location.clone(),
+        Some(DEPRECATED_LEGACY_DYNAMIC_WARNING.to_owned()),
+        None,
+      ));
+    }
+  }
+
+  let allow_top_level_nominal = is_nominal_type_declaration(source, resolved);
+  collect_deprecated_legacy_dynamic_in_expr(resolved, ns, def, allow_top_level_nominal, &def_location, &mut out);
+  out
 }
 
 #[cfg(test)]

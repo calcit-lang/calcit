@@ -37,6 +37,7 @@ use crate::typed_ir::{
   TypedTypeValue, audit_static_core_ir, format_location_suffix_with_origin, lower_compiled_program,
 };
 use crate::typed_ir_lint::{CoreLintError, CoreLintReport, lint_typed_program};
+use crate::typed_ir_opt::{TypedIrOptStats, optimize_typed_program};
 
 const NATIVE_TYPED_IR_ENV: &str = "CALCIT_NATIVE_TYPED_IR";
 const NATIVE_TYPED_IR_ERROR_CODE: &str = "E_NATIVE_TYPED_IR";
@@ -94,11 +95,12 @@ impl Drop for NativeTypedIrGuard {
   }
 }
 
-/// Result of lowering and verifying a Native entrypoint against Typed Core IR + Core Lint.
+/// Result of lowering, optimizing, and verifying a Native entrypoint against Typed Core IR + Core Lint.
 #[derive(Clone, Debug)]
 pub struct VerifiedNativeTypedProgram {
   pub program: TypedProgram,
   pub lint_report: CoreLintReport,
+  pub opt_stats: TypedIrOptStats,
 }
 
 fn is_internal_or_core_ns(ns: &str) -> bool {
@@ -373,21 +375,8 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
     }
   }
 
-  let (lint_report, lint_errors) = lint_typed_program(&typed_program);
-  if !lint_errors.is_empty() {
-    return Err(CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Type,
-      format!(
-        "Native strict Typed Core IR rejected `{init_ns}/{init_def}` with {} Core Lint error(s):\n  - {}",
-        lint_errors.len(),
-        format_core_lint_errors(&lint_errors)
-      ),
-      NATIVE_TYPED_IR_ERROR_CODE,
-      &CallStackList::default(),
-      None,
-    ));
-  }
-
+  // Audit Static Core IR before optimization so dead-branch elimination cannot
+  // silently hide Dynamic leakage, Opaque nodes, or JsHostBoundary constructs.
   let audit = audit_static_core_ir(&typed_program);
   if !audit.is_clean_static_core() {
     let mut details = Vec::new();
@@ -406,6 +395,26 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
         "Native strict Typed Core IR requires clean Static Core IR for `{init_ns}/{init_def}` ({} issue(s)):\n  - {}",
         details.len(),
         details.join("\n  - ")
+      ),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      &CallStackList::default(),
+      None,
+    ));
+  }
+
+  // Run the shared Typed Core IR optimization pass so Native `--strict-typed-ir`,
+  // Typed Core JS, and Perceus WASM execute the exact same optimized `TypedProgram`,
+  // then run Core Lint post-optimization to verify every rewrite preserves types.
+  let opt_stats = optimize_typed_program(&mut typed_program);
+
+  let (lint_report, lint_errors) = lint_typed_program(&typed_program);
+  if !lint_errors.is_empty() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "Native strict Typed Core IR rejected `{init_ns}/{init_def}` with {} Core Lint error(s):\n  - {}",
+        lint_errors.len(),
+        format_core_lint_errors(&lint_errors)
       ),
       NATIVE_TYPED_IR_ERROR_CODE,
       &CallStackList::default(),
@@ -455,6 +464,7 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
   Ok(VerifiedNativeTypedProgram {
     program: typed_program,
     lint_report,
+    opt_stats,
   })
 }
 
