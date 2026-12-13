@@ -46,23 +46,37 @@ impl TypedIrOptStats {
   }
 }
 
+struct OptPurityContext {
+  pure_fns: HashSet<(Arc<str>, Arc<str>)>,
+  impure_consts: HashSet<(Arc<str>, Arc<str>)>,
+}
+
 /// Run effect-aware constant folding, dead-branch elimination, and pure unused
 /// `let` DCE across every definition in `program`.
 pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
   let pure_fns = compute_provably_pure_defs(program);
+  let mut impure_consts: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if matches!(def.kind, TypedDefKind::Const(_)) && !pure_fns.contains(&(ns.clone(), def_name.clone())) {
+        impure_consts.insert((ns.clone(), def_name.clone()));
+      }
+    }
+  }
+  let ctx = OptPurityContext { pure_fns, impure_consts };
   let mut stats = TypedIrOptStats::default();
 
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
       match &mut def.kind {
-        TypedDefKind::Function(func) => optimize_fn(func, &pure_fns, &mut stats),
-        TypedDefKind::GlobalRef { init, .. } => optimize_expr(init, &pure_fns, &mut stats),
+        TypedDefKind::Function(func) => optimize_fn(func, &ctx, &mut stats),
+        TypedDefKind::GlobalRef { init, .. } => optimize_expr(init, &ctx, &mut stats),
         TypedDefKind::ImplDef(impl_def) => {
           for (_, method_expr) in &mut impl_def.methods {
-            optimize_expr(method_expr, &pure_fns, &mut stats);
+            optimize_expr(method_expr, &ctx, &mut stats);
           }
         }
-        TypedDefKind::Const(expr) => optimize_expr(expr, &pure_fns, &mut stats),
+        TypedDefKind::Const(expr) => optimize_expr(expr, &ctx, &mut stats),
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
       }
     }
@@ -71,13 +85,13 @@ pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
   stats
 }
 
-fn optimize_fn(func: &mut TypedFn, pure_fns: &HashSet<(Arc<str>, Arc<str>)>, stats: &mut TypedIrOptStats) {
+fn optimize_fn(func: &mut TypedFn, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
   for expr in &mut func.body {
-    optimize_expr(expr, pure_fns, stats);
+    optimize_expr(expr, ctx, stats);
   }
 }
 
-fn optimize_expr(expr: &mut TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>, stats: &mut TypedIrOptStats) {
+fn optimize_expr(expr: &mut TypedExpr, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
   // Handle `If` first so dead branches are eliminated before we touch them.
   if matches!(expr.kind, TypedExprKind::If { .. }) {
     let TypedExprKind::If {
@@ -89,17 +103,17 @@ fn optimize_expr(expr: &mut TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
       unreachable!();
     };
 
-    optimize_expr(&mut cond, pure_fns, stats);
+    optimize_expr(&mut cond, ctx, stats);
     if let TypedExprKind::Literal(TypedLiteral::Bool(flag)) = &cond.kind {
       stats.eliminated_branches += 1;
       let mut live = if *flag { *then_branch } else { *else_branch };
-      optimize_expr(&mut live, pure_fns, stats);
+      optimize_expr(&mut live, ctx, stats);
       *expr = live;
       return;
     }
 
-    optimize_expr(&mut then_branch, pure_fns, stats);
-    optimize_expr(&mut else_branch, pure_fns, stats);
+    optimize_expr(&mut then_branch, ctx, stats);
+    optimize_expr(&mut else_branch, ctx, stats);
     expr.kind = TypedExprKind::If {
       cond,
       then_branch,
@@ -120,12 +134,12 @@ fn optimize_expr(expr: &mut TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
       unreachable!();
     };
 
-    optimize_expr(&mut init, pure_fns, stats);
+    optimize_expr(&mut init, ctx, stats);
     for item in &mut body {
-      optimize_expr(item, pure_fns, stats);
+      optimize_expr(item, ctx, stats);
     }
 
-    if !exprs_use_local(&body, &binding.sym, binding.idx) && is_pure_expr(&init, pure_fns) {
+    if !exprs_use_local(&body, &binding.sym, binding.idx) && is_pure_expr_with_impure_consts(&init, &ctx.pure_fns, &ctx.impure_consts) {
       stats.eliminated_pure_lets += 1;
       match body.len() {
         0 => {
@@ -159,73 +173,73 @@ fn optimize_expr(expr: &mut TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
     | TypedExprKind::ListLiteral { elements: args, .. }
     | TypedExprKind::SetLiteral { elements: args, .. } => {
       for item in args {
-        optimize_expr(item, pure_fns, stats);
+        optimize_expr(item, ctx, stats);
       }
     }
     TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
       for arg in args {
-        optimize_expr(arg, pure_fns, stats);
+        optimize_expr(arg, ctx, stats);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      optimize_expr(callee, pure_fns, stats);
+      optimize_expr(callee, ctx, stats);
       for arg in args {
-        optimize_expr(arg, pure_fns, stats);
+        optimize_expr(arg, ctx, stats);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      optimize_expr(receiver, pure_fns, stats);
+      optimize_expr(receiver, ctx, stats);
       for arg in args {
-        optimize_expr(arg, pure_fns, stats);
+        optimize_expr(arg, ctx, stats);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      optimize_expr(trait_ref, pure_fns, stats);
-      optimize_expr(receiver, pure_fns, stats);
+      optimize_expr(trait_ref, ctx, stats);
+      optimize_expr(receiver, ctx, stats);
       for arg in args {
-        optimize_expr(arg, pure_fns, stats);
+        optimize_expr(arg, ctx, stats);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, value) in fields {
-        optimize_expr(value, pure_fns, stats);
+        optimize_expr(value, ctx, stats);
       }
     }
-    TypedExprKind::StructFieldGet { target, .. } => optimize_expr(target, pure_fns, stats),
+    TypedExprKind::StructFieldGet { target, .. } => optimize_expr(target, ctx, stats),
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      optimize_expr(target, pure_fns, stats);
+      optimize_expr(target, ctx, stats);
       for update in updates {
-        optimize_expr(&mut update.value, pure_fns, stats);
+        optimize_expr(&mut update.value, ctx, stats);
       }
     }
     TypedExprKind::EnumConstruct { payloads, .. } => {
       for payload in payloads {
-        optimize_expr(payload, pure_fns, stats);
+        optimize_expr(payload, ctx, stats);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      optimize_expr(scrutinee, pure_fns, stats);
+      optimize_expr(scrutinee, ctx, stats);
       for arm in arms {
-        optimize_expr(&mut arm.body, pure_fns, stats);
+        optimize_expr(&mut arm.body, ctx, stats);
       }
     }
-    TypedExprKind::TupleNth { tuple, .. } => optimize_expr(tuple, pure_fns, stats),
+    TypedExprKind::TupleNth { tuple, .. } => optimize_expr(tuple, ctx, stats),
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        optimize_expr(k, pure_fns, stats);
-        optimize_expr(v, pure_fns, stats);
+        optimize_expr(k, ctx, stats);
+        optimize_expr(v, ctx, stats);
       }
     }
-    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => optimize_expr(value, pure_fns, stats),
-    TypedExprKind::AnyDowncast { boxed, .. } => optimize_expr(boxed, pure_fns, stats),
-    TypedExprKind::Lambda(func) => optimize_fn(func, pure_fns, stats),
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => optimize_expr(value, ctx, stats),
+    TypedExprKind::AnyDowncast { boxed, .. } => optimize_expr(boxed, ctx, stats),
+    TypedExprKind::Lambda(func) => optimize_fn(func, ctx, stats),
     TypedExprKind::ResetRef { target, value } => {
-      optimize_expr(target, pure_fns, stats);
-      optimize_expr(value, pure_fns, stats);
+      optimize_expr(target, ctx, stats);
+      optimize_expr(value, ctx, stats);
     }
-    TypedExprKind::JsHostBoundary(op) => optimize_js_host_op(op, pure_fns, stats),
+    TypedExprKind::JsHostBoundary(op) => optimize_js_host_op(op, ctx, stats),
   }
 
   // Attempt constant folding after operands are optimized.
@@ -235,112 +249,8 @@ fn optimize_expr(expr: &mut TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
   }
 }
 
-fn optimize_js_host_op(op: &mut TypedJsHostOp, pure_fns: &HashSet<(Arc<str>, Arc<str>)>, stats: &mut TypedIrOptStats) {
-  match op {
-    TypedJsHostOp::Global { .. } | TypedJsHostOp::ModuleImport { .. } | TypedJsHostOp::RawCode(_) => {}
-    TypedJsHostOp::GlobalCall { args, .. } | TypedJsHostOp::ArrayLiteral(args) => {
-      for arg in args {
-        optimize_expr(arg, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::Typeof(inner)
-    | TypedJsHostOp::JsStrCheck(inner)
-    | TypedJsHostOp::UnsafeCoerce(inner)
-    | TypedJsHostOp::JsStringNew(inner)
-    | TypedJsHostOp::JsStrToUpperCase { value: inner, .. }
-    | TypedJsHostOp::JsStrToLowerCase { value: inner, .. }
-    | TypedJsHostOp::JsCallableCheck(inner)
-    | TypedJsHostOp::NullishCheck { value: inner, .. }
-    | TypedJsHostOp::NullishToOption(inner)
-    | TypedJsHostOp::Await(inner)
-    | TypedJsHostOp::Exists(inner)
-    | TypedJsHostOp::JsCast { value: inner, .. }
-    | TypedJsHostOp::TryJsCast { value: inner, .. }
-    | TypedJsHostOp::JsCastFn { value: inner, .. }
-    | TypedJsHostOp::TryJs { body: inner, .. }
-    | TypedJsHostOp::ToCirruEdn(inner)
-    | TypedJsHostOp::PropGet { target: inner, .. } => optimize_expr(inner, pure_fns, stats),
-    TypedJsHostOp::New { ctor, args } => {
-      optimize_expr(ctor, pure_fns, stats);
-      for arg in args {
-        optimize_expr(arg, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::ObjectLiteral(pairs) => {
-      for (k, v) in pairs {
-        optimize_expr(k, pure_fns, stats);
-        optimize_expr(v, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::IndexGet { target, key, .. } | TypedJsHostOp::Delete { target, key } => {
-      optimize_expr(target, pure_fns, stats);
-      optimize_expr(key, pure_fns, stats);
-    }
-    TypedJsHostOp::PropSet { target, value, .. } => {
-      optimize_expr(target, pure_fns, stats);
-      optimize_expr(value, pure_fns, stats);
-    }
-    TypedJsHostOp::SetVar { value, .. } => {
-      // Do not rewrite `target` lvalue; optimize the RHS value only.
-      optimize_expr(value, pure_fns, stats);
-    }
-    TypedJsHostOp::ForAwait { iterable, callback } => {
-      optimize_expr(iterable, pure_fns, stats);
-      optimize_expr(callback, pure_fns, stats);
-    }
-    TypedJsHostOp::TimeoutCall { ms, callback } => {
-      optimize_expr(ms, pure_fns, stats);
-      optimize_expr(callback, pure_fns, stats);
-    }
-    TypedJsHostOp::ToJsData { value, options } | TypedJsHostOp::ExtractCirruEdn { value, options } => {
-      optimize_expr(value, pure_fns, stats);
-      if let Some(opt) = options {
-        optimize_expr(opt, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::ToCalcitData { value, no_keyword } => {
-      optimize_expr(value, pure_fns, stats);
-      if let Some(nk) = no_keyword {
-        optimize_expr(nk, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::IndexSet { target, key, value } => {
-      optimize_expr(target, pure_fns, stats);
-      optimize_expr(key, pure_fns, stats);
-      optimize_expr(value, pure_fns, stats);
-    }
-    TypedJsHostOp::MethodCall { receiver, args, .. } => {
-      optimize_expr(receiver, pure_fns, stats);
-      for arg in args {
-        optimize_expr(arg, pure_fns, stats);
-      }
-    }
-    TypedJsHostOp::JsStrReplace {
-      value,
-      pattern,
-      replacement,
-      ..
-    } => {
-      optimize_expr(value, pure_fns, stats);
-      optimize_expr(pattern, pure_fns, stats);
-      optimize_expr(replacement, pure_fns, stats);
-    }
-    TypedJsHostOp::JsStrReplaceRegex {
-      value, regex, callback, ..
-    } => {
-      optimize_expr(value, pure_fns, stats);
-      optimize_expr(regex, pure_fns, stats);
-      optimize_expr(callback, pure_fns, stats);
-    }
-    TypedJsHostOp::JsStrCharCodeAt { value, index, .. } => {
-      optimize_expr(value, pure_fns, stats);
-      optimize_expr(index, pure_fns, stats);
-    }
-    TypedJsHostOp::InstanceOf { ctor, value } => {
-      optimize_expr(ctor, pure_fns, stats);
-      optimize_expr(value, pure_fns, stats);
-    }
-  }
+fn optimize_js_host_op(op: &mut TypedJsHostOp, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
+  op.for_each_child_mut(&mut |child: &mut TypedExpr| optimize_expr(child, ctx, stats));
 }
 
 // ---------------------------------------------------------------------------
@@ -757,6 +667,7 @@ fn check_def_purity(
           && !func.is_async
           && func.body.iter().all(|e| is_pure_expr_with_program(e, program, memo, visiting))
       }
+      TypedDefKind::Const(init) => is_pure_expr_with_program(init, program, memo, visiting),
       _ => false,
     }
   });
@@ -773,11 +684,13 @@ fn is_pure_expr_with_program(
   visiting: &mut HashSet<(Arc<str>, Arc<str>)>,
 ) -> bool {
   match &expr.kind {
-    TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Lambda(_) => true,
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Lambda(_) => true,
+    TypedExprKind::GlobalRef { ns, def, .. } => match program.modules.get(ns).and_then(|m| m.defs.get(def)) {
+      Some(d) if matches!(d.kind, TypedDefKind::Const(_)) => {
+        d.effects == TypedEffects::default() && check_def_purity(&(ns.clone(), def.clone()), program, memo, visiting)
+      }
+      _ => true,
+    },
     TypedExprKind::ListLiteral { elements, .. }
     | TypedExprKind::TupleLiteral { elements }
     | TypedExprKind::SetLiteral { elements, .. }
@@ -847,42 +760,71 @@ fn is_pure_expr_with_program(
 /// Returns `true` only when `expr` is provably pure and total (safe to discard
 /// if its result is unused).
 pub fn is_pure_expr(expr: &TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>) -> bool {
+  static EMPTY_IMPURE_CONSTS: std::sync::LazyLock<HashSet<(Arc<str>, Arc<str>)>> = std::sync::LazyLock::new(HashSet::new);
+  is_pure_expr_with_impure_consts(expr, pure_fns, &EMPTY_IMPURE_CONSTS)
+}
+
+fn is_pure_expr_with_impure_consts(
+  expr: &TypedExpr,
+  pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
+  impure_consts: &HashSet<(Arc<str>, Arc<str>)>,
+) -> bool {
   match &expr.kind {
-    TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Lambda(_) => true,
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Lambda(_) => true,
+    TypedExprKind::GlobalRef { ns, def, .. } => !impure_consts.contains(&(ns.clone(), def.clone())),
     TypedExprKind::ListLiteral { elements, .. }
     | TypedExprKind::TupleLiteral { elements }
     | TypedExprKind::SetLiteral { elements, .. }
     | TypedExprKind::Do(elements)
-    | TypedExprKind::EnumConstruct { payloads: elements, .. } => elements.iter().all(|e| is_pure_expr(e, pure_fns)),
-    TypedExprKind::MapLiteral { entries, .. } => entries.iter().all(|(k, v)| is_pure_expr(k, pure_fns) && is_pure_expr(v, pure_fns)),
-    TypedExprKind::StructConstruct { fields, .. } => fields.iter().all(|(_, v)| is_pure_expr(v, pure_fns)),
-    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => is_pure_expr(target, pure_fns),
+    | TypedExprKind::EnumConstruct { payloads: elements, .. } => {
+      elements.iter().all(|e| is_pure_expr_with_impure_consts(e, pure_fns, impure_consts))
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries.iter().all(|(k, v)| {
+      is_pure_expr_with_impure_consts(k, pure_fns, impure_consts) && is_pure_expr_with_impure_consts(v, pure_fns, impure_consts)
+    }),
+    TypedExprKind::StructConstruct { fields, .. } => fields
+      .iter()
+      .all(|(_, v)| is_pure_expr_with_impure_consts(v, pure_fns, impure_consts)),
+    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
+      is_pure_expr_with_impure_consts(target, pure_fns, impure_consts)
+    }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      is_pure_expr(target, pure_fns) && updates.iter().all(|u| is_pure_expr(&u.value, pure_fns))
+      is_pure_expr_with_impure_consts(target, pure_fns, impure_consts)
+        && updates
+          .iter()
+          .all(|u| is_pure_expr_with_impure_consts(&u.value, pure_fns, impure_consts))
     }
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } | TypedExprKind::AnyDowncast { boxed: value, .. } => {
-      is_pure_expr(value, pure_fns)
+      is_pure_expr_with_impure_consts(value, pure_fns, impure_consts)
     }
-    TypedExprKind::Let { init, body, .. } => is_pure_expr(init, pure_fns) && body.iter().all(|e| is_pure_expr(e, pure_fns)),
+    TypedExprKind::Let { init, body, .. } => {
+      is_pure_expr_with_impure_consts(init, pure_fns, impure_consts)
+        && body.iter().all(|e| is_pure_expr_with_impure_consts(e, pure_fns, impure_consts))
+    }
     TypedExprKind::If {
       cond,
       then_branch,
       else_branch,
-    } => is_pure_expr(cond, pure_fns) && is_pure_expr(then_branch, pure_fns) && is_pure_expr(else_branch, pure_fns),
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      is_pure_expr(scrutinee, pure_fns) && arms.iter().all(|arm| is_pure_expr(&arm.body, pure_fns))
+    } => {
+      is_pure_expr_with_impure_consts(cond, pure_fns, impure_consts)
+        && is_pure_expr_with_impure_consts(then_branch, pure_fns, impure_consts)
+        && is_pure_expr_with_impure_consts(else_branch, pure_fns, impure_consts)
     }
-    TypedExprKind::CallProc { proc, args } => is_pure_total_proc(*proc, args) && args.iter().all(|a| is_pure_expr(a, pure_fns)),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      is_pure_expr_with_impure_consts(scrutinee, pure_fns, impure_consts)
+        && arms
+          .iter()
+          .all(|arm| is_pure_expr_with_impure_consts(&arm.body, pure_fns, impure_consts))
+    }
+    TypedExprKind::CallProc { proc, args } => {
+      is_pure_total_proc(*proc, args) && args.iter().all(|a| is_pure_expr_with_impure_consts(a, pure_fns, impure_consts))
+    }
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
       args,
     } => {
-      if !args.iter().all(|a| is_pure_expr(a, pure_fns)) {
+      if !args.iter().all(|a| is_pure_expr_with_impure_consts(a, pure_fns, impure_consts)) {
         return false;
       }
       if callee_ns.as_ref() == CORE_NS && is_pure_total_core_call(callee_def.as_ref(), args) {
@@ -904,41 +846,18 @@ fn is_nonzero_finite_literal(expr: &TypedExpr) -> bool {
   as_finite_number(expr).is_some_and(|n| n != 0.0)
 }
 
+fn is_i32_integer_literal(expr: &TypedExpr) -> bool {
+  as_finite_number(expr).is_some_and(|n| n.fract() == 0.0 && n >= i32::MIN as f64 && n <= i32::MAX as f64)
+}
+
 fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
   use CalcitProc::*;
   match proc {
-    NativeAdd
-    | NativeMinus
-    | NativeMultiply
-    | Round
-    | Floor
-    | Ceil
-    | Sin
-    | Cos
-    | NativeNumberFract
-    | BitAnd
-    | BitOr
-    | BitXor
-    | BitNot
-    | BitShl
-    | BitShr
-    | NativeEquals
-    | NativeLessThan
-    | NativeGreaterThan
-    | Not
-    | Identical
-    | NativeCompare
-    | NilQuestion
-    | BoolQuestion
-    | NumberQuestion
-    | StringQuestion
-    | TagQuestion
-    | SymbolQuestion
-    | ListQuestion
-    | NativeListQ
-    | MapQuestion
-    | SetQuestion
-    | EnumQuestion
+    NativeAdd | NativeMinus | NativeMultiply | Round | Floor | Ceil | Sin | Cos | NativeNumberFract | NativeEquals | NativeLessThan
+    | NativeGreaterThan | Not | Identical | NativeCompare | NilQuestion | BoolQuestion | NumberQuestion | StringQuestion
+    | TagQuestion | SymbolQuestion | ListQuestion | NativeListQ | MapQuestion | SetQuestion => true,
+    BitAnd | BitOr | BitXor | BitNot | BitShl | BitShr => !args.is_empty() && args.iter().all(is_i32_integer_literal),
+    EnumQuestion
     | StructQuestion
     | FnQuestion
     | IsInteger

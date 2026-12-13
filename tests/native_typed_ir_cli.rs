@@ -793,8 +793,8 @@ fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
     "expected W_DEPRECATED_LEGACY_DYNAMIC in JSON check output:\n{stdout}"
   );
   assert!(
-    stdout.contains("(:open :cache)") && stdout.contains("any:box"),
-    "expected (:open :cache) -> Any recommendation in:\n{stdout}"
+    stdout.contains("(:open :cache)") && stdout.contains("RefSafe"),
+    "expected (:open :cache) on Ref -> RefSafe recommendation in:\n{stdout}"
   );
   assert!(
     stdout.contains("add-watch!") && stdout.contains("Perceus RC"),

@@ -412,10 +412,10 @@ fn ref_payload_cycle_violation_inner(
       }
       if let Some(union_def) = ty.resolve_to_union() {
         let union_key = format!("union:{stripped}");
-        if !visiting_aliases.insert(union_key.clone()) {
-          return Some(format!("cyclic union `{stripped}` inside `Ref`"));
+        if !visited_nominals.insert(union_key) {
+          return None;
         }
-        let res = match union_def.checked_members() {
+        return match union_def.checked_members() {
           Ok(members) => members.iter().find_map(|m| {
             ref_payload_cycle_violation_inner(&m.annotation, program_ctx, strict_open, visited_nominals, visiting_aliases)
           }),
@@ -424,8 +424,6 @@ fn ref_payload_cycle_violation_inner(
             .iter()
             .find_map(|m| ref_payload_cycle_violation_inner(m.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)),
         };
-        visiting_aliases.remove(&union_key);
-        return res;
       }
       strict_open.then(|| format!("non-RefSafe or unresolved type `{}`", ty.to_brief_string()))
     }
@@ -452,6 +450,13 @@ fn ref_payload_cycle_violation_inner(
         crate::calcit::type_annotation::source_type_variable(v)
       )
     }),
+    CalcitTypeAnnotation::Nullable(inner, _) => {
+      if strict_open {
+        Some(format!("non-RefSafe type `{}`", ty.to_brief_string()))
+      } else {
+        ref_payload_cycle_violation_inner(inner.as_ref(), program_ctx, strict_open, visited_nominals, visiting_aliases)
+      }
+    }
     _ => strict_open.then(|| format!("non-RefSafe type `{}`", ty.to_brief_string())),
   }
 }

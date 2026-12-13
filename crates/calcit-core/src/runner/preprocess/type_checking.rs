@@ -1219,6 +1219,14 @@ pub(super) fn is_non_hashable_function_type(ty: &CalcitTypeAnnotation) -> bool {
       }
       false
     }
+    CalcitTypeAnnotation::Enum(def, args)
+      if matches!(
+        def.definition_ref().map(|r| r.as_ref()),
+        Some("calcit.core/Option" | "calcit.core/Result")
+      ) =>
+    {
+      args.iter().any(|arg| is_non_hashable_function_type(arg.as_ref()))
+    }
     CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
       is_non_hashable_function_type(inner.as_ref())
     }
