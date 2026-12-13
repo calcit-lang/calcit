@@ -3901,11 +3901,21 @@ fn build_fn_sb_push_json_str(fn_sb_push_u8: u32) -> Function {
 }
 
 /// `$sb_push_cirru_token(sb: i32, src_ptr: i32, src_len: i32, prefix: i32)`
-/// `prefix`: `b'|'` for String, `b':'` for Tag, `b'\''` for Symbol.
+/// `prefix`: low byte is `b'|'` for String, `b':'` for Tag, `b'\''` for Symbol;
+/// bit 8 (`0x100`) opts into leaving non-ASCII UTF-8 bytes (`>= 0x80`) unquoted for `str` display.
 fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Function {
-  // Param 0: sb, 1: src_ptr, 2: src_len, 3: prefix
-  // Locals: 4=i, 5=b, 6=needs_quote
-  let mut f = Function::new([(3, ValType::I32)]);
+  // Param 0: sb, 1: src_ptr, 2: src_len, 3: prefix (low byte = prefix char, bit 8 = allow_non_ascii)
+  // Locals: 4=i, 5=b, 6=needs_quote, 7=allow_non_ascii
+  let mut f = Function::new([(4, ValType::I32)]);
+
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(0x100));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(0xFF));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalSet(3));
 
   // Empty string with `|` is valid bare `|`; empty `:tag` or `'sym` requires quotes.
   f.instruction(&Instruction::LocalGet(2));
@@ -3962,6 +3972,13 @@ fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Fu
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::I32Const(0x7F));
     f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Const(0x80));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::I32Or);
     for special in *b"\"\\();,$" {
       f.instruction(&Instruction::LocalGet(5));
@@ -7517,7 +7534,7 @@ fn build_fn_edn_formatter(
           af.instruction(&Instruction::I32Add);
           af.instruction(&Instruction::LocalGet(payload_i32));
           af.instruction(&Instruction::I32Load(mem_i32(8)));
-          af.instruction(&Instruction::I32Const(b'|' as i32));
+          af.instruction(&Instruction::I32Const(0x100 | (b'|' as i32)));
           af.instruction(&Instruction::Call(plan.fn_sb_push_cirru_token));
           af.instruction(&Instruction::Else);
           // Number
