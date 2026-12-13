@@ -214,11 +214,38 @@
               (List xs) (reduce xs 0 &+)
           :examples $ []
           :schema $ quote $ Fn Cells (-> Number)
-          :tests $ [] $ %{} 'TestEntry (:name |compound-member-keeps-element-type)
-            :code $ quote $ do
-              assert= 6 $ cells-total $ [] 1 2 3
-              assert= 3 $ cells-total |abc
-            :tags $ #{} :union :unit
+          :tests $ []
+            %{} 'TestEntry (:name |compound-member-keeps-element-type)
+              :code $ quote $ do
+                assert= 6 $ cells-total $ [] 1 2 3
+                assert= 3 $ cells-total |abc
+              :tags $ #{} :union :unit
+            %{} 'TestEntry
+              :name |parameterized-union-match-narrows-scrutinee-local
+              :code $ quote $ do
+                let
+                    as-list $ assert-type ([] 1 2 3) Cells
+                    as-str $ assert-type |abcd Cells
+                    sum-direct $ match as-list
+                      (List)
+                        foldl as-list 0 $ fn (a b) (+ a b)
+                      (String) (count as-list)
+                    inc-discard $ match as-list
+                      (List _)
+                        map as-list $ fn (n) (+ n 1)
+                      (String s)
+                        [] $ count s
+                    sum-wildcard $ match as-list
+                      (String s) (count s)
+                      _ $ foldl as-list 0 $ fn (a b) (+ a b)
+                    len-wildcard $ match as-str
+                      (List xs) (count xs)
+                      _ $ count as-str
+                  assert= 6 sum-direct
+                  assert= ([] 2 3 4) inc-discard
+                  assert= 6 sum-wildcard
+                  assert= 4 len-wildcard
+              :tags $ #{} :union :unit
         'css-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn css-text (v)
             match v

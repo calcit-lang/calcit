@@ -1279,14 +1279,28 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   }
   if ns == calcit::CORE_NS {
     let args = call_expr.drop_left();
-    // `map` over a homogeneous tuple lowers to `&list:map`; the lowered call
-    // still keeps the tuple's length (F3).
-    if def == "&list:map"
+    // Lowered `&list:map` (homogeneous tuple length) and `&map:map` (closed
+    // pair-tuple output) retain the checked `"map"` contract so pipelines keep
+    // concrete output types.
+    if matches!(def, "&list:map" | "&map:map")
       && let Some(contract) = resolve_checked_call_contract(ns, "map", &args, scope_types)
-      && matches!(contract.return_type.as_ref(), CalcitTypeAnnotation::Tuple(_))
       && contract_return_captures_only_inputs(&contract.return_type, args.iter(), scope_types)
     {
-      return Some(contract.return_type);
+      let keep = match def {
+        "&list:map" => matches!(contract.return_type.as_ref(), CalcitTypeAnnotation::Tuple(_)),
+        "&map:map" => {
+          matches!(contract.return_type.as_ref(), CalcitTypeAnnotation::Map(_, _))
+            && !matches!(
+              contract.return_type.as_ref(),
+              CalcitTypeAnnotation::Map(k, v)
+                if matches!(k.as_ref(), CalcitTypeAnnotation::Dynamic) && matches!(v.as_ref(), CalcitTypeAnnotation::Dynamic)
+            )
+        }
+        _ => false,
+      };
+      if keep {
+        return Some(contract.return_type);
+      }
     }
     if let Some(contract) = resolve_checked_call_contract(ns, def, &args, scope_types)
       && contract_return_captures_only_inputs(&contract.return_type, args.iter(), scope_types)

@@ -3999,6 +3999,8 @@ fn verify_expr_inner(
       let mut inner_scope = scope.clone();
       inner_scope.remove(&(Arc::from(format!("#narrowed:{}", binding.sym)), binding.idx));
       inner_scope.remove(&(Arc::from(format!("#narrowed_open_fn:{}", binding.sym)), binding.idx));
+      let excl_prefix = format!("#union_excluded:{}:", binding.sym);
+      inner_scope.retain(|(k, i), _| !(*i == binding.idx && k.starts_with(&excl_prefix)));
       let proven_diverging_fn = init_ty
         .as_ref()
         .and_then(|ty| env.resolve_to_fn(ty, ns))
@@ -5826,7 +5828,89 @@ where
   if found.len() == 1 { found.pop() } else { None }
 }
 
+fn apply_union_complement_narrowing(
+  env: &CoreLintEnv<'_>,
+  current_ns: &str,
+  base_scope: &LocalScope,
+  then_scope: &LocalScope,
+  else_scope: &mut LocalScope,
+) {
+  let mut narrowed_vars = Vec::new();
+  for (key, idx) in then_scope.keys() {
+    let Some(sym) = key.strip_prefix("#narrowed:") else {
+      continue;
+    };
+    let sym_arc: Arc<str> = Arc::from(sym);
+    if else_scope.contains_key(&(key.clone(), *idx)) {
+      continue;
+    }
+    let Some(bound_ty) = base_scope.get(&(sym_arc.clone(), *idx)) else {
+      continue;
+    };
+    let Some(matched_ty) = then_scope.get(&(sym_arc.clone(), *idx)) else {
+      continue;
+    };
+    if env.types_equivalent(bound_ty, matched_ty, current_ns) {
+      continue;
+    }
+    narrowed_vars.push((sym_arc, *idx, bound_ty.clone(), matched_ty.clone()));
+  }
+
+  for (sym, idx, bound_ty, matched_ty) in narrowed_vars {
+    let unfolded = env.unfold_raw(&bound_ty, current_ns);
+    let CalcitTypeAnnotation::TypeRef(name, args) = unfolded.as_ref() else {
+      continue;
+    };
+    if !args.is_empty() {
+      continue;
+    }
+    let Some((_, members)) = env.resolve_union_members_flat(name, current_ns) else {
+      continue;
+    };
+    let unfolded_members: Vec<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> =
+      members.into_iter().map(|m| (env.unfold_type_alias(&m, current_ns), m)).collect();
+    if unfolded_members.iter().any(|(um, _)| {
+      matches!(
+        um.as_ref(),
+        CalcitTypeAnnotation::Dynamic
+          | CalcitTypeAnnotation::TypeVar(_)
+          | CalcitTypeAnnotation::DynTrait(_)
+          | CalcitTypeAnnotation::Any
+      )
+    }) {
+      continue;
+    }
+    let prefix = format!("#union_excluded:{sym}:");
+    let mut excluded: Vec<Arc<CalcitTypeAnnotation>> = else_scope
+      .iter()
+      .filter(|((k, i), _)| *i == idx && k.starts_with(&prefix))
+      .map(|(_, ty)| ty.clone())
+      .collect();
+    let next_index = excluded.len();
+    excluded.push(matched_ty.clone());
+    else_scope.insert((Arc::from(format!("{prefix}{next_index}")), idx), matched_ty);
+
+    let mut remaining: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+    for (_, m) in unfolded_members {
+      if !excluded.iter().any(|ex| env.types_equivalent(ex, &m, current_ns))
+        && !remaining.iter().any(|r| env.types_equivalent(r, &m, current_ns))
+      {
+        remaining.push(m);
+      }
+    }
+    if remaining.len() == 1 {
+      set_narrowed_local(else_scope, &sym, idx, remaining.pop().expect("single remaining member"));
+    }
+  }
+}
+
 fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &LocalScope) -> (LocalScope, LocalScope) {
+  let (then_scope, mut else_scope) = narrow_scopes_for_if_inner(ctx, cond, scope);
+  apply_union_complement_narrowing(ctx.env, ctx.ns, scope, &then_scope, &mut else_scope);
+  (then_scope, else_scope)
+}
+
+fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &LocalScope) -> (LocalScope, LocalScope) {
   let mut then_scope = scope.clone();
   let mut else_scope = scope.clone();
   let env = ctx.env;
