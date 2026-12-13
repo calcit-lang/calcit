@@ -172,15 +172,7 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
     "migrated core filter should render ## Cases without duplicated ## Checker rules:\n{core_schema_stdout}"
   );
 
-  // 4. WASM check-only succeeds: `:cases` narrows `pick-head` return to `Option Number` before WASM lowering
-  let wasm_check = run_calcit(&dir, &["--entry", "wasm", "calcit.cirru", "wasm", "--legacy-wasm", "--check-only"]);
-  assert!(
-    wasm_check.status.success(),
-    "wasm --check-only should pass for :cases:\n{}",
-    format_output(&wasm_check)
-  );
-
-  // 5. JS codegen succeeds
+  // 4. JS codegen succeeds
   let js_emit = run_calcit(&dir, &["calcit.cirru", "js"]);
   assert!(js_emit.status.success(), "js codegen should pass:\n{}", format_output(&js_emit));
 
@@ -332,13 +324,6 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
 
   let js_emit = run_calcit(&dir, &["calcit.cirru", "js"]);
   assert!(js_emit.status.success(), "js codegen should pass:\n{}", format_output(&js_emit));
-
-  let wasm_check = run_calcit(&dir, &["--entry", "wasm", "calcit.cirru", "wasm", "--legacy-wasm", "--check-only"]);
-  assert!(
-    wasm_check.status.success(),
-    "wasm --check-only should pass:\n{}",
-    format_output(&wasm_check)
-  );
 
   let _ = fs::remove_dir_all(&dir);
 }

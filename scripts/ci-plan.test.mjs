@@ -38,7 +38,7 @@ test("light pull requests pick jobs by path", () => {
   assert.equal(docs.wasi, false);
   const core = pr(["crates/calcit-core/src/runner/preprocess.rs"], { testSources: sources });
   assert.deepEqual([core.rust, core.wasi, core.platform], [true, false, false]);
-  assert.equal(pr(["crates/calcit-wasm/src/emit_wasm.rs"]).wasi, true);
+  assert.equal(pr(["crates/calcit-wasm/src/perceus_codegen.rs"]).wasi, true);
   assert.equal(pr(["wasm-runtime/http-outgoing/examples/verify.py"]).wasi, true);
   assert.equal(pr(["scripts/test-wasi-stdin.mjs"]).wasi, true);
   for (const path of ["calcit/test-traits.cirru", "tests/fixtures/def-value-schema.cirru", "crates/calcit-core/cirru/calcit-core.cirru", "scripts/run-core-tests.mjs"]) {
@@ -51,7 +51,7 @@ test("light pull requests pick jobs by path", () => {
 });
 
 test("the streaming business replay runs for its inputs and full checks", () => {
-  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "crates/calcit-wasm/src/emit_wasm/component_abi.rs", ".github/workflows/test.yaml"]) {
+  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "crates/calcit-wasm/src/perceus_component.rs", ".github/workflows/test.yaml"]) {
     assert.equal(pr([path]).stream, true, path);
   }
   assert.equal(pr(["docs/intro.md"]).stream, false);
@@ -60,11 +60,11 @@ test("the streaming business replay runs for its inputs and full checks", () => 
 });
 
 test("integration tests follow the changed files", () => {
-  assert.ok(selectIntegrationTests(["crates/calcit-wasm/src/emit_wasm.rs"], sources).includes("wasi_http_db_cli"));
-  for (const module of ["component", "component_abi", "edn_parse", "http_proxy"]) {
-    assert.ok(selectIntegrationTests([`crates/calcit-wasm/src/emit_wasm/${module}.rs`], sources).includes("wasi_http_db_cli"));
+  assert.ok(selectIntegrationTests(["crates/calcit-wasm/src/perceus_codegen.rs"], sources).includes("wasi_http_db_cli"));
+  for (const module of ["component", "codecs", "validation"]) {
+    assert.ok(selectIntegrationTests([`crates/calcit-wasm/src/perceus_${module}.rs`], sources).includes("wasi_http_db_cli"));
   }
-  assert.ok(!selectIntegrationTests(["crates/calcit-wasm/src/emit_wasm/memory.rs"], sources).includes("wasi_http_db_cli"));
+  assert.ok(!selectIntegrationTests(["crates/calcit-wasm/src/target.rs"], sources).includes("wasi_http_db_cli"));
   assert.deepEqual(selectIntegrationTests(["tests/edit_cli.rs"], sources), ["edit_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);

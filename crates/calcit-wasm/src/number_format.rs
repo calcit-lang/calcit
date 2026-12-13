@@ -184,7 +184,6 @@ pub(crate) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
       return Err("Number formatter function is missing its final end".into());
     }
     functions.push(CompiledFn {
-      export_name: None,
       params,
       results,
       locals,
@@ -211,21 +210,4 @@ pub(crate) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
     },
     data.expect("validated data segment"),
   ))
-}
-
-pub(crate) fn number_table_data() -> Result<&'static [u8], String> {
-  for payload in Parser::new(0).parse_all(NUMBER_OBJECT) {
-    if let Payload::DataSection(section) = payload.map_err(|error| error.to_string())? {
-      let mut segments = section.into_iter();
-      let segment = segments
-        .next()
-        .ok_or_else(|| "Number formatter data segment is missing".to_string())?
-        .map_err(|error| error.to_string())?;
-      if segments.next().is_some() {
-        return Err("Number formatter has multiple data segments".into());
-      }
-      return Ok(segment.data);
-    }
-  }
-  Err("Number formatter data section is missing".into())
 }

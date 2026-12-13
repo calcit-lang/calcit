@@ -429,11 +429,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_in_body(exprs: &[Calcit], 
   None
 }
 
-#[cfg(test)]
-pub(crate) fn find_unsupported_wasm_runtime_construct(expr: &Calcit, label: &str) -> Option<String> {
-  find_unsupported_wasm_runtime_construct_for_target(expr, label, WasmTarget::Core)
-}
-
 pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, label: &str, target: WasmTarget) -> Option<String> {
   match expr {
     Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => {
