@@ -3393,7 +3393,7 @@ fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Fu
   }
   f.instruction(&Instruction::End);
 
-  // Check if any byte requires quoting: b <= 0x20 || b == 0x7F || b in ['"', '\\', '(', ')', ';', ',', '$']
+  // Check if any byte requires quoting: b <= 0x20 || b >= 0x7F || b in ['"', '\\', '(', ')', ';', ',', '$']
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::LocalSet(6));
   f.instruction(&Instruction::I32Const(0));
@@ -3413,7 +3413,11 @@ fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Fu
     f.instruction(&Instruction::LocalTee(5));
     f.instruction(&Instruction::I32Const(0x20));
     f.instruction(&Instruction::I32LeU);
-    for special in [0x7Fu8, b'"', b'\\', b'(', b')', b';', b',', b'$'] {
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Const(0x7F));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::I32Or);
+    for special in *b"\"\\();,$" {
       f.instruction(&Instruction::LocalGet(5));
       f.instruction(&Instruction::I32Const(special as i32));
       f.instruction(&Instruction::I32Eq);

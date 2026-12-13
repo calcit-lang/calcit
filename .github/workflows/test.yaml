@@ -255,18 +255,19 @@ jobs:
             import { spawn } from "node:child_process";
             const tasks = [
               { name: "wasi-stdin", args: ["scripts/test-wasi-stdin.mjs"] },
-              { name: "core-native-wasi", args: ["scripts/run-core-tests.mjs", "--backend", "native,wasi"] },
-              { name: "enum-definition", args: ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/wasm-enum-definition.cirru", "--backend", "native,js,wasm,wasi"] },
+              // Keep legacy WASM for full calcit-core.cirru stdlib & open-dynamic/HOF replay fixtures until Stage 1.4 closes stdlib parity on Perceus.
+              { name: "core-native-wasi", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--backend", "native,wasi"] },
+              { name: "enum-definition", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "tests/fixtures/wasm-enum-definition.cirru", "--backend", "native,js,wasm,wasi"] },
               { name: "test-struct-wasm-compact", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-struct.cirru", "--tag", "wasm-compact-portable", "--backend", "native,wasi"] },
-              { name: "test-types-inference-targets", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--target", "test-types-inference.main/slice-with-contract", "--target", "test-types-inference.main/test-list-inference", "--target", "test-types-inference.main/option-recur-sum", "--target", "test-types-inference.main/option-recursive-count", "--backend", "native,wasi"] },
-              { name: "test-types-inference-tags", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--tag", "list-reverse-index", "--name", "typed-number-receiver", "--name", "keeps-number-and-string-element-types", "--backend", "wasi"] },
-              { name: "test-types-inference-fn", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--target", "test-types-inference.main/test-fn-inference", "--tag", "predicate-evaluation", "--backend", "native,wasi"] },
-              { name: "test-types-inference-empty-field-struct", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--tag", "empty-field-struct", "--backend", "native,wasi"], env: { CALCIT_PROOF_AUDIT: "1" } },
-              { name: "recursive-instances", args: ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/wasm-recursive-instances.cirru", "--backend", "native,js,wasm,wasi"] },
-              { name: "def-value-schema", args: ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru", "--tag", "known-function-alias", "--backend", "native,js,wasm,wasi"] },
+              { name: "test-types-inference-targets", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "calcit/test-types-inference.cirru", "--target", "test-types-inference.main/slice-with-contract", "--target", "test-types-inference.main/test-list-inference", "--target", "test-types-inference.main/option-recur-sum", "--target", "test-types-inference.main/option-recursive-count", "--backend", "native,wasi"] },
+              { name: "test-types-inference-tags", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "calcit/test-types-inference.cirru", "--tag", "list-reverse-index", "--name", "typed-number-receiver", "--name", "keeps-number-and-string-element-types", "--backend", "wasi"] },
+              { name: "test-types-inference-fn", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "calcit/test-types-inference.cirru", "--target", "test-types-inference.main/test-fn-inference", "--tag", "predicate-evaluation", "--backend", "native,wasi"] },
+              { name: "test-types-inference-empty-field-struct", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "calcit/test-types-inference.cirru", "--tag", "empty-field-struct", "--backend", "native,wasi"], env: { CALCIT_PROOF_AUDIT: "1" } },
+              { name: "recursive-instances", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "tests/fixtures/wasm-recursive-instances.cirru", "--backend", "native,js,wasm,wasi"] },
+              { name: "def-value-schema", args: ["scripts/run-core-tests.mjs", "--legacy-wasm", "--snapshot", "tests/fixtures/def-value-schema.cirru", "--tag", "known-function-alias", "--backend", "native,js,wasm,wasi"] },
               { name: "test-traits-distinct-impl", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-traits.cirru", "--name", "distinct-impl-alias-callables", "--backend", "native,wasi"] },
               { name: "test-traits-impl-origin", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-traits.cirru", "--tag", "impl-origin-portable", "--backend", "native,wasi"] },
-              { name: "nil-predicate", args: ["scripts/check-nil-predicate.mjs"] },
+              { name: "nil-predicate", args: ["scripts/check-nil-predicate.mjs"], env: { CALCIT_LEGACY_WASM: "1" } },
               { name: "wasi-number-text", args: ["scripts/check-wasi-number-text.mjs"] },
             ];
             const queue = [...tasks];
