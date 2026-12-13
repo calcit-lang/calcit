@@ -1926,7 +1926,7 @@ fn scan_expr_for_codecs(
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
         }
-        "join-str" => {
+        "join-str" | "join-string" => {
           if extract_list_elem_type(recv_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {
             plan.uses_number_format = true;
           }
@@ -1963,6 +1963,11 @@ fn scan_expr_for_codecs(
           register_edn_formatter_for_type(owner, &recv_eff, plan, registry, 0)?;
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
+          plan.uses_number_format = true;
+        }
+        "join-str" | "join-string"
+          if extract_list_elem_type(recv_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) =>
+        {
           plan.uses_number_format = true;
         }
         _ => {}
@@ -2080,7 +2085,7 @@ fn scan_core_codec_op(
     "&number:format" | "format-number" => {
       plan.uses_number_format = true;
     }
-    "join-str" => {
+    "join-str" | "join-string" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
         if extract_list_elem_type(a_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {

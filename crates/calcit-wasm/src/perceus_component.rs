@@ -11067,18 +11067,22 @@ impl ComponentModulePlan {
       Instruction::End,
       Instruction::End,
     ]);
-    emit_check_is_content_length(&mut b, n_ptr, n_len, is_cl_name);
-    b.extend([Instruction::LocalGet(is_cl_name), Instruction::If(BlockType::Empty)]);
-    emit_parse_content_length(&mut b, v_ptr, v_len, parsed_cl);
+    if !self.is_http_streaming {
+      emit_check_is_content_length(&mut b, n_ptr, n_len, is_cl_name);
+      b.extend([Instruction::LocalGet(is_cl_name), Instruction::If(BlockType::Empty)]);
+      emit_parse_content_length(&mut b, v_ptr, v_len, parsed_cl);
+      b.extend([
+        Instruction::LocalGet(parsed_cl),
+        Instruction::I64Const(i64::from(MAX_HTTP_BODY_BYTES)),
+        Instruction::I64GtS,
+        Instruction::If(BlockType::Empty),
+        Instruction::I32Const(1),
+        Instruction::LocalSet(body_too_large),
+        Instruction::End,
+        Instruction::End,
+      ]);
+    }
     b.extend([
-      Instruction::LocalGet(parsed_cl),
-      Instruction::I64Const(i64::from(MAX_HTTP_BODY_BYTES)),
-      Instruction::I64GtS,
-      Instruction::If(BlockType::Empty),
-      Instruction::I32Const(1),
-      Instruction::LocalSet(body_too_large),
-      Instruction::End,
-      Instruction::End,
       Instruction::LocalGet(n_ptr),
       Instruction::LocalGet(n_len),
       Instruction::Call(free_idx),
@@ -14607,7 +14611,12 @@ pub(crate) fn emit_component_raise_spread_stderr(
       ctx.emit(Instruction::I32Const(sp_addr));
       ctx.emit(Instruction::I32Const(sp_len));
       ctx.emit_raw(Instruction::Call(write_fn));
-      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      let mut norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
+        && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+      {
+        norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
+      }
       let is_scalar = matches!(
         norm.as_ref(),
         CalcitTypeAnnotation::String
@@ -14667,7 +14676,12 @@ pub(crate) fn emit_component_raise_spread_stderr(
       _ => ctx.emit(Instruction::I32Load(mem_i32(16))),
     }
     ctx.emit(Instruction::LocalSet(elem_loc));
-    let norm = unwrap_schema_alias(elem_ty.as_ref()).unwrap_or_else(|| elem_ty.clone());
+    let mut norm = unwrap_schema_alias(elem_ty.as_ref()).unwrap_or_else(|| elem_ty.clone());
+    if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
+      && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+    {
+      norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
+    }
     let is_scalar = matches!(
       norm.as_ref(),
       CalcitTypeAnnotation::String
@@ -14747,7 +14761,12 @@ pub(crate) fn emit_component_raise_stderr(ctx: &mut PerceusWasmCtx<'_>, args: &[
       ctx.emit(Instruction::I32Const(sp_addr));
       ctx.emit(Instruction::I32Const(sp_len));
       ctx.emit_raw(Instruction::Call(write_fn));
-      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      let mut norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
+        && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+      {
+        norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
+      }
       let is_scalar = matches!(
         norm.as_ref(),
         CalcitTypeAnnotation::String

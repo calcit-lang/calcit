@@ -28628,10 +28628,10 @@ impl<'a> FnCodegen<'a> {
     let mut bytes_locals = Vec::with_capacity(args.len());
     for arg in args {
       if let PerceusExprKind::Literal(TypedLiteral::Str(hex)) = &arg.kind {
-        let trimmed = hex.trim();
         let b = self.alloc_local(ValType::I32);
-        if trimmed.len() == 2
-          && let Ok(byte) = u8::from_str_radix(trimmed, 16)
+        if hex.len() == 2
+          && hex.bytes().all(|ch| ch.is_ascii_hexdigit())
+          && let Ok(byte) = u8::from_str_radix(hex.as_ref(), 16)
         {
           self.emit(Instruction::I32Const(i32::from(byte)));
           self.emit(Instruction::LocalSet(b));

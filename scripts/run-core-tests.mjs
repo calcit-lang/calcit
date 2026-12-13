@@ -69,7 +69,8 @@ const parseArgs = (argv) => {
   if (options.explicitPerceus && options.explicitLegacyWasm) {
     throw new Error("cannot combine `--perceus` with `--legacy-wasm`");
   }
-  const envLegacy = process.env.CALCIT_LEGACY_WASM === "1" || process.env.CALCIT_LEGACY_WASM === "true";
+  const rawEnvLegacy = (process.env.CALCIT_LEGACY_WASM ?? "").trim();
+  const envLegacy = rawEnvLegacy === "1" || rawEnvLegacy === "true";
   options.perceus = options.explicitPerceus || (!options.explicitLegacyWasm && process.env.CALCIT_WASM_PERCEUS === "1");
   options.legacyWasm = options.explicitLegacyWasm || (!options.explicitPerceus && envLegacy);
   for (const backend of options.backends) {
