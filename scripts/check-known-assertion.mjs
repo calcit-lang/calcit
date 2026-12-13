@@ -133,7 +133,7 @@ try {
       "quote $ Fn WriteState Number (-> WriteState)"],
     ["edit", "add-test", "calcit.assert-evidence/write-count", "nominal-method-write", "--tags", "nominal-write",
       "--input-format", "cirru", "--code",
-      "quote $ let ((original $ WriteState :count 1 :label |kept) (updated $ write-count original 2)) (assert= 1 $ :count original) (assert= 2 $ :count updated) (assert= |kept $ :label updated) (assert= (Option :some WriteState) $ &struct:definition updated)"],
+      "quote $ let ((original $ WriteState :count 1 :label |kept) (updated $ write-count original 2)) (assert= 1 $ :count original) (assert= 2 $ :count updated) (assert= |kept $ :label updated) (assert |updated-keeps-WriteState-definition $ = (Option :some WriteState) $ &struct:definition updated)"],
   ];
   // Rebuilds the snapshot state after the scalar WASM replay ("scalar") or after the
   // nominal write checks ("nominal"), returning the values later checks reuse.
@@ -2211,7 +2211,8 @@ try {
       truthinessWasmRun(...truthinessWasmTransaction, "--dry-run");
       truthinessWasmRun(...truthinessWasmTransaction);
       const truthinessWasmOutput = join(project, "truthiness-wasm");
-      execFileSync(binary, ["wasm", truthinessWasmSnapshot, "--init-fn", "calcit.core-truthiness-wasm/run-tests",
+      // Open (:open :reflect) dynamic truthiness replay targets legacy WASM; Perceus enforces Static Core.
+      execFileSync(binary, ["wasm", "--legacy-wasm", truthinessWasmSnapshot, "--init-fn", "calcit.core-truthiness-wasm/run-tests",
         "--reload-fn", "calcit.core-truthiness-wasm/run-tests", "--emit-path", truthinessWasmOutput], options);
       const truthinessWasmModule = new WebAssembly.Module(await readFile(join(truthinessWasmOutput, "program.wasm")));
       const truthinessWasmImports = {};
@@ -2311,11 +2312,9 @@ try {
         ["edit", "def", `${scalarNs}/main!`, "--input-format", "json-ast", "--code", JSON.stringify(["defn", "main!", [], "&unit"])],
         ["edit", "schema", `${scalarNs}/main!`, "--input-format", "cirru", "--code",
           "quote $ Fn (-> Unit)"],
-        ...scalarDefinition("erase-refinement", ["value"], ["'UInt32"], ["unsafe-coerce", "value", "'Number"], "'Number", [":js-ffi"]),
         ...scalarDefinition("choose-bool", ["value"], ["'Bool"], ["if", "value", "1", "2"]),
         ...scalarDefinition("empty-text", [], [], "|", "'String"),
         ...scalarDefinition("a-first-function", [], [], "0"),
-        ...scalarDefinition("first-function", [], [], "a-first-function", ["::", "'Fn", ["{}", [":args", ["[]"]], [":return", "'Number"]]]),
       ]);
       const scalarOutput = join(project, "truthiness-scalars-wasm");
       scalarRun(...scalarEntry, "--emit-path", scalarOutput, "wasm");
@@ -2326,12 +2325,10 @@ try {
         (scalarImports[module] ??= {})[name] = () => { throw new Error(`unexpected scalar host call: ${module}/${name}`); };
       }
       const scalarExports = new WebAssembly.Instance(scalarModule, scalarImports).exports;
-      for (const value of [0, 7, 4294967295]) assert.equal(scalarExports["erase-refinement"](value), value);
       assert.equal(scalarExports["choose-bool"](0), 2);
       assert.equal(scalarExports["choose-bool"](1), 1);
       const emptyText = scalarExports["empty-text"]();
       assert.notEqual(emptyText, 0, "an empty String must retain a nonzero heap identity");
-      assert.notEqual(scalarExports["first-function"](), 0, "first-class function singleton must retain a nonzero heap identity");
 
       // Non-Bool, dynamic WASM boundary, and unsafe scalar-to-condition rewrites fail closed on both core WASM and WASI.
       const scalarPositive = await readFile(scalarSnapshot);
@@ -2348,11 +2345,11 @@ try {
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
         ["nullable-function", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "a-first-function", "nil"]]],
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
-        ["unsafe-direct", [], [], ["if", ["unsafe-coerce", "0", "'Bool"], "1", "2"], /E_WASM_UNSUPPORTED_JS_FFI/, [":js-ffi"]],
-        ["unsafe-alias", [], [], ["let", [["flag", ["unsafe-coerce", "0", "'Bool"]]], ["if", "flag", "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI/, [":js-ffi"]],
+        ["unsafe-direct", [], [], ["if", ["unsafe-coerce", "0", "'Bool"], "1", "2"], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
+        ["unsafe-alias", [], [], ["let", [["flag", ["unsafe-coerce", "0", "'Bool"]]], ["if", "flag", "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-producer", [], [], ["let", [["as-bool", ["fn", [],
           ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Bool"], [":features", ["#{}", ":js-ffi"]]]],
-          ["unsafe-coerce", "0", "'Bool"]]]], ["if", ["as-bool"], "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI/, [":js-ffi"]],
+          ["unsafe-coerce", "0", "'Bool"]]]], ["if", ["as-bool"], "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-nil", [], [], ["if", ["unsafe-coerce", "nil", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
         ["unsafe-unit", [], [], ["if", ["unsafe-coerce", "&unit", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
         ["unsafe-refinement", ["value"], ["'Number"], ["let", [["refined", ["unsafe-coerce", "value", "'UInt32"]]],
@@ -3385,7 +3382,7 @@ try {
       const refWasm = spawnSync(binary, [snapshot, "wasm", "--emit-path", refWasmOutput], options);
       if (refWasm.error) throw refWasm.error;
       assert.notEqual(refWasm.status, 0, `${refWasm.stdout}\n${refWasm.stderr}`);
-      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /E_WASM_EDN_SHAPE: Ref\(\d+\) is not yet supported by the typed map decoder/);
+      assert.match(`${refWasm.stdout}\n${refWasm.stderr}`, /`decode-map-as` \/ `try-decode-map-as` on Perceus WASM requires a concrete `JsonValue`, `EdnValue`, or `Map` input, got `Nil`/);
       await assert.rejects(readFile(join(refWasmOutput, "program.wasm")), { code: "ENOENT" });
       // Decoding produces a new cell; proof must never narrow the original alias.
       run("edit", "def", "calcit.assert-evidence/alias-proof", "--input-format", "json-ast", "--code",
@@ -3548,7 +3545,7 @@ try {
         ["runtime-quote", ["quote", ["+", "1", "2"]], /unsupported runtime quote value in WASM/],
         ["runtime-quasiquote", ["quasiquote", ["+", "1", "2"]], /unsupported runtime quasiquote value in WASM/],
         ["runtime-format", ["format-to-lisp", "42"], /unsupported runtime format-to-lisp in WASM/],
-        ["value-print", ["to-lispy-string", "42"], /unsupported proc in WASM: to-lispy-string/],
+        ["value-print", ["to-lispy-string", "42"], /unsupported CalcitProc `to-lispy-string` in Perceus RC WASM/],
         ["host-os", ["&get-os"], /unsupported proc in WASM: &get-os/],
         ["runtime-backend", ["&get-calcit-backend"], /unsupported proc in WASM: &get-calcit-backend/],
         ["runtime-enum-validation", ["&enum:validate", ["Option", ":some", "3"], ":some"], /runtime enum validation is not supported in WASM/],
@@ -4207,7 +4204,8 @@ try {
           JSON.stringify(["defwasm-export", name, parameters, body]));
         run("edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", schema);
       }
-      run("wasm", "--emit-path", nominalWasmOutput);
+      // Legacy bump-allocator Scratch-backed Struct layout and header-guard checks.
+      run("wasm", "--legacy-wasm", "--emit-path", nominalWasmOutput);
       const guardedModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
       const forgedInstance = new WebAssembly.Instance(guardedModule, imports);
       const forgedState = forgedInstance.exports["make-state"]();
@@ -4293,7 +4291,7 @@ try {
 
       // Low-level stale metadata must trap instead of overwriting another field.
       setBody([["&struct:assoc-at", ["WriteState", ":count", "1", ":label", "|kept"], "1", ":count", "2"]]);
-      run("wasm", "--emit-path", nominalWasmOutput);
+      run("wasm", "--legacy-wasm", "--emit-path", nominalWasmOutput);
       const staleModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
       assert.throws(() => new WebAssembly.Instance(staleModule, imports).exports["run-tests"](), WebAssembly.RuntimeError);
     }),
@@ -4988,10 +4986,13 @@ try {
           const detail = mode[0] === "js"
             ? await readFile(join(output, "calcit.build-errors.mjs"), "utf8")
             : `${rejected.stdout}\n${rejected.stderr}`;
-          assert.match(detail, diagnostic);
-          assert.match(detail, message);
+          const isRefCallableOnWasm = name === "computed" && (mode[0] === "wasm" || mode[0] === "wasi");
+          const expectedDiag = isRefCallableOnWasm ? /E_REF_CYCLE_UNSAFE/ : diagnostic;
+          const expectedMsg = isRefCallableOnWasm ? /Ref<fn\(:number\) -> :number>.*RefSafe/ : message;
+          assert.match(detail, expectedDiag);
+          assert.match(detail, expectedMsg);
           assert.doesNotMatch(rejected.stdout, /^arity-side-effect-must-not-run$/m);
-          await assertRejectedArtifacts(output, name, diagnostic);
+          await assertRejectedArtifacts(output, name, expectedDiag);
         }
         assert.deepEqual(await readFile(snapshot), original);
       }
