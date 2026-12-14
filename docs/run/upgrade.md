@@ -64,7 +64,7 @@ related:
   - 默认 Native 执行（`calcit <entry>`、`calcit eval`、`calcit test`）现已对通过 Static-Core 审计、优化与 `CoreLint` 的程序默认走 `TypedProgram` / `TypedIrEvaluator` 路径，`calcit.core` 全部 `:tests` 与标准解释器 100% 对齐；包含开放动态（`Dynamic`）或宿主边界的程序在执行任何副作用前透明回退到遗留 AST 解释器。
   - `--strict-typed-ir` 与 `CALCIT_NATIVE_TYPED_IR=1` 仍保留严格模式（遇到非静态核心特性时以 `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` 直接失败）；需要调试或二分排查时可设置 `CALCIT_NATIVE_TYPED_IR=0` 显式关闭 Native Typed-IR 路径。
 - **Perceus WASM 原生 `i32`/`i64`/`f32` 数值 lowering**：
-  - `Int32`、`UInt32`、`Int64`、`UInt64`、`Float32` 的算术、位运算、余数、比较以及 `let`/`loop`/`recur` 绑定直接生成原生 WASM `i32`/`i64`/`f32` 指令，保留超过 `2^53` 的 `Int64`/`UInt64` 精度并避免堆装箱分配。
+  - `Int32`、`UInt32`、`Int64`、`UInt64`、`Float32` 的算术、比较以及 `let`/`loop`/`recur` 绑定，以及四种整数类型的位运算与余数直接生成原生 WASM `i32`/`i64`/`f32` 指令，在内部原生计算中保留超过 `2^53` 的 `Int64`/`UInt64` 精度并避免堆装箱分配（Component 边界输入超过 `2^53 - 1` 的宽整数仍会按契约触发 trap；`Float32` 余数沿用 `f64` 检查路径，非整数操作数或绝对值 `>= 2^53` 时会触发 trap）。
 - **类型推导与跨后端缺陷修复**：
   - 修复 `TypedIR` 中递归 `EdnValue` 嵌套 `defunion` 变体负载保留以及期望的 `Map`/集合字面量类型向下传播。
   - 修复 `(:open :decode)` 泛型函数中对 `TypeVar` 使用 `enum?` 时的条件收窄缺失。
