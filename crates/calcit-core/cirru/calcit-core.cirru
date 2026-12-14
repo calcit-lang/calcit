@@ -14126,12 +14126,37 @@
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Float32 String
           :tags $ #{} :conversion :numeric
-          :tests $ [] $ %{} 'TestEntry (:name |checks-boundaries-and-type)
-            :code $ quote $ do
-              assert= (Result :ok 0.5) (number->float32 0.5)
-              assert-type (number->float32 0.5) (Result Float32 String)
-              assert= true $ result:err? $ number->float32 0.1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |checks-boundaries-and-type)
+              :code $ quote $ do
+                assert= (Result :ok 0.5) (number->float32 0.5)
+                assert-type (number->float32 0.5) (Result Float32 String)
+                assert= true $ result:err? $ number->float32 0.1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |float32-arithmetic-comparisons-and-loop)
+              :code $ quote $ do
+                let
+                    a $ assert-type 1.5 Float32
+                    b $ assert-type 0.5 Float32
+                    sum $ assert-type (+ a b) Float32
+                    diff $ assert-type (- a b) Float32
+                    prod $ assert-type (* a b) Float32
+                    quot $ assert-type (/ a b) Float32
+                    acc-fn $ fn (n acc)
+                      if (<= n 0)
+                        , acc
+                        recur (assert-type (- n 1) Int32) (assert-type (+ acc 0.5) Float32)
+                  assert= 2.0 sum
+                  assert= 1.0 diff
+                  assert= 0.75 prod
+                  assert= 3.0 quot
+                  assert= true (< b a)
+                  assert= true (> a b)
+                  assert= true (<= b a)
+                  assert= true (>= a b)
+                  assert= true (= sum (assert-type 2.0 Float32))
+                  assert= 5.0 $ acc-fn (assert-type 10 Int32) (assert-type 0.0 Float32)
+              :tags $ #{} :core :unit
         'number->float64 $ %{} 'CodeEntry
           :doc "|把 Number 显式检查并转换为 Float64 refinement；成功返回原数值，失败返回带上下文的 String。refinement 只携带边界证明，运行时仍是 Number。"
           :code $ quote $ defn number->float64 (value)
@@ -14173,12 +14198,43 @@
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int32 String
           :tags $ #{} :conversion :numeric
-          :tests $ [] $ %{} 'TestEntry (:name |checks-boundaries-and-type)
-            :code $ quote $ do
-              assert= (Result :ok 2147483647) (number->int32 2147483647)
-              assert-type (number->int32 2147483647) (Result Int32 String)
-              assert= true $ result:err? $ number->int32 2147483648
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |checks-boundaries-and-type)
+              :code $ quote $ do
+                assert= (Result :ok 2147483647) (number->int32 2147483647)
+                assert-type (number->int32 2147483647) (Result Int32 String)
+                assert= true $ result:err? $ number->int32 2147483648
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |int32-arithmetic-bitwise-comparisons-and-loop)
+              :code $ quote $ do
+                let
+                    a $ assert-type 40 Int32
+                    b $ assert-type 12 Int32
+                    neg $ assert-type -7 Int32
+                    max-i32 $ assert-type 2147483647 Int32
+                    sum-loop $ fn (i acc)
+                      if (<= i 0)
+                        , acc
+                        recur (assert-type (- i 1) Int32) (assert-type (+ acc i) Int32)
+                  assert= 52 (assert-type (+ a b) Int32)
+                  assert= 28 (assert-type (- a b) Int32)
+                  assert= 480 (assert-type (* a b) Int32)
+                  assert= 4 (&number:rem a b)
+                  assert= 7 (assert-type (abs neg) Int32)
+                  assert= 8 (bit-and a b)
+                  assert= 44 (bit-or a b)
+                  assert= 36 (bit-xor a b)
+                  assert= 160 (bit-shl a (assert-type 2 Int32))
+                  assert= 10 (bit-shr a (assert-type 2 Int32))
+                  assert= -41 (bit-not a)
+                  assert= true (< neg b)
+                  assert= true (> a b)
+                  assert= true (<= b a)
+                  assert= true (>= a b)
+                  assert= true (= a (assert-type 40 Int32))
+                  assert= 2147483648 (+ max-i32 (assert-type 1 Int32))
+                  assert= 55 $ sum-loop (assert-type 10 Int32) (assert-type 0 Int32)
+              :tags $ #{} :core :unit
         'number->int64 $ %{} 'CodeEntry
           :doc "|把 Number 显式检查并转换为 Int64 refinement；成功返回原数值，失败返回带上下文的 String。refinement 只携带边界证明，运行时仍是 Number。"
           :code $ quote $ defn number->int64 (value)
@@ -14189,12 +14245,35 @@
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int64 String
           :tags $ #{} :conversion :numeric
-          :tests $ [] $ %{} 'TestEntry (:name |checks-boundaries-and-type)
-            :code $ quote $ do
-              assert= (Result :ok 9007199254740991) (number->int64 9007199254740991)
-              assert-type (number->int64 9007199254740991) (Result Int64 String)
-              assert= true $ result:err? $ number->int64 9007199254740992
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |checks-boundaries-and-type)
+              :code $ quote $ do
+                assert= (Result :ok 9007199254740991) (number->int64 9007199254740991)
+                assert-type (number->int64 9007199254740991) (Result Int64 String)
+                assert= true $ result:err? $ number->int64 9007199254740992
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |int64-arithmetic-comparisons-and-loop)
+              :code $ quote $ do
+                let
+                    a $ assert-type 1000000000000 Int64
+                    b $ assert-type 42 Int64
+                    neg $ assert-type -1000000000000 Int64
+                    sum-loop $ fn (i acc)
+                      if (<= i 0)
+                        , acc
+                        recur (assert-type (- i 1) Int64) (assert-type (+ acc i) Int64)
+                  assert= 1000000000042 (assert-type (+ a b) Int64)
+                  assert= 999999999958 (assert-type (- a b) Int64)
+                  assert= 42000000000000 (assert-type (* a b) Int64)
+                  assert= 22 (&number:rem a b)
+                  assert= 1000000000000 (assert-type (abs neg) Int64)
+                  assert= true (< neg a)
+                  assert= true (> a b)
+                  assert= true (<= b a)
+                  assert= true (>= a b)
+                  assert= true (= a (assert-type 1000000000000 Int64))
+                  assert= 5050 $ sum-loop (assert-type 100 Int64) (assert-type 0 Int64)
+              :tags $ #{} :core :unit
         'number->int8 $ %{} 'CodeEntry
           :doc "|把 Number 显式检查并转换为 Int8 refinement；成功返回原数值，失败返回带上下文的 String。refinement 只携带边界证明，运行时仍是 Number。"
           :code $ quote $ defn number->int8 (value)
@@ -14242,12 +14321,34 @@
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt32 String
           :tags $ #{} :conversion :numeric
-          :tests $ [] $ %{} 'TestEntry (:name |checks-boundaries-and-type)
-            :code $ quote $ do
-              assert= (Result :ok 4294967295) (number->uint32 4294967295)
-              assert-type (number->uint32 4294967295) (Result UInt32 String)
-              assert= true $ result:err? $ number->uint32 -1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |checks-boundaries-and-type)
+              :code $ quote $ do
+                assert= (Result :ok 4294967295) (number->uint32 4294967295)
+                assert-type (number->uint32 4294967295) (Result UInt32 String)
+                assert= true $ result:err? $ number->uint32 -1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |uint32-unsigned-arithmetic-comparisons-and-loop)
+              :code $ quote $ do
+                let
+                    hi $ assert-type 3000000000 UInt32
+                    lo $ assert-type 1000000000 UInt32
+                    sum-loop $ fn (i acc)
+                      if (= i 0)
+                        , acc
+                        recur (assert-type (- i 1) UInt32) (assert-type (+ acc i) UInt32)
+                  assert= 4000000000 (assert-type (+ hi lo) UInt32)
+                  assert= 2000000000 (assert-type (- hi lo) UInt32)
+                  assert= 3000000000 (assert-type (* lo (assert-type 3 UInt32)) UInt32)
+                  assert= 0 (&number:rem hi lo)
+                  assert= 1 (&number:rem (assert-type 3000000001 UInt32) lo)
+                  assert= true (< lo hi)
+                  assert= true (> hi lo)
+                  assert= true (<= lo hi)
+                  assert= true (>= hi lo)
+                  assert= true (= hi (assert-type 3000000000 UInt32))
+                  assert= 55 $ sum-loop (assert-type 10 UInt32) (assert-type 0 UInt32)
+              :tags $ #{} :core :unit
         'number->uint64 $ %{} 'CodeEntry
           :doc "|把 Number 显式检查并转换为 UInt64 refinement；成功返回原数值，失败返回带上下文的 String。refinement 只携带边界证明，运行时仍是 Number。"
           :code $ quote $ defn number->uint64 (value)
@@ -14258,12 +14359,32 @@
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt64 String
           :tags $ #{} :conversion :numeric
-          :tests $ [] $ %{} 'TestEntry (:name |checks-boundaries-and-type)
-            :code $ quote $ do
-              assert= (Result :ok 9007199254740991) (number->uint64 9007199254740991)
-              assert-type (number->uint64 9007199254740991) (Result UInt64 String)
-              assert= true $ result:err? $ number->uint64 -1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |checks-boundaries-and-type)
+              :code $ quote $ do
+                assert= (Result :ok 9007199254740991) (number->uint64 9007199254740991)
+                assert-type (number->uint64 9007199254740991) (Result UInt64 String)
+                assert= true $ result:err? $ number->uint64 -1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |uint64-unsigned-arithmetic-comparisons-and-loop)
+              :code $ quote $ do
+                let
+                    a $ assert-type 5000000000000 UInt64
+                    b $ assert-type 1000000000000 UInt64
+                    sum-loop $ fn (i acc)
+                      if (= i 0)
+                        , acc
+                        recur (assert-type (- i 1) UInt64) (assert-type (+ acc i) UInt64)
+                  assert= 6000000000000 (assert-type (+ a b) UInt64)
+                  assert= 4000000000000 (assert-type (- a b) UInt64)
+                  assert= 7 (&number:rem (assert-type 5000000000007 UInt64) b)
+                  assert= true (< b a)
+                  assert= true (> a b)
+                  assert= true (<= b a)
+                  assert= true (>= a b)
+                  assert= true (= a (assert-type 5000000000000 UInt64))
+                  assert= 55 $ sum-loop (assert-type 10 UInt64) (assert-type 0 UInt64)
+              :tags $ #{} :core :unit
         'number->uint8 $ %{} 'CodeEntry
           :doc "|把 Number 显式检查并转换为 UInt8 refinement；成功返回原数值，失败返回带上下文的 String。refinement 只携带边界证明，运行时仍是 Number。"
           :code $ quote $ defn number->uint8 (value)
