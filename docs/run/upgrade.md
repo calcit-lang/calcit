@@ -24,6 +24,30 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
+
+升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.62.0`（npm 正式渠道 `latest`）。`0.62.0` 正式版汇总并稳定了 `0.62.0-alpha.*` 与 `0.62.0-rc.*` 周期的全部核心变更，并补充了最终的类型系统与 Perceus IR 清理：
+
+- **Typed Core JS 默认落地与跨端编解码 / FFI 契约统一**：
+  - Typed Core JS 成为默认 JS 代码生成管线；补齐 npm 默认导出函数的 `js-cast` / `try-js-cast` 调用合同、`try-js` / `js-value:as-*` 受检 JS FFI 边界，以及 Native `(:open :decode)` 边界（`try-struct->map`、`&try-call-dylib-edn` / `&try-call-dylib-edn-fn`）。
+  - 统一 `try-decode-map-as` / `decode-map-as` 对 `Option` 位置 `nil` 的解码语义与 `try-parse-cirru-edn-as` 的名义 Struct 校验，并修复嵌套未限定类型名解析与 JS 联合键解码。
+- **Perceus RC 成为 `calcit wasm` / `calcit wasi` 唯一后端，物理移除旧版 `emit_wasm`**：
+  - Perceus RC 线性内存后端完成当前 WASM 测试集全部未排除项的 `calcit-core.cirru` `:tests` 对齐（不含 `scripts/core-tests-exclusions.cirru` 中记录的宿主相关与已知排除项），物理移除旧版 `emit_wasm` 半空间拷贝后端、`--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关及对应旧 Rust API（`--perceus` 保留为兼容别名）。
+  - 支持 WASI 流式 HTTP；统一并去重 Perceus 表达式类型推导与 `TypedIR` 类型表，细化 `Never`-slot 传播与类型归约。
+- **物理移除 7 个已弃用开放解析与动态反射 API**：
+  - 预处理直接拒绝 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）、`type-of`、`struct?`、`turn-tag`（报 `E_REMOVED_CORE_FUNCTION` 并提示迁移目标），统一改用封闭 `json:parse` / `edn:parse`、`try-parse-cirru-edn-as`、名义 `match`、`any:downcast` 与 `to-tag`。具体迁移命令见下方 `0.62.0-rc.1` 小节。
+- **按目标作用域执行的健全性守卫与类型推导增强**：
+  - `E_REF_CYCLE_UNSAFE`（`RefSafe` 无环校验）按目标后端作用域在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认 Native 与 Browser JS 目标允许具体 `Ref<T>` 持有闭包、`Any` 或 `Dyn Trait`（现有 `(:open :cache)` 保持解析兼容并给出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示）。
+  - `E_NON_HASHABLE_KEY` 在编译期拒绝将函数/闭包作为 `Map` 键或 `Set` 元素。
+  - `hint-fn` 支持展开 `deftype` 定义的函数类型别名，并在 `match` 分支中统一 `Option<Union>` 结果类型；TypedIR 在调用点统一补全缺省尾部 `Option :none` 参数。
+- **纯度感知优化、Native 严格验证与跨端测试**：
+  - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并新增 `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1` Native Typed Core IR 严格验证原型。
+  - definition `:tests` 新增 `:expect-trap` 断言，统一验证 Native / JS / WASM 下的预期运行时 trap 行为。
+- **编译器元数据驱动清理**：
+  - 统一由 `calcit-core` 元数据驱动布局、API 层与静态核心检查，清理退役 API 硬编码与冗余分派逻辑，不改变对外 CLI 与运行时语义。
+
+各预览阶段的详细迁移命令、代码示例与 Rust API 变更对照保留在下方 `0.62.0-rc.2`、`0.62.0-rc.1` 与 `0.62.0-alpha.*` 小节中。
+
 ## 0.62.0-rc.2 收敛 `RefSafe` 目标作用域与 Typed-IR / EDN 解码修复
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-rc.2`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-rc.1` 基础上收敛 `RefSafe` 校验目标范围并修复多处解码、JS 代码生成与递归联合类型检查问题，无新增破坏性变更：
