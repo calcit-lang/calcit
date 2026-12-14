@@ -32,9 +32,15 @@ const failureNames = ["rejects-invalid-string-indices", "scalar-slice-invalid-ev
   "rejects-invalid-scalars", "rejects-multiple-characters"];
 const available = [...definitions["'last"].tests, ...definitions["'&str:slice"].tests, ...definitions["'str-find-index"].tests,
   ...definitions["'char-from-code"].tests, ...definitions["'get-char-code"].tests];
-const tests = [...successNames, ...failureNames].map((name) => {
+const successTests = successNames.map((name) => {
   const test = available.find((entry) => entry.name === name);
   assert.ok(test, `missing Unicode definition test: ${name}`);
+  return test;
+});
+const failureTests = failureNames.map((name) => {
+  const test = available.find((entry) => entry.name === name);
+  assert.ok(test, `missing Unicode definition test: ${name}`);
+  assert.ok(test["expect-trap"], `expected :expect-trap on Unicode failure test: ${name}`);
   return test;
 });
 const expectedTrace = ["unicode-receiver", "unicode-start", "unicode-end",
@@ -48,11 +54,29 @@ try {
   await symlink(resolve("node_modules"), join(fixture, "node_modules"), "dir");
   run(snapshot, "edit", "add-ns", "calcit.unicode");
   run(snapshot, "edit", "def", "calcit.unicode/main!", "--input-format", "json-ast", "--code",
-    JSON.stringify(["defn", "main!", [], ...tests.map((test) => test.code.__edn_quote), "&unit"]));
+    JSON.stringify(["defn", "main!", [], ...successTests.map((test) => test.code.__edn_quote), "&unit"]));
   run(snapshot, "edit", "schema", "calcit.unicode/main!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit) (:features :io)");
+  for (const [index, test] of failureTests.entries()) {
+    const defName = `calcit.unicode/invalid-${index}!`;
+    run(snapshot, "edit", "def", defName, "--input-format", "json-ast", "--code",
+      JSON.stringify(["defn", `invalid-${index}!`, [], test.code.__edn_quote, "&unit"]));
+    run(snapshot, "edit", "schema", defName, "--input-format", "cirru", "--code", "quote $ Fn (-> Unit) (:features :io)");
+  }
   const entry = [snapshot, "--init-fn", "calcit.unicode/main!", "--reload-fn", "calcit.unicode/main!"];
-  const nativeOutput = run(...entry);
-  assert.deepEqual(nativeOutput.split(/\r?\n/).filter((line) => line.startsWith("unicode-")), expectedTrace);
+  const nativeTrace = run(...entry).split(/\r?\n/).filter((line) => line.startsWith("unicode-"));
+  for (const [index, test] of failureTests.entries()) {
+    const defName = `calcit.unicode/invalid-${index}!`;
+    let trapped = false;
+    try {
+      run(snapshot, "--init-fn", defName, "--reload-fn", defName);
+    } catch (error) {
+      trapped = true;
+      const stdout = String(error?.stdout ?? "");
+      nativeTrace.push(...stdout.split(/\r?\n/).filter((line) => line.startsWith("unicode-")));
+    }
+    assert.ok(trapped, `expected native trap for Unicode failure test: ${test.name}`);
+  }
+  assert.deepEqual(nativeTrace, expectedTrace);
   const output = join(fixture, "js-out");
   run(...entry, "--emit-path", output, "js");
   const compiled = await import(pathToFileURL(join(output, "calcit.unicode.mjs")).href);
@@ -61,6 +85,11 @@ try {
   try {
     console.log = (...values) => jsTrace.push(values.join(" "));
     compiled.main_$x_();
+    for (const [index, test] of failureTests.entries()) {
+      const fnName = `invalid_${index}_$x_`;
+      assert.equal(typeof compiled[fnName], "function", `missing JS export ${fnName} for ${test.name}`);
+      assert.throws(() => compiled[fnName](), `expected JS throw for Unicode failure test: ${test.name}`);
+    }
   } finally {
     console.log = originalLog;
   }
@@ -70,21 +99,22 @@ try {
   // The existing WASM subset has no catchable try boundary. Run successful
   // assertions unchanged; expose invalid operations separately to check traps.
   run(snapshot, "edit", "rm-def", "calcit.unicode/main!");
+  for (const index of failureTests.keys()) {
+    run(snapshot, "edit", "rm-def", `calcit.unicode/invalid-${index}!`);
+  }
   const testExpressions = (test) => test.code.__edn_quote[0] === "do" ? test.code.__edn_quote.slice(1) : [test.code.__edn_quote];
-  const assertions = tests.filter((test) => successNames.includes(test.name)).flatMap(testExpressions);
+  const assertions = successTests.flatMap(testExpressions);
   for (const [index, assertion] of assertions.entries()) {
     const name = `wasm-case-${index}`;
     run(snapshot, "edit", "def", `calcit.unicode/${name}`, "--input-format", "json-ast", "--code",
       JSON.stringify(["defwasm-export", name, [], assertion, "&unit"]));
     run(snapshot, "edit", "schema", `calcit.unicode/${name}`, "--code", "quote $ Fn (-> Unit)");
   }
-  const invalidAssertions = tests.filter((test) => failureNames.includes(test.name)).flatMap(testExpressions);
+  const invalidAssertions = failureTests.flatMap(testExpressions);
   for (const [index, assertion] of invalidAssertions.entries()) {
-    assert.equal(assertion[0], "assert=");
-    assert.equal(assertion[2][0], "try");
     const name = `wasm-invalid-${index}`;
     run(snapshot, "edit", "def", `calcit.unicode/${name}`, "--input-format", "json-ast", "--code",
-      JSON.stringify(["defwasm-export", name, [], assertion[2][1], "&unit"]));
+      JSON.stringify(["defwasm-export", name, [], assertion, "&unit"]));
     run(snapshot, "edit", "schema", `calcit.unicode/${name}`, "--code", "quote $ Fn (-> Unit)");
   }
   // Host f64 values include NaN/infinities that have no ordinary source literal.
