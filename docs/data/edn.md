@@ -81,7 +81,7 @@ let
 
 受检文本解析把一个值解码为名义 Struct 时，该值须使用对应记录名的 `%{}` 写法，字段必须完整且不能多出或重复。如果目标是同时包含 Map 和 Struct 的联合类型，普通 Map 仍可由 Map 分支接收。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
 
-如果存档使用的是普通 Map，可保留现有的两步迁移路径：在 `(:open :decode)` 边界内用 `parse-cirru-edn` 解析历史文本，再用 `try-decode-map-as` 校验运行时 Map。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。`Option` 位置（含带 `Option` 成员的联合类型）上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）在 Native 和 JS 中都解码为 `None`；若内层类型本身接受 `nil`（如 `Option Nil`），则得到 `Some nil`。例如 `try-decode-map-as ({} (:label nil) (:count 3)) (Map Tag (Option Number))` 得到 `:label` 为 `None`、`:count` 为 `Some 3`。运行时 Map 含未声明的键时，Native 返回错误，JS 会丢弃该键。需要拒绝未知字段的项目应在解码前检查键集合；原业务允许忽略额外字段时，可先投影到声明的字段。
+如果存档使用的是普通 Map，可通过 `edn:parse`（返回 `Result EdnValue String`）或 `json:parse`（返回 `Result JsonValue String`）先解析文本，再直接将结果传给 `try-decode-map-as` 校验为目标名义类型（旧的开放 `parse-cirru-edn` / `json-parse` 已在 `0.62.0` 移除）。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。`Option` 位置（含带 `Option` 成员的联合类型）上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）在 Native 和 JS 中都解码为 `None`；若内层类型本身接受 `nil`（如 `Option Nil`），则得到 `Some nil`。例如 `try-decode-map-as ({} (:label nil) (:count 3)) (Map Tag (Option Number))` 得到 `:label` 为 `None`、`:count` 为 `Some 3`。对于普通运行时 Map 含未声明键的情况，Native 返回错误，JS 会丢弃该键；需要拒绝未知字段的项目应在解码前检查键集合，原业务允许忽略额外字段时可先投影到声明字段。
 
 在 Native 和 JS 中，也可将 `edn:parse` 或 `json:parse` 返回的封闭值直接传给 `try-decode-map-as`；目标类型会递归校验容器及元素，若目标就是对应的封闭枚举则保留名义值。闭合 wire Map 转 Struct 时两端都投影已声明字段并忽略额外字段，仍会拒绝缺失必填字段或类型不匹配；同一字段若同时有 Tag 和 String 键，优先使用 Tag 键。这与上面普通运行时 Map 的 Native 严格检查不同。WASM 的递归形状和 Union 解码仍有限制。
 
@@ -98,21 +98,16 @@ defn decode-order (raw)
   try-decode-map-as raw OrderItem
 ```
 
-若历史存档值可能同时出现本地实例、未绑定原型的解析 Struct 或普通 Map，按以下分支安全恢复：
+若历史开放输入可能同时出现名义 Struct 或普通 Map，可在 `(:open :decode)` 边界用 `try-struct->map`（返回 `Option (Map Tag Dynamic)`，替代已于 `0.62.0` 移除的 `struct?`）配合 `try-decode-map-as` 统一恢复；需要对运行时 Struct 执行受检字段更新时使用 `try-struct-assoc`（返回 `Result Struct String`）：
 
 ```cirru.no-check
 defn restore-store (raw)
   hint-fn $ Fn Dynamic
     -> $ Result Store String
     :open :decode
-  if (struct? raw)
-    struct-match raw
-      Store s $ Result :ok s
-      _ other $ if
-        = :Store $ &struct:get-name other
-        try-decode-map-as (.to-map other) Store
-        Result :err |expected-Store
-    try-decode-map-as raw Store
+  match (try-struct->map raw)
+    (:some fields) (try-decode-map-as fields Store)
+    (:none) (try-decode-map-as raw Store)
 ```
 
 ## 4. Cirru 语法树引用（`CirruQuote` 与 `CirruNode`）

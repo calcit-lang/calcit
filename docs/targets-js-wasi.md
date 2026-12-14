@@ -31,10 +31,10 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 
 | 能力维度 | 共享静态核心（Core） | 浏览器 / Node 路线（`calcit js`） | WASI 微型服务路线（`calcit wasi`） |
 | --- | --- | --- | --- |
-| **产物形态** | `calcit.cirru` Snapshot | ES Modules（`.mjs`）+ Source Map v3 | WASI 0.3 Component / HTTP Proxy / Realtime 状态组件（`.wasm`，遵循 `calcit:realtime@0.1.0` 契约） |
+| **产物形态** | `calcit.cirru` Snapshot | Typed Core JS ES Modules（`.mjs`）+ Source Map v3 | Perceus RC WASI 0.3 Component / HTTP Proxy / Realtime 状态组件（`.wasm`，100% Core 测试对齐） |
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:parse` / `json:parse` / `try-decode-map-as` / `Any` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
-| **状态模型** | 不可变持久化数据 | 顶层 `defref` + 显式 `dispatch!` / 更新函数驱动 Respo 增量渲染与热重载 | 单次请求隔离或受控顶层状态；HTTP / Realtime 宿主管理实例复用与快照 |
-| **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
+| **状态模型** | 不可变持久化数据 | 顶层 `defref`（宿主 GC 托管，允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`）+ 显式 `dispatch!` 驱动渲染与热重载 | 无环 `RefSafe` 顶层/局部状态（`E_REF_CYCLE_UNSAFE`）或单次请求隔离；HTTP / Realtime 宿主管理实例复用与快照 |
+| **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` / `try-js-cast` + `try-js` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
 | **异步与流** | 纯同步状态转移 | `hint-fn Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
 | **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |
 
@@ -72,7 +72,13 @@ let
 
 JS 路线将所有动态宿主行为收敛在声明 `:features :js-ffi` 的薄适配层中，向业务层只暴露闭合 Calcit 类型。
 
-### 3.1 `defexternal` 与 `js-cast` 强类型宿主对象
+### 3.1 `defexternal`、`js-cast`、`try-js` 与精确 JS 导入名
+
+在 Typed Core JS 中，外部 npm/ESM 导入遵守三条边界规则：
+
+- **精确 `:refer` 导出名**：`ns` 中从外部 JS 模块 `:refer` 导入的标识符必须与 JS 导出名精确一致（如 `snake_case` 或 `camelCase`），编译器不再自动改写连字符。
+- **裸 JS 导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名**：例如 `|pkg :default hud!` 导入的默认或具名宿主函数在类型层面是 `JsObject`，调用前在 `:features :js-ffi` 适配函数内用 `js-cast` 或 `try-js-cast` 收窄为闭合 `Fn` 签名。
+- **宿主异常使用 `try-js` 转为 `Result`**：同步抛出、宿主属性 getter 抛出及 `js-await` Promise 拒绝在 `:features :js-ffi` 中统一用 `(try-js body)` 捕获为 `Result<T, String>`。
 
 ```cirru.no-check
 defexternal StorageHost (:target :browser)
@@ -88,6 +94,14 @@ defn load-draft (raw-storage key)
   let
       storage $ js-cast raw-storage StorageHost
     js-nullish->option $ storage .get-item key
+
+defn show-hud! (raw-hud text)
+  hint-fn $ Fn JsObject String
+    -> $ Result Unit String
+    :features :js-ffi
+  let
+      hud-fn $ js-cast raw-hud $ Fn String (-> Unit)
+    try-js $ hud-fn text
 ```
 
 ### 3.2 `Promise` 异步拉取与受检解码
@@ -130,7 +144,7 @@ calcit --emit-path dist/js --entry browser calcit.cirru js
 
 ## 4. WASI 微型服务与 CLI 路线（`calcit wasi`）
 
-WASI 路线直接编译为紧凑线性内存 `.wasm` 组件，网络传输、TLS、SQL/KV 连接池全部由宿主通过 WIT 提供。
+Perceus RC 是 `calcit wasm` 与 `calcit wasi` 的唯一后端（已完成核心测试集 100% 对齐，旧版 `emit_wasm` 与 `--legacy-wasm` 已移除）。WASI 路线直接编译为紧凑线性内存 `.wasm` 组件，网络传输、TLS、SQL/KV 连接池全部由宿主通过 WIT 提供。
 
 ### 4.1 WASI HTTP 微型服务入口（`--world http`）
 

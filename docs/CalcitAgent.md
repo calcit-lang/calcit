@@ -378,7 +378,7 @@ calcit test '<namespace>/<definition>'
 
 读取 `query type`、`type-at` 或 `context` 的方法契约时，先看 `status`：`proven` 表示接收者实例化后，调用参数与结果已有精确类型；`open` 表示仍含 `Dynamic`/`DynFn` 或缺少可证明的 schema，不能据此生成精确调用。例如普通 `Option<Dynamic>` 的 `.unwrap-or` 是开放契约，但已证明为空的 core `Option :none` 可以由具体 fallback 推断类型；不读取内部值的 `.some? -> Bool` 仍可证明。`ambiguous` 需要先消除 trait/impl 来源冲突，不要按展示顺序猜一个实现。查询不再给方法分配首选/兼容角色；名字的语义与迁移路线通过现有 API 命名文档和升级指南查询，不能仅凭 `proven` 或列表顺序猜测首选。
 
-创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），谓词为 `ref?`。不要用 `ref` 作局部绑定或参数名。需要响应状态变化时，使用显式更新/分派函数（在 `reset!` / `swap!` 后显式调用投影或更新回调）；旧的 `add-watch!` / `remove-watch!` 已在 0.63.0 移除。
+创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），谓词为 `ref?`。不要用 `ref` 作局部绑定或参数名。默认 Native 与 Browser JS 目标（宿主追踪式 GC）允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`，不再需要已于 `0.63.0` 移除的 `(:open :cache)`；Perceus WASM/WASI 与 `--static-core` 则强制执行无环 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`）。需要响应状态变化时，使用显式更新/分派函数（在 `reset!` / `swap!` 后显式调用投影或更新回调）；旧的 `add-watch!` / `remove-watch!` 已在 `0.63.0` 移除。
 
 最后运行当前仓库规定的测试和目标 codegen。只有项目目标是 JS 时，`calcit js` 才是对应的编译检查；它不是所有 Calcit 项目的通用完成证明。
 
@@ -593,6 +593,7 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 - **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.read-text` / `.read-dir` / `.walk-dir` / `.write-text!` 返回 `Result<..., String>`（native/JS 支持；WASI command 支持 preopen 读写与 `.read-dir`，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`（WASI 0.3 command 暂不支持时钟）。
 - **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（native/JS 已验证，WASM 缺少运行时 intern，禁止用于 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
 - **集合与成员操作**：List 追加用 `.append`、拼接用 `.concat`、累加用 `.fold`、分隔用 `.intersperse`；Map 更新用 `.assoc`/`.dissoc`、去重值用 `.distinct-values`；Set 更新用 `.include`/`.exclude`；成员查询按接收者区分 List/String/Enum `.contains-index?`、Map `.contains-key?`/`.contains-value?`、List/Set/String `.includes?`、Struct `.contains-field? :field`。
+- **封闭解析、Struct 边界与 0.62/0.63 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`），已知形状用 `try-parse-cirru-edn-as` / `try-decode-map-as`（`json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除）；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`hint-fn` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。
 
 以下正反例可以直接由 `docs check-md` 执行：
 
@@ -629,7 +630,7 @@ key 类型匹配，且更深处仍为 Dynamic，`assoc-in` / `update-in` 的成�
 原 Map 证明。这不改变运行时失败、求值次数或 Struct 边界，也不扩大 WASM/WASI
 对开放动态遍历的支持。
 
-已知具名 Struct 的字段读取一律写成 `(:field value)`（接收者优先的 invoke 简写为 `value.:field`），不要在应用代码中生成 `&struct:get`。检查器会验证字段、返回声明类型，并把读取自动降为 `&struct:nth value <index>`；兼容模式直接写低层 primitive 会触发 `E_STRUCT_RAW_ACCESS`，strict mode 会报告 `E_RAW_PRIMITIVE_IN_TYPED_CODE`。如果 receiver 已被显式声明为 `Dynamic`，而业务语义确实是按运行时 tag 做允许缺失的查询，则使用普通 `get` 并处理返回的 `Option<Dynamic>`；这不会替代静态 Struct 的必填字段访问。如果 `(:field value)` 报 `E_REQUIRED_STRUCT_FIELD_TYPE`，应补全 schema、先 narrow/unwrap，不能改写成 `&struct:get` 绕过分析。若诊断中的接收者只剩未限定的 `'Router` 一类 nominal TypeRef，应恢复或显式写成 `'app.schema/Router`，并检查声明所在依赖是否正确加载；嵌套字段声明中的同 namespace 短类型会由检查器自动保留声明 namespace。只有可复用 `defimpl` 尚未绑定具体 Struct 的实现体以及 core/runtime 底层代码，才把 `&struct:get` 作为明确的动态边界。`W_STRUCT_*` 属于项目源码迁移提示，不会要求调用方修改已安装依赖中的旧实现。
+已知具名 Struct 的字段读取一律写成 `(:field value)`（接收者优先的 invoke 简写为 `value.:field`），不要在应用代码中生成 `&struct:get`。Map 或动态接收者上的 `.:field` 简写已在 `0.63.0` 移除（`E_REMOVED_TAG_ACCESS`），对 `Map` 统一使用 `(.get m :field)` 并处理 `Option<V>`。检查器会验证字段、返回声明类型，并把读取自动降为 `&struct:nth value <index>`；兼容模式直接写低层 primitive 会触发 `E_STRUCT_RAW_ACCESS`，strict mode 会报告 `E_RAW_PRIMITIVE_IN_TYPED_CODE`。如果 receiver 已被显式声明为 `Dynamic`，而业务语义确实是按运行时 tag 做允许缺失的查询，则使用普通 `get` 并处理返回的 `Option<Dynamic>`；这不会替代静态 Struct 的必填字段访问。如果 `(:field value)` 报 `E_REQUIRED_STRUCT_FIELD_TYPE`，应补全 schema、先 narrow/unwrap，不能改写成 `&struct:get` 绕过分析。若诊断中的接收者只剩未限定的 `'Router` 一类 nominal TypeRef，应恢复或显式写成 `'app.schema/Router`，并检查声明所在依赖是否正确加载；嵌套字段声明中的同 namespace 短类型会由检查器自动保留声明 namespace。只有可复用 `defimpl` 尚未绑定具体 Struct 的实现体以及 core/runtime 底层代码，才把 `&struct:get` 作为明确的动态边界。`W_STRUCT_*` 属于项目源码迁移提示，不会要求调用方修改已安装依赖中的旧实现。
 
 ### 5.4 CLI 的 `quote` 是代码/数据边界
 
@@ -684,7 +685,7 @@ calcit docs read cirru-syntax.md
 1. 结构：`cursor show` 或 `tree show`，确认实际 subtree。
 2. 语义：`query type-at ... --format edn`（`query def` / `query context` 会通过 `:layer` 区分 `static-core`、`js-ffi-boundary`、`wasi-host-boundary`、`compile-time-macro` 与 `native-ffi-boundary`），运行 `analyze weak-types --only coverage --summary-only`；共享可移植领域/契约命名空间可直接运行 `--check-only --ns <shared> --static-core --format edn` 验证跨 Browser JS 与 WASI 的纯静态核心约束；类库发布还要针对每个 entry target 运行 `--check-only --ns <shared> --ns <target-specific> --format edn`，以 `checked-definition-ids` 与 `complete: true` 证明未引用的公开函数、data/trait definitions 也已预处理。不要注入临时引用函数或维护手写 export 清单。发布审计加 `--deps`，以 Snapshot loader 成功解析作为 strict macro schema 的门槛。已结构化 `CodeEntry` 中的旧 runtime `Fn` / `Dynamic` macro schema 必须用最终兼容版本 0.13.51 迁移为显式 Macro contract。更早的 direct-quote macro 则使用当前 `edit format`，它只按参数形状生成 `Syntax` / `Expr<Dynamic>` / 空 capabilities 的保守 contract；必须人工审阅和收窄，不能把该桥接结果当成推断出的业务语义。看到 `W_TYPE_COVERAGE_GAPS` 后可执行 `analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynamic --intent unresolved`，按 path/detail 定位迁移项。类型正确性只由默认严格预处理的 warning/error 决定。`analyze quality` 已在 0.41.0 删除；仍有 baseline 的存量项目删除它，改用 `--check-only` 加 `analyze weak-types` 视图。
 3. definition：`analyze check-examples --ns <ns> --def <def>`；存在 definition-attached tests 时运行 `calcit test <ns>/<def>`。
-4. 项目：运行 `calcit test` 及仓库规定的 entry 和测试；默认 `calcit test` 只发现当前输入 snapshot 定义的命名空间，不触发 `calcit-core.cirru` 或外部模块中的测试。变更范围明确时可先用 `calcit test --affected <ns>/<def>` 做静态依赖筛选，但提交前仍按仓库要求执行全量门禁。CI/Agent 按 tag 或 affected 筛选时加 `--require-match`，避免空选择误报成功；大套件可加 `--summary-only --format json` 保持 stdout 紧凑可解析。只有项目目标是 JavaScript 时才运行对应的 `calcit js` codegen。
+4. 项目：运行 `calcit test` 及仓库规定的 entry 和测试；默认 `calcit test` 只发现当前输入 snapshot 定义的命名空间，不触发 `calcit-core.cirru` 或外部模块中的测试。变更范围明确时可先用 `calcit test --affected <ns>/<def>` 做静态依赖筛选，但提交前仍按仓库要求执行全量门禁。CI/Agent 按 tag 或 affected 筛选时加 `--require-match`，避免空选择误报成功；大套件可加 `--summary-only --format json` 保持 stdout 紧凑可解析。需要验证 Native Typed Core IR 对齐时可运行 `calcit --strict-typed-ir`（或 `CALCIT_NATIVE_TYPED_IR=1`）；WASM/WASI 目标统一使用唯一的 Perceus RC 后端（`calcit wasm` / `calcit wasi`，无 `--legacy-wasm`）。只有项目目标是 JavaScript 时才运行对应的 `calcit js` codegen。
 
 JavaScript 生成使用已有的 `--emit-path`，允许目标目录的父层尚不存在；命令会递归创建目录。任何输出目录、诊断 sidecar 或模块写入失败都会返回非零，不再把未写入的文件报告为 `emitted`。Agent 应同时检查进程状态与预期产物；失败后可能仍留有本轮已写入的部分文件，不能把目录存在或旧产物当作本次成功的证据。
 
@@ -693,7 +694,7 @@ JavaScript 生成使用已有的 `--emit-path`，允许目标目录的父层尚�
 `calcit query def <ns>/<def> --only tests` 查询 definition-attached tests；`calcit edit add-test <ns>/<def> <name> --input-format cirru --code 'quote $ ...'` 添加稳定命名的测试，`calcit edit meta <ns>/<def> --rm-test <name>` 按名称删除。`calcit test --affected <ns>/<def>` 使用编译后的传递依赖图选择测试；静态分析失败的测试会保守地被选中并报告为失败，不会静默漏测。
 
 测试函数的返回值不参与通过判定；仅返回 `false`、`nil` 或 `Unit` 不会使测试失败。
-条件检查使用 `assert= true ...` 或已导入的 `calcit.test/is`；`match` / `if` 的意外结果分支应断言失败或抛错，不能只返回 false。
+条件检查使用 `assert= true ...` 或已导入的 `calcit.test/is`；`match` / `if` 的意外结果分支应断言失败或抛错，不能只返回 false。需要跨 Native / JS / WASM 统一验证预期运行时 trap 时，在 definition `:tests` 中使用 `:expect-trap` 断言。
 具体用法见 `calcit docs read features/testing.md 通过条件与显式断言`；native 与 JS 回放都保留同一份显式断言，不另造一套预期。
 
 不要用多个 `'Dynamic` 假装多态：参数与返回共享类型时声明 `:generics`/TypeVar，只依赖能力时增加 trait `:where`，同质 collection/ref 保留 type arg，有限异构值使用 enum。类型写法统一用 quoted symbols，例如 `'String`、`'Number`、`'List` 和 `'Dynamic`；`:dynamic` 等旧 tag 写法会在 `calcit edit format` 后规范化，而遗留 `:any` 类型别名已物理移除（类型位置使用 `:any` 会报 `E_LEGACY_TYPE_SYNTAX`）。只有明确的 FFI、global state 或 macro 边界保留 dynamic，并尽快在进入 typed code 时 validate/convert。
