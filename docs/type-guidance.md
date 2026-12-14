@@ -368,7 +368,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 :schema $ quote $ Fn AnyFn (List Dynamic) (-> Dynamic)
 ; 对任意 struct 做反射
 :schema $ quote $ Fn AnyStruct AnyStruct (-> Bool)
-; 库回调承载应用定义的 enum；现有 `Fn Enum (-> Unit)` 的调用方不受影响
+; 库回调承载应用定义的 struct；现有 `Fn Struct (-> Unit)` 的调用方不受影响
 :schema $ quote $ Fn (Fn AnyStruct $ -> Unit) (-> Unit)
 ```
 
@@ -401,7 +401,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 开放类型（`AnyFn`、`AnyStruct`、`Dynamic`）只应留在确实需要的位置。确认过的签名可在 `Fn` 里加 `:open` 选项写明理由，和 `:generics`、`:features` 同一层；需要显式标记开放宿主边界的 `Ref <T>` 也支持在 `Ref` 后附加可选 `(:open <reason>)` 元数据：
 
 ```cirru.no-check
-; 对任意 enum 做反射（显示、比较、序列化）
+; 对任意 struct 做反射（显示、比较、序列化）
 :schema $ quote $ Fn AnyStruct (-> String) (:open :reflect)
 ; 接收解码前的数据
 :schema $ quote $ Fn Dynamic (-> app.schema/Config) (:open :decode)

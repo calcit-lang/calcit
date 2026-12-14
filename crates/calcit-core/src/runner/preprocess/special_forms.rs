@@ -1149,6 +1149,15 @@ pub(super) fn reject_retired_any_type_form(
       _ => false,
     }
   }
+  if let Some(spelling) = find_retired_anonymous_enum_in_calcit(form) {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      crate::calcit::type_expr::removed_anonymous_enum_message(&spelling),
+      crate::calcit::type_expr::REMOVED_ANONYMOUS_ENUM_ERROR,
+      call_stack,
+      location.or_else(|| form.get_location()),
+    ));
+  }
   if !has_retired_any(form) {
     return Ok(());
   }
@@ -1161,6 +1170,71 @@ pub(super) fn reject_retired_any_type_form(
     call_stack,
     location.or_else(|| form.get_location()),
   ))
+}
+
+fn find_retired_anonymous_enum_in_calcit(form: &Calcit) -> Option<String> {
+  match form {
+    Calcit::Tag(tag) if matches!(tag.ref_str(), "enum" | "tuple") => Some(format!(":{}", tag.ref_str())),
+    Calcit::Symbol { sym, .. } => {
+      let bare = sym.trim_start_matches('\'');
+      if matches!(bare, "AnyEnum" | "Enum" | ":enum" | ":tuple") {
+        Some(bare.to_owned())
+      } else {
+        None
+      }
+    }
+    Calcit::CirruQuote(node) => find_retired_anonymous_enum_in_cirru(node),
+    Calcit::Map(map) => map.iter().find_map(|(key, val)| {
+      if matches!(key, Calcit::Tag(tag) if matches!(tag.ref_str(), "features" | "kind" | "open")) {
+        None
+      } else {
+        find_retired_anonymous_enum_in_calcit(val)
+      }
+    }),
+    Calcit::Enum(enum_value) => {
+      if enum_value.sum_type.is_none()
+        && let Some(spelling) = find_retired_anonymous_enum_in_calcit(&enum_value.tag)
+      {
+        Some(spelling)
+      } else {
+        enum_value.extra.iter().find_map(find_retired_anonymous_enum_in_calcit)
+      }
+    }
+    Calcit::List(items) => {
+      let skip_clause = matches!(items.first(), Some(Calcit::Tag(tag)) if matches!(tag.ref_str(), "features" | "kind" | "open"))
+        || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), ":features" | ":kind" | ":open"));
+      if skip_clause {
+        return None;
+      }
+      if items.len() >= 2
+        && matches!(items.first(), Some(Calcit::Tag(tag)) if !matches!(tag.ref_str(), "enum" | "tuple"))
+        && items.get(1).is_some()
+      {
+        return items.iter().skip(1).find_map(find_retired_anonymous_enum_in_calcit);
+      }
+      items.iter().find_map(find_retired_anonymous_enum_in_calcit)
+    }
+    _ => None,
+  }
+}
+
+fn find_retired_anonymous_enum_in_cirru(node: &Cirru) -> Option<String> {
+  match node {
+    Cirru::Leaf(s) => {
+      let bare = s.trim_start_matches('\'');
+      if matches!(bare, "AnyEnum" | "Enum" | ":enum" | ":tuple") {
+        Some(bare.to_owned())
+      } else {
+        None
+      }
+    }
+    Cirru::List(items) => {
+      if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), ":features" | ":kind" | ":open")) {
+        return None;
+      }
+      items.iter().find_map(find_retired_anonymous_enum_in_cirru)
+    }
+  }
 }
 
 pub fn preprocess_unsafe_coerce(
@@ -1315,13 +1389,22 @@ pub(in crate::runner) fn desugar_compact_type_form(form: &Calcit, ctx: &Preproce
   match crate::calcit::type_expr::desugar_quoted_form(form).or_else(|| crate::calcit::type_expr::desugar_bare_form(form)) {
     None => Ok(form.to_owned()),
     Some(Ok(canonical)) => Ok(canonical),
-    Some(Err(message)) => Err(CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Type,
-      format!("invalid compact type expression: {message}"),
-      "E_TYPE_EXPR_SYNTAX",
-      ctx.call_stack,
-      form.get_location().or_else(|| crate::calcit::type_expr::first_location(form)),
-    )),
+    Some(Err(message)) => {
+      let (code, formatted) = if message.contains(crate::calcit::type_expr::REMOVED_ANONYMOUS_ENUM_ERROR) {
+        (crate::calcit::type_expr::REMOVED_ANONYMOUS_ENUM_ERROR, message)
+      } else if message.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) {
+        (crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR, message)
+      } else {
+        ("E_TYPE_EXPR_SYNTAX", format!("invalid compact type expression: {message}"))
+      };
+      Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Type,
+        formatted,
+        code,
+        ctx.call_stack,
+        form.get_location().or_else(|| crate::calcit::type_expr::first_location(form)),
+      ))
+    }
   }
 }
 

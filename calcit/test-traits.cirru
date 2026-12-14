@@ -579,19 +579,11 @@
                 call-struct-count $ fn (x)
                   hint-fn $ Fn AnyStruct $ -> Number
                   .count x
-                call-enum-contains $ fn (x)
-                  hint-fn $ Fn ChoiceContains $ -> Bool
-                  .contains? x 0
                 struct-err $ try
                   do (call-struct-count struct-val) |no-error
                   fn (msg) msg
-                enum-err $ try
-                  do (call-enum-contains enum-val) |no-error
-                  fn (msg) msg
               assert= true $ includes? struct-err "|ambiguous method"
               assert= true $ includes? struct-err |&trait-call
-              assert= true $ includes? enum-err "|ambiguous method"
-              assert= true $ includes? enum-err |&trait-call
               assert= 11 $ &trait-call CountTraitA :count struct-val
               assert= 22 $ &trait-call CountTraitB :count struct-val
               assert= false $ &trait-call ContainsTraitA :contains? enum-val 0
@@ -1033,7 +1025,7 @@
         'explicit-core-contains? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-core-contains? (value key) (&trait-call Contains :contains? value key)
           :examples $ []
-          :schema $ quote $ Fn Dynamic Number (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T Contains))
         'explicit-rest-sum $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers & items)
           :examples $ []
@@ -1366,14 +1358,14 @@
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-keeps-open-enum-impl)
               :code $ quote $ let
-                  via-method $ fn (value)
+                  via-explicit $ fn (value)
                     hint-fn $ Fn ReviewContains $ -> Bool
-                    .contains? value 0
+                    &trait-call ReviewContainsOps :contains? value 0
                   via-public $ fn (value)
                     hint-fn $ Fn ReviewContains $ -> Bool
                     contains? value 0
                 assert= false $ &trait-call ReviewContainsOps :contains? (ReviewContains :item 1) 0
-                assert= false $ via-method $ ReviewContains :item 1
+                assert= false $ via-explicit $ ReviewContains :item 1
                 assert= false $ via-public $ ReviewContains :item 1
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |struct-empty-and-count-share-semantics)

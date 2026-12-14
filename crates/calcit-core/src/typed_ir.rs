@@ -3736,6 +3736,7 @@ fn lower_list_expr(
             && !init.ty.contains_type_var()
             && local_ty.as_ref().is_proven_for(init.ty.as_ref()))
           || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+          || matches!(local_ty.as_ref(), CalcitTypeAnnotation::EnumValue(def) if crate::calcit::is_internal_anonymous_enum_def(def))
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))
@@ -5755,7 +5756,9 @@ fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<CalcitTypeAnnota
         } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
         } else if is_adhoc_anonymous_enum_type(current) && is_adhoc_anonymous_enum_type(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::EnumValue(empty_anonymous_enum_def())));
+          inferred = Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+            crate::calcit::internal_anonymous_enum_def(),
+          )));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(ty) {
           inferred = Some(match ty.as_ref() {
             CalcitTypeAnnotation::Nullable(_, _) => ty.clone(),
@@ -5817,19 +5820,6 @@ fn is_adhoc_anonymous_enum_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
     ty.as_ref(),
     CalcitTypeAnnotation::EnumValue(def) if def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
   )
-}
-
-fn empty_anonymous_enum_def() -> Arc<CalcitEnumDef> {
-  static EMPTY: std::sync::LazyLock<Arc<CalcitEnumDef>> = std::sync::LazyLock::new(|| {
-    let struct_def = CalcitStructDef::from_fields(EdnTag::new("AnonymousEnum"), vec![]);
-    let struct_val = CalcitStructValue::from_values(Arc::new(struct_def), vec![]);
-    Arc::new(
-      CalcitEnumDef::from_struct(struct_val)
-        .expect("empty AnonymousEnum struct is valid")
-        .with_definition_ref(CORE_NS, "AnonymousEnum"),
-    )
-  });
-  EMPTY.clone()
 }
 
 fn resolve_struct_def_from_expr(
@@ -8543,12 +8533,12 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeEnum => Arc::new(CalcitTypeAnnotation::EnumValue(empty_anonymous_enum_def())),
+    NativeEnum => Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
     NativeEnumNth => infer_enum_nth_return_type(args),
     NativeEnumAssoc => args
       .first()
       .map(|a| a.ty.clone())
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::EnumValue(empty_anonymous_enum_def()))),
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def()))),
     NativeStructToMap => infer_struct_to_map_return_type(args),
     NativeStructTryToMap => core_option_type(Arc::new(CalcitTypeAnnotation::Map(
       Arc::new(CalcitTypeAnnotation::Tag),

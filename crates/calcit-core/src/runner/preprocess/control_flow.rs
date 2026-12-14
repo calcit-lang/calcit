@@ -1271,7 +1271,9 @@ pub(super) fn process_match(
         _ => qualified,
       };
       match unfolded.as_ref() {
-        CalcitTypeAnnotation::EnumValue(enum_ref) => Some((enum_ref.as_ref().to_owned(), Arc::new(vec![]))),
+        CalcitTypeAnnotation::EnumValue(enum_ref) if !calcit::is_internal_anonymous_enum_def(enum_ref) => {
+          Some((enum_ref.as_ref().to_owned(), Arc::new(vec![])))
+        }
         CalcitTypeAnnotation::Enum(enum_ref, args) => Some((enum_ref.as_ref().to_owned(), args.clone())),
         CalcitTypeAnnotation::TypeRef(_, args) => resolve_enum_type_for_match(unfolded.as_ref(), ctx.file_ns, ctx.scope_types)
           .or_else(|| resolve_enum_type_for_match(annotation.as_ref(), ctx.file_ns, ctx.scope_types))

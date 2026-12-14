@@ -978,6 +978,25 @@ pub const GEN_NS: &str = "calcit.gen";
 pub fn is_bundled_core_ns(ns: &str) -> bool {
   matches!(ns, CORE_NS | CALCIT_INTERNAL_NS | "calcit.test" | GEN_NS) || ns.starts_with("calcit.internal.")
 }
+
+/// Internal empty `CalcitEnumDef` (`calcit.core/AnonymousEnum`) used to type
+/// low-level `::` runtime tuples without exposing `AnyEnum` as a surface type.
+pub fn internal_anonymous_enum_def() -> Arc<CalcitEnumDef> {
+  static EMPTY: std::sync::LazyLock<Arc<CalcitEnumDef>> = std::sync::LazyLock::new(|| {
+    let struct_def = CalcitStructDef::from_fields(EdnTag::new("AnonymousEnum"), vec![]);
+    let struct_val = CalcitStructValue::from_values(Arc::new(struct_def), vec![]);
+    Arc::new(
+      CalcitEnumDef::from_struct(struct_val)
+        .expect("empty AnonymousEnum struct is valid")
+        .with_definition_ref(CORE_NS, "AnonymousEnum"),
+    )
+  });
+  EMPTY.clone()
+}
+
+pub fn is_internal_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
+  def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/AnonymousEnum") && def.variants().is_empty()
+}
 pub const GENERATED_DEF: &str = "gen%";
 
 impl Calcit {

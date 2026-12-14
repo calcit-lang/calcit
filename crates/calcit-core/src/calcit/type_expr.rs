@@ -533,7 +533,7 @@ fn desugar_fn_inner(items: &[Cirru], outer_scope: &[String], kind: Kind, is_case
           let mut traits = vec![];
           for t in &xs[1..] {
             match t {
-              Cirru::Leaf(name) if matches!(name.as_ref(), "AnyEnum" | "Enum") => {
+              Cirru::Leaf(name) if matches!(name.as_ref(), "AnyEnum" | "Enum" | ":enum" | ":tuple") => {
                 return Err(removed_anonymous_enum_message(name));
               }
               Cirru::Leaf(name) if is_type_name(name) => traits.push(name.to_string()),

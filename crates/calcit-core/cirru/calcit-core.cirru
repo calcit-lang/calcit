@@ -5299,15 +5299,13 @@
                 assert= true $ =
                   {} $ :value $ Some 1
                   {} $ :value $ Some 1
-                assert= true $ =
-                  :: :ready $ Some 1
-                  :: :ready $ Some 1
-                assert= false $ =
-                  :: :ready $ Some 1
-                  :: :other $ Some 1
-                assert= false $ =
-                  :: :ready $ Some 1
-                  :: :ready $ Some 2
+                let
+                    ok-1 $ assert-type (Result :ok $ Some 1) (Result (Option Number) (Option Number))
+                    err-1 $ assert-type (Result :err $ Some 1) (Result (Option Number) (Option Number))
+                    ok-2 $ assert-type (Result :ok $ Some 2) (Result (Option Number) (Option Number))
+                  assert= true $ = ok-1 ok-1
+                  assert= false $ = ok-1 err-1
+                  assert= false $ = ok-1 ok-2
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |fractions-in-heap-address-range-stay-numbers)
               :code $ quote $ let
@@ -5870,7 +5868,7 @@
                   hash-node $ fn (node)
                     hint-fn $ Fn CirruNode $ -> Number
                     hash node
-                  t $ :: :pair 1 |a
+                  t $ Result :ok |a
                   r1 $ Result :ok |ok
                   r2 $ Result :ok |ok
                 assert=
@@ -7967,48 +7965,43 @@
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)
             hint-fn $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
-            and (integer? index) (&>= index 0)
-              &< index $ &enum:count value
+            .contains-index? value index
           :examples $ []
           :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
           :tests $ [] $ %{} 'TestEntry
             :name |checks-enum-position-and-legacy-fractional-boundary
             :code $ quote $ do
               assert-type
-                contains-index? (:: :pair 10 20) 1
+                contains-index? (Some 7) 1
                 , Bool
               assert-type
                   Some 7
                   , .contains-index? 1
                 , Bool
-              assert= true $ contains-index? (:: :pair 10 20) 0
+              assert= true $ contains-index? (Some 7) 0
               assert= true $
-                :: :pair 10 20
+                Some 7
+                , .contains-index? 0
+              assert= true $
+                Some 7
                 , .contains-index? 1
-              assert= true $
-                :: :pair 10 20
+              assert= false $
+                Some 7
                 , .contains-index? 2
               assert= false $
-                :: :pair 10 20
-                , .contains-index? 3
-              assert= false $
-                :: :pair 10 20
+                Some 7
                 , .contains-index? -1
               assert= false $
-                :: :pair 10 20
+                Some 7
                 , .contains-index? 0.5
               assert= false $
-                :: :pair 10 20
+                Some 7
                 , .contains-index? $ / 1 0
               assert= false $
-                :: :pair 10 20
+                Some 7
                 , .contains-index? $ / 0 0
-              assert= true $
-                Some 7
-                , .contains-index? 1
-              assert= false $
-                Some 7
-                , .contains-index? 2
+              assert= true $ .contains-index? None 0
+              assert= false $ .contains-index? None 1
             :tags $ #{} :core :naming-contract :unit
         'contains-symbol? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn contains-symbol? (xs y)
@@ -17597,7 +17590,11 @@
           :schema $ quote Impl
         '&core-contains-index-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-index-enum-impl
-            &impl::new :&core-contains-index-enum-impl $ :: :contains-index? contains-index?
+            &impl::new :&core-contains-index-enum-impl $ :: :contains-index?
+              fn (value index)
+                hint-fn $ Fn T Number (-> Bool) (:generics T)
+                and (integer? index) (&>= index 0)
+                  &< index $ &enum:count value
           :examples $ []
           :schema $ quote Impl
         '&core-contains-struct-impl $ %{} 'CodeEntry (:doc |)
