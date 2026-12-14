@@ -41,9 +41,8 @@
         'fixable $ %{} 'CodeEntry (:doc "|Exact removed API call.")
           :code $ quote $ defn fixable (value) (&tuple:enum value)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum
+          :schema $ quote $ Fn (calcit.core/Option Number)
             -> $ calcit.core/Option EnumDef
-            :open :reflect
           :tests $ [] $ %{} 'TestEntry (:name |returns-enum-definition)
             :code $ quote $ assert= (Option :some Option)
               fixable $ Option :some 1

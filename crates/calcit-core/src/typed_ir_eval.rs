@@ -3024,7 +3024,7 @@ mod tests {
       build_fallback_enum_def("AnonymousEnum", Some((CORE_NS, "AnonymousEnum")), &[("pair", 1)]).expect("build AnonymousEnum"),
     );
     let anon_enum_expr = TypedExpr::new(
-      Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      Arc::new(CalcitTypeAnnotation::EnumValue(anon_enum_def.clone())),
       TypedExprKind::EnumConstruct {
         enum_def: Some(anon_enum_def),
         variant: EdnTag::new("pair"),

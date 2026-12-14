@@ -2452,7 +2452,7 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     eprintln!("\n{} ({} bare broad types)", "Errors:".red(), broad.len());
     LocatedWarning::print_list(&broad);
     summaries.push(format!(
-      "Found {} bare broad type(s); write the concrete type, or AnyFn / AnyStruct / AnyEnum where any member is intended",
+      "Found {} bare broad type(s); write the concrete type, or AnyFn / AnyStruct where any member is intended",
       broad.len()
     ));
   }
@@ -2490,7 +2490,7 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     eprintln!("\n{} ({} open signatures without a reason)", "Errors:".red(), unreasoned.len());
     LocatedWarning::print_list(&unreasoned);
     summaries.push(format!(
-      "[{}] Found {} definition(s) using AnyEnum / AnyFn / AnyStruct in a `Fn` schema without `(:open …)`; write the concrete type or add `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
+      "[{}] Found {} definition(s) using AnyFn / AnyStruct in a `Fn` schema without `(:open …)`; write the concrete type or add `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
       snapshot::OPEN_WITHOUT_REASON_ERROR,
       unreasoned.len()
     ));

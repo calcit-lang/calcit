@@ -5657,7 +5657,6 @@ fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, depth: usize)
     T::FfiResource => "[1, \"FfiResource\"]".to_owned(),
     T::Any => "[1, \"Any\"]".to_owned(),
     T::JsObject => "[1, \"JsObject\"]".to_owned(),
-    T::AnonymousEnum => "[12, \":enum\"]".to_owned(),
     T::Never => "[1, \"Never\"]".to_owned(),
     T::DynFn => "[3]".to_owned(),
     T::TypeVar(v) => format!("[4, {}]", js_string(v)),
@@ -6289,7 +6288,7 @@ const $coreSetDestructDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name
 const $coreStringDestructDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/StringDestruct", shortName: "StringDestruct", hasOwner: true, variants: [["none", []], ["some", ["String", "String"]]], cmpKey: ["calcit.core/StringDestruct", "StringDestruct", [], [], [["none", []], ["some", [[1, "String"], [1, "String"]]]], []] }));
 const $coreJsonValueDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/JsonValue", shortName: "JsonValue", hasOwner: true, variants: [["array", ["(List JsonValue)"]], ["bool", ["Bool"]], ["null", []], ["number", ["Number"]], ["object", ["(Map String JsonValue)"]], ["string", ["String"]]], cmpKey: ["calcit.core/JsonValue", "JsonValue", [], [], [["array", []], ["bool", [[1, "Bool"]]], ["null", []], ["number", [[1, "Number"]]], ["object", []], ["string", [[1, "String"]]]], []] }));
 const $coreEdnValueDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/EdnValue", shortName: "EdnValue", hasOwner: true, variants: [["bool", ["Bool"]], ["list", ["(List EdnValue)"]], ["map", ["(Map EdnValue EdnValue)"]], ["nil", []], ["number", ["Number"]], ["set", ["(Set EdnValue)"]], ["string", ["String"]], ["symbol", ["String"]], ["tag", ["String"]]], cmpKey: ["calcit.core/EdnValue", "EdnValue", [], [], [["bool", [[1, "Bool"]]], ["list", []], ["map", []], ["nil", []], ["number", [[1, "Number"]]], ["set", []], ["string", [[1, "String"]]], ["symbol", [[1, "String"]]], ["tag", [[1, "String"]]]], []] }));
-const $coreDataDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/Data", shortName: "Data", hasOwner: true, variants: [["bool", ["Bool"]], ["enum", ["AnyEnum"]], ["fn", ["AnyFn"]], ["list", ["(List Dynamic)"]], ["map", ["(Map Dynamic Dynamic)"]], ["nil", []], ["number", ["Number"]], ["other", ["Dynamic"]], ["ref", ["(Ref Dynamic)"]], ["set", ["(Set Dynamic)"]], ["string", ["String"]], ["struct", ["AnyStruct"]], ["symbol", ["Symbol"]], ["tag", ["Tag"]]], cmpKey: ["calcit.core/Data", "Data", [], [], [], []] }));
+const $coreDataDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/Data", shortName: "Data", hasOwner: true, variants: [["bool", ["Bool"]], ["enum", ["Dynamic"]], ["fn", ["AnyFn"]], ["list", ["(List Dynamic)"]], ["map", ["(Map Dynamic Dynamic)"]], ["nil", []], ["number", ["Number"]], ["other", ["Dynamic"]], ["ref", ["(Ref Dynamic)"]], ["set", ["(Set Dynamic)"]], ["string", ["String"]], ["struct", ["AnyStruct"]], ["symbol", ["Symbol"]], ["tag", ["Tag"]]], cmpKey: ["calcit.core/Data", "Data", [], [], [], []] }));
 const $coreFsPathDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/FsPath", shortName: "FsPath", hasOwner: true, fields: ["value"], cmpKey: ["calcit.core/FsPath", "FsPath", ["value"], [[1, "String"]], [], [], [], []] }));
 const $coreMapEntryDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/MapEntry", shortName: "MapEntry", hasOwner: true, fields: ["key", "value"], cmpKey: ["calcit.core/MapEntry", "MapEntry", ["key", "value"], [[4, "K"], [4, "V"]], ["K", "V"], [], [], []] }));
 const $coreJsStringDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/JsString", shortName: "JsString", hasOwner: true, fields: ["value"], cmpKey: ["calcit.core/JsString", "JsString", ["value"], [[1, "String"]], [], [], [], []] }));
@@ -9281,12 +9280,17 @@ function $structContainsField(s, k) {
 }
 
 function $containsIndex(coll, idx) {
+  if (coll && coll.__kind === "dyn") {
+    const fn = $implMethod(coll.vtable, "contains-index?");
+    if (typeof fn === "function") return fn(coll.value, idx);
+    coll = coll.value;
+  }
   if (typeof idx !== "number") throw new TypeError(`contains-index? expected a Number index, got ${$toStr(idx)}`);
   if (!Number.isInteger(idx) || idx < 0) return false;
   if (Array.isArray(coll)) return idx < coll.length;
   if (typeof coll === "string") return idx < Array.from(coll).length;
   if ($isEnum(coll)) return idx <= coll.fields.length;
-  throw new TypeError(`contains-index? unsupported on ${$toStr(coll)}`);
+  return $callTrait(coll, "calcit.core/ContainsIndex", "contains-index?", idx);
 }
 
 function $structDefinition(s) {

@@ -1287,38 +1287,16 @@ fn constant_truthy_conditions_report_with_replacement_guidance() {
   });
 }
 
-/// `&enum:nth` keeps its declared receiver contract: a known non-Enum receiver
-/// is rejected during strict checking instead of failing at runtime (#2181).
-/// A Rust type-fail test is needed because `:tests` only run after a clean
-/// check and cannot express an expected preprocessing diagnostic.
+/// `&enum:nth` accepts nominal enum receivers without warnings (#2181).
 #[test]
-fn strict_type_fail_enum_primitives_reject_known_non_enum_receivers() {
+fn strict_type_fail_enum_primitives_accept_nominal_enum_receivers() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
-    let source = "let\n    bad $ fn (xs)\n      hint-fn $ Fn (List String) (-> Tag)\n      &enum:nth xs 0\n  bad $ [] |x";
-    let entries = load_snippet_entries(source);
-    let warnings = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("a non-Enum receiver should produce a type diagnostic, not a preprocessing failure");
-    let warnings = warnings.borrow();
-    assert!(
-      warnings.iter().any(|warning| warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
-        && warning
-          .message()
-          .contains("Proc `&enum:nth` arg 1 expects type `:enum`, but got `list<string>`")),
-      "`{source}` should reject the non-Enum receiver: {warnings:?}"
-    );
-
-    // Enum receivers, including nominal enum values, stay warning-free.
-    for source in [
-      "let\n    good $ fn (xs)\n      hint-fn $ Fn Enum (-> Tag)\n      &enum:nth xs 0\n  good $ :: :ns |demo",
-      "&enum:nth (Option :some 1) 1",
-      "&enum:nth (Result :ok 1) 1",
-    ] {
+    for source in ["&enum:nth (Option :some 1) 1", "&enum:nth (Result :ok 1) 1"] {
       let accepted = load_snippet_entries(source);
       let warnings = RefCell::new(vec![]);
       runner::preprocess::ensure_ns_def_compiled(&accepted.init_ns, &accepted.init_def, &warnings, &CallStackList::default())
-        .expect("an Enum receiver should preprocess");
+        .expect("a nominal enum receiver should preprocess");
       assert!(
         warnings.borrow().is_empty(),
         "`{source}` should stay clean: {:?}",

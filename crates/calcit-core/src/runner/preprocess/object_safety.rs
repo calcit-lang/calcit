@@ -644,7 +644,6 @@ fn dyn_box_nested_open_type_reason_inner(
     CalcitTypeAnnotation::Custom(_) => Some("untyped custom type"),
     CalcitTypeAnnotation::Nullable(_, _) => Some("nullable type"),
     CalcitTypeAnnotation::DynFn => Some("open `DynFn` function type"),
-    CalcitTypeAnnotation::AnonymousEnum => Some("open anonymous `Enum` type"),
     CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),
     CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::FfiResource => match annotation.host_target() {
       Some(crate::ffi_boundary::HostTarget::Js) => Some("opaque `JsObject` host value"),

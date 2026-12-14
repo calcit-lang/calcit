@@ -1141,7 +1141,6 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::Never => hash_str_pair(14, ns, "never"),
         CalcitTypeAnnotation::Dynamic => hash_str_pair(15, ns, "dynamic"),
         CalcitTypeAnnotation::DynFn => hash_str_pair(16, ns, "dynfn"),
-        CalcitTypeAnnotation::AnonymousEnum => hash_str_pair(17, ns, "anon_enum"),
         CalcitTypeAnnotation::FfiResource => hash_str_pair(18, ns, "ffi_res"),
         CalcitTypeAnnotation::JsObject => hash_str_pair(19, ns, "jsobj"),
         CalcitTypeAnnotation::TypeVar(v) => hash_str_pair(20, ns, v.as_ref()),
@@ -1357,7 +1356,6 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::Never => "never".to_owned(),
       CalcitTypeAnnotation::Dynamic => "dynamic".to_owned(),
       CalcitTypeAnnotation::DynFn => "dynfn".to_owned(),
-      CalcitTypeAnnotation::AnonymousEnum => "anon_enum".to_owned(),
       CalcitTypeAnnotation::FfiResource => "ffi_res".to_owned(),
       CalcitTypeAnnotation::JsObject => "jsobj".to_owned(),
       CalcitTypeAnnotation::TypeVar(v) => {
@@ -2072,6 +2070,29 @@ impl<'a> CoreLintEnv<'a> {
     if is_any_enum_type(expected) && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some()) {
       return true;
     }
+    if let CalcitTypeAnnotation::EnumValue(expected_def) = expected
+      && is_anonymous_enum_def(expected_def)
+      && !expected_def.variants().is_empty()
+      && let Some((actual_def, actual_args)) = self.resolve_enum(actual, current_ns)
+      && !is_anonymous_enum_def(&actual_def)
+    {
+      let actual_subst = build_enum_type_var_subst(&actual_def, &actual_args);
+      if expected_def.variants().iter().all(|expected_variant| {
+        actual_def
+          .find_variant_by_name(expected_variant.tag.ref_str())
+          .is_some_and(|actual_variant| {
+            let expected_payloads = expected_variant.payload_types();
+            let actual_payloads = actual_variant.payload_types();
+            expected_payloads.len() == actual_payloads.len()
+              && expected_payloads.iter().zip(actual_payloads.iter()).all(|(exp_pt, act_pt)| {
+                let act_sub = substitute_enum_slot_ty(act_pt, &actual_subst);
+                self.is_subtype_with_assumptions(&act_sub, exp_pt, current_ns, assumed_unions)
+              })
+          })
+      }) {
+        return true;
+      }
+    }
     if is_any_fn_type(expected) && (is_any_fn_type(actual) || self.resolve_to_fn(actual, current_ns).is_some()) {
       return true;
     }
@@ -2508,11 +2529,10 @@ impl<'a> CoreLintEnv<'a> {
     let right_is_adhoc_enum = self
       .resolve_enum(&u_right, current_ns)
       .is_some_and(|(e, _)| e.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/AnonymousEnum"));
-    if (is_any_enum_type(&u_left) && (is_any_enum_type(&u_right) || self.resolve_enum(&u_right, current_ns).is_some()))
-      || (is_any_enum_type(&u_right) && self.resolve_enum(&u_left, current_ns).is_some())
-      || (left_is_adhoc_enum && right_is_adhoc_enum)
-    {
-      return Some(Arc::new(CalcitTypeAnnotation::AnonymousEnum));
+    if left_is_adhoc_enum && right_is_adhoc_enum {
+      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+        crate::calcit::internal_anonymous_enum_def(),
+      )));
     }
 
     if (is_any_fn_type(&u_left) && (is_any_fn_type(&u_right) || self.resolve_to_fn(&u_right, current_ns).is_some()))
@@ -2869,18 +2889,8 @@ fn is_any_struct_type(ty: &CalcitTypeAnnotation) -> bool {
 }
 
 fn is_any_enum_type(ty: &CalcitTypeAnnotation) -> bool {
-  ty.open_family_name() == Some("AnyEnum") || matches!(ty, CalcitTypeAnnotation::AnonymousEnum)
+  matches!(ty, CalcitTypeAnnotation::EnumValue(def) if is_anonymous_enum_def(def) && def.variants().is_empty())
 }
-
-static STATIC_ANONYMOUS_ENUM_DEF: LazyLock<Arc<CalcitEnumDef>> = LazyLock::new(|| {
-  let struct_def = CalcitStructDef::from_fields(EdnTag::new("AnonymousEnum"), vec![]);
-  let struct_val = crate::calcit::CalcitStructValue::from_values(Arc::new(struct_def), vec![]);
-  Arc::new(
-    CalcitEnumDef::from_struct(struct_val)
-      .expect("empty AnonymousEnum struct is valid")
-      .with_definition_ref(CORE_NS, "AnonymousEnum"),
-  )
-});
 
 /// `::` tuples are typed as `calcit.core/AnonymousEnum`, whose variants and payloads are open.
 fn is_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
@@ -3922,7 +3932,7 @@ fn static_type_matches_tag(env: &CoreLintEnv<'_>, ty: &Arc<CalcitTypeAnnotation>
     CalcitTypeAnnotation::Symbol => "symbol",
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn",
     CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) => "struct",
-    CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum => "enum",
+    CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) => "enum",
     _ => return None,
   };
   Some(actual_tag == expected_tag)
@@ -4780,8 +4790,7 @@ fn verify_expr_inner(
             );
           }
         }
-        let annotated_is_adhoc = env.resolve_enum(&expr.ty, ns).is_some_and(|(e, _)| is_anonymous_enum_def(&e))
-          || matches!(expr.ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum);
+        let annotated_is_adhoc = env.resolve_enum(&expr.ty, ns).is_some_and(|(e, _)| is_anonymous_enum_def(&e));
         return Some(if annotated_is_adhoc && !contains_dynamic_type(&expr.ty) {
           expr.ty.clone()
         } else {
@@ -5432,7 +5441,7 @@ fn verify_match_expr(
     is_open_enum_scrut.then(|| {
       let anon = env
         .lookup_enum_by_name("calcit.core/AnonymousEnum", ns)
-        .unwrap_or_else(|| STATIC_ANONYMOUS_ENUM_DEF.clone());
+        .unwrap_or_else(crate::calcit::internal_anonymous_enum_def);
       (anon, vec![])
     })
   }) else {
@@ -6451,9 +6460,20 @@ fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope
       }
       CalcitProc::EnumQuestion => {
         if env.resolve_enum(bound_ty, ns).is_none() && !is_any_enum_type(&unfolded_bound) {
-          let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_enum(t, ns).is_some() || is_any_enum_type(t))
-            .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::AnonymousEnum));
-          set_narrowed_local(&mut then_scope, sym, *idx, narrowed);
+          let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
+            if (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
+              || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some())
+            {
+              Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+                crate::calcit::internal_anonymous_enum_def(),
+              )))
+            } else {
+              None
+            }
+          });
+          if let Some(narrowed) = narrowed {
+            set_narrowed_local(&mut then_scope, sym, *idx, narrowed);
+          }
         }
       }
       CalcitProc::BoolQuestion => {
@@ -8620,7 +8640,21 @@ fn verify_proc_call(
       if let Some((enum_def, _)) = ctx.env.resolve_enum(&unfolded_a, ctx.ns) {
         return Some(core_option_type(Arc::new(CalcitTypeAnnotation::EnumDef(enum_def))));
       }
-      if is_any_enum_type(&unfolded_a) {
+      let is_enum_union = match unfolded_a.as_ref() {
+        CalcitTypeAnnotation::TypeRef(name, _) => {
+          ctx
+            .env
+            .resolve_union_members_flat(name.as_ref(), ctx.ns)
+            .is_some_and(|(_, members)| {
+              !members.is_empty()
+                && members
+                  .iter()
+                  .all(|m| ctx.env.resolve_enum(m, ctx.ns).is_some() || is_any_enum_type(m))
+            })
+        }
+        _ => false,
+      };
+      if is_any_enum_type(&unfolded_a) || is_enum_union {
         return Some(core_option_type(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(
           EdnTag::new("enum-def"),
         ))))));
@@ -8633,9 +8667,16 @@ fn verify_proc_call(
       );
       return None;
     }
+    CalcitProc::NativeEnum => {
+      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+        crate::calcit::internal_anonymous_enum_def(),
+      )));
+    }
     CalcitProc::NativeEnumCount => {
       let e_arg = arg_tys.first()?;
-      if !is_any_enum_type(e_arg) && ctx.env.resolve_enum(e_arg, ctx.ns).is_some().eq(&false) {
+      let trusted_core_typevar =
+        matches!(e_arg.as_ref(), CalcitTypeAnnotation::TypeVar(_)) && matches!(ctx.ns, CORE_NS | crate::calcit::CALCIT_INTERNAL_NS);
+      if !is_any_enum_type(e_arg) && !trusted_core_typevar && ctx.env.resolve_enum(e_arg, ctx.ns).is_none() {
         push_err(
           errors,
           ctx.owner,
@@ -9037,7 +9078,7 @@ fn verify_proc_call(
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
         arg_types: vec![acc_hint_ty.clone(), elem_ty.clone()],
-        return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
         fn_kind: crate::calcit::SchemaKind::Fn,
         rest_type: None,
         features: Arc::new(HashSet::new()),
@@ -10617,7 +10658,7 @@ fn instantiate_poly_fn_against(
   }
   if !mentions_any_type_var(&expected.return_type, unsolved_callee_generics)
     && (!ctx.allow_decode_dyn && !contains_dynamic_type(&expected.return_type) || ctx.allow_decode_dyn)
-    && !matches!(expected.return_type.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
+    && !is_any_enum_type(&expected.return_type)
     && !bind_generic_vars(env, &fresh_ret, &expected.return_type, &fresh_names, &mut bindings, current_ns)
   {
     return None;
@@ -11991,7 +12032,7 @@ mod tests {
       Arc::new(vec![str_ty(), str_ty()]),
     ));
     let mismatch_enum_if = TypedExpr {
-      ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
       kind: TypedExprKind::If {
         cond: Box::new(bool_lit(false)),
         then_branch: Box::new(TypedExpr {
@@ -12079,7 +12120,7 @@ mod tests {
       "test.lint",
       "bad-enum-if",
       vec![],
-      Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
       vec![mismatch_enum_if],
     );
     let errs2 = verify_typed_program(&program2).expect_err("must reject Option vs Result if branches");
@@ -13162,7 +13203,7 @@ mod tests {
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
         arg_types: vec![p0, p1],
-        return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
         fn_kind: SchemaKind::Fn,
         rest_type: None,
         features: Arc::new(HashSet::new()),
@@ -13215,7 +13256,7 @@ mod tests {
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
         arg_types: vec![num_ty(), num_ty()],
-        return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
         fn_kind: SchemaKind::Fn,
         rest_type: None,
         features: Arc::new(HashSet::new()),
@@ -13234,9 +13275,9 @@ mod tests {
           },
         ],
         rest_param: None,
-        return_ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        return_ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
         body: vec![TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+          ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
           kind: TypedExprKind::CallProc {
             proc: CalcitProc::NativeEnum,
             args: vec![
@@ -13667,7 +13708,7 @@ mod tests {
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![]),
       arg_types: vec![nullable_t.clone(), num_ty()],
-      return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
       fn_kind: SchemaKind::Fn,
       rest_type: None,
       features: Arc::new(HashSet::new()),
@@ -13688,9 +13729,9 @@ mod tests {
           },
         ],
         rest_param: None,
-        return_ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        return_ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
         body: vec![TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+          ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
           kind: TypedExprKind::CallProc {
             proc: CalcitProc::NativeEnum,
             args: vec![
@@ -13770,109 +13811,6 @@ mod tests {
       compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, Some(0), "test.lint"),
       Some(list_of_boxes)
     );
-  }
-
-  #[test]
-  fn any_enum_supports_both_match_and_native_enum_assoc() {
-    let any_enum_ty = CalcitTypeAnnotation::open_family_type("AnyEnum").expect("AnyEnum open family");
-    let fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: crate::calcit::FnOpenReasonNote(Some(crate::calcit::FnOpenReason::Reflect)),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![any_enum_ty.clone()],
-      return_type: any_enum_ty.clone(),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
-    let fn_def = TypedDef {
-      ns: Arc::from("demo"),
-      name: Arc::from("touch-enum"),
-      schema: fn_schema,
-      effects: crate::typed_ir::TypedEffects::default(),
-      kind: TypedDefKind::Function(TypedFn {
-        params: vec![TypedParam {
-          sym: Arc::from("e"),
-          idx: 0,
-          ty: any_enum_ty.clone(),
-        }],
-        rest_param: None,
-        return_ty: any_enum_ty.clone(),
-        export_kind: crate::typed_ir::TypedExportKind::Normal,
-        is_async: false,
-        body: vec![
-          TypedExpr {
-            ty: Arc::new(CalcitTypeAnnotation::Number),
-            kind: TypedExprKind::Match {
-              scrutinee: Box::new(TypedExpr {
-                ty: any_enum_ty.clone(),
-                kind: TypedExprKind::Local {
-                  sym: Arc::from("e"),
-                  idx: 0,
-                },
-                location: None,
-              }),
-              enum_def: None,
-              arms: vec![TypedMatchArm {
-                pattern: TypedMatchPattern::Wildcard,
-                body: TypedExpr {
-                  ty: Arc::new(CalcitTypeAnnotation::Number),
-                  kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
-                  location: None,
-                },
-              }],
-            },
-            location: None,
-          },
-          TypedExpr {
-            ty: any_enum_ty.clone(),
-            kind: TypedExprKind::CallProc {
-              proc: CalcitProc::NativeEnumAssoc,
-              args: vec![
-                TypedExpr {
-                  ty: any_enum_ty,
-                  kind: TypedExprKind::Local {
-                    sym: Arc::from("e"),
-                    idx: 0,
-                  },
-                  location: None,
-                },
-                TypedExpr {
-                  ty: Arc::new(CalcitTypeAnnotation::Number),
-                  kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
-                  location: None,
-                },
-                TypedExpr {
-                  ty: Arc::new(CalcitTypeAnnotation::Number),
-                  kind: TypedExprKind::Literal(TypedLiteral::Number(9.0)),
-                  location: None,
-                },
-              ],
-            },
-            location: None,
-          },
-        ],
-      }),
-    };
-    let mut modules = BTreeMap::new();
-    let mut defs = BTreeMap::new();
-    defs.insert(Arc::from("touch-enum"), fn_def);
-    modules.insert(
-      Arc::from("demo"),
-      crate::typed_ir::TypedModule {
-        namespace: Arc::from("demo"),
-        defs,
-      },
-    );
-    let prog = TypedProgram {
-      modules,
-      ..Default::default()
-    };
-    let (_, errors) = lint_typed_program(&prog);
-    assert!(errors.is_empty(), "expected AnyEnum match + &enum:assoc to pass, got {errors:?}");
   }
 
   #[test]
@@ -14202,12 +14140,15 @@ mod tests {
     );
 
     // 4. `match` on open enum with concrete mismatch (`Number` vs `String`) inside `allow_decode_dyn` must fail.
-    let scope_enum = LocalScope::from([((Arc::from("e"), 0), Arc::new(CalcitTypeAnnotation::AnonymousEnum))]);
+    let scope_enum = LocalScope::from([(
+      (Arc::from("e"), 0),
+      Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    )]);
     let bad_match_expr = TypedExpr {
       ty: dyn_ty,
       kind: TypedExprKind::Match {
         scrutinee: Box::new(TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+          ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
           kind: TypedExprKind::Local {
             sym: Arc::from("e"),
             idx: 0,

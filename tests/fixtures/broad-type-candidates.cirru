@@ -15,23 +15,23 @@
     %{} 'FileEntry
       :defs $ {}
         'Msg $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum Msg (:text String)
+          :code $ quote $ defstruct Msg (:text String)
           :examples $ []
-          :schema $ quote EnumDef
+          :schema $ quote StructDef
         'Op $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum Op (:add Number) (:reset)
+          :code $ quote $ defstruct Op (:add Number)
           :examples $ []
-          :schema $ quote EnumDef
+          :schema $ quote StructDef
         'Point $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Point (:x Number)
           :examples $ []
           :schema $ quote StructDef
         'comp-button $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defcomp comp-button (d!)
-            d! $ Op :reset
+            d! $ Op :add 0
           :examples $ []
           :schema $ quote $ Fn
-            Fn Enum $ -> Unit
+            Fn Struct $ -> Unit
             -> Unit
         'defcomp $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro defcomp (comp-name params & body)
@@ -42,20 +42,20 @@
         'dispatch! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn dispatch! (op) &unit
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Unit)
+          :schema $ quote $ Fn Struct (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             dispatch! $ Op :add 1
-            dispatch! $ Op :reset
-            mixed! $ Op :reset
+            dispatch! $ Op :add 2
+            mixed! $ Op :add 0
             mixed! $ Msg :text |a
             show-point $ %{} Point $ :x 1
-            partly-anonymous! $ Op :reset
-            partly-anonymous! $ :: :ping
+            partly-anonymous! $ Op :add 0
+            partly-anonymous! $ ?{} :ping 1
             on-click dispatch!
             on-shadowed dispatch!
             comp-button dispatch!
-            spread-op! $ Op :reset
+            spread-op! $ Op :add 0
             let
                 ops $ [] (Op :add 1)
               spread-op! & ops
@@ -65,32 +65,32 @@
         'mixed! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mixed! (op) &unit
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Unit)
+          :schema $ quote $ Fn Struct (-> Unit)
         'on-click $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-click (d!)
             d! $ Op :add 1
-            d! $ Op :reset
+            d! $ Op :add 2
             , &unit
           :examples $ []
           :schema $ quote $ Fn
-            Fn Enum $ -> Unit
+            Fn Struct $ -> Unit
             -> Unit
         'on-shadowed $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn on-shadowed (d!)
-            d! $ Op :reset
+            d! $ Op :add 0
             let
                 d! $ fn (m)
-                  hint-fn $ Fn Enum (-> Unit)
+                  hint-fn $ Fn Struct (-> Unit)
                   , &unit
               d! $ Msg :text |a
           :examples $ []
           :schema $ quote $ Fn
-            Fn Enum $ -> Unit
+            Fn Struct $ -> Unit
             -> Unit
         'partly-anonymous! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn partly-anonymous! (op) &unit
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Unit)
+          :schema $ quote $ Fn Struct (-> Unit)
         'show-point $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn show-point (p) &unit
           :examples $ []
@@ -98,10 +98,10 @@
         'spread-op! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn spread-op! (op) &unit
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Unit)
+          :schema $ quote $ Fn Struct (-> Unit)
         'unused! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn unused! (op) &unit
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Unit)
+          :schema $ quote $ Fn Struct (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns broad-type-candidates.main

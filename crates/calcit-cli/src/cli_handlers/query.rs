@@ -1715,45 +1715,61 @@ mod type_query_tests {
   }
 
   #[test]
-  fn originless_enum_methods_are_not_reported_as_strict_callable() {
+  fn originless_struct_methods_are_not_reported_as_strict_callable() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
-    let contracts =
-      runner::preprocess::static_method_contracts(&CalcitTypeAnnotation::AnonymousEnum).expect("enum methods should resolve");
+    let legacy_impl = Arc::new(calcit_core::calcit::CalcitImpl {
+      name: cirru_edn::EdnTag::new("LegacyBag"),
+      origin: None,
+      fields: Arc::new(vec![cirru_edn::EdnTag::new("custom-op")]),
+      values: Arc::new(vec![calcit_core::calcit::Calcit::Proc(
+        calcit_core::calcit::CalcitProc::NativeStructCount,
+      )]),
+    });
+    let demo_struct = Arc::new(calcit_core::calcit::CalcitStructDef {
+      name: cirru_edn::EdnTag::new("DemoStruct"),
+      fields: Arc::new(vec![cirru_edn::EdnTag::new("x")]),
+      field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+      field_defaults: Default::default(),
+      declaration_fields: None,
+      definition_ref: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![legacy_impl],
+    });
+    let any_struct_ty = CalcitTypeAnnotation::StructValue(demo_struct);
+    let contracts = runner::preprocess::static_method_contracts(&any_struct_ty).expect("struct methods should resolve");
     let status_of = |name: &str| {
       contracts
         .iter()
         .find(|(method, _)| method.name == name)
         .map(|(_, contract)| contract.clone())
-        .unwrap_or_else(|| panic!("enum method {name} should be discoverable"))
+        .unwrap_or_else(|| panic!("struct method {name} should be discoverable"))
     };
-    // Strict dispatch through `&core-enum-methods` fails with E_ORIGINLESS_METHOD_DISPATCH (#2441).
-    let assoc = status_of(".assoc");
-    assert_eq!(assoc.status, "open", "{assoc:?}");
-    let detail = assoc
+    // Strict dispatch through an originless legacy impl bag fails with E_ORIGINLESS_METHOD_DISPATCH (#2441).
+    let custom_op = status_of(".custom-op");
+    assert_eq!(custom_op.status, "open", "{custom_op:?}");
+    let detail = custom_op
       .detail
       .as_deref()
       .expect("originless method should explain the strict rejection");
     assert!(detail.contains("E_ORIGINLESS_METHOD_DISPATCH"), "{detail}");
-    assert!(detail.contains("`calcit.core/assoc`"), "{detail}");
+    assert!(detail.contains("LegacyBag"), "{detail}");
     assert_eq!(
-      runner::preprocess::static_method_contract(&CalcitTypeAnnotation::AnonymousEnum, ".assoc").status,
+      runner::preprocess::static_method_contract(&any_struct_ty, ".custom-op").status,
       "open"
     );
     // A same-named core function is only suggested when it accepts the receiver.
-    assert!(!runner::preprocess::core_function_accepts_receiver(
-      "trim",
-      &CalcitTypeAnnotation::AnonymousEnum
-    ));
+    assert!(!runner::preprocess::core_function_accepts_receiver("trim", &any_struct_ty));
     assert!(runner::preprocess::core_function_accepts_receiver(
       "trim",
       &CalcitTypeAnnotation::String
     ));
     // Nominal trait methods on the same receiver stay proven.
-    assert_eq!(status_of(".count").status, "proven");
+    assert_eq!(status_of(".debug").status, "proven");
   }
 
   #[test]
@@ -2263,10 +2279,6 @@ mod type_query_tests {
     ));
     let result_type = CalcitTypeAnnotation::TypeRef(Arc::from("test-enum.main/Result0"), Arc::new(vec![]));
     assert!(result_type.resolve_to_enum().is_some(), "source-backed Result0 should resolve");
-    assert!(
-      result_type.is_compatible_with(&CalcitTypeAnnotation::AnonymousEnum),
-      "a source-backed enum reference should satisfy enum operations"
-    );
     let person_symbol =
       code_to_calcit(&Cirru::Leaf(Arc::from("Person")), "test-struct.main", "test-struct", vec![]).expect("Person symbol should parse");
     let person_type = runner::preprocess::infer_static_type_from_expr(&person_symbol).expect("Person type should infer statically");

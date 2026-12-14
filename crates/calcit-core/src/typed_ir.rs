@@ -3560,7 +3560,7 @@ fn lower_expr_inner(
       let variant_index = enum_def.as_ref().and_then(|e| e.variants().iter().position(|v| v.tag == variant));
       let ty = match &enum_def {
         Some(def) => infer_enum_construct_type(def, &variant, &payloads),
-        None => Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        None => DYNAMIC_TYPE.clone(),
       };
       TypedExpr {
         ty,
@@ -3736,13 +3736,11 @@ fn lower_list_expr(
             && !init.ty.contains_type_var()
             && local_ty.as_ref().is_proven_for(init.ty.as_ref()))
           || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+          || matches!(local_ty.as_ref(), CalcitTypeAnnotation::EnumValue(def) if crate::calcit::is_internal_anonymous_enum_def(def))
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))
           || (is_dynamic_expr_type(&local_ty) && !is_dynamic_expr_type(&init.ty))
-          || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
-            && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
-            && !is_dynamic_expr_type(&init.ty))
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::Custom(inner) if matches!(inner.as_ref(), Calcit::Tag(t) if t.ref_str() == "struct"))
             && init.ty.resolve_to_struct().is_some()
             && !is_dynamic_expr_type(&init.ty))
@@ -5757,8 +5755,10 @@ fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<CalcitTypeAnnota
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))));
         } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
-        } else if is_closed_enum_family_member(current) && is_closed_enum_family_member(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::AnonymousEnum));
+        } else if is_adhoc_anonymous_enum_type(current) && is_adhoc_anonymous_enum_type(ty) {
+          inferred = Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+            crate::calcit::internal_anonymous_enum_def(),
+          )));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(ty) {
           inferred = Some(match ty.as_ref() {
             CalcitTypeAnnotation::Nullable(_, _) => ty.clone(),
@@ -5815,11 +5815,11 @@ fn is_closed_struct_family_member(ty: &Arc<CalcitTypeAnnotation>) -> bool {
   ty.resolve_to_struct().is_some() && !is_dynamic_expr_type(ty)
 }
 
-fn is_closed_enum_family_member(ty: &Arc<CalcitTypeAnnotation>) -> bool {
-  if matches!(ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum) {
-    return true;
-  }
-  ty.resolve_to_enum().is_some() && !is_dynamic_expr_type(ty)
+fn is_adhoc_anonymous_enum_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  matches!(
+    ty.as_ref(),
+    CalcitTypeAnnotation::EnumValue(def) if def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
+  )
 }
 
 fn resolve_struct_def_from_expr(
@@ -7745,7 +7745,7 @@ fn infer_dissoc_in_step_type_inner(
         });
     }
     match expanded.as_ref() {
-      CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::AnonymousEnum => true,
+      CalcitTypeAnnotation::Tuple(_) => true,
       CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
       CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
       _ => expanded
@@ -7907,7 +7907,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
             Some(coll.ty.clone())
           }
         }
-        CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::TypeVar(_) if rest.len() == 2 => Some(coll.ty.clone()),
+        CalcitTypeAnnotation::TypeVar(_) if rest.len() == 2 => Some(coll.ty.clone()),
         _ if rest.len() == 2 && (coll.ty.resolve_to_struct().is_some() || resolve_enum_def_from_type(&expanded).is_some()) => {
           Some(coll.ty.clone())
         }
@@ -7931,7 +7931,6 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
         CalcitTypeAnnotation::List(_)
         | CalcitTypeAnnotation::Map(_, _)
         | CalcitTypeAnnotation::Tuple(_)
-        | CalcitTypeAnnotation::AnonymousEnum
         | CalcitTypeAnnotation::TypeVar(_) => Some(coll.ty.clone()),
         _ if coll.ty.resolve_to_struct().is_some() || resolve_enum_def_from_type(&expanded).is_some() => Some(coll.ty.clone()),
         _ => None,
@@ -8534,12 +8533,12 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeEnum => Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+    NativeEnum => Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
     NativeEnumNth => infer_enum_nth_return_type(args),
     NativeEnumAssoc => args
       .first()
       .map(|a| a.ty.clone())
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def()))),
     NativeStructToMap => infer_struct_to_map_return_type(args),
     NativeStructTryToMap => core_option_type(Arc::new(CalcitTypeAnnotation::Map(
       Arc::new(CalcitTypeAnnotation::Tag),

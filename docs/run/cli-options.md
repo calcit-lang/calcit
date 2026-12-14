@@ -342,7 +342,7 @@ calcit js
 
 `--check-only` 另会在 stderr 以 `Notes:` 列出建议级诊断，例如 `W_OPEN_FAMILY`；`--keep-going` 与 `--all-defs` 的报告也包含它们。建议级诊断不是 warning，不会使检查、运行或代码生成失败，也不计入退出码；依赖项和 core 内部的调用不报告。
 旧 entry 可显式设置 `calcit config set feature-policy.js-ffi warn`（或 `allow`）与 `calcit config set feature-policy.dynamic warn`（或 `error`）分阶段迁移，并用
-`calcit config show` 核对策略。默认严格诊断也包含定位到源码的未类型化 JS FFI 检查；开启 `feature-policy.dynamic` 后还会报告未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`/`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未注解 `defref`（`W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`）。
+`calcit config show` 核对策略。默认严格诊断也包含定位到源码的未类型化 JS FFI 检查；开启 `feature-policy.dynamic` 后还会报告未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`/`AnyFn`/`AnyStruct`、`unsafe-coerce` 与未注解 `defref`（`W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`）。
 开放数据边界可以保留经过审阅的 `Dynamic`；是否能进入具体类型操作由编译器 warning/error 决定，
 不由数量预算决定。
 

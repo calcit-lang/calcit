@@ -696,7 +696,7 @@ pub(super) fn specialize_collection_fold_expected_types(
   specialized[if shortcut { 3 } else { 2 }] = Arc::new(CalcitTypeAnnotation::from_function_parts(
     callback_inputs,
     if shortcut {
-      Arc::new(CalcitTypeAnnotation::AnonymousEnum)
+      crate::calcit::DYNAMIC_TYPE.clone()
     } else {
       accumulator_type
     },
@@ -795,7 +795,7 @@ fn specialize_assoc_expected_types(
         specialized[2] = value_type.clone();
       }
     }
-    CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum => {
+    CalcitTypeAnnotation::EnumValue(_) => {
       specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
     }
     value if value.resolve_to_enum().is_some() => {
@@ -828,10 +828,8 @@ fn specialize_update_expected_types(
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
   let receiver = args.first()?;
   let mut specialized = expected_types.to_vec();
-  if matches!(
-    receiver_type,
-    CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::AnonymousEnum
-  ) || receiver_type.resolve_to_enum().is_some()
+  if matches!(receiver_type, CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::Enum(_, _))
+    || receiver_type.resolve_to_enum().is_some()
   {
     specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
     return Some(specialized);
@@ -3998,15 +3996,6 @@ mod tests {
     let set_specialized = specialize_core_expected_types(&fn_info, &set_args, &ScopeTypes::new(), &fn_info.arg_types)
       .expect("set membership should specialize");
     assert_eq!(set_specialized[1], number);
-
-    let enum_args = CalcitList::from(&[
-      make_local("result", Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
-      Calcit::Tag(EdnTag::new("bad")),
-    ]);
-    assert!(
-      specialize_core_expected_types(&fn_info, &enum_args, &ScopeTypes::new(), &fn_info.arg_types).is_none(),
-      "an open Enum can carry a custom key contract"
-    );
   }
 
   #[test]
@@ -4078,8 +4067,15 @@ mod tests {
       "Option<Struct> is an Enum wrapper and must be narrowed before Struct association"
     );
 
+    let result_enum_def = Arc::new(
+      crate::calcit::CalcitEnumDef::from_struct(crate::calcit::CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok")])),
+        vec![Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("number")] as &[Calcit])))],
+      ))
+      .expect("build Result enum"),
+    );
     let enum_args = CalcitList::from(&[
-      make_local("result", Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+      make_local("result", Arc::new(CalcitTypeAnnotation::EnumValue(result_enum_def))),
       Calcit::Tag(EdnTag::new("bad")),
       Calcit::Number(0.0),
     ]);

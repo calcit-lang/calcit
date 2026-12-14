@@ -45,7 +45,13 @@ related:
 - **禁止函数体或局部表达式内的非顶层名义类型声明**（预处理直接报 `E_LOCAL_NOMINAL_FORBIDDEN`）：
   - 不再允许在 `defn`、`fn`、`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`。
   - **迁移方式**：将局部 `defstruct` / `defenum` / `defunion` 提升到命名空间顶层，并将 trait 实现声明为顶层 `defimpl` 配合 `(:impls ...)`。
-  - **不新增内置自动改写说明**：按照收敛准则，选择具体 `RefSafe` 负载类型、宿主边界或顶层名义定义名称属于业务与架构决策，不新增逐个场景的内置 `calcit fix` 规则；请先运行 `calcit <snapshot> --check-only --all-defs` 定位所有报错点，再通过 `calcit edit` / `calcit tree` 事务完成迁移并复检。
+- **移除 `AnyEnum` 与裸 `Enum`（`CalcitTypeAnnotation::AnonymousEnum`）类型注解及 `:where (T AnyEnum)` 族约束**（类型解析与 schema 校验直接报 `E_REMOVED_ANONYMOUS_ENUM`）：
+  - 类型系统不再提供开放匿名枚举类型 `AnyEnum` / 裸 `Enum` / `:enum` / `:tuple`；核心内部运行时低层构造 `::` 仅保留给 `calcit.core` 内部实现与目标参数静态声明为具名 `defenum` 时的自动名义化，不再暴露为公共类型家族。
+  - **迁移方式**：
+    - 具名枚举值与变体合同统一改用顶层 `defenum`、`defunion`、`Option<T>` 或 `Result<T, E>`；
+    - 需要对多种枚举统一操作的泛型函数，改用 `:generics T` 配合具体 trait `:where` 约束（如 `Countable`、`ContainsIndex`、`Eq`、`Debug`）；
+    - 确需跨任意枚举做底层反射的内部边界，改用显式 `(:open :reflect)` 配合 `Dynamic`。
+  - **不新增内置自动改写说明**：按照收敛准则，选择具体 `RefSafe` 负载类型、宿主边界、顶层名义定义名称或 trait 约束属于业务与架构决策，不新增逐个场景的内置 `calcit fix` 规则；请先运行 `calcit <snapshot> --check-only --all-defs` 定位所有报错点，再通过 `calcit edit` / `calcit tree` 事务完成迁移并复检。
 
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
@@ -1819,7 +1825,7 @@ Enum 定义。已知类型不符的接收者（例如声明为 `List<String>` �
 `W_PROC_ARG_TYPE_MISMATCH`，不再等到运行时失败。Enum 值、名义 Enum 值（如 `Option`、`Result`）
 与动态 prototype 的用法不变。
 
-```cirru
+```text
 let
     good $ fn (xs)
       hint-fn $ Fn Enum (-> Tag)

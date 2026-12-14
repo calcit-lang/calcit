@@ -505,13 +505,13 @@
         'ContainsProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ContainsProbe ContainsProbeOps
             .contains? $ fn (self key)
-              hint-fn $ Fn AnyEnum Number $ -> Number
+              hint-fn $ Fn ContainsProbe Number $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
         'ContainsProbeOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait ContainsProbeOps
-            .contains? $ Fn AnyEnum Number $ -> Number
+            .contains? $ Fn Self Number $ -> Number
           :examples $ []
           :schema $ quote Trait
         'ContainsTraitA $ %{} 'CodeEntry (:doc |)
@@ -579,19 +579,11 @@
                 call-struct-count $ fn (x)
                   hint-fn $ Fn AnyStruct $ -> Number
                   .count x
-                call-enum-contains $ fn (x)
-                  hint-fn $ Fn AnyEnum $ -> Bool
-                  .contains? x 0
                 struct-err $ try
                   do (call-struct-count struct-val) |no-error
                   fn (msg) msg
-                enum-err $ try
-                  do (call-enum-contains enum-val) |no-error
-                  fn (msg) msg
               assert= true $ includes? struct-err "|ambiguous method"
               assert= true $ includes? struct-err |&trait-call
-              assert= true $ includes? enum-err "|ambiguous method"
-              assert= true $ includes? enum-err |&trait-call
               assert= 11 $ &trait-call CountTraitA :count struct-val
               assert= 22 $ &trait-call CountTraitB :count struct-val
               assert= false $ &trait-call ContainsTraitA :contains? enum-val 0
@@ -636,13 +628,13 @@
         'EmptyProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl EmptyProbe EmptyProbeOps
             .empty? $ fn (self)
-              hint-fn $ Fn AnyEnum $ -> Number
+              hint-fn $ Fn EmptyProbe $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
         'EmptyProbeOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait EmptyProbeOps
-            .empty? $ Fn AnyEnum $ -> Number
+            .empty? $ Fn Self $ -> Number
           :examples $ []
           :schema $ quote Trait
         'EmptyStructProbe $ %{} 'CodeEntry (:doc |)
@@ -707,13 +699,13 @@
         'IncludesProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl IncludesProbe IncludesProbeOps
             .includes? $ fn (self key)
-              hint-fn $ Fn AnyEnum Number $ -> Number
+              hint-fn $ Fn IncludesProbe Number $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
         'IncludesProbeOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait IncludesProbeOps
-            .includes? $ Fn AnyEnum Number $ -> Number
+            .includes? $ Fn Self Number $ -> Number
           :examples $ []
           :schema $ quote Trait
         'Labeled $ %{} 'CodeEntry (:doc "|Parent trait required by Greeting")
@@ -885,13 +877,13 @@
         'ReviewContainsImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ReviewContains ReviewContainsOps
             .contains? $ fn (self key)
-              hint-fn $ Fn AnyEnum Number $ -> Bool
+              hint-fn $ Fn ReviewContains Number $ -> Bool
               , false
           :examples $ []
           :schema $ quote Impl
         'ReviewContainsOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait ReviewContainsOps
-            .contains? $ Fn AnyEnum Number $ -> Bool
+            .contains? $ Fn Self Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'SelfFilter $ %{} 'CodeEntry (:doc |)
@@ -1033,7 +1025,7 @@
         'explicit-core-contains? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-core-contains? (value key) (&trait-call Contains :contains? value key)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Number (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T Contains))
         'explicit-rest-sum $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers & items)
           :examples $ []
@@ -1077,13 +1069,13 @@
                     initial-result $ &init-builtin-impls!
                     repeated-result $ &init-builtin-impls!
                     enum-empty? $ fn (value)
-                      hint-fn $ Fn AnyEnum $ -> Bool
+                      hint-fn $ Fn JsonValue (-> Bool)
                       empty? value
                   assert= &unit initial-result
                   assert= &unit repeated-result
                   assert= :unit $ &type-of initial-result
                   assert= :unit $ &type-of repeated-result
-                  assert= false $ enum-empty? None
+                  assert= false $ enum-empty? (JsonValue :null)
                   assert= 3 $ count $ [] 1 2 3
                 , &unit
             :tags $ #{} :builtin-init-unit :unit
@@ -1283,7 +1275,7 @@
                 m $ {} $ :a 1
                 s $ #{} 1 2
                 text |abc
-                enum_value $ :: :demo 1
+                enum_value $ Some 1
                 struct_value $ Person0 :name |A
               assert= 3 $ count-with-trait xs
               assert= 1 $ count-with-trait m
@@ -1332,7 +1324,7 @@
             %{} 'TestEntry (:name |contains-rejects-non-bool-and-open-key)
               :code $ quote $ let
                   has-open-index $ fn (value key)
-                    hint-fn $ Fn AnyEnum Dynamic $ -> Bool
+                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
                     contains? value key
                   from-open $ fn (value key)
                     hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
@@ -1366,14 +1358,14 @@
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-keeps-open-enum-impl)
               :code $ quote $ let
-                  via-method $ fn (value)
-                    hint-fn $ Fn AnyEnum $ -> Bool
-                    .contains? value 0
+                  via-explicit $ fn (value)
+                    hint-fn $ Fn ReviewContains $ -> Bool
+                    &trait-call ReviewContainsOps :contains? value 0
                   via-public $ fn (value)
-                    hint-fn $ Fn AnyEnum $ -> Bool
+                    hint-fn $ Fn ReviewContains $ -> Bool
                     contains? value 0
                 assert= false $ &trait-call ReviewContainsOps :contains? (ReviewContains :item 1) 0
-                assert= false $ via-method $ ReviewContains :item 1
+                assert= false $ via-explicit $ ReviewContains :item 1
                 assert= false $ via-public $ ReviewContains :item 1
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |struct-empty-and-count-share-semantics)

@@ -601,7 +601,6 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::EnumValue(_)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::EnumDef(_)
-    | CalcitTypeAnnotation::AnonymousEnum
     | CalcitTypeAnnotation::Fn(_)
     | CalcitTypeAnnotation::DynFn
     | CalcitTypeAnnotation::Method

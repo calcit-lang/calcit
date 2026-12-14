@@ -1883,6 +1883,9 @@ impl CalcitTypeAnnotation {
         CalcitTypeAnnotation::TypeRef(name, _) if strict_named_refs || name.contains('/') => {
           return Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args)));
         }
+        _ if args.is_empty() && !matches!(base.as_ref(), CalcitTypeAnnotation::Dynamic) => {
+          return base;
+        }
         _ => {}
       }
     }

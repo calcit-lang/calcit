@@ -26,7 +26,7 @@ Calcit 不采用类继承，而是按**集合是否封闭**与**编译期是否�
 | **有限固定变体集合** | `defenum` / `defunion` + `match` | `match state ((:paid n) ...) ...` | 编译期穷尽检查，三端零虚表 |
 | **同构泛型能力复用** | `:generics` + `:where` Trait 约束 | `Fn (List T) (-> String) (:generics T) (:where (T Debug))` | 静态解析与单态化，三端通用 |
 | **开放异构组件列表** | 对象安全 `(Dyn Trait)` + `dyn:box` | `List (Dyn ToString)` | Native/JS vtable；WASM 闭集 `BrTable` |
-| **反射族辅助函数** | 族约束 `AnyEnum` / `AnyStruct` | `Fn T (-> T) (:generics T) (:where (T AnyEnum))` | 保留调用方具体名义类型 |
+| **反射族辅助函数** | 族约束 `AnyStruct` | `Fn T (-> T) (:generics T) (:where (T AnyStruct))` | 保留调用方具体名义类型 |
 
 ## 2. 泛型 `:where` 约束保留输入输出关系
 

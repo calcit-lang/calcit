@@ -1317,7 +1317,6 @@ pub(super) fn inferred_helper_contract_is_closed(schema: &Arc<CalcitTypeAnnotati
         | CalcitTypeAnnotation::DynFn
         | CalcitTypeAnnotation::TypeVar(_)
         | CalcitTypeAnnotation::TypeSlot(_)
-        | CalcitTypeAnnotation::AnonymousEnum
         | CalcitTypeAnnotation::Custom(_)
     )
     .then_some(())

@@ -42,7 +42,7 @@ impl CalcitTypeAnnotation {
         }
         match &enum_value.sum_type {
           Some(enum_def) => Self::EnumValue(enum_def.clone()),
-          None => Self::AnonymousEnum,
+          None => Self::Dynamic,
         }
       }
       Calcit::Fn { info, .. } => Self::from_calcit_fn(info),
@@ -382,7 +382,6 @@ impl CalcitTypeAnnotation {
       Self::Tag => Edn::Symbol(Arc::from("Tag")),
       Self::DynFn => Edn::Symbol(Arc::from("Fn")),
       Self::Method => Edn::Symbol(Arc::from("Method")),
-      Self::AnonymousEnum => Edn::Symbol(Arc::from("Enum")),
       Self::Buffer => Edn::Symbol(Arc::from("Buffer")),
       Self::BufList => Edn::Symbol(Arc::from("BufList")),
       Self::CirruQuote => Edn::Symbol(Arc::from("CirruQuote")),
@@ -677,7 +676,6 @@ impl CalcitTypeAnnotation {
       Self::CirruQuote => 12,
       Self::StructValue(_) => 13,
       Self::EnumValue(_) => 14,
-      Self::AnonymousEnum => 15,
       Self::Fn(_) => 16,
       Self::Set(_) => 17,
       Self::Variadic(_) => 18,

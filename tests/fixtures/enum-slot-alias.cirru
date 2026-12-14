@@ -18,28 +18,32 @@
           :code $ quote $ def InferredOp app.ops/Representative
           :examples $ []
         'Op $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Op (:: :sample)
+          :code $ quote $ defstruct Op (:kind Tag)
           :examples $ []
-          :schema $ quote AnyEnum
+          :schema $ quote StructDef
+        'Sample $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def Sample $ Op :kind :sample
+          :examples $ []
+          :schema $ quote AnyStruct
         'accept $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn accept (f)
-            f $ :: :sample
+            f $ Op :kind :sample
           :examples $ []
           :schema $ quote $ Fn
             Fn *dispatch-op $ -> Unit
             -> Unit
         'callback $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn callback (op)
-            assert= (:: :sample) op
+            assert= (Op :kind :sample) op
           :examples $ []
-          :schema $ quote $ Fn AnyEnum (-> Unit) (:open :reflect)
+          :schema $ quote $ Fn AnyStruct (-> Unit) (:open :reflect)
         'forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward (op) (callback op)
           :examples $ []
           :schema $ quote $ Fn *dispatch-op (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () (accept callback)
-            forward $ :: :sample
+            forward $ Op :kind :sample
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ []
@@ -48,14 +52,16 @@
               :tags $ #{} :type-slot :unit
             %{} 'TestEntry (:name |slot-callback-forwards-to-enum)
               :code $ quote $ assert= &unit
-                forward $ :: :sample
+                forward $ Op :kind :sample
               :tags $ #{} :type-slot :unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)
     'app.ops $ %{} 'FileEntry
       :defs $ {} $ 'Representative
         %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Representative (:: :sample)
+          :code $ quote $ def Representative $ app.main/Op :kind :sample
           :examples $ []
       :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.ops
+          :require $ app.main :as app.main
         :code $ quote $ ns app.ops

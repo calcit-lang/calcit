@@ -1648,7 +1648,7 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :io)
+            hint-fn $ Fn (-> Unit) (:features :io) (:open :decode)
             let
                 nom $ if false (:: :some 42) (Some 42)
                 anon $ if true (:: :some 42) (Some 42)
@@ -1663,7 +1663,7 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
                 , |: (to-string (&set:count s))
                 , |: hit
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :decode)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.enum-hash
 "#;

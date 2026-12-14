@@ -955,10 +955,8 @@ fn register_edn_formatter_for_type(
   plan.uses_sb = true;
   let norm = unwrap_schema_alias(ty.as_ref()).unwrap_or_else(|| ty.clone());
   registry.collect_type(norm.as_ref());
-  if matches!(
-    norm.as_ref(),
-    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) | CalcitTypeAnnotation::AnonymousEnum
-  ) || matches!(norm.as_ref(), CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
+  if matches!(norm.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
+    || matches!(norm.as_ref(), CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
   {
     plan.uses_edn_number_format = true;
   }
@@ -3470,7 +3468,6 @@ fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::StructValue(_)
       | CalcitTypeAnnotation::Enum(_, _)
       | CalcitTypeAnnotation::EnumValue(_)
-      | CalcitTypeAnnotation::AnonymousEnum
       | CalcitTypeAnnotation::TypeRef(_, _)
       | CalcitTypeAnnotation::Nullable(_, _)
       | CalcitTypeAnnotation::Any
@@ -7447,8 +7444,7 @@ fn build_fn_edn_formatter(
         f.instruction(&Instruction::I32Const(b')' as i32));
         f.instruction(&Instruction::Call(plan.fn_sb_push_u8));
         f.instruction(&Instruction::End);
-      } else if matches!(ty, CalcitTypeAnnotation::AnonymousEnum)
-        || matches!(ty, CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
+      } else if matches!(ty, CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
       {
         // Format `DESC_ANON_ENUM` as `(%:: _ <head> <p0> ...)` matching native `str`.
         // Reallocate function with local scratch slots for loop + payload decoding.

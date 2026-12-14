@@ -870,6 +870,12 @@ fn parse_loaded_schema_annotation(value: &Edn, owner: &str) -> Result<Arc<Calcit
       "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias in `{hit}`; write `Dynamic` (or a concrete type / `:generics` type variable) instead."
     ));
   }
+  if let Some(spelling) = find_removed_anonymous_enum_in_schema_edn(value) {
+    return Err(format!(
+      "{owner}: {}",
+      crate::calcit::type_expr::removed_anonymous_enum_message(&spelling)
+    ));
+  }
   if let Some(is_ref) = find_removed_open_cache_in_schema_edn(value) {
     let message = if is_ref {
       crate::calcit::type_expr::removed_open_cache_ref_message()
@@ -882,6 +888,51 @@ fn parse_loaded_schema_annotation(value: &Edn, owner: &str) -> Result<Arc<Calcit
   match crate::calcit::decode_boundary_shape_error(&annotation) {
     Some(reason) => Err(format!("[E_DECODE_BOUNDARY_SHAPE] {owner}: {reason}")),
     None => Ok(annotation),
+  }
+}
+
+/// Returns the offending spelling if a loaded schema EDN uses retired `AnyEnum` / bare `Enum` / `:enum` / `:tuple`.
+fn find_removed_anonymous_enum_in_schema_edn(value: &Edn) -> Option<String> {
+  match value {
+    Edn::Symbol(sym) if matches!(sym.as_ref(), "AnyEnum" | "Enum") => Some(sym.to_string()),
+    Edn::Tag(tag) if matches!(tag.ref_str(), "enum" | "tuple") => Some(format!(":{}", tag.ref_str())),
+    Edn::Quote(code) => find_removed_anonymous_enum_in_cirru(code),
+    Edn::List(items) => items.0.iter().find_map(find_removed_anonymous_enum_in_schema_edn),
+    Edn::Set(items) => items.0.iter().find_map(find_removed_anonymous_enum_in_schema_edn),
+    Edn::Enum(enum_value) => {
+      if enum_value.type_name.is_none() && matches!(enum_value.variant.as_ref(), "AnyEnum" | "Enum" | "enum" | "tuple") {
+        Some(enum_value.variant.to_string())
+      } else {
+        enum_value.extra.iter().find_map(find_removed_anonymous_enum_in_schema_edn)
+      }
+    }
+    Edn::Map(map) => map.0.iter().find_map(|(key, val)| {
+      if matches!(key, Edn::Tag(tag) if matches!(tag.ref_str(), "features" | "kind" | "open")) {
+        None
+      } else {
+        find_removed_anonymous_enum_in_schema_edn(val)
+      }
+    }),
+    _ => None,
+  }
+}
+
+fn find_removed_anonymous_enum_in_cirru(node: &Cirru) -> Option<String> {
+  match node {
+    Cirru::Leaf(s) => {
+      let bare = s.trim_start_matches('\'');
+      if matches!(bare, "AnyEnum" | "Enum" | ":enum" | ":tuple") {
+        Some(bare.to_owned())
+      } else {
+        None
+      }
+    }
+    Cirru::List(items) => {
+      if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), ":features" | ":kind" | ":open")) {
+        return None;
+      }
+      items.iter().find_map(find_removed_anonymous_enum_in_cirru)
+    }
   }
 }
 

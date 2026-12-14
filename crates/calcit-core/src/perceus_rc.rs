@@ -86,7 +86,6 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Set(_)
     | CalcitTypeAnnotation::StructValue(_)
     | CalcitTypeAnnotation::EnumValue(_)
-    | CalcitTypeAnnotation::AnonymousEnum
     | CalcitTypeAnnotation::DynFn
     | CalcitTypeAnnotation::Fn(_)
     | CalcitTypeAnnotation::Macro(_)

@@ -2523,10 +2523,8 @@ impl<'a> MonoState<'a> {
     let mut concrete_param_tys: Vec<Arc<CalcitTypeAnnotation>> = Vec::with_capacity(tmpl_fn.params.len());
     for (p, a_ty) in tmpl_fn.params.iter().zip(arg_tys.iter()) {
       let sub = sub_mono_ty(&p.ty, &bindings);
-      let chosen = if matches!(
-        sub.as_ref(),
-        CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-      ) && !matches!(a_ty.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
+      let chosen = if matches!(sub.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_))
+        && !matches!(a_ty.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
       {
         a_ty.clone()
       } else {
@@ -2639,10 +2637,7 @@ impl<'a> MonoState<'a> {
         if let Some(stack) = local_env.get(&(*idx, sym.clone()))
           && let Some(top) = stack.last()
         {
-          if matches!(
-            expr.ty.as_ref(),
-            CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-          ) {
+          if matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) {
             expr.ty = top.clone();
           } else {
             expr.ty = merge_type_evidence(&expr.ty, top);
@@ -2753,10 +2748,7 @@ impl<'a> MonoState<'a> {
         } else {
           self.rewrite_expr(init, bindings, local_env, self_owner);
           let sub_b = sub_mono_ty(&binding.ty, bindings);
-          binding.ty = if matches!(
-            sub_b.as_ref(),
-            CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-          ) {
+          binding.ty = if matches!(sub_b.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) {
             init.ty.clone()
           } else {
             merge_type_evidence(&sub_b, &init.ty)
@@ -3045,10 +3037,7 @@ impl<'a> MonoState<'a> {
           let mut pushed = Vec::new();
           for (p, a) in lfn.params.iter_mut().zip(args.iter()) {
             let sub_p = sub_mono_ty(&p.ty, active_bindings);
-            p.ty = if matches!(
-              sub_p.as_ref(),
-              CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-            ) {
+            p.ty = if matches!(sub_p.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) {
               a.ty.clone()
             } else {
               merge_type_evidence(&sub_p, &a.ty)
@@ -3272,10 +3261,7 @@ impl<'a> MonoState<'a> {
     let mut pushed = Vec::new();
     for (p, a_ty) in tmpl_lfn.params.iter_mut().zip(expected_arg_tys.iter()) {
       let sub_p = sub_mono_ty(&p.ty, &inner_bindings);
-      p.ty = if matches!(
-        sub_p.as_ref(),
-        CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-      ) {
+      p.ty = if matches!(sub_p.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) {
         a_ty.clone()
       } else {
         merge_type_evidence(&sub_p, a_ty)
@@ -6983,9 +6969,6 @@ pub(crate) struct TypeRegistry {
 }
 
 fn is_anonymous_enum_type_or_def(enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> bool {
-  if matches!(ty, CalcitTypeAnnotation::AnonymousEnum) {
-    return true;
-  }
   if let Some(d) = enum_def
     && d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
   {
@@ -23290,6 +23273,10 @@ impl<'a> FnCodegen<'a> {
           }
           self.emit(Instruction::I32Const(0));
           Ok(())
+        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::Unreachable);
+          Ok(())
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
@@ -25093,20 +25080,6 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(val_local));
         self.emit(Instruction::Call(FN_RC_DROP));
         let (addr, len) = self.registry.lookup_string(b"(&any-box)");
-        let out = self.alloc_local(ValType::I32);
-        self.emit(Instruction::I32Const(addr));
-        self.emit(Instruction::I32Const(len));
-        self.emit(Instruction::Call(FN_STR_FROM_RODATA));
-        self.emit(Instruction::LocalSet(out));
-        Ok(out)
-      }
-      CalcitTypeAnnotation::AnonymousEnum => {
-        if allow_nil_and_unit && let Some(out) = crate::perceus_codecs::try_emit_local_compound_to_str(self, val_local, ty)? {
-          return Ok(out);
-        }
-        self.emit(Instruction::LocalGet(val_local));
-        self.emit(Instruction::Call(FN_RC_DROP));
-        let (addr, len) = self.registry.lookup_string(b"");
         let out = self.alloc_local(ValType::I32);
         self.emit(Instruction::I32Const(addr));
         self.emit(Instruction::I32Const(len));
@@ -29168,7 +29141,7 @@ impl<'a> FnCodegen<'a> {
         CalcitTypeAnnotation::Tag => Some(4),
         CalcitTypeAnnotation::String => Some(5),
         CalcitTypeAnnotation::Ref(_, _) => Some(6),
-        CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum => Some(7),
+        CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) => Some(7),
         CalcitTypeAnnotation::Buffer => Some(8),
         CalcitTypeAnnotation::BufList => Some(9),
         CalcitTypeAnnotation::List(_) => Some(10),

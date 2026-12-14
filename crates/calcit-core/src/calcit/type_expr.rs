@@ -243,6 +243,9 @@ fn describe(node: &Cirru) -> String {
 }
 
 fn desugar_leaf(name: &str) -> Result<Cirru, String> {
+  if matches!(name, "AnyEnum" | "Enum" | ":enum" | ":tuple") {
+    return Err(removed_anonymous_enum_message(name));
+  }
   if name == "Never" {
     return Ok(Cirru::leaf(":never"));
   }
@@ -294,6 +297,15 @@ fn builtin_constructor_arity(head: &str) -> Option<usize> {
     "Map" | "Result" => Some(2),
     _ => None,
   }
+}
+
+/// Diagnostic code for the retired `AnyEnum` / anonymous enum type (removed in 0.63.0).
+pub const REMOVED_ANONYMOUS_ENUM_ERROR: &str = "E_REMOVED_ANONYMOUS_ENUM";
+
+pub fn removed_anonymous_enum_message(spelling: &str) -> String {
+  format!(
+    "[{REMOVED_ANONYMOUS_ENUM_ERROR}] `{spelling}` (anonymous enum type) was removed in 0.63.0; use a concrete nominal `defenum` / `defunion` / `Option` / `Result`, a `:generics` type parameter with trait `:where` bounds, or `Dynamic` inside an explicit `(:open ...)` boundary"
+  )
 }
 
 /// Diagnostic code for the retired `(:open :cache)` open-boundary reason (removed in 0.63.0).
@@ -377,6 +389,7 @@ fn desugar_type(node: &Cirru, scope: &[String]) -> Result<Cirru, String> {
         "Fn" => desugar_fn(&items[1..], scope, Kind::Fn),
         "Macro" => desugar_fn(&items[1..], scope, Kind::Macro),
         "Ref" => desugar_ref(&items[1..], scope),
+        "AnyEnum" | "Enum" | ":enum" | ":tuple" => Err(removed_anonymous_enum_message(head)),
         _ if is_type_name(head) => {
           if items.len() == 1 {
             return Err(format!(
@@ -520,6 +533,9 @@ fn desugar_fn_inner(items: &[Cirru], outer_scope: &[String], kind: Kind, is_case
           let mut traits = vec![];
           for t in &xs[1..] {
             match t {
+              Cirru::Leaf(name) if matches!(name.as_ref(), "AnyEnum" | "Enum" | ":enum" | ":tuple") => {
+                return Err(removed_anonymous_enum_message(name));
+              }
               Cirru::Leaf(name) if is_type_name(name) => traits.push(name.to_string()),
               Cirru::List(_) => {
                 return Err(format!(
@@ -1138,15 +1154,28 @@ mod tests {
 
   #[test]
   fn open_reason_round_trips_through_compact_syntax() {
-    let compact = parse_one("Fn AnyEnum (-> String) (:open :reflect)");
+    let compact = parse_one("Fn AnyStruct (-> String) (:open :reflect)");
     let desugared = desugar_type_expr(&compact).expect("desugar");
     let edn = crate::snapshot::schema_cirru_to_edn(desugared);
     let Edn::Enum(_) = &edn else {
       panic!("expected a Fn enum value: {edn}")
     };
     assert_eq!(print_type_compact(&edn).expect("print"), compact);
-    assert!(desugar_type_expr(&parse_one("Fn AnyEnum (-> String) (:open :other)")).is_err());
-    assert!(desugar_type_expr(&parse_one("Fn AnyEnum (-> String) (:open :reflect) (:open :host)")).is_err());
+    assert!(desugar_type_expr(&parse_one("Fn AnyStruct (-> String) (:open :other)")).is_err());
+    assert!(desugar_type_expr(&parse_one("Fn AnyStruct (-> String) (:open :reflect) (:open :host)")).is_err());
+  }
+
+  #[test]
+  fn retired_any_enum_and_bare_enum_report_removed_error() {
+    for src in [
+      "AnyEnum",
+      "Enum",
+      "Fn AnyEnum (-> String) (:open :reflect)",
+      "Fn T (-> T) (:generics T) (:where (T AnyEnum))",
+    ] {
+      let err = desugar_type_expr(&parse_one(src)).expect_err(&format!("{src} should be rejected"));
+      assert!(err.contains(REMOVED_ANONYMOUS_ENUM_ERROR), "{src}: {err}");
+    }
   }
 
   #[test]

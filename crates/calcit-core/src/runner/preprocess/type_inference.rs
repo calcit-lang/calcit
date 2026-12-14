@@ -1929,8 +1929,7 @@ pub(super) fn fully_typed_literal_lookup_path(
       | CalcitTypeAnnotation::List(_)
       | CalcitTypeAnnotation::Tuple(_)
       | CalcitTypeAnnotation::Enum(..)
-      | CalcitTypeAnnotation::EnumValue(_)
-      | CalcitTypeAnnotation::AnonymousEnum => Some(Arc::new(CalcitTypeAnnotation::Number)),
+      | CalcitTypeAnnotation::EnumValue(_) => Some(Arc::new(CalcitTypeAnnotation::Number)),
       other if other.resolve_to_enum().is_some() => Some(Arc::new(CalcitTypeAnnotation::Number)),
       _ => None,
     };
@@ -1978,7 +1977,7 @@ fn infer_lookup_payload_type_from_type(
     CalcitTypeAnnotation::List(element_type) => Some(element_type.clone()),
     CalcitTypeAnnotation::Map(_, value_type) => Some(value_type.clone()),
     CalcitTypeAnnotation::String => Some(tag_annotation("string")),
-    CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum => Some(calcit::DYNAMIC_TYPE.clone()),
+    CalcitTypeAnnotation::EnumValue(_) => Some(calcit::DYNAMIC_TYPE.clone()),
     CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::TypeRef(_, _) => {
       if let Some(field_name) = key_arg.and_then(extract_field_name)
         && let Some(field_type) = resolve_struct_field_type(base_type, field_name)
@@ -2213,7 +2212,7 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
     )))),
     Calcit::Enum(enum_value) => match &enum_value.sum_type {
       Some(enum_def) => Some(Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone()))),
-      None => Some(Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+      None => Some(calcit::DYNAMIC_TYPE.clone()),
     },
     Calcit::Struct(struct_value) => Some(infer_struct_value_annotation(struct_value, scope_types)),
     Calcit::StructDef(struct_def) => Some(Arc::new(CalcitTypeAnnotation::StructDef(struct_def.to_owned()))),
@@ -4083,7 +4082,7 @@ fn infer_proc_call_return_type(proc: &CalcitProc, xs: &CalcitList, scope_types: 
   }
   if matches!(proc, CalcitProc::NativeEnumDefinition)
     && let Some(receiver) = xs.get(1).and_then(|value| resolve_type_value(value, scope_types))
-    && receiver.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
+    && !matches!(receiver.as_ref(), CalcitTypeAnnotation::Nullable(..))
     && let Some(definition) = receiver.resolve_to_enum()
   {
     // A proven nominal value always carries its definition, so the payload is
@@ -4692,10 +4691,6 @@ fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_ty
           inferred = Some(enum_def_family);
         } else if current.as_ref().is_proven_for(&struct_family) && next.as_ref().is_proven_for(&struct_family) {
           inferred = Some(struct_family);
-        } else if current.as_ref().is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
-          && next.as_ref().is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
-        {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::AnonymousEnum));
         } else {
           return calcit::DYNAMIC_TYPE.clone();
         }
@@ -5054,10 +5049,7 @@ fn infer_shortcut_fold_return(xs: &CalcitList, scope_types: &ScopeTypes) -> Opti
     return None;
   }
   bind_pattern_scope(body.get(2)?, &mut reducer_scope);
-  let signature = Arc::new(CalcitTypeAnnotation::from_function_parts(
-    arg_types,
-    Arc::new(CalcitTypeAnnotation::AnonymousEnum),
-  ));
+  let signature = Arc::new(CalcitTypeAnnotation::from_function_parts(arg_types, calcit::DYNAMIC_TYPE.clone()));
   if !proven(&signature, expected.get(3)?) {
     return None;
   }
@@ -7336,7 +7328,7 @@ mod tests {
     ));
     for open in [
       Arc::new(CalcitTypeAnnotation::Nullable(nominal, NullableOrigin::Inferred)),
-      Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      calcit::DYNAMIC_TYPE.clone(),
     ] {
       let expression = proc_call(CalcitProc::NativeEnumDefinition, vec![local("value", open)]);
       assert!(

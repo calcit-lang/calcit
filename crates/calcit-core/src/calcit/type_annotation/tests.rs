@@ -806,8 +806,9 @@ fn nominal_reference_capability_proofs_preserve_origin_and_direction() {
   let contains_index = CalcitTrait::new_reference("calcit.core/ContainsIndex");
   assert!(instance.satisfies_trait_bound(&contains_field));
   assert!(!instance.satisfies_trait_bound(&contains_index));
-  assert!(CalcitTypeAnnotation::AnonymousEnum.satisfies_trait_bound(&contains_index));
-  assert!(!CalcitTypeAnnotation::AnonymousEnum.satisfies_trait_bound(&contains_field));
+  let enum_instance = CalcitTypeAnnotation::EnumValue(generic_result_enum());
+  assert!(enum_instance.satisfies_trait_bound(&contains_index));
+  assert!(!enum_instance.satisfies_trait_bound(&contains_field));
 
   // Bound TypeSlot delegates `core_impl_list_symbol` to its bound type.
   let slot_ann = CalcitTypeAnnotation::TypeSlot(Arc::from(":slot-list"));
@@ -1480,19 +1481,10 @@ fn struct_and_enum_definitions_do_not_match_instance_types() {
   assert!(person_value.prove_with_bindings(&struct_type, &mut TypeBindings::new()).is_proven());
   assert!(!person_def.prove_with_bindings(&struct_type, &mut TypeBindings::new()).is_proven());
 
-  assert!(!result_def.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("Enum")));
   assert!(result_def.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("EnumDef")));
-  assert!(result_value.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("Enum")));
   assert!(!result_value.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("EnumDef")));
-  let enum_type = CalcitTypeAnnotation::from_tag_name("Enum");
-  assert!(result_value.prove_with_bindings(&enum_type, &mut TypeBindings::new()).is_proven());
-  assert!(!result_def.prove_with_bindings(&enum_type, &mut TypeBindings::new()).is_proven());
   let named_result_value = CalcitTypeAnnotation::Enum(result, Arc::new(vec![]));
-  assert!(
-    named_result_value
-      .prove_with_bindings(&enum_type, &mut TypeBindings::new())
-      .is_proven()
-  );
+  assert!(!named_result_value.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("EnumDef")));
 
   assert_eq!(person_def.to_brief_string(), "struct-def Person");
   assert_eq!(result_def.to_brief_string(), "enum-def Result");
@@ -2146,10 +2138,7 @@ fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
     TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeSlot)
   );
 
-  for actual in [
-    CalcitTypeAnnotation::AnonymousEnum,
-    CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))),
-  ] {
+  for actual in [CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))] {
     for expected in [
       recursive.clone(),
       CalcitTypeAnnotation::Nullable(Arc::new(recursive.clone()), NullableOrigin::Inferred),
@@ -3245,11 +3234,14 @@ fn same_bound_slot_relation_preserves_resolved_evidence() {
 fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
   clear_type_slots();
   let slot_name: Arc<str> = Arc::from("dispatch");
-  let concrete_enum = Arc::new(CalcitTypeAnnotation::Enum(generic_result_enum(), Arc::new(vec![])));
-  push_type_slot_override(slot_name.clone(), concrete_enum.clone());
+  let concrete_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+    EdnTag::new("Point"),
+    vec![EdnTag::new("x")],
+  ))));
+  push_type_slot_override(slot_name.clone(), concrete_struct.clone());
 
   let mut bindings = TypeBindings::new();
-  let anonymous = CalcitTypeAnnotation::AnonymousEnum;
+  let anonymous = CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")));
   let slot = CalcitTypeAnnotation::TypeSlot(slot_name.clone());
   let before = bindings.clone();
   assert_eq!(
@@ -3261,10 +3253,7 @@ fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
     "erased identity cannot prove a resolved nominal slot"
   );
   assert_eq!(bindings, before, "missing nominal evidence must not commit bindings");
-  assert_eq!(
-    concrete_enum.prove_with_bindings(&CalcitTypeAnnotation::AnonymousEnum, &mut bindings),
-    TypeProof::Proven
-  );
+  assert_eq!(concrete_struct.prove_with_bindings(&anonymous, &mut bindings), TypeProof::Proven);
 
   pop_type_slot_override(&slot_name);
   clear_type_slots();
@@ -3696,24 +3685,6 @@ fn conflicting_generic_siblings_roll_back_the_whole_projection() {
     TypeProof::Mismatch
   );
   assert_eq!(bindings, committed);
-}
-
-#[test]
-fn named_enum_satisfies_dynamic_enum_only_in_safe_direction() {
-  let named = CalcitTypeAnnotation::Enum(
-    generic_result_enum(),
-    Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)]),
-  );
-  let dynamic_enum = CalcitTypeAnnotation::AnonymousEnum;
-
-  assert!(named.is_compatible_with(&dynamic_enum));
-  assert!(!dynamic_enum.is_compatible_with(&named));
-
-  // A named reference must never be accepted in the reverse direction. The
-  // forward, resolvable TypeRef path is covered by the same matcher arm as
-  // the concrete enum assertion above.
-  let named_ref = CalcitTypeAnnotation::TypeRef(Arc::from("tests/Result"), Arc::new(vec![]));
-  assert!(!dynamic_enum.is_compatible_with(&named_ref));
 }
 
 #[test]
