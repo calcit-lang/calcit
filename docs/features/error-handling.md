@@ -126,6 +126,8 @@ core 中与服务端和边界解码相关的 API 已直接提供 `Result` / `Opt
 | JSON 文本解析 | `json:parse` | `Result JsonValue String`（闭合 AST，可直接 `match` 或配合 `try-decode-map-as` 收窄） |
 | 闭合 Cirru EDN 解析 / 解码 | `edn:parse`、`try-parse-cirru-edn-as text Type` | `Result EdnValue String` / `Result T String` |
 | 开放值闭合解码 | `try-decode-map-as value Type` | `Result T String` |
+| 受检 Struct 边界解包 / 更新 | `try-struct->map`、`try-struct-assoc` | `Option (Map Tag Dynamic)` / `Result S String` |
+| JS 宿主异常捕获（`:features :js-ffi`） | `try-js` | `Result T String` |
 | Cirru 源码 / 列表解析（native / JS） | `try-parse-cirru`、`try-parse-cirru-list` | `Result<..., String>` |
 | 深层容器路径读取 | `get-in value path` | `Result Dynamic PathError` |
 | 集合索引 / 环境变量 | `get`、`first`、`last`、`nth`、`get-env` | `Option T` |

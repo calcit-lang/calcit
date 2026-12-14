@@ -191,7 +191,7 @@ calcit calcit.cirru js --typed-ir --emit-path js-out/
 calcit --skip-arity-check calcit.cirru js
 ```
 
-### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir`)
+### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir` / `--strict-typed-ir`)
 
 使用 `calcit analyze typed-ir` 检查项目定义在统一 Typed Core IR 上的静态核心纯净度（是否存在 `Dynamic` 或 `Opaque` 回退），并输出 Perceus 引用计数与原地复用分析统计（`total_dups`、`total_drops`、`total_reuses`、`scalar_elided_ops` 与所有权验证结果 `verified`）：
 
@@ -203,6 +203,12 @@ calcit calcit.cirru analyze typed-ir --strict --format json
 
 - 默认输出 Markdown 兼容的人类可读报告；`--format edn` 与 `--format json` 输出语义等价的单文档结构化报告。
 - 传入 `--strict` 时，若存在任何静态核心 IR 审计发现或 Perceus 校验错误则返回非零退出码，同时仍在 stdout 输出完整报告。
+- 在 Native 检查、执行与测试中，可通过顶层开关 `--strict-typed-ir`（或环境变量 `CALCIT_NATIVE_TYPED_IR=1`）启用 Native Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题：
+
+```bash
+calcit --strict-typed-ir calcit.cirru --check-only
+CALCIT_NATIVE_TYPED_IR=1 calcit test --require-match
+```
 
 ### Dynamic Method Warnings (--warn-dyn-method)
 
@@ -360,7 +366,7 @@ programs that deliberately exercise open `Dynamic` idioms, such as Calcit's own
 the same effect for every command of a run; Calcit's own CI check-all uses it for
 its fixture programs.
 
-普通业务与库代码中残留的运行时谓词（`nil?`/`non-nil?`、`type-of` 及 `list?`/`map?` 等）默认以 `E_RUNTIME_TYPE_PREDICATE` 阻断；`--deny-migration-warnings`（或环境变量 `CALCIT_DENY_MIGRATION_WARNINGS=1`）会进一步将显式 `(:open :reflect)` / `(:open :decode)` 边界上降级保留的 `W_RUNTIME_TYPE_PREDICATE` 警告升格为阻断错误，覆盖 `--check-only`（含 `--ns` / `--incremental`）、直接运行与 `js` / `wasm` / `wasi`，用于核对已清零运行时谓词的仓库。
+普通业务与库代码中残留的运行时谓词（`nil?`/`non-nil?` 及 `list?`/`map?` 等；旧 `type-of` 与 `struct?` 已在 `0.62.0` 物理移除并报 `E_REMOVED_CORE_FUNCTION`）默认以 `E_RUNTIME_TYPE_PREDICATE` 阻断；`--deny-migration-warnings`（或环境变量 `CALCIT_DENY_MIGRATION_WARNINGS=1`）会进一步将显式 `(:open :reflect)` / `(:open :decode)` 边界上降级保留的 `W_RUNTIME_TYPE_PREDICATE` 警告升格为阻断错误，覆盖 `--check-only`（含 `--ns` / `--incremental`）、直接运行与 `js` / `wasm` / `wasi`，用于核对已清零运行时谓词的仓库。
 `calcit analyze weak-types --only legacy-migration [--summary-only] [--format edn|json]` 提供只读的静态源码盘点（汇总 `legacy-nil`、`legacy-dynamic-style` 与 `runtime-type-predicate`），`calcit fix --rule legacy-comment-nil-v1` 可安全将丢弃位置或 `Unit` 尾位置的空 `(;nil)` 自动改写为 `&unit`。
 
 ```bash
@@ -716,7 +722,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 
 `calcit wasi --world http` 生成面向 `wasi:http/proxy@0.2.12` 的 Component，只导出 `wasi:http/incoming-handler@0.2.12`。由于 `command` 默认入口是零参数 `Unit`，HTTP 项目应使用单独的 `--entry http`（或专用 HTTP Snapshot，如仓库内的 `tests/fixtures/wasi-http-proxy.cirru` 与 `tests/fixtures/wasi-http-db.cirru`），其 `:init-fn` 必须具有显式 schema `Fn HttpRequest (-> (Result HttpResponse String))`，且不能再声明额外的 `defwasm-export`。`calcit.core` 提供 `HttpMethod`、`HttpHeader`、`HttpBody`、`HttpRequest` 与 `HttpResponse` 五个名义类型；每次请求处理返回后会自动重置 Request Scratch Arena，同时保留该实例内的 `defref` 持久化状态。注意 Preview 2 组件在 `wasmtime serve` 下的默认实例复用上限为 `--max-instance-reuse-count 1`（每次请求新建实例），如需在单实例内跨请求保留 `defref` 状态应显式提高上限（例如 `--max-instance-reuse-count 128`），且 `defref` 状态仅在被复用的单个实例内持久、不会跨实例共享。请求体直接按块写入请求缓冲区并以 UTF-8 合法性映射为 `HttpBody :text` 或 `:bytes`，`Result :err` 会写回 `500` 纯文本响应，`println` / `echo` / `eprintln` 会在可达时经 WASI `0.2.12` stdout/stderr 流记录日志；`unix-time-ms`、`monotonic-time-ms` 与 `secure-random-bytes` 也会按可达性分别按需导入 `wasi:clocks/wall-clock@0.2.12`、`wasi:clocks/monotonic-clock@0.2.12` 与 `wasi:random/random@0.2.12`。
 
-若需要在 HTTP 服务中访问数据库，可在 `--world http` 下显式声明受限的同步 `defwasm-import`，范围固定为 `calcit:db/sql@0.1.0`（`query`、`exec`、`tx-begin`、`tx-query`、`tx-exec`、`tx-commit`、`tx-rollback`）与 `calcit:db/kv@0.1.0`（`get`、`set`、`delete`），并复用严格按字母顺序定义字段/变体的名义类型 `DbParam`、`DbError`、`DbExecResult` 与 `DbQueryResult`。编译器通过 `E_WASI_HTTP_DB_IMPORT` 校验符号名、同步调用模式与类型结构一致性；存在 DB 导入时自动封装为 `calcit:db/http-service@0.1.0`（仅声明 SQL 导入时自动省略未使用的 `calcit:db/kv@0.1.0`），无 DB 导入时保持纯粹的 `wasi:http/proxy@0.2.12` 组件。注意上述直接 `wasmtime serve` 用法仅适用于无 DB 导入的纯 HTTP 代理组件；带 DB 导入的组件不会由标准 `wasmtime serve` 实例化，必须运行在显式注册 `calcit:db/sql@0.1.0`（以及按需 `calcit:db/kv@0.1.0`）并通过 `DbConfig` 授权的宿主上，例如 `calcit-bindgen` 启用 `wasmtime-db` 特性后的 `HttpDbServiceRunner`（端到端参考实现见 `tests/wasi_http_db_cli.rs`）。应用侧可配合 `query-as` / `tx-query-as`（内部组合 `try-parse-json` 与 `try-decode-map-as`）把 SQLite 行 JSON 解码为强类型 `Result (List RowStruct) DbError`；宿主运行期按默认拒绝策略执行能力授权、结果规模限制及请求结束时未提交事务的自动回滚，`calcit` 主二进制本身不引入 SQLite 或 Wasmtime 运行时依赖。
+若需要在 HTTP 服务中访问数据库，可在 `--world http` 下显式声明受限的同步 `defwasm-import`，范围固定为 `calcit:db/sql@0.1.0`（`query`、`exec`、`tx-begin`、`tx-query`、`tx-exec`、`tx-commit`、`tx-rollback`）与 `calcit:db/kv@0.1.0`（`get`、`set`、`delete`），并复用严格按字母顺序定义字段/变体的名义类型 `DbParam`、`DbError`、`DbExecResult` 与 `DbQueryResult`。编译器通过 `E_WASI_HTTP_DB_IMPORT` 校验符号名、同步调用模式与类型结构一致性；存在 DB 导入时自动封装为 `calcit:db/http-service@0.1.0`（仅声明 SQL 导入时自动省略未使用的 `calcit:db/kv@0.1.0`），无 DB 导入时保持纯粹的 `wasi:http/proxy@0.2.12` 组件。注意上述直接 `wasmtime serve` 用法仅适用于无 DB 导入的纯 HTTP 代理组件；带 DB 导入的组件不会由标准 `wasmtime serve` 实例化，必须运行在显式注册 `calcit:db/sql@0.1.0`（以及按需 `calcit:db/kv@0.1.0`）并通过 `DbConfig` 授权的宿主上，例如 `calcit-bindgen` 启用 `wasmtime-db` 特性后的 `HttpDbServiceRunner`（端到端参考实现见 `tests/wasi_http_db_cli.rs`）。应用侧可配合 `query-as` / `tx-query-as`（内部组合 `json:parse` 与 `try-decode-map-as`）把 SQLite 行 JSON 解码为强类型 `Result (List RowStruct) DbError`；宿主运行期按默认拒绝策略执行能力授权、结果规模限制及请求结束时未提交事务的自动回滚，`calcit` 主二进制本身不引入 SQLite 或 Wasmtime 运行时依赖。
 
 限制：
 
@@ -735,9 +741,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
 - 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
 
-### Perceus RC 线性内存后端（默认 / `--perceus`）
+### Perceus RC 线性内存后端（唯一后端 / `--perceus` 兼容别名）
 
-`calcit wasm` 与 `calcit wasi` 统一通过 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），旧版半空间拷贝压缩后端及 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关已移除：
+自 `0.62.0` 起，Perceus RC 是 `calcit wasm` 与 `calcit wasi` 的唯一后端（已完成当前 WASM 测试集全部未排除项的 core `:tests` 100% 对齐），统一通过 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），旧版 `emit_wasm` 半空间拷贝压缩后端及 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关已物理移除：
 
 ```bash
 # 默认通过 Perceus RC 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）

@@ -33,7 +33,7 @@ calcit edit schema 'app.main/render!' --add-feature io
 
 函数体里“出现即使用”。下面任一项出现在函数体中（包括没有自己 `hint-fn` 的 lambda），函数就需要对应的 feature：
 
-1. 原始操作。`:state`：`deref`、`reset!`、`swap!`、`add-watch!`、`remove-watch!`、`generate-id!`。`:io`：`println`、`eprintln`、`echo`、`&display-stack`、`get-env`、`get-args`、文件与目录读写、`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes`、`quit!`。
+1. 原始操作。`:state`：`deref`、`reset!`、`swap!`、`generate-id!`（旧 `add-watch!` / `remove-watch!` 已在 `0.63.0` 移除并报 `E_REMOVED_CORE_FUNCTION`）。`:io`：`println`、`eprintln`、`echo`、`&display-stack`、`get-env`、`get-args`、文件与目录读写、`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes`、`quit!`。
 2. 调用一个 schema 声明了 `:state` / `:io` 的定义。
 3. 把这样的定义当作值传出去，例如 `.map xs log!`。
 4. 调用一个类型带 feature 的 `Fn` 参数或局部变量。
@@ -85,7 +85,7 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 - 没有自己 `hint-fn` 的 lambda 不带 `:state` / `:io`，它的效果本来就算在外层函数上，因此可以放进任何 `Fn` 位置。
 - 类型声明为 `(:features :pass)` 的回调参数只能在当前函数内直接调用（含变参展开调用）或继续转发给另一个 `(:features :pass)` 槽位，不能逃逸并保存到不带 `:pass` 的 `Fn` 或 `AnyFn` 字段、参数或返回值中。
 
-项目自己的高阶函数如果也是在返回前调用回调，可以在回调参数上写 `(:features :pass)`。存起来以后再调用的回调（例如 `add-watch!` 的 watcher、事件处理函数）不要用 `:pass`，应在位置上写出它允许的效果。
+项目自己的高阶函数如果也是在返回前调用回调，可以在回调参数上写 `(:features :pass)`。存起来以后再调用的回调（例如保存在结构体中的事件处理函数或定时回调）不要用 `:pass`，应在位置上写出它允许的效果。
 
 除了直接的函数与 proc 调用，下面这些边界同样参与 `:state` / `:io` 检查：
 

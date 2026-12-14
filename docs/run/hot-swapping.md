@@ -54,10 +54,10 @@ if (import.meta.hot) {
 }
 ```
 
-Calcit 侧 `reload!` 典型写法（无编译错误时保留 `@*store` 状态并通过显式渲染入口重绘视图）：
+Calcit 侧 `reload!` 典型写法（无编译错误时保留 `@*store` 状态并通过显式渲染入口重绘视图；npm 默认导入函数 `raw-hud!` 在 Typed Core JS 中经 `js-cast` 收窄为闭合 `Fn` 后调用）：
 
 ```cirru.no-check
-ns app.main $ :require (|./calcit.build-errors :default build-errors) (|bottom-tip :default hud!)
+ns app.main $ :require (|./calcit.build-errors :default build-errors) (|bottom-tip :default raw-hud!)
 
 defn dispatch! (op)
   hint-fn $ Fn AppOp (-> Unit) (:features :state :js-ffi)
@@ -67,8 +67,10 @@ defn dispatch! (op)
 
 defn reload! ()
   hint-fn $ Fn (-> Unit) (:features :state :js-ffi)
-  if (js-nullish? build-errors)
-    do (render-app!)
-      hud! |ok |Reloaded
-    hud! |error build-errors
+  let
+      hud! $ js-cast raw-hud! (Fn String String (-> Unit))
+    if (js-nullish? build-errors)
+      do (render-app!)
+        hud! |ok |Reloaded
+      hud! |error |Build-Error
 ```

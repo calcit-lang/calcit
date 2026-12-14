@@ -22,7 +22,7 @@ related:
 
 # WASI HTTP 客户端与服务端
 
-Calcit 在 WASI 路径将底层 `wasi:http` 的 resource、pollable 与传输细节收敛在宿主适配器中，向业务代码暴露**闭合名义类型契约**，可直接用于轻量 API 微型服务、边缘网关与受控出站客户端。
+Calcit 在 WASI 路径（由 Perceus RC 唯一后端直接编译）将底层 `wasi:http` 的 resource、pollable 与传输细节收敛在宿主适配器中，向业务代码暴露**闭合名义类型契约**，可直接用于轻量 API 微型服务、边缘网关与受控出站客户端。
 
 ## 1. 核心 HTTP 名义契约
 

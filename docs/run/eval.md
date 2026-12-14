@@ -104,16 +104,29 @@ c+ ([] 1 2) ([] 3 4)
 
 ## Type Checking in Eval
 
-Type annotations and static checks work in eval mode:
+Type annotations and static checks work in eval mode (use PascalCase type names such as `String` / `Number`; legacy lowercase type tags like `:string` / `:number` are retired):
 
 ```bash
 # Type mismatch will cause error
-calcit calcit.cirru eval 'let ((x 1)) (assert-type x :string) x'
+calcit calcit.cirru eval 'let ((x 1)) (assert-type x String) x'
 # Error: Type mismatch...
 
 # Correct type passes
-calcit calcit.cirru eval 'let ((x 1)) (assert-type x :number) x'
+calcit calcit.cirru eval 'let ((x 1)) (assert-type x Number) x'
 # Output: 1
+```
+
+### 在 `eval` 中声明顶层名义类型
+
+自 `0.63.0` 起，`defstruct`、`defenum`、`defunion` 必须位于片段顶层（紧跟可选的 `ns` 之后），不允许写在 `let`、`fn` 或 `defn` 内部（局部名义声明会报 `E_LOCAL_NOMINAL_FORBIDDEN`）：
+
+```bash
+calcit eval '
+defstruct Point (:x Number) (:y Number)
+let ((p (Point :x 3 :y 4)))
+  &+ (:x p) (:y p)
+'
+# Output: 7
 ```
 
 ## Common Patterns

@@ -1,6 +1,6 @@
 ---
 title: "Common Patterns"
-summary: "实用编程模式：集合管道、Option/Result 错误处理、嵌套 Map 更新、字符串处理、Ref 状态监听与文件 I/O"
+summary: "实用编程模式：集合管道、Option/Result 错误处理、嵌套 Map 更新、字符串处理、Ref 显式状态更新与文件 I/O"
 scope: "core"
 kind: "guide"
 category: "features"
@@ -13,7 +13,7 @@ aliases:
 
 # 常见编程模式 (Common Patterns)
 
-本页汇总日常业务开发中高频使用的纯函数数据管道、错误处理、状态监听与受检 I/O 代码模板。
+本页汇总日常业务开发中高频使用的纯函数数据管道、错误处理、Ref 显式状态更新与受检 I/O 代码模板。
 
 ## 1. 集合流水线、分组与提前终止（`fold-while`）
 

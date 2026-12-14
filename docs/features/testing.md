@@ -104,6 +104,22 @@ The persisted shape is equivalent to:
     :tags $ #{} :unit :fast
 ```
 
+### 跨后端 trap 断言（`:expect-trap`）
+
+对于应当触发不可恢复运行时错误/trap 的边界用例（例如 `raise`、越界访问或 `unreachable!`），可在 `TestEntry` 上声明 `:expect-trap` 替代仅限 Native/JS 的 `throws?` / `is-throws`（`try` 在 WASM/WASI 下已退役）：
+
+```cirru.no-check
+:tests $ []
+  %{} 'TestEntry
+    :name |traps-on-invalid-input
+    :code $ quote $ parse-strict! |bad
+    :tags $ #{} :unit :trap
+    :expect-trap |invalid-input
+```
+
+- **Native 与 JS**：运行测试并要求执行抛出包含 `:expect-trap` 指定子串的错误；未抛错或错误信息不包含预期子串均判失败。
+- **WASM / WASI**：验证执行确实触发了非 stub 的运行时 trap（不校验错误文本）。
+
 Snapshots written before this field existed load with an empty test list.
 
 ## Run Tests
@@ -239,6 +255,10 @@ full 档全绿时记录 `full-ci-tree-<tree>` artifact；发版 PR 合并后 mai
 # 默认：全部 core :tests，native / JS / WASM
 node scripts/run-core-tests.mjs
 
+# 启用 Native Typed Core IR 严格验证原型（与 --strict-typed-ir 等价）
+CALCIT_NATIVE_TYPED_IR=1 calcit test --require-match
+calcit --strict-typed-ir calcit.cirru --check-only
+
 # 按 tag、名称或定义缩小范围；零个测试被选中时失败
 node scripts/run-core-tests.mjs --tag unicode --backend native,js
 node scripts/run-core-tests.mjs --target 'calcit.core/integer?' --name distinguishes-integers
@@ -247,6 +267,8 @@ node scripts/run-core-tests.mjs --target 'calcit.core/integer?' --name distingui
 node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --target test-traits.main/test-qualified-contains-boundary --backend native,js
 WASMTIME_CLI=wasmtime node scripts/run-core-tests.mjs --backend wasi --target 'calcit.core/integer?'
 ```
+
+`--strict-typed-ir`（或环境变量 `CALCIT_NATIVE_TYPED_IR=1`）会启用 Native 侧的 Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题，验证 Native 与 Typed Core JS / Perceus WASM 的三端 IR 一致性。
 
 运行器为每个测试生成一个零参数函数，写入临时 Snapshot，再分别执行：native 与 WASI 逐个打印标记后运行，JS 导入生成的模块逐个调用，WASM 在 Node 中实例化后逐个调用导出函数。native 是参照结果，JS 与 WASM 的 `println` 输出必须与 native 一致。失败报告列出测试 id、后端、期望与实际值，以及该测试在其它后端的状态。
 
@@ -272,7 +294,7 @@ node scripts/run-core-tests.mjs --snapshot calcit.cirru --entry server --tag nod
 
 新增的 core `:tests` 自动进入三个后端，无需登记。某个后端暂时无法运行的测试写入 `scripts/core-tests-exclusions.cirru`，按后端列出测试 id 或 tag，并写明原因，原因以类别开头：`unsupported`（后端明确拒绝该构造）、`parity`（结果与 native 不同，另开 issue 修复）、`host`（需要回放宿主未提供的能力）、`replay`（因不在所属 namespace 回放而产生）。清单中引用不存在的测试会使运行失败；`--report-unexpected-pass` 会额外运行被排除的测试，列出已经通过、可以移出清单的条目。
 
-新增测试需要核对它实际使用的后端能力。例如 `try`、Ref 的 watcher 和运行期 `turn-tag` 目前在 WASM/WASI 明确报告 unsupported；对应测试仍完整运行于 native/JS，排除项必须指向具体测试并记录实际诊断。一个测试同时覆盖已支持和未支持的构造时，保留原测试，并给已支持的断言单独附加 `:tests`，避免因整项排除而丢失这部分跨后端覆盖。不能用排除项掩盖本应支持的行为回归或改变原断言。
+新增测试需要核对它实际使用的后端能力。例如 `try` 和运行期 `to-tag` 目前在 WASM/WASI 明确报告 unsupported（`add-watch!` 已在 `0.63.0` 移除，`turn-tag` 已在 `0.62.0` 移除）；对应测试仍完整运行于 native/JS，排除项必须指向具体测试并记录实际诊断。需要跨三端验证运行时 trap 时，优先使用 `:expect-trap` 而不是 `try`/`throws?`。一个测试同时覆盖已支持和未支持的构造时，保留原测试，并给已支持的断言单独附加 `:tests`，避免因整项排除而丢失这部分跨后端覆盖。不能用排除项掩盖本应支持的行为回归或改变原断言。
 
 只测试编码、ABI、memory layout、宿主注入或 unsupported 诊断的场景继续使用 `scripts/test-wasm*.mjs`、`scripts/check-*.mjs` 等专用脚本；新的跨后端回放需求给 `:tests` 加 tag 并用统一运行器选择，不再新增 `scripts/check-*.mjs`。
 

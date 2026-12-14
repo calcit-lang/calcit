@@ -26,7 +26,7 @@ parent: core/features
 
 ## 定义
 
-`defunion` 只能写成具名顶层定义，至少两个成员：
+`defunion` 只能写成具名顶层定义（函数体内局部 `defunion` 报 `E_LOCAL_NOMINAL_FORBIDDEN`），至少两个成员：
 
 ```cirru.no-check
 defstruct Point (:x Number) (:y Number)
@@ -136,7 +136,7 @@ defn child-text (c)
 ```
 
 - `match` 用 `(Option o)` 拆出 Option 值，`o` 的类型是 `Option Node`，之后照常 `.map`、`.unwrap-or` 或 `match o (:some x) …`；
-- `Option Element` 这类更窄的 Option 可以传给 `Option Node` 成员；
+- `Option Element` 这类更窄的 Option 可以传给 `Option Node` 成员；当 `match` 的不同分支分别返回 `Option MemberA` 与 `Option MemberB`（或 `None`）且成员同属目标 union 时，编译器会自动将分支结果统一为 `Option Union`。
 - 普通值不会被自动包成 Option，裸 `nil` 传给 union 位置仍然报类型不匹配，要先写 `nil->option`。
 
 ## 值的流向
@@ -184,7 +184,7 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 ## 运行时表示
 
-`defunion` 求值得到一个 `UnionDef` 值，`type-of` 返回 `:union-def`。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 比较 `(= (type-of v) :js-object)`（匹配 JS 宿主对象，不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配），`FfiResource` 通过受检资源租约判定（只匹配 Native 受管理的 `FfiResource`，保持原租约引用计数不释放；在 JS 上恒为 `false`，使同 union 的 `String` 等值分支仍可正常匹配）。
+`defunion` 求值得到一个 `UnionDef` 值（内部 `&type-of` 为 `:union-def`）。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 在运行时匹配 JS 宿主对象（不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配），`FfiResource` 通过受检资源租约判定（只匹配 Native 受管理的 `FfiResource`，保持原租约引用计数不释放；在 JS 上恒为 `false`，使同 union 的 `String` 等值分支仍可正常匹配）。
 
 含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_UNSUPPORTED_JS_FFI`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_UNSUPPORTED_FFI_RESOURCE`。
 

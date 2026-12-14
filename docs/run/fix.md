@@ -211,7 +211,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   兼容入口最早于 0.27.0 且满足[退场条件](../features/api-roles.md#旧方法-helper-的退场条件)后才考虑移除，
   不能把一次空预览误认为已完成消费者迁移。
 - `core-integer-predicate-v1` 随函数 `round?` 在 0.31.0 退役，只在 0.30.x 及更早的 CLI 中提供：它把 reader 解析为内建 Proc 的单参数 `round?` 调用头改为 `calcit.core/integer?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的 `round?` 调用在检查时报告未知名字，告警末尾给出 `integer?`。Number `.round?` 已在 0.29.0 删除（`E_RETIRED_METHOD`）。见[升级指南](upgrade.md#0310-删除已弃用的兼容函数)。
-- `core-identity-conversion-v1` 把参数已证明为 String 的内建 `turn-tag` / `turn-symbol` 完整调用分别改为 `calcit.core/to-tag` / `calcit.core/to-symbol`。两条路径调用相同的底层转换，实参仍只求值一次；Dynamic、局部同名绑定、quoted 数据、未知 macro 与一等函数值都不自动改写。先用 `calcit calcit.cirru fix --rule core-identity-conversion-v1 --format edn` 预览，核对来源与 revision，再带 `--expect-revision` 应用并复查；包含在 `core-api-0.28-v1`；旧 surface preset 不变。WASM 仍不支持动态 Tag/Symbol intern，迁移不意味着获得 WASM 支持。
+- `core-identity-conversion-v1` 把参数已证明为 String 的内建 `turn-symbol`（以及在 `0.62.0-alpha.4`~`0.62.0-alpha.6` 上已移除前的 `turn-tag`）完整调用分别改为 `calcit.core/to-symbol`（与 `calcit.core/to-tag`）；`turn-tag` 已在 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。两条路径调用相同的底层转换，实参仍只求值一次；Dynamic、局部同名绑定、quoted 数据、未知 macro 与一等函数值都不自动改写。先用 `calcit calcit.cirru fix --rule core-identity-conversion-v1 --format edn` 预览，核对来源与 revision，再带 `--expect-revision` 应用并复查；包含在 `core-api-0.28-v1`；旧 surface preset 不变。WASM 仍不支持动态 Tag/Symbol intern，迁移不意味着获得 WASM 支持。
 - 0.29.0 起，`core-set-include-v1`、`core-list-fold-v1`、`core-list-flat-map-v1`、`core-list-join-string-v1`、
   `core-list-get-v1`、`core-collection-combine-v1`、`core-predicate-method-v1` 随 List `.reduce` / `.bind` / `.join-str` / `.nth`、
   Map/Set `.mappend`、Set `.add`、Map/Set `.contains?` 与 Map `.includes?` 一起退役；Map `.add` 没有迁移规则，需人工改写为 `.assoc key value`。这些规则只在 0.28.x 的 CLI 中提供，需在升级 CLI
@@ -220,7 +220,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
 - `core-non-nil-predicate-v1` 随函数 `some?` 在 0.29.0 退役，只在 0.28.x 的 CLI 中提供：它把编译器已解析到
   `calcit.core/some?` 的源码引用改为 `calcit.core/non-nil?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的
   `some?` 调用在检查时报告未知名字，告警末尾给出 `non-nil?`。同版本删除的函数 `join-str`、`add-watch`、`cpu-time`
-  分别改写为 `join-string`、`add-watch!`、`monotonic-time-ms`，残留调用得到同样的提示。
+  当时分别改写为 `join-string`、`add-watch!`、`monotonic-time-ms`（其中 `add-watch!` / `remove-watch!` 已在 `0.63.0` 物理移除，改用显式状态更新函数）。
 - `core-function-alias-v1` 与 `case-default-to-match-v1` 已随 `vals`、`case-default` 在 0.31.0 退场（`optionally`、`join`、`section-by`、`merge-dynamic`、`concat-dynamic` 同批退场）；`core-nominal-constructor-v1` 与 `core-ref-constructor-v1` 随 `%ok` / `%err` 与 `defatom` 同版本退场，`core-identity-conversion-v1` 也不再处理已删除的 `turn-string`。仍有这些调用的项目须在升级 CLI 前用 0.30.x 的 CLI 运行同名规则，见[升级指南](upgrade.md#0310-删除最后一批已弃用的核心名字)。
 - `rename-definition-v1` 是参数化语义重构规则。它要求 `--ns`、`--def` 与 `--to`，只改写 resolver 已证明指向
   同一项目 definition 的源码引用，并在同一事务中移除旧 `:refer`、重命名声明。裸引用会写成完整 namespace 路径，
@@ -287,7 +287,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   显式开放参数仍允许传递 Dynamic；decoder 成功分支提供的真实类型证据可以用于具体调用。
   独立证明的 identity 和显式 `Dynamic -> Dynamic` 不产生建议；矛盾返回或未解决的断言、强转边界阻止审计，不能被隐藏。
   短路 fold 使用 initial/default 的共同累积契约，并检查实际 reducer 的 Bool 控制位和各分支 payload。
-  可读取的预处理函数体能提供证据；单独的 `Enum` 返回声明不证明这些槽位。开放 callback、未知 payload
+  可读取的预处理函数体能提供证据；宽泛的返回声明不证明这些槽位（开放 `AnyEnum` / 裸 `Enum` 类型注解已在 `0.63.0` 移除并报 `E_REMOVED_ANONYMOUS_ENUM`）。开放 callback、未知 payload
   或无法追溯实现的值仍需 review；依赖函数自己的证明错误不会因为 fold 获得具体类型而被隐藏。
   replacement 为空，`--apply` 不修改代码或业务契约。只有 producer 实现可独立证明且缺少 schema 时，
   才另用现有 `synthesize-schema-v1` 审阅 metadata 候选；它仍执行独立证据、调用点一致性与原子写入门禁。

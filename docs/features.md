@@ -11,7 +11,7 @@ aliases:
   - "interop"
   - "type system"
 entry_for:
-  - "impl-traits"
+  - "defimpl"
   - "assert-type"
 id: core/features
 leads_to:
@@ -42,7 +42,7 @@ Calcit 围绕**静态可移植核心（Core Language）**构建：在编译期�
 
 - [类型使用指南](type-guidance.md) — 精简类型表达式、双向推导、`Tuple`、`deftype`、`:cases`、`JsonValue`/`EdnValue` 与 `Any`
 - [结构体（Structs）](features/structs.md) — `defstruct`、字段默认值、`Option` 自动包装、`let{}` 解构与编译期索引优化
-- [枚举与模式匹配（Enums）](features/enums.md) · [匿名枚举](features/anonymous-enums.md) — `defenum`、`Option`/`Result` 与穷尽 `match`
+- [枚举与模式匹配（Enums）](features/enums.md) · [匿名枚举迁移（0.63.0 已退役）](features/anonymous-enums.md) — `defenum`、`Option`/`Result` 与穷尽 `match`
 - [闭合无标签联合（Unions）](features/unions.md) — `defunion` 声明与类型分支收窄
 - [Traits 与对象安全多态](features/traits.md) · [多态与函数组合](features/polymorphism.md) — `deftrait`、`(:impls ...)` + `defimpl`、`:where` 与 `(Dyn Trait)`
 - [能力效应边界](features/effects.md) — `:features`（`:state` / `:io` / `:js-ffi` / `:pass`）与入口 `:feature-policy`

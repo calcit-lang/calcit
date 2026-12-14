@@ -13,7 +13,7 @@ parent: core/features
 
 # Enums (defenum)
 
-Calcit enums are tagged unions: each variant has a tag and zero or more typed payload values. `defenum` creates an enum definition; calling the definition with a variant tag, such as `Shape :circle 5`, constructs a value that retains that definition. The low-level `%::` form is kept for anonymous enums and dynamic prototypes.
+Calcit enums are tagged unions: each variant has a tag and zero or more typed payload values. `defenum` must be declared at namespace top level (local `defenum` inside `defn`/`fn`/`let` reports `E_LOCAL_NOMINAL_FORBIDDEN` since `0.63.0`). Calling the definition with a variant tag, such as `Shape :circle 5`, constructs a value that retains that definition. The low-level `%::` form is reserved for dynamic prototypes only.
 
 ## Quick Recipes
 
@@ -51,10 +51,10 @@ let
 
 ## 带 trait 的 nominal 构造与循环引用
 
-通过 `(:impls …)`（函数内用 `impl-traits`）为 Enum 附加方法后，构造器的返回 schema 和方法的 `self` schema
+通过顶层 `(:impls …)` 与 `defimpl` 为 Enum 附加方法后（函数内局部 `impl-traits` 已在 `0.63.0` 移除并报 `E_LOCAL_NOMINAL_FORBIDDEN`），构造器的返回 schema 和方法的 `self` schema
 可以引用同一个完整 nominal 名称。方法中的 `match self` 可能在 impl 尚未完成预处理时
-请求 Enum 定义；编译器应从已有源码恢复变体和 payload 类型，而不是把构造结果退化为
-无名的 `Enum`。普通检查、`--check-only --keep-going` 和 `fix --workflow strict --verify`
+请求 Enum 定义；编译器应从已有源码恢复变体和 payload 类型，而不是退化为
+未定型的开放值。普通检查、`--check-only --keep-going` 和 `fix --workflow strict --verify`
 应遵守同一契约，不需要仅为满足不同检查顺序而增加冗余 `assert-type`。
 
 这种恢复只提供可证明的 nominal 数据形状，不承诺尚未完成的 impl 方法表，也不跳过
@@ -108,11 +108,12 @@ Each `:where` entry starts with a type variable followed by a trait name. `%::` 
 Enum payload slots can reference named structs, not just primitive tags. Use the same applied named type syntax that `defstruct` uses in schemas.
 
 ```cirru.no-check
+defstruct Point (:x Number) (:y Number)
+defenum Shape (:point Point) (:label String)
+
 let
-    Point $ defstruct Point (:x Number) (:y Number)
-    Shape $ defenum Shape (:point Point) (:label String)
     p $ Point :x 1 :y 2
-    shape $ %:: Shape :point p
+    shape $ Shape :point p
   assert-type shape Shape
   assert= 1 $ :x (&enum:nth shape 1)
 ```
@@ -305,9 +306,9 @@ let
 
 `data-view` 与 `Data` 运行时分派辅助已在 `0.62.0` 移除；涉及动态输入时，优先使用封闭的 `edn:parse`（`EdnValue`）、`json:parse`（`JsonValue`）、`try-decode-map-as`，或用 `Any`（`any:box` / `any:downcast`）在封闭类型间传递。
 
-### `type-of`（`:deprecated`）
+### `type-of`（已在 `0.62.0` 移除）
 
-`type-of` 返回 `Tag`，但不会让分支里的值收窄；各后端返回的 tag 集合也不完全一致。`type-of` 已在 `0.62.0` 标记为 `:deprecated`（仅建议用于调试检查或经迁移工具 `calcit analyze weak-types --only deprecated-call` 盘点替换）。
+公开的 `type-of` 已在 `0.62.0` 物理移除（预处理报 `E_REMOVED_CORE_FUNCTION`）。请统一改用名义 `defenum` / `defunion` 的 `match`、闭合装箱 `any:downcast`，或在 `:features :js-ffi` 中使用 `js-value:as-*`（`calcit.core` 内部实现仅保留私有原语 `&type-of`）。
 
 ## Common Patterns
 
@@ -485,9 +486,10 @@ defn default-filter () :all               ; 返回值声明为 Filter：Filter :
 ## Notes
 
 - Enum values are immutable and retain their enum definition.
-- `match` 是唯一的 enum 模式匹配表层语法，并提供穷尽性检查。
+- `defenum` 必须在命名空间顶层声明（局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`）；开放匿名枚举类型 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除（报 `E_REMOVED_ANONYMOUS_ENUM`）。
+- `match` 是唯一的 enum 模式匹配表层语法，并提供穷尽性检查；当不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>` 且两者同属某个 `defunion` 时，编译器会自动统一为 `Option<Union>`。
 - Use `&enum:nth` to directly access payload values by index (0 = tag, 1+ = payloads).
-- `%:: _ :tag ...` constructs an anonymous enum; `EnumDef :tag ...` constructs a named enum.
+- 始终使用 `EnumDef :tag ...` 直接构造具名枚举；旧 `%:: _ :tag ...` 报 `E_LEGACY_DYNAMIC_STYLE`。
 
 ## See Also
 
