@@ -1016,6 +1016,57 @@ fn removed_watch_and_map_tag_access_emit_clear_migration_errors() {
     tag_combined.contains(".get m :a") && tag_combined.contains("0.63.0"),
     "expected 0.63.0 migration hint for map .:a in:\n{tag_combined}"
   );
+
+  // 3. Retired `defrecord` emits `E_REMOVED_CORE_FUNCTION` with `defstruct` migration hint.
+  let defrecord_snapshot = tmp.path().join("removed_defrecord.cirru");
+  write_snapshot(
+    &defrecord_snapshot,
+    r#"{} (:package |removed-defrecord)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rec/main!) (:mode :native) (:reload-fn 'demo.rec/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rec
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defrecord Point (:x Number) (:y Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rec
+"#,
+  );
+  let defrecord_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", "--check-only", "--all-defs", "--format", "json"])
+    .arg(&defrecord_snapshot)
+    .output()
+    .expect("run calcit --check-only on removed defrecord");
+  let defrecord_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&defrecord_out.stdout),
+    String::from_utf8_lossy(&defrecord_out.stderr)
+  );
+  assert!(
+    !defrecord_out.status.success(),
+    "removed defrecord must fail check:\n{defrecord_combined}"
+  );
+  assert!(
+    defrecord_combined.contains("E_REMOVED_CORE_FUNCTION"),
+    "expected E_REMOVED_CORE_FUNCTION in:\n{defrecord_combined}"
+  );
+  assert!(
+    defrecord_combined.contains("defrecord") && defrecord_combined.contains("defstruct") && defrecord_combined.contains("0.63.0"),
+    "expected 0.63.0 defstruct migration hint for defrecord in:\n{defrecord_combined}"
+  );
 }
 
 #[test]

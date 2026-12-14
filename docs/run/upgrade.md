@@ -30,6 +30,9 @@ related:
 
 ### 破坏性移除与迁移
 
+- **移除遗留 `defrecord` 解析兼容**（snippet 加载直接报错，Snapshot 预处理报 `E_REMOVED_CORE_FUNCTION` 并提示迁移方式）：
+  - 彻底移除解析器与诊断扫描中对旧 `defrecord` 声明头的兼容接收；名义结构体统一使用 `defstruct`。
+  - **迁移方式**：将所有 `defrecord` 替换为 `defstruct` 并运行 `calcit <snapshot> --check-only --all-defs` 验证。
 - **移除 `add-watch!` 与 `remove-watch!`**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移方式）：
   - `Ref` 不再持有隐式 watcher 回调表；`reset!` / `swap!` 仅更新引用值本身，与无环 Perceus RC 内存模型保持一致。
   - **迁移方式**：将隐式 watcher 改写为显式状态更新/分派函数（例如 `dispatch!` 或 `update-store!`），在调用 `reset!` / `swap!` 后显式调用纯投影或更新回调，然后运行 `calcit <snapshot> --check-only --all-defs` 与 `calcit <snapshot> test --require-match` 验证。

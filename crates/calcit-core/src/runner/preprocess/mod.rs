@@ -2187,6 +2187,7 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.63.0",
       "use explicit pure updater functions, dispatch/update callbacks, and deterministic state projection instead of ref watchers",
     )),
+    "defrecord" => Some(("0.63.0", "use `defstruct` instead")),
     _ => None,
   }
 }

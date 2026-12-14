@@ -129,13 +129,6 @@ const HIDDEN_CORE_SYNTAX_TAGS: &[(CalcitSyntax, &[&str])] = &[
   (CalcitSyntax::Match, &[]),
 ];
 
-/// Effect tags for compiler-internal core procs without a public Snapshot entry.
-const HIDDEN_CORE_PROC_TAGS: &[(CalcitProc, &[&str])] = &[
-  (CalcitProc::NativeNamedEnumNew, &[]),
-  (CalcitProc::NativeStructImplTraits, &[]),
-  (CalcitProc::NativeEnumImplTraits, &[]),
-];
-
 /// Effect declarations for core definitions, syntax forms and methods.
 struct TagIndex {
   core: HashMap<String, HashSet<EdnTag>>,
@@ -161,11 +154,8 @@ impl TagIndex {
         .entry(name)
         .or_insert_with(|| tags.iter().map(|tag| EdnTag::new(*tag)).collect());
     }
-    for (proc, tags) in HIDDEN_CORE_PROC_TAGS {
-      let name = proc.as_ref().to_owned();
-      core
-        .entry(name)
-        .or_insert_with(|| tags.iter().map(|tag| EdnTag::new(*tag)).collect());
+    for proc in CalcitProc::COMPILER_INTERNAL_PROCS {
+      core.entry(proc.as_ref().to_owned()).or_default();
     }
 
     let mut core_methods: HashMap<String, Vec<String>> = HashMap::new();
@@ -2790,13 +2780,14 @@ mod tests {
     use strum::IntoEnumIterator;
     let snapshot = calcit_core::load_core_snapshot().expect("load core");
     let core = snapshot.files.get("calcit.core").expect("calcit.core");
-    let hidden_procs: HashSet<&str> = HIDDEN_CORE_PROC_TAGS.iter().map(|(proc, _)| proc.as_ref()).collect();
+    let internal_procs: HashSet<&str> = CalcitProc::COMPILER_INTERNAL_PROCS.iter().map(|proc| proc.as_ref()).collect();
     for proc in CalcitProc::iter() {
       let name = proc.as_ref();
+      assert_eq!(proc.is_compiler_internal(), internal_procs.contains(name));
       assert_eq!(
         core.defs.contains_key(name),
-        !hidden_procs.contains(name),
-        "proc `{proc}` needs exactly one effect declaration: a calcit.core entry or HIDDEN_CORE_PROC_TAGS"
+        !proc.is_compiler_internal(),
+        "proc `{proc}` needs exactly one effect declaration: a calcit.core entry or CalcitProc::COMPILER_INTERNAL_PROCS"
       );
     }
     let hidden_syntax: HashSet<String> = HIDDEN_CORE_SYNTAX_TAGS.iter().map(|(syntax, _)| syntax.to_string()).collect();

@@ -659,7 +659,7 @@ mod tests {
     let targets = HashMap::from([(
       (calcit_core::calcit::CORE_NS.to_owned(), "remove-watch".to_owned()),
       DeprecatedTarget {
-        doc: "Prefer remove-watch!.".to_owned(),
+        doc: "Use explicit state updates instead.".to_owned(),
       },
     )]);
     let mut uses = vec![];
