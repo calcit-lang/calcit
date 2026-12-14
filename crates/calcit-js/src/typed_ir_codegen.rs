@@ -4375,12 +4375,252 @@ fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> Strin
   }
 }
 
+fn number_convert_kind(def: &str) -> Option<&'static str> {
+  match def {
+    "number->int8" => Some("i8"),
+    "number->int16" => Some("i16"),
+    "number->int32" => Some("i32"),
+    "number->int64" => Some("i64"),
+    "number->isize" => Some("isize"),
+    "number->uint8" => Some("u8"),
+    "number->uint16" => Some("u16"),
+    "number->uint32" => Some("u32"),
+    "number->uint64" => Some("u64"),
+    "number->usize" => Some("usize"),
+    "number->float32" => Some("f32"),
+    "number->float64" => Some("f64"),
+    _ => None,
+  }
+}
+
+fn core_set_op_helper(def: &str) -> Option<&'static str> {
+  match def {
+    "include" => Some("$setInclude"),
+    "exclude" => Some("$setExclude"),
+    "union" => Some("$setUnion"),
+    "difference" => Some("$setDiff"),
+    "intersection" => Some("$setInter"),
+    _ => None,
+  }
+}
+
+/// Shared `calcit.core` -> JS runtime helper mapping for both first-class global
+/// references and direct calls with validated arity ranges.
+fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::RangeInclusive<usize>)> {
+  use std::ops::RangeInclusive;
+  const EXACT_0: RangeInclusive<usize> = 0..=0;
+  const EXACT_1: RangeInclusive<usize> = 1..=1;
+  const EXACT_2: RangeInclusive<usize> = 2..=2;
+  const EXACT_3: RangeInclusive<usize> = 3..=3;
+  const ANY: RangeInclusive<usize> = 0..=usize::MAX;
+  const AT_LEAST_1: RangeInclusive<usize> = 1..=usize::MAX;
+  const AT_LEAST_2: RangeInclusive<usize> = 2..=usize::MAX;
+  Some(match def {
+    "Some" => ("$some", EXACT_1),
+    "Ok" => ("$ok", EXACT_1),
+    "Err" => ("$err", EXACT_1),
+    "deref" => ("$deref", EXACT_1),
+    "reset!" => ("$resetRef", EXACT_2),
+    "swap!" => ("$swapRef", AT_LEAST_2),
+    "add-watch!" => ("$addWatch", EXACT_3),
+    "remove-watch!" => ("$removeWatch", EXACT_2),
+    "abs" => ("Math.abs", EXACT_1),
+    "pow" => ("$pow", EXACT_2),
+    "sin" => ("Math.sin", EXACT_1),
+    "cos" => ("Math.cos", EXACT_1),
+    "sqrt" => ("Math.sqrt", EXACT_1),
+    "round" => ("$round", EXACT_1),
+    "floor" => ("Math.floor", EXACT_1),
+    "ceil" => ("Math.ceil", EXACT_1),
+    "hash" => ("$hash", EXACT_1),
+    "compare" => ("$compare", EXACT_2),
+    "conj" => ("$conj", AT_LEAST_2),
+    "option->js-nullish" => ("$optionToJsNullish", EXACT_1),
+    "nil->option" => ("$nilToOption", EXACT_1),
+    "result:or-else" => ("$resultOrElse", EXACT_2),
+    "js-value:as-string" => ("$jsValueAsString", EXACT_1),
+    "js-value:as-number" => ("$jsValueAsNumber", EXACT_1),
+    "js-value:as-bool" => ("$jsValueAsBool", EXACT_1),
+    "js-value:as-object" => ("$jsValueAsObject", EXACT_1),
+    "js-value:as-array" => ("$jsValueAsArray", EXACT_1),
+    "js-value:as-buffer" => ("$jsValueAsBuffer", EXACT_1),
+    "js-value:as-callable" => ("$jsValueAsCallable", EXACT_1),
+    "js-value:nullish?" => ("$jsValueIsNullish", EXACT_1),
+    "parse-cirru" => ("$parseCirru", EXACT_1),
+    "try-parse-cirru" => ("$tryParseCirru", EXACT_1),
+    "parse-cirru-list" => ("$parseCirruList", EXACT_1),
+    "try-parse-cirru-list" => ("$tryParseCirruList", EXACT_1),
+    "format-cirru-one-liner" => ("$formatCirruOneLiner", EXACT_1),
+    "cirru-quote?" => ("$isCirruQuote", EXACT_1),
+    "cirru-quote:to-list" => ("$cirruQuoteToListOpt", EXACT_1),
+    "cirru-quote:leaf-text" => ("$cirruQuoteLeafTextOpt", EXACT_1),
+    "cirru-quote:list?" => ("$cirruQuoteIsList", EXACT_1),
+    "cirru-quote:leaf?" => ("$cirruQuoteIsLeaf", EXACT_1),
+    "edn:parse" => ("$ednParseValue", EXACT_1),
+    "json-stringify" | "json:stringify" => ("$jsonStringify", EXACT_1),
+    "json-pretty" | "json:pretty" => ("$jsonPretty", EXACT_1),
+    "json:parse" => ("$jsonParseValue", EXACT_1),
+    "ffi:response" => ("$ffiResponse", EXACT_1),
+    "ffi-response:resolve" => ("$ffiResponseResolve", EXACT_2),
+    "ffi-response:reject" => ("$ffiResponseReject", EXACT_2),
+    "ffi:task" => ("$ffiTask", EXACT_1),
+    "ffi-task:cancel" => ("$ffiTaskCancel", EXACT_1),
+    "ffi-task:cancel-with" => ("$ffiTaskCancelWith", EXACT_2),
+    "contains-field?" => ("$structContainsField", EXACT_2),
+    "contains-index?" => ("$containsIndex", EXACT_2),
+    "map-entries" => ("$mapEntries", EXACT_1),
+    "filter-map" => ("$filterMap", EXACT_2),
+    "filter-map-kv" => ("$filterMapKv", EXACT_2),
+    "mapcat" => ("$flatMap", EXACT_2),
+    "filter-not" => ("$filterNot", EXACT_2),
+    "type-of" => ("$typeOf", EXACT_1),
+    "list?" => ("Array.isArray", EXACT_1),
+    "struct?" => ("$isStruct", EXACT_1),
+    "enum?" => ("$isEnum", EXACT_1),
+    "integer?" => ("Number.isInteger", EXACT_1),
+    "ref?" => ("$isRef", EXACT_1),
+    "to-string" => ("$toStringTrait", EXACT_1),
+    "str-spaced" => ("$strSpaced", ANY),
+    "starts-with?" => ("$startsWith", EXACT_2),
+    "ends-with?" => ("$endsWith", EXACT_2),
+    "split" => ("$strSplit", EXACT_2),
+    "split-lines" => ("$splitLines", EXACT_1),
+    "replace" | "str-replace" | "&str:replace" => ("$strReplace", EXACT_3),
+    "strip-prefix" => ("$stripPrefix", EXACT_2),
+    "strip-suffix" => ("$stripSuffix", EXACT_2),
+    "str-find-index" => ("$strFindIndexOpt", EXACT_2),
+    "try-parse-float" | "&parse-float" => ("$tryParseFloat", EXACT_1),
+    "parse-float" => ("$parseFloatResult", EXACT_1),
+    "join" | "join-str" | "join-string" => ("$joinString", EXACT_2),
+    "interpose" | "intersperse" => ("$intersperse", EXACT_2),
+    "subs" => ("$strSlice", 2..=3),
+    "count" => ("$count", EXACT_1),
+    "empty?" => ("$isEmpty", EXACT_1),
+    "empty" => ("$emptyColl", EXACT_1),
+    "destruct-list" => ("$destructList", EXACT_1),
+    "destruct-map" => ("$mapDestruct", EXACT_1),
+    "destruct-set" => ("$setDestruct", EXACT_1),
+    "destruct-str" => ("$destructStr", EXACT_1),
+    "repeat" => ("$repeat", EXACT_2),
+    "interleave" => ("$interleave", EXACT_2),
+    "chunks" => ("$chunks", EXACT_2),
+    "select-keys" => ("$selectKeys", EXACT_2),
+    "unselect-keys" => ("$unselectKeys", EXACT_2),
+    "assoc-in" => ("$assocIn", EXACT_3),
+    "dissoc-in" => ("$dissocIn", EXACT_2),
+    "update-in" => ("$updateIn", EXACT_3),
+    "get-in" => ("$getIn", EXACT_2),
+    "&get-in" => ("$nativeGetIn", EXACT_2),
+    "contains-in?" => ("$containsIn", EXACT_2),
+    "fold-while" => ("$foldWhile", EXACT_3),
+    "foldl-compare" => ("$foldlCompare", EXACT_3),
+    "&list:sort-by" => ("$listSortBy", EXACT_2),
+    "&list:find-last" => ("$listFindLast", EXACT_2),
+    "&list:find-last-index" => ("$listFindLastIndex", EXACT_2),
+    "&list:last-index-of" => ("$listLastIndexOf", EXACT_2),
+    "&list:filter-pair" => ("$listFilterPair", EXACT_2),
+    "&list:map-pair" => ("$listMapPair", EXACT_2),
+    "&map:filter-kv" => ("$mapFilterKv", EXACT_2),
+    "&fn:map" => ("$fnMap", EXACT_2),
+    "&fn:bind" => ("$fnBind", EXACT_2),
+    "&fn:apply" => ("$fnApply", EXACT_2),
+    "&fn:mappend" => ("$fnMappend", EXACT_2),
+    "&list:max" | "&set:max" => ("$collMax", EXACT_1),
+    "&list:min" | "&set:min" => ("$collMin", EXACT_1),
+    "first" => ("$first", EXACT_1),
+    "last" => ("$listLast", EXACT_1),
+    "rest" => ("$rest", EXACT_1),
+    "reverse" => ("$listReverse", EXACT_1),
+    "take" => ("$listTake", EXACT_2),
+    "take-last" => ("$listTakeLast", EXACT_2),
+    "drop" => ("$listDrop", EXACT_2),
+    "range" => ("$range", 1..=3),
+    "nth" => ("$nth", EXACT_2),
+    "get" => ("$get", EXACT_2),
+    "assoc" => ("$assoc", AT_LEAST_2),
+    "dissoc" => ("$dissoc", AT_LEAST_2),
+    "update" => ("$update", EXACT_3),
+    "contains?" => ("$contains", EXACT_2),
+    "includes?" => ("$includes", EXACT_2),
+    "distinct-values" => ("$mapDistinctValues", EXACT_1),
+    "to-pairs" => ("$toPairs", EXACT_1),
+    "pairs-map" => ("$pairsMap", EXACT_1),
+    "merge" | "&merge" => ("$mapMerge", AT_LEAST_1),
+    "&map:map-list" | "map-list" => ("$mapMapList", EXACT_2),
+    "map-list-kv" => ("$mapMapListKv", EXACT_2),
+    "to-list" | "&set:to-list" => ("$toList", EXACT_1),
+    "zipmap" => ("$zipmap", EXACT_2),
+    "group-by" => ("$groupBy", EXACT_2),
+    "frequencies" => ("$frequencies", EXACT_1),
+    "buffer:to-utf8" | "buffer-to-utf8" => ("$bufferToUtf8", EXACT_1),
+    "str:to-utf8-bytes" | "string-to-utf8" => ("$utf8Encode", EXACT_1),
+    "&tuple:nth" => ("$tupleNth", EXACT_2),
+    "&list:map" => ("$listMap", EXACT_2),
+    "&list:filter" => ("$listFilter", EXACT_2),
+    "&set:map" => ("$setMap", EXACT_2),
+    "&set:filter" => ("$setFilter", EXACT_2),
+    "&map:map" => ("$mapMap", EXACT_2),
+    "&map:filter" => ("$mapFilter", EXACT_2),
+    "map" => ("$map", EXACT_2),
+    "filter" => ("$filter", EXACT_2),
+    "map-indexed" => ("$listMapIndexed", EXACT_2),
+    "zip-with" => ("$zipWith", EXACT_3),
+    "fold" | "foldl" | "reduce" => ("$listFoldl", EXACT_3),
+    "each" => ("$each", EXACT_2),
+    "find" => ("$listFind", EXACT_2),
+    "find-index" => ("$listFindIndex", EXACT_2),
+    "index-of" => ("$listIndexOf", EXACT_2),
+    "any?" => ("$any", EXACT_2),
+    "every?" => ("$every", EXACT_2),
+    "distinct" => ("$listDistinct", EXACT_1),
+    "option:unwrap" => ("$optionUnwrap", EXACT_1),
+    "option:unwrap-or" => ("$optionUnwrapOr", EXACT_2),
+    "option:unwrap-or-else" => ("$optionUnwrapOrElse", EXACT_2),
+    "option:or" => ("$optionOr", EXACT_2),
+    "option:or-else" => ("$optionOrElse", EXACT_2),
+    "option:filter" => ("$optionFilter", EXACT_2),
+    "option:ok-or" => ("$optionOkOr", EXACT_2),
+    "option:ok-or-else" => ("$optionOkOrElse", EXACT_2),
+    "option:fold" => ("$optionFold", EXACT_3),
+    "option:map" => ("$optionMap", EXACT_2),
+    "option:and-then" => ("$optionAndThen", EXACT_2),
+    "result:unwrap" => ("$resultUnwrap", EXACT_1),
+    "result:unwrap-err" => ("$resultUnwrapErr", EXACT_1),
+    "result:unwrap-or" => ("$resultUnwrapOr", EXACT_2),
+    "result:unwrap-or-else" => ("$resultUnwrapOrElse", EXACT_2),
+    "result:ok" => ("$resultOk", EXACT_1),
+    "result:err" => ("$resultErr", EXACT_1),
+    "result:map" => ("$resultMap", EXACT_2),
+    "result:map-err" => ("$resultMapErr", EXACT_2),
+    "result:and-then" => ("$resultAndThen", EXACT_2),
+    "enum-definition" => ("$enumDefinition", EXACT_1),
+    "struct-definition" => ("$structDefinition", EXACT_1),
+    "try-struct->map" => ("$tryStructToMap", EXACT_1),
+    "read-file" => ("$readFile", EXACT_1),
+    "write-file" => ("$writeFile", EXACT_2),
+    "read-dir" => ("$readDir", 1..=2),
+    "get-args" => ("$getArgs", EXACT_0),
+    "get-env" => ("$getEnv", EXACT_1),
+    "quit!" => ("$quit", EXACT_1),
+    "monotonic-time-ms" => ("$monotonicTimeMs", EXACT_0),
+    "unix-time-ms" => ("$unixTimeMs", EXACT_0),
+    "to-lispy-string" => ("$toLispyString", ANY),
+    _ => return None,
+  })
+}
+
 fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
+  if let Some((helper, _)) = core_runtime_helper(def) {
+    return helper.to_owned();
+  }
+  if let Some(helper) = core_set_op_helper(def) {
+    return helper.to_owned();
+  }
+  if let Some(kind) = number_convert_kind(def) {
+    return format!("(($n) => $numberConvert($n, {}, {}))", js_string(kind), js_string(def));
+  }
   match def {
     "None" => "$noneVal()".to_owned(),
-    "Some" => "$some".to_owned(),
-    "Ok" => "$ok".to_owned(),
-    "Err" => "$err".to_owned(),
     "Option" => "$coreOptionDef".to_owned(),
     "Result" => "$coreResultDef".to_owned(),
     "PathError" => "$corePathErrorDef".to_owned(),
@@ -4390,33 +4630,17 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "MapDestruct" => "$coreMapDestructDef".to_owned(),
     "SetDestruct" => "$coreSetDestructDef".to_owned(),
     "StringDestruct" => "$coreStringDestructDef".to_owned(),
-    "&list:sort-by" => "$listSortBy".to_owned(),
-    "&list:filter-pair" => "$listFilterPair".to_owned(),
-    "&list:map-pair" => "$listMapPair".to_owned(),
-    "&map:map" => "$mapMap".to_owned(),
-    "&fn:map" => "$fnMap".to_owned(),
-    "&fn:bind" => "$fnBind".to_owned(),
-    "&fn:apply" => "$fnApply".to_owned(),
-    "&fn:mappend" => "$fnMappend".to_owned(),
+    "MapEntryDecision" => "$coreMapEntryDecisionDef".to_owned(),
+    "ListDestruct" => "$coreListDestructDef".to_owned(),
+    "JsString" => "$coreJsStringDef".to_owned(),
+    "JsCallable" => "$coreJsCallableDef".to_owned(),
+    "JsValue" => "$coreJsValueDef".to_owned(),
+    "FsPath" => "$coreFsPathDef".to_owned(),
+    "MapEntry" => "$coreMapEntryDef".to_owned(),
     "'" => "((...$xs) => $xs)".to_owned(),
-    "dissoc-in" => "$dissocIn".to_owned(),
-    "parse-cirru" => "$parseCirru".to_owned(),
-    "try-parse-cirru" => "$tryParseCirru".to_owned(),
-    "parse-cirru-list" => "$parseCirruList".to_owned(),
-    "try-parse-cirru-list" => "$tryParseCirruList".to_owned(),
     "format-cirru" => "$formatCirru".to_owned(),
-    "format-cirru-one-liner" => "$formatCirruOneLiner".to_owned(),
-    "cirru-quote?" => "$isCirruQuote".to_owned(),
-    "cirru-quote:to-list" => "$cirruQuoteToListOpt".to_owned(),
-    "cirru-quote:leaf-text" => "$cirruQuoteLeafTextOpt".to_owned(),
-    "cirru-quote:list?" => "$cirruQuoteIsList".to_owned(),
-    "cirru-quote:leaf?" => "$cirruQuoteIsLeaf".to_owned(),
-    "ffi:response" => "$ffiResponse".to_owned(),
-    "ffi-response:resolve" => "$ffiResponseResolve".to_owned(),
-    "ffi-response:reject" => "$ffiResponseReject".to_owned(),
-    "ffi:task" => "$ffiTask".to_owned(),
-    "ffi-task:cancel" => "$ffiTaskCancel".to_owned(),
-    "ffi-task:cancel-with" => "$ffiTaskCancelWith".to_owned(),
+    "format-cirru-edn" => "$formatCirruEdn".to_owned(),
+    "edn:format" => "$ednFormatValue".to_owned(),
     "Debug" | "Eq" | "Hash" | "ToString" | "Compare" | "Len" | "Countable" | "Empty" | "Show" | "Add" | "Mappend" | "Contains"
     | "Mappable" | "Into" | "Indexable" => {
       if let Some(calcit_core::calcit::Calcit::Trait(t)) = calcit_core::program::lookup_runtime_ready(CORE_NS, def) {
@@ -4432,160 +4656,36 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
         )
       }
     }
-    "compare" => "$compare".to_owned(),
-    "conj" => "$conj".to_owned(),
-    "hash" => "$hash".to_owned(),
-    "format-cirru-edn" => "$formatCirruEdn".to_owned(),
-    "json-stringify" | "json:stringify" => "$jsonStringify".to_owned(),
-    "json-pretty" | "json:pretty" => "$jsonPretty".to_owned(),
-    "json:parse" => "$jsonParseValue".to_owned(),
-    "edn:parse" => "$ednParseValue".to_owned(),
-    "edn:format" => "$ednFormatValue".to_owned(),
-    "MapEntryDecision" => "$coreMapEntryDecisionDef".to_owned(),
-    "ListDestruct" => "$coreListDestructDef".to_owned(),
-    "option->js-nullish" => "(($o) => $o.tag === \"some\" ? $o.fields[0] : undefined)".to_owned(),
-    "nil->option" => "(($v) => $v === null ? $none : $some($v))".to_owned(),
-    "get-in" => "$getIn".to_owned(),
-    "&get-in" => "$nativeGetIn".to_owned(),
-    "assoc-in" => "$assocIn".to_owned(),
-    "update-in" => "$updateIn".to_owned(),
-    "contains-in?" => "$containsIn".to_owned(),
-    "result:or-else" => "(($r, $f) => $r.tag === \"ok\" ? $r : $f())".to_owned(),
     "do" => "undefined".to_owned(),
-    "destruct-list" => "$destructList".to_owned(),
-    "JsString" => "$coreJsStringDef".to_owned(),
-    "JsCallable" => "$coreJsCallableDef".to_owned(),
-    "JsValue" => "$coreJsValueDef".to_owned(),
-    "js-value:from" => "(($v) => $v)".to_owned(),
-    "js-value:as-string" => "(($v) => typeof $v === \"string\" ? $some($v) : $noneVal())".to_owned(),
-    "js-value:as-number" => "(($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())".to_owned(),
-    "js-value:as-bool" => "(($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())".to_owned(),
-    "js-value:as-object" => {
-      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !$isUint8ArrayView($v) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
-    }
-    "js-value:as-array" => {
-      "(($v) => { try { return Array.isArray($v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
-    }
-    "js-value:as-buffer" => "$jsValueAsBuffer".to_owned(),
-    "js-value:as-callable" => "(($v) => typeof $v === \"function\" ? $some($v) : $noneVal())".to_owned(),
-    "js-value:nullish?" => "(($v) => $v === null || $v === undefined)".to_owned(),
-    "FsPath" => "$coreFsPathDef".to_owned(),
-    "MapEntry" => "$coreMapEntryDef".to_owned(),
+    "js-value:from" | "identity" => "$fnIdentity".to_owned(),
     "fs:path" => "(($p) => Object.freeze({ __struct: \"calcit.core/FsPath\", value: $p }))".to_owned(),
-    "get-args" => "$getArgs".to_owned(),
-    "get-env" => "$getEnv".to_owned(),
-    "quit!" => "$quit".to_owned(),
-    "monotonic-time-ms" => "$monotonicTimeMs".to_owned(),
-    "unix-time-ms" => "$unixTimeMs".to_owned(),
     "wait-ms" => "(($ms) => $waitMs($ms, \"wait-ms failed\"))".to_owned(),
     "secure-random-bytes" => "(($n) => $secureRandomBytes($n, \"secure-random-bytes failed\"))".to_owned(),
     "read-stdin-text" => {
       "(() => $readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\"))".to_owned()
     }
-    "enum-definition" => "$enumDefinition".to_owned(),
-    "struct-definition" => "$structDefinition".to_owned(),
-    "try-struct->map" => "$tryStructToMap".to_owned(),
     "try-struct-assoc" => "$tryStructAssoc".to_owned(),
-    "read-file" => "$readFile".to_owned(),
-    "write-file" => "$writeFile".to_owned(),
-    "read-dir" => "$readDir".to_owned(),
-    "to-lispy-string" => "$toLispyString".to_owned(),
     "inc" => "$fnInc".to_owned(),
     "dec" => "$fnDec".to_owned(),
     "negate" => "$fnNegate".to_owned(),
-    "abs" => "Math.abs".to_owned(),
-    "pow" => "$pow".to_owned(),
-    "sin" => "Math.sin".to_owned(),
-    "cos" => "Math.cos".to_owned(),
-    "sqrt" => "Math.sqrt".to_owned(),
-    "round" => "$round".to_owned(),
-    "floor" => "Math.floor".to_owned(),
-    "ceil" => "Math.ceil".to_owned(),
-    "identity" => "$fnIdentity".to_owned(),
-    "type-of" => "$typeOf".to_owned(),
-    "contains-field?" => "$structContainsField".to_owned(),
-    "contains-index?" => "$containsIndex".to_owned(),
-    "filter-map" => "$filterMap".to_owned(),
-    "filter-map-kv" => "$filterMapKv".to_owned(),
-    "mapcat" => "$flatMap".to_owned(),
-    "filter-not" => "$filterNot".to_owned(),
     "number?" => "(($v) => typeof $v === \"number\")".to_owned(),
     "string?" => "(($v) => typeof $v === \"string\")".to_owned(),
     "bool?" => "(($v) => typeof $v === \"boolean\")".to_owned(),
     "nil?" => "(($v) => $v === null)".to_owned(),
     "tag?" => "(($v) => typeof $v === \"symbol\")".to_owned(),
-    "list?" => "Array.isArray".to_owned(),
     "map?" => "(($v) => $v instanceof Map)".to_owned(),
     "set?" => "(($v) => $v instanceof Set)".to_owned(),
     "fn?" => "(($v) => typeof $v === \"function\")".to_owned(),
-    "struct?" => "$isStruct".to_owned(),
-    "enum?" => "$isEnum".to_owned(),
-    "integer?" => "Number.isInteger".to_owned(),
-    "deref" => "$deref".to_owned(),
-    "reset!" => "$resetRef".to_owned(),
-    "swap!" => "$swapRef".to_owned(),
-    "add-watch!" => "$addWatch".to_owned(),
-    "remove-watch!" => "$removeWatch".to_owned(),
     "str" => "$toStr".to_owned(),
-    "to-string" => "$toStringTrait".to_owned(),
     "to-tag" => "(($s) => Symbol.for(\":\" + $turnStr($s)))".to_owned(),
     "to-symbol" => "(($s) => $sym($turnStr($s)))".to_owned(),
-    "map-entries" => "$mapEntries".to_owned(),
-    "count" => "$count".to_owned(),
-    "empty?" => "$isEmpty".to_owned(),
-    "first" => "$first".to_owned(),
-    "last" => "$listLast".to_owned(),
-    "rest" => "$rest".to_owned(),
     "butlast" => "(($xs) => $xs.slice(0, -1))".to_owned(),
-    "reverse" => "$listReverse".to_owned(),
-    "take" => "$listTake".to_owned(),
-    "take-last" => "$listTakeLast".to_owned(),
-    "drop" => "$listDrop".to_owned(),
-    "nth" => "$nth".to_owned(),
-    "get" => "$get".to_owned(),
-    "assoc" => "$assoc".to_owned(),
-    "dissoc" => "$dissoc".to_owned(),
-    "contains?" => "$contains".to_owned(),
-    "includes?" => "$includes".to_owned(),
     "keys" | "&map:keys" => "(($m) => new Set($m.keys()))".to_owned(),
     "values" | "vals" | "&map:vals" => "(($m) => Array.from($m.values()))".to_owned(),
-    "distinct-values" => "$mapDistinctValues".to_owned(),
-    "to-pairs" => "$toPairs".to_owned(),
-    "pairs-map" => "$pairsMap".to_owned(),
-    "merge" | "&merge" => "$mapMerge".to_owned(),
-    "&map:map-list" | "map-list" => "$mapMapList".to_owned(),
-    "map-list-kv" => "$mapMapListKv".to_owned(),
-    "include" => "$setInclude".to_owned(),
-    "exclude" => "$setExclude".to_owned(),
-    "union" => "$setUnion".to_owned(),
-    "difference" => "$setDiff".to_owned(),
-    "intersection" => "$setInter".to_owned(),
-    "to-list" => "$toList".to_owned(),
-    "buffer:to-utf8" | "buffer-to-utf8" => "$bufferToUtf8".to_owned(),
-    "str:to-utf8-bytes" | "string-to-utf8" => "$utf8Encode".to_owned(),
     "buffer?" => "(($v) => $v instanceof Uint8Array)".to_owned(),
-    "ref?" => "$isRef".to_owned(),
     "non-nil?" => "(($v) => $v !== null)".to_owned(),
-    "starts-with?" => "$startsWith".to_owned(),
-    "ends-with?" => "$endsWith".to_owned(),
-    "split" => "$strSplit".to_owned(),
-    "split-lines" => "$splitLines".to_owned(),
-    "replace" | "str-replace" | "&str:replace" => "$strReplace".to_owned(),
-    "subs" => "$strSlice".to_owned(),
-    "join" | "join-str" | "join-string" => "$joinString".to_owned(),
-    "interpose" | "intersperse" => "$intersperse".to_owned(),
-    "zipmap" => "$zipmap".to_owned(),
-    "group-by" => "$groupBy".to_owned(),
-    "frequencies" => "$frequencies".to_owned(),
-    "try-parse-float" | "&parse-float" => "$tryParseFloat".to_owned(),
-    "parse-float" => "$parseFloatResult".to_owned(),
-    "str-find-index" => "$strFindIndexOpt".to_owned(),
     "concat" => "((...$xs) => [].concat(...$xs))".to_owned(),
-    "slice" => "$slice".to_owned(),
-    "map" => "$map".to_owned(),
-    "filter" => "$filter".to_owned(),
-    "fold" | "foldl" | "reduce" => "$listFoldl".to_owned(),
-    "each" => "$each".to_owned(),
+    "slice" | "&slice-list" | "&slice-string" => "$slice".to_owned(),
     "+" => "((...$xs) => $xs.reduce(($a, $b) => $a + $b, 0))".to_owned(),
     "-" => "(($x, ...$ys) => $ys.length === 0 ? -$x : $ys.reduce(($a, $b) => $a - $b, $x))".to_owned(),
     "*" => "((...$xs) => $xs.reduce(($a, $b) => $a * $b, 1))".to_owned(),
@@ -4602,93 +4702,17 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "&min" => "$numMin".to_owned(),
     "max" => "$maxFn".to_owned(),
     "min" => "$minFn".to_owned(),
-    "&list:max" | "&set:max" => "$collMax".to_owned(),
-    "&list:min" | "&set:min" => "$collMin".to_owned(),
     "blank?" => "(($s) => $s.trim().length === 0)".to_owned(),
-    "strip-prefix" => "$stripPrefix".to_owned(),
-    "strip-suffix" => "$stripSuffix".to_owned(),
-    "str-spaced" => "$strSpaced".to_owned(),
-    "empty" => "$emptyColl".to_owned(),
-    "destruct-map" => "$mapDestruct".to_owned(),
-    "destruct-set" => "$setDestruct".to_owned(),
-    "destruct-str" => "$destructStr".to_owned(),
-    "repeat" => "$repeat".to_owned(),
-    "interleave" => "$interleave".to_owned(),
-    "chunks" => "$chunks".to_owned(),
-    "select-keys" => "$selectKeys".to_owned(),
-    "unselect-keys" => "$unselectKeys".to_owned(),
-    "fold-while" => "$foldWhile".to_owned(),
-    "foldl-compare" => "$foldlCompare".to_owned(),
-    "&list:find-last" => "$listFindLast".to_owned(),
-    "&list:find-last-index" => "$listFindLastIndex".to_owned(),
-    "&list:last-index-of" => "$listLastIndexOf".to_owned(),
-    "&map:filter" => "$mapFilter".to_owned(),
-    "&map:filter-kv" => "$mapFilterKv".to_owned(),
-    "&list:map" => "$listMap".to_owned(),
-    "&list:filter" => "$listFilter".to_owned(),
-    "&set:map" => "$setMap".to_owned(),
-    "&set:filter" => "$setFilter".to_owned(),
     "&map:to-list" => "(($m) => Array.from($m.entries()))".to_owned(),
-    "&set:to-list" => "$toList".to_owned(),
-    "&tuple:nth" => "$tupleNth".to_owned(),
-    "&slice-list" | "&slice-string" => "$slice".to_owned(),
     "append" => "(($xs, $item) => [...$xs, $item])".to_owned(),
     "prepend" => "(($xs, $item) => [$item, ...$xs])".to_owned(),
-    "range" => "$range".to_owned(),
     "sort" => "(($xs, $cmp = $compare) => $listSort($xs, $cmp))".to_owned(),
-    "update" => "$update".to_owned(),
-    "map-indexed" => "$listMapIndexed".to_owned(),
-    "zip-with" => "$zipWith".to_owned(),
-    "find" => "$listFind".to_owned(),
-    "find-index" => "$listFindIndex".to_owned(),
-    "index-of" => "$listIndexOf".to_owned(),
-    "any?" => "$any".to_owned(),
-    "every?" => "$every".to_owned(),
-    "distinct" => "$listDistinct".to_owned(),
     "option:some?" => "(($o) => $o.tag === \"some\")".to_owned(),
     "option:none?" => "(($o) => $o.tag === \"none\")".to_owned(),
-    "option:unwrap" => "$optionUnwrap".to_owned(),
-    "option:unwrap-or" => "$optionUnwrapOr".to_owned(),
-    "option:unwrap-or-else" => "$optionUnwrapOrElse".to_owned(),
-    "option:or" => "$optionOr".to_owned(),
-    "option:or-else" => "$optionOrElse".to_owned(),
-    "option:filter" => "$optionFilter".to_owned(),
-    "option:ok-or" => "$optionOkOr".to_owned(),
-    "option:ok-or-else" => "$optionOkOrElse".to_owned(),
-    "option:fold" => "$optionFold".to_owned(),
-    "option:map" => "$optionMap".to_owned(),
-    "option:and-then" => "$optionAndThen".to_owned(),
     "result:ok?" => "(($r) => $r.tag === \"ok\")".to_owned(),
     "result:err?" => "(($r) => $r.tag === \"err\")".to_owned(),
-    "result:unwrap" => "$resultUnwrap".to_owned(),
-    "result:unwrap-err" => "$resultUnwrapErr".to_owned(),
-    "result:unwrap-or" => "$resultUnwrapOr".to_owned(),
-    "result:unwrap-or-else" => "$resultUnwrapOrElse".to_owned(),
-    "result:ok" => "$resultOk".to_owned(),
-    "result:err" => "$resultErr".to_owned(),
-    "result:map" => "$resultMap".to_owned(),
-    "result:map-err" => "$resultMapErr".to_owned(),
-    "result:and-then" => "$resultAndThen".to_owned(),
     "println" | "echo" => "((...$xs) => { console.log($printableLine(...$xs)); return undefined; })".to_owned(),
     "eprintln" => "((...$xs) => { console.error($printableLine(...$xs)); return undefined; })".to_owned(),
-    "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
-    | "number->uint32" | "number->uint64" | "number->usize" | "number->float32" | "number->float64" => {
-      let kind = match def {
-        "number->int8" => "i8",
-        "number->int16" => "i16",
-        "number->int32" => "i32",
-        "number->int64" => "i64",
-        "number->isize" => "isize",
-        "number->uint8" => "u8",
-        "number->uint16" => "u16",
-        "number->uint32" => "u32",
-        "number->uint64" => "u64",
-        "number->usize" => "usize",
-        "number->float32" => "f32",
-        _ => "f64",
-      };
-      format!("(($n) => $numberConvert($n, {}, {}))", js_string(kind), js_string(def))
-    }
     other => {
       if let Some(val) = calcit_core::program::lookup_runtime_ready(CORE_NS, other) {
         match val {
@@ -4719,39 +4743,17 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
 fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   match (def, emitted.as_slice()) {
-    ("deref", [r]) => format!("$deref({r})"),
-    ("reset!", [r, v]) => format!("$resetRef({r}, {v})"),
-    ("swap!", [r, f, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("$swapRef({r}, {f})")
-      } else {
-        format!("$swapRef({r}, {f}, {})", rest.join(", "))
-      }
-    }
-    ("add-watch!", [r, k, f]) => format!("$addWatch({r}, {k}, {f})"),
-    ("remove-watch!", [r, k]) => format!("$removeWatch({r}, {k})"),
-    ("Some", [v]) => format!("$some({v})"),
-    ("Ok", [v]) => format!("$ok({v})"),
-    ("Err", [e]) => format!("$err({e})"),
-    ("identity", [x]) => format!("({x})"),
+    ("identity" | "js-value:from", [x]) => format!("({x})"),
     ("constantly", [x]) => format!("(($v) => () => $v)({x})"),
     ("inc", [x]) => format!("(({x}) + 1)"),
     ("dec", [x]) => format!("(({x}) - 1)"),
     ("negate", [x]) => format!("(-({x}))"),
-    ("abs", [x]) => format!("Math.abs({x})"),
-    ("pow", [a, b]) => format!("$pow({a}, {b})"),
-    ("sin", [x]) => format!("Math.sin({x})"),
-    ("cos", [x]) => format!("Math.cos({x})"),
-    ("sqrt", [x]) => format!("Math.sqrt({x})"),
-    ("round", [x]) => format!("$round({x})"),
-    ("floor", [x]) => format!("Math.floor({x})"),
-    ("ceil", [x]) => format!("Math.ceil({x})"),
     ("&call-spread", [callee, rest @ ..]) if !rest.is_empty() => format!("$callSpread({callee}, {})", rest.join(", ")),
     ("&method-spread", [m, rest @ ..]) if !rest.is_empty() => format!("$methodSpread({m}, {})", rest.join(", ")),
     ("&apply-proc", [p, rest @ ..]) if !rest.is_empty() => format!("$applyProc({p}, {})", rest.join(", ")),
     ("apply", [f, xs]) => format!("$apply({f}, {xs})"),
     ("&list:apply", [xs, f]) => format!("$listApply({xs}, {f})"),
-    ("parse-cirru-edn-as", [s, shape]) => {
+    ("parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as", [v, shape]) => {
       if let Some(TypedExpr {
         kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
         ..
@@ -4761,148 +4763,42 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
           ctx.note_type_owner_module(&id);
         }
       }
-      format!("$parseCirruEdnAs({s}, {shape})")
+      let helper = match def {
+        "parse-cirru-edn-as" => "$parseCirruEdnAs",
+        "try-parse-cirru-edn-as" => "$tryParseCirruEdnAs",
+        "decode-map-as" => "$decodeMapAs",
+        "try-decode-map-as" => "$tryDecodeMapAs",
+        _ => "$encodeMapAs",
+      };
+      format!("{helper}({v}, {shape})")
     }
-    ("try-parse-cirru-edn-as", [s, shape]) => {
-      if let Some(TypedExpr {
-        kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
-        ..
-      }) = args.get(1)
-      {
-        for id in extract_shape_json_nominal_ids(shape_json) {
-          ctx.note_type_owner_module(&id);
-        }
-      }
-      format!("$tryParseCirruEdnAs({s}, {shape})")
-    }
-    ("decode-map-as", [v, shape]) => {
-      if let Some(TypedExpr {
-        kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
-        ..
-      }) = args.get(1)
-      {
-        for id in extract_shape_json_nominal_ids(shape_json) {
-          ctx.note_type_owner_module(&id);
-        }
-      }
-      format!("$decodeMapAs({v}, {shape})")
-    }
-    ("try-decode-map-as", [v, shape]) => {
-      if let Some(TypedExpr {
-        kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
-        ..
-      }) = args.get(1)
-      {
-        for id in extract_shape_json_nominal_ids(shape_json) {
-          ctx.note_type_owner_module(&id);
-        }
-      }
-      format!("$tryDecodeMapAs({v}, {shape})")
-    }
-    ("encode-map-as", [v, shape]) => {
-      if let Some(TypedExpr {
-        kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
-        ..
-      }) = args.get(1)
-      {
-        for id in extract_shape_json_nominal_ids(shape_json) {
-          ctx.note_type_owner_module(&id);
-        }
-      }
-      format!("$encodeMapAs({v}, {shape})")
-    }
-    ("hash", [v]) => format!("$hash({v})"),
-    ("option->js-nullish", [v]) => format!("((($o) => $o.tag === \"some\" ? $o.fields[0] : undefined)({v}))"),
-    ("js-value:from", [v]) => format!("({v})"),
-    ("js-value:as-string", [v]) => format!("((($v) => typeof $v === \"string\" ? $some($v) : $noneVal())({v}))"),
-    ("js-value:as-number", [v]) => format!("((($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())({v}))"),
-    ("js-value:as-bool", [v]) => format!("((($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())({v}))"),
-    ("js-value:as-object", [v]) => format!(
-      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !$isUint8ArrayView($v) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
-    ),
-    ("js-value:as-array", [v]) => {
-      format!("((($v) => {{ try {{ return Array.isArray($v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))")
-    }
-    ("js-value:as-buffer", [v]) => format!("$jsValueAsBuffer({v})"),
-    ("js-value:as-callable", [v]) => format!("((($v) => typeof $v === \"function\" ? $some($v) : $noneVal())({v}))"),
-    ("js-value:nullish?", [v]) => format!("((($v) => $v === null || $v === undefined)({v}))"),
     ("format-cirru", [v]) => format!("$formatCirru({v}, false)"),
     ("format-cirru", [v, inline_opt]) => format!("$formatCirru({v}, {inline_opt})"),
-    ("format-cirru-one-liner", [v]) => format!("$formatCirruOneLiner({v})"),
-    ("parse-cirru", [s]) => format!("$parseCirru({s})"),
-    ("try-parse-cirru", [s]) => format!("$tryParseCirru({s})"),
-    ("parse-cirru-list", [s]) => format!("$parseCirruList({s})"),
-    ("try-parse-cirru-list", [s]) => format!("$tryParseCirruList({s})"),
-    ("cirru-quote?", [v]) => format!("$isCirruQuote({v})"),
-    ("cirru-quote:to-list", [q]) => format!("$cirruQuoteToListOpt({q})"),
-    ("cirru-quote:leaf-text", [q]) => format!("$cirruQuoteLeafTextOpt({q})"),
-    ("cirru-quote:list?", [q]) => format!("$cirruQuoteIsList({q})"),
-    ("cirru-quote:leaf?", [q]) => format!("$cirruQuoteIsLeaf({q})"),
     ("format-cirru-edn", [v]) => format!("$formatCirruEdn({v}, true)"),
     ("format-cirru-edn", [v, inline_opt]) => format!("$formatCirruEdn({v}, {inline_opt})"),
-    ("edn:parse", [s]) => format!("$ednParseValue({s})"),
     ("edn:format", [v]) => format!("$ednFormatValue({v}, true)"),
     ("edn:format", [v, inline_opt]) => format!("$ednFormatValue({v}, {inline_opt})"),
     ("'", xs) => format!("[{}]", xs.join(", ")),
     ("&init-builtin-impls!", []) => "undefined".to_owned(),
-    ("ffi:response", [h]) => format!("$ffiResponse({h})"),
-    ("ffi-response:resolve", [r, v]) => format!("$ffiResponseResolve({r}, {v})"),
-    ("ffi-response:reject", [r, e]) => format!("$ffiResponseReject({r}, {e})"),
-    ("ffi:task", [h]) => format!("$ffiTask({h})"),
-    ("ffi-task:cancel", [t]) => format!("$ffiTaskCancel({t})"),
-    ("ffi-task:cancel-with", [t, reason]) => format!("$ffiTaskCancelWith({t}, {reason})"),
-    ("json-stringify" | "json:stringify", [v]) => format!("$jsonStringify({v})"),
-    ("json-pretty" | "json:pretty", [v]) => format!("$jsonPretty({v})"),
-    ("json:parse", [s]) => format!("$jsonParseValue({s})"),
-    (
-      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
-      | "number->uint32" | "number->uint64" | "number->usize" | "number->float32" | "number->float64",
-      [n],
-    ) => {
-      let kind = match def {
-        "number->int8" => "i8",
-        "number->int16" => "i16",
-        "number->int32" => "i32",
-        "number->int64" => "i64",
-        "number->isize" => "isize",
-        "number->uint8" => "u8",
-        "number->uint16" => "u16",
-        "number->uint32" => "u32",
-        "number->uint64" => "u64",
-        "number->usize" => "usize",
-        "number->float32" => "f32",
-        _ => "f64",
-      };
-      format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(def))
+    (d, [n]) if number_convert_kind(d).is_some() => {
+      let kind = number_convert_kind(d).expect("checked Some");
+      format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
     }
-    ("contains-field?", [s, k]) => format!("$structContainsField({s}, {k})"),
-    ("contains-index?", [coll, idx]) => format!("$containsIndex({coll}, {idx})"),
     ("to-tag", [s]) => format!("Symbol.for(\":\" + $turnStr({s}))"),
     ("to-symbol", [s]) => format!("$sym($turnStr({s}))"),
-    ("map-entries", [m]) => format!("$mapEntries({m})"),
-    ("filter-map", [xs, f]) => format!("$filterMap({xs}, {f})"),
-    ("filter-map-kv", [m, f]) => format!("$filterMapKv({m}, {f})"),
-    ("mapcat", [xs, f]) => format!("$flatMap({xs}, {f})"),
-    ("filter-not", [xs, f]) => format!("$filterNot({xs}, {f})"),
-    ("type-of", [v]) => format!("$typeOf({v})"),
     ("number?", [v]) => format!("(typeof ({v}) === \"number\")"),
     ("string?", [v]) => format!("(typeof ({v}) === \"string\")"),
     ("bool?", [v]) => format!("(typeof ({v}) === \"boolean\")"),
     ("nil?", [v]) => format!("(({v}) === null)"),
     ("tag?", [v]) => format!("(typeof ({v}) === \"symbol\")"),
-    ("list?", [v]) => format!("Array.isArray({v})"),
     ("map?", [v]) => format!("(({v}) instanceof Map)"),
     ("set?", [v]) => format!("(({v}) instanceof Set)"),
     ("fn?", [v]) => format!("(typeof ({v}) === \"function\")"),
-    ("struct?", [v]) => format!("$isStruct({v})"),
-    ("enum?", [v]) => format!("$isEnum({v})"),
-    ("integer?", [v]) => format!("Number.isInteger({v})"),
     ("blank?", [s]) => format!("(({s}).trim().length === 0)"),
     ("min", [xs]) => format!("$collMin({xs})"),
     ("max", [xs]) => format!("$collMax({xs})"),
     ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
     ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
-    ("compare", [a, b]) => format!("$compare({a}, {b})"),
     ("+", []) => "0".to_owned(),
     ("+", [x]) => format!("(+({x}))"),
     ("+", xs) => format!("({})", xs.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" + ")),
@@ -4938,13 +4834,10 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     (">=" | "&>=", [a, b]) => format!("(({a}) >= ({b}))"),
     (">=", xs) if xs.len() > 2 => format!("$geChain({})", xs.join(", ")),
     ("non-nil?", [v]) => format!("(({v}) !== null)"),
-    ("ref?", [v]) => format!("$isRef({v})"),
     ("buffer?", [v]) => format!("(({v}) instanceof Uint8Array)"),
     ("str", []) => "\"\"".to_owned(),
-    ("to-string", [x]) => format!("$toStringTrait({x})"),
     ("str", [x]) => format!("$toStr({x})"),
     ("str", xs) => format!("$strMulti({})", xs.join(", ")),
-    ("str-spaced", xs) => format!("$strSpaced({})", xs.join(", ")),
     ("&str-spaced", [head_q, rest @ ..]) => {
       if rest.is_empty() {
         "\"\"".to_owned()
@@ -4952,141 +4845,31 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
         format!("$nativeStrSpaced({head_q}, {})", rest.join(", "))
       }
     }
-    ("starts-with?", [s, pat]) => format!("$startsWith({s}, {pat})"),
-    ("ends-with?", [s, pat]) => format!("$endsWith({s}, {pat})"),
-    ("split", [s, sep]) => format!("$strSplit({s}, {sep})"),
-    ("split-lines", [s]) => format!("$splitLines({s})"),
-    ("replace" | "str-replace" | "&str:replace", [s, from, to]) => format!("$strReplace({s}, {from}, {to})"),
-    ("strip-prefix", [s, p]) => format!("$stripPrefix({s}, {p})"),
-    ("strip-suffix", [s, p]) => format!("$stripSuffix({s}, {p})"),
-    ("str-find-index", [s, sub]) => format!("$strFindIndexOpt({s}, {sub})"),
-    ("try-parse-float" | "&parse-float", [s]) => format!("$tryParseFloat({s})"),
-    ("parse-float", [s]) => format!("$parseFloatResult({s})"),
-    ("join" | "join-str" | "join-string", [xs, sep]) => format!("$joinString({xs}, {sep})"),
-    ("interpose" | "intersperse", [xs, sep]) => format!("$intersperse({xs}, {sep})"),
-    ("subs", [s, start]) => format!("$strSlice({s}, {start})"),
-    ("subs", [s, start, end]) => format!("$strSlice({s}, {start}, {end})"),
-    ("count", [x]) => format!("$count({x})"),
-    ("empty?", [x]) => format!("$isEmpty({x})"),
-    ("empty", [x]) => format!("$emptyColl({x})"),
     ("&list:empty", [x]) => format!("(({x}), [])"),
     ("&map:empty", [x]) => format!("(({x}), new Map())"),
     ("&set:empty", [x]) => format!("(({x}), new Set())"),
     ("&number:empty", [x]) => format!("(({x}), 0)"),
     ("&str:empty", [x]) => format!("(({x}), \"\")"),
-    ("destruct-list", [xs]) => format!("$destructList({xs})"),
-    ("destruct-map", [m]) => format!("$mapDestruct({m})"),
-    ("destruct-set", [s]) => format!("$setDestruct({s})"),
-    ("destruct-str", [s]) => format!("$destructStr({s})"),
-    ("nil->option", [v]) => format!("((($v) => $v === null ? $none : $some($v))({v}))"),
-    ("repeat", [x, n]) => format!("$repeat({x}, {n})"),
-    ("interleave", [xs, ys]) => format!("$interleave({xs}, {ys})"),
-    ("chunks", [xs, n]) => format!("$chunks({xs}, {n})"),
-    ("conj", [xs, rest @ ..]) if !rest.is_empty() => format!("$conj({xs}, {})", rest.join(", ")),
-    ("select-keys", [m, ks]) => format!("$selectKeys({m}, {ks})"),
-    ("unselect-keys", [m, ks]) => format!("$unselectKeys({m}, {ks})"),
-    ("assoc-in", [coll, path, val]) => format!("$assocIn({coll}, {path}, {val})"),
-    ("dissoc-in", [coll, path]) => format!("$dissocIn({coll}, {path})"),
-    ("update-in", [coll, path, f]) => format!("$updateIn({coll}, {path}, {f})"),
-    ("get-in", [coll, path]) => format!("$getIn({coll}, {path})"),
-    ("&get-in", [coll, path]) => format!("$nativeGetIn({coll}, {path})"),
-    ("contains-in?", [coll, path]) => format!("$containsIn({coll}, {path})"),
-    ("fold-while", [xs, init, f]) => format!("$foldWhile({xs}, {init}, {f})"),
-    ("foldl-compare", [xs, init, f]) => format!("$foldlCompare({xs}, {init}, {f})"),
-    ("&list:sort-by", [xs, k]) => format!("$listSortBy({xs}, {k})"),
-    ("&list:find-last", [xs, f]) => format!("$listFindLast({xs}, {f})"),
-    ("&list:find-last-index", [xs, f]) => format!("$listFindLastIndex({xs}, {f})"),
-    ("&list:last-index-of", [xs, item]) => format!("$listLastIndexOf({xs}, {item})"),
-    ("&list:filter-pair", [xs, f]) => format!("$listFilterPair({xs}, {f})"),
-    ("&list:map-pair", [xs, f]) => format!("$listMapPair({xs}, {f})"),
-    ("&map:filter-kv", [m, f]) => format!("$mapFilterKv({m}, {f})"),
-    ("&fn:map", [f, g]) => format!("$fnMap({f}, {g})"),
-    ("&fn:bind", [m, f]) => format!("$fnBind({m}, {f})"),
-    ("&fn:apply", [f, g]) => format!("$fnApply({f}, {g})"),
-    ("&fn:mappend", [f, g]) => format!("$fnMappend({f}, {g})"),
     ("&dbg-print", [v]) => format!("(console.log($printable({v})), undefined)"),
     ("&edn:parse-pure", [s]) => format!("$ednParseValue({s})"),
-    ("result:or-else", [res, f]) => format!("((($r, $f) => $r.tag === \"ok\" ? $r : $f())({res}, {f}))"),
-    ("&list:max" | "&set:max", [xs]) => format!("$collMax({xs})"),
-    ("&list:min" | "&set:min", [xs]) => format!("$collMin({xs})"),
-    ("first", [x]) => format!("$first({x})"),
-    ("last", [xs]) => format!("$listLast({xs})"),
-    ("rest", [x]) => format!("$rest({x})"),
     ("butlast", [xs]) => format!("({xs}).slice(0, -1)"),
-    ("reverse", [xs]) => format!("$listReverse({xs})"),
-    ("take", [xs, n]) => format!("$listTake({xs}, {n})"),
-    ("take-last", [xs, n]) => format!("$listTakeLast({xs}, {n})"),
-    ("drop", [xs, n]) => format!("$listDrop({xs}, {n})"),
     ("append", [xs, item]) => format!("[...({xs}), {item}]"),
     ("prepend", [xs, item]) => format!("[{item}, ...({xs})]"),
-    ("range", xs) if (1..=3).contains(&xs.len()) => format!("$range({})", xs.join(", ")),
     ("sort", [xs]) => format!("$listSort({xs}, $compare)"),
     ("sort", [xs, cmp]) => format!("$listSort({xs}, {cmp})"),
-    ("nth", [x, idx]) => format!("$nth({x}, {idx})"),
-    ("get", [m, k]) => format!("$get({m}, {k})"),
-    ("assoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$assoc({coll}, {})", rest.join(", ")),
-    ("dissoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$dissoc({coll}, {})", rest.join(", ")),
-    ("update", [coll, k, f]) => format!("$update({coll}, {k}, {f})"),
-    ("contains?", [coll, k]) => format!("$contains({coll}, {k})"),
-    ("includes?", [coll, v]) => format!("$includes({coll}, {v})"),
     ("keys" | "&map:keys", [m]) => format!("new Set(({m}).keys())"),
     ("values" | "vals" | "&map:vals", [m]) => format!("Array.from(({m}).values())"),
-    ("distinct-values", [m]) => format!("$mapDistinctValues({m})"),
-    ("to-pairs", [m]) => format!("$toPairs({m})"),
     ("&map:to-list", [m]) => format!("Array.from(({m}).entries())"),
-    ("pairs-map", [xs]) => format!("$pairsMap({xs})"),
-    ("merge", [first, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("$mapMerge({first})")
-      } else {
-        format!("$mapMerge({first}, {})", rest.join(", "))
-      }
-    }
-    ("&map:map-list" | "map-list", [m, f]) => format!("$mapMapList({m}, {f})"),
-    ("map-list-kv", [m, f]) => format!("$mapMapListKv({m}, {f})"),
-    ("include", [s, rest @ ..]) => {
+    (d, [s, rest @ ..]) if core_set_op_helper(d).is_some() => {
       if rest.is_empty() {
         format!("new Set({s})")
       } else {
-        format!("$setInclude({s}, {})", rest.join(", "))
+        let helper = core_set_op_helper(d).expect("checked Some");
+        format!("{helper}({s}, {})", rest.join(", "))
       }
     }
-    ("exclude", [s, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("new Set({s})")
-      } else {
-        format!("$setExclude({s}, {})", rest.join(", "))
-      }
-    }
-    ("union", [s, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("new Set({s})")
-      } else {
-        format!("$setUnion({s}, {})", rest.join(", "))
-      }
-    }
-    ("difference", [s, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("new Set({s})")
-      } else {
-        format!("$setDiff({s}, {})", rest.join(", "))
-      }
-    }
-    ("intersection", [s, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("new Set({s})")
-      } else {
-        format!("$setInter({s}, {})", rest.join(", "))
-      }
-    }
-    ("to-list" | "&set:to-list", [coll]) => format!("$toList({coll})"),
-    ("zipmap", [ks, vs]) => format!("$zipmap({ks}, {vs})"),
-    ("group-by", [xs, f]) => format!("$groupBy({xs}, {f})"),
     ("&list:foldl-shortcut", [xs, init, def, f]) => format!("$listFoldlShortcut({xs}, {init}, {def}, {f})"),
     ("foldr-shortcut", [xs, init, def, f]) => format!("$listFoldrShortcut({xs}, {init}, {def}, {f})"),
-    ("frequencies", [xs]) => format!("$frequencies({xs})"),
-    ("buffer:to-utf8" | "buffer-to-utf8", [b]) => format!("$bufferToUtf8({b})"),
-    ("str:to-utf8-bytes" | "string-to-utf8", [s]) => format!("$utf8Encode({s})"),
     ("::" | "&::", [tag, rest @ ..]) => {
       if rest.is_empty() {
         format!("$anonEnum({tag})")
@@ -5094,53 +4877,14 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
         format!("$anonEnum({tag}, {})", rest.join(", "))
       }
     }
-    ("&tuple:nth", [t, idx]) => format!("$tupleNth({t}, {idx})"),
     ("concat", []) => "[]".to_owned(),
     ("concat", xs) => format!("[].concat({})", xs.join(", ")),
     ("slice" | "&slice-list" | "&slice-string", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
     ("slice" | "&slice-list" | "&slice-string", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
-    ("&list:map", [xs, f]) => format!("$listMap({xs}, {f})"),
-    ("&list:filter", [xs, f]) => format!("$listFilter({xs}, {f})"),
-    ("&set:map", [xs, f]) => format!("$setMap({xs}, {f})"),
-    ("&set:filter", [xs, f]) => format!("$setFilter({xs}, {f})"),
-    ("&map:map", [xs, f]) => format!("$mapMap({xs}, {f})"),
-    ("&map:filter", [xs, f]) => format!("$mapFilter({xs}, {f})"),
-    ("map", [xs, f]) => format!("$map({xs}, {f})"),
-    ("filter", [xs, f]) => format!("$filter({xs}, {f})"),
-    ("map-indexed", [xs, f]) => format!("$listMapIndexed({xs}, {f})"),
-    ("zip-with", [xs, ys, f]) => format!("$zipWith({xs}, {ys}, {f})"),
-    ("fold" | "foldl" | "reduce", [xs, init, f]) => format!("$listFoldl({xs}, {init}, {f})"),
-    ("each", [xs, f]) => format!("$each({xs}, {f})"),
-    ("find", [xs, f]) => format!("$listFind({xs}, {f})"),
-    ("find-index", [xs, f]) => format!("$listFindIndex({xs}, {f})"),
-    ("index-of", [xs, item]) => format!("$listIndexOf({xs}, {item})"),
-    ("any?", [xs, f]) => format!("$any({xs}, {f})"),
-    ("every?", [xs, f]) => format!("$every({xs}, {f})"),
-    ("distinct", [xs]) => format!("$listDistinct({xs})"),
     ("option:some?", [opt]) => format!("(({opt}).tag === \"some\")"),
     ("option:none?", [opt]) => format!("(({opt}).tag === \"none\")"),
-    ("option:unwrap", [opt]) => format!("$optionUnwrap({opt})"),
-    ("option:unwrap-or", [opt, fb]) => format!("$optionUnwrapOr({opt}, {fb})"),
-    ("option:unwrap-or-else", [opt, f]) => format!("$optionUnwrapOrElse({opt}, {f})"),
-    ("option:or", [opt, other]) => format!("$optionOr({opt}, {other})"),
-    ("option:or-else", [opt, f]) => format!("$optionOrElse({opt}, {f})"),
-    ("option:filter", [opt, f]) => format!("$optionFilter({opt}, {f})"),
-    ("option:ok-or", [opt, err]) => format!("$optionOkOr({opt}, {err})"),
-    ("option:ok-or-else", [opt, f]) => format!("$optionOkOrElse({opt}, {f})"),
-    ("option:fold", [opt, none_val, some_f]) => format!("$optionFold({opt}, {none_val}, {some_f})"),
-    ("option:map", [opt, f]) => format!("$optionMap({opt}, {f})"),
-    ("option:and-then", [opt, f]) => format!("$optionAndThen({opt}, {f})"),
     ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
     ("result:err?", [res]) => format!("(({res}).tag === \"err\")"),
-    ("result:unwrap", [res]) => format!("$resultUnwrap({res})"),
-    ("result:unwrap-err", [res]) => format!("$resultUnwrapErr({res})"),
-    ("result:unwrap-or", [res, fb]) => format!("$resultUnwrapOr({res}, {fb})"),
-    ("result:unwrap-or-else", [res, f]) => format!("$resultUnwrapOrElse({res}, {f})"),
-    ("result:ok", [res]) => format!("$resultOk({res})"),
-    ("result:err", [res]) => format!("$resultErr({res})"),
-    ("result:map", [res, f]) => format!("$resultMap({res}, {f})"),
-    ("result:map-err", [res, f]) => format!("$resultMapErr({res}, {f})"),
-    ("result:and-then", [res, f]) => format!("$resultAndThen({res}, {f})"),
     ("println" | "echo", xs) => {
       format!("(console.log($printableLine({})), undefined)", xs.join(", "))
     }
@@ -5167,27 +4911,14 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("fs-path:write-bytes", [p, content]) => format!("$fsWriteBytes(({p}).value, {content}, \"fs-path:write-bytes failed\")"),
     ("fs-path:read-dir", [p]) => format!("$fsReadDir(({p}).value, \"fs-path:read-dir failed\", false)"),
     ("fs-path:walk-dir", [p]) => format!("$fsReadDir(({p}).value, \"fs-path:walk-dir failed\", true)"),
-    ("read-file", [p]) => format!("$readFile({p})"),
-    ("write-file", [p, content]) => format!("$writeFile({p}, {content})"),
-    ("read-dir", [p]) => format!("$readDir({p})"),
-    ("read-dir", [p, rec]) => format!("$readDir({p}, {rec})"),
     ("try-read-dir", [p]) => format!("$tryReadDirStrings({p})"),
     ("try-read-dir", [p, rec]) => format!("$tryReadDirStrings({p}, {rec})"),
     ("read-stdin-text", []) => {
       "$readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\")".to_owned()
     }
-    ("enum-definition", [e]) => format!("$enumDefinition({e})"),
-    ("struct-definition", [s]) => format!("$structDefinition({s})"),
-    ("try-struct->map", [v]) => format!("$tryStructToMap({v})"),
     ("try-struct-assoc", [s, k, v]) => format!("$structTryWith({s}, {k}, {v})"),
-    ("get-args", []) => "$getArgs()".to_owned(),
-    ("get-env", [k]) => format!("$getEnv({k})"),
-    ("quit!", [code]) => format!("$quit({code})"),
-    ("monotonic-time-ms", []) => "$monotonicTimeMs()".to_owned(),
-    ("unix-time-ms", []) => "$unixTimeMs()".to_owned(),
     ("wait-ms", [ms]) => format!("$waitMs({ms}, \"wait-ms failed\")"),
     ("secure-random-bytes", [size]) => format!("$secureRandomBytes({size}, \"secure-random-bytes failed\")"),
-    ("to-lispy-string", xs) => format!("$toLispyString({})", xs.join(", ")),
     ("dbg", [x]) => format!("$dbg({x})"),
     ("dbg", [label, x]) => format!("$dbgLabeled({label}, {x})"),
     ("assert", [cond]) => format!("$assert({cond}, \"assertion failed\")"),
@@ -5195,6 +4926,11 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     (other, [opt]) if other.starts_with("&option:empty?:impl-") => format!("(({opt}), false)"),
     (other, [res]) if other.starts_with("&result:empty?:impl-") => format!("(({res}), false)"),
     _ => {
+      if let Some((helper, arity)) = core_runtime_helper(def)
+        && arity.contains(&emitted.len())
+      {
+        return format!("{helper}({})", emitted.join(", "));
+      }
       ctx.push_error(format!(
         "unsupported `calcit.core/{def}` call with {} argument(s) in typed-ir JS codegen",
         emitted.len()
@@ -5209,19 +4945,6 @@ fn emit_calcit_test_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitCon
   match (def, emitted.as_slice()) {
     ("fail", []) => "$raise(\"test failed\")".to_owned(),
     ("fail", [msg]) => format!("$raise({msg})"),
-    ("is", [cond]) => format!("$assert({cond}, \"assertion failed\")"),
-    ("is", [cond, msg]) => format!("$assert({cond}, {msg})"),
-    ("is=", [a, b]) => format!("$assert($eq({a}, {b}), \"is= assertion failed\")"),
-    ("is=", [a, b, msg]) => format!("$assert($eq({a}, {b}), {msg})"),
-    ("is-not=", [a, b]) => format!("$assert(!$eq({a}, {b}), \"is-not= assertion failed\")"),
-    ("is-not=", [a, b, msg]) => format!("$assert(!$eq({a}, {b}), {msg})"),
-    ("throws?", [thunk]) => format!("(() => {{ try {{ ({thunk})(); return false; }} catch {{ return true; }} }})()"),
-    ("is-throws", [thunk]) => format!(
-      "(() => {{ let $threw = false; try {{ ({thunk})(); }} catch {{ $threw = true; }} if (!$threw) $raise(\"expected exception\"); return undefined; }})()"
-    ),
-    ("is-throws", [thunk, msg]) => format!(
-      "(() => {{ let $threw = false; try {{ ({thunk})(); }} catch {{ $threw = true; }} if (!$threw) $raise({msg}); return undefined; }})()"
-    ),
     _ => {
       ctx.push_error(format!(
         "unsupported `calcit.test/{def}` call with {} argument(s) in typed-ir JS codegen",
@@ -11104,6 +10827,54 @@ function $tryCatch(thunk, getHandler) {
     const handler = getHandler();
     return handler(typeof err?.message === "string" ? err.message : String(err));
   }
+}
+
+function $optionToJsNullish(o) {
+  return o.tag === "some" ? o.fields[0] : undefined;
+}
+
+function $nilToOption(v) {
+  return v === null ? $none : $some(v);
+}
+
+function $resultOrElse(r, f) {
+  return r.tag === "ok" ? r : f();
+}
+
+function $jsValueAsString(v) {
+  return typeof v === "string" ? $some(v) : $none;
+}
+
+function $jsValueAsNumber(v) {
+  return typeof v === "number" && Number.isFinite(v) ? $some(v) : $none;
+}
+
+function $jsValueAsBool(v) {
+  return typeof v === "boolean" ? $some(v) : $none;
+}
+
+function $jsValueAsObject(v) {
+  try {
+    return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Map) && !(v instanceof Set) && !$isCirruQuote(v) && !$isUint8ArrayView(v) && !("__struct" in v || "__enum" in v || "__kind" in v) ? $some(v) : $none;
+  } catch {
+    return $none;
+  }
+}
+
+function $jsValueAsArray(v) {
+  try {
+    return Array.isArray(v) ? $some(v) : $none;
+  } catch {
+    return $none;
+  }
+}
+
+function $jsValueAsCallable(v) {
+  return typeof v === "function" ? $some(v) : $none;
+}
+
+function $jsValueIsNullish(v) {
+  return v === null || v === undefined;
 }
 
 function $jsValueAsBuffer(v) {

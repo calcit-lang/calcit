@@ -5262,6 +5262,7 @@ fn infers_imported_generic_return_type_from_compiled_function_without_runtime_re
     def,
     program::CompiledDef {
       proven_guard: None,
+      synthesized_impl: None,
       def_id,
       version_id: 0,
       kind: program::CompiledDefKind::Fn,
@@ -6971,6 +6972,13 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
   let compiled =
     program::lookup_compiled_def(&impl_ns, generated_name).expect("stable callable should be registered as a compiled definition");
   assert_eq!(compiled.kind, program::CompiledDefKind::Fn);
+  assert_eq!(
+    compiled.synthesized_impl,
+    Some(program::SynthesizedImplMeta {
+      method_name: Arc::from("display-name"),
+      impl_owner: Some(Arc::from("CatDisplayImpl")),
+    })
+  );
   assert!(
     compiled.deps.contains(&program::ensure_def_id(&impl_ns, "CatDisplayImpl")),
     "changing the source defimpl must invalidate its generated callable"

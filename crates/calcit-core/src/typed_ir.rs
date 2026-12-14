@@ -1333,7 +1333,10 @@ pub fn lower_compiled_program(
             if is_compile_time_only_def(ns, def_name, entry) {
               continue;
             }
-            if def_name.contains(":impl-") || def_name.starts_with("&calcit:test:") || def_name.as_ref() == "&calcit:check-examples" {
+            if entry.synthesized_impl.is_some()
+              || def_name.starts_with("&calcit:test:")
+              || def_name.as_ref() == "&calcit:check-examples"
+            {
               let lowered = lower_definition(ns, def_name, entry, compiled)?;
               synthetic_defs.insert(def_name.clone(), lowered);
             }
@@ -2226,26 +2229,12 @@ fn find_concrete_local_type_in_typed_expr(expr: &TypedExpr, target_sym: &str, ta
   }
 }
 
-fn decode_hex_utf8(hex: &str) -> Option<String> {
-  if !hex.len().is_multiple_of(2) {
-    return None;
-  }
-  let mut bytes = Vec::with_capacity(hex.len() / 2);
-  for pair in hex.as_bytes().as_chunks::<2>().0 {
-    let hi = (pair[0] as char).to_digit(16)? as u8;
-    let lo = (pair[1] as char).to_digit(16)? as u8;
-    bytes.push((hi << 4) | lo);
-  }
-  String::from_utf8(bytes).ok()
-}
-
-fn resolve_synthetic_impl_receiver_from_name(
+fn resolve_synthetic_impl_receiver_from_meta(
   ns: &Arc<str>,
-  name: &str,
+  meta: &program::SynthesizedImplMeta,
   compiled: &program::CompiledProgram,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let (_, hex_owner) = name.split_once(":impl-")?;
-  let owner = decode_hex_utf8(hex_owner)?;
+  let owner = meta.impl_owner.as_deref()?;
   let type_cand = owner.split(':').next()?;
   let ns_file = compiled.get(ns)?;
   if let Some(def_entry) = ns_file.defs.get(type_cand) {
@@ -2276,7 +2265,7 @@ fn resolve_synthetic_impl_receiver_from_name(
 
 fn specialize_synthetic_impl_fn(
   ns: &Arc<str>,
-  name: &str,
+  meta: &program::SynthesizedImplMeta,
   typed_fn: &mut TypedFn,
   schema: &mut Arc<CalcitTypeAnnotation>,
   compiled: &program::CompiledProgram,
@@ -2294,7 +2283,7 @@ fn specialize_synthetic_impl_fn(
     .body
     .iter()
     .find_map(|e| find_concrete_local_type_in_typed_expr(e, &p0_sym, p0_idx))
-    .or_else(|| resolve_synthetic_impl_receiver_from_name(ns, name, compiled))
+    .or_else(|| resolve_synthetic_impl_receiver_from_meta(ns, meta, compiled))
   else {
     return;
   };
@@ -2427,8 +2416,8 @@ pub fn lower_definition(
         }
         let export_kind = classify_export_kind(ns, name, items)?;
         let mut typed_fn = lower_fn_form(items, &schema, export_kind, compiled);
-        if name.contains(":impl-") {
-          specialize_synthetic_impl_fn(ns, name, &mut typed_fn, &mut schema, compiled);
+        if let Some(synth_meta) = entry.synthesized_impl.as_ref() {
+          specialize_synthetic_impl_fn(ns, synth_meta, &mut typed_fn, &mut schema, compiled);
         }
         TypedDefKind::Function(typed_fn)
       }
@@ -4324,7 +4313,7 @@ fn lower_list_expr(
       let mut args: Vec<TypedExpr> = raw_args.iter().map(|e| lower_expr(e, scope, compiled)).collect();
       if import.ns.as_ref() == CALCIT_INTERNAL_NS
         && !args.is_empty()
-        && let Some(method_name) = extract_internal_impl_method_name(import.def.as_ref())
+        && let Some(method_name) = lookup_synthesized_impl_method_name(import.ns.as_ref(), import.def.as_ref(), compiled)
       {
         let mut iter = args.into_iter();
         let mut receiver = iter.next().expect("checked non-empty");
@@ -4337,8 +4326,8 @@ fn lower_list_expr(
         {
           specialize_fn_map_left_callback(raw_args[0], &mut receiver, &g_sig, None, scope, compiled);
         }
-        specialize_method_hof_callbacks(&receiver.ty, &method_name, &raw_extra, &mut extra_args, scope, compiled);
-        let ty = resolve_method_return_type_with_args(&receiver.ty, &method_name, &extra_args).unwrap_or_else(|| DYNAMIC_TYPE.clone());
+        specialize_method_hof_callbacks(&receiver.ty, method_name, &raw_extra, &mut extra_args, scope, compiled);
+        let ty = resolve_method_return_type_with_args(&receiver.ty, method_name, &extra_args).unwrap_or_else(|| DYNAMIC_TYPE.clone());
         return TypedExpr {
           ty,
           kind: TypedExprKind::CallMethod {
@@ -10510,14 +10499,12 @@ fn json_escape_str(s: &str) -> String {
   out
 }
 
-fn extract_internal_impl_method_name(def_name: &str) -> Option<String> {
-  let rest = def_name.strip_prefix('&')?;
-  let (_, after_scope) = rest.split_once(':')?;
-  let method = match after_scope.split_once(":impl-") {
-    Some((m, _)) => m,
-    None => after_scope,
-  };
-  if method.is_empty() { None } else { Some(method.to_owned()) }
+fn lookup_synthesized_impl_method_name<'a>(ns: &str, def: &str, compiled: &'a program::CompiledProgram) -> Option<&'a str> {
+  compiled
+    .get(ns)
+    .and_then(|file| file.defs.get(def))
+    .and_then(|entry| entry.synthesized_impl.as_ref())
+    .map(|meta| meta.method_name.as_ref())
 }
 
 fn is_empty_container_expr(expr: &TypedExpr) -> bool {
@@ -11162,7 +11149,7 @@ fn sanitize_unconstrained_lambda_params(lambda: &mut TypedFn) {
   }
 }
 
-fn is_pure_inlineable_callable_init(raw_init: &Calcit) -> bool {
+fn is_pure_inlineable_callable_init(raw_init: &Calcit, compiled: &program::CompiledProgram) -> bool {
   match raw_init {
     Calcit::Proc(_) | Calcit::Import(_) | Calcit::Fn { .. } => true,
     Calcit::List(xs) => match xs.first() {
@@ -11170,17 +11157,17 @@ fn is_pure_inlineable_callable_init(raw_init: &Calcit) -> bool {
       Some(Calcit::Import(imp))
         if imp.ns.as_ref() == CORE_NS && matches!(imp.def.as_ref(), "&fn:mappend" | "&fn:map") && xs.len() == 3 =>
       {
-        is_pure_inlineable_callable_init(&xs[1]) && is_pure_inlineable_callable_init(&xs[2])
+        is_pure_inlineable_callable_init(&xs[1], compiled) && is_pure_inlineable_callable_init(&xs[2], compiled)
       }
       Some(Calcit::Import(imp))
         if imp.ns.as_ref() == CALCIT_INTERNAL_NS
           && matches!(
-            extract_internal_impl_method_name(imp.def.as_ref()).as_deref(),
+            lookup_synthesized_impl_method_name(imp.ns.as_ref(), imp.def.as_ref(), compiled),
             Some("mappend" | "map")
           )
           && xs.len() == 3 =>
       {
-        is_pure_inlineable_callable_init(&xs[1]) && is_pure_inlineable_callable_init(&xs[2])
+        is_pure_inlineable_callable_init(&xs[1], compiled) && is_pure_inlineable_callable_init(&xs[2], compiled)
       }
       Some(Calcit::Proc(CalcitProc::NativeTraitCall))
         if xs.len() == 5
@@ -11189,10 +11176,10 @@ fn is_pure_inlineable_callable_init(raw_init: &Calcit) -> bool {
             .and_then(extract_tag_from_calcit)
             .is_some_and(|t| matches!(t.ref_str(), "mappend" | "map")) =>
       {
-        is_pure_inlineable_callable_init(&xs[3]) && is_pure_inlineable_callable_init(&xs[4])
+        is_pure_inlineable_callable_init(&xs[3], compiled) && is_pure_inlineable_callable_init(&xs[4], compiled)
       }
       Some(Calcit::Method(m, MethodKind::Invoke(_))) if matches!(m.as_ref(), "mappend" | "map") && xs.len() == 3 => {
-        is_pure_inlineable_callable_init(&xs[1]) && is_pure_inlineable_callable_init(&xs[2])
+        is_pure_inlineable_callable_init(&xs[1], compiled) && is_pure_inlineable_callable_init(&xs[2], compiled)
       }
       _ => false,
     },
@@ -11550,7 +11537,7 @@ fn try_inline_polymorphic_let_callable(
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
   compiled: &program::CompiledProgram,
 ) -> Option<TypedExpr> {
-  if !is_pure_inlineable_callable_init(raw_init) {
+  if !is_pure_inlineable_callable_init(raw_init, compiled) {
     return None;
   }
   if let Calcit::List(fn_items) = raw_init
@@ -12166,7 +12153,7 @@ fn specialize_callback_expr_arg_inner(
           Some((imp.def.as_ref().trim_start_matches("&fn:"), &comb_items[1], &comb_items[2]))
         }
         Some(Calcit::Import(imp)) if imp.ns.as_ref() == CALCIT_INTERNAL_NS => {
-          match extract_internal_impl_method_name(imp.def.as_ref()).as_deref() {
+          match lookup_synthesized_impl_method_name(imp.ns.as_ref(), imp.def.as_ref(), compiled) {
             Some("mappend") => Some(("mappend", &comb_items[1], &comb_items[2])),
             Some("map") => Some(("map", &comb_items[1], &comb_items[2])),
             _ => None,

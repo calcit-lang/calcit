@@ -756,7 +756,7 @@ pub(super) fn synthesize_nominal_impl_callable(
   }
 
   let mut synthetic_name = format!("&{scope_name}:{method_segment}");
-  if let Some(owner) = impl_owner {
+  if let Some(owner) = impl_owner.as_deref() {
     // Independent impl aliases of one nominal type must not share a callable.
     // Encode losslessly: source owners may differ only in case or punctuation.
     // The target namespace already scopes this source definition identity.
@@ -824,6 +824,10 @@ pub(super) fn synthesize_nominal_impl_callable(
       source_code: None,
       schema,
       proven_guard: None,
+      synthesized_impl: Some(program::SynthesizedImplMeta {
+        method_name: Arc::from(method_name),
+        impl_owner,
+      }),
       doc: Arc::from(format!(
         "Compiler-generated direct callable for nominal method `.{method_name}` from impl `{}`.",
         impl_value.name()
