@@ -3315,206 +3315,296 @@ impl<'a> MonoState<'a> {
   }
 }
 
+/// Single source of truth for `calcit.core` direct calls lowered inline by `emit_core_call`.
+/// Both `is_perceus_core_intrinsic` and `emit_core_call` dispatch through this enum so they
+/// cannot silently drift out of sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreCallIntrinsic {
+  BufferToUtf8,
+  Le,
+  Ge,
+  NotEq,
+  NonNil,
+  Add,
+  Mul,
+  Sub,
+  Div,
+  Lt,
+  Gt,
+  Eq,
+  Inc,
+  Dec,
+  Negate,
+  Abs,
+  Min,
+  Max,
+  ListQuote,
+  Sin,
+  Cos,
+  Round,
+  Floor,
+  Ceil,
+  Sqrt,
+  Rem,
+  AssertEq,
+  ContainsField,
+  TryStructAssoc,
+  Count,
+  Empty,
+  Append,
+  Prepend,
+  Nth,
+  Get,
+  Assoc,
+  Dissoc,
+  ContainsIn,
+  Contains,
+  Includes,
+  Include,
+  Exclude,
+  Map,
+  AndThen,
+  Every,
+  Any,
+  Filter,
+  Reduce,
+  FnCall,
+  First,
+  Last,
+  Rest,
+  Reverse,
+  PairsMap,
+  Slice,
+  Subs,
+  Replace,
+  Trim,
+  Blank,
+  StartsWith,
+  EndsWith,
+  StripPrefix,
+  StripSuffix,
+  Concat,
+  Union,
+  Difference,
+  Intersection,
+  Merge,
+  Str,
+  StrSpaced,
+  InternalStrSpaced,
+  ToString,
+  Pow,
+  IsInteger,
+  StdioLine,
+  RefNew,
+  Deref,
+  Reset,
+  Swap,
+  IsRef,
+  OptionOkOr,
+  OptionOrResultMethod,
+  CollectionEmpty,
+  StrEmpty,
+  NumberEmpty,
+  CollectionMax,
+  CollectionMin,
+  StrFindIndex,
+  CharFromCode,
+  GetCharCode,
+  Mapcat,
+  Identity,
+  SliceList,
+  SliceString,
+  Compare,
+  Hash,
+  Range,
+  Repeat,
+  Sort,
+  SortBy,
+  Butlast,
+  Find,
+  FindIndex,
+  MapIndexed,
+  Each,
+  DestructList,
+  DestructSet,
+  DestructMap,
+  DestructStr,
+  ParseFloat,
+  Keys,
+  FilterMapKv,
+  ToPairs,
+  JoinString,
+  Split,
+  SplitLines,
+  TupleConstruct,
+  TupleNth,
+  Update,
+  BufferToUtf8Alias,
+  StrToUtf8Bytes,
+  StrUtf8ByteCount,
+  DecodeMapAs,
+  TryParseCirruEdnAs,
+  NumberConvert,
+  AssertNumeric,
+  ApplyProc,
+}
+
+impl CoreCallIntrinsic {
+  fn from_name(name: &str) -> Option<Self> {
+    match name {
+      "buffer:to-utf8" => Some(Self::BufferToUtf8),
+      "&<=" | "<=" => Some(Self::Le),
+      "&>=" | ">=" => Some(Self::Ge),
+      "&!=" | "!=" | "not=" | "/=" => Some(Self::NotEq),
+      "non-nil?" => Some(Self::NonNil),
+      "+" => Some(Self::Add),
+      "*" => Some(Self::Mul),
+      "-" => Some(Self::Sub),
+      "/" => Some(Self::Div),
+      "<" => Some(Self::Lt),
+      ">" => Some(Self::Gt),
+      "=" => Some(Self::Eq),
+      "inc" => Some(Self::Inc),
+      "dec" => Some(Self::Dec),
+      "negate" => Some(Self::Negate),
+      "abs" => Some(Self::Abs),
+      "min" => Some(Self::Min),
+      "max" => Some(Self::Max),
+      "'" => Some(Self::ListQuote),
+      "sin" => Some(Self::Sin),
+      "cos" => Some(Self::Cos),
+      "round" => Some(Self::Round),
+      "floor" => Some(Self::Floor),
+      "ceil" => Some(Self::Ceil),
+      "sqrt" => Some(Self::Sqrt),
+      "rem" => Some(Self::Rem),
+      "assert=" => Some(Self::AssertEq),
+      "contains-field?" | "internal/&core-contains-field-struct-impl" => Some(Self::ContainsField),
+      "try-struct-assoc" => Some(Self::TryStructAssoc),
+      "count"
+      | "len"
+      | "internal/&core-len-list-impl"
+      | "internal/&core-len-map-impl"
+      | "internal/&core-len-set-impl"
+      | "internal/&core-len-string-impl"
+      | "internal/&core-countable-list-impl"
+      | "internal/&core-countable-map-impl"
+      | "internal/&core-countable-set-impl"
+      | "internal/&core-countable-string-impl"
+      | "internal/&core-countable-struct-impl" => Some(Self::Count),
+      "empty?" => Some(Self::Empty),
+      "append" => Some(Self::Append),
+      "prepend" => Some(Self::Prepend),
+      "nth" => Some(Self::Nth),
+      "get" => Some(Self::Get),
+      "assoc" => Some(Self::Assoc),
+      "dissoc" => Some(Self::Dissoc),
+      "contains-in?" => Some(Self::ContainsIn),
+      "contains?" | "contains-index?" => Some(Self::Contains),
+      "includes?" => Some(Self::Includes),
+      "include" => Some(Self::Include),
+      "exclude" => Some(Self::Exclude),
+      "map" | "&list:map" => Some(Self::Map),
+      "and-then" => Some(Self::AndThen),
+      "every?" => Some(Self::Every),
+      "any?" => Some(Self::Any),
+      "filter" | "&list:filter" => Some(Self::Filter),
+      "reduce" | "foldl" => Some(Self::Reduce),
+      "&fn:call" => Some(Self::FnCall),
+      "first" => Some(Self::First),
+      "last" => Some(Self::Last),
+      "rest" => Some(Self::Rest),
+      "reverse" => Some(Self::Reverse),
+      "pairs-map" => Some(Self::PairsMap),
+      "slice" => Some(Self::Slice),
+      "subs" => Some(Self::Subs),
+      "replace" => Some(Self::Replace),
+      "trim" => Some(Self::Trim),
+      "blank?" => Some(Self::Blank),
+      "starts-with?" => Some(Self::StartsWith),
+      "ends-with?" => Some(Self::EndsWith),
+      "strip-prefix" => Some(Self::StripPrefix),
+      "strip-suffix" => Some(Self::StripSuffix),
+      "concat" => Some(Self::Concat),
+      "union" => Some(Self::Union),
+      "difference" => Some(Self::Difference),
+      "intersection" => Some(Self::Intersection),
+      "merge" => Some(Self::Merge),
+      "str" => Some(Self::Str),
+      "str-spaced" => Some(Self::StrSpaced),
+      "&str-spaced" => Some(Self::InternalStrSpaced),
+      "to-string" => Some(Self::ToString),
+      "pow" => Some(Self::Pow),
+      "integer?" => Some(Self::IsInteger),
+      "println" | "echo" | "eprintln" => Some(Self::StdioLine),
+      "ref" => Some(Self::RefNew),
+      "deref" => Some(Self::Deref),
+      "reset!" => Some(Self::Reset),
+      "swap!" => Some(Self::Swap),
+      "ref?" => Some(Self::IsRef),
+      "option:ok-or" => Some(Self::OptionOkOr),
+      "option:some?" | "option:none?" | "option:unwrap" | "option:unwrap-or" | "option:map" | "option:and-then" | "option:or-else"
+      | "option:filter" | "result:ok?" | "result:err?" | "result:unwrap" | "result:unwrap-or" | "result:map" | "result:and-then"
+      | "result:map-err" | "result:or-else" => Some(Self::OptionOrResultMethod),
+      "&list:empty" | "&set:empty" | "&map:empty" => Some(Self::CollectionEmpty),
+      "&str:empty" => Some(Self::StrEmpty),
+      "&number:empty" => Some(Self::NumberEmpty),
+      "&list:max" | "&set:max" => Some(Self::CollectionMax),
+      "&list:min" | "&set:min" => Some(Self::CollectionMin),
+      "str-find-index" => Some(Self::StrFindIndex),
+      "char-from-code" => Some(Self::CharFromCode),
+      "get-char-code" => Some(Self::GetCharCode),
+      "mapcat" | "flat-map" => Some(Self::Mapcat),
+      "identity" => Some(Self::Identity),
+      "internal/&slice-list" => Some(Self::SliceList),
+      "internal/&slice-string" => Some(Self::SliceString),
+      "compare" | "&compare" => Some(Self::Compare),
+      "hash" | "&hash" => Some(Self::Hash),
+      "range" => Some(Self::Range),
+      "repeat" => Some(Self::Repeat),
+      "sort" => Some(Self::Sort),
+      "sort-by" | "&list:sort-by" => Some(Self::SortBy),
+      "butlast" => Some(Self::Butlast),
+      "find" => Some(Self::Find),
+      "find-index" => Some(Self::FindIndex),
+      "map-indexed" => Some(Self::MapIndexed),
+      "each" => Some(Self::Each),
+      "destruct-list" => Some(Self::DestructList),
+      "destruct-set" => Some(Self::DestructSet),
+      "destruct-map" => Some(Self::DestructMap),
+      "destruct-str" => Some(Self::DestructStr),
+      "parse-float" => Some(Self::ParseFloat),
+      "keys" => Some(Self::Keys),
+      "filter-map-kv" => Some(Self::FilterMapKv),
+      "to-pairs" => Some(Self::ToPairs),
+      "join-string" => Some(Self::JoinString),
+      "split" => Some(Self::Split),
+      "split-lines" => Some(Self::SplitLines),
+      "&tuple" => Some(Self::TupleConstruct),
+      "&tuple:nth" => Some(Self::TupleNth),
+      "update" => Some(Self::Update),
+      "buffer->utf8" => Some(Self::BufferToUtf8Alias),
+      "str:to-utf8-bytes" | "&buffer:from-utf8" => Some(Self::StrToUtf8Bytes),
+      "str:utf8-byte-count" => Some(Self::StrUtf8ByteCount),
+      "decode-map-as" => Some(Self::DecodeMapAs),
+      "try-parse-cirru-edn-as" => Some(Self::TryParseCirruEdnAs),
+      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->uint8" | "number->uint16" | "number->uint32"
+      | "number->uint64" | "number->float32" | "number->float64" => Some(Self::NumberConvert),
+      "&assert-numeric" => Some(Self::AssertNumeric),
+      "&apply-proc" => Some(Self::ApplyProc),
+      _ => None,
+    }
+  }
+}
+
 fn is_perceus_core_intrinsic(name: &str) -> bool {
-  matches!(
-    name,
-    "buffer:to-utf8"
-      | "&<="
-      | "<="
-      | "&>="
-      | ">="
-      | "&!="
-      | "!="
-      | "not="
-      | "/="
-      | "non-nil?"
-      | "+"
-      | "*"
-      | "-"
-      | "/"
-      | "<"
-      | ">"
-      | "="
-      | "inc"
-      | "dec"
-      | "negate"
-      | "abs"
-      | "min"
-      | "max"
-      | "'"
-      | "sin"
-      | "cos"
-      | "round"
-      | "floor"
-      | "ceil"
-      | "sqrt"
-      | "rem"
-      | "assert="
-      | "contains-field?"
-      | "internal/&core-contains-field-struct-impl"
-      | "empty?"
-      | "append"
-      | "prepend"
-      | "nth"
-      | "get"
-      | "assoc"
-      | "dissoc"
-      | "contains?"
-      | "contains-in?"
-      | "contains-index?"
-      | "includes?"
-      | "include"
-      | "exclude"
-      | "map"
-      | "&list:map"
-      | "and-then"
-      | "filter"
-      | "&list:filter"
-      | "every?"
-      | "any?"
-      | "reduce"
-      | "foldl"
-      | "&fn:call"
-      | "first"
-      | "last"
-      | "rest"
-      | "reverse"
-      | "pairs-map"
-      | "nil->option"
-      | "slice"
-      | "subs"
-      | "replace"
-      | "trim"
-      | "blank?"
-      | "starts-with?"
-      | "ends-with?"
-      | "strip-prefix"
-      | "strip-suffix"
-      | "concat"
-      | "union"
-      | "difference"
-      | "intersection"
-      | "merge"
-      | "str"
-      | "str-spaced"
-      | "&str-spaced"
-      | "to-string"
-      | "pow"
-      | "integer?"
-      | "println"
-      | "echo"
-      | "eprintln"
-      | "ref"
-      | "deref"
-      | "reset!"
-      | "swap!"
-      | "ref?"
-      | "option:ok-or"
-      | "&list:empty"
-      | "&set:empty"
-      | "&map:empty"
-      | "&str:empty"
-      | "&number:empty"
-      | "&list:max"
-      | "&set:max"
-      | "&list:min"
-      | "&set:min"
-      | "str-find-index"
-      | "char-from-code"
-      | "get-char-code"
-      | "mapcat"
-      | "flat-map"
-      | "identity"
-      | "internal/&slice-list"
-      | "internal/&slice-string"
-      | "compare"
-      | "&compare"
-      | "hash"
-      | "&hash"
-      | "range"
-      | "repeat"
-      | "sort"
-      | "sort-by"
-      | "&list:sort-by"
-      | "butlast"
-      | "find"
-      | "find-index"
-      | "map-indexed"
-      | "each"
-      | "destruct-list"
-      | "destruct-set"
-      | "destruct-map"
-      | "destruct-str"
-      | "parse-float"
-      | "keys"
-      | "filter-map-kv"
-      | "to-pairs"
-      | "join-string"
-      | "split"
-      | "split-lines"
-      | "&tuple"
-      | "&tuple:nth"
-      | "update"
-      | "buffer->utf8"
-      | "str:to-utf8-bytes"
-      | "&buffer:from-utf8"
-      | "str:utf8-byte-count"
-      | "decode-map-as"
-      | "try-parse-cirru-edn-as"
-      | "parse-cirru-edn-as"
-      | "try-decode-map-as"
-      | "encode-map-as"
-      | "json:stringify"
-      | "json-stringify"
-      | "json:pretty"
-      | "json-pretty"
-      | "format-cirru-edn"
-      | "edn:format"
-      | "json:parse"
-      | "&try-parse-json-value"
-      | "edn:parse"
-      | "&edn:parse-pure"
-      | "number->float64"
-      | "number->float32"
-      | "number->int8"
-      | "number->int16"
-      | "number->int32"
-      | "number->int64"
-      | "number->uint8"
-      | "number->uint16"
-      | "number->uint32"
-      | "&assert-numeric"
-      | "&apply-proc"
-      | "&call-spread"
-      | "apply"
-      | "do"
-      | "Option"
-      | "Result"
-      | "get-args"
-      | "&get-args"
-      | "get-env"
-      | "&get-env"
-      | "quit!"
-      | "read-stdin-text"
-      | "&read-stdin-text"
-      | "fs:path"
-      | "fs-path:read-text"
-      | "fs-path:read-bytes"
-      | "fs-path:write-text"
-      | "fs-path:write-bytes"
-      | "fs-path:read-dir"
-      | "fs-path:walk-dir"
-      | "try-read-dir"
-      | "&fs-read-dir"
-      | "fs-path:to-string"
-      | "wait-ms"
-      | "&wait-ms"
-      | "monotonic-time-ms"
-      | "unix-time-ms"
-      | "consume-readable-byte-stream"
-      | "secure-random-bytes"
-      | "&secure-random-bytes"
-  )
+  // Pre-pass / CallDirect-dispatch intrinsics handled outside `emit_core_call`:
+  // - `nil->option`: lowered directly in `CallDirect` dispatch before `user_fns`
+  // - `apply` / `&call-spread`: rewritten in `rewrite_variadic_calls_in_expr`
+  matches!(name, "nil->option" | "apply" | "&call-spread")
+    || CoreCallIntrinsic::from_name(name).is_some()
+    || crate::perceus_codecs::is_codec_core_intrinsic(name)
+    || crate::perceus_component::is_wasi_core_intrinsic(name)
 }
 
 fn pull_reachable_core_defs_for_perceus(out: &mut TypedProgram) {
@@ -4160,14 +4250,80 @@ fn specialize_hof_lambda_params_in_program(program: &mut TypedProgram) {
   eta_expand_core_fn_global_refs_in_program(program);
 }
 
+/// Derive whether a `calcit.core` `GlobalRef` is eligible for fixed-arity eta-expansion
+/// directly from `TypedFn` / `CalcitFn` / `CalcitFnTypeAnnotation` metadata instead of a
+/// hardcoded exclusion list.
+fn is_core_def_eta_expandable(
+  def_name: &str,
+  expr_sig: &calcit_core::calcit::CalcitFnTypeAnnotation,
+  core_non_fixed_defs: &HashSet<Arc<str>>,
+) -> bool {
+  if def_name.starts_with("$eta$") {
+    return false;
+  }
+  if expr_sig.fn_kind != calcit_core::calcit::SchemaKind::Fn || expr_sig.rest_type.is_some() || !expr_sig.cases.is_empty() {
+    return false;
+  }
+  if core_non_fixed_defs.contains(def_name) {
+    return false;
+  }
+  let is_concrete_sig = expr_sig.generics.is_empty()
+    && !expr_sig.arg_types.iter().any(|t| t.contains_type_var())
+    && !expr_sig.return_type.contains_type_var();
+  if let Some(runtime_val) = calcit_core::program::lookup_runtime_ready("calcit.core", def_name) {
+    match runtime_val {
+      calcit_core::calcit::Calcit::Fn { info, .. } => {
+        if info.call_shape.has_rest() {
+          return false;
+        }
+        if !is_concrete_sig && info.call_shape.trailing_optionals() > 0 && info.call_shape.param_len() > 1 {
+          return false;
+        }
+      }
+      calcit_core::calcit::Calcit::Proc(_) => {}
+      _ => return false,
+    }
+  }
+  let canonical_schema = calcit_core::program::lookup_def_schema("calcit.core", def_name);
+  if !matches!(canonical_schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    let Some(canon_sig) = canonical_schema.resolve_to_fn() else {
+      return false;
+    };
+    if canon_sig.fn_kind != calcit_core::calcit::SchemaKind::Fn || canon_sig.rest_type.is_some() {
+      return false;
+    }
+    if !is_concrete_sig
+      && (!canon_sig.where_bounds.is_empty()
+        || (canon_sig.arg_types.len() > 1 && canon_sig.arg_types.last().is_some_and(|t| t.is_option_type())))
+    {
+      return false;
+    }
+    if canon_sig.open_reason.0 == Some(calcit_core::calcit::FnOpenReason::Intrinsic)
+      && expr_sig
+        .arg_types
+        .iter()
+        .any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic))
+    {
+      return false;
+    }
+  }
+  true
+}
+
 fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
   let mut poly_templates: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut core_non_fixed_defs: HashSet<Arc<str>> = HashSet::new();
   for (ns, module) in &program.modules {
     for (def_name, def) in &module.defs {
-      if let TypedDefKind::Function(tf) = &def.kind
-        && is_polymorphic_template_def(def, tf)
-      {
-        poly_templates.insert((ns.clone(), def_name.clone()));
+      if let TypedDefKind::Function(tf) = &def.kind {
+        if is_polymorphic_template_def(def, tf) {
+          poly_templates.insert((ns.clone(), def_name.clone()));
+        }
+        if ns.as_ref() == "calcit.core" && tf.rest_param.is_some() {
+          core_non_fixed_defs.insert(def_name.clone());
+        }
+      } else if ns.as_ref() == "calcit.core" {
+        core_non_fixed_defs.insert(def_name.clone());
       }
     }
   }
@@ -4177,14 +4333,18 @@ fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           for e in &mut tf.body {
-            eta_expand_core_fn_global_refs_in_expr(e, &poly_templates, &mut synth_defs);
+            eta_expand_core_fn_global_refs_in_expr(e, &poly_templates, &core_non_fixed_defs, &mut synth_defs);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &mut synth_defs),
-        TypedDefKind::Const(init) => eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &mut synth_defs),
+        TypedDefKind::GlobalRef { init, .. } => {
+          eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &core_non_fixed_defs, &mut synth_defs)
+        }
+        TypedDefKind::Const(init) => {
+          eta_expand_core_fn_global_refs_in_expr(init, &poly_templates, &core_non_fixed_defs, &mut synth_defs)
+        }
         TypedDefKind::ImplDef(impl_def) => {
           for (_, m_expr) in &mut impl_def.methods {
-            eta_expand_core_fn_global_refs_in_expr(m_expr, &poly_templates, &mut synth_defs);
+            eta_expand_core_fn_global_refs_in_expr(m_expr, &poly_templates, &core_non_fixed_defs, &mut synth_defs);
           }
         }
         _ => {}
@@ -4209,45 +4369,22 @@ fn eta_expand_core_fn_global_refs_in_program(program: &mut TypedProgram) {
 fn eta_expand_core_fn_global_refs_in_expr(
   expr: &mut TypedExpr,
   poly_templates: &HashSet<(Arc<str>, Arc<str>)>,
+  core_non_fixed_defs: &HashSet<Arc<str>>,
   synth_defs: &mut BTreeMap<Arc<str>, calcit_core::typed_ir::TypedDef>,
 ) {
   match &mut expr.kind {
     TypedExprKind::GlobalRef { ns, def, .. } => {
-      let is_core_eta_target = ns.as_ref() == "calcit.core"
-        && !def.starts_with("$eta$")
-        && !matches!(
-          def.as_ref(),
-          "do"
-            | "Result"
-            | "Option"
-            | "None"
-            | "+"
-            | "*"
-            | "-"
-            | "/"
-            | "str"
-            | "str-spaced"
-            | "concat"
-            | "union"
-            | "difference"
-            | "intersection"
-            | "merge"
-            | "dissoc"
-            | "assoc"
-            | "conj"
-            | "include"
-            | "exclude"
-            | "slice"
-        );
       let is_poly_template_target = poly_templates.contains(&(ns.clone(), def.clone()));
-      if (is_core_eta_target || is_poly_template_target)
-        && !matches!(
-          expr.ty.as_ref(),
-          CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
-        )
-        && let Some(sig) = expr.ty.resolve_to_fn()
+      if !matches!(
+        expr.ty.as_ref(),
+        CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+      ) && let Some(sig) = expr.ty.resolve_to_fn()
         && sig.rest_type.is_none()
       {
+        let is_core_eta_target = ns.as_ref() == "calcit.core" && is_core_def_eta_expandable(def.as_ref(), &sig, core_non_fixed_defs);
+        if !is_core_eta_target && !is_poly_template_target {
+          return;
+        }
         let is_concrete_sig =
           sig.generics.is_empty() && !sig.arg_types.iter().any(|t| t.contains_type_var()) && !sig.return_type.contains_type_var();
         if is_poly_template_target && !is_concrete_sig {
@@ -4317,9 +4454,9 @@ fn eta_expand_core_fn_global_refs_in_expr(
       }
     }
     TypedExprKind::Let { init, body, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(init, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(init, poly_templates, core_non_fixed_defs, synth_defs);
       for e in body {
-        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::If {
@@ -4327,9 +4464,9 @@ fn eta_expand_core_fn_global_refs_in_expr(
       then_branch,
       else_branch,
     } => {
-      eta_expand_core_fn_global_refs_in_expr(cond, poly_templates, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(then_branch, poly_templates, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(else_branch, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(cond, poly_templates, core_non_fixed_defs, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(then_branch, poly_templates, core_non_fixed_defs, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(else_branch, poly_templates, core_non_fixed_defs, synth_defs);
     }
     TypedExprKind::Do(xs)
     | TypedExprKind::Recur(xs)
@@ -4339,38 +4476,38 @@ fn eta_expand_core_fn_global_refs_in_expr(
     | TypedExprKind::CallProc { args: xs, .. }
     | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
       for x in xs {
-        eta_expand_core_fn_global_refs_in_expr(x, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(x, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::CallDirect { args, .. } => {
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      eta_expand_core_fn_global_refs_in_expr(callee, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(callee, poly_templates, core_non_fixed_defs, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, core_non_fixed_defs, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      eta_expand_core_fn_global_refs_in_expr(trait_ref, poly_templates, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(trait_ref, poly_templates, core_non_fixed_defs, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(receiver, poly_templates, core_non_fixed_defs, synth_defs);
       for a in args {
-        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(a, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, v) in fields {
-        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::StructFieldGet { target, .. }
@@ -4378,34 +4515,34 @@ fn eta_expand_core_fn_global_refs_in_expr(
     | TypedExprKind::DynBox { value: target, .. }
     | TypedExprKind::AnyBox { value: target, .. }
     | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, core_non_fixed_defs, synth_defs);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, core_non_fixed_defs, synth_defs);
       for u in updates {
-        eta_expand_core_fn_global_refs_in_expr(&mut u.value, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(&mut u.value, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        eta_expand_core_fn_global_refs_in_expr(k, poly_templates, synth_defs);
-        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(k, poly_templates, core_non_fixed_defs, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(v, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      eta_expand_core_fn_global_refs_in_expr(scrutinee, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(scrutinee, poly_templates, core_non_fixed_defs, synth_defs);
       for arm in arms {
-        eta_expand_core_fn_global_refs_in_expr(&mut arm.body, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(&mut arm.body, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::Lambda(f) => {
       for e in &mut f.body {
-        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, synth_defs);
+        eta_expand_core_fn_global_refs_in_expr(e, poly_templates, core_non_fixed_defs, synth_defs);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, synth_defs);
-      eta_expand_core_fn_global_refs_in_expr(value, poly_templates, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(target, poly_templates, core_non_fixed_defs, synth_defs);
+      eta_expand_core_fn_global_refs_in_expr(value, poly_templates, core_non_fixed_defs, synth_defs);
     }
     _ => {}
   }
@@ -22796,19 +22933,31 @@ impl<'a> FnCodegen<'a> {
     if let Ok(proc) = name.parse::<CalcitProc>() {
       return self.emit_call_proc(expr_ty, proc, args);
     }
-    match name {
-      "buffer:to-utf8" => {
+    let Some(intrinsic) = CoreCallIntrinsic::from_name(name) else {
+      if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
+        return Ok(());
+      }
+      if crate::perceus_component::try_emit_wasi_core_call(self, expr_ty, name, args)? {
+        return Ok(());
+      }
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!("unsupported calcit.core direct call `calcit.core/{name}` in Perceus RC WASM prototype backend"),
+      ));
+    };
+    match intrinsic {
+      CoreCallIntrinsic::BufferToUtf8 => {
         self.expect_arity(name, args, 1)?;
         self.emit_buffer_to_utf8(expr_ty, &args[0])
       }
-      "&<=" | "<=" => self.emit_f64_chain_cmp(args, Instruction::F64Le, name),
-      "&>=" | ">=" => self.emit_f64_chain_cmp(args, Instruction::F64Ge, name),
-      "&!=" | "!=" | "not=" | "/=" => {
+      CoreCallIntrinsic::Le => self.emit_f64_chain_cmp(args, Instruction::F64Le, name),
+      CoreCallIntrinsic::Ge => self.emit_f64_chain_cmp(args, Instruction::F64Ge, name),
+      CoreCallIntrinsic::NotEq => {
         self.emit_equals_proc(args)?;
         self.emit(Instruction::I32Eqz);
         Ok(())
       }
-      "non-nil?" => {
+      CoreCallIntrinsic::NonNil => {
         self.expect_arity("non-nil?", args, 1)?;
         let eff = self.effective_type(&args[0]);
         if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
@@ -22819,7 +22968,7 @@ impl<'a> FnCodegen<'a> {
         }
         self.emit_static_type_predicate(&args[0], !matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
       }
-      "+" => {
+      CoreCallIntrinsic::Add => {
         if args.is_empty() {
           self.emit(Instruction::F64Const(Ieee64::from(0.0)));
         } else {
@@ -22831,7 +22980,7 @@ impl<'a> FnCodegen<'a> {
         }
         Ok(())
       }
-      "*" => {
+      CoreCallIntrinsic::Mul => {
         if args.is_empty() {
           self.emit(Instruction::F64Const(Ieee64::from(1.0)));
         } else {
@@ -22843,7 +22992,7 @@ impl<'a> FnCodegen<'a> {
         }
         Ok(())
       }
-      "-" => {
+      CoreCallIntrinsic::Sub => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`-` expects at least 1 argument"));
         }
@@ -22859,7 +23008,7 @@ impl<'a> FnCodegen<'a> {
         }
         Ok(())
       }
-      "/" => {
+      CoreCallIntrinsic::Div => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`/` expects at least 1 argument"));
         }
@@ -22876,36 +23025,36 @@ impl<'a> FnCodegen<'a> {
         }
         Ok(())
       }
-      "<" => self.emit_f64_chain_cmp(args, Instruction::F64Lt, "<"),
-      ">" => self.emit_f64_chain_cmp(args, Instruction::F64Gt, ">"),
-      "=" => self.emit_equals_proc(args),
-      "inc" => {
+      CoreCallIntrinsic::Lt => self.emit_f64_chain_cmp(args, Instruction::F64Lt, "<"),
+      CoreCallIntrinsic::Gt => self.emit_f64_chain_cmp(args, Instruction::F64Gt, ">"),
+      CoreCallIntrinsic::Eq => self.emit_equals_proc(args),
+      CoreCallIntrinsic::Inc => {
         self.expect_arity("inc", args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::F64Const(Ieee64::from(1.0)));
         self.emit(Instruction::F64Add);
         Ok(())
       }
-      "dec" => {
+      CoreCallIntrinsic::Dec => {
         self.expect_arity("dec", args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::F64Const(Ieee64::from(1.0)));
         self.emit(Instruction::F64Sub);
         Ok(())
       }
-      "negate" => {
+      CoreCallIntrinsic::Negate => {
         self.expect_arity("negate", args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::F64Neg);
         Ok(())
       }
-      "abs" => {
+      CoreCallIntrinsic::Abs => {
         self.expect_arity("abs", args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::F64Abs);
         Ok(())
       }
-      "min" => {
+      CoreCallIntrinsic::Min => {
         if args.len() == 1 {
           self.emit_collection_min_max(expr_ty, &args[0], false)
         } else {
@@ -22913,7 +23062,7 @@ impl<'a> FnCodegen<'a> {
           self.emit_f64_min_max(&args[0], &args[1], false)
         }
       }
-      "max" => {
+      CoreCallIntrinsic::Max => {
         if args.len() == 1 {
           self.emit_collection_min_max(expr_ty, &args[0], true)
         } else {
@@ -22921,15 +23070,15 @@ impl<'a> FnCodegen<'a> {
           self.emit_f64_min_max(&args[0], &args[1], true)
         }
       }
-      "'" => self.emit_call_proc(expr_ty, CalcitProc::List, args),
-      "sin" => self.emit_call_proc(expr_ty, CalcitProc::Sin, args),
-      "cos" => self.emit_call_proc(expr_ty, CalcitProc::Cos, args),
-      "round" => self.emit_call_proc(expr_ty, CalcitProc::Round, args),
-      "floor" => self.emit_call_proc(expr_ty, CalcitProc::Floor, args),
-      "ceil" => self.emit_call_proc(expr_ty, CalcitProc::Ceil, args),
-      "sqrt" => self.emit_call_proc(expr_ty, CalcitProc::Sqrt, args),
-      "rem" => self.emit_call_proc(expr_ty, CalcitProc::NativeNumberRem, args),
-      "assert=" => {
+      CoreCallIntrinsic::ListQuote => self.emit_call_proc(expr_ty, CalcitProc::List, args),
+      CoreCallIntrinsic::Sin => self.emit_call_proc(expr_ty, CalcitProc::Sin, args),
+      CoreCallIntrinsic::Cos => self.emit_call_proc(expr_ty, CalcitProc::Cos, args),
+      CoreCallIntrinsic::Round => self.emit_call_proc(expr_ty, CalcitProc::Round, args),
+      CoreCallIntrinsic::Floor => self.emit_call_proc(expr_ty, CalcitProc::Floor, args),
+      CoreCallIntrinsic::Ceil => self.emit_call_proc(expr_ty, CalcitProc::Ceil, args),
+      CoreCallIntrinsic::Sqrt => self.emit_call_proc(expr_ty, CalcitProc::Sqrt, args),
+      CoreCallIntrinsic::Rem => self.emit_call_proc(expr_ty, CalcitProc::NativeNumberRem, args),
+      CoreCallIntrinsic::AssertEq => {
         self.expect_arity("assert=", args, 2)?;
         self.emit_equals_proc(args)?;
         self.emit(Instruction::I32Eqz);
@@ -22941,25 +23090,15 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Const(0));
         Ok(())
       }
-      "contains-field?" | "internal/&core-contains-field-struct-impl" => {
+      CoreCallIntrinsic::ContainsField => {
         self.expect_arity(name, args, 2)?;
         self.emit_struct_contains_field(&args[0], &args[1])
       }
-      "try-struct-assoc" => {
+      CoreCallIntrinsic::TryStructAssoc => {
         self.expect_arity(name, args, 3)?;
         self.emit_struct_try_with(expr_ty, args)
       }
-      "count"
-      | "len"
-      | "internal/&core-len-list-impl"
-      | "internal/&core-len-map-impl"
-      | "internal/&core-len-set-impl"
-      | "internal/&core-len-string-impl"
-      | "internal/&core-countable-list-impl"
-      | "internal/&core-countable-map-impl"
-      | "internal/&core-countable-set-impl"
-      | "internal/&core-countable-string-impl"
-      | "internal/&core-countable-struct-impl" => {
+      CoreCallIntrinsic::Count => {
         self.expect_arity("count", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         let recv_ty = recv_eff.as_ref();
@@ -23016,7 +23155,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "empty?" => {
+      CoreCallIntrinsic::Empty => {
         self.expect_arity("empty?", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         let recv_ty = recv_eff.as_ref();
@@ -23034,15 +23173,15 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "append" => {
+      CoreCallIntrinsic::Append => {
         self.expect_arity("append", args, 2)?;
         self.emit_list_push(&args[0], &args[1], false)
       }
-      "prepend" => {
+      CoreCallIntrinsic::Prepend => {
         self.expect_arity("prepend", args, 2)?;
         self.emit_list_push(&args[0], &args[1], true)
       }
-      "nth" => {
+      CoreCallIntrinsic::Nth => {
         self.expect_arity("nth", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23056,7 +23195,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "get" => {
+      CoreCallIntrinsic::Get => {
         self.expect_arity("get", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_map_kv_types(recv_eff.as_ref()).is_some() {
@@ -23072,7 +23211,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "assoc" => {
+      CoreCallIntrinsic::Assoc => {
         if args.len() < 3 || args.len().is_multiple_of(2) {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23103,7 +23242,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "dissoc" => {
+      CoreCallIntrinsic::Dissoc => {
         if args.len() < 2 {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23134,11 +23273,11 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "contains-in?" => {
+      CoreCallIntrinsic::ContainsIn => {
         self.expect_arity("contains-in?", args, 2)?;
         self.emit_contains_in(&args[0], &args[1])
       }
-      "contains?" | "contains-index?" => {
+      CoreCallIntrinsic::Contains => {
         self.expect_arity("contains?", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_map_kv_types(recv_eff.as_ref()).is_some() {
@@ -23174,7 +23313,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "includes?" => {
+      CoreCallIntrinsic::Includes => {
         self.expect_arity("includes?", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_set_elem_type(recv_eff.as_ref()).is_some() {
@@ -23192,7 +23331,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "include" => {
+      CoreCallIntrinsic::Include => {
         if args.len() < 2 {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23201,7 +23340,7 @@ impl<'a> FnCodegen<'a> {
         }
         self.emit_set_include(expr_ty, &args[0], &args[1..])
       }
-      "exclude" => {
+      CoreCallIntrinsic::Exclude => {
         if args.len() < 2 {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23210,7 +23349,7 @@ impl<'a> FnCodegen<'a> {
         }
         self.emit_set_exclude(&args[0], &args[1..])
       }
-      "map" | "&list:map" => {
+      CoreCallIntrinsic::Map => {
         self.expect_arity(name, args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23224,19 +23363,19 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "and-then" => {
+      CoreCallIntrinsic::AndThen => {
         self.expect_arity(name, args, 2)?;
         self.emit_call_method(expr_ty, None, &args[0], "and-then", &args[1..])
       }
-      "every?" => {
+      CoreCallIntrinsic::Every => {
         self.expect_arity("every?", args, 2)?;
         self.emit_collection_every_or_any(&args[0], &args[1], true)
       }
-      "any?" => {
+      CoreCallIntrinsic::Any => {
         self.expect_arity("any?", args, 2)?;
         self.emit_collection_every_or_any(&args[0], &args[1], false)
       }
-      "filter" | "&list:filter" => {
+      CoreCallIntrinsic::Filter => {
         self.expect_arity(name, args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23248,7 +23387,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "reduce" | "foldl" => {
+      CoreCallIntrinsic::Reduce => {
         self.expect_arity(name, args, 3)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23260,13 +23399,13 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "&fn:call" => {
+      CoreCallIntrinsic::FnCall => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`&fn:call` requires a function argument"));
         }
         self.emit_call_dynamic(expr_ty, &args[0], &args[1..])
       }
-      "first" => {
+      CoreCallIntrinsic::First => {
         self.expect_arity("first", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23280,7 +23419,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "last" => {
+      CoreCallIntrinsic::Last => {
         self.expect_arity("last", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23292,7 +23431,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "rest" => {
+      CoreCallIntrinsic::Rest => {
         self.expect_arity("rest", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23306,7 +23445,7 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "reverse" => {
+      CoreCallIntrinsic::Reverse => {
         self.expect_arity("reverse", args, 1)?;
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
@@ -23318,11 +23457,11 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "pairs-map" => {
+      CoreCallIntrinsic::PairsMap => {
         self.expect_arity("pairs-map", args, 1)?;
         self.emit_pairs_map(expr_ty, &args[0])
       }
-      "slice" => {
+      CoreCallIntrinsic::Slice => {
         if args.len() < 2 || args.len() > 3 {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23338,33 +23477,33 @@ impl<'a> FnCodegen<'a> {
           self.emit_call_method(expr_ty, None, &args[0], "slice", &args[1..])
         }
       }
-      "subs" => self.emit_str_slice(args),
-      "replace" => {
+      CoreCallIntrinsic::Subs => self.emit_str_slice(args),
+      CoreCallIntrinsic::Replace => {
         self.expect_arity("replace", args, 3)?;
         self.emit_str_replace(&args[0], &args[1], &args[2])
       }
-      "trim" => self.emit_str_trim(args),
-      "blank?" => {
+      CoreCallIntrinsic::Trim => self.emit_str_trim(args),
+      CoreCallIntrinsic::Blank => {
         self.expect_arity("blank?", args, 1)?;
         self.emit_str_is_blank(&args[0])
       }
-      "starts-with?" => {
+      CoreCallIntrinsic::StartsWith => {
         self.expect_arity("starts-with?", args, 2)?;
         self.emit_str_affix(&args[0], &args[1], false)
       }
-      "ends-with?" => {
+      CoreCallIntrinsic::EndsWith => {
         self.expect_arity("ends-with?", args, 2)?;
         self.emit_str_affix(&args[0], &args[1], true)
       }
-      "strip-prefix" => {
+      CoreCallIntrinsic::StripPrefix => {
         self.expect_arity("strip-prefix", args, 2)?;
         self.emit_str_strip_affix(&args[0], &args[1], false)
       }
-      "strip-suffix" => {
+      CoreCallIntrinsic::StripSuffix => {
         self.expect_arity("strip-suffix", args, 2)?;
         self.emit_str_strip_affix(&args[0], &args[1], true)
       }
-      "concat" => {
+      CoreCallIntrinsic::Concat => {
         if args.is_empty() {
           return self.emit_list_literal(expr_ty, None, &[]);
         }
@@ -23375,38 +23514,38 @@ impl<'a> FnCodegen<'a> {
           self.emit_list_concat(expr_ty, args)
         }
       }
-      "union" => {
+      CoreCallIntrinsic::Union => {
         if args.is_empty() {
           return self.emit_set_literal(expr_ty, None, &[]);
         }
         let borrowed: Vec<&PerceusExpr> = args.iter().collect();
         self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Union)
       }
-      "difference" => {
+      CoreCallIntrinsic::Difference => {
         if args.is_empty() {
           return self.emit_set_literal(expr_ty, None, &[]);
         }
         let borrowed: Vec<&PerceusExpr> = args.iter().collect();
         self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Difference)
       }
-      "intersection" => {
+      CoreCallIntrinsic::Intersection => {
         if args.is_empty() {
           return self.emit_set_literal(expr_ty, None, &[]);
         }
         let borrowed: Vec<&PerceusExpr> = args.iter().collect();
         self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Intersection)
       }
-      "merge" => {
+      CoreCallIntrinsic::Merge => {
         if args.is_empty() {
           return self.emit_map_literal(expr_ty, &CalcitTypeAnnotation::Never, &CalcitTypeAnnotation::Never, &[]);
         }
         let borrowed: Vec<&PerceusExpr> = args.iter().collect();
         self.emit_map_variadic_merge(expr_ty, &borrowed)
       }
-      "str" => self.emit_str_variadic(args),
-      "str-spaced" => self.emit_str_spaced(args),
-      "&str-spaced" => self.emit_internal_str_spaced(args),
-      "to-string" => {
+      CoreCallIntrinsic::Str => self.emit_str_variadic(args),
+      CoreCallIntrinsic::StrSpaced => self.emit_str_spaced(args),
+      CoreCallIntrinsic::InternalStrSpaced => self.emit_internal_str_spaced(args),
+      CoreCallIntrinsic::ToString => {
         self.expect_arity("to-string", args, 1)?;
         let eff = self.effective_type(&args[0]);
         if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
@@ -23417,31 +23556,29 @@ impl<'a> FnCodegen<'a> {
         }
         self.emit_call_proc(expr_ty, CalcitProc::TurnString, args)
       }
-      "pow" => self.emit_call_proc(expr_ty, CalcitProc::Pow, args),
-      "integer?" => self.emit_call_proc(expr_ty, CalcitProc::IsInteger, args),
-      "println" | "echo" | "eprintln" => self.emit_wasi_stdio_line(name, args),
-      "ref" => self.emit_ref_new(expr_ty, args),
-      "deref" => {
+      CoreCallIntrinsic::Pow => self.emit_call_proc(expr_ty, CalcitProc::Pow, args),
+      CoreCallIntrinsic::IsInteger => self.emit_call_proc(expr_ty, CalcitProc::IsInteger, args),
+      CoreCallIntrinsic::StdioLine => self.emit_wasi_stdio_line(name, args),
+      CoreCallIntrinsic::RefNew => self.emit_ref_new(expr_ty, args),
+      CoreCallIntrinsic::Deref => {
         self.expect_arity("deref", args, 1)?;
         self.emit_ref_deref(expr_ty, &args[0])
       }
-      "reset!" => {
+      CoreCallIntrinsic::Reset => {
         self.expect_arity("reset!", args, 2)?;
         self.emit_reset_ref_parts(expr_ty, &args[0], &args[1])
       }
-      "swap!" => self.emit_ref_swap(expr_ty, args),
-      "ref?" => {
+      CoreCallIntrinsic::Swap => self.emit_ref_swap(expr_ty, args),
+      CoreCallIntrinsic::IsRef => {
         self.expect_arity("ref?", args, 1)?;
         let eff = self.effective_type(&args[0]);
         self.emit_static_type_predicate(&args[0], extract_ref_payload_type(eff.as_ref()).is_some())
       }
-      "option:ok-or" => {
+      CoreCallIntrinsic::OptionOkOr => {
         self.expect_arity("option:ok-or", args, 2)?;
         self.emit_option_ok_or(expr_ty, &args[0], &args[1])
       }
-      "option:some?" | "option:none?" | "option:unwrap" | "option:unwrap-or" | "option:map" | "option:and-then" | "option:or-else"
-      | "option:filter" | "result:ok?" | "result:err?" | "result:unwrap" | "result:unwrap-or" | "result:map" | "result:and-then"
-      | "result:map-err" | "result:or-else" => {
+      CoreCallIntrinsic::OptionOrResultMethod => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -23451,11 +23588,11 @@ impl<'a> FnCodegen<'a> {
         let method = name.split_once(':').map(|(_, m)| m).unwrap_or(name);
         self.emit_call_method(expr_ty, None, &args[0], method, &args[1..])
       }
-      "&list:empty" | "&set:empty" | "&map:empty" => {
+      CoreCallIntrinsic::CollectionEmpty => {
         self.expect_arity(name, args, 1)?;
         self.emit_call_method(expr_ty, None, &args[0], "empty", &[])
       }
-      "&str:empty" => {
+      CoreCallIntrinsic::StrEmpty => {
         self.expect_arity(name, args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::Call(FN_RC_DROP));
@@ -23466,111 +23603,111 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(empty));
         Ok(())
       }
-      "&number:empty" => {
+      CoreCallIntrinsic::NumberEmpty => {
         self.expect_arity(name, args, 1)?;
         self.emit_expr(&args[0])?;
         self.emit(Instruction::Drop);
         self.emit(Instruction::F64Const(Ieee64::from(0.0)));
         Ok(())
       }
-      "&list:max" | "&set:max" => {
+      CoreCallIntrinsic::CollectionMax => {
         self.expect_arity(name, args, 1)?;
         self.emit_collection_min_max(expr_ty, &args[0], true)
       }
-      "&list:min" | "&set:min" => {
+      CoreCallIntrinsic::CollectionMin => {
         self.expect_arity(name, args, 1)?;
         self.emit_collection_min_max(expr_ty, &args[0], false)
       }
-      "str-find-index" => {
+      CoreCallIntrinsic::StrFindIndex => {
         self.expect_arity(name, args, 2)?;
         self.emit_str_find_index_optional(expr_ty, &args[0], &args[1])
       }
-      "char-from-code" => {
+      CoreCallIntrinsic::CharFromCode => {
         self.expect_arity(name, args, 1)?;
         self.emit_char_from_code(&args[0])
       }
-      "get-char-code" => {
+      CoreCallIntrinsic::GetCharCode => {
         self.expect_arity(name, args, 1)?;
         self.emit_get_char_code(&args[0])
       }
-      "mapcat" | "flat-map" => {
+      CoreCallIntrinsic::Mapcat => {
         self.expect_arity(name, args, 2)?;
         self.emit_list_flat_map(expr_ty, &args[0], &args[1])
       }
-      "identity" => {
+      CoreCallIntrinsic::Identity => {
         self.expect_arity("identity", args, 1)?;
         self.emit_expr(&args[0])
       }
-      "internal/&slice-list" => self.emit_list_slice(args),
-      "internal/&slice-string" => self.emit_str_slice(args),
-      "compare" | "&compare" => {
+      CoreCallIntrinsic::SliceList => self.emit_list_slice(args),
+      CoreCallIntrinsic::SliceString => self.emit_str_slice(args),
+      CoreCallIntrinsic::Compare => {
         self.expect_arity(name, args, 2)?;
         self.emit_generic_compare(&args[0], &args[1])
       }
-      "hash" | "&hash" => {
+      CoreCallIntrinsic::Hash => {
         self.expect_arity(name, args, 1)?;
         self.emit_hash_proc(&args[0])
       }
-      "range" => self.emit_list_range(args),
-      "repeat" => self.emit_list_repeat(args),
-      "sort" => self.emit_list_sort(args),
-      "sort-by" | "&list:sort-by" => {
+      CoreCallIntrinsic::Range => self.emit_list_range(args),
+      CoreCallIntrinsic::Repeat => self.emit_list_repeat(args),
+      CoreCallIntrinsic::Sort => self.emit_list_sort(args),
+      CoreCallIntrinsic::SortBy => {
         self.expect_arity(name, args, 2)?;
         self.emit_list_sort_by(&args[0], &args[1])
       }
-      "butlast" => {
+      CoreCallIntrinsic::Butlast => {
         self.expect_arity("butlast", args, 1)?;
         self.emit_list_butlast(&args[0])
       }
-      "find" => {
+      CoreCallIntrinsic::Find => {
         self.expect_arity("find", args, 2)?;
         self.emit_list_find(expr_ty, &args[0], &args[1], false)
       }
-      "find-index" => {
+      CoreCallIntrinsic::FindIndex => {
         self.expect_arity("find-index", args, 2)?;
         self.emit_list_find(expr_ty, &args[0], &args[1], true)
       }
-      "map-indexed" => {
+      CoreCallIntrinsic::MapIndexed => {
         self.expect_arity("map-indexed", args, 2)?;
         self.emit_list_map_indexed(expr_ty, &args[0], &args[1])
       }
-      "each" => {
+      CoreCallIntrinsic::Each => {
         self.expect_arity("each", args, 2)?;
         self.emit_list_each(&args[0], &args[1])
       }
-      "destruct-list" => {
+      CoreCallIntrinsic::DestructList => {
         self.expect_arity("destruct-list", args, 1)?;
         self.emit_destruct_list(expr_ty, &args[0])
       }
-      "destruct-set" => {
+      CoreCallIntrinsic::DestructSet => {
         self.expect_arity("destruct-set", args, 1)?;
         self.emit_set_destruct(expr_ty, &args[0])
       }
-      "destruct-map" => {
+      CoreCallIntrinsic::DestructMap => {
         self.expect_arity("destruct-map", args, 1)?;
         self.emit_map_destruct(expr_ty, &args[0])
       }
-      "destruct-str" => {
+      CoreCallIntrinsic::DestructStr => {
         self.expect_arity("destruct-str", args, 1)?;
         self.emit_str_destruct(expr_ty, &args[0])
       }
-      "parse-float" => {
+      CoreCallIntrinsic::ParseFloat => {
         self.expect_arity("parse-float", args, 1)?;
         self.emit_parse_float_result(expr_ty, &args[0])
       }
-      "keys" => {
+      CoreCallIntrinsic::Keys => {
         self.expect_arity("keys", args, 1)?;
         self.emit_map_keys(expr_ty, &args[0])
       }
-      "filter-map-kv" => {
+      CoreCallIntrinsic::FilterMapKv => {
         self.expect_arity("filter-map-kv", args, 2)?;
         self.emit_map_filter_map_kv(expr_ty, &args[0], &args[1])
       }
-      "to-pairs" => {
+      CoreCallIntrinsic::ToPairs => {
         self.expect_arity("to-pairs", args, 1)?;
         self.emit_map_to_pairs(expr_ty, &args[0], true)
       }
-      "join-string" => {
+      CoreCallIntrinsic::JoinString => {
         if args.len() == 2 {
           let a0_eff = self.effective_type(&args[0]);
           if extract_list_elem_type(a0_eff.as_ref()).is_some() {
@@ -23585,51 +23722,50 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      "split" => {
+      CoreCallIntrinsic::Split => {
         self.expect_arity("split", args, 2)?;
         self.emit_str_split(&args[0], &args[1], false)
       }
-      "split-lines" => {
+      CoreCallIntrinsic::SplitLines => {
         self.expect_arity("split-lines", args, 1)?;
         self.emit_str_split_lines(&args[0])
       }
-      "&tuple" => self.emit_tuple_construct(expr_ty, args),
-      "&tuple:nth" => {
+      CoreCallIntrinsic::TupleConstruct => self.emit_tuple_construct(expr_ty, args),
+      CoreCallIntrinsic::TupleNth => {
         self.expect_arity("&tuple:nth", args, 2)?;
         self.emit_tuple_nth(expr_ty, &args[0], &args[1])
       }
-      "update" => {
+      CoreCallIntrinsic::Update => {
         self.expect_arity("update", args, 3)?;
         self.emit_core_update(expr_ty, &args[0], &args[1], &args[2])
       }
-      "buffer->utf8" => {
+      CoreCallIntrinsic::BufferToUtf8Alias => {
         self.expect_arity("buffer->utf8", args, 1)?;
         self.emit_buffer_recode(&args[0], DESC_STRING)
       }
-      "str:to-utf8-bytes" | "&buffer:from-utf8" => {
+      CoreCallIntrinsic::StrToUtf8Bytes => {
         self.expect_arity(name, args, 1)?;
         self.emit_buffer_recode(&args[0], DESC_BUFFER)
       }
-      "str:utf8-byte-count" => {
+      CoreCallIntrinsic::StrUtf8ByteCount => {
         self.expect_arity(name, args, 1)?;
         self.emit_call_proc(expr_ty, CalcitProc::NativeStrUtf8ByteCount, args)
       }
-      "decode-map-as" => {
+      CoreCallIntrinsic::DecodeMapAs => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
           return Ok(());
         }
         self.expect_arity("decode-map-as", args, 2)?;
         self.emit_decode_map_as(expr_ty, &args[0], &args[1])
       }
-      "try-parse-cirru-edn-as" => {
+      CoreCallIntrinsic::TryParseCirruEdnAs => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
           return Ok(());
         }
         self.expect_arity("try-parse-cirru-edn-as", args, 2)?;
         self.emit_try_parse_cirru_edn_as(expr_ty, &args[0], &args[1])
       }
-      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->uint8" | "number->uint16" | "number->uint32"
-      | "number->uint64" | "number->float32" | "number->float64" => {
+      CoreCallIntrinsic::NumberConvert => {
         self.expect_arity(name, args, 1)?;
         let refinement = numeric_refinement_for_core_converter(name).expect("matched numeric converter");
         let fallback_res = CalcitTypeAnnotation::TypeRef(
@@ -23749,11 +23885,11 @@ impl<'a> FnCodegen<'a> {
         self.block_depth -= 1;
         Ok(())
       }
-      "&assert-numeric" => {
+      CoreCallIntrinsic::AssertNumeric => {
         self.expect_arity("&assert-numeric", args, 1)?;
         self.emit_expr(&args[0])
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 2
           && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "&list:concat") =>
       {
@@ -23869,7 +24005,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(acc));
         Ok(())
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "&+") =>
       {
         // Sum fixed f64 arguments `args[1..args.len()-1]` plus all elements of tail `List<Number>` at `args[args.len()-1]`.
@@ -23951,7 +24087,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(acc));
         Ok(())
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 2
           && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if matches!(s.as_ref(), "[]" | "list")) =>
       {
@@ -24060,7 +24196,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(acc));
         Ok(())
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 3
           && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "&map:dissoc") =>
       {
@@ -24186,7 +24322,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(map_tmp));
         Ok(())
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "&merge") =>
       {
         // `(&apply-proc "|&merge" fixed_maps... tail_map_list)` (supports both `args.len() >= 3` and tail-only `args.len() == 2`).
@@ -24333,7 +24469,7 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(acc));
         Ok(())
       }
-      "&apply-proc"
+      CoreCallIntrinsic::ApplyProc
         if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "raise") =>
       {
         let fixed = &args[1..args.len() - 1];
@@ -24353,18 +24489,10 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::Unreachable);
         Ok(())
       }
-      _ => {
-        if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
-          return Ok(());
-        }
-        if crate::perceus_component::try_emit_wasi_core_call(self, expr_ty, name, args)? {
-          return Ok(());
-        }
-        Err(PerceusCodegenError::new(
-          self.owner,
-          format!("unsupported calcit.core direct call `calcit.core/{name}` in Perceus RC WASM prototype backend"),
-        ))
-      }
+      CoreCallIntrinsic::ApplyProc => Err(PerceusCodegenError::new(
+        self.owner,
+        format!("unsupported calcit.core direct call `calcit.core/{name}` in Perceus RC WASM prototype backend"),
+      )),
     }
   }
 
@@ -30868,8 +30996,13 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::If(BlockType::Result(ValType::I32)));
     self.block_depth += 1;
     {
-      if in_layout.variants[in_active_idx].payloads.is_empty() {
-        // Option.or-else on `:none`: 0-arg callback `() -> Option<T>`
+      let cb_takes_zero_args = method == "or-else"
+        && self
+          .effective_type(cb_expr)
+          .resolve_to_fn()
+          .is_none_or(|sig| sig.arg_types.is_empty());
+      if in_layout.variants[in_active_idx].payloads.is_empty() || cb_takes_zero_args {
+        // Option.or-else on `:none` and Result.or-else on `:err`: 0-arg thunk `() -> Option<T> / Result<T, E>`
         let sig_idx = self.intern_sig(vec![ValType::I32], vec![ValType::I32]);
         self.emit(Instruction::LocalGet(r_tmp));
         self.emit(Instruction::Call(FN_RC_DROP));
@@ -41048,5 +41181,72 @@ mod tests {
       let variant_names: Vec<&str> = from_qual.variants.iter().map(|v| v.tag.ref_str()).collect();
       assert_eq!(variant_names, expected_variants, "enum {name} variants drifted");
     }
+  }
+
+  #[test]
+  fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
+    // Non-intrinsic type/macro defs must not be listed in `is_perceus_core_intrinsic`.
+    for stale in ["Option", "Result", "do"] {
+      assert!(!is_perceus_core_intrinsic(stale), "`{stale}` should not be a core intrinsic");
+    }
+    // Previously drifted handlers across core, codec, and WASI lowering must all be recognized.
+    for handled in [
+      "nil->option",
+      "apply",
+      "&call-spread",
+      "number->uint64",
+      "try-struct-assoc",
+      "count",
+      "option:map",
+      "result:or-else",
+      "json:stringify",
+      "edn:parse",
+      "fs-path:write-text!",
+      "fs-path:write-bytes!",
+    ] {
+      assert!(
+        is_perceus_core_intrinsic(handled),
+        "`{handled}` must be recognized as a core intrinsic"
+      );
+    }
+  }
+
+  #[test]
+  fn core_eta_expansion_eligibility_derives_from_signature_metadata() {
+    use calcit_core::calcit::{CalcitFnTypeAnnotation, SchemaKind};
+
+    let fixed_sig = CalcitFnTypeAnnotation {
+      generics: Arc::new(Vec::new()),
+      where_bounds: Arc::new(Vec::new()),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+      return_type: Arc::new(CalcitTypeAnnotation::Number),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+      runtime_arity: None,
+      open_reason: Default::default(),
+      guard: None,
+      cases: Arc::new(Vec::new()),
+    };
+    let empty_non_fixed: HashSet<Arc<str>> = HashSet::new();
+
+    assert!(is_core_def_eta_expandable("inc", &fixed_sig, &empty_non_fixed));
+    assert!(!is_core_def_eta_expandable("$eta$inc$Number_Number", &fixed_sig, &empty_non_fixed));
+
+    let mut macro_sig = fixed_sig.clone();
+    macro_sig.fn_kind = SchemaKind::Macro;
+    assert!(!is_core_def_eta_expandable("inc", &macro_sig, &empty_non_fixed));
+
+    let mut variadic_sig = fixed_sig.clone();
+    variadic_sig.rest_type = Some(Arc::new(CalcitTypeAnnotation::Number));
+    assert!(!is_core_def_eta_expandable("inc", &variadic_sig, &empty_non_fixed));
+
+    let mut overloaded_sig = fixed_sig.clone();
+    overloaded_sig.cases = Arc::new(vec![Arc::new(fixed_sig.clone())]);
+    assert!(!is_core_def_eta_expandable("inc", &overloaded_sig, &empty_non_fixed));
+
+    let mut non_fixed_defs: HashSet<Arc<str>> = HashSet::new();
+    non_fixed_defs.insert(Arc::from("custom-variadic"));
+    assert!(!is_core_def_eta_expandable("custom-variadic", &fixed_sig, &non_fixed_defs));
   }
 }
