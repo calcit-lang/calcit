@@ -1287,3 +1287,250 @@ fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold
   );
   assert_eq!(parse_took_f64(&stdout_env, &stderr_env), legacy_val);
 }
+
+#[test]
+fn default_native_executes_static_core_via_typed_ir_and_supports_opt_out() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("calcit.cirru");
+
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'add-pair $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn add-pair (a b) (&+ a b)
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! () (add-pair 19 23)
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () nil
+          :schema $ quote $ Fn (-> Nil)
+      :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
+        :code $ quote (ns app.main)
+        :schema $ quote Dynamic
+"#,
+  );
+
+  // 1. Default mode (no --strict-typed-ir, no CALCIT_NATIVE_TYPED_IR) runs Static-Core via typed_ir_eval.
+  let default_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none", "--verbose"])
+    .arg(&snapshot)
+    .output()
+    .expect("run default native");
+  let default_stdout = String::from_utf8_lossy(&default_run.stdout);
+  let default_stderr = String::from_utf8_lossy(&default_run.stderr);
+  assert!(
+    default_run.status.success(),
+    "default native failed:\nstdout:\n{default_stdout}\nstderr:\n{default_stderr}"
+  );
+  assert_eq!(parse_took_f64(&default_stdout, &default_stderr), 42.0);
+  assert!(
+    default_stderr.contains("native execution: typed-ir (default static-core) for `app.main/main!`"),
+    "expected default native to execute via typed-ir, got stderr:\n{default_stderr}"
+  );
+
+  // 2. Default `calcit eval` on a Static-Core snippet also runs via typed_ir_eval.
+  let eval_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none", "--verbose", "eval", "&+ 20 22"])
+    .output()
+    .expect("run default eval");
+  let eval_stdout = String::from_utf8_lossy(&eval_run.stdout);
+  let eval_stderr = String::from_utf8_lossy(&eval_run.stderr);
+  assert!(
+    eval_run.status.success(),
+    "default calcit eval failed:\nstdout:\n{eval_stdout}\nstderr:\n{eval_stderr}"
+  );
+  assert_eq!(parse_took_f64(&eval_stdout, &eval_stderr), 42.0);
+  assert!(
+    eval_stderr.contains("native execution: typed-ir (default static-core)"),
+    "expected default calcit eval to execute via typed-ir, got stderr:\n{eval_stderr}"
+  );
+
+  // 3. CALCIT_NATIVE_TYPED_IR=0 opts out cleanly to legacy AST evaluator.
+  let disabled_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env("CALCIT_NATIVE_TYPED_IR", "0")
+    .args(["--tips-level", "none", "--verbose"])
+    .arg(&snapshot)
+    .output()
+    .expect("run native with CALCIT_NATIVE_TYPED_IR=0");
+  let disabled_stdout = String::from_utf8_lossy(&disabled_run.stdout);
+  let disabled_stderr = String::from_utf8_lossy(&disabled_run.stderr);
+  assert!(
+    disabled_run.status.success(),
+    "CALCIT_NATIVE_TYPED_IR=0 failed:\nstdout:\n{disabled_stdout}\nstderr:\n{disabled_stderr}"
+  );
+  assert_eq!(parse_took_f64(&disabled_stdout, &disabled_stderr), 42.0);
+  assert!(
+    disabled_stderr.contains("native execution: legacy-ast (disabled via CALCIT_NATIVE_TYPED_IR=0) for `app.main/main!`"),
+    "expected CALCIT_NATIVE_TYPED_IR=0 to select legacy-ast, got stderr:\n{disabled_stderr}"
+  );
+
+  // 4. Explicit --strict-typed-ir takes precedence over CALCIT_NATIVE_TYPED_IR=0.
+  let override_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env("CALCIT_NATIVE_TYPED_IR", "0")
+    .args(["--tips-level", "none", "--verbose", "--strict-typed-ir"])
+    .arg(&snapshot)
+    .output()
+    .expect("run native with --strict-typed-ir overriding CALCIT_NATIVE_TYPED_IR=0");
+  let override_stdout = String::from_utf8_lossy(&override_run.stdout);
+  let override_stderr = String::from_utf8_lossy(&override_run.stderr);
+  assert!(
+    override_run.status.success(),
+    "--strict-typed-ir override failed:\nstdout:\n{override_stdout}\nstderr:\n{override_stderr}"
+  );
+  assert_eq!(parse_took_f64(&override_stdout, &override_stderr), 42.0);
+  assert!(
+    override_stderr.contains("native execution: typed-ir (strict) for `app.main/main!`"),
+    "expected --strict-typed-ir to override CALCIT_NATIVE_TYPED_IR=0, got stderr:\n{override_stderr}"
+  );
+}
+
+#[test]
+fn default_native_falls_back_cleanly_on_open_dynamic_without_double_side_effects() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("calcit.cirru");
+
+  // Side effect occurs BEFORE touching the open-dynamic helper; fallback must happen
+  // during pre-execution verification so `SIDE_EFFECT_ONCE` prints exactly once.
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'id-open $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn id-open (x) x
+          :schema $ quote $ Fn Dynamic (-> Dynamic)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              println |SIDE_EFFECT_ONCE
+              let
+                  _v $ id-open 42
+                , 42
+          :schema $ quote $ Fn (-> Number) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () nil
+          :schema $ quote $ Fn (-> Nil)
+      :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
+        :code $ quote (ns app.main)
+        :schema $ quote Dynamic
+"#,
+  );
+
+  // 1. Default mode falls back transparently to legacy AST without duplicating side effects.
+  let default_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none", "--verbose"])
+    .arg(&snapshot)
+    .output()
+    .expect("run default native on open-dynamic program");
+  let default_stdout = String::from_utf8_lossy(&default_run.stdout);
+  let default_stderr = String::from_utf8_lossy(&default_run.stderr);
+  assert!(
+    default_run.status.success(),
+    "default native must fall back cleanly on open-dynamic program:\nstdout:\n{default_stdout}\nstderr:\n{default_stderr}"
+  );
+  assert_eq!(parse_took_f64(&default_stdout, &default_stderr), 42.0);
+  assert_eq!(
+    default_stdout.matches("SIDE_EFFECT_ONCE").count(),
+    1,
+    "side effect must execute exactly once on fallback:\nstdout:\n{default_stdout}"
+  );
+  assert!(
+    default_stderr.contains("native execution: legacy-ast (fallback for `app.main/main!`"),
+    "expected fallback trace in verbose stderr:\n{default_stderr}"
+  );
+
+  // 2. --strict-typed-ir still hard-fails before executing side effects.
+  let strict_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none", "--strict-typed-ir"])
+    .arg(&snapshot)
+    .output()
+    .expect("run strict native on open-dynamic program");
+  let strict_stdout = String::from_utf8_lossy(&strict_run.stdout);
+  let strict_stderr = String::from_utf8_lossy(&strict_run.stderr);
+  assert!(
+    !strict_run.status.success(),
+    "--strict-typed-ir must hard-fail on open-dynamic program:\nstdout:\n{strict_stdout}\nstderr:\n{strict_stderr}"
+  );
+  assert_eq!(
+    strict_stdout.matches("SIDE_EFFECT_ONCE").count(),
+    0,
+    "strict mode must fail before executing side effects:\nstdout:\n{strict_stdout}"
+  );
+  assert!(
+    strict_stderr.contains("Native strict Typed Core IR") && strict_stderr.contains("dynamic-leakage"),
+    "expected Native strict Typed Core IR dynamic-leakage diagnostic in strict stderr:\n{strict_stderr}"
+  );
+
+  // 3. CALCIT_NATIVE_TYPED_IR=0 bypasses Typed Core IR directly and executes side effects once.
+  let opt_out_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env("CALCIT_NATIVE_TYPED_IR", "0")
+    .args(["--tips-level", "none", "--verbose"])
+    .arg(&snapshot)
+    .output()
+    .expect("run opt-out native on open-dynamic program");
+  let opt_out_stdout = String::from_utf8_lossy(&opt_out_run.stdout);
+  let opt_out_stderr = String::from_utf8_lossy(&opt_out_run.stderr);
+  assert!(
+    opt_out_run.status.success(),
+    "CALCIT_NATIVE_TYPED_IR=0 failed on open-dynamic program:\nstdout:\n{opt_out_stdout}\nstderr:\n{opt_out_stderr}"
+  );
+  assert_eq!(parse_took_f64(&opt_out_stdout, &opt_out_stderr), 42.0);
+  assert_eq!(
+    opt_out_stdout.matches("SIDE_EFFECT_ONCE").count(),
+    1,
+    "side effect must execute exactly once under CALCIT_NATIVE_TYPED_IR=0:\nstdout:\n{opt_out_stdout}"
+  );
+  assert!(
+    opt_out_stderr.contains("native execution: legacy-ast (disabled via CALCIT_NATIVE_TYPED_IR=0)"),
+    "expected disabled trace in verbose stderr:\n{opt_out_stderr}"
+  );
+}

@@ -203,11 +203,13 @@ calcit calcit.cirru analyze typed-ir --strict --format json
 
 - 默认输出 Markdown 兼容的人类可读报告；`--format edn` 与 `--format json` 输出语义等价的单文档结构化报告。
 - 传入 `--strict` 时，若存在任何静态核心 IR 审计发现或 Perceus 校验错误则返回非零退出码，同时仍在 stdout 输出完整报告。
-- 在 Native 检查、执行与测试中，可通过顶层开关 `--strict-typed-ir`（或环境变量 `CALCIT_NATIVE_TYPED_IR=1`）启用 Native Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题：
+- 在 Native 执行与测试（`calcit <entry>`、`calcit eval`、`calcit test`）中，通过 Static-Core 审计与 `CoreLint` 的程序默认通过统一的 `TypedProgram`（Native Typed Core IR）求值器执行；包含开放 `Dynamic` 或宿主边界的程序会在任何副作用执行前透明回退到遗留 AST 解释器。
+- 可通过顶层开关 `--strict-typed-ir`（或环境变量 `CALCIT_NATIVE_TYPED_IR=1`）启用严格模式，在检查、执行与测试中直接拒绝无法对齐 Static Core Typed IR 的边界；调试或二分对比时可设置 `CALCIT_NATIVE_TYPED_IR=0` 显式回退到遗留 AST 解释器（传 `--verbose` 可在 stderr 查看本次选中的 Native 执行路径）：
 
 ```bash
 calcit --strict-typed-ir calcit.cirru --check-only
 CALCIT_NATIVE_TYPED_IR=1 calcit test --require-match
+CALCIT_NATIVE_TYPED_IR=0 calcit calcit.cirru
 ```
 
 ### Dynamic Method Warnings (--warn-dyn-method)

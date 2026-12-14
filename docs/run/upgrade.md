@@ -60,8 +60,10 @@ related:
 
 ### 运行时、类型系统与文档改进
 
-- **Native Typed-IR 达到 100% Static Core 对齐（830/830）**：
-  - 扩展 `CALCIT_NATIVE_TYPED_IR=1`（`--strict-typed-ir`）求值器的内置原语、编解码与高阶函数回退路径，`calcit.core` 全部 830 项 `:tests` 在 Native Typed-IR 下与标准解释器完全一致。
+- **Native Typed-IR 升级为静态核心默认执行路径并达到 100% Core 对齐**：
+  - 扩展 Native Typed-IR 求值器的内置原语、编解码与高阶函数回退路径，`calcit.core` 全部 `:tests` 在 Native Typed-IR 下与标准解释器完全一致。
+  - 默认 Native 执行（`calcit <entry>`、`calcit eval`、`calcit test`）现已对通过 Static-Core 审计、优化与 `CoreLint` 的程序默认走 `TypedProgram` / `typed_ir_eval` 路径；包含开放动态（`Dynamic`）或宿主边界的程序在执行任何副作用前透明回退到遗留 AST 解释器，零破坏性回归。
+  - `--strict-typed-ir` 与 `CALCIT_NATIVE_TYPED_IR=1` 仍保留严格模式（遇到非静态核心特性时以 `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` 直接失败）；需要调试或二分排查时可设置 `CALCIT_NATIVE_TYPED_IR=0` 显式关闭 Native Typed-IR 路径。
 - **递归 `EdnValue` 联合类型与期望类型传播修复**：
   - 在 `TypedIR` 中保留 `defunion` 内递归 `EdnValue` 变体负载，并将期望的 `Map` / 集合类型向下传播到字面量与构造器位置。
 - **Typed Core JS 全局访问与 TDZ 修复**：
