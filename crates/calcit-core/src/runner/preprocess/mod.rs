@@ -2623,7 +2623,6 @@ fn ensure_ns_def_preprocessed(
       let mut scope_types = ScopeTypes::new();
       let context_label = format!("{ns}/{def}");
       let lowering_scope = post_lowering::Scope::enter();
-      let _union_pred_scope = static_core::LoweredUnionPredicateScope::enter();
       let compile = || {
         builtins::meta::with_compiling_def(ns, def, || {
           calcit::with_type_annotation_warning_context(context_label, || {
@@ -4243,7 +4242,6 @@ fn preprocess_expr_unguarded(
           let _tail = tail_context::TailScope::forward();
           preprocess_expr(&call, scope_defs, scope_types, file_ns, check_warnings, call_stack)?
         } else {
-          let _union_pred_guard = static_core::UnionPredicateCallGuard::enter_if_match_test(xs);
           into_executable_call(preprocess_list_call(
             xs,
             scope_defs,

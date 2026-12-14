@@ -19,6 +19,9 @@ pub enum CalcitCallKind {
   GeneratedFnHint,
   /// Checked metadata retains lexical type identities independently of source spelling.
   TypedFnHint(Arc<CalcitFnTypeAnnotation>, bool),
+  /// A compiler-synthesized `defunion` `match` member test call, e.g. `(string? __union_val)`
+  /// or `(calcit.core/ref? __union_val)`.
+  LoweredUnionPredicate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

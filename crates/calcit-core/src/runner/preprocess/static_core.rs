@@ -12,7 +12,6 @@
 //!    business/contract namespaces cannot mix in JS/WASI/Native host primitives,
 //!    unproven `Dynamic`, or runtime reflection.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,8 +21,8 @@ use cirru_parser::Cirru;
 use super::js_ffi::{ffi_metadata_target, trait_is_external_object};
 use super::{ScopeTypes, is_core_or_replay_ns};
 use crate::calcit::{
-  self, Calcit, CalcitCallKind, CalcitErr, CalcitErrKind, CalcitFn, CalcitImport, CalcitList, CalcitProc, CalcitSyntax,
-  CalcitTypeAnnotation, ImportInfo, LocatedWarning, MethodKind, NodeLocation, NullableOrigin, RawCodeType,
+  self, Calcit, CalcitCallKind, CalcitErr, CalcitErrKind, CalcitFn, CalcitImport, CalcitProc, CalcitSyntax, CalcitTypeAnnotation,
+  ImportInfo, LocatedWarning, MethodKind, NodeLocation, NullableOrigin, RawCodeType,
 };
 use crate::call_stack::CallStackList;
 use crate::ffi_boundary::is_js_syntax_procs;
@@ -45,123 +44,6 @@ static STATIC_CORE_GUARD_STATE: Mutex<StaticCoreGuardState> = Mutex::new(StaticC
 struct StaticCoreGuardState {
   active_count: usize,
   saved_mode: bool,
-}
-
-thread_local! {
-  static ALLOWED_UNION_MATCH_TARGETS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
-  static BYPASS_LOWERED_UNION_PREDICATE: Cell<bool> = const { Cell::new(false) };
-  static LOWERED_UNION_PREDICATE_IMPORTS: RefCell<Vec<HashSet<usize>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Scoped registry of compiler-generated `defunion` predicate imports (`ref?`, `buffer?`,
-/// `cirru-quote?`) for the definition currently being preprocessed and validated.
-pub(super) struct LoweredUnionPredicateScope(());
-
-impl LoweredUnionPredicateScope {
-  pub(super) fn enter() -> Self {
-    LOWERED_UNION_PREDICATE_IMPORTS.with(|stack| stack.borrow_mut().push(HashSet::new()));
-    Self(())
-  }
-}
-
-impl Drop for LoweredUnionPredicateScope {
-  fn drop(&mut self) {
-    LOWERED_UNION_PREDICATE_IMPORTS.with(|stack| {
-      stack.borrow_mut().pop();
-    });
-  }
-}
-
-/// Record a compiler-synthesized `Calcit::Import` emitted by `union_types::member_test`.
-pub(super) fn register_lowered_union_predicate_import(expr: &Calcit) {
-  let Calcit::Import(import) = expr else {
-    return;
-  };
-  let ptr = Arc::as_ptr(&import.info) as usize;
-  LOWERED_UNION_PREDICATE_IMPORTS.with(|stack| {
-    if let Some(frame) = stack.borrow_mut().last_mut() {
-      frame.insert(ptr);
-    }
-  });
-}
-
-fn is_lowered_union_predicate_import(import: &CalcitImport) -> bool {
-  if import.ns.as_ref() != calcit::CORE_NS || !matches!(import.def.as_ref(), "ref?" | "buffer?" | "cirru-quote?") {
-    return false;
-  }
-  let ptr = Arc::as_ptr(&import.info) as usize;
-  LOWERED_UNION_PREDICATE_IMPORTS.with(|stack| stack.borrow().iter().any(|frame| frame.contains(&ptr)))
-}
-
-/// RAII guard registering the compiler-synthesized local for `defunion` `match` lowering
-/// so lowered runtime predicates on that synthetic target are accepted under `--static-core`.
-pub(super) struct AllowUnionMatchTargetGuard(Option<u16>);
-
-impl AllowUnionMatchTargetGuard {
-  pub(super) fn for_local(value_local: &Calcit) -> Self {
-    if let Calcit::Local(loc) = value_local {
-      ALLOWED_UNION_MATCH_TARGETS.with(|targets| targets.borrow_mut().push(loc.idx));
-      Self(Some(loc.idx))
-    } else {
-      Self(None)
-    }
-  }
-}
-
-impl Drop for AllowUnionMatchTargetGuard {
-  fn drop(&mut self) {
-    if let Some(idx) = self.0 {
-      ALLOWED_UNION_MATCH_TARGETS.with(|targets| {
-        let mut stack = targets.borrow_mut();
-        if let Some(pos) = stack.iter().rposition(|item| *item == idx) {
-          stack.remove(pos);
-        }
-      });
-    }
-  }
-}
-
-/// Temporarily bypass predicate rejection ONLY while preprocessing the head of a compiler-generated
-/// `defunion` member test `(pred __union_target_local)`.
-pub(super) struct UnionPredicateCallGuard(bool);
-
-impl UnionPredicateCallGuard {
-  pub(super) fn enter_if_match_test(xs: &CalcitList) -> Option<Self> {
-    if !static_core_mode() || xs.len() != 2 {
-      return None;
-    }
-    let Some(Calcit::Local(loc)) = xs.get(1) else {
-      return None;
-    };
-    let is_target = ALLOWED_UNION_MATCH_TARGETS.with(|targets| targets.borrow().contains(&loc.idx));
-    if !is_target {
-      return None;
-    }
-    let is_union_pred = match xs.first() {
-      Some(Calcit::Proc(proc)) => is_runtime_type_predicate_proc(proc),
-      Some(Calcit::Import(import)) => is_lowered_union_predicate_import(import),
-      _ => false,
-    };
-    if !is_union_pred {
-      return None;
-    }
-    let prev = BYPASS_LOWERED_UNION_PREDICATE.with(|flag| {
-      let prev = flag.get();
-      flag.set(true);
-      prev
-    });
-    Some(Self(prev))
-  }
-}
-
-impl Drop for UnionPredicateCallGuard {
-  fn drop(&mut self) {
-    BYPASS_LOWERED_UNION_PREDICATE.with(|flag| flag.set(self.0));
-  }
-}
-
-fn bypassing_lowered_union_predicate() -> bool {
-  BYPASS_LOWERED_UNION_PREDICATE.with(|flag| flag.get())
 }
 
 /// Enable or disable target-aware portable Static Core validation globally.
@@ -1060,51 +942,6 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "format-cirru"
       | "format-cirru-one-liner"
       | "format-to-cirru"
-      | "read-file"
-      | "&read-file"
-      | "write-file"
-      | "read-dir"
-      | "&read-dir"
-      | "try-read-dir"
-      | "&fs-read-dir"
-      // JS-FFI and Native-FFI core helpers
-      | "to-js-data"
-      | "to-calcit-data"
-      | "js-array"
-      | "js-object"
-      | "&js-object"
-      | "to-cirru-edn"
-      | "extract-cirru-edn"
-      | "js-string"
-      | "js-string:to-upper-case"
-      | "js-string:to-lower-case"
-      | "js-string:replace"
-      | "js-string:replace-regex"
-      | "js-string:char-code-at"
-      | "js-callable"
-      | "js-value:from"
-      | "js-value:as-string"
-      | "js-value:as-number"
-      | "js-value:as-bool"
-      | "js-value:as-object"
-      | "js-value:as-array"
-      | "js-value:as-buffer"
-      | "js-value:as-callable"
-      | "js-value:nullish?"
-      | "js-nullish?"
-      | "js-present?"
-      | "js-nullish->option"
-      | "option->js-nullish"
-      | "ffi:task"
-      | "ffi:response"
-      | "ffi-task:cancel"
-      | "ffi-task:cancel-with"
-      | "ffi-response:resolve"
-      | "ffi-response:reject"
-      | "&call-dylib-edn"
-      | "&call-dylib-edn-fn"
-      | "&try-call-dylib-edn"
-      | "&try-call-dylib-edn-fn"
   )
 }
 
@@ -1245,7 +1082,6 @@ fn forbidden_core_import_message(import: &CalcitImport, file_ns: &str, def_name:
 
 fn is_forbidden_core_import(import: &CalcitImport) -> bool {
   import.ns.as_ref() == calcit::CORE_NS
-    && !is_lowered_union_predicate_import(import)
     && (is_forbidden_core_reflection_or_open_name(import.def.as_ref())
       || matches!(
         core_builtin_layer(import.def.as_ref()),
@@ -1262,7 +1098,7 @@ pub(super) fn check_resolved_reference(
   location: Option<NodeLocation>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  if !static_core_mode() || is_core_or_replay_ns(file_ns) || bypassing_lowered_union_predicate() {
+  if !static_core_mode() || is_core_or_replay_ns(file_ns) {
     return Ok(());
   }
   // Ignore synthetic references created inside core macro bodies (`assert=`, `defstruct`, etc.);
@@ -1329,7 +1165,7 @@ pub(super) fn check_proc_reference(
   location: Option<NodeLocation>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  if !static_core_mode() || is_core_or_replay_ns(file_ns) || bypassing_lowered_union_predicate() {
+  if !static_core_mode() || is_core_or_replay_ns(file_ns) {
     return Ok(());
   }
   if let Some(reason) = is_forbidden_proc(&proc) {
@@ -1350,7 +1186,7 @@ pub(super) fn check_js_syntax_proc(
   location: Option<NodeLocation>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  if !static_core_mode() || is_core_or_replay_ns(file_ns) || bypassing_lowered_union_predicate() {
+  if !static_core_mode() || is_core_or_replay_ns(file_ns) {
     return Ok(());
   }
   Err(static_core_error(
@@ -1390,7 +1226,7 @@ pub(super) fn check_js_ffi_operation(
   location: Option<NodeLocation>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  if !static_core_mode() || is_core_or_replay_ns(file_ns) || bypassing_lowered_union_predicate() {
+  if !static_core_mode() || is_core_or_replay_ns(file_ns) {
     return Ok(());
   }
   Err(static_core_error(
@@ -1814,6 +1650,12 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
     Calcit::Thunk(thunk) => find_non_static_core_runtime_construct(thunk.get_code(), ns, def),
     Calcit::Recur(items) => items.iter().find_map(|item| find_non_static_core_runtime_construct(item, ns, def)),
     Calcit::List(list) => {
+      if matches!(list.call_kind(), CalcitCallKind::LoweredUnionPredicate) {
+        return list
+          .iter()
+          .skip(1)
+          .find_map(|item| find_non_static_core_runtime_construct(item, ns, def));
+      }
       let items: Vec<&Calcit> = list.iter().collect();
       match items.first().copied() {
         Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => {
@@ -3480,6 +3322,19 @@ mod tests {
       let err = load_test_app_and_check(&[def], &[(def, code)]).expect_err(label);
       assert_eq!(err.code.as_deref(), Some(STATIC_CORE_BOUNDARY_ERROR), "{label}: {err:?}");
     }
+
+    let err = load_test_app_and_check(
+      &["RefOrNum", "bad-match-arm-pred"],
+      &[
+        ("RefOrNum", "defunion RefOrNum Number (Ref Number)"),
+        (
+          "bad-match-arm-pred",
+          "defn bad-match-arm-pred (v)\n  hint-fn $ Fn RefOrNum (-> Bool)\n  match v\n    (Number _n) false\n    (Ref r) (ref? r)",
+        ),
+      ],
+    )
+    .expect_err("explicit ref? inside defunion match arm body");
+    assert_eq!(err.code.as_deref(), Some(STATIC_CORE_BOUNDARY_ERROR), "{err:?}");
   }
 
   #[test]

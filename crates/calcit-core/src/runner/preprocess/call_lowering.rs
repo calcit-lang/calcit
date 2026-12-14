@@ -428,7 +428,7 @@ pub(super) fn preprocess_list_call(
   check_warnings: &RefCell<Vec<LocatedWarning>>,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
-  preprocess_list_call_at(
+  let result = preprocess_list_call_at(
     xs,
     scope_defs,
     scope_types,
@@ -436,7 +436,16 @@ pub(super) fn preprocess_list_call(
     check_warnings,
     call_stack,
     derive_list_call_expr_location(xs),
-  )
+  )?;
+  if matches!(xs.call_kind(), CalcitCallKind::LoweredUnionPredicate)
+    && let Calcit::List(items) = result
+  {
+    return Ok(Calcit::from(CalcitList::executable(
+      items.to_vec(),
+      CalcitCallKind::LoweredUnionPredicate,
+    )));
+  }
+  Ok(result)
 }
 
 fn preprocess_list_call_at(
@@ -468,14 +477,21 @@ fn preprocess_list_call_at(
       },
     );
   }
-  let (mut head_form, mut args) =
+  let (mut head_form, mut args) = if matches!(xs.call_kind(), CalcitCallKind::LoweredUnionPredicate) {
+    // Compiler-synthesized `defunion` `match` member tests carry pre-resolved
+    // predicate heads (`Calcit::Proc` or `calcit.core/{ref?,buffer?,cirru-quote?}`).
+    // Keep them out of user-reference static-core rejection while still running
+    // normal call/argument preprocessing below.
+    (head.to_owned(), xs.drop_left())
+  } else {
     match preprocess_immediate_call_context(xs, scope_defs, scope_types, file_ns, check_warnings, call_stack)? {
       Some(call) => call,
       None => (
         preprocess_expr(head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?,
         xs.drop_left(),
       ),
-    };
+    }
+  };
   // A function's built-in invocation methods call the receiver itself. Keep
   // the actual callee in head position so ordinary argument and return proofs,
   // including generic and effect checks, run before the wrapper erases them.
