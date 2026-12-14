@@ -24,9 +24,11 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 待发布（0.63.0）
+## 0.63.0-alpha.1 移除遗留动态特性、Native Typed-IR 100% Core 对齐与文档全面刷新
 
-本版本物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的四项遗留动态特性，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告：
+试用时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0-alpha.1`（npm 预发布渠道 `next`）。本预览版物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性及匿名枚举类型注解，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告；同时完成 Native Typed-IR 100% Static Core 测试对齐、Typed Core JS 全局引用修复与全套内嵌文档刷新：
+
+### 破坏性移除与迁移
 
 - **移除 `add-watch!` 与 `remove-watch!`**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移方式）：
   - `Ref` 不再持有隐式 watcher 回调表；`reset!` / `swap!` 仅更新引用值本身，与无环 Perceus RC 内存模型保持一致。
@@ -52,6 +54,19 @@ related:
     - 需要对多种枚举统一操作的泛型函数，改用 `:generics T` 配合具体 trait `:where` 约束（如 `Countable`、`ContainsIndex`、`Eq`、`Debug`）；
     - 确需跨任意枚举做底层反射的内部边界，改用显式 `(:open :reflect)` 配合 `Dynamic`。
   - **不新增内置自动改写说明**：按照收敛准则，选择具体 `RefSafe` 负载类型、宿主边界、顶层名义定义名称或 trait 约束属于业务与架构决策，不新增逐个场景的内置 `calcit fix` 规则；请先运行 `calcit <snapshot> --check-only --all-defs` 定位所有报错点，再通过 `calcit edit` / `calcit tree` 事务完成迁移并复检。
+
+### 运行时、类型系统与文档改进
+
+- **Native Typed-IR 达到 100% Static Core 对齐（830/830）**：
+  - 扩展 `CALCIT_NATIVE_TYPED_IR=1`（`--strict-typed-ir`）求值器的内置原语、编解码与高阶函数回退路径，`calcit.core` 全部 830 项 `:tests` 在 Native Typed-IR 下与标准解释器完全一致。
+- **递归 `EdnValue` 联合类型与期望类型传播修复**：
+  - 在 `TypedIR` 中保留 `defunion` 内递归 `EdnValue` 变体负载，并将期望的 `Map` / 集合类型向下传播到字面量与构造器位置。
+- **Typed Core JS 全局访问与 TDZ 修复**：
+  - 统一通过 `globalThis` 限定 `js/<global>` 引用，避免局部绑定名与 JS 运行时全局对象重名时触发遮蔽或 TDZ（Temporal Dead Zone）错误。
+- **编译器内置表与元数据清理**：
+  - 合并核心纯度表、效果标签与内置原语契约，并改为由元数据自动推导 WASM eta-expansion 条件与统一内置原语表，减少多处重复硬编码。
+- **内嵌文档与标准库元数据全面刷新**：
+  - 同步 `calcit docs`（核心规范、类型指南、Agent 契约、特性、运行与安装手册）至 `0.62.0` / `0.63.0` 契约，并刷新 `calcit-core.cirru` 中的 `:doc`、`:examples` 与特殊内置查询元数据。
 
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
