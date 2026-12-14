@@ -967,12 +967,12 @@ impl GraphBuilder {
     }
     let owner_ns = nominal_path.as_ref().map(|(ns, _)| ns.as_ref()).unwrap_or(default_ns);
     for arg in args.iter() {
-      self.build_type(arg, owner_ns)?;
+      self.build_type(arg, default_ns)?;
     }
     let bindings = generic_bindings(&nominal.generics, args);
     validate_runtime_generic_where_bounds(&bindings, nominal.where_bounds.as_ref())
       .map_err(|message| DataShapeError::new(format!("cannot derive `{}`: {message}", nominal.name)))?;
-    let key = nominal_key("struct", &nominal.name, args, nominal_path.as_ref(), owner_ns);
+    let key = nominal_key("struct", &nominal.name, args, nominal_path.as_ref(), owner_ns, default_ns);
     if let Some(existing) = self.nominal_nodes.get(&key) {
       return Ok(*existing);
     }
@@ -980,12 +980,20 @@ impl GraphBuilder {
     self.nodes.push(None);
     self.nominal_nodes.insert(key, node_id);
 
+    let argument_base = self.push_argument_contexts(args, default_ns);
     let mut fields = Vec::with_capacity(nominal.fields.len());
     for (field, field_type) in nominal.fields.iter().zip(nominal.field_types.iter()) {
       let resolved = field_type.substitute_type_vars(&bindings);
-      let field_node = self.build_type(resolved.as_ref(), owner_ns)?;
+      let field_node = match self.build_type(resolved.as_ref(), owner_ns) {
+        Ok(node) => node,
+        Err(err) => {
+          self.alias_arguments.truncate(argument_base);
+          return Err(err);
+        }
+      };
       fields.push((field.clone(), field_node));
     }
+    self.alias_arguments.truncate(argument_base);
     self.nodes[node_id] = Some(DataShapeNode::Struct {
       nominal,
       nominal_path,
@@ -1005,12 +1013,12 @@ impl GraphBuilder {
     validate_generic_application(&nominal.name().to_string(), nominal.generics(), args)?;
     let owner_ns = nominal_path.as_ref().map(|(ns, _)| ns.as_ref()).unwrap_or(default_ns);
     for arg in args.iter() {
-      self.build_type(arg, owner_ns)?;
+      self.build_type(arg, default_ns)?;
     }
     let bindings = generic_bindings(nominal.generics(), args);
     validate_runtime_generic_where_bounds(&bindings, nominal.where_bounds())
       .map_err(|message| DataShapeError::new(format!("cannot derive `{}`: {message}", nominal.name())))?;
-    let key = nominal_key("enum", nominal.name(), args, nominal_path.as_ref(), owner_ns);
+    let key = nominal_key("enum", nominal.name(), args, nominal_path.as_ref(), owner_ns, default_ns);
     if let Some(existing) = self.nominal_nodes.get(&key) {
       return Ok(*existing);
     }
@@ -1018,15 +1026,23 @@ impl GraphBuilder {
     self.nodes.push(None);
     self.nominal_nodes.insert(key, node_id);
 
+    let argument_base = self.push_argument_contexts(args, default_ns);
     let mut variants = Vec::with_capacity(nominal.variants().len());
     for variant in nominal.variants() {
       let mut payloads = Vec::with_capacity(variant.payload_types().len());
       for payload_type in variant.payload_types() {
         let resolved = payload_type.substitute_type_vars(&bindings);
-        payloads.push(self.build_type(resolved.as_ref(), owner_ns)?);
+        match self.build_type(resolved.as_ref(), owner_ns) {
+          Ok(node) => payloads.push(node),
+          Err(err) => {
+            self.alias_arguments.truncate(argument_base);
+            return Err(err);
+          }
+        }
       }
       variants.push((variant.tag.clone(), payloads));
     }
+    self.alias_arguments.truncate(argument_base);
     self.nodes[node_id] = Some(DataShapeNode::Enum {
       nominal,
       nominal_path,
@@ -1034,6 +1050,20 @@ impl GraphBuilder {
       variants,
     });
     Ok(node_id)
+  }
+
+  /// Record caller namespace and alias context for forwarded generic arguments
+  /// that do not already carry provenance from an enclosing alias expansion.
+  fn push_argument_contexts(&mut self, args: &[Arc<CalcitTypeAnnotation>], default_ns: &str) -> usize {
+    let argument_base = self.alias_arguments.len();
+    let argument_context = self.resolving_aliases.clone();
+    for arg in args {
+      let ptr = Arc::as_ptr(arg) as usize;
+      if !self.alias_arguments.iter().any(|(existing, _, _)| *existing == ptr) {
+        self.alias_arguments.push((ptr, argument_context.clone(), default_ns.to_owned()));
+      }
+    }
+    argument_base
   }
 }
 
@@ -1077,17 +1107,55 @@ fn split_nominal_path(path: &str) -> Option<(Arc<str>, Arc<str>)> {
     .map(|(namespace, definition)| (Arc::from(namespace), Arc::from(definition)))
 }
 
+fn render_type_arg_key(ty: &CalcitTypeAnnotation, default_ns: &str) -> String {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      let (ns, def) = qualify_type_ref(name, default_ns);
+      if args.is_empty() {
+        format!("{ns}/{def}")
+      } else {
+        let inner = args
+          .iter()
+          .map(|arg| render_type_arg_key(arg, default_ns))
+          .collect::<Vec<_>>()
+          .join(",");
+        format!("{ns}/{def}<{inner}>")
+      }
+    }
+    CalcitTypeAnnotation::List(inner) => format!("List<{}>", render_type_arg_key(inner, default_ns)),
+    CalcitTypeAnnotation::Set(inner) => format!("Set<{}>", render_type_arg_key(inner, default_ns)),
+    CalcitTypeAnnotation::Tuple(items) => {
+      let inner = items
+        .iter()
+        .map(|item| render_type_arg_key(item, default_ns))
+        .collect::<Vec<_>>()
+        .join(",");
+      format!("Tuple<{inner}>")
+    }
+    CalcitTypeAnnotation::Map(k, v) => {
+      format!("Map<{},{}>", render_type_arg_key(k, default_ns), render_type_arg_key(v, default_ns))
+    }
+    CalcitTypeAnnotation::Ref(inner, _) => format!("Ref<{}>", render_type_arg_key(inner, default_ns)),
+    _ => ty.to_brief_string(),
+  }
+}
+
 fn nominal_key(
   kind: &str,
   name: &EdnTag,
   args: &[Arc<CalcitTypeAnnotation>],
   path: Option<&(Arc<str>, Arc<str>)>,
   owner_ns: &str,
+  arg_ns: &str,
 ) -> String {
   let identity = path
     .map(|(ns, def)| format!("{ns}/{def}"))
     .unwrap_or_else(|| format!("{owner_ns}/{}", name.ref_str()));
-  let rendered_args = args.iter().map(|arg| arg.to_brief_string()).collect::<Vec<_>>().join(",");
+  let rendered_args = args
+    .iter()
+    .map(|arg| render_type_arg_key(arg, arg_ns))
+    .collect::<Vec<_>>()
+    .join(",");
   format!("{kind}:{identity}<{rendered_args}>")
 }
 

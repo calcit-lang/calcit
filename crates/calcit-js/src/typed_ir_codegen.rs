@@ -4597,6 +4597,103 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "/" => "(($x, ...$ys) => $ys.length === 0 ? (1 / $x) : $ys.reduce(($a, $b) => $a / $b, $x))".to_owned(),
     "=" => "$eqAll".to_owned(),
     "not=" | "/=" => "(($a, $b) => !$eq($a, $b))".to_owned(),
+    "<" => "$ltChain".to_owned(),
+    ">" => "$gtChain".to_owned(),
+    "<=" => "$leChain".to_owned(),
+    ">=" => "$geChain".to_owned(),
+    "&<=" => "(($a, $b) => ($a <= $b))".to_owned(),
+    "&>=" => "(($a, $b) => ($a >= $b))".to_owned(),
+    "&max" => "$numMax".to_owned(),
+    "&min" => "$numMin".to_owned(),
+    "max" => "$maxFn".to_owned(),
+    "min" => "$minFn".to_owned(),
+    "&list:max" | "&set:max" => "$collMax".to_owned(),
+    "&list:min" | "&set:min" => "$collMin".to_owned(),
+    "blank?" => "(($s) => $s.trim().length === 0)".to_owned(),
+    "strip-prefix" => "$stripPrefix".to_owned(),
+    "strip-suffix" => "$stripSuffix".to_owned(),
+    "str-spaced" => "$strSpaced".to_owned(),
+    "empty" => "$emptyColl".to_owned(),
+    "destruct-map" => "$mapDestruct".to_owned(),
+    "destruct-set" => "$setDestruct".to_owned(),
+    "destruct-str" => "$destructStr".to_owned(),
+    "repeat" => "$repeat".to_owned(),
+    "interleave" => "$interleave".to_owned(),
+    "chunks" => "$chunks".to_owned(),
+    "select-keys" => "$selectKeys".to_owned(),
+    "unselect-keys" => "$unselectKeys".to_owned(),
+    "fold-while" => "$foldWhile".to_owned(),
+    "foldl-compare" => "$foldlCompare".to_owned(),
+    "&list:find-last" => "$listFindLast".to_owned(),
+    "&list:find-last-index" => "$listFindLastIndex".to_owned(),
+    "&list:last-index-of" => "$listLastIndexOf".to_owned(),
+    "&map:filter" => "$mapFilter".to_owned(),
+    "&map:filter-kv" => "$mapFilterKv".to_owned(),
+    "&list:map" => "$listMap".to_owned(),
+    "&list:filter" => "$listFilter".to_owned(),
+    "&set:map" => "$setMap".to_owned(),
+    "&set:filter" => "$setFilter".to_owned(),
+    "&map:to-list" => "(($m) => Array.from($m.entries()))".to_owned(),
+    "&set:to-list" => "$toList".to_owned(),
+    "&tuple:nth" => "$tupleNth".to_owned(),
+    "&slice-list" | "&slice-string" => "$slice".to_owned(),
+    "append" => "(($xs, $item) => [...$xs, $item])".to_owned(),
+    "prepend" => "(($xs, $item) => [$item, ...$xs])".to_owned(),
+    "range" => "$range".to_owned(),
+    "sort" => "(($xs, $cmp = $compare) => $listSort($xs, $cmp))".to_owned(),
+    "update" => "$update".to_owned(),
+    "map-indexed" => "$listMapIndexed".to_owned(),
+    "zip-with" => "$zipWith".to_owned(),
+    "find" => "$listFind".to_owned(),
+    "find-index" => "$listFindIndex".to_owned(),
+    "index-of" => "$listIndexOf".to_owned(),
+    "any?" => "$any".to_owned(),
+    "every?" => "$every".to_owned(),
+    "distinct" => "$listDistinct".to_owned(),
+    "option:some?" => "(($o) => $o.tag === \"some\")".to_owned(),
+    "option:none?" => "(($o) => $o.tag === \"none\")".to_owned(),
+    "option:unwrap" => "$optionUnwrap".to_owned(),
+    "option:unwrap-or" => "$optionUnwrapOr".to_owned(),
+    "option:unwrap-or-else" => "$optionUnwrapOrElse".to_owned(),
+    "option:or" => "$optionOr".to_owned(),
+    "option:or-else" => "$optionOrElse".to_owned(),
+    "option:filter" => "$optionFilter".to_owned(),
+    "option:ok-or" => "$optionOkOr".to_owned(),
+    "option:ok-or-else" => "$optionOkOrElse".to_owned(),
+    "option:fold" => "$optionFold".to_owned(),
+    "option:map" => "$optionMap".to_owned(),
+    "option:and-then" => "$optionAndThen".to_owned(),
+    "result:ok?" => "(($r) => $r.tag === \"ok\")".to_owned(),
+    "result:err?" => "(($r) => $r.tag === \"err\")".to_owned(),
+    "result:unwrap" => "$resultUnwrap".to_owned(),
+    "result:unwrap-err" => "$resultUnwrapErr".to_owned(),
+    "result:unwrap-or" => "$resultUnwrapOr".to_owned(),
+    "result:unwrap-or-else" => "$resultUnwrapOrElse".to_owned(),
+    "result:ok" => "$resultOk".to_owned(),
+    "result:err" => "$resultErr".to_owned(),
+    "result:map" => "$resultMap".to_owned(),
+    "result:map-err" => "$resultMapErr".to_owned(),
+    "result:and-then" => "$resultAndThen".to_owned(),
+    "println" | "echo" => "((...$xs) => { console.log($printableLine(...$xs)); return undefined; })".to_owned(),
+    "eprintln" => "((...$xs) => { console.error($printableLine(...$xs)); return undefined; })".to_owned(),
+    "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
+    | "number->uint32" | "number->uint64" | "number->usize" | "number->float32" | "number->float64" => {
+      let kind = match def {
+        "number->int8" => "i8",
+        "number->int16" => "i16",
+        "number->int32" => "i32",
+        "number->int64" => "i64",
+        "number->isize" => "isize",
+        "number->uint8" => "u8",
+        "number->uint16" => "u16",
+        "number->uint32" => "u32",
+        "number->uint64" => "u64",
+        "number->usize" => "usize",
+        "number->float32" => "f32",
+        _ => "f64",
+      };
+      format!("(($n) => $numberConvert($n, {}, {}))", js_string(kind), js_string(def))
+    }
     other => {
       if let Some(val) = calcit_core::program::lookup_runtime_ready(CORE_NS, other) {
         match val {
@@ -10537,11 +10634,9 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       throw new Error(`${path}: expected string, got ${$typeLabel(val)}`);
     case "symbol":
       if (val && val.__kind === "symbol") return val;
-      if (fromWire && typeof val === "string") return $sym(val);
       throw new Error(`${path}: expected symbol, got ${$typeLabel(val)}`);
     case "tag":
       if (typeof val === "symbol") return val;
-      if (fromWire && typeof val === "string") return Symbol.for(":" + val.replace(/^:/, ""));
       throw new Error(`${path}: expected tag, got ${$typeLabel(val)}`);
     case "buffer":
       if ($isUint8ArrayView(val)) {
@@ -10784,8 +10879,10 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       return Object.freeze({ __enum: node.id, tag: spec[0], fields: decodedPayloads });
     }
     case "union": {
-      let candidates = node.members;
-      if (!fromWire) {
+      let candidates;
+      if (fromWire) {
+        candidates = $unionCandidates(node.members, nodes, val, false);
+      } else {
         const wireArms = $isClosedWireEnum(val)
           ? node.members.filter((mIdx) => nodes[mIdx]?.k === "enum" && $nodeAcceptsRuntimeKind(nodes[mIdx], val))
           : [];
@@ -10973,6 +11070,22 @@ function $emptyColl(v) {
   if (typeof v === "string") return "";
   if (typeof v === "number") return 0;
   throw new Error(`empty unsupported on value: ${$toStr(v)}`);
+}
+
+function $numMax(a, b) {
+  return Math.max(a, b);
+}
+
+function $numMin(a, b) {
+  return Math.min(a, b);
+}
+
+function $maxFn(a, ...rest) {
+  return rest.length === 0 ? $collMax(a) : Math.max(a, ...rest);
+}
+
+function $minFn(a, ...rest) {
+  return rest.length === 0 ? $collMin(a) : Math.min(a, ...rest);
 }
 
 function $collMax(xs) {
@@ -14800,6 +14913,124 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       "const host = { useCell: (x) => x, useRefCell: (x) => x }; const state = use_atom(host, 42); console.log(JSON.stringify(state.cell.value));",
     ) {
       assert_eq!(stdout, "42");
+    }
+  }
+
+  #[test]
+  fn nested_unqualified_named_type_and_union_key_roundtrip_in_typed_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot_text = r#"
+{} (:about |) (:package |app.types) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.types/main!) (:mode :js) (:reload-fn 'app.types/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.types
+    %{} 'FileEntry
+      :defs $ {}
+        'Store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Store (:count Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'CoordKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion CoordKey Tag String
+          :examples $ []
+          :schema $ quote UnionDef
+        'as-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn as-key (k) k
+          :examples $ []
+          :schema $ quote $ Fn CoordKey (-> CoordKey)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                opt-ok $ match (try-parse-cirru-edn-as "|%:: :Option :some (%{} :Store (:count 7))" (Option Store))
+                  (:ok opt)
+                    match opt
+                      (:some s) (:count s)
+                      (:none) -1
+                  (:err _) -2
+                res-ok $ match (try-parse-cirru-edn-as "|%:: :Result :ok (%{} :Store (:count 5))" (Result Store String))
+                  (:ok inner)
+                    match inner
+                      (:ok s) (:count s)
+                      (:err _) -1
+                  (:err _) -2
+                map-raw $ format-cirru-edn ({} ((as-key :tag-a) 1) ((as-key |code-a) 2))
+                union-map-ok $ match (try-parse-cirru-edn-as map-raw (Map CoordKey Number))
+                  (:ok m)
+                    let
+                        v-tag $ match (get m (as-key :tag-a))
+                          (:some n) n
+                          (:none) 0
+                        v-str $ match (get m (as-key |code-a))
+                          (:some n) n
+                          (:none) 0
+                        v-wrong-tag $ match (get m (as-key :code-a))
+                          (:some _) 100
+                          (:none) 0
+                      &+ v-tag (&+ v-str v-wrong-tag)
+                  (:err _) -10
+                strict-tag-err $ if (.err? (try-parse-cirru-edn-as "|do |code-a" Tag)) 1 0
+                strict-sym-err $ if (.err? (try-parse-cirru-edn-as "|do |code-a" Symbol)) 1 0
+              &+ opt-ok (&+ res-ok (&+ union-map-ok (&+ strict-tag-err strict-sym-err)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.types
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "app.types", &["Store", "CoordKey", "as-key", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit nested decoder + union key typed JS");
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      // 7 + 5 + (1 + 2 + 0) + 1 + 1 = 17
+      assert_eq!(stdout, "17");
+    }
+  }
+
+  #[test]
+  fn first_class_core_max_min_and_comparison_refs_in_typed_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot_text = r#"
+{} (:about |) (:package |demo.firstclass) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.firstclass/main!) (:mode :js) (:reload-fn 'demo.firstclass/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.firstclass
+    %{} 'FileEntry
+      :defs $ {}
+        'apply2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply2 (f a b) (f a b)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number Number (-> Number)) Number Number (-> Number)
+        'apply2-cmp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply2-cmp (f a b) (f a b)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number Number (-> Bool)) Number Number (-> Bool)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                hi $ .foldl ([] 1 9 3) 0 &max
+                lo $ .foldl ([] 5 2 8) 10 &min
+                hi2 $ apply2 &max 4 6
+                lo2 $ apply2 &min 4 6
+                lt-ok $ if (apply2-cmp < 1 2) 1 0
+                le-ok $ if (apply2-cmp <= 2 2) 1 0
+                gt-ok $ if (apply2-cmp > 3 2) 1 0
+                ge-ok $ if (apply2-cmp >= 2 2) 1 0
+                blank-count $ .len (.filter ([] |a "|  " |b "|") blank?)
+              &+ hi (&+ lo (&+ hi2 (&+ lo2 (&+ lt-ok (&+ le-ok (&+ gt-ok (&+ ge-ok blank-count)))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.firstclass
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.firstclass", &["apply2", "apply2-cmp", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit first-class core refs typed JS");
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      // 9 + 2 + 6 + 4 + 1 + 1 + 1 + 1 + 2 = 27
+      assert_eq!(stdout, "27");
     }
   }
 }
