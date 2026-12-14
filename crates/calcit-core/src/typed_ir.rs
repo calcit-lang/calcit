@@ -5538,6 +5538,85 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       }
     }
     _ => {
+      // Propagate expected generic type arguments into nominal enum/struct constructors
+      // (e.g. `(Some ([] 1 2))` or `(Box ([] 1 2))` expecting `(Option CoordKey)`).
+      if !is_dynamic_expr_type(expected) && !expected.contains_type_var() {
+        let exp_type_args: Option<&[Arc<CalcitTypeAnnotation>]> = match expanded.as_ref() {
+          CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+            Some(args.as_slice())
+          }
+          _ => None,
+        };
+        match &mut expr.kind {
+          TypedExprKind::EnumConstruct {
+            enum_def: Some(def),
+            variant,
+            payloads,
+            ..
+          } if !payloads.is_empty() => {
+            if let Some((exp_enum, _)) = expanded.resolve_to_enum_with_ref()
+              && def.same_nominal_definition(&exp_enum)
+              && let Some(exp_args) = exp_type_args
+              && exp_args.len() == def.generics().len()
+              && let Some(var_def) = def.variants().iter().find(|v| v.tag == *variant)
+              && var_def.payload_types().len() == payloads.len()
+            {
+              let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
+                def.generics().iter().cloned().zip(exp_args.iter().cloned()).collect();
+              let enum_owner_ns = def.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+              let mut all_payloads_ok = true;
+              for (payload, raw_tmpl) in payloads.iter_mut().zip(var_def.payload_types().iter()) {
+                let qual_tmpl = match enum_owner_ns {
+                  Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
+                  None => raw_tmpl.clone(),
+                };
+                let expected_payload = qual_tmpl.substitute_type_vars(&bindings);
+                coerce_expr_to_expected_type(payload, &expected_payload);
+                if is_dynamic_expr_type(&payload.ty) || !payload.ty.as_ref().is_proven_for(expected_payload.as_ref()) {
+                  all_payloads_ok = false;
+                }
+              }
+              if all_payloads_ok && !type_has_empty_never_slot(expected) {
+                expr.ty = expected.clone();
+              }
+            }
+          }
+          TypedExprKind::StructConstruct {
+            struct_def: Some(def),
+            fields,
+          } if !fields.is_empty() => {
+            if let Some((exp_struct, _)) = expanded.resolve_to_struct_with_ref()
+              && def.same_nominal_definition(&exp_struct)
+              && let Some(exp_args) = exp_type_args
+              && exp_args.len() == def.generics.len()
+            {
+              let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
+                def.generics.iter().cloned().zip(exp_args.iter().cloned()).collect();
+              let struct_owner_ns = def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+              let mut all_fields_ok = true;
+              for (field_name, field_expr) in fields.iter_mut() {
+                if let Some(idx) = def.fields.iter().position(|f| f == field_name)
+                  && let Some(raw_tmpl) = def.field_types.get(idx)
+                {
+                  let qual_tmpl = match struct_owner_ns {
+                    Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
+                    None => raw_tmpl.clone(),
+                  };
+                  let expected_field = qual_tmpl.substitute_type_vars(&bindings);
+                  coerce_expr_to_expected_type(field_expr, &expected_field);
+                  if is_dynamic_expr_type(&field_expr.ty) || !field_expr.ty.as_ref().is_proven_for(expected_field.as_ref()) {
+                    all_fields_ok = false;
+                  }
+                }
+              }
+              if all_fields_ok && !type_has_empty_never_slot(expected) {
+                expr.ty = expected.clone();
+              }
+            }
+          }
+          _ => {}
+        }
+      }
       if type_has_empty_never_slot(&expr.ty)
         && !is_dynamic_expr_type(expected)
         && !expected.contains_type_var()

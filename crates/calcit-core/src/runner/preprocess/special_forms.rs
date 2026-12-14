@@ -761,7 +761,11 @@ pub fn preprocess_hint_fn(
 
   // The hint is metadata injected into a function body and has no target to refine.
   let lexical_generics = ctx.scope_types.generic_names();
-  if CalcitTypeAnnotation::extract_fn_annotation_from_hint_form_in_scope(&Calcit::from(ys.clone()), &lexical_generics).is_none() {
+  let hint_form = Calcit::from(ys.clone());
+  let resolved_fn_hint = crate::calcit::with_type_annotation_warning_context(format!("{}/hint-fn", ctx.file_ns), || {
+    CalcitTypeAnnotation::extract_fn_annotation_from_hint_form_in_scope(&hint_form, &lexical_generics)
+  });
+  if resolved_fn_hint.is_none() {
     return Err(CalcitErr::use_msg_stack_location(
       CalcitErrKind::Syntax,
       "hint-fn expects a function type: use `hint-fn $ Fn Number (-> String)` (or `hint-fn Async`) in a function body; do not use hint-fn as a callback wrapper",
@@ -769,7 +773,7 @@ pub fn preprocess_hint_fn(
       args.get(args.len() - 1).and_then(Calcit::get_location),
     ).with_code("E_HINT_FN_SHAPE"));
   }
-  Ok(Calcit::from(ys))
+  Ok(hint_form)
 }
 
 pub fn preprocess_assert_type(
