@@ -3872,3 +3872,232 @@ assert.equal(main_$x_(), 42);
     "Option<Bool> arm must be rejected when expecting Option<CoordKey>"
   );
 }
+
+#[test]
+fn typed_ir_js_cli_preserves_recursive_edn_value_payloads_when_used_in_defunion() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |recursive-edn-union)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'Schedule $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Schedule (:name String)
+          :examples $ []
+          :schema nil
+        'ScheduleInput $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ScheduleInput Schedule EdnValue
+          :examples $ []
+          :schema $ quote UnionDef
+        'count-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn count-map (m)
+            hint-fn $ Fn (Map EdnValue EdnValue) (-> Number)
+            count m
+          :examples $ []
+          :schema $ quote $ Fn (Map EdnValue EdnValue) (-> Number)
+        'use-union $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-union (x)
+            hint-fn $ Fn ScheduleInput (-> Number)
+            match x
+              (Schedule s) (count (:name s))
+              (EdnValue e)
+                match e
+                  (:map m) (count-map m)
+                  (:list xs) (count xs)
+                  (:set s) (count s)
+                  _ 0
+          :examples $ []
+          :schema $ quote $ Fn ScheduleInput (-> Number)
+        'z-inspect-edn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn z-inspect-edn (v)
+            hint-fn $ Fn EdnValue (-> Number)
+            match v
+              (:map m) (count-map m)
+              (:list xs)
+                match (first xs)
+                  (:some x)
+                    match x
+                      (:number n) n
+                      _ 0
+                  (:none) 0
+              (:set s) (count s)
+              _ 0
+          :examples $ []
+          :schema $ quote $ Fn EdnValue (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Number)
+            let
+                r1 $ use-union (Schedule :name |demo)
+                r2 $ match (edn:parse "|{} (:a 1)")
+                  (:ok v) (+ (use-union v) (z-inspect-edn v))
+                  (:err _) 0
+                r3 $ use-union (EdnValue :list ([] (EdnValue :number 7)))
+                r4 $ use-union (EdnValue :set (#{} (EdnValue :tag |k)))
+              + r1 (+ r2 (+ r3 r4))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for recursive EdnValue inside defunion failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './app.main.mjs';
+assert.equal(main_$x_(), 8);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed:\n{}",
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  // Passing an EdnValue map payload to a function expecting (Map String Number) must still be rejected.
+  let invalid = snapshot.replace("Fn (Map EdnValue EdnValue) (-> Number)", "Fn (Map String Number) (-> Number)");
+  assert_ne!(invalid, snapshot);
+  fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
+  let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-invalid"));
+  assert!(
+    !invalid_output.status.success(),
+    "mismatched EdnValue map payload type must still be rejected"
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_propagates_expected_map_value_type_into_struct_and_enum_constructors() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |map-literal-expected-union)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'StateData $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateData String (List String)
+          :examples $ []
+          :schema $ quote UnionDef
+        'Store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Store
+            :data (Map Tag (Option StateData))
+            :items (List (Option StateData))
+            :uniq (Set (Option StateData))
+          :examples $ []
+          :schema nil
+        'Wrapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Wrapper (:wrap (Map Tag (Option StateData)))
+          :examples $ []
+          :schema nil
+        'make-store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-store ()
+            hint-fn $ Fn (-> Store)
+            Store :data
+              {}
+                :k1 (Some |hello)
+                :k2 (Some ([]))
+                :k3 (Some ([] |a |b))
+                :k4 None
+              , :items ([] (Some |x) (Some ([])) None) :uniq (#{} (Some |u) (Some ([] |v)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Store)
+        'update-store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-store (s)
+            hint-fn $ Fn Store (-> Store)
+            &struct:assoc s :data
+              {}
+                :k1 (Some ([] |updated))
+                :k2 (Some |)
+          :examples $ []
+          :schema $ quote $ Fn Store (-> Store)
+        'make-wrapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-wrapper ()
+            hint-fn $ Fn (-> Wrapper)
+            Wrapper :wrap
+              {}
+                :a (Some |)
+                :b (Some ([]))
+          :examples $ []
+          :schema $ quote $ Fn (-> Wrapper)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Number)
+            let
+                s1 $ make-store
+                s2 $ update-store s1
+                w $ make-wrapper
+                w-count $ match w
+                  (:wrap m) (count m)
+              + (count (:data s1)) (+ (count (:items s1)) (+ (count (:uniq s1)) (+ (count (:data s2)) w-count)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for MapLiteral/ListLiteral/SetLiteral with Option<Union> failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './app.main.mjs';
+assert.equal(main_$x_(), 13);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed:\n{}",
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  // A member outside StateData (Number) inside the map literal must still be rejected.
+  let invalid = snapshot.replace(":k2 (Some ([]))", ":k2 (Some 42)");
+  assert_ne!(invalid, snapshot);
+  fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
+  let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-invalid"));
+  assert!(
+    !invalid_output.status.success(),
+    "Option<Number> entry in Map Tag (Option StateData) must be rejected"
+  );
+}

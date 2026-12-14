@@ -422,39 +422,11 @@ fn qualify_struct_def(
 }
 
 fn qualify_enum_def(raw: &CalcitEnumDef, ns: &str, def_name: &str, core_file: &crate::snapshot::FileInSnapShot) -> Arc<CalcitEnumDef> {
-  let mut fields = Vec::with_capacity(raw.variants().len());
-  let mut values = Vec::with_capacity(raw.variants().len());
-  for v in raw.variants() {
-    fields.push(v.tag.clone());
-    if v.payload_types().is_empty() {
-      values.push(Calcit::Nil);
-    } else {
-      let payloads: Vec<Calcit> = v
-        .payload_types()
-        .iter()
-        .map(|pt| {
-          let qualified = qualify_core_type_refs(pt, core_file);
-          qualified.to_calcit()
-        })
-        .collect();
-      values.push(Calcit::from(payloads));
-    }
+  let mut mapped = raw.map_payload_types(|pt| qualify_core_type_refs(pt, core_file));
+  if mapped.definition_ref().is_none() {
+    mapped = mapped.with_definition_ref(ns, def_name);
   }
-  let mut struct_ref = CalcitStructDef::from_fields(raw.name().clone(), fields);
-  struct_ref.definition_ref = raw
-    .definition_ref()
-    .cloned()
-    .or_else(|| Some(Arc::from(format!("{ns}/{def_name}"))));
-  struct_ref.generics = Arc::new(raw.generics().to_vec());
-  struct_ref.where_bounds = Arc::new(raw.where_bounds().to_vec());
-  let struct_val = crate::calcit::CalcitStructValue::from_values(Arc::new(struct_ref), values);
-  match CalcitEnumDef::from_struct(struct_val) {
-    Ok(mut built) => {
-      built.set_impls(raw.impls.clone());
-      Arc::new(built)
-    }
-    Err(_) => Arc::new(raw.clone().with_definition_ref(ns, def_name)),
-  }
+  Arc::new(mapped)
 }
 
 fn parse_deftrait_from_calcit(

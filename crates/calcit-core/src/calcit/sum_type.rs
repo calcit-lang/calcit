@@ -95,6 +95,33 @@ impl CalcitEnumDef {
     self
   }
 
+  /// Return a cloned enum definition with every variant payload annotation transformed
+  /// directly, preserving parameterized container payloads (`List<T>`, `Map<K, V>`, `Set<T>`,
+  /// `Tuple`, `Ref`, etc.) without a lossy `Calcit` serialization roundtrip.
+  pub fn map_payload_types<F>(&self, mut f: F) -> Self
+  where
+    F: FnMut(&Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation>,
+  {
+    let variants: Vec<EnumVariant> = self
+      .variants
+      .iter()
+      .map(|variant| EnumVariant {
+        tag: variant.tag.clone(),
+        payload_types: Arc::new(variant.payload_types.iter().map(&mut f).collect()),
+      })
+      .collect();
+    Self {
+      definition_ref: self.definition_ref.clone(),
+      name: self.name.clone(),
+      generics: self.generics.clone(),
+      where_bounds: self.where_bounds.clone(),
+      variants: Arc::from(variants),
+      declaration_variants: self.declaration_variants.clone(),
+      impls: self.impls.clone(),
+      variant_index: self.variant_index.clone(),
+    }
+  }
+
   /// Compare nominal data identity without attached method implementations.
   pub fn same_nominal_definition(&self, other: &Self) -> bool {
     match (&self.definition_ref, &other.definition_ref) {
@@ -409,5 +436,62 @@ mod tests {
     let right = wrapper_enum(nested_struct("beta.models"));
 
     assert!(!left.same_nominal_definition(&right));
+  }
+
+  #[test]
+  fn map_payload_types_preserves_parameterized_containers() {
+    let edn_ref = || Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("EdnValue"), Arc::new(vec![])));
+    let qualified_ref = || Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/EdnValue"), Arc::new(vec![])));
+    let enum_proto = CalcitEnumDef {
+      definition_ref: None,
+      name: EdnTag::new("EdnValue"),
+      generics: Arc::from([]),
+      where_bounds: Arc::from([]),
+      variants: Arc::from([
+        EnumVariant {
+          tag: EdnTag::new("list"),
+          payload_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::List(edn_ref()))]),
+        },
+        EnumVariant {
+          tag: EdnTag::new("map"),
+          payload_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Map(edn_ref(), edn_ref()))]),
+        },
+        EnumVariant {
+          tag: EdnTag::new("set"),
+          payload_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Set(edn_ref()))]),
+        },
+      ]),
+      declaration_variants: None,
+      impls: vec![],
+      variant_index: Arc::new(HashMap::from([
+        (String::from("list"), 0),
+        (String::from("map"), 1),
+        (String::from("set"), 2),
+      ])),
+    };
+    let mapped = enum_proto
+      .map_payload_types(|ty| {
+        crate::calcit::type_refs::map_type_references(ty.clone(), &|name, args| {
+          if name.as_ref() == "EdnValue" {
+            Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/EdnValue"), args))
+          } else {
+            Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), args))
+          }
+        })
+      })
+      .with_definition_ref("calcit.core", "EdnValue");
+
+    assert_eq!(
+      mapped.find_variant_by_name("list").expect("list").payload_types(),
+      &[Arc::new(CalcitTypeAnnotation::List(qualified_ref()))]
+    );
+    assert_eq!(
+      mapped.find_variant_by_name("map").expect("map").payload_types(),
+      &[Arc::new(CalcitTypeAnnotation::Map(qualified_ref(), qualified_ref()))]
+    );
+    assert_eq!(
+      mapped.find_variant_by_name("set").expect("set").payload_types(),
+      &[Arc::new(CalcitTypeAnnotation::Set(qualified_ref()))]
+    );
   }
 }
