@@ -1299,6 +1299,9 @@ impl<'a> TypedIrEvaluator<'a> {
       }
 
       TypedExprKind::Lambda(func) => {
+        if let Some(proc) = unwrap_proc_eta_lambda(func) {
+          return Ok(EvalOutcome::Value(Calcit::Proc(proc)));
+        }
         let closure_val = self.make_closure(current_ns, &Arc::from("<lambda>"), func, scope);
         Ok(EvalOutcome::Value(closure_val))
       }
@@ -1698,6 +1701,31 @@ fn eval_literal(lit: &TypedLiteral) -> Calcit {
     TypedLiteral::Tag(t) => Calcit::Tag(t.clone()),
     TypedLiteral::Buffer(bytes) => Calcit::Buffer(bytes.clone()),
   }
+}
+
+/// Recognizes the synthetic eta-wrapper produced by `lower_proc_as_lambda` so
+/// Native Typed-IR evaluation preserves first-class `Calcit::Proc` values (and
+/// their optional/variadic arity semantics when passed to higher-order helpers).
+fn unwrap_proc_eta_lambda(func: &TypedFn) -> Option<CalcitProc> {
+  if func.rest_param.is_some() || func.body.len() != 1 || func.params.is_empty() {
+    return None;
+  }
+  let TypedExprKind::CallProc { proc, args } = &func.body[0].kind else {
+    return None;
+  };
+  if args.len() != func.params.len() {
+    return None;
+  }
+  for (i, (param, arg)) in func.params.iter().zip(args.iter()).enumerate() {
+    if param.idx != (60_000 + i) as u16 || !param.sym.starts_with("__proc_arg_") {
+      return None;
+    }
+    match &arg.kind {
+      TypedExprKind::Local { idx, .. } if *idx == param.idx => {}
+      _ => return None,
+    }
+  }
+  Some(*proc)
 }
 
 fn bind_fn_params(
@@ -2270,6 +2298,9 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
           lower_typed_expr_to_calcit_fallback(&args[1], current_ns),
         ]);
       }
+      if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&assert-numeric" && args.len() == 1 {
+        return lower_typed_expr_to_calcit_fallback(&args[0], current_ns);
+      }
       if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&call-spread" && args.len() >= 2 {
         let callee_expr = lower_typed_expr_to_calcit_fallback(&args[0], current_ns);
         let tail_expr = lower_typed_expr_to_calcit_fallback(&args[args.len() - 1], current_ns);
@@ -2522,6 +2553,9 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       CompiledAnyTypeId::new(type_key.clone()).into_calcit_handle(),
     ]),
     TypedExprKind::Lambda(func) => {
+      if let Some(proc) = unwrap_proc_eta_lambda(func) {
+        return Calcit::Proc(proc);
+      }
       let mut params_list = Vec::with_capacity(func.params.len() + usize::from(func.rest_param.is_some()) * 2);
       for p in &func.params {
         params_list.push(make_fallback_local(p, current_ns));
