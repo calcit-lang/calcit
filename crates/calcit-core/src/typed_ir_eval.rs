@@ -1460,6 +1460,18 @@ impl<'a> TypedIrEvaluator<'a> {
         "&call-spread" => return self.eval_call_spread_intrinsic(args, call_stack),
         "&apply-proc" => return self.eval_apply_proc_intrinsic(args, call_stack),
         "&method-spread" => return self.eval_method_spread_intrinsic(args, call_stack),
+        "&assert-numeric" => {
+          if args.len() != 1 {
+            return Err(CalcitErr::use_msg_stack_location_with_code(
+              CalcitErrKind::Arity,
+              format!("`&assert-numeric` expected 1 argument, got {}", args.len()),
+              NATIVE_TYPED_IR_ERROR_CODE,
+              call_stack,
+              None,
+            ));
+          }
+          return Ok(args[0].clone());
+        }
         "parse-cirru-edn-as" => return eval_parse_cirru_edn_as_intrinsic(args, call_stack),
         "try-parse-cirru-edn-as" => {
           return match eval_parse_cirru_edn_as_intrinsic(args, call_stack) {

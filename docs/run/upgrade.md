@@ -24,9 +24,9 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.63.0-alpha.1 移除遗留动态特性、Native Typed-IR 100% Core 对齐与文档全面刷新
+## 0.63.0 正式版：Native 默认 `TypedProgram` 执行、Perceus WASM 原生数值 lowering 与遗留动态特性清理
 
-试用时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0-alpha.1`（npm 预发布渠道 `next`）。本预览版物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性及匿名枚举类型注解，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告；同时完成 Native Typed-IR 100% Static Core 测试对齐、Typed Core JS 全局引用修复以及文档与标准库元数据全面刷新：
+升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0`（npm 正式渠道 `latest`）。本版本将 Static Core 程序的 Native 默认执行切换至 `TypedProgram` 求值路径，在 Perceus WASM 后端为固定宽度整数与单精度浮点提供原生数值指令 lowering，物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性与匿名枚举类型注解（并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告），同时完成类型系统/JS 后端修复与文档、标准库元数据全量刷新：
 
 ### 破坏性移除与迁移
 
@@ -58,22 +58,21 @@ related:
     - 确需跨任意枚举做底层反射的内部边界，改用显式 `(:open :reflect)` 配合 `Dynamic`。
   - **不新增内置自动改写说明**：按照收敛准则，选择具体 `RefSafe` 负载类型、宿主边界、顶层名义定义名称或 trait 约束属于业务与架构决策，不新增逐个场景的内置 `calcit fix` 规则；请先运行 `calcit <snapshot> --check-only --all-defs` 定位所有报错点，再通过 `calcit edit` / `calcit tree` 事务完成迁移并复检。
 
-### 运行时、类型系统与文档改进
+### 运行时、后端、类型系统与文档改进
 
-- **Native Typed-IR 升级为静态核心默认执行路径并达到 100% Core 对齐**：
-  - 扩展 Native Typed-IR 求值器的内置原语、编解码与高阶函数回退路径，`calcit.core` 全部 `:tests` 在 Native Typed-IR 下与标准解释器完全一致。
-  - 默认 Native 执行（`calcit <entry>`、`calcit eval`、`calcit test`）现已对通过 Static-Core 审计、优化与 `CoreLint` 的程序默认走 `TypedProgram` / `typed_ir_eval` 路径；包含开放动态（`Dynamic`）或宿主边界的程序在执行任何副作用前透明回退到遗留 AST 解释器，零破坏性回归。
+- **Native 默认 `TypedProgram` 执行路径**：
+  - 默认 Native 执行（`calcit <entry>`、`calcit eval`、`calcit test`）现已对通过 Static-Core 审计、优化与 `CoreLint` 的程序默认走 `TypedProgram` / `TypedIrEvaluator` 路径，`calcit.core` 全部 `:tests` 与标准解释器 100% 对齐；包含开放动态（`Dynamic`）或宿主边界的程序在执行任何副作用前透明回退到遗留 AST 解释器。
   - `--strict-typed-ir` 与 `CALCIT_NATIVE_TYPED_IR=1` 仍保留严格模式（遇到非静态核心特性时以 `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` 直接失败）；需要调试或二分排查时可设置 `CALCIT_NATIVE_TYPED_IR=0` 显式关闭 Native Typed-IR 路径。
-- **递归 `EdnValue` 联合类型与期望类型传播修复**：
-  - 在 `TypedIR` 中保留 `defunion` 内递归 `EdnValue` 变体负载，并将期望的 `Map` / 集合类型向下传播到字面量与构造器位置。
-- **Typed Core JS 全局访问与 TDZ 修复**：
-  - 统一通过 `globalThis` 限定 `js/<global>` 引用，避免局部绑定名与 JS 运行时全局对象重名时触发遮蔽或 TDZ（Temporal Dead Zone）错误。
-- **编译器内置表与元数据清理**：
-  - 合并核心纯度表、效果标签与内置原语契约，并改为由元数据自动推导 WASM eta-expansion 条件与统一内置原语表，减少多处重复硬编码。
-- **内嵌 Agent 契约与标准库元数据刷新**：
-  - 刷新编译进二进制的内嵌 Agent 契约与 `calcit-core.cirru` 中的 `:doc`、`:examples` 及特殊内置查询元数据。
-- **指南文档同步**：
-  - 仓库文档（核心规范、类型指南、特性、运行与安装手册）已同步至 `0.62.0` / `0.63.0` 契约；如本地通过 `~/.config/calcit/docs` 查阅离线指南，升级二进制后请同步更新至对应版本。
+- **Perceus WASM 原生 `i32`/`i64`/`f32` 数值 lowering**：
+  - `Int32`、`UInt32`、`Int64`、`UInt64`、`Float32` 的算术、比较以及 `let`/`loop`/`recur` 绑定，以及四种整数类型的位运算与余数直接生成原生 WASM `i32`/`i64`/`f32` 指令，在内部原生计算中保留超过 `2^53` 的 `Int64`/`UInt64` 精度并避免堆装箱分配（Component 边界输入超过 `2^53 - 1` 的宽整数仍会按契约触发 trap；`Float32` 余数沿用 `f64` 检查路径，非整数操作数或绝对值 `>= 2^53` 时会触发 trap）。
+- **类型推导与跨后端缺陷修复**：
+  - 修复 `TypedIR` 中递归 `EdnValue` 嵌套 `defunion` 变体负载保留以及期望的 `Map`/集合字面量类型向下传播。
+  - 修复 `(:open :decode)` 泛型函数中对 `TypeVar` 使用 `enum?` 时的条件收窄缺失。
+  - Typed Core JS 统一通过 `globalThis` 限定 `js/<global>` 引用，避免局部绑定名与 JS 运行时全局对象重名时触发遮蔽或 TDZ（Temporal Dead Zone）错误。
+  - 合并核心纯度表、效果标签与内置原语契约，并改为由元数据自动推导 WASM eta-expansion 条件与统一内置原语表，清理历史硬编码。
+- **内嵌 Agent 契约与标准库元数据全量更新**：
+  - 刷新编译进二进制的 `calcit docs` / `CalcitAgent.md` 内嵌文档与 `calcit-core.cirru` 中的 `:doc`、`:examples` 及特殊内置查询元数据（`calcit.core` 381/381 与 `calcit.test` 7/7 示例校验全部通过）。
+  - 仓库文档（核心规范、类型指南、特性、运行与安装手册）已同步至 `0.63.0` 契约；如本地通过 `~/.config/calcit/docs` 查阅离线指南，升级二进制后请同步更新至对应版本。
 
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
