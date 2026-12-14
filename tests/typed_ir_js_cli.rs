@@ -4269,3 +4269,132 @@ assert.equal(main_$x_(), 155);
     String::from_utf8_lossy(&node.stderr)
   );
 }
+
+#[test]
+fn typed_ir_js_cli_narrows_enum_question_on_generic_typevar_in_open_decode_only() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |enum-question-typevar-decode)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.decode/main!) (:mode :js) (:reload-fn 'demo.decode/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.decode $ %{} 'FileEntry
+      :defs $ {}
+        'is-option? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn is-option? (value)
+            if (enum? value)
+              &= (&enum:definition value) (Some Option)
+              , false
+          :examples $ []
+          :schema $ quote $ Fn V (-> Bool) (:generics V) (:open :decode)
+        'enum-arity $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn enum-arity (value)
+            if (enum? value)
+              &enum:count value
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn V (-> Number) (:generics V) (:open :decode)
+        'describe-enum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe-enum (value)
+            if (enum? value)
+              match value
+                (:some _) :some-variant
+                (:none) :none-variant
+                _ :other-enum
+              , :not-enum
+          :examples $ []
+          :schema $ quote $ Fn V (-> Tag) (:generics V) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                a $ if (is-option? (Some 42)) 1 0
+                b $ if (is-option? None) 2 0
+                c $ if (is-option? (Result :ok 1)) 0 4
+                d $ if (is-option? 42) 0 8
+                e $ enum-arity (Some 42)
+                f $ enum-arity |text
+                g $ if (= (describe-enum (Some 42)) :some-variant) 16 0
+                h $ if (= (describe-enum None) :none-variant) 32 0
+                i $ if (= (describe-enum (Result :ok 1)) :other-enum) 64 0
+                j $ if (= (describe-enum 42) :not-enum) 128 0
+              + a b c d e f g h i j
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.decode
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for (:open :decode) enum? TypeVar narrowing failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  // a=1, b=2, c=4, d=8, e=2, f=0, g=16, h=32, i=64, j=128 => 257
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './demo.decode.mjs';
+assert.equal(main_$x_(), 257);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed under Node:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&node.stdout),
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  // Without `(:open :decode)`, `if (enum? value)` on generic `V` must remain strictly rejected.
+  let strict_snapshot_path = root.path().join("calcit-strict.cirru");
+  let strict_emit_path = root.path().join("js-out-strict");
+  let strict_snapshot = r#"{} (:package |enum-question-typevar-strict)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.strict/main!) (:mode :js) (:reload-fn 'demo.strict/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.strict $ %{} 'FileEntry
+      :defs $ {}
+        'is-option? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn is-option? (value)
+            if (enum? value)
+              &= (&enum:definition value) (Some Option)
+              , false
+          :examples $ []
+          :schema $ quote $ Fn V (-> Bool) (:generics V)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            is-option? (Some 42)
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.strict
+"#;
+  fs::write(&strict_snapshot_path, strict_snapshot).expect("write strict snapshot");
+  let strict_output = run_calcit_js_typed_ir(root.path(), &strict_snapshot_path, &strict_emit_path);
+  let strict_stderr = String::from_utf8_lossy(&strict_output.stderr);
+  assert!(
+    !strict_output.status.success(),
+    "non-(:open :decode) generic enum? narrowing must stay rejected"
+  );
+  assert!(
+    strict_stderr.contains("E_RUNTIME_TYPE_PREDICATE") || strict_stderr.contains("`&enum:definition` expects enum"),
+    "expected strict rejection diagnostic, got:\n{strict_stderr}"
+  );
+}

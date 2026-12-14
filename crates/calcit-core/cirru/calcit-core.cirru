@@ -10237,6 +10237,38 @@
                 assert= true $ tag? $ &enum:nth (:: :AAA) 0
                 assert= false $ bool? $ &enum:nth (:: :AAA) 0
               :tags $ #{} :enum-head-identity :unit
+            %{} 'TestEntry (:name |narrows-generic-typevar-in-open-decode)
+              :code $ quote $ let
+                  is-option? $ fn (value)
+                    hint-fn $ Fn V (-> Bool) (:generics V) (:open :decode)
+                    if (enum? value)
+                      &= (&enum:definition value) (Some Option)
+                      , false
+                  enum-arity $ fn (value)
+                    hint-fn $ Fn V (-> Number) (:generics V) (:open :decode)
+                    if (enum? value)
+                      &enum:count value
+                      , 0
+                  describe-enum $ fn (value)
+                    hint-fn $ Fn V (-> Tag) (:generics V) (:open :decode)
+                    if (enum? value)
+                      match value
+                        (:some _) :some-variant
+                        (:none) :none-variant
+                        _ :other-enum
+                      , :not-enum
+                assert= true $ is-option? (Some 42)
+                assert= true $ is-option? None
+                assert= false $ is-option? (Result :ok 1)
+                assert= false $ is-option? 42
+                assert= 2 $ enum-arity (Some 42)
+                assert= 1 $ enum-arity None
+                assert= 0 $ enum-arity |text
+                assert= :some-variant $ describe-enum (Some 42)
+                assert= :none-variant $ describe-enum None
+                assert= :other-enum $ describe-enum (Result :ok 1)
+                assert= :not-enum $ describe-enum 42
+              :tags $ #{} :core :unit
         'eval $ %{} 'CodeEntry
           :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
           :code $ quote &runtime-implementation

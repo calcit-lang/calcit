@@ -6461,7 +6461,11 @@ fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope
       CalcitProc::EnumQuestion => {
         if env.resolve_enum(bound_ty, ns).is_none() && !is_any_enum_type(&unfolded_bound) {
           let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
-            if (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
+            if (ctx.allow_decode_dyn
+              && matches!(
+                unfolded_bound.as_ref(),
+                CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
+              ))
               || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some())
             {
               Some(Arc::new(CalcitTypeAnnotation::EnumValue(
@@ -14137,6 +14141,48 @@ mod tests {
       then_opt_scope.get(&(Arc::from("v"), 0)),
       Some(&opt_num_ty),
       "Option<Number> must not be overwritten with Option<Dynamic>"
+    );
+
+    // 3f. `enum?` on a generic TypeVar narrows inside `allow_decode_dyn`, but stays strict outside it.
+    let tv_ty = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")));
+    let scope_tv = LocalScope::from([((Arc::from("v"), 0), tv_ty.clone())]);
+    let enum_q_cond = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Bool),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::EnumQuestion,
+        args: vec![TypedExpr {
+          ty: tv_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("v"),
+            idx: 0,
+          },
+          location: None,
+        }],
+      },
+      location: None,
+    };
+    let (then_tv_decode, _) = narrow_scopes_for_if(&ctx, &enum_q_cond, &scope_tv);
+    assert_eq!(
+      then_tv_decode.get(&(Arc::from("v"), 0)),
+      Some(&Arc::new(CalcitTypeAnnotation::EnumValue(
+        crate::calcit::internal_anonymous_enum_def()
+      ))),
+      "enum? on TypeVar must narrow to anonymous enum inside allow_decode_dyn"
+    );
+    let ctx_strict = FnVerifyCtx {
+      env: ctx.env,
+      ns: ctx.ns,
+      owner: ctx.owner,
+      recur_target: None,
+      type_var_bounds: HashMap::new(),
+      js_target_mode: ctx.js_target_mode,
+      allow_decode_dyn: false,
+    };
+    let (then_tv_strict, _) = narrow_scopes_for_if(&ctx_strict, &enum_q_cond, &scope_tv);
+    assert_eq!(
+      then_tv_strict.get(&(Arc::from("v"), 0)),
+      Some(&tv_ty),
+      "enum? on TypeVar must not narrow outside allow_decode_dyn"
     );
 
     // 4. `match` on open enum with concrete mismatch (`Number` vs `String`) inside `allow_decode_dyn` must fail.
