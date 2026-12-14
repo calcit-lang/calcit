@@ -60,10 +60,10 @@ related:
   - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并接入 Native 侧验证入口：可通过 `--strict-typed-ir` 或 `CALCIT_NATIVE_TYPED_IR=1` 启用 Native Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题。
 
 - **Static-WASM 语言健全性守卫升级、遗留动态特性弃用提醒与跨端体验完善**：
-  - **默认启用 `RefSafe` 无环校验（`E_REF_CYCLE_UNSAFE`）**：预处理默认拒绝在 `Ref<T>` 中存放具体可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`，以及包含这些字段的名义 `Struct`/`Enum`/`Union`），不再仅在 `--static-core` 或 WASM 编译期报错。显式标注 `(:open :cache)` 的遗留 `Ref Dynamic` 在默认模式下仍可过渡，但在 `--static-core` 与 WASM/WASI 下会被拒绝。
+  - **按目标后端作用域执行 `RefSafe` 无环校验（`E_REF_CYCLE_UNSAFE`）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下严格执行 `RefSafe` 校验，拒绝在 `Ref<T>` 中存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`、未收窄 `Dynamic` 及包含这些字段的名义 `Struct`/`Enum`/`Union`）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许在具体 `Ref<T>` 中存放闭包、`Any` 或 `Dyn Trait`，无需额外添加 `(:open :cache)`。现有 `(:open :cache)` 标注仍保持解析兼容（并输出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示），确保已迁移项目零破坏通过。
   - **编译期拒绝函数值作为 `Map` 键或 `Set` 元素（`E_NON_HASHABLE_KEY`）**：函数/闭包（`Fn`/`AnyFn`）没有结构化的 `Eq`/`Hash` 实现，预处理阶段直接拒绝在 `{}`、`assoc`/`&map:assoc`、`#{}`、`include`/`&include` 及 `Map`/`Set` 类型注解中将其作为键或元素；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
   - **遗留动态写法新增非阻断弃用告警（`W_DEPRECATED_LEGACY_DYNAMIC`）**：
-    - `(:open :cache)`：`Ref` 边界建议迁移为具体的 `RefSafe` 负载（标量、`String`、`Buffer`、`List`、`Set`、`Map`、`Tuple`、`Option`、`Result` 或无环名义 `Struct`/`Enum`）；函数边界建议迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)` 或具体名义类型。
+    - `(:open :cache)`：默认 Native / Browser JS 目标可直接使用具体 `Ref<T>`，无需 `(:open :cache)`；面向 WASM/WASI 与 `--static-core` 的 `Ref` 边界建议迁移为 `RefSafe` 无环负载（标量、`String`、`Buffer`、`List`、`Set`、`Map`、`Tuple`、`Option`、`Result` 或无环名义 `Struct`/`Enum`）；函数边界建议迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)` 或具体名义类型。
     - `add-watch!` / `remove-watch!`：与无环 Perceus RC 不兼容，建议改用显式纯更新函数与确定性状态投影。
     - 局部非顶层 `defstruct` / `defenum` / `defunion` / `impl-traits`：建议将名义类型与 `defimpl` 提升至模块顶层声明。
     - Map 后缀 `.:field` 键访问简写：建议改用 `(.get m :field)` 显式返回 `Option<V>`，或定义名义 `defstruct`。

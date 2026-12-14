@@ -437,25 +437,14 @@ pub fn perceus_ref_safe_mode() -> bool {
   PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.get() > 0)
 }
 
-fn check_ref_safe_payload(inner: &CalcitTypeAnnotation, strict_ref_safe: bool) -> Option<String> {
-  if strict_ref_safe {
-    crate::perceus_rc::ref_payload_cycle_violation(inner, None)
-  } else {
-    crate::perceus_rc::ref_payload_cycle_violation_default(inner)
-  }
-}
-
-fn check_ref_safe_in_annotation_for_mode(ty: &CalcitTypeAnnotation, strict_ref_safe: bool) -> Option<(String, String)> {
+fn check_ref_safe_in_annotation(ty: &CalcitTypeAnnotation) -> Option<(String, String)> {
   let mut found: Option<(String, String)> = None;
   ty.walk_components(&mut |component| {
     if found.is_some() {
       return false;
     }
-    if let CalcitTypeAnnotation::Ref(inner, open_reason) = component {
-      if !strict_ref_safe && open_reason.0.is_some() {
-        return false;
-      }
-      if let Some(reason) = check_ref_safe_payload(inner.as_ref(), strict_ref_safe) {
+    if let CalcitTypeAnnotation::Ref(inner, _) = component {
+      if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(inner.as_ref(), None) {
         found = Some((inner.to_brief_string(), reason));
         return false;
       }
@@ -467,12 +456,7 @@ fn check_ref_safe_in_annotation_for_mode(ty: &CalcitTypeAnnotation, strict_ref_s
   found
 }
 
-fn find_cyclic_ref_in_expr(
-  expr: &Calcit,
-  ns: &str,
-  scope_types: &ScopeTypes,
-  strict_ref_safe: bool,
-) -> Option<(String, String, Option<NodeLocation>)> {
+fn find_cyclic_ref_in_expr(expr: &Calcit, ns: &str, scope_types: &ScopeTypes) -> Option<(String, String, Option<NodeLocation>)> {
   match expr {
     Calcit::List(items) if !items.is_empty() => {
       if matches!(
@@ -483,7 +467,7 @@ fn find_cyclic_ref_in_expr(
       }
       if let CalcitCallKind::TypedFnHint(sig, _) = items.call_kind() {
         let fn_ty = CalcitTypeAnnotation::Fn(sig.clone());
-        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(&fn_ty, strict_ref_safe) {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation(&fn_ty) {
           return Some((
             inner_str,
             reason,
@@ -496,7 +480,7 @@ fn find_cyclic_ref_in_expr(
       {
         let parsed =
           resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
-        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(parsed.as_ref(), strict_ref_safe) {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation(parsed.as_ref()) {
           return Some((inner_str, reason, type_form.get_location().or_else(|| expr.get_location())));
         }
       }
@@ -507,7 +491,7 @@ fn find_cyclic_ref_in_expr(
       };
       if is_ref_ctor && let Some(arg) = items.get(1) {
         let arg_ty = infer_type_from_expr(arg, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-        if let Some(reason) = check_ref_safe_payload(arg_ty.as_ref(), strict_ref_safe) {
+        if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(arg_ty.as_ref(), None) {
           return Some((
             arg_ty.to_brief_string(),
             reason,
@@ -516,7 +500,7 @@ fn find_cyclic_ref_in_expr(
         }
       }
       for item in items.iter() {
-        if let Some(hit) = find_cyclic_ref_in_expr(item, ns, scope_types, strict_ref_safe) {
+        if let Some(hit) = find_cyclic_ref_in_expr(item, ns, scope_types) {
           return Some(hit);
         }
       }
@@ -524,11 +508,11 @@ fn find_cyclic_ref_in_expr(
     }
     Calcit::Fn { info, .. } => {
       for arg_ty in info.arg_types.iter() {
-        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(arg_ty.as_ref(), strict_ref_safe) {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation(arg_ty.as_ref()) {
           return Some((inner_str, reason, expr.get_location()));
         }
       }
-      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(info.return_type.as_ref(), strict_ref_safe) {
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation(info.return_type.as_ref()) {
         return Some((inner_str, reason, expr.get_location()));
       }
       let mut inner_scope = scope_types.clone();
@@ -555,7 +539,7 @@ fn find_cyclic_ref_in_expr(
         }
       }
       for body_item in &info.body {
-        if let Some(hit) = find_cyclic_ref_in_expr(body_item, ns, &inner_scope, strict_ref_safe) {
+        if let Some(hit) = find_cyclic_ref_in_expr(body_item, ns, &inner_scope) {
           return Some(hit);
         }
       }
@@ -565,8 +549,13 @@ fn find_cyclic_ref_in_expr(
   }
 }
 
-/// Enforce `RefSafe` cycle-freedom on `Ref<T>` in definition schemas, nominal
-/// type declarations, `defref`, and local `(ref ...)` constructions.
+/// Enforce `RefSafe` cycle-freedom on `Ref<T>` in Perceus WASM/WASI
+/// (`perceus_ref_safe_mode()`) and `--static-core` (`static_core_mode()`) modes,
+/// covering definition schemas, nominal type declarations, `defref`, and local
+/// `(ref ...)` constructions.
+///
+/// Default Native and Browser JS preprocessing runs on tracing-GC hosts and does
+/// not impose Perceus RC cycle-freedom as a surface type error.
 pub(super) fn reject_cyclic_ref_types_in_definition(
   ns: &str,
   def: &str,
@@ -587,6 +576,9 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
   }
 
   let strict_ref_safe = static_core::static_core_mode() || perceus_ref_safe_mode();
+  if !strict_ref_safe {
+    return Ok(());
+  }
   let def_location = Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
   let make_err = |inner_str: String, reason: String, loc: Option<NodeLocation>| {
     CalcitErr::use_msg_stack_location_with_code(
@@ -612,7 +604,7 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
     {
       let parsed =
         resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
-      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(parsed.as_ref(), strict_ref_safe) {
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation(parsed.as_ref()) {
         return Err(make_err(inner_str, reason, type_form.get_location()));
       }
     }
@@ -623,7 +615,7 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
   let self_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![]));
   if let Some(struct_def) = self_ref.resolve_to_struct() {
     for field_ty in struct_def.field_types.iter() {
-      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(field_ty.as_ref(), strict_ref_safe) {
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation(field_ty.as_ref()) {
         return Err(make_err(inner_str, reason, None));
       }
     }
@@ -632,7 +624,7 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
   if let Some(enum_def) = self_ref.resolve_to_enum() {
     for variant in enum_def.variants() {
       for pt in variant.payload_types() {
-        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(pt.as_ref(), strict_ref_safe) {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation(pt.as_ref()) {
           return Err(make_err(inner_str, reason, None));
         }
       }
@@ -642,11 +634,9 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
 
   // 3. Check declared `:schema`.
   let raw_schema = program::lookup_def_schema(ns, def);
-  let declared_has_open_ref = !crate::snapshot::schema_annotation_is_missing(&raw_schema)
-    && matches!(raw_schema.as_ref(), CalcitTypeAnnotation::Ref(_, open_reason) if open_reason.0.is_some());
   if !crate::snapshot::schema_annotation_is_missing(&raw_schema) {
     let declared = resolve_namespace_type_refs_for_body(raw_schema, ns);
-    if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(declared.as_ref(), strict_ref_safe) {
+    if let Some((inner_str, reason)) = check_ref_safe_in_annotation(declared.as_ref()) {
       return Err(make_err(inner_str, reason, None));
     }
   }
@@ -657,18 +647,17 @@ pub(super) fn reject_cyclic_ref_types_in_definition(
     Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _)))
   );
   if is_defref
-    && (strict_ref_safe || !declared_has_open_ref)
     && let Calcit::List(items) = resolved
     && let Some(init_expr) = items.get(2)
   {
     let init_ty = infer_type_from_expr(init_expr, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-    if let Some(reason) = check_ref_safe_payload(init_ty.as_ref(), strict_ref_safe) {
+    if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(init_ty.as_ref(), None) {
       return Err(make_err(init_ty.to_brief_string(), reason, init_expr.get_location()));
     }
   }
 
   // 5. Walk lowered expression tree for `(ref ...)`, `hint-fn`, and `assert-type`.
-  if let Some((inner_str, reason, loc)) = find_cyclic_ref_in_expr(resolved, ns, scope_types, strict_ref_safe) {
+  if let Some((inner_str, reason, loc)) = find_cyclic_ref_in_expr(resolved, ns, scope_types) {
     return Err(make_err(inner_str, reason, loc));
   }
 
