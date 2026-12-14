@@ -4399,7 +4399,6 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "&fn:apply" => "$fnApply".to_owned(),
     "&fn:mappend" => "$fnMappend".to_owned(),
     "'" => "((...$xs) => $xs)".to_owned(),
-    "data-view" => "$dataView".to_owned(),
     "dissoc-in" => "$dissocIn".to_owned(),
     "parse-cirru" => "$parseCirru".to_owned(),
     "try-parse-cirru" => "$tryParseCirru".to_owned(),
@@ -4412,9 +4411,6 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "cirru-quote:leaf-text" => "$cirruQuoteLeafTextOpt".to_owned(),
     "cirru-quote:list?" => "$cirruQuoteIsList".to_owned(),
     "cirru-quote:leaf?" => "$cirruQuoteIsLeaf".to_owned(),
-    "edn:from-dynamic" => "$ednFromDynamic".to_owned(),
-    "edn:distinct" => "$ednDistinct".to_owned(),
-    "edn:sort" => "$ednSort".to_owned(),
     "ffi:response" => "$ffiResponse".to_owned(),
     "ffi-response:resolve" => "$ffiResponseResolve".to_owned(),
     "ffi-response:reject" => "$ffiResponseReject".to_owned(),
@@ -4442,7 +4438,6 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "format-cirru-edn" => "$formatCirruEdn".to_owned(),
     "json-stringify" | "json:stringify" => "$jsonStringify".to_owned(),
     "json-pretty" | "json:pretty" => "$jsonPretty".to_owned(),
-    "try-parse-json" => "$tryParseJson".to_owned(),
     "json:parse" => "$jsonParseValue".to_owned(),
     "edn:parse" => "$ednParseValue".to_owned(),
     "edn:format" => "$ednFormatValue".to_owned(),
@@ -4529,8 +4524,8 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "deref" => "$deref".to_owned(),
     "reset!" => "$resetRef".to_owned(),
     "swap!" => "$swapRef".to_owned(),
-    "add-watch!" | "add-watch" => "$addWatch".to_owned(),
-    "remove-watch!" | "remove-watch" => "$removeWatch".to_owned(),
+    "add-watch!" => "$addWatch".to_owned(),
+    "remove-watch!" => "$removeWatch".to_owned(),
     "str" => "$toStr".to_owned(),
     "to-string" => "$toStringTrait".to_owned(),
     "to-tag" => "(($s) => Symbol.for(\":\" + $turnStr($s)))".to_owned(),
@@ -4636,8 +4631,8 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
         format!("$swapRef({r}, {f}, {})", rest.join(", "))
       }
     }
-    ("add-watch!" | "add-watch", [r, k, f]) => format!("$addWatch({r}, {k}, {f})"),
-    ("remove-watch!" | "remove-watch", [r, k]) => format!("$removeWatch({r}, {k})"),
+    ("add-watch!", [r, k, f]) => format!("$addWatch({r}, {k}, {f})"),
+    ("remove-watch!", [r, k]) => format!("$removeWatch({r}, {k})"),
     ("Some", [v]) => format!("$some({v})"),
     ("Ok", [v]) => format!("$ok({v})"),
     ("Err", [e]) => format!("$err({e})"),
@@ -4748,18 +4743,10 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("cirru-quote:leaf?", [q]) => format!("$cirruQuoteIsLeaf({q})"),
     ("format-cirru-edn", [v]) => format!("$formatCirruEdn({v}, true)"),
     ("format-cirru-edn", [v, inline_opt]) => format!("$formatCirruEdn({v}, {inline_opt})"),
-    ("parse-cirru-edn", [s]) => format!("$parseCirruEdnRaw({s})"),
-    ("parse-cirru-edn", [s, _opts]) => format!("$parseCirruEdnRaw({s})"),
-    ("try-parse-cirru-edn", [s]) => format!("$tryParseCirruEdnRaw({s})"),
-    ("try-parse-cirru-edn", [s, _opts]) => format!("$tryParseCirruEdnRaw({s})"),
     ("edn:parse", [s]) => format!("$ednParseValue({s})"),
     ("edn:format", [v]) => format!("$ednFormatValue({v}, true)"),
     ("edn:format", [v, inline_opt]) => format!("$ednFormatValue({v}, {inline_opt})"),
-    ("edn:from-dynamic", [v]) => format!("$ednFromDynamic({v})"),
-    ("edn:distinct", [xs]) => format!("$ednDistinct({xs})"),
-    ("edn:sort", [xs]) => format!("$ednSort({xs})"),
     ("'", xs) => format!("[{}]", xs.join(", ")),
-    ("data-view", [v]) => format!("$dataView({v})"),
     ("&init-builtin-impls!", []) => "undefined".to_owned(),
     ("ffi:response", [h]) => format!("$ffiResponse({h})"),
     ("ffi-response:resolve", [r, v]) => format!("$ffiResponseResolve({r}, {v})"),
@@ -4769,8 +4756,6 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("ffi-task:cancel-with", [t, reason]) => format!("$ffiTaskCancelWith({t}, {reason})"),
     ("json-stringify" | "json:stringify", [v]) => format!("$jsonStringify({v})"),
     ("json-pretty" | "json:pretty", [v]) => format!("$jsonPretty({v})"),
-    ("json-parse", [s]) => format!("$jsonParseRaw({s})"),
-    ("try-parse-json", [s]) => format!("$tryParseJson({s})"),
     ("json:parse", [s]) => format!("$jsonParseValue({s})"),
     (
       "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
@@ -6609,9 +6594,7 @@ function $callMethod(receiver, method, ...args) {
   if ($isRef(receiver)) {
     switch (method) {
       case "deref": return receiver.value;
-      case "add-watch":
       case "add-watch!": return $addWatch(receiver, args[0], args[1]);
-      case "remove-watch":
       case "remove-watch!": return $removeWatch(receiver, args[0]);
     }
   }
@@ -6817,8 +6800,6 @@ function $callMethod(receiver, method, ...args) {
       case "parse-float": return $parseFloatResult(receiver);
       case "parse-cirru": return $tryParseCirru(receiver);
       case "parse-cirru-list": return $tryParseCirruList(receiver);
-      case "parse-cirru-edn": return $tryParseCirruEdnRaw(receiver);
-      case "parse-json": return $tryParseJson(receiver);
       case "to-utf8-bytes": return $utf8Encode(receiver);
       case "escape": return JSON.stringify(receiver);
       case "pad-left": return $strPadLeft(receiver, args[0], args[1]);
@@ -11539,12 +11520,6 @@ function $tryParseJson(raw) {
   }
 }
 
-function $jsonParseRaw(raw) {
-  const res = $tryParseJson(raw);
-  if (res.tag === "ok") return res.fields[0];
-  throw new Error(`json-parse failed: ${res.fields[0]}`);
-}
-
 function $jsonParseValue(raw) {
   if (typeof raw !== "string") return $err(`json:parse expected a String, got ${$toStr(raw)}`);
   try {
@@ -12195,125 +12170,6 @@ function $cirruQuoteIsList(q) {
 function $cirruQuoteIsLeaf(q) {
   if (!$isCirruQuote(q)) throw new TypeError(`cirru-quote:leaf? requires a CirruQuote, got ${$toStr(q)}`);
   return typeof q.node === "string";
-}
-
-function $dataView(v) {
-  const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/Data", tag, fields });
-  if (v === null) return mk("nil");
-  if (typeof v === "boolean") return mk("bool", v);
-  if (typeof v === "number") return mk("number", v);
-  if (typeof v === "string") return mk("string", v);
-  if (typeof v === "symbol") return mk("tag", v);
-  if (v && v.__kind === "symbol") return mk("symbol", v);
-  if (Array.isArray(v) && !v.__bufList) return mk("list", v);
-  if (v instanceof Map) return mk("map", v);
-  if (v instanceof Set) return mk("set", v);
-  if (typeof v === "function") return mk("fn", v);
-  if ($isEnum(v)) return mk("enum", v);
-  if ($isStruct(v)) return mk("struct", v);
-  if ($isRef(v)) return mk("ref", v);
-  return mk("other", v);
-}
-
-function $validateClosedEdnDynamic(v) {
-  if (v === null || typeof v === "boolean" || typeof v === "string" || typeof v === "symbol") return null;
-  if (typeof v === "number") {
-    return Number.isFinite(v) ? null : `non-finite number is not representable in Cirru EDN: ${v}`;
-  }
-  if (v === undefined) return "&unit is not representable in Cirru EDN";
-  if (v && v.__kind === "symbol") return null;
-  if ($isCirruQuote(v)) return null;
-  if ($isEnum(v) && v.__enum === "AnonymousEnum") {
-    const tagErr = $validateClosedEdnDynamic(v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag));
-    if (tagErr) return tagErr;
-    for (const f of v.fields) {
-      const err = $validateClosedEdnDynamic(f);
-      if (err) return err;
-    }
-    return null;
-  }
-  if (Array.isArray(v) && !v.__bufList) {
-    for (const item of v) {
-      const err = $validateClosedEdnDynamic(item);
-      if (err) return err;
-    }
-    return null;
-  }
-  if (v instanceof Set) {
-    for (const item of v) {
-      const err = $validateClosedEdnDynamic(item);
-      if (err) return err;
-    }
-    return null;
-  }
-  if (v instanceof Map) {
-    for (const [k, val] of v) {
-      const kErr = $validateClosedEdnDynamic(k);
-      if (kErr) return kErr;
-      const vErr = $validateClosedEdnDynamic(val);
-      if (vErr) return vErr;
-    }
-    return null;
-  }
-  return `value of type ${$typeLabel(v)} is not a plain Cirru EDN value`;
-}
-
-function $ednFromDynamicInner(v) {
-  const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/EdnValue", tag, fields });
-  if (v === null) return mk("nil");
-  if (typeof v === "boolean") return mk("bool", v);
-  if (typeof v === "number") {
-    if (!Number.isFinite(v)) throw new Error(`edn:from-dynamic number must be finite, got: ${v}`);
-    return mk("number", v === 0 ? 0 : v);
-  }
-  if (typeof v === "string") return mk("string", v);
-  if (typeof v === "symbol") return mk("tag", (Symbol.keyFor(v) ?? String(v)).replace(/^:/, ""));
-  if (v && v.__kind === "symbol") return mk("symbol", v.value);
-  if (Array.isArray(v) && !v.__bufList) return mk("list", v.map($ednFromDynamicInner));
-  if (v instanceof Set) return mk("set", $setInclude(new Set(), ...Array.from(v, $ednFromDynamicInner)));
-  if (v instanceof Map) {
-    const out = new Map();
-    for (const [k, val] of v) {
-      const ek = $ednFromDynamicInner(k);
-      const ev = $ednFromDynamicInner(val);
-      const hit = $mapFindKey(out, ek);
-      out.set(hit.found ? hit.key : ek, ev);
-    }
-    return mk("map", out);
-  }
-  throw new Error(`edn:from-dynamic unsupported value of type ${$typeLabel(v)}`);
-}
-
-function $ednFromDynamic(v) {
-  try {
-    return $ok($ednFromDynamicInner(v));
-  } catch (err) {
-    return $err(err instanceof Error ? err.message : String(err));
-  }
-}
-
-function $ednDistinct(xs) {
-  if (!Array.isArray(xs) || xs.__bufList) return $err(`edn:distinct expected a List, got ${$typeLabel(xs)}`);
-  for (const item of xs) {
-    const err = $validateClosedEdnDynamic(item);
-    if (err) return $err(`edn:distinct: ${err}`);
-  }
-  const out = [];
-  for (const item of xs) {
-    if (!out.some((existing) => (existing === 0 && item === 0) || $eq(existing, item))) {
-      out.push(item);
-    }
-  }
-  return $ok(out);
-}
-
-function $ednSort(xs) {
-  if (!Array.isArray(xs) || xs.__bufList) return $err(`edn:sort expected a List, got ${$typeLabel(xs)}`);
-  for (const item of xs) {
-    const err = $validateClosedEdnDynamic(item);
-    if (err) return $err(`edn:sort: ${err}`);
-  }
-  return $ok([...xs].sort($compare));
 }
 
 function $ffiResponse(handle) {
