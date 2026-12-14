@@ -213,6 +213,11 @@ impl CoreStdlibIndex {
 
     for (ns, file) in &snapshot.files {
       let ns_arc: Arc<str> = Arc::from(ns.as_str());
+      let file_imports = if ns == CORE_NS {
+        crate::program::extract_import_map(&file.ns.code, ns).unwrap_or_default()
+      } else {
+        HashMap::new()
+      };
       for (def_name, entry) in &file.defs {
         let def_arc: Arc<str> = Arc::from(def_name.as_str());
         let schema = with_core_proc_runtime_arity(qualify_core_type_refs(&entry.schema, file), def_name, &entry.code);
@@ -253,7 +258,7 @@ impl CoreStdlibIndex {
         }
 
         if ns == CORE_NS && def_name.starts_with("&core-") && def_name.ends_with("-methods") {
-          collect_core_method_targets(def_name, &entry.code, &mut index.method_targets);
+          collect_core_method_targets(def_name, &entry.code, &file_imports, &mut index.method_targets);
         }
       }
     }
@@ -524,7 +529,12 @@ fn parse_deftrait_from_calcit(
   }))
 }
 
-fn collect_core_method_targets(def_name: &str, code: &Cirru, out: &mut MethodTargetMap) {
+fn collect_core_method_targets(
+  def_name: &str,
+  code: &Cirru,
+  imports: &HashMap<Arc<str>, Arc<crate::program::ImportRule>>,
+  out: &mut MethodTargetMap,
+) {
   let Cirru::List(items) = code else {
     return;
   };
@@ -535,14 +545,19 @@ fn collect_core_method_targets(def_name: &str, code: &Cirru, out: &mut MethodTar
         let method_name = method_leaf.trim_start_matches(':').trim_start_matches('.').to_owned();
         let target_raw = target_leaf.as_ref();
         let (target_ns, target_def) = if let Some((prefix, rest)) = target_raw.split_once('/') {
-          let resolved_ns = if prefix == "internal" { "calcit.internal" } else { prefix };
-          (Arc::from(resolved_ns), Arc::from(rest))
+          let resolved_ns = match imports.get(prefix).map(AsRef::as_ref) {
+            Some(crate::program::ImportRule::NsAs(target)) => target.clone(),
+            _ => Arc::from(prefix),
+          };
+          (resolved_ns, Arc::from(rest))
+        } else if let Some(crate::program::ImportRule::NsReferDef(target_ns, target_def)) = imports.get(target_raw).map(AsRef::as_ref) {
+          (target_ns.clone(), target_def.clone())
         } else {
           (Arc::from(CORE_NS), Arc::from(target_raw))
         };
         out.insert((def_name.to_owned(), method_name), (target_ns, target_def));
       } else {
-        collect_core_method_targets(def_name, item, out);
+        collect_core_method_targets(def_name, item, imports, out);
       }
     }
   }
@@ -14789,6 +14804,48 @@ mod tests {
         .iter()
         .any(|e| e.kind == CoreLintErrorKind::InvalidMatch && e.message.contains("duplicate `match` arm")),
       "expected duplicate match arm InvalidMatch error, got: {errs:#?}"
+    );
+  }
+
+  #[test]
+  fn core_method_targets_resolve_aliases_from_import_map() {
+    assert_eq!(
+      CORE_STDLIB_INDEX
+        .method_targets
+        .get(&("&core-list-methods".to_owned(), "slice".to_owned())),
+      Some(&(Arc::from("calcit.internal"), Arc::from("&slice-list")))
+    );
+    assert_eq!(
+      CORE_STDLIB_INDEX
+        .method_targets
+        .get(&("&core-string-methods".to_owned(), "slice".to_owned())),
+      Some(&(Arc::from("calcit.internal"), Arc::from("&slice-string")))
+    );
+
+    let ns_code = cirru_parser::parse("ns demo.core (:require (demo.helpers :as h) (demo.extra :refer (ext-fn)))")
+      .expect("ns parses")
+      .into_iter()
+      .next()
+      .expect("ns node");
+    let imports = crate::program::extract_import_map(&ns_code, "demo.core").expect("import map");
+    let method_code = cirru_parser::parse("&impl::new :&core-demo-methods (:: :aliased h/foo) (:: :referred ext-fn) (:: :local bar)")
+      .expect("method table parses")
+      .into_iter()
+      .next()
+      .expect("method node");
+    let mut out = MethodTargetMap::new();
+    collect_core_method_targets("&core-demo-methods", &method_code, &imports, &mut out);
+    assert_eq!(
+      out.get(&("&core-demo-methods".to_owned(), "aliased".to_owned())),
+      Some(&(Arc::from("demo.helpers"), Arc::from("foo")))
+    );
+    assert_eq!(
+      out.get(&("&core-demo-methods".to_owned(), "referred".to_owned())),
+      Some(&(Arc::from("demo.extra"), Arc::from("ext-fn")))
+    );
+    assert_eq!(
+      out.get(&("&core-demo-methods".to_owned(), "local".to_owned())),
+      Some(&(Arc::from(CORE_NS), Arc::from("bar")))
     );
   }
 }

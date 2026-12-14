@@ -20,11 +20,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use calcit_core::calcit::{
-  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
-  resolve_type_slot,
+  CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait,
+  CalcitTypeAnnotation, resolve_type_slot, type_annotation::resolve_type_def_from_code,
 };
 use calcit_core::perceus_rc::{
   PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,
@@ -6096,6 +6096,49 @@ pub(crate) struct StructTemplate {
   pub(crate) fields: Vec<StructFieldTemplate>,
 }
 
+struct CoreBuiltinTemplates {
+  structs: HashMap<String, StructTemplate>,
+  enums: HashMap<String, EnumTemplate>,
+}
+
+static CORE_BUILTIN_TEMPLATES: LazyLock<CoreBuiltinTemplates> = LazyLock::new(CoreBuiltinTemplates::build);
+
+impl CoreBuiltinTemplates {
+  fn build() -> Self {
+    let mut structs = HashMap::new();
+    let mut enums = HashMap::new();
+    let Ok(snapshot) = calcit_core::core_snapshot() else {
+      return Self { structs, enums };
+    };
+    let Some(core_file) = snapshot.files.get(CORE_NS) else {
+      return Self { structs, enums };
+    };
+    for (def_name, entry) in &core_file.defs {
+      let Ok(calcit_code) = calcit_core::data::cirru::code_to_calcit(&entry.code, CORE_NS, def_name, vec![]) else {
+        continue;
+      };
+      let Some(resolved) = resolve_type_def_from_code(&calcit_code) else {
+        continue;
+      };
+      let qualified = format!("{CORE_NS}/{def_name}");
+      match resolved {
+        calcit_core::Calcit::StructDef(def) => {
+          let tmpl = StructTemplate::from_def(&def, Some(CORE_NS));
+          structs.insert(qualified, tmpl.clone());
+          structs.insert(def_name.clone(), tmpl);
+        }
+        calcit_core::Calcit::EnumDef(def) => {
+          let tmpl = EnumTemplate::from_def(&def, Some(CORE_NS));
+          enums.insert(qualified, tmpl.clone());
+          enums.insert(def_name.clone(), tmpl);
+        }
+        _ => {}
+      }
+    }
+    Self { structs, enums }
+  }
+}
+
 impl StructTemplate {
   fn from_def(def: &CalcitStructDef, fallback_ns: Option<&str>) -> Self {
     let base_key = def
@@ -6131,74 +6174,7 @@ impl StructTemplate {
   }
 
   pub(crate) fn builtin_core_struct(stripped: &str) -> Option<Self> {
-    let str_ty = || Arc::new(CalcitTypeAnnotation::String);
-    let num_ty = || Arc::new(CalcitTypeAnnotation::Number);
-    let tref = |name: &'static str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name), Arc::new(Vec::new())));
-    match stripped {
-      "calcit.core/FsPath" | "FsPath" => Some(Self {
-        base_key: "calcit.core/FsPath".to_owned(),
-        generics: Vec::new(),
-        fields: vec![StructFieldTemplate {
-          tag: EdnTag::new("value"),
-          ty: str_ty(),
-        }],
-      }),
-      "calcit.core/HttpHeader" | "HttpHeader" => Some(Self {
-        base_key: "calcit.core/HttpHeader".to_owned(),
-        generics: Vec::new(),
-        fields: vec![
-          StructFieldTemplate {
-            tag: EdnTag::new("name"),
-            ty: str_ty(),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("value"),
-            ty: str_ty(),
-          },
-        ],
-      }),
-      "calcit.core/HttpRequest" | "HttpRequest" => Some(Self {
-        base_key: "calcit.core/HttpRequest".to_owned(),
-        generics: Vec::new(),
-        fields: vec![
-          StructFieldTemplate {
-            tag: EdnTag::new("body"),
-            ty: tref("calcit.core/HttpBody"),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("headers"),
-            ty: Arc::new(CalcitTypeAnnotation::List(tref("calcit.core/HttpHeader"))),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("method"),
-            ty: tref("calcit.core/HttpMethod"),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("path"),
-            ty: str_ty(),
-          },
-        ],
-      }),
-      "calcit.core/HttpResponse" | "HttpResponse" => Some(Self {
-        base_key: "calcit.core/HttpResponse".to_owned(),
-        generics: Vec::new(),
-        fields: vec![
-          StructFieldTemplate {
-            tag: EdnTag::new("body"),
-            ty: tref("calcit.core/HttpBody"),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("headers"),
-            ty: Arc::new(CalcitTypeAnnotation::List(tref("calcit.core/HttpHeader"))),
-          },
-          StructFieldTemplate {
-            tag: EdnTag::new("status"),
-            ty: num_ty(),
-          },
-        ],
-      }),
-      _ => None,
-    }
+    CORE_BUILTIN_TEMPLATES.structs.get(stripped).cloned()
   }
 }
 
@@ -6227,9 +6203,12 @@ impl EnumTemplate {
       def.name().ref_str()
     };
     let variant_names: Vec<&str> = def.variants().iter().map(|v| v.tag.ref_str()).collect();
-    let base_key = if matches!(raw_base, "Option" | "calcit.core/Option") && variant_names == ["some", "none"] {
+    let base_key = if matches!(raw_base, "Option" | "calcit.core/Option")
+      && (variant_names == ["none", "some"] || variant_names == ["some", "none"])
+    {
       "calcit.core/Option".to_owned()
-    } else if matches!(raw_base, "Result" | "calcit.core/Result") && variant_names == ["ok", "err"] {
+    } else if matches!(raw_base, "Result" | "calcit.core/Result") && (variant_names == ["err", "ok"] || variant_names == ["ok", "err"])
+    {
       "calcit.core/Result".to_owned()
     } else {
       raw_base.to_owned()
@@ -6260,112 +6239,8 @@ impl EnumTemplate {
     }
   }
 
-  fn builtin_option() -> Self {
-    let t_var: Arc<str> = Arc::from("T");
-    Self {
-      base_key: "calcit.core/Option".to_owned(),
-      generics: vec![t_var.clone()],
-      variants: vec![
-        EnumVariantTemplate {
-          tag: EdnTag::new("some"),
-          payload_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(t_var))],
-        },
-        EnumVariantTemplate {
-          tag: EdnTag::new("none"),
-          payload_types: Vec::new(),
-        },
-      ],
-    }
-  }
-
-  fn builtin_result() -> Self {
-    let t_var: Arc<str> = Arc::from("T");
-    let e_var: Arc<str> = Arc::from("E");
-    Self {
-      base_key: "calcit.core/Result".to_owned(),
-      generics: vec![t_var.clone(), e_var.clone()],
-      variants: vec![
-        EnumVariantTemplate {
-          tag: EdnTag::new("ok"),
-          payload_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(t_var))],
-        },
-        EnumVariantTemplate {
-          tag: EdnTag::new("err"),
-          payload_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(e_var))],
-        },
-      ],
-    }
-  }
-
   pub(crate) fn builtin_core_enum(stripped: &str) -> Option<Self> {
-    let str_ty = || Arc::new(CalcitTypeAnnotation::String);
-    let num_ty = || Arc::new(CalcitTypeAnnotation::Number);
-    let bool_ty = || Arc::new(CalcitTypeAnnotation::Bool);
-    let buf_ty = || Arc::new(CalcitTypeAnnotation::Buffer);
-    let tref = |name: &'static str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name), Arc::new(Vec::new())));
-    let v = |tag: &'static str, payloads: Vec<Arc<CalcitTypeAnnotation>>| EnumVariantTemplate {
-      tag: EdnTag::new(tag),
-      payload_types: payloads,
-    };
-    match stripped {
-      "calcit.core/Option" | "Option" => Some(Self::builtin_option()),
-      "calcit.core/Result" | "Result" => Some(Self::builtin_result()),
-      "calcit.core/JsonValue" | "JsonValue" => {
-        let jv = || tref("calcit.core/JsonValue");
-        Some(Self {
-          base_key: "calcit.core/JsonValue".to_owned(),
-          generics: Vec::new(),
-          variants: vec![
-            v("array", vec![Arc::new(CalcitTypeAnnotation::List(jv()))]),
-            v("bool", vec![bool_ty()]),
-            v("null", Vec::new()),
-            v("number", vec![num_ty()]),
-            v("object", vec![Arc::new(CalcitTypeAnnotation::Map(str_ty(), jv()))]),
-            v("string", vec![str_ty()]),
-          ],
-        })
-      }
-      "calcit.core/EdnValue" | "EdnValue" => {
-        let ev = || tref("calcit.core/EdnValue");
-        Some(Self {
-          base_key: "calcit.core/EdnValue".to_owned(),
-          generics: Vec::new(),
-          variants: vec![
-            v("bool", vec![bool_ty()]),
-            v("list", vec![Arc::new(CalcitTypeAnnotation::List(ev()))]),
-            v("map", vec![Arc::new(CalcitTypeAnnotation::Map(ev(), ev()))]),
-            v("nil", Vec::new()),
-            v("number", vec![num_ty()]),
-            v("set", vec![Arc::new(CalcitTypeAnnotation::Set(ev()))]),
-            v("string", vec![str_ty()]),
-            v("symbol", vec![str_ty()]),
-            v("tag", vec![str_ty()]),
-          ],
-        })
-      }
-      "calcit.core/HttpMethod" | "HttpMethod" => Some(Self {
-        base_key: "calcit.core/HttpMethod".to_owned(),
-        generics: Vec::new(),
-        variants: vec![
-          v("connect", Vec::new()),
-          v("delete", Vec::new()),
-          v("get", Vec::new()),
-          v("head", Vec::new()),
-          v("options", Vec::new()),
-          v("other", vec![str_ty()]),
-          v("patch", Vec::new()),
-          v("post", Vec::new()),
-          v("put", Vec::new()),
-          v("trace", Vec::new()),
-        ],
-      }),
-      "calcit.core/HttpBody" | "HttpBody" => Some(Self {
-        base_key: "calcit.core/HttpBody".to_owned(),
-        generics: Vec::new(),
-        variants: vec![v("bytes", vec![buf_ty()]), v("empty", Vec::new()), v("text", vec![str_ty()])],
-      }),
-      _ => None,
-    }
+    CORE_BUILTIN_TEMPLATES.enums.get(stripped).cloned()
   }
 }
 
@@ -41977,5 +41852,48 @@ mod tests {
       metrics.live_allocs, 0,
       "zero RC leaks across try-struct-assoc / &struct:try-with ok and err paths"
     );
+  }
+
+  #[test]
+  fn builtin_core_templates_load_from_calcit_core_snapshot() {
+    for (name, expected_fields) in [
+      ("FsPath", vec!["value"]),
+      ("HttpHeader", vec!["name", "value"]),
+      ("HttpRequest", vec!["body", "headers", "method", "path"]),
+      ("HttpResponse", vec!["body", "headers", "status"]),
+    ] {
+      let qualified = format!("calcit.core/{name}");
+      let from_short = StructTemplate::builtin_core_struct(name).expect("short struct template");
+      let from_qual = StructTemplate::builtin_core_struct(&qualified).expect("qualified struct template");
+      assert_eq!(from_short.base_key, qualified);
+      assert_eq!(from_qual.base_key, qualified);
+      let field_names: Vec<&str> = from_qual.fields.iter().map(|f| f.tag.ref_str()).collect();
+      assert_eq!(field_names, expected_fields, "struct {name} fields drifted");
+    }
+
+    for (name, expected_variants) in [
+      ("Option", vec!["none", "some"]),
+      ("Result", vec!["err", "ok"]),
+      ("JsonValue", vec!["array", "bool", "null", "number", "object", "string"]),
+      (
+        "EdnValue",
+        vec!["bool", "list", "map", "nil", "number", "set", "string", "symbol", "tag"],
+      ),
+      (
+        "HttpMethod",
+        vec![
+          "connect", "delete", "get", "head", "options", "other", "patch", "post", "put", "trace",
+        ],
+      ),
+      ("HttpBody", vec!["bytes", "empty", "text"]),
+    ] {
+      let qualified = format!("calcit.core/{name}");
+      let from_short = EnumTemplate::builtin_core_enum(name).expect("short enum template");
+      let from_qual = EnumTemplate::builtin_core_enum(&qualified).expect("qualified enum template");
+      assert_eq!(from_short.base_key, qualified);
+      assert_eq!(from_qual.base_key, qualified);
+      let variant_names: Vec<&str> = from_qual.variants.iter().map(|v| v.tag.ref_str()).collect();
+      assert_eq!(variant_names, expected_variants, "enum {name} variants drifted");
+    }
   }
 }
