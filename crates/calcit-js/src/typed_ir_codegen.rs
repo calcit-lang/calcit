@@ -5956,7 +5956,7 @@ fn is_js_runtime_global(ident: &str) -> bool {
 
 fn mangle_local_sym(sym: &str) -> String {
   let out = mangle_ident(sym);
-  if is_js_runtime_global(&out) { format!("_{out}") } else { out }
+  if is_js_runtime_global(&out) { format!("$local_{out}") } else { out }
 }
 
 fn mangle_local(param: &TypedParam) -> String {
@@ -12835,12 +12835,13 @@ mod tests {
     assert_eq!(qualify_js_global("undefined"), "undefined");
     assert_eq!(qualify_js_global("import.meta"), "import.meta");
 
-    assert_eq!(mangle_local_sym("globalThis"), "_globalThis");
-    assert_eq!(mangle_local_sym("Math"), "_Math");
-    assert_eq!(mangle_local_sym("Object"), "_Object");
-    assert_eq!(mangle_local_sym("Array"), "_Array");
-    assert_eq!(mangle_local_sym("Map"), "_Map");
-    assert_eq!(mangle_local_sym("Set"), "_Set");
+    assert_eq!(mangle_local_sym("globalThis"), "$local_globalThis");
+    assert_eq!(mangle_local_sym("Math"), "$local_Math");
+    assert_eq!(mangle_local_sym("_Math"), "_Math");
+    assert_eq!(mangle_local_sym("Object"), "$local_Object");
+    assert_eq!(mangle_local_sym("Array"), "$local_Array");
+    assert_eq!(mangle_local_sym("Map"), "$local_Map");
+    assert_eq!(mangle_local_sym("Set"), "$local_Set");
     assert_eq!(mangle_local_sym("document"), "document");
   }
 

@@ -4208,10 +4208,10 @@ fn typed_ir_js_local_bindings_and_params_do_not_tdz_or_shadow_js_globals() {
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :js-ffi)
         'param-shadow-globals $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn param-shadow-globals (document Math Object globalThis)
+          :code $ quote $ defn param-shadow-globals (document Math _Math Object globalThis)
             let
                 doc-host $ js-cast js/document DocumentHost
-                b $ Box :v (+ document Math Object globalThis)
+                b $ Box :v (+ document Math _Math Object globalThis)
                 m1 $ floor 2.9
                 m2 $ match (js-value:as-number (js-value:from (js/Math.floor 6.9)))
                   (:some n) n
@@ -4219,10 +4219,10 @@ fn typed_ir_js_local_bindings_and_params_do_not_tdz_or_shadow_js_globals() {
                 doc-w $ .measure doc-host |hi
               + (:v b) m1 m2 doc-w
           :examples $ []
-          :schema $ quote $ Fn Number Number Number Number (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Number Number Number Number Number (-> Number) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            + (let-shadow-globals) (param-shadow-globals 1 2 3 4)
+            + (let-shadow-globals) (param-shadow-globals 1 2 5 3 4)
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :js-ffi)
       :ns $ %{} 'NsEntry (:doc |)
@@ -4240,9 +4240,9 @@ fn typed_ir_js_local_bindings_and_params_do_not_tdz_or_shadow_js_globals() {
 
   // let-shadow-globals:
   //   has-doc=1, doc-w=4, same-w=2, m1=3, m2=4, m3=5, ks-len=2, (:v b)=100, count xs=3, count m=2, count s=2, vals-len=2 => 130
-  // param-shadow-globals(1, 2, 3, 4):
-  //   (:v b)=10, m1=2, m2=6, doc-w=2 => 20
-  // total = 150
+  // param-shadow-globals(1, 2, 5, 3, 4):
+  //   (:v b)=15, m1=2, m2=6, doc-w=2 => 25
+  // total = 155
   let node = Command::new("node")
     .args([
       "--input-type=module",
@@ -4255,8 +4255,8 @@ globalThis.document = {
 };
 const { main_$x_, let_shadow_globals, param_shadow_globals } = await import('./demo.shadow.mjs');
 assert.equal(let_shadow_globals(), 130);
-assert.equal(param_shadow_globals(1, 2, 3, 4), 20);
-assert.equal(main_$x_(), 150);
+assert.equal(param_shadow_globals(1, 2, 5, 3, 4), 25);
+assert.equal(main_$x_(), 155);
 "#,
     ])
     .current_dir(&emit_path)
