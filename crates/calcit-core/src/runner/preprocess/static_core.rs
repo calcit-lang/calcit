@@ -12,9 +12,9 @@
 //!    business/contract namespaces cannot mix in JS/WASI/Native host primitives,
 //!    unproven `Dynamic`, or runtime reflection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use cirru_parser::Cirru;
 
@@ -125,198 +125,84 @@ fn merge_layer(current: Option<ApiLayer>, next: Option<ApiLayer>) -> Option<ApiL
   }
 }
 
-fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
-  if is_js_syntax_procs(definition)
-    || matches!(
-      definition,
-      "js-cast"
-        | "try-js-cast"
-        | "try-js"
-        | "js-object"
-        | "js-string"
-        | "js-string:to-upper-case"
-        | "js-string:to-lower-case"
-        | "js-string:replace"
-        | "js-string:replace-regex"
-        | "js-string:char-code-at"
-        | "JsString"
-        | "JsStringOps"
-        | "JsStringOpsImpl"
-        | "js-callable"
-        | "JsCallable"
-        | "JsValue"
-        | "js-value:from"
-        | "js-value:as-string"
-        | "js-value:as-number"
-        | "js-value:as-bool"
-        | "js-value:as-object"
-        | "js-value:as-array"
-        | "js-value:as-buffer"
-        | "js-value:as-callable"
-        | "js-value:nullish?"
-        | "js-nullish?"
-        | "js-present?"
-        | "js-nullish->option"
-        | "option->js-nullish"
-        | "&js-str:check"
-        | "&js-str:to-upper-case"
-        | "&js-str:to-lower-case"
-        | "&js-str:replace"
-        | "&js-str:replace-regex"
-        | "&js-str:char-code-at"
-        | "&js-callable:check"
-    )
-  {
+struct CoreMetadataIndex {
+  layers: HashMap<Arc<str>, ApiLayer>,
+  type_ref_layers: HashMap<Arc<str>, ApiLayer>,
+  forbidden_static_core: HashSet<Arc<str>>,
+}
+
+fn layer_from_core_tags(tags: &HashSet<cirru_edn::EdnTag>) -> Option<ApiLayer> {
+  if tags.iter().any(|tag| tag.ref_str() == "js-ffi") {
     return Some(ApiLayer::JsFfiBoundary);
   }
-  if matches!(
-    definition,
-    "defwasm-import"
-      | "defwasm-export"
-      | "ReadableByteStream"
-      | "FsPath"
-      | "FsPathOps"
-      | "FsPathOpsImpl"
-      | "fs:path"
-      | "fs-path:read-bytes"
-      | "fs-path:read-text"
-      | "fs-path:write-bytes"
-      | "fs-path:write-text"
-      | "fs-path:read-dir"
-      | "fs-path:walk-dir"
-      | "fs-path:to-string"
-      | "read-stdin-text"
-      | "&read-stdin-text"
-      | "&fs-read-bytes"
-      | "&fs-read-text"
-      | "&fs-write-bytes"
-      | "&fs-write-text"
-      | "&fs-read-dir"
-      | "get-args"
-      | "&get-args"
-      | "get-env"
-      | "&get-env"
-      | "wait-ms"
-      | "&wait-ms"
-      | "secure-random-bytes"
-      | "&secure-random-bytes"
-      | "&monotonic-time-ms"
-      | "monotonic-time-ms"
-      | "unix-time-ms"
-      | "read-file"
-      | "&read-file"
-      | "write-file"
-      | "read-dir"
-      | "&read-dir"
-      | "try-read-dir"
-  ) {
+  if tags.iter().any(|tag| tag.ref_str() == "wasi") {
     return Some(ApiLayer::WasiHostBoundary);
   }
-  if matches!(
-    definition,
-    "FfiTask"
-      | "FfiTaskOps"
-      | "FfiTaskOpsImpl"
-      | "FfiResponse"
-      | "FfiResponseOps"
-      | "FfiResponseOpsImpl"
-      | "ffi:task"
-      | "ffi:response"
-      | "ffi-task:cancel"
-      | "ffi-task:cancel-with"
-      | "ffi-response:resolve"
-      | "ffi-response:reject"
-      | "&call-dylib-edn"
-      | "&call-dylib-edn-fn"
-      | "&try-call-dylib-edn"
-      | "&try-call-dylib-edn-fn"
-  ) {
+  if tags.iter().any(|tag| tag.ref_str() == "native-ffi") {
     return Some(ApiLayer::NativeFfiBoundary);
   }
-  if matches!(
-    definition,
-    "defmacro"
-      | "quasiquote"
-      | "~"
-      | "~@"
-      | "gensym"
-      | "macroexpand"
-      | "macroexpand-1"
-      | "macroexpand-all"
-      | "quote"
-      | "hint-fn"
-      | "assert-type"
-      | "assert-traits"
-      | "&"
-      | "&call-spread"
-      | "&data-to-code"
-      | "&extract-code-into-edn"
-      | "&cirru-type"
-      | "&cirru-nth"
-      | "&cirru-quote:to-list"
-      | "&cirru-quote:leaf-text"
-      | "is-spreading-mark?"
-      | "&reset-gensym-index!"
-  ) {
-    return Some(ApiLayer::CompileTimeMacro);
-  }
-  if matches!(
-    definition,
-    "add-watch!"
-      | "remove-watch!"
-      | "&try-parse-cirru-edn"
-      | "&try-parse-json"
-      | "parse-cirru"
-      | "try-parse-cirru"
-      | "&try-parse-cirru"
-      | "parse-cirru-list"
-      | "try-parse-cirru-list"
-      | "&try-parse-cirru-list"
-      | "unsafe-coerce"
-      | "try"
-      | "eval"
-      | "&type-of"
-      | "struct-match"
-      | "&inspect-type"
-      | "&get-def-doc"
-      | "&get-def-schema"
-      | "&enum:validate"
-      | "register-calcit-builtin-impls"
-      | "list?"
-      | "map?"
-      | "set?"
-      | "number?"
-      | "string?"
-      | "bool?"
-      | "tag?"
-      | "symbol?"
-      | "nil?"
-      | "non-nil?"
-      | "enum?"
-      | "&struct?"
-      | "fn?"
-      | "buffer?"
-      | "buf-list?"
-      | "ref?"
-      | "struct-def?"
-      | "enum-def?"
-      | "&struct:try-to-map"
-      | "try-struct->map"
-      | "&list?"
-      | "cirru-quote?"
-      | "::"
-      | "&turn-tag"
-      | "to-tag"
-      | "turn-symbol"
-      | "&struct:from-map"
-      | "&struct:extend-as"
-      | "%{}"
-      | "&%{}"
-      | "?{}"
-  ) {
+  if tags.iter().any(|tag| tag.ref_str() == "dynamic") {
     return Some(ApiLayer::DynamicBoundary);
   }
+  if tags.iter().any(|tag| tag.ref_str() == "macro") {
+    return Some(ApiLayer::CompileTimeMacro);
+  }
   None
+}
+
+static CORE_METADATA_INDEX: LazyLock<CoreMetadataIndex> = LazyLock::new(|| {
+  let mut layers = HashMap::new();
+  let mut type_ref_layers = HashMap::new();
+  let mut forbidden_static_core = HashSet::new();
+
+  if let Ok(snapshot) = crate::core_snapshot()
+    && let Some(core_file) = snapshot.files.get(calcit::CORE_NS)
+  {
+    for (def_name, entry) in &core_file.defs {
+      let layer = layer_from_core_tags(&entry.tags);
+      if let Some(layer) = layer {
+        let name: Arc<str> = Arc::from(def_name.as_str());
+        layers.insert(name.clone(), layer);
+        if matches!(
+          layer,
+          ApiLayer::JsFfiBoundary | ApiLayer::WasiHostBoundary | ApiLayer::NativeFfiBoundary
+        ) && entry.tags.iter().any(|tag| matches!(tag.ref_str(), "data" | "trait"))
+        {
+          type_ref_layers.insert(name, layer);
+        }
+      }
+      let is_forbidden = entry.tags.iter().any(|tag| tag.ref_str() == "non-static-core")
+        || (layer == Some(ApiLayer::DynamicBoundary) && def_name.as_str() != "&%{}");
+      if is_forbidden {
+        forbidden_static_core.insert(Arc::from(def_name.as_str()));
+      }
+    }
+  }
+
+  CoreMetadataIndex {
+    layers,
+    type_ref_layers,
+    forbidden_static_core,
+  }
+});
+
+fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
+  if is_js_syntax_procs(definition) {
+    return Some(ApiLayer::JsFfiBoundary);
+  }
+  if let Some(&layer) = CORE_METADATA_INDEX.layers.get(definition) {
+    return Some(layer);
+  }
+  // Builtin syntax forms, registered native dylib hooks, and retired/alias names
+  // that do not have a CodeEntry in `calcit-core.cirru`.
+  match definition {
+    "js-cast" | "try-js-cast" | "option->js-nullish" => Some(ApiLayer::JsFfiBoundary),
+    "defwasm-import" | "defwasm-export" | "&monotonic-time-ms" => Some(ApiLayer::WasiHostBoundary),
+    "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn" => Some(ApiLayer::NativeFfiBoundary),
+    "assert-traits" => Some(ApiLayer::CompileTimeMacro),
+    "buf-list?" => Some(ApiLayer::DynamicBoundary),
+    _ => None,
+  }
 }
 
 fn is_weak_type_token(name: &str) -> bool {
@@ -335,32 +221,12 @@ fn cirru_root_head(code: &Cirru) -> Option<&str> {
 
 fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
   match name {
-    "JsObject"
-    | "JsNullish"
-    | "JsString"
-    | "JsStringOps"
-    | "JsCallable"
-    | "JsValue"
-    | "calcit.core/JsString"
-    | "calcit.core/JsStringOps"
-    | "calcit.core/JsCallable"
-    | "calcit.core/JsValue" => Some(ApiLayer::JsFfiBoundary),
-    "ReadableByteStream"
-    | "calcit.core/ReadableByteStream"
-    | "FsPath"
-    | "calcit.core/FsPath"
-    | "FsPathOps"
-    | "calcit.core/FsPathOps" => Some(ApiLayer::WasiHostBoundary),
-    "FfiResource"
-    | "FfiTask"
-    | "FfiResponse"
-    | "FfiTaskOps"
-    | "FfiResponseOps"
-    | "calcit.core/FfiTask"
-    | "calcit.core/FfiResponse"
-    | "calcit.core/FfiTaskOps"
-    | "calcit.core/FfiResponseOps" => Some(ApiLayer::NativeFfiBoundary),
-    _ => None,
+    "JsObject" | "JsNullish" => Some(ApiLayer::JsFfiBoundary),
+    "FfiResource" => Some(ApiLayer::NativeFfiBoundary),
+    _ => {
+      let bare = name.strip_prefix("calcit.core/").unwrap_or(name);
+      CORE_METADATA_INDEX.type_ref_layers.get(bare).copied()
+    }
   }
 }
 
@@ -875,74 +741,7 @@ fn static_core_error(message: String, call_stack: &CallStackList, location: Opti
 }
 
 fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
-  matches!(
-    name,
-    // Runtime reflection & inspection
-    "&type-of"
-      | "struct-match"
-      | "&inspect-type"
-      | "&get-def-doc"
-      | "&get-def-schema"
-      | "&enum:validate"
-      | "register-calcit-builtin-impls"
-      | "list?"
-      | "map?"
-      | "set?"
-      | "number?"
-      | "string?"
-      | "bool?"
-      | "tag?"
-      | "symbol?"
-      | "nil?"
-      | "non-nil?"
-      | "enum?"
-      | "&struct?"
-      | "fn?"
-      | "buffer?"
-      | "buf-list?"
-      | "ref?"
-      | "struct-def?"
-      | "enum-def?"
-      | "&struct:try-to-map"
-      | "try-struct->map"
-      | "&list?"
-      | "cirru-quote?"
-      | "&cirru-type"
-      | "&cirru-nth"
-      | "&cirru-quote:to-list"
-      | "&cirru-quote:leaf-text"
-      | "&data-to-code"
-      | "&extract-code-into-edn"
-      | "&reset-gensym-index!"
-      | "::"
-      | "%{}"
-      | "?{}"
-      | "add-watch!"
-      | "remove-watch!"
-      | "&turn-tag"
-      | "to-tag"
-      | "turn-symbol"
-      // Open Dynamic parsers / decoders (prefer closed DataShapeGraph or EdnValue/JsonValue)
-      | "&try-parse-cirru-edn"
-      | "&try-parse-json"
-      | "parse-cirru"
-      | "try-parse-cirru"
-      | "&try-parse-cirru"
-      | "parse-cirru-list"
-      | "try-parse-cirru-list"
-      | "&try-parse-cirru-list"
-      | "data-definition-clause?"
-      | "data-definition-clauses"
-      | "data-definition-form"
-      | "data-definition-malformed-nesting?"
-      | "data-definition-where-form?"
-      // Host-divergent / legacy throwing runtime APIs
-      | "&get-os"
-      | "&get-calcit-backend"
-      | "format-cirru"
-      | "format-cirru-one-liner"
-      | "format-to-cirru"
-  )
+  CORE_METADATA_INDEX.forbidden_static_core.contains(name) || name == "buf-list?"
 }
 
 fn is_runtime_type_predicate_proc(proc: &CalcitProc) -> bool {
@@ -4235,5 +4034,42 @@ mod tests {
     assert_eq!(unhinted_advisories[0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
 
     program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn core_metadata_index_reads_layers_and_forbidden_tags_from_core_snapshot() {
+    // Boundary layers derived directly from `calcit-core.cirru` CodeEntry tags.
+    assert_eq!(core_builtin_layer("js-object"), Some(ApiLayer::JsFfiBoundary));
+    assert_eq!(core_builtin_layer("JsString"), Some(ApiLayer::JsFfiBoundary));
+    assert_eq!(core_builtin_layer("fs:path"), Some(ApiLayer::WasiHostBoundary));
+    assert_eq!(core_builtin_layer("FsPath"), Some(ApiLayer::WasiHostBoundary));
+    assert_eq!(core_builtin_layer("ffi:task"), Some(ApiLayer::NativeFfiBoundary));
+    assert_eq!(core_builtin_layer("FfiResponse"), Some(ApiLayer::NativeFfiBoundary));
+    assert_eq!(core_builtin_layer("defmacro"), Some(ApiLayer::CompileTimeMacro));
+    assert_eq!(core_builtin_layer("&cirru-type"), Some(ApiLayer::CompileTimeMacro));
+    assert_eq!(core_builtin_layer("%{}"), Some(ApiLayer::DynamicBoundary));
+    assert_eq!(core_builtin_layer("list?"), Some(ApiLayer::DynamicBoundary));
+    assert_eq!(core_builtin_layer("map"), None);
+
+    // Type-ref layers only include data/trait core types, not ordinary functions.
+    assert_eq!(classify_type_ref_name("JsString"), Some(ApiLayer::JsFfiBoundary));
+    assert_eq!(classify_type_ref_name("calcit.core/JsStringOps"), Some(ApiLayer::JsFfiBoundary));
+    assert_eq!(classify_type_ref_name("FsPath"), Some(ApiLayer::WasiHostBoundary));
+    assert_eq!(
+      classify_type_ref_name("calcit.core/ReadableByteStream"),
+      Some(ApiLayer::WasiHostBoundary)
+    );
+    assert_eq!(classify_type_ref_name("FfiTaskOps"), Some(ApiLayer::NativeFfiBoundary));
+    assert_eq!(classify_type_ref_name("read-file"), None);
+
+    // Forbidden reflection/open/host-divergent names derived from `:dynamic` and `:non-static-core` tags.
+    assert!(is_forbidden_core_reflection_or_open_name("list?"));
+    assert!(is_forbidden_core_reflection_or_open_name("%{}"));
+    assert!(is_forbidden_core_reflection_or_open_name("&cirru-type"));
+    assert!(is_forbidden_core_reflection_or_open_name("data-definition-clause?"));
+    assert!(is_forbidden_core_reflection_or_open_name("&get-os"));
+    assert!(is_forbidden_core_reflection_or_open_name("format-cirru"));
+    assert!(!is_forbidden_core_reflection_or_open_name("&%{}"));
+    assert!(!is_forbidden_core_reflection_or_open_name("map"));
   }
 }
