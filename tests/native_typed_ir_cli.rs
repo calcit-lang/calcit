@@ -976,3 +976,94 @@ fn strict_typed_ir_handles_try_catch_spread_codecs_and_escaping_hof_callbacks() 
   );
   assert_eq!(parse_took_f64(&stdout_env, &stderr_env), legacy_val);
 }
+
+#[test]
+fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("calcit.cirru");
+
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'sum-rest $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn sum-rest (base & xs)
+              foldl xs base $ fn (acc x) (&+ acc x)
+          :schema $ quote $ Fn Number (& Number) (-> Number)
+        'compute $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn compute ()
+              let
+                  extras $ [] 2 3 4
+                  spread-sum $ sum-rest 1 & extras
+                  dict $ {} (:a 10)
+                  postfix-v $ if (&= dict.:a 10) 10 0
+                  distinct-none $ if (identical? None None) 0 5
+                  loop-val $ loop
+                      i 1
+                    try
+                      if (&> i 3) i $ recur (&+ i 1)
+                      fn (_e) 0
+                  folded $ (Some 7) .fold
+                    fn () 0
+                    fn (v) (&+ v 1)
+                  empty-check $ if (.empty? (Some 1)) 0 2
+                &+ spread-sum (&+ postfix-v (&+ distinct-none (&+ loop-val (&+ folded empty-check))))
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! () (compute)
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () nil
+          :schema $ quote $ Fn (-> Nil)
+      :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
+        :code $ quote (ns app.main)
+        :schema $ quote Dynamic
+"#,
+  );
+
+  // Expected: spread-sum(10) + postfix-v(10) + distinct-none(5) + loop-val(4) + folded(8) + empty-check(2) = 39
+  let legacy = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot)
+    .output()
+    .expect("run legacy native");
+  assert!(
+    legacy.status.success(),
+    "legacy native failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&legacy.stdout),
+    String::from_utf8_lossy(&legacy.stderr)
+  );
+  let legacy_val = parse_took_f64(&String::from_utf8_lossy(&legacy.stdout), &String::from_utf8_lossy(&legacy.stderr));
+  assert_eq!(legacy_val, 39.0);
+
+  let (ok_flag, stdout_flag, stderr_flag) = run_native_strict_cli(&home, &snapshot, false);
+  assert!(
+    ok_flag,
+    "native --strict-typed-ir failed:\nstdout:\n{stdout_flag}\nstderr:\n{stderr_flag}"
+  );
+  assert_eq!(parse_took_f64(&stdout_flag, &stderr_flag), legacy_val);
+
+  let (ok_env, stdout_env, stderr_env) = run_native_strict_cli(&home, &snapshot, true);
+  assert!(
+    ok_env,
+    "native CALCIT_NATIVE_TYPED_IR=1 failed:\nstdout:\n{stdout_env}\nstderr:\n{stderr_env}"
+  );
+  assert_eq!(parse_took_f64(&stdout_env, &stderr_env), legacy_val);
+}

@@ -4271,7 +4271,7 @@ fn verify_expr_inner(
       callee_def,
       args,
     } => {
-      let inline_try_body = ctx.js_target_mode && callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch";
+      let inline_try_body = callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch";
       let checked_js_conversion = ctx.js_target_mode
         && callee_ns.as_ref() == CORE_NS
         && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")

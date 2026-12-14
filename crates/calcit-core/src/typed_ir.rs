@@ -10954,8 +10954,8 @@ fn specialize_import_hof_callbacks(
       }
       ("option:fold", 3) => {
         if let Some(inner) = extract_option_inner_type(&args[0].ty).or_else(|| extract_option_inner_type(&first_expanded)) {
-          let out = args[1].ty.clone();
-          specialize_callback_expr_arg(raw_args[2], &mut args[2], &[inner], Some(&out), scope, compiled);
+          let out = args[1].ty.resolve_to_fn().map(|sig| sig.return_type.clone());
+          specialize_callback_expr_arg(raw_args[2], &mut args[2], &[inner], out.as_ref(), scope, compiled);
         }
       }
       ("result:map" | "result:and-then", 2) => {
