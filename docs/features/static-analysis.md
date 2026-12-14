@@ -230,7 +230,7 @@ schema 声明 `:features :decode-boundary` 后，`analyze weak-types` 把参数�
 
 ### 写明理由的开放签名 `(:open …)` 与 `:cases`
 
-`Fn` schema 写了 `(:open :reflect)`、`(:open :decode)`、`(:open :host)`，或 `calcit.core` 里由检查器内建规则决定类型的 `(:open :intrinsic)` 时，签名内部的 schema Dynamic 归到 `intentional-open`，不计入 `unresolved`，不产生 `W_SCHEMA_DYNAMIC`，该定义的 coverage 也不因此降为 partial。当函数需要按第 1 个实参（接收者）类型收窄参数与返回值时，可在 `Fn` schema 中声明 `(:cases (Fn …) …)`（对 `calcit.core` 与用户定义同样开放）：调用处优先匹配第一条接收者相符的 case，未匹配或接收者为 `Dynamic` 时回退到外层签名；定义处对所有非 `:open :intrinsic` 的 `defn` 还会按每条 case 绑定形参与泛型，并在 `if` / `cond` 的静态类型谓词（如 `list?`、`string?`、`map?`、`number?`、`nil?`、`(&= (type-of x) :...)` 及其 `not` 组合）上剪除不可达分支，逐条校验函数体与返回值。具体写法见 [类型指南](../type-guidance.md)。
+`Fn` schema 写了 `(:open :reflect)`、`(:open :decode)`、`(:open :host)`，或 `calcit.core` 里由检查器内建规则决定类型的 `(:open :intrinsic)` 时，签名内部的 schema Dynamic 归到 `intentional-open`，不计入 `unresolved`，不产生 `W_SCHEMA_DYNAMIC`，该定义的 coverage 也不因此降为 partial（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_OPEN_CACHE`）。当函数需要按第 1 个实参（接收者）类型收窄参数与返回值时，可在 `Fn` schema 中声明 `(:cases (Fn …) …)`（对 `calcit.core` 与用户定义同样开放）：调用处优先匹配第一条接收者相符的 case，未匹配或接收者为 `Dynamic` 时回退到外层签名；定义处对所有非 `:open :intrinsic` 的 `defn` 还会按每条 case 绑定形参与泛型，并在 `if` / `cond` 的静态类型谓词（如 `list?`、`string?`、`map?`、`number?`、`nil?` 及其 `not` 组合）上剪除不可达分支，逐条校验函数体与返回值。具体写法见 [类型指南](../type-guidance.md)。
 
 For `code-nil`, the report includes raw `nil` and the legacy `;nil` compatibility marker. Nil and Unit are distinct: only structurally proven return positions in a function declared to return `Unit` are classified as `declared-unit`, and those findings are migration debt because the returned value is still Nil. Intermediate nil values remain unresolved. The explicit `&unit` literal is the canonical Unit value and is not nil debt. Under the default strict diagnostics, a statically Nil return for a declared Unit function fails during preprocessing with `E_NIL_FOR_UNIT`. The core release gate runs `analyze weak-types --only code-nil --intent unresolved,declared-unit` and requires no findings.
 
@@ -311,9 +311,13 @@ quiet. A call in between consumes the nil first, so `js/f $ str (.unwrap-or x ni
 still reports, and neither a `:js-ffi` feature nor a `JsNullish` return exempts
 business erasures in local binding initializers or other non-tail expressions.
 
-在严格模式下，除 `E_OPTION_NIL_CHECK`、`E_CONSTANT_TRUTHY_CONDITION` 与 `E_OPTION_ERASED_TO_NIL` 外，条件位置与 `Dynamic` 消费边界还启用三项检查：
+在严格模式下，除 `E_OPTION_NIL_CHECK`、`E_CONSTANT_TRUTHY_CONDITION` 与 `E_OPTION_ERASED_TO_NIL` 外，条件位置、容器哈希、目标 `RefSafe`、`Dynamic` 消费边界与名义声明还启用以下检查：
 
 - **`E_NON_BOOL_CONDITION`**：`if`、`when`、`when-not`、`if-not`、`and`、`or` 的条件必须具有可证明的 `Bool` 类型；`nil`、`Unit`、数字、字符串、`Nullable` 与未收窄的 `Dynamic` 均会被拒绝。
+- **`E_NON_HASHABLE_KEY`**：编译期拒绝将函数/闭包（`Fn`/`AnyFn`）作为 `Map` 键或 `Set` 元素（包括 `{}`、`assoc`、`#{}`、`include` 及 `Map`/`Set` 类型注解）；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
+- **`E_REF_CYCLE_UNSAFE`（按目标作用域执行 `RefSafe` 无环校验）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 下严格校验 `Ref<T>` 负载无环，拒绝嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 及含这些字段的名义类型；默认 Native 与 Browser JS 目标允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`。
+- **`E_LOCAL_NOMINAL_FORBIDDEN`**：禁止在 `defn`/`fn`/`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`；所有名义类型与 `defimpl` 必须在命名空间顶层声明。
+- **`E_REMOVED_ANONYMOUS_ENUM` / `E_REMOVED_OPEN_CACHE` / `E_REMOVED_TAG_ACCESS`**：`0.63.0` 物理移除开放匿名枚举注解（`AnyEnum` / 裸 `Enum` / `:enum` / `:tuple`）、`(:open :cache)` 与 `Map`/动态接收者上的 `.:field` 简写。
 - **`E_WASM_BOUNDARY_DYNAMIC`**：`defwasm-export` 与 `defwasm-import` 的参数、rest 或返回类型声明不得包含 `Dynamic`。
 - **非局部 `Fn ... (-> Dynamic)` 调用返回值（`E_CALL_ARGUMENT_UNPROVEN`）**：除标记了 `(:open :intrinsic)` 的底层定义外，非局部 `Fn ... (-> Dynamic)` 调用返回的开放值在传入任何具体类型参数（包括直接调用与经 `let` 绑定传入，如 `&+`、`not` 或具名 `defn`）时，即使在 `CALCIT_PROOF_AUDIT=0` 下也必须先通过解码、`assert-type` 或类型谓词证明具体类型。
 
@@ -402,7 +406,7 @@ Types are written as compact type expressions: `quote String`, `quote $ List Num
 
 顶层 `def` 的 `:schema` 需要与 initializer 的独立静态类型一致。已知 nominal Struct 不能声明为 Map，Number 不能声明为 String；确定矛盾会在检查和代码生成前报告 `E_SCHEMA_DEF_MISMATCH`，定位到定义的 initializer。修正声明或实际数据转换后再使用类型导向的方法，不用 `assert-type` 或 `unsafe-coerce` 掩盖矛盾。
 
-例如 `def initial-state $ LoginState :username | :password |` 的 schema 应是完整名义类型 `'app.comp.login/LoginState`，不是 `Map<Tag,String>`。`impl-traits` 为 EnumDef 附加方法后仍返回 EnumDef，不是 Impl；Impl 是 `defimpl` 产生的实现记录。
+例如 `def initial-state $ LoginState :username | :password |` 的 schema 应是完整名义类型 `'app.comp.login/LoginState`，不是 `Map<Tag,String>`。顶层 `defenum` 带 `(:impls ...)` 仍返回 `EnumDef`，不是 `Impl`；`Impl` 是顶层 `defimpl` 产生的实现记录。
 
 显式 Dynamic 保存和暂时缺少静态证据仍沿用既有边界政策；这项检查不把缺证据当作确定矛盾，也不会为了推断而执行 initializer。`query type` 从 schema 发现的方法是声明信息，不能替代实现检查。本规则只覆盖不可变 `def`，不等同于 Ref 后续写入的证明。
 
@@ -411,7 +415,7 @@ Types are written as compact type expressions: `quote String`, `quote $ List Num
 Function parameters should be annotated with function schema:
 
 - top-level `defn` / `defmacro`: prefer `:schema`
-- local `fn`: use `hint-fn` with `:args` / `:rest`
+- local `fn`: use `hint-fn` with compact `Fn` signature（也支持直接展开 `deftype` 定义的函数类型别名，例如 `deftype Handler $ Fn Number (-> String)` 后在局部 `fn` 中写 `hint-fn Handler`）
 
 For namespace-level definitions, `:schema` is stored on the definition entry and is typically edited with `calcit edit schema`, rather than written inline in the function body.
 
@@ -419,7 +423,7 @@ For namespace-level definitions, `:schema` is stored on the definition entry and
 
 The preprocessor propagates a named function's schema into its parameter bindings. This means field access, method dispatch, generic return inference, and return checks inside the body use the declared types instead of falling back to `:dynamic`. A `:rest` schema is preserved as a variadic element type both for calls and when the function is passed as a higher-order callback; every concrete rest argument is checked against that element type. Known collection receivers can also recover contracts hidden by a polymorphic compatibility facade: `filter`, `any?`, and `every?` require `T -> Bool` for List and Set, while `each` constrains the callback input to `T` and allows any return type. `map` requires `T -> U` for List and Set, and a Set receiver specializes to `&set:map`. A homogeneous tuple such as `Tuple Number Number Number` (or a named alias like `Vec3`) keeps its length through `map`, `.map` and `map-indexed`: the result is a tuple of the same size whose slots are the callback's `U`, so `map v $ fn (x) (&* x k)` returns `Tuple Number Number Number` rather than `List Number`. `zip-with xs ys f` requires `A, B -> U`; two homogeneous tuples of the same length give a tuple of that length (vector addition is `zip-with a b &+`), and any other pair of inputs gives `List U`. Length-changing operations (`filter`, `concat`, …) and heterogeneous tuples still return a List. `foldl` and `reduce` recover accumulator `U` from the initial value and require `U, T -> U`; a native `foldl` result preserves that initial accumulator type only when the reducer has a concrete compatible `Fn` signature, while `DynFn` leaves the result `Dynamic`. `apply` similarly recovers a concrete or generic callable return only when a non-Dynamic homogeneous `List<T>` member satisfies every fixed/rest callable input and the spread cardinality proves the callable arity; heterogeneous-position callables, unknown-length fixed calls, unknown functions, and trait-bounded generics deliberately keep the compatibility result `Dynamic`. Two-argument `sort` and `&list:sort` preserve `List<T>` and require a `T, T -> Number` comparator. The function form of `&list:sort-by` requires a `T -> K` selector, while its Tag field-selector compatibility path remains open. `interleave` requires both inputs and its result to share one `List<T>` member type; callers must normalize heterogeneous inputs or opt into `List<Dynamic>` explicitly at a reviewed boundary. One-argument natural sorting is unchanged. For Map, `map` and `filter` callbacks receive each entry as `Tuple K V`; a Map mapper returns a `Tuple K2 V2` (a two-element `[]` literal is enough evidence) and the result is `Map K2 V2` when both slot types are known, otherwise `Map Dynamic Dynamic` (#2561). Syntax-typed macro collections remain on their phase-aware open contracts, including sort specialization. Native proc typed-rest validation follows the runtime contract: `&map:dissoc` validates every key against the receiver's `K`, while `&list:concat` and `&merge` require every remaining collection to preserve the first collection's member types. By contrast, `[]` and `#{}` use `Variadic<T>` only as common-member inference evidence and intentionally fall back to `Dynamic` for heterogeneous literals.
 
-`if` 分支合流不会把具体值 `T` 隐式提升为名义 `Option<T>`：当一侧分支返回具体值、另一侧返回 `Option<T>` 时，合流无共同类型并触发 `E_BRANCH_TYPE_MISMATCH`，须显式将具体分支写为 `Option :some value` 或统一返回同一 `Option<T>`。而无 `else` 或返回 `nil` 的分支推断为内部 `T?`（`Nil` 合流），用于算术、调用或返回时会报告 `E_IMPLICIT_NIL_BRANCH`；自定义泛型 `defenum` / `defstruct` 的不同变体分支（含未填槽位 `Never`）则会按槽位统一归并，无需对 `Option`/`Result` 特判。
+`if` 分支合流不会把具体值 `T` 隐式提升为名义 `Option<T>`：当一侧分支返回具体值、另一侧返回 `Option<T>` 时，合流无共同类型并触发 `E_BRANCH_TYPE_MISMATCH`，须显式将具体分支写为 `Option :some value` 或统一返回同一 `Option<T>`。当 `match` 或 `if` 的不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>`（或 `None`）且成员同属目标 `defunion` 时，编译器会自动统一为 `Option<Union>`。而无 `else` 或返回 `nil` 的分支推断为内部 `T?`（`Nil` 合流），用于算术、调用或返回时会报告 `E_IMPLICIT_NIL_BRANCH`；自定义泛型 `defenum` / `defstruct` 的不同变体分支（含未填槽位 `Never`）则会按槽位统一归并，无需对 `Option`/`Result` 特判。
 
 ### 展开参数的集合边界
 

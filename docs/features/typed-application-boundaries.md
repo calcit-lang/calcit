@@ -64,7 +64,7 @@ let
 
 `hint-fn` 在函数体内声明合同，不是返回函数的包装器。实际证明来自匹配，
 不是返回声明；后续使用受检的返回值，不把原来的 Dynamic 变量当作已转换。
-宏自身不需要额外的外层 `struct?` 才能通过完整 strict，但旧代码的外层守卫可能定义不同错误行为，不能机械删除。
+宏自身不需要额外的外层守卫即可通过完整 strict；`struct?` 已在 `0.62.0` 移除（报 `E_REMOVED_CORE_FUNCTION`），在 Native `(:open :decode)` FFI 边界需要非抛错提取 wire Struct 字段时改用 `try-struct->map`。
 字段精度依赖已知 StructDef；运行时计算的 prototype 不自动提供静态字段合同。
 
 ## Ref decode 与原 alias
@@ -103,7 +103,7 @@ Map/List 形状变具体。需要在开放输入处 decode 或通过真实的运
 成员 key 的业务选择、patch 提交策略和历史数据 normalization 不能从字段类型自动派生。
 空 trait 仅证明 nominal capability，不证明 Dynamic payload 的形状。
 
-需要公共行为时，先用现有 `deftrait`、`defimpl`、`impl-traits` 及显式 schema/`:where`
+需要公共行为时，先用顶层 `deftrait`、`defimpl`、`(:impls ...)` 及显式 schema/`:where`
 约束连接手写实现；复用一个受检边界函数，业务函数只接收它的具体返回类型。
 后续自动派生只能生成字段约束可确定性证明的实现，并保留定义来源、冲突和失败位置；
 不能自动授权 FFI、补 unsafe、选择默认值或跳过 decoder。

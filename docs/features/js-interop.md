@@ -97,7 +97,7 @@ defn canvas-width (el)
 
 ## 3. npm ESM 导入、Node `Buffer` 与 `JsString`
 
-- **ESM 导入**：在 `:ns` 中写 `"|nanoid" :refer $ nanoid` 或 `"|dayjs" :default dayjs`。
+- **ESM 导入**：在 `:ns` 中写 `"|nanoid" :refer $ nanoid` 或 `"|dayjs" :default dayjs`。其中 `:refer` 列表中的符号直接对应外部 JS 模块的**精确导出名**（不作 kebab-case 改写，区分大小写）；用 `:default` 或 `:refer` 导入的裸 JS 函数在 Typed Core JS 中默认视为不透明 `JsObject`，调用前需通过 `js-cast` / `try-js-cast` 声明闭合 `Fn` 签名（见下文）。
 - **Node `Buffer` 受检 UTF-8 解码**：`js-cast` 拒绝 `Uint8Array`（含 Node `Buffer`），以保持 Calcit `Buffer` 与外部宿主对象隔离。在 `:js-ffi` 适配器中用 `try-decode-map-as ... Buffer` 校验并隔离为独立 `Buffer` 后，再调用 `.to-utf8`（非法字节返回 `Result :err` 而非静默替换）：
 
 ```cirru.no-check
@@ -165,7 +165,7 @@ defn call-hud! (raw-hud)
 ```
 
 - **任意未知 JS 值的非抛错受检收窄（`JsValue` / `js-value:*`）**：
-  - 当 `:js-ffi` 适配函数读取未知类型的宿主返回值或属性（例如 `Reflect.get`、`postMessage` 事件 `data`、配置项字段）时，使用不透明边界类型 `JsValue` 及其非抛错收窄函数替代 `string?` / `number?` / `bool?` / `type-of` 动态谓词，实现零 `Dynamic` 与零 `W_RUNTIME_TYPE_PREDICATE`：
+  - 当 `:js-ffi` 适配函数读取未知类型的宿主返回值或属性（例如 `Reflect.get`、`postMessage` 事件 `data`、配置项字段）时，使用不透明边界类型 `JsValue` 及其非抛错收窄函数替代 `string?` / `number?` / `bool?` 动态谓词（旧 `type-of` 已在 `0.62.0` 物理移除），实现零 `Dynamic` 与零 `W_RUNTIME_TYPE_PREDICATE`：
     - `js-value:from`：`Fn T (-> JsValue) (:generics T) (:features :js-ffi)`，将宿主边界值封装为 `JsValue`（`:ffi :js` 与 `defexternal` 签名也可直接声明 `JsValue` 参数或返回值）。
     - `js-value:nullish?`：`Fn JsValue (-> Bool) (:features :js-ffi)`，当值为 `null` 或 `undefined` 时返回 `true`。
     - `js-value:as-string`：`Fn JsValue (-> (Option String)) (:features :js-ffi)`，`typeof v === "string"` 时返回 `Some`。
@@ -268,9 +268,10 @@ defn poll-once (url)
 
 `calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`，`--typed-ir` 保留为兼容无操作开关）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
 
-1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
-2. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
-3. **封闭存在类型 `Any` 承接应用内异构槽位**：当组件缓存、命令载荷或插件上下文需要在不引入 `Dynamic` 的前提下存放多种闭合 Calcit 类型时，使用 `any:box` 装箱并通过 `any:downcast` 非抛错还原为 `Option<T>`：
+1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
+2. **全局对象安全限定与局部变量防遮蔽**：Typed Core JS 将所有 `js/<global>`（如 `js/Math`、`js/Error`、`js/Promise`、`js/window`）统一生成为 `globalThis.<global>` 访问，并自动回避局部变量命名遮蔽 JS 运行时内建全局对象，防止用户参数名（如 `Error`、`Object`、`Symbol`、`Math` 等）破坏生成的运行期检查与宿主调用。
+3. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
+4. **封闭存在类型 `Any` 承接应用内异构槽位**：当组件缓存、命令载荷或插件上下文需要在不引入 `Dynamic` 的前提下存放多种闭合 Calcit 类型时，使用 `any:box` 装箱并通过 `any:downcast` 非抛错还原为 `Option<T>`：
 
 ```cirru
 let
