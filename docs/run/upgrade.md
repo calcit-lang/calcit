@@ -32,7 +32,7 @@ related:
   - Typed Core JS 成为默认 JS 代码生成管线；补齐 npm 默认导出函数的 `js-cast` / `try-js-cast` 调用合同、`try-js` / `js-value:as-*` 受检 JS FFI 边界，以及 Native `(:open :decode)` 边界（`try-struct->map`、`&try-call-dylib-edn` / `&try-call-dylib-edn-fn`）。
   - 统一 `try-decode-map-as` / `decode-map-as` 对 `Option` 位置 `nil` 的解码语义与 `try-parse-cirru-edn-as` 的名义 Struct 校验，并修复嵌套未限定类型名解析与 JS 联合键解码。
 - **Perceus RC 成为 `calcit wasm` / `calcit wasi` 唯一后端，物理移除旧版 `emit_wasm`**：
-  - Perceus RC 线性内存后端完成 `calcit-core.cirru` `:tests` 100% 对齐，物理移除旧版 `emit_wasm` 半空间拷贝后端、`--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关及对应旧 Rust API（`--perceus` 保留为兼容别名）。
+  - Perceus RC 线性内存后端完成当前 WASM 测试集全部未排除项的 `calcit-core.cirru` `:tests` 对齐（不含 `scripts/core-tests-exclusions.cirru` 中记录的宿主相关与已知排除项），物理移除旧版 `emit_wasm` 半空间拷贝后端、`--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关及对应旧 Rust API（`--perceus` 保留为兼容别名）。
   - 支持 WASI 流式 HTTP；统一并去重 Perceus 表达式类型推导与 `TypedIR` 类型表，细化 `Never`-slot 传播与类型归约。
 - **物理移除 7 个已弃用开放解析与动态反射 API**：
   - 预处理直接拒绝 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）、`type-of`、`struct?`、`turn-tag`（报 `E_REMOVED_CORE_FUNCTION` 并提示迁移目标），统一改用封闭 `json:parse` / `edn:parse`、`try-parse-cirru-edn-as`、名义 `match`、`any:downcast` 与 `to-tag`。具体迁移命令见下方 `0.62.0-rc.1` 小节。
