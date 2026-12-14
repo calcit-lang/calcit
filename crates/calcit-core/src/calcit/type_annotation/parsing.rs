@@ -213,6 +213,9 @@ impl CalcitTypeAnnotation {
           generics.as_slice(),
         ));
       }
+      if let Some(signature) = Self::resolve_fn_type_alias_from_hint_payload(item, generics.as_slice(), true) {
+        return Some(signature.return_type.clone());
+      }
     }
     None
   }
@@ -227,6 +230,11 @@ impl CalcitTypeAnnotation {
         && let Some(vars) = Self::parse_generics_list(value)
       {
         return Some(vars);
+      }
+      if let Some(signature) = Self::resolve_fn_type_alias_from_hint_payload(item, &[], true)
+        && !signature.generics.is_empty()
+      {
+        return Some(signature.generics.as_ref().clone());
       }
     }
     None
@@ -245,6 +253,9 @@ impl CalcitTypeAnnotation {
           type_expr,
           generics.as_slice(),
         ));
+      }
+      if let Some(signature) = Self::resolve_fn_type_alias_from_hint_payload(item, generics.as_slice(), true) {
+        return signature.rest_type.clone();
       }
     }
     None
@@ -510,6 +521,9 @@ impl CalcitTypeAnnotation {
         let bounds = Self::parse_where_bounds_form(where_form, generics.as_slice(), true);
         return if bounds.is_empty() { None } else { Some(bounds) };
       }
+      if let Some(signature) = Self::resolve_fn_type_alias_from_hint_payload(item, generics.as_slice(), true) {
+        return (!signature.where_bounds.is_empty()).then(|| signature.where_bounds.as_ref().clone());
+      }
     }
     None
   }
@@ -601,13 +615,88 @@ impl CalcitTypeAnnotation {
   /// Return whether a `hint-fn` schema marks the surrounding function as async.
   /// This is the checked invocation contract shared with JavaScript lowering.
   pub fn hint_form_marks_async(form: &Calcit) -> bool {
+    if let Some(signature) = Self::checked_hint_signature(form) {
+      return signature.is_async_invocation();
+    }
     let Some(items) = Self::get_surrounding_hint_fn_items(form) else {
       return false;
     };
-    items
-      .get(1)
-      .and_then(|item| Self::extract_schema_value_single(item, "async"))
-      .is_some_and(|value| !matches!(value, Calcit::Nil | Calcit::Unit | Calcit::Bool(false)))
+    let Some(payload) = items.get(1) else {
+      return false;
+    };
+    if let Some(value) = Self::extract_schema_value_single(payload, "async") {
+      return !matches!(value, Calcit::Nil | Calcit::Unit | Calcit::Bool(false));
+    }
+    Self::resolve_fn_type_alias_from_hint_payload(payload, &[], true).is_some_and(|sig| sig.is_async_invocation())
+  }
+
+  fn infer_hint_payload_namespace(form: &Calcit) -> Option<Arc<str>> {
+    match form {
+      Calcit::Symbol { info, .. } => Some(info.at_ns.clone()),
+      Calcit::List(items) => {
+        let is_quote = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+          || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "quote");
+        if items.len() == 2 && is_quote {
+          items.get(1).and_then(Self::infer_hint_payload_namespace)
+        } else {
+          items.first().and_then(Self::infer_hint_payload_namespace)
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Resolve a `hint-fn` payload that names a `deftype` function-type alias
+  /// (same-namespace, `:refer`/`:as` imported, qualified `ns/Alias`, or
+  /// parameterized `(Alias Arg...)`) to its underlying `CalcitFnTypeAnnotation`.
+  pub(super) fn resolve_fn_type_alias_from_hint_payload(
+    form: &Calcit,
+    generics: &[Arc<str>],
+    strict_named_refs: bool,
+  ) -> Option<Arc<CalcitFnTypeAnnotation>> {
+    let parsed = match form {
+      Calcit::Symbol { .. } | Calcit::Import(_) => Self::parse_type_annotation_form_inner(form, generics, strict_named_refs),
+      Calcit::List(items) if !items.is_empty() => {
+        let head = items.first()?;
+        if Self::is_schema_map_literal_head(head) {
+          return None;
+        }
+        if let Some(Ok(canonical)) = crate::calcit::type_expr::desugar_bare_form(form) {
+          Self::parse_type_annotation_form_inner(&canonical, generics, strict_named_refs)
+        } else {
+          Self::parse_type_annotation_form_inner(form, generics, strict_named_refs)
+        }
+      }
+      _ => return None,
+    };
+
+    if !matches!(parsed.as_ref(), Self::TypeRef(_, _)) {
+      return None;
+    }
+
+    let declaring_ns = Self::infer_hint_payload_namespace(form).or_else(current_type_annotation_namespace);
+    let qualified = match declaring_ns.as_deref() {
+      Some(ns) => super::type_refs::qualify_namespace_type_refs(parsed, ns),
+      None => parsed,
+    };
+    let expanded = qualified.resolve_non_constructor_type_alias()?;
+    match expanded.as_ref() {
+      Self::Fn(sig) => Some(sig.clone()),
+      _ => None,
+    }
+  }
+
+  fn fn_alias_declares_field(sig: &CalcitFnTypeAnnotation, field: &str) -> bool {
+    match field {
+      "args" | "return" => true,
+      "generics" => !sig.generics.is_empty(),
+      "where" => !sig.where_bounds.is_empty(),
+      "rest" => sig.rest_type.is_some(),
+      "kind" => matches!(sig.fn_kind, SchemaKind::Macro),
+      "features" => !sig.features.is_empty(),
+      "async" => sig.is_async_invocation(),
+      _ => false,
+    }
   }
 
   /// Return whether a source or preprocessed function definition carries an async hint.
@@ -630,6 +719,9 @@ impl CalcitTypeAnnotation {
   ) -> Option<Arc<CalcitTypeAnnotation>> {
     let fields = Self::collect_fn_schema_fields(form);
     if !fields.has_any {
+      if let Some(sig) = Self::resolve_fn_type_alias_from_hint_payload(form, generics, strict_named_refs) {
+        return Some(Arc::new(CalcitTypeAnnotation::Fn(sig)));
+      }
       return Self::infer_malformed_fn_schema(form, generics, strict_named_refs);
     }
 
@@ -706,19 +798,20 @@ impl CalcitTypeAnnotation {
   /// Retained defaults are not declarations of fields absent from the source.
   pub(super) fn checked_hint_signature_field(form: &Calcit, field: &str) -> Option<Arc<CalcitFnTypeAnnotation>> {
     let signature = Self::checked_hint_signature(form)?;
-    let items = Self::get_surrounding_hint_fn_items(form)?;
-    items
-      .iter()
-      .skip(1)
-      .find_map(|schema| Self::extract_schema_value_single(schema, field))?;
+    if !Self::surrounding_fn_hint_declares(form, field) {
+      return None;
+    }
     Some(signature)
   }
 
   pub(crate) fn surrounding_fn_hint_declares(source: &Calcit, field: &str) -> bool {
-    Self::get_surrounding_hint_fn_items(source)
-      .and_then(|items| items.get(1))
-      .and_then(|schema| Self::extract_schema_value_single(schema, field))
-      .is_some()
+    let Some(schema) = Self::get_surrounding_hint_fn_items(source).and_then(|items| items.get(1)) else {
+      return false;
+    };
+    if Self::extract_schema_value_single(schema, field).is_some() {
+      return true;
+    }
+    Self::resolve_fn_type_alias_from_hint_payload(schema, &[], true).is_some_and(|sig| Self::fn_alias_declares_field(&sig, field))
   }
 
   /// A partial body hint cannot erase fields declared by its owning definition.
@@ -874,6 +967,12 @@ impl CalcitTypeAnnotation {
     for item in items.iter().skip(1) {
       if let Some(args_form) = Self::extract_schema_value_single(item, "args") {
         let types = Self::parse_schema_args_types(args_form, params.len(), generics.as_slice());
+        return Some(types);
+      }
+      if let Some(signature) = Self::resolve_fn_type_alias_from_hint_payload(item, generics.as_slice(), true) {
+        let mut types = signature.arg_types.clone();
+        types.truncate(params.len());
+        types.resize(params.len(), DYNAMIC_TYPE.clone());
         return Some(types);
       }
     }

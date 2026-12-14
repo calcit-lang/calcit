@@ -41,11 +41,20 @@
           :code $ quote $ defunion CssValue String Number
           :examples $ []
           :schema $ quote UnionDef
-          :tests $ [] $ %{} 'TestEntry (:name |bare-assertion-accepts-members)
-            :code $ quote $ do
-              assert= |auto $ assert-type |auto test-union.main/CssValue
-              assert= 12 $ assert-type 12 CssValue
-            :tags $ #{} :union :unit
+          :tests $ []
+            %{} 'TestEntry (:name |bare-assertion-accepts-members)
+              :code $ quote $ do
+                assert= |auto $ assert-type |auto test-union.main/CssValue
+                assert= 12 $ assert-type 12 CssValue
+              :tags $ #{} :union :unit
+            %{} 'TestEntry (:name |option-union-branch-unification)
+              :code $ quote $ let
+                  pick $ fn (flag)
+                    hint-fn $ Fn Bool $ -> (Option CssValue)
+                    if flag (Some |auto) (Some 12)
+                assert= (Some |auto) (pick true)
+                assert= (Some 12) (pick false)
+              :tags $ #{} :union :unit
         'Geo $ %{} 'CodeEntry (:doc "|Members told apart by their definitions.")
           :code $ quote $ defunion Geo Point Shape String
           :examples $ []

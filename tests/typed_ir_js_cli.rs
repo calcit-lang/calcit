@@ -3595,3 +3595,281 @@ fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() 
     "expected the depth-limit diagnostic, not a plain TypeRef rejection: {text}"
   );
 }
+
+#[test]
+fn typed_ir_js_cli_hint_fn_expands_deftype_fn_aliases_and_rejects_non_fn_aliases() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |hint-fn-alias-demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.schema $ %{} 'FileEntry
+      :defs $ {}
+        'EventHandler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype EventHandler $ Fn String (-> Number)
+          :examples $ []
+          :schema nil
+        'ReferredHandler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype ReferredHandler $ Fn Number (-> Number)
+          :examples $ []
+          :schema nil
+        'Mapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Mapper (:generics T) $ Fn T (-> T)
+          :examples $ []
+          :schema nil
+        'NonFnAlias $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NonFnAlias Number
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.schema
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'LocalHandler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype LocalHandler $ Fn Number (-> Number)
+          :examples $ []
+          :schema nil
+        'run-local $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-local (n)
+            hint-fn LocalHandler
+            &+ n 1
+          :examples $ []
+          :schema nil
+        'run-qualified $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-qualified (s)
+            hint-fn demo.schema/EventHandler
+            count s
+          :examples $ []
+          :schema nil
+        'run-as-alias $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-as-alias (s)
+            hint-fn schema/EventHandler
+            &+ (count s) 10
+          :examples $ []
+          :schema nil
+        'run-referred $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-referred (n)
+            hint-fn ReferredHandler
+            &* n 2
+          :examples $ []
+          :schema nil
+        'run-parameterized $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-parameterized (n)
+            hint-fn $ schema/Mapper Number
+            &+ n 5
+          :examples $ []
+          :schema nil
+        'run-lambda $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-lambda ()
+            let
+                f $ fn (s)
+                  hint-fn demo.schema/EventHandler
+                  count s
+              f |hello
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &+ (run-local 1)
+              &+ (run-qualified |ab)
+                &+ (run-as-alias |abc)
+                  &+ (run-referred 4)
+                    &+ (run-parameterized 3) (run-lambda)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+          :require
+            demo.schema :as schema
+            demo.schema :refer $ ReferredHandler
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation with deftype fn aliases failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './demo.main.mjs';
+// (1+1) + 2 + (3+10) + (4*2) + (3+5) + 5 = 2 + 2 + 13 + 8 + 8 + 5 = 38
+assert.equal(main_$x_(), 38);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed:\n{}",
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  // Non-function deftype alias inside a lambda must still fail with E_HINT_FN_SHAPE.
+  let invalid = snapshot.replacen("hint-fn demo.schema/EventHandler", "hint-fn demo.schema/NonFnAlias", 2);
+  let invalid = invalid.replacen("hint-fn demo.schema/NonFnAlias", "hint-fn demo.schema/EventHandler", 1);
+  assert_ne!(invalid, snapshot);
+  fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
+  let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-invalid"));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&invalid_output.stdout),
+    String::from_utf8_lossy(&invalid_output.stderr)
+  );
+  assert!(!invalid_output.status.success(), "non-fn deftype alias in hint-fn must fail");
+  assert!(
+    text.contains("E_HINT_FN_SHAPE"),
+    "expected E_HINT_FN_SHAPE for non-fn deftype alias, got:\n{text}"
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_unifies_match_and_if_arms_for_option_result_list_struct_of_union() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |option-union-match-demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'CoordKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion CoordKey Tag String Number
+          :examples $ []
+          :schema $ quote UnionDef
+        'RawCoord $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum RawCoord (:tag String) (:str String) (:num Number) (:none)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:generics T) (:value T)
+          :examples $ []
+          :schema $ quote StructDef
+        'parse-option $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-option (raw)
+            match raw
+              (:tag t) (Some (to-tag t))
+              (:str s) (Some s)
+              (:num n) (Some n)
+              (:none) None
+          :examples $ []
+          :schema $ quote $ Fn RawCoord (-> (Option CoordKey))
+        'pick-option-if $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick-option-if (flag)
+            if flag (Some :k) (Some |v)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> (Option CoordKey))
+        'parse-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-result (raw)
+            match raw
+              (:tag t) (Result :ok (to-tag t))
+              (:str s) (Result :ok s)
+              (:num n) (Result :ok n)
+              (:none) (Result :err |missing)
+          :examples $ []
+          :schema $ quote $ Fn RawCoord (-> (Result CoordKey String))
+        'parse-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-list (raw)
+            match raw
+              (:tag t) ([] (to-tag t))
+              (:str s) ([] s)
+              (:num n) ([] n)
+              (:none) ([] :empty)
+          :examples $ []
+          :schema $ quote $ Fn RawCoord (-> (List CoordKey))
+        'parse-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-box (raw)
+            match raw
+              (:tag t) (Box :value (to-tag t))
+              (:str s) (Box :value s)
+              (:num n) (Box :value n)
+              (:none) (Box :value :empty)
+          :examples $ []
+          :schema $ quote $ Fn RawCoord (-> (Box CoordKey))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                a $ parse-option (RawCoord :tag |row)
+                b $ parse-option (RawCoord :str |col)
+                c $ parse-option (RawCoord :num 7)
+                d $ parse-option (RawCoord :none)
+                e $ pick-option-if true
+                e2 $ pick-option-if false
+                f $ parse-result (RawCoord :num 9)
+                f2 $ parse-result (RawCoord :none)
+                g $ parse-list (RawCoord :str |x)
+                h $ parse-box (RawCoord :tag |y)
+              assert= (Some :row) a
+              assert= (Some |col) b
+              assert= (Some 7) c
+              assert= None d
+              assert= (Some :k) e
+              assert= (Some |v) e2
+              assert= (Result :ok 9) f
+              assert= (Result :err |missing) f2
+              assert= ([] |x) g
+              assert= (Box :value :y) h
+              , 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for Option/Result/List/Box<Union> match failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './demo.main.mjs';
+assert.equal(main_$x_(), 42);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed:\n{}",
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  // Returning a Bool (not in CoordKey) wrapped in Some must still be rejected.
+  let invalid = snapshot.replace("(:none) None", "(:none) (Some true)");
+  assert_ne!(invalid, snapshot);
+  fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
+  let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-invalid"));
+  assert!(
+    !invalid_output.status.success(),
+    "Option<Bool> arm must be rejected when expecting Option<CoordKey>"
+  );
+}

@@ -2373,6 +2373,110 @@ impl<'a> CoreLintEnv<'a> {
     self.is_subtype(a, b, current_ns) && self.is_subtype(b, a, current_ns)
   }
 
+  /// Expected-type-guided join ($\tau_1 \sqcup_E \tau_2$) for branches (`if` / `match`).
+  ///
+  /// Allows a closed `defunion` expected type (at the top level or covariantly nested
+  /// inside `Option`, `Result`, `List`, `Set`, `Map`, `Tuple`, `Nullable`, or any
+  /// generic nominal `Enum`/`Struct`) to witness the upper bound of heterogeneous
+  /// union-member branches, without widening open family headers like `AnyStruct`.
+  fn join_types_with_expected(
+    &self,
+    expected: &Arc<CalcitTypeAnnotation>,
+    left: &Arc<CalcitTypeAnnotation>,
+    right: &Arc<CalcitTypeAnnotation>,
+    current_ns: &str,
+  ) -> Option<Arc<CalcitTypeAnnotation>> {
+    if !contains_dynamic_type(expected)
+      && self.resolve_closed_union_members(expected, current_ns).is_some()
+      && self.is_subtype(left, expected, current_ns)
+      && self.is_subtype(right, expected, current_ns)
+    {
+      return Some(expected.clone());
+    }
+    if let Some(joined) = self.join_types(left, right, current_ns) {
+      return Some(joined);
+    }
+    if contains_dynamic_type(expected) {
+      return None;
+    }
+
+    let u_exp = self.unfold_type_alias(expected, current_ns);
+    let u_left = self.unfold_type_alias(left, current_ns);
+    let u_right = self.unfold_type_alias(right, current_ns);
+
+    if let (Some((e_exp, a_exp)), Some((e1, a1)), Some((e2, a2))) = (
+      self.resolve_enum(&u_exp, current_ns),
+      self.resolve_enum(&u_left, current_ns),
+      self.resolve_enum(&u_right, current_ns),
+    ) && same_enum_identity(&e_exp, &e1)
+      && same_enum_identity(&e1, &e2)
+      && a_exp.len() == a1.len()
+      && a1.len() == a2.len()
+    {
+      let mut joined_args = Vec::with_capacity(a1.len());
+      for ((exp_arg, x), y) in a_exp.iter().zip(a1.iter()).zip(a2.iter()) {
+        joined_args.push(self.join_types_with_expected(exp_arg, x, y, current_ns)?);
+      }
+      return Some(Arc::new(CalcitTypeAnnotation::Enum(e_exp, Arc::new(joined_args))));
+    }
+
+    if let (Some((s_exp, a_exp)), Some((s1, a1)), Some((s2, a2))) = (
+      self.resolve_struct(&u_exp, current_ns),
+      self.resolve_struct(&u_left, current_ns),
+      self.resolve_struct(&u_right, current_ns),
+    ) && same_struct_identity(&s_exp, &s1)
+      && same_struct_identity(&s1, &s2)
+      && a_exp.len() == a1.len()
+      && a1.len() == a2.len()
+    {
+      let mut joined_args = Vec::with_capacity(a1.len());
+      for ((exp_arg, x), y) in a_exp.iter().zip(a1.iter()).zip(a2.iter()) {
+        joined_args.push(self.join_types_with_expected(exp_arg, x, y, current_ns)?);
+      }
+      return Some(Arc::new(CalcitTypeAnnotation::Struct(s_exp, Arc::new(joined_args))));
+    }
+
+    match (u_exp.as_ref(), u_left.as_ref(), u_right.as_ref()) {
+      (CalcitTypeAnnotation::List(e_exp), CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(b)) => Some(Arc::new(
+        CalcitTypeAnnotation::List(self.join_types_with_expected(e_exp, a, b, current_ns)?),
+      )),
+      (CalcitTypeAnnotation::Set(e_exp), CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(b)) => Some(Arc::new(
+        CalcitTypeAnnotation::Set(self.join_types_with_expected(e_exp, a, b, current_ns)?),
+      )),
+      (CalcitTypeAnnotation::Map(k_exp, v_exp), CalcitTypeAnnotation::Map(k1, v1), CalcitTypeAnnotation::Map(k2, v2)) => {
+        Some(Arc::new(CalcitTypeAnnotation::Map(
+          self.join_types_with_expected(k_exp, k1, k2, current_ns)?,
+          self.join_types_with_expected(v_exp, v1, v2, current_ns)?,
+        )))
+      }
+      (CalcitTypeAnnotation::Tuple(t_exp), CalcitTypeAnnotation::Tuple(t1), CalcitTypeAnnotation::Tuple(t2))
+        if t_exp.len() == t1.len() && t1.len() == t2.len() =>
+      {
+        let mut items = Vec::with_capacity(t1.len());
+        for ((exp_slot, x), y) in t_exp.iter().zip(t1.iter()).zip(t2.iter()) {
+          items.push(self.join_types_with_expected(exp_slot, x, y, current_ns)?);
+        }
+        Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(items))))
+      }
+      (CalcitTypeAnnotation::Nullable(e_exp, o_exp), CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(b, _)) => {
+        Some(Arc::new(CalcitTypeAnnotation::Nullable(
+          self.join_types_with_expected(e_exp, a, b, current_ns)?,
+          *o_exp,
+        )))
+      }
+      (CalcitTypeAnnotation::Nullable(e_exp, o_exp), CalcitTypeAnnotation::Nullable(a, _), other)
+      | (CalcitTypeAnnotation::Nullable(e_exp, o_exp), other, CalcitTypeAnnotation::Nullable(a, _))
+        if !matches!(other, CalcitTypeAnnotation::Nil) =>
+      {
+        Some(Arc::new(CalcitTypeAnnotation::Nullable(
+          self.join_types_with_expected(e_exp, a, &Arc::new(other.clone()), current_ns)?,
+          *o_exp,
+        )))
+      }
+      _ => None,
+    }
+  }
+
   /// Least Upper Bound ($\tau_1 \sqcup \tau_2$) in the Typed Core subtyping lattice.
   fn join_types(
     &self,
@@ -6516,14 +6620,7 @@ fn join_branches_with_decode_fallback(
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let env = ctx.env;
   let ns = ctx.ns;
-  let expr_is_union = env.resolve_closed_union_members(expected_expr_ty, ns).is_some();
-  (expr_is_union
-    && !contains_dynamic_type(expected_expr_ty)
-    && env.is_subtype(left, expected_expr_ty, ns)
-    && env.is_subtype(right, expected_expr_ty, ns))
-  .then(|| expected_expr_ty.clone())
-  .or_else(|| env.join_types(left, right, ns))
-  .or_else(|| {
+  env.join_types_with_expected(expected_expr_ty, left, right, ns).or_else(|| {
     if !ctx.allow_decode_dyn || (!contains_dynamic_type(left) && !contains_dynamic_type(right)) {
       return None;
     }

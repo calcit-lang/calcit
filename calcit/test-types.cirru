@@ -51,6 +51,17 @@
           :code $ quote $ deftype Labeler (:generics T)
             Fn T $ -> String
           :examples $ []
+          :tests $ [] $ %{} 'TestEntry (:name |hint-fn-expands-deftype-fn-alias)
+            :code $ quote $ let
+                label-num $ fn (n)
+                  hint-fn $ Labeler Number
+                  str |# n
+                label-qualified $ fn (s)
+                  hint-fn $ test-types.main/Labeler String
+                  str |> s
+              assert= |#7 $ label-num 7
+              assert= |>ok $ label-qualified |ok
+            :tags $ #{} :types :unit
         'NamedCallback $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn NamedCallback (text) (count text)
           :examples $ []
