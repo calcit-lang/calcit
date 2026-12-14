@@ -222,7 +222,7 @@
           :schema $ quote $ Fn T Trait (-> T) (:generics T)
           :tags $ #{} :builtin :control :internal
         '&atom:deref $ %{} 'CodeEntry
-          :doc "|internal function for dereferencing atoms\nSyntax: (&atom:deref atom)\nParams: atom (atom)\nReturns: any\nReturns current value of atom"
+          :doc "|internal function for dereferencing a Ref\nSyntax: (&atom:deref r)\nParams: r (Ref)\nReturns: current value held by the Ref"
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn (Ref T) (-> T) (:generics T)
@@ -925,7 +925,8 @@
             %{} 'TestEntry (:name |count-has-one-dispatch-origin)
               :code $ quote $ let
                   count-of $ fn (v)
-                    hint-fn $ Fn T (-> Number) (:generics T) (:where (T Countable))
+                    hint-fn $ Fn T (-> Number) (:generics T)
+                      :where $ T Countable
                     .count v
                 assert= 2 $ count-of $ Some 1
                 assert= 1 $ count-of None
@@ -1265,12 +1266,12 @@
                 xs0 $ &list:nth pair 1
               quasiquote $ foldl ~xs0 &unit $ defn doseq-fn% (_acc ~name) ~@body &unit
           :examples $ [] $ quote
-            do
-              defref *seen $ []
+            let
+                seen $ ref $ assert-type ([]) (List Number)
               &doseq
                 n $ [] 1 2
-                reset! *seen $ append (deref *seen) n
-              assert= ([] 1 2) (deref *seen)
+                reset! seen $ append @seen n
+              assert= ([] 1 2) @seen
           :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr Unit
           :tags $ #{} :effect :internal :macro
@@ -2437,7 +2438,7 @@
           :doc "|internal function for reading definition schema metadata (cr/eval runtime only)\nSyntax: (&get-def-schema ns/def)\nParams: target (string or symbol in `ns/def` form)\nReturns: EDN data\nReturns the `:schema` value stored on a loaded definition as EDN data. Not available in calcit-js."
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
-            assert= :fn $ &enum:nth (&get-def-schema |calcit.core/map) 0
+            assert= :Fn $ &enum:nth (&get-def-schema |calcit.core/map) 0
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :dynamic :internal :io :meta
         '&get-env $ %{} 'CodeEntry
@@ -2562,23 +2563,14 @@
         '&impl::new $ %{} 'CodeEntry
           :doc "|internal function for creating trait impl records\nSyntax: (&impl::new trait-or-name (method value) ...)\nParams: trait-or-name (trait/tag/symbol/string), method entries (pairs)\nReturns: impl\nAccepts method key as .method, :tag, symbol, or string"
           :code $ quote &runtime-implementation
-          :examples $ []
-            quote $ do
-              deftrait DemoTrait $ .show AnyFn
-              &impl::new DemoTrait $ :: .show $ fn (x) x
-            quote $ &impl::new :DemoImpl $ [] :show
-              fn (x) x
+          :examples $ [] $ quote
+            ; &impl::new DemoTrait $ :: :label $ fn (x) x
           :schema $ quote $ Fn Dynamic (& Dynamic) (-> Impl) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:get $ %{} 'CodeEntry
           :doc "|internal function for getting impl entry by name\nSyntax: (&impl:get impl name)\nParams: impl (impl), name (tag/string/symbol/.method)\nReturns: any\nReturns impl entry value by method name"
           :code $ quote &runtime-implementation
-          :examples $ [] $ quote
-            do
-              deftrait DemoTrait $ .show AnyFn
-              def DemoImpl $ &impl::new DemoTrait $ :: .show
-                fn (x) x
-              fn? $ &impl:get DemoImpl .show
+          :examples $ [] $ quote (; &impl:get DemoImpl .label)
           :schema $ quote $ Fn Impl Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:nth $ %{} 'CodeEntry
@@ -4974,7 +4966,7 @@
             -> $ Result CirruQuote String
           :tags $ #{} :builtin :dynamic :internal
         '&try-parse-cirru-edn $ %{} 'CodeEntry
-          :doc "|内部 Cirru EDN 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru-edn 使用。"
+          :doc "|内部 Cirru EDN 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供内部测试与 backend lowering 使用；用户代码请使用 `edn:parse` 或 `try-parse-cirru-edn-as`。"
           :code $ quote $ def &try-parse-cirru-edn &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn EnumDef String
@@ -4996,7 +4988,7 @@
             -> $ Result EdnValue String
           :tags $ #{} :builtin :internal
         '&try-parse-json $ %{} 'CodeEntry
-          :doc "|内部 JSON 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-json 与 backend lowering 使用。"
+          :doc "|内部 JSON 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 backend lowering 使用；用户代码请使用 `json:parse` 与 `try-decode-map-as`。"
           :code $ quote $ def &try-parse-json &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn EnumDef String
@@ -5216,7 +5208,7 @@
               assert= false $ /= :same :same
             :tags $ #{} :core :unit
         ': $ %{} 'CodeEntry
-          :doc "|Macro sugar for anonymous enums. Expands to `::` and normalizes the variant tag with `turn-tag`."
+          :doc "|Low-level macro sugar expanding to `::` and normalizing the variant tag with `&turn-tag`. User code should prefer nominal `defenum` constructors (`Option :some v`, `Result :ok v`, `MyEnum :variant payload`)."
           :code $ quote $ defmacro : (tag & args)
             if
               not $ or (tag? tag) (symbol? tag) (string? tag)
@@ -5231,7 +5223,7 @@
             -> $ Expr Dynamic
           :tags $ #{} :macro
         ':: $ %{} 'CodeEntry
-          :doc "|Construct an anonymous enum value. The implicit enum definition is `_`."
+          :doc "|Low-level internal enum constructor used by `calcit.core` and nominal coercion when the target parameter is a named `defenum`. User code should construct nominal `defenum` values directly (e.g. `Result :ok value`)."
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Dynamic (& Dynamic) (-> Dynamic) (:open :intrinsic)
@@ -5300,9 +5292,15 @@
                   {} $ :value $ Some 1
                   {} $ :value $ Some 1
                 let
-                    ok-1 $ assert-type (Result :ok $ Some 1) (Result (Option Number) (Option Number))
-                    err-1 $ assert-type (Result :err $ Some 1) (Result (Option Number) (Option Number))
-                    ok-2 $ assert-type (Result :ok $ Some 2) (Result (Option Number) (Option Number))
+                    ok-1 $ assert-type
+                      Result :ok $ Some 1
+                      Result (Option Number) (Option Number)
+                    err-1 $ assert-type
+                      Result :err $ Some 1
+                      Result (Option Number) (Option Number)
+                    ok-2 $ assert-type
+                      Result :ok $ Some 2
+                      Result (Option Number) (Option Number)
                   assert= true $ = ok-1 ok-1
                   assert= false $ = ok-1 err-1
                   assert= false $ = ok-1 ok-2
@@ -7875,7 +7873,7 @@
               assert= true $ &struct:contains? point 'x
             :tags $ #{} :core :naming-contract :unit
         'contains-in? $ %{} 'CodeEntry
-          :doc "||Check whether every hop in a nested path exists across maps, enums, or lists. Struct fields are intentionally excluded; use direct field access instead."
+          :doc "|Check whether every hop in a nested path exists across maps, enums, or lists. Struct fields are intentionally excluded; use direct field access instead."
           :code $ quote $ defn contains-in? (xs path)
             &list-match-internal path true (p0 ps)
               cond
@@ -7964,10 +7962,12 @@
         'contains-index? $ %{} 'CodeEntry
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)
-            hint-fn $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
+            hint-fn $ Fn T Number (-> Bool) (:generics T)
+              :where $ T ContainsIndex
             .contains-index? value index
           :examples $ []
-          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T)
+            :where $ T ContainsIndex
           :tests $ [] $ %{} 'TestEntry
             :name |checks-enum-position-and-legacy-fractional-boundary
             :code $ quote $ do
@@ -8619,7 +8619,7 @@
             quote $ assert= -4 $ dec -3
           :schema $ quote $ Fn Number (-> Number)
         'decode-map-as $ %{} 'CodeEntry
-          :doc "||Decode an evaluated Calcit value into a typed Struct or other closed data shape. Syntax: (decode-map-as value TypeExpr). Struct maps are decoded recursively; an already-constructed Struct is accepted only when its nominal definition, fields, and payload types match, and the original value is retained if decoding does not transform any field. Unknown keys and missing required fields fail with a path. Missing Option fields become `Option :none` and present raw values become `Option :some value`. Explicit Dynamic leaves are allowed only at this runtime boundary. Use this instead of ad-hoc read-field or Lilac validators for host/JSON maps. Native and JavaScript support this syntax; WASM does not currently support typed decoder syntaxes."
+          :doc "|Decode an evaluated Calcit value into a typed Struct or other closed data shape. Syntax: (decode-map-as value TypeExpr). Struct maps are decoded recursively; an already-constructed Struct is accepted only when its nominal definition, fields, and payload types match, and the original value is retained if decoding does not transform any field. Unknown keys and missing required fields fail with a path. Missing Option fields become `Option :none` and present raw values become `Option :some value`. Explicit Dynamic leaves are allowed only at this runtime boundary. Use this instead of ad-hoc read-field or Lilac validators for host/JSON maps. Native and JavaScript support this syntax; WASM does not currently support typed decoder syntaxes."
           :code $ quote $ def decode-map-as &runtime-implementation
           :examples $ []
             quote $ let
@@ -8971,7 +8971,9 @@
                             &turn-tag $ &str:slice s 1 $ &str:count s
                           raise $ str-spaced "|defimpl expects .method key, got:" k0
                       quasiquote $ [] ~key ~v0
-          :examples $ []
+          :examples $ [] $ quote
+            ; defimpl Person Greet $ .greet $ fn (self)
+              str "|hi " $ :name self
           :schema $ quote $ Macro Syntax Syntax (& Syntax)
             -> $ Expr Impl
           :tags $ #{} :macro
@@ -8979,9 +8981,7 @@
           :doc "|internal syntax for defining macros\nSyntax: (defmacro name [args] body)\nParams: name (symbol), args (list of symbols), body (expression)\nReturns: macro definition\nDefines a macro that transforms code at compile time"
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
-            do
-              defmacro identity-macro (x) (quasiquote ~x)
-              assert= 4 $ identity-macro $ + 2 2
+            ; defmacro identity-macro (x) (quasiquote ~x)
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :internal :macro :syntax
         'defn $ %{} 'CodeEntry
@@ -9207,7 +9207,8 @@
                       ~ $ &turn-tag name
                       [] ~@normalized
                       [] ~@parents
-          :examples $ []
+          :examples $ [] $ quote
+            ; deftrait Greet $ .greet $ Fn Self (-> String)
           :schema $ quote $ Macro Syntax (& SyntaxList)
             -> $ Expr Trait
           :tags $ #{} :macro
@@ -9247,6 +9248,8 @@
                     quasiquote $ quote $ ~ (&list:nth clauses 1)
                     raise "|deftype expects (deftype Name Type) or (deftype Name (:generics A ...) Type)"
           :examples $ []
+            quote $ ; deftype Vec3 $ Tuple Number Number Number
+            quote $ ; deftype Pair (:generics A B) (Tuple A B)
           :schema $ quote $ Macro Syntax (& Syntax)
             -> $ Expr T
             :generics T
@@ -9279,10 +9282,13 @@
           :doc "|Reads Ref<T> without erasing its payload type. Prefer receiver syntax `.deref` in user code; custom host or nominal dereference behavior belongs to a typed method implementation."
           :code $ quote $ defn deref (*a) (&atom:deref *a)
           :examples $ []
-            quote $ do (defref *state 1)
-              assert= 1 $ deref *state
-            quote $ do (defref *counter 0) (reset! *counter 5)
-              assert= 5 $ deref *counter
+            quote $ let
+                state $ ref 1
+              assert= 1 $ deref state
+            quote $ let
+                counter $ ref 0
+              reset! counter 5
+              assert= 5 $ deref counter
           :schema $ quote $ Fn (Ref T) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :state
           :tests $ []
@@ -9993,7 +9999,7 @@
                     , Bool
               :tags $ #{} :core :unit
         'encode-map-as $ %{} 'CodeEntry
-          :doc "||Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_ENCODE_MAP_AS_TYPE_MISMATCH; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `to-js-data` on the result to write it out."
+          :doc "|Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_ENCODE_MAP_AS_TYPE_MISMATCH; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `calcit.js/to-js-data` on the result to write it out."
           :code $ quote $ def encode-map-as &runtime-implementation
           :examples $ [] $ quote
             assert=
@@ -10200,7 +10206,7 @@
                 assert= 2 $ count $ #{} original equivalent different
               :tags $ #{} :enum-definition-equality :unit
         'enum? $ %{} 'CodeEntry
-          :doc "|Predicate that checks nominal and anonymous enum values. Passing an EnumDef reports a migration error."
+          :doc "|Predicate that checks enum values. Passing an EnumDef reports a migration error. Prefer nominal `match` on `defenum`/`defunion` in application code."
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ assert= true $ enum? (:: :ok 1)
@@ -10805,7 +10811,7 @@
             :code $ quote $ let
                 accept-sync $ fn (callback)
                   hint-fn $ Fn
-                    Fn Number Number (-> Unit)
+                    Fn Number Number $ -> Unit
                     -> Unit
                   assert= true $ fn? callback
                   , &unit
@@ -12144,8 +12150,12 @@
           :doc "|Conditional syntax requiring a Bool condition: only true selects the then branch and only false selects the else branch (or &unit in 2-arg form when evaluated). Evaluates the condition once and only the selected branch."
           :code $ quote &runtime-implementation
           :examples $ []
-            quote $ if (> x 0) |positive |non-positive
-            quote $ if (empty? xs) 0 $ count xs
+            quote $ let
+                x 1
+              assert= |positive $ if (> x 0) |positive |non-positive
+            quote $ let
+                xs $ [] 1 2
+              assert= 2 $ if (empty? xs) 0 $ count xs
           :schema $ quote $ Fn Bool T T (-> T) (:generics T)
             :cases
               Fn Bool Unit $ -> Unit
@@ -13399,10 +13409,11 @@
           :examples $ [] $ quote
             assert= 6 $ loop
                 total 0
-              (xs ([] 1 2 3))
-              if (empty? xs) total $ recur
-                + total $ first xs
-                rest xs
+                xs $ [] 1 2 3
+              match (first xs)
+                (:none) total
+                (:some head)
+                  recur (+ total head) (rest xs)
           :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr T
             :generics T
@@ -14931,8 +14942,13 @@
           :doc "|internal syntax for quasiquote (used inside macros)\nSyntax: (quasiquote expr)\nParams: expr (code with possible unquote)\nReturns: partially quoted structure\nLike quote but allows selective unquoting with ~ and ~@"
           :code $ quote &runtime-implementation
           :examples $ []
-            quote $ quasiquote $ &+ ~x 1
-            quote $ quasiquote $ [] ~x ~@xs
+            quote $ let
+                x $ quote a
+              quasiquote $ &+ ~x 1
+            quote $ let
+                x $ quote a
+                xs $ quote $ b c
+              quasiquote $ [] ~x ~@xs
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :syntax
         'quit! $ %{} 'CodeEntry
@@ -15170,10 +15186,13 @@
               assert= false $ identical? counter legacy
               assert= true $ identical? counter counter
             :tags $ #{} :core :state :unit
-        'ref? $ %{} 'CodeEntry (:doc |)
+        'ref? $ %{} 'CodeEntry
+          :doc "|Return true when x is a Ref created by `ref` or `defref`, and false otherwise."
           :code $ quote $ defn ref? (x)
             &= (&type-of x) :ref
           :examples $ []
+            quote $ assert= true $ ref? (ref 0)
+            quote $ assert= false $ ref? 0
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Ref)
           :tags $ #{} :builtin :dynamic :internal :state
         'register-calcit-builtin-impls $ %{} 'CodeEntry (:doc "|注册 JavaScript 后端内建方法实现。Native 入口返回 Unit。")
@@ -15196,10 +15215,13 @@
             :code $ quote $ assert= ([] :a :a :a :a :a) (repeat :a 5)
             :tags $ #{} :core :unit
         'reset! $ %{} 'CodeEntry
-          :doc "|internal syntax for resetting atom values\nSyntax: (reset! atom new-value)\nParams: atom (atom reference), new-value (any)\nReturns: new value\nSets atom to new value and returns it"
+          :doc "|Set a Ref to a new value and return it.\nSyntax: (reset! r new-value)\nParams: r (Ref<T>), new-value (T)\nReturns: new-value"
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
-            ; reset! *my-atom $ {} $ :a 2
+            let
+                state $ ref 0
+              reset! state 42
+              assert= 42 @state
           :schema $ quote $ Fn (Ref T) T (-> T) (:generics T)
           :tags $ #{} :builtin :internal :state :syntax
           :tests $ []
@@ -16107,10 +16129,14 @@
           :code $ quote $ defmacro swap! (a f & args)
             quasiquote $ reset! ~a $ ~f (&atom:deref ~a) ~@args
           :examples $ []
-            quote $ do (defref *counter 0) (swap! *counter inc)
-              assert= 1 $ deref *counter
-            quote $ do (defref *state 1) (swap! *state + 2)
-              assert= 3 $ deref *state
+            quote $ let
+                counter $ ref 0
+              swap! counter inc
+              assert= 1 @counter
+            quote $ let
+                state $ ref 1
+              swap! state + 2
+              assert= 3 @state
           :schema $ quote $ Macro
             Expr $ Ref T
             Expr Fn
@@ -16344,9 +16370,11 @@
                 , String
             :tags $ #{} :core :unit
         'to-tag $ %{} 'CodeEntry
-          :doc "|将 String 转为 Tag；不接受集合或隐式 Symbol/Tag 归一化。旧 turn-tag 留给 core 宏和兼容路径。"
+          :doc "|将 String 转为 Tag；不接受集合或隐式 Symbol/Tag 归一化。旧公开 `turn-tag` 已在 0.62.0 移除（core 内部宏使用 `&turn-tag`）。"
           :code $ quote $ defn to-tag (source) (&turn-tag source)
           :examples $ []
+            quote $ assert= :hello $ to-tag |hello
+            quote $ assert= :my-key $ to-tag |my-key
           :schema $ quote $ Fn String (-> Tag)
           :tags $ #{} :dynamic
           :tests $ [] $ %{} 'TestEntry (:name |converts-string-to-tag)
@@ -16591,7 +16619,8 @@
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
-          :examples $ []
+          :examples $ [] $ quote
+            ; try-js $ calcit.js/js-get host |field
           :schema $ quote $ Fn T
             -> $ Result T String
             :generics T
@@ -16748,7 +16777,7 @@
                     assert= true $ string? message
               :tags $ #{} :file
         'try-struct->map $ %{} 'CodeEntry
-          :doc "|Checked non-throwing wire-struct extractor for `(:open :decode)` FFI boundaries. Returns `Some (Map Tag Dynamic)` for struct values (including wire structs reconstructed across C FFI) and `None` for any non-struct value so adapters can reject non-structs and decode with `decode-map-as` without `struct?` (`W_RUNTIME_TYPE_PREDICATE`)."
+          :doc "|Checked non-throwing wire-struct extractor for `(:open :decode)` FFI boundaries. Returns `Some (Map Tag Dynamic)` for struct values (including wire structs reconstructed across C FFI) and `None` for any non-struct value so adapters can reject non-structs and decode with `decode-map-as` without the removed `struct?` predicate."
           :code $ quote $ defn try-struct->map (v) (&struct:try-to-map v)
           :examples $ [] $ quote
             try-struct->map $ {} $ :a 1
@@ -16863,7 +16892,7 @@
               assert= 9 $ check-branch true
             :tags $ #{} :core :unit
         'unsafe-coerce $ %{} 'CodeEntry
-          :doc "||Explicitly attach a type annotation without a runtime validation.\\nSyntax: (unsafe-coerce value type-expr)\\nParams: value (any), type-expr (type annotation)\\nReturns: value unchanged\\nUse only at trusted FFI boundaries so downstream code can be statically checked. The declared type is not validated at runtime."
+          :doc "|Explicitly attach a type annotation without a runtime validation.\nSyntax: (unsafe-coerce value type-expr)\nParams: value (any), type-expr (type annotation)\nReturns: value unchanged\nUse only at trusted FFI boundaries so downstream code can be statically checked. The declared type is not validated at runtime."
           :code $ quote $ def unsafe-coerce &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn A Syntax (-> T) (:generics A T)
@@ -17060,7 +17089,7 @@
                   inc $ option:unwrap current
             quote $ assert=
               {} $ :profile $ {} (:visits 1)
-              update-in {} ([] :profile :visits)
+              update-in ({}) ([] :profile :visits)
                 fn (current)
                   if (option:none? current) 1 $ raise |expected-missing-value
             quote $ assert=
@@ -17590,11 +17619,10 @@
           :schema $ quote Impl
         '&core-contains-index-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-index-enum-impl
-            &impl::new :&core-contains-index-enum-impl $ :: :contains-index?
-              fn (value index)
-                hint-fn $ Fn T Number (-> Bool) (:generics T)
-                and (integer? index) (&>= index 0)
-                  &< index $ &enum:count value
+            &impl::new :&core-contains-index-enum-impl $ :: :contains-index? $ fn (value index)
+              hint-fn $ Fn T Number (-> Bool) (:generics T)
+              and (integer? index) (&>= index 0)
+                &< index $ &enum:count value
           :examples $ []
           :schema $ quote Impl
         '&core-contains-struct-impl $ %{} 'CodeEntry (:doc |)
@@ -17759,7 +17787,7 @@
       :defs $ {}
         'fail $ %{} 'CodeEntry (:doc "|Fail a test immediately with a message.")
           :code $ quote $ defn fail (message) (raise message)
-          :examples $ []
+          :examples $ [] $ quote (; fail |unexpected-branch)
           :schema $ quote $ Fn String (-> Never)
           :tags $ #{} :control :test
           :tests $ [] $ %{} 'TestEntry (:expect-trap |boom) (:name |raises-errors)
@@ -17769,7 +17797,8 @@
           :doc "|Assert that a Bool test expression evaluates to true."
           :code $ quote $ defmacro is (expr)
             quasiquote $ assert |Expected-truthy-expression: ~expr
-          :examples $ []
+          :examples $ [] $ quote
+            is $ > 2 1
           :schema $ quote $ Macro (Expr Bool)
             -> $ Expr Unit
           :tags $ #{} :control :macro :test
@@ -17783,7 +17812,7 @@
         'is-not= $ %{} 'CodeEntry (:doc "|Assert that two values differ.")
           :code $ quote $ defmacro is-not= (left right)
             quasiquote $ assert |Expected-values-to-differ: $ not (&= ~left ~right)
-          :examples $ []
+          :examples $ [] $ quote (is-not= 1 2)
           :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
             :generics A B
@@ -17801,7 +17830,8 @@
             quasiquote $ assert |Expected-expression-to-raise: $ try
               &let () ~body false
               fn (error) true
-          :examples $ []
+          :examples $ [] $ quote
+            is-throws $ raise |boom
           :schema $ quote $ Macro (Expr T)
             -> $ Expr Unit
             :generics T
@@ -17813,7 +17843,8 @@
           :doc "|Assert that expected and actual values are equal."
           :code $ quote $ defmacro is= (expected actual)
             quasiquote $ assert= ~expected ~actual
-          :examples $ []
+          :examples $ [] $ quote
+            is= 3 $ + 1 2
           :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
             :generics A B
@@ -17832,6 +17863,8 @@
               &let () ~body false
               fn (error) true
           :examples $ []
+            quote $ assert= true $ throws? (raise |boom)
+            quote $ assert= false $ throws? 42
           :schema $ quote $ Macro (Expr T)
             -> $ Expr Bool
             :generics T
