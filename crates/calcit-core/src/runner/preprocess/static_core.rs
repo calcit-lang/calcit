@@ -300,7 +300,6 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "fs-path:read-text"
       | "fs-path:write-bytes"
       | "fs-path:write-text"
-      | "fs-path:write-text!"
       | "fs-path:read-dir"
       | "fs-path:walk-dir"
       | "fs-path:to-string"
@@ -383,11 +382,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
     definition,
     "add-watch!"
       | "remove-watch!"
-      | "parse-cirru-edn"
-      | "try-parse-cirru-edn"
       | "&try-parse-cirru-edn"
-      | "json-parse"
-      | "try-parse-json"
       | "&try-parse-json"
       | "parse-cirru"
       | "try-parse-cirru"
@@ -398,7 +393,6 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "unsafe-coerce"
       | "try"
       | "eval"
-      | "type-of"
       | "&type-of"
       | "struct-match"
       | "&inspect-type"
@@ -417,10 +411,8 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "nil?"
       | "non-nil?"
       | "enum?"
-      | "struct?"
       | "&struct?"
       | "fn?"
-      | "tuple?"
       | "buffer?"
       | "buf-list?"
       | "ref?"
@@ -431,8 +423,6 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "&list?"
       | "cirru-quote?"
       | "::"
-      | "%::"
-      | "turn-tag"
       | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
@@ -1006,13 +996,9 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
   matches!(
     name,
     // Runtime reflection & inspection
-    "type-of"
-      | "&type-of"
-      | "data-view"
+    "&type-of"
       | "struct-match"
       | "&inspect-type"
-      | "&inspect-methods"
-      | "&methods-of"
       | "&get-def-doc"
       | "&get-def-schema"
       | "&enum:validate"
@@ -1028,10 +1014,8 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "nil?"
       | "non-nil?"
       | "enum?"
-      | "struct?"
       | "&struct?"
       | "fn?"
-      | "tuple?"
       | "buffer?"
       | "buf-list?"
       | "ref?"
@@ -1049,21 +1033,15 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "&extract-code-into-edn"
       | "&reset-gensym-index!"
       | "::"
-      | "%::"
       | "%{}"
       | "?{}"
       | "add-watch!"
       | "remove-watch!"
-      | "turn-tag"
       | "&turn-tag"
       | "to-tag"
       | "turn-symbol"
       // Open Dynamic parsers / decoders (prefer closed DataShapeGraph or EdnValue/JsonValue)
-      | "parse-cirru-edn"
-      | "try-parse-cirru-edn"
       | "&try-parse-cirru-edn"
-      | "json-parse"
-      | "try-parse-json"
       | "&try-parse-json"
       | "parse-cirru"
       | "try-parse-cirru"
@@ -3229,7 +3207,7 @@ mod tests {
       ApiLayer::NativeFfiBoundary
     );
     assert_eq!(classify_special_builtin("calcit.core", "range", &["list"]), ApiLayer::StaticCore);
-    for dyn_name in ["parse-cirru-edn", "try-parse-json", "unsafe-coerce", "type-of", "::"] {
+    for dyn_name in ["&try-parse-cirru-edn", "&try-parse-json", "unsafe-coerce", "&type-of", "::"] {
       assert_eq!(
         classify_special_builtin("calcit.core", dyn_name, &[]),
         ApiLayer::DynamicBoundary,

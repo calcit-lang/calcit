@@ -3450,10 +3450,8 @@ fn is_perceus_core_intrinsic(name: &str) -> bool {
       | "filter-map-kv"
       | "to-pairs"
       | "join-string"
-      | "join-str"
       | "split"
       | "split-lines"
-      | "type-of"
       | "&tuple"
       | "&tuple:nth"
       | "update"
@@ -3503,9 +3501,7 @@ fn is_perceus_core_intrinsic(name: &str) -> bool {
       | "fs-path:read-text"
       | "fs-path:read-bytes"
       | "fs-path:write-text"
-      | "fs-path:write-text!"
       | "fs-path:write-bytes"
-      | "fs-path:write-bytes!"
       | "fs-path:read-dir"
       | "fs-path:walk-dir"
       | "try-read-dir"
@@ -6948,7 +6944,6 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
       }
       "each" | "assert=" => Arc::new(CalcitTypeAnnotation::Nil),
       "abs" | "min" | "max" | "sin" | "cos" => Arc::new(CalcitTypeAnnotation::Number),
-      "type-of" => Arc::new(CalcitTypeAnnotation::Tag),
       "join-string" => Arc::new(CalcitTypeAnnotation::String),
       "concat" => {
         if let Some(first) = args.first() {
@@ -9502,9 +9497,6 @@ impl TypeRegistry {
           ) {
             self.uses_str_format = true;
           }
-          if callee_def.as_ref() == "type-of" {
-            self.uses_type_of = true;
-          }
           if matches!(callee_def.as_ref(), "try-parse-cirru-edn-as" | "parse-cirru-edn-as") {
             self.intern_string(b"EDN decode error");
             if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
@@ -9584,9 +9576,6 @@ impl TypeRegistry {
             if let Some(elem_ty) = extract_set_elem_type(eff_expr_ty.as_ref()) {
               self.collect_type(elem_ty.as_ref());
             }
-          }
-          if matches!(callee_def.as_ref(), "join-string" | "join-str") {
-            self.uses_str_format = true;
           }
           if callee_def.as_ref() == "update" {
             self.uses_any_box = true;
@@ -24553,9 +24542,8 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("to-pairs", args, 1)?;
         self.emit_map_to_pairs(expr_ty, &args[0], true)
       }
-      "join-string" | "join-str" => {
+      "join-string" => {
         if args.len() == 2 {
-          // Wait: in calcit.core, `join-str` is `(join-str xs sep)` or `(join-str sep xs)`? Check receiver!
           let a0_eff = self.effective_type(&args[0]);
           if extract_list_elem_type(a0_eff.as_ref()).is_some() {
             self.emit_list_join_string(&args[0], &args[1])
@@ -24576,10 +24564,6 @@ impl<'a> FnCodegen<'a> {
       "split-lines" => {
         self.expect_arity("split-lines", args, 1)?;
         self.emit_str_split_lines(&args[0])
-      }
-      "type-of" => {
-        self.expect_arity("type-of", args, 1)?;
-        self.emit_type_of(&args[0])
       }
       "&tuple" => self.emit_tuple_construct(expr_ty, args),
       "&tuple:nth" => {
