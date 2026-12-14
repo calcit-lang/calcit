@@ -221,7 +221,7 @@
 | `E_RECUR_ARITY` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
 | `E_RECUR_NOT_IN_TAIL` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
 | `E_REF_CYCLE_UNSAFE` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
-| `E_REMOVED_ANONYMOUS_ENUM` | `crates/calcit-core/src/calcit/type_expr.rs` |
+| `E_REMOVED_ANONYMOUS_ENUM` | `crates/calcit-core/src/calcit/type_expr.rs`<br>`crates/calcit-core/src/snapshot/tests.rs` |
 | `E_REMOVED_CORE_FUNCTION` | `crates/calcit-cli/src/cli_handlers/fix.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
 | `E_REMOVED_DATA_API` | `crates/calcit-cli/src/cli_handlers/fix.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
 | `E_REMOVED_OPEN_CACHE` | `crates/calcit-core/src/calcit/type_expr.rs` |
