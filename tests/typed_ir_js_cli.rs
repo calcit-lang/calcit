@@ -4136,3 +4136,136 @@ assert.equal(main_$x_(), 13);
     "Option<Number> entry in Map Tag (Option StateData) must be rejected"
   );
 }
+
+#[test]
+fn typed_ir_js_local_bindings_and_params_do_not_tdz_or_shadow_js_globals() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("global-shadowing.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |global-shadowing-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.shadow/main!) (:mode :js) (:reload-fn 'demo.shadow/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.shadow $ %{} 'FileEntry
+      :defs $ {}
+        'DocumentHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal DocumentHost (:target :node)
+            :title 'String
+            .measure $ Fn DocumentHost String (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'MathHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal MathHost (:target :node)
+            .floor $ Fn MathHost Number (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'KeyListHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal KeyListHost (:target :node)
+            :length 'Number
+          :examples $ []
+          :schema $ quote Trait
+        'ObjectHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal ObjectHost (:target :node)
+            .keys $ Fn ObjectHost JsObject (-> KeyListHost)
+          :examples $ []
+          :schema $ quote Trait
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:v Number)
+          :examples $ []
+          :schema nil
+        'let-shadow-globals $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn let-shadow-globals ()
+            let
+                has-doc $ if (calcit.js/exists? js/document) 1 0
+                raw-doc js/document
+                document $ js-cast js/document DocumentHost
+                same-doc $ js-cast raw-doc DocumentHost
+                Math $ js-cast js/Math MathHost
+                Object $ js-cast js/Object ObjectHost
+                Array 10
+                Map 20
+                Set 30
+                globalThis 40
+                b $ Box :v (+ Array Map Set globalThis)
+                xs $ [] 1 2 3
+                m $ {} (:a 1) (:b 2)
+                s $ #{} 1 2
+                doc-w $ .measure document |abcd
+                same-w $ .measure same-doc |xy
+                m1 $ .floor Math 3.9
+                m2 $ floor 4.8
+                m3 $ match (js-value:as-number (js-value:from (js/Math.floor 5.7)))
+                  (:some n) n
+                  (:none) 0
+                ks $ .keys Object (calcit.js/&js-object :k1 1 :k2 2)
+                ks-len $ .-length ks
+                vals-len $ count (&map:vals m)
+              + has-doc doc-w same-w m1 m2 m3 ks-len (:v b) (count xs) (count m) (count s) vals-len
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+        'param-shadow-globals $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn param-shadow-globals (document Math Object globalThis)
+            let
+                doc-host $ js-cast js/document DocumentHost
+                b $ Box :v (+ document Math Object globalThis)
+                m1 $ floor 2.9
+                m2 $ match (js-value:as-number (js-value:from (js/Math.floor 6.9)))
+                  (:some n) n
+                  (:none) 0
+                doc-w $ .measure doc-host |hi
+              + (:v b) m1 m2 doc-w
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number Number (-> Number) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            + (let-shadow-globals) (param-shadow-globals 1 2 3 4)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.shadow
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for global shadowing regression failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  // let-shadow-globals:
+  //   has-doc=1, doc-w=4, same-w=2, m1=3, m2=4, m3=5, ks-len=2, (:v b)=100, count xs=3, count m=2, count s=2, vals-len=2 => 130
+  // param-shadow-globals(1, 2, 3, 4):
+  //   (:v b)=10, m1=2, m2=6, doc-w=2 => 20
+  // total = 150
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+globalThis.document = {
+  title: 'test-doc',
+  measure(text) { return text.length; },
+};
+const { main_$x_, let_shadow_globals, param_shadow_globals } = await import('./demo.shadow.mjs');
+assert.equal(let_shadow_globals(), 130);
+assert.equal(param_shadow_globals(1, 2, 3, 4), 20);
+assert.equal(main_$x_(), 150);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed under Node:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&node.stdout),
+    String::from_utf8_lossy(&node.stderr)
+  );
+}

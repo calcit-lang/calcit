@@ -1369,7 +1369,7 @@ impl<'a> EmitContext<'a> {
     if let Some(renamed) = self.local_renames.get(&(sym.clone(), idx)) {
       renamed.clone()
     } else {
-      mangle_ident(sym)
+      mangle_local_sym(sym)
     }
   }
 
@@ -4093,38 +4093,22 @@ fn expr_has_await_js(expr: &TypedExpr) -> bool {
   }
 }
 
-fn qualify_js_global(code: &str, ctx: &EmitContext<'_>) -> String {
+/// Qualify a JS global expression (`js/<name>`) via `globalThis.<name>` so local
+/// bindings (including same-block `const`/`let` TDZ declarations) and module
+/// definitions can never shadow or trigger Temporal Dead Zone errors.
+fn qualify_js_global(code: &str) -> String {
   let root = code.split(['.', '?', '[']).next().unwrap_or(code);
   if root.is_empty() || root == "globalThis" || !is_valid_js_prop_ident(root) {
     return code.to_owned();
   }
-  let local_collision = ctx.in_scope.contains(root);
-  let module_collision = ctx
-    .program
-    .modules
-    .get(&ctx.current_ns)
-    .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == root));
-  let import_collision = calcit_core::program::PROGRAM_CODE_DATA
-    .read()
-    .ok()
-    .and_then(|prog| {
-      prog
-        .get(ctx.current_ns.as_ref())
-        .map(|f| f.import_map.keys().any(|k| k.as_ref() == root || mangle_ident(k) == root))
-    })
-    .unwrap_or(false);
-  if local_collision || module_collision || import_collision {
-    format!("globalThis.{code}")
-  } else {
-    code.to_owned()
-  }
+  format!("globalThis.{code}")
 }
 
 fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> String {
   match op {
-    TypedJsHostOp::Global { name } => qualify_js_global(name, ctx),
+    TypedJsHostOp::Global { name } => qualify_js_global(name),
     TypedJsHostOp::GlobalCall { name, args } => {
-      let callee = qualify_js_global(name, ctx);
+      let callee = qualify_js_global(name);
       let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
       format!("{callee}({})", args_js.join(", "))
     }
@@ -4342,7 +4326,7 @@ fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> Strin
     TypedJsHostOp::Delete { target, key } => format!("$jsDelete({}, {})", emit_expr(target, ctx), emit_expr(key, ctx)),
     TypedJsHostOp::Exists(inner) => match &inner.kind {
       TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name }) => {
-        format!("(typeof {} !== \"undefined\")", qualify_js_global(name, ctx))
+        format!("(typeof {} !== \"undefined\")", qualify_js_global(name))
       }
       _ => format!("(typeof ({}) !== \"undefined\")", emit_expr(inner, ctx)),
     },
@@ -5934,8 +5918,49 @@ fn emit_enum_def_js(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name:
   if register { format!("$regEnumDef({obj})") } else { obj }
 }
 
+/// Built-in JS global identifiers referenced directly by generated code
+/// (including `globalThis` itself). Prefixing colliding local bindings prevents
+/// user locals from shadowing runtime helpers or `globalThis.<name>`.
+fn is_js_runtime_global(ident: &str) -> bool {
+  matches!(
+    ident,
+    "globalThis"
+      | "Object"
+      | "Array"
+      | "Map"
+      | "Set"
+      | "WeakMap"
+      | "WeakSet"
+      | "Math"
+      | "Number"
+      | "String"
+      | "Boolean"
+      | "Symbol"
+      | "BigInt"
+      | "JSON"
+      | "Error"
+      | "TypeError"
+      | "RangeError"
+      | "Promise"
+      | "RegExp"
+      | "Date"
+      | "Uint8Array"
+      | "Function"
+      | "URL"
+      | "NaN"
+      | "Infinity"
+      | "console"
+      | "setTimeout"
+  )
+}
+
+fn mangle_local_sym(sym: &str) -> String {
+  let out = mangle_ident(sym);
+  if is_js_runtime_global(&out) { format!("_{out}") } else { out }
+}
+
 fn mangle_local(param: &TypedParam) -> String {
-  mangle_ident(&param.sym)
+  mangle_local_sym(&param.sym)
 }
 
 fn mangle_qualified_ident(ns: &str, def: &str) -> String {
@@ -12791,6 +12816,32 @@ mod tests {
     assert_eq!(mangle_ident("empty?"), "empty$q");
     assert_eq!(mangle_ident("*counter"), "_$starcounter");
     assert_eq!(mangle_ident("1st"), "_1st");
+  }
+
+  #[test]
+  fn qualifies_js_globals_and_avoids_runtime_global_local_shadowing() {
+    assert_eq!(qualify_js_global("document"), "globalThis.document");
+    assert_eq!(qualify_js_global("document.createElement"), "globalThis.document.createElement");
+    assert_eq!(qualify_js_global("Math.floor"), "globalThis.Math.floor");
+    assert_eq!(qualify_js_global("NaN"), "globalThis.NaN");
+    assert_eq!(qualify_js_global("Infinity"), "globalThis.Infinity");
+    assert_eq!(qualify_js_global("globalThis"), "globalThis");
+    assert_eq!(qualify_js_global("globalThis.document"), "globalThis.document");
+    assert_eq!(qualify_js_global("this"), "this");
+    assert_eq!(qualify_js_global("arguments"), "arguments");
+    assert_eq!(qualify_js_global("true"), "true");
+    assert_eq!(qualify_js_global("false"), "false");
+    assert_eq!(qualify_js_global("null"), "null");
+    assert_eq!(qualify_js_global("undefined"), "undefined");
+    assert_eq!(qualify_js_global("import.meta"), "import.meta");
+
+    assert_eq!(mangle_local_sym("globalThis"), "_globalThis");
+    assert_eq!(mangle_local_sym("Math"), "_Math");
+    assert_eq!(mangle_local_sym("Object"), "_Object");
+    assert_eq!(mangle_local_sym("Array"), "_Array");
+    assert_eq!(mangle_local_sym("Map"), "_Map");
+    assert_eq!(mangle_local_sym("Set"), "_Set");
+    assert_eq!(mangle_local_sym("document"), "document");
   }
 
   #[test]
