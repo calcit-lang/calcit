@@ -67,8 +67,8 @@ related:
     - `add-watch!` / `remove-watch!`：与无环 Perceus RC 不兼容，建议改用显式纯更新函数与确定性状态投影。
     - 局部非顶层 `defstruct` / `defenum` / `defunion` / `impl-traits`：建议将名义类型与 `defimpl` 提升至模块顶层声明。
     - Map 后缀 `.:field` 键访问简写：建议改用 `(.get m :field)` 显式返回 `Option<V>`，或定义名义 `defstruct`。
-  - **调用点尾随 `Option :none` 统一补全**：TypedIR 在调用点统一补全缺省尾部 `Option` 参数，并支持泛型 `GlobalRef` 别名特化与自定义 `Sliceable` 分派。
-  - **`:expect-trap` 跨端测试支持**：definition `:tests` 支持宿主级 `:expect-trap` 断言，用于统一验证 Native / JS / WASM 下的预期运行时 trap 行为。
+  - **调用点尾随 `Option :none` 统一补全**：TypedIR 在函数调用与 trait 调用（`Call` / `TraitCall`）的调用点统一补全缺省尾部 `Option :none` 参数，并支持泛型 `GlobalRef` 别名特化与自定义 `Sliceable` 分派。
+  - **`:expect-trap` 跨端测试支持**：definition `:tests` 支持宿主级 `:expect-trap` 断言，用于统一验证 Native / JS / WASM 下的预期运行时 trap 行为（Native 与 JS 会校验期望的错误子串；WASM 仅验证发生非 stub 运行时 trap，不校验错误文本）。
 
 ## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 
