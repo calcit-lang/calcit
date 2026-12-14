@@ -38,8 +38,8 @@ use calcit_core::typed_ir::{
 use cirru_edn::{Edn, EdnTag};
 use wasm_encoder::{
   BlockType, CodeSection, ConstExpr, DataSection, ElementMode, ElementSection, ElementSegment, Elements, EntityType, ExportKind,
-  ExportSection, Function, FunctionSection, GlobalSection, GlobalType, Ieee64, ImportSection, Instruction, MemArg, MemorySection,
-  MemoryType, Module, RefType, StartSection, TableSection, TableType, TypeSection, ValType,
+  ExportSection, Function, FunctionSection, GlobalSection, GlobalType, Ieee32, Ieee64, ImportSection, Instruction, MemArg,
+  MemorySection, MemoryType, Module, RefType, StartSection, TableSection, TableType, TypeSection, ValType,
 };
 
 // ---------------------------------------------------------------------------
@@ -14974,6 +14974,159 @@ struct ReuseSlot {
   src_local: u32,
 }
 
+/// Native WASM scalar representation for statically refined Calcit numeric types.
+///
+/// While ABI boundaries (function calls, heap slots, closures) use canonical `f64`
+/// so `Numeric(_)` remains seamlessly compatible with `Number`, intra-function
+/// expressions, `let` bindings, `loop`/`recur` accumulators, arithmetic, bitwise
+/// ops, remainder, and comparisons lower directly to native `i32` / `i64` / `f32`
+/// WASM instructions without `f64` roundtrips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeNumericKind {
+  /// Signed 32-bit integer (`Int8`, `Int16`, `Int32`).
+  I32S,
+  /// Unsigned 32-bit integer (`UInt8`, `UInt16`, `UInt32`, `Char`).
+  I32U,
+  /// Signed 64-bit integer (`Int64`).
+  I64S,
+  /// Unsigned 64-bit integer (`UInt64`).
+  I64U,
+  /// 32-bit IEEE-754 float (`Float32`).
+  F32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeCmpOp {
+  Lt,
+  Gt,
+  Le,
+  Ge,
+}
+
+impl NativeNumericKind {
+  fn from_refinement(r: CalcitNumericRefinement) -> Option<Self> {
+    match r {
+      CalcitNumericRefinement::Int8 | CalcitNumericRefinement::Int16 | CalcitNumericRefinement::Int32 => Some(Self::I32S),
+      CalcitNumericRefinement::UInt8
+      | CalcitNumericRefinement::UInt16
+      | CalcitNumericRefinement::UInt32
+      | CalcitNumericRefinement::Char => Some(Self::I32U),
+      CalcitNumericRefinement::Int64 => Some(Self::I64S),
+      CalcitNumericRefinement::UInt64 => Some(Self::I64U),
+      CalcitNumericRefinement::Float32 => Some(Self::F32),
+      CalcitNumericRefinement::Float64 => None,
+    }
+  }
+
+  fn from_type(ty: &CalcitTypeAnnotation) -> Option<Self> {
+    match ty {
+      CalcitTypeAnnotation::Numeric(r) => Self::from_refinement(*r),
+      _ => None,
+    }
+  }
+
+  fn val_type(self) -> ValType {
+    match self {
+      Self::I32S | Self::I32U => ValType::I32,
+      Self::I64S | Self::I64U => ValType::I64,
+      Self::F32 => ValType::F32,
+    }
+  }
+
+  fn is_int(self) -> bool {
+    !matches!(self, Self::F32)
+  }
+
+  fn is_signed(self) -> bool {
+    matches!(self, Self::I32S | Self::I64S)
+  }
+
+  fn fits_literal(self, n: f64) -> bool {
+    match self {
+      Self::I32S => n.is_finite() && n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX),
+      Self::I32U => n.is_finite() && n.fract() == 0.0 && n >= 0.0 && n <= f64::from(u32::MAX),
+      Self::I64S => n.is_finite() && n.fract() == 0.0 && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&n),
+      Self::I64U => n.is_finite() && n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n),
+      Self::F32 => !n.is_nan() && ((n as f32) as f64) == n,
+    }
+  }
+
+  fn add_instr(self) -> Instruction<'static> {
+    match self {
+      Self::I32S | Self::I32U => Instruction::I32Add,
+      Self::I64S | Self::I64U => Instruction::I64Add,
+      Self::F32 => Instruction::F32Add,
+    }
+  }
+
+  fn sub_instr(self) -> Instruction<'static> {
+    match self {
+      Self::I32S | Self::I32U => Instruction::I32Sub,
+      Self::I64S | Self::I64U => Instruction::I64Sub,
+      Self::F32 => Instruction::F32Sub,
+    }
+  }
+
+  fn mul_instr(self) -> Instruction<'static> {
+    match self {
+      Self::I32S | Self::I32U => Instruction::I32Mul,
+      Self::I64S | Self::I64U => Instruction::I64Mul,
+      Self::F32 => Instruction::F32Mul,
+    }
+  }
+
+  fn div_instr(self) -> Instruction<'static> {
+    match self {
+      Self::I32S => Instruction::I32DivS,
+      Self::I32U => Instruction::I32DivU,
+      Self::I64S => Instruction::I64DivS,
+      Self::I64U => Instruction::I64DivU,
+      Self::F32 => Instruction::F32Div,
+    }
+  }
+
+  fn cmp_instr(self, op: NativeCmpOp) -> Instruction<'static> {
+    match (self, op) {
+      (Self::I32S, NativeCmpOp::Lt) => Instruction::I32LtS,
+      (Self::I32S, NativeCmpOp::Gt) => Instruction::I32GtS,
+      (Self::I32S, NativeCmpOp::Le) => Instruction::I32LeS,
+      (Self::I32S, NativeCmpOp::Ge) => Instruction::I32GeS,
+      (Self::I32U, NativeCmpOp::Lt) => Instruction::I32LtU,
+      (Self::I32U, NativeCmpOp::Gt) => Instruction::I32GtU,
+      (Self::I32U, NativeCmpOp::Le) => Instruction::I32LeU,
+      (Self::I32U, NativeCmpOp::Ge) => Instruction::I32GeU,
+      (Self::I64S, NativeCmpOp::Lt) => Instruction::I64LtS,
+      (Self::I64S, NativeCmpOp::Gt) => Instruction::I64GtS,
+      (Self::I64S, NativeCmpOp::Le) => Instruction::I64LeS,
+      (Self::I64S, NativeCmpOp::Ge) => Instruction::I64GeS,
+      (Self::I64U, NativeCmpOp::Lt) => Instruction::I64LtU,
+      (Self::I64U, NativeCmpOp::Gt) => Instruction::I64GtU,
+      (Self::I64U, NativeCmpOp::Le) => Instruction::I64LeU,
+      (Self::I64U, NativeCmpOp::Ge) => Instruction::I64GeU,
+      (Self::F32, NativeCmpOp::Lt) => Instruction::F32Lt,
+      (Self::F32, NativeCmpOp::Gt) => Instruction::F32Gt,
+      (Self::F32, NativeCmpOp::Le) => Instruction::F32Le,
+      (Self::F32, NativeCmpOp::Ge) => Instruction::F32Ge,
+    }
+  }
+
+  fn join_for_cmp(a: Self, b: Self) -> Option<Self> {
+    if a == b {
+      return Some(a);
+    }
+    match (a, b) {
+      (Self::I32S, Self::I32U)
+      | (Self::I32U, Self::I32S)
+      | (Self::I32S, Self::I64S)
+      | (Self::I64S, Self::I32S)
+      | (Self::I32U, Self::I64S)
+      | (Self::I64S, Self::I32U) => Some(Self::I64S),
+      (Self::I32U, Self::I64U) | (Self::I64U, Self::I32U) => Some(Self::I64U),
+      _ => None,
+    }
+  }
+}
+
 pub(crate) type PerceusWasmCtx<'a> = FnCodegen<'a>;
 
 pub(crate) struct FnCodegen<'a> {
@@ -14999,6 +15152,8 @@ pub(crate) struct FnCodegen<'a> {
   extra_locals: Vec<ValType>,
   local_scopes: HashMap<PerceusLocal, Vec<u32>>,
   local_eff_types: LocalEffTypeMap,
+  native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>>,
+  recur_native_params: Vec<Option<(u32, NativeNumericKind)>>,
   reuse_slots: HashMap<ReuseToken, ReuseSlot>,
   instrs: Vec<Instruction<'static>>,
   pub(crate) block_depth: u32,
@@ -15017,14 +15172,17 @@ impl<'a> FnCodegen<'a> {
     let param_base = u32::from(has_env_param);
     let mut local_scopes: HashMap<PerceusLocal, Vec<u32>> = HashMap::new();
     let mut local_eff_types: LocalEffTypeMap = HashMap::new();
+    let mut native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>> = HashMap::new();
     let mut param_types = Vec::with_capacity(perceus_fn.params.len());
     for (i, param) in perceus_fn.params.iter().enumerate() {
       param_types.push(wasm_val_type(param.ty.as_ref()));
       let key = param.local();
       local_scopes.entry(key.clone()).or_default().push(param_base + (i as u32));
-      local_eff_types.entry(key).or_default().push(param.ty.clone());
+      local_eff_types.entry(key.clone()).or_default().push(param.ty.clone());
+      native_local_scopes.entry(key).or_default().push(None);
     }
     let param_count = perceus_fn.params.len() as u32;
+    let recur_native_params = vec![None; perceus_fn.params.len()];
     Self {
       owner,
       registry: env.registry,
@@ -15047,6 +15205,8 @@ impl<'a> FnCodegen<'a> {
       extra_locals: Vec::new(),
       local_scopes,
       local_eff_types,
+      native_local_scopes,
+      recur_native_params,
       reuse_slots: HashMap::new(),
       instrs: Vec::new(),
       block_depth: 0,
@@ -15067,7 +15227,16 @@ impl<'a> FnCodegen<'a> {
   fn bind_local_typed(&mut self, local: PerceusLocal, ty: ValType, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
     let idx = self.alloc_local(ty);
     self.local_scopes.entry(local.clone()).or_default().push(idx);
-    self.local_eff_types.entry(local).or_default().push(eff_ty);
+    self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.native_local_scopes.entry(local).or_default().push(None);
+    idx
+  }
+
+  fn bind_native_local(&mut self, local: PerceusLocal, kind: NativeNumericKind, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
+    let idx = self.alloc_local(kind.val_type());
+    self.local_scopes.entry(local.clone()).or_default().push(idx);
+    self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.native_local_scopes.entry(local).or_default().push(Some((idx, kind)));
     idx
   }
 
@@ -15077,6 +15246,36 @@ impl<'a> FnCodegen<'a> {
     }
     if let Some(stack) = self.local_eff_types.get_mut(local) {
       stack.pop();
+    }
+    if let Some(stack) = self.native_local_scopes.get_mut(local) {
+      stack.pop();
+    }
+  }
+
+  fn lookup_native_local(&self, local: &PerceusLocal) -> Option<(u32, NativeNumericKind)> {
+    self
+      .native_local_scopes
+      .get(local)
+      .and_then(|stack| stack.last().copied())
+      .flatten()
+  }
+
+  fn init_recur_native_params(&mut self, params: &[PerceusParam]) {
+    for (i, param) in params.iter().enumerate() {
+      let eff = unwrap_schema_alias(param.ty.as_ref()).unwrap_or_else(|| param.ty.clone());
+      let Some(kind) = NativeNumericKind::from_type(eff.as_ref()) else {
+        continue;
+      };
+      let native_idx = self.alloc_local(kind.val_type());
+      self.emit(Instruction::LocalGet(self.param_base + (i as u32)));
+      self.emit_f64_to_native(kind);
+      self.emit(Instruction::LocalSet(native_idx));
+      self.recur_native_params[i] = Some((native_idx, kind));
+      if let Some(stack) = self.native_local_scopes.get_mut(&param.local())
+        && let Some(slot) = stack.last_mut()
+      {
+        *slot = Some((native_idx, kind));
+      }
     }
   }
 
@@ -15374,6 +15573,11 @@ impl<'a> FnCodegen<'a> {
           return Ok(());
         }
         let local = PerceusLocal::new(sym.clone(), *idx);
+        if let Some((native_idx, kind)) = self.lookup_native_local(&local) {
+          self.emit(Instruction::LocalGet(native_idx));
+          self.emit_native_to_f64(kind);
+          return Ok(());
+        }
         let wasm_idx = self.lookup_local(&local)?;
         self.emit(Instruction::LocalGet(wasm_idx));
         Ok(())
@@ -15484,19 +15688,23 @@ impl<'a> FnCodegen<'a> {
       }
 
       PerceusExprKind::Dup { local, body, .. } => {
-        let wasm_idx = self.lookup_local(local)?;
-        if self.local_wasm_type(wasm_idx) == ValType::I32 {
-          self.emit(Instruction::LocalGet(wasm_idx));
-          self.emit(Instruction::Call(FN_RC_DUP));
+        if self.lookup_native_local(local).is_none() {
+          let wasm_idx = self.lookup_local(local)?;
+          if self.local_wasm_type(wasm_idx) == ValType::I32 {
+            self.emit(Instruction::LocalGet(wasm_idx));
+            self.emit(Instruction::Call(FN_RC_DUP));
+          }
         }
         self.emit_expr(body)
       }
 
       PerceusExprKind::Drop { local, body, .. } => {
-        let wasm_idx = self.lookup_local(local)?;
-        if self.local_wasm_type(wasm_idx) == ValType::I32 {
-          self.emit(Instruction::LocalGet(wasm_idx));
-          self.emit(Instruction::Call(FN_RC_DROP));
+        if self.lookup_native_local(local).is_none() {
+          let wasm_idx = self.lookup_local(local)?;
+          if self.local_wasm_type(wasm_idx) == ValType::I32 {
+            self.emit(Instruction::LocalGet(wasm_idx));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
         }
         self.emit_expr(body)
       }
@@ -15529,9 +15737,21 @@ impl<'a> FnCodegen<'a> {
       PerceusExprKind::Let { binding, init, body } => {
         let init_eff = self.effective_type(init);
         let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
-        self.emit_expr(init)?;
         let init_val_ty = wasm_val_type(init_eff.as_ref());
         let val_ty = wasm_val_type(bind_eff.as_ref());
+        let local = binding.local();
+        if init_val_ty == ValType::F64
+          && val_ty == ValType::F64
+          && let Some(kind) = NativeNumericKind::from_type(bind_eff.as_ref())
+        {
+          self.emit_native_numeric_expr(init, kind)?;
+          let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.emit(Instruction::LocalSet(native_idx));
+          let res = self.emit_sequence(body);
+          self.unbind_local(&local);
+          return res;
+        }
+        self.emit_expr(init)?;
         if init_val_ty != val_ty {
           match (init_val_ty, val_ty) {
             (ValType::I32, ValType::F64) => {
@@ -15549,7 +15769,6 @@ impl<'a> FnCodegen<'a> {
             _ => {}
           }
         }
-        let local = binding.local();
         let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
         self.emit(Instruction::LocalSet(wasm_idx));
         let res = self.emit_sequence(body);
@@ -15604,16 +15823,23 @@ impl<'a> FnCodegen<'a> {
         }
         // Evaluate all next-iteration arguments into temporaries first so later
         // argument expressions can still read current parameter values.
-        let mut temps = Vec::with_capacity(args.len());
+        let mut updates: Vec<(u32, u32)> = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
-          self.emit_expr(arg)?;
-          let tmp = self.alloc_local(self.param_types[i]);
-          self.emit(Instruction::LocalSet(tmp));
-          temps.push(tmp);
+          if let Some((native_idx, kind)) = self.recur_native_params[i] {
+            self.emit_native_numeric_expr(arg, kind)?;
+            let tmp = self.alloc_local(kind.val_type());
+            self.emit(Instruction::LocalSet(tmp));
+            updates.push((tmp, native_idx));
+          } else {
+            self.emit_expr(arg)?;
+            let tmp = self.alloc_local(self.param_types[i]);
+            self.emit(Instruction::LocalSet(tmp));
+            updates.push((tmp, self.param_base + (i as u32)));
+          }
         }
-        for (i, tmp) in temps.into_iter().enumerate() {
+        for (tmp, dst) in updates {
           self.emit(Instruction::LocalGet(tmp));
-          self.emit(Instruction::LocalSet(self.param_base + (i as u32)));
+          self.emit(Instruction::LocalSet(dst));
         }
         let relative_depth = self.block_depth - loop_depth;
         self.emit(Instruction::Br(relative_depth));
@@ -16955,10 +17181,16 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Store(mem_i32(12)));
 
     for (i, cap) in captures.iter().enumerate() {
-      let cap_wasm_idx = self.lookup_local(&cap.local())?;
+      let cap_local = cap.local();
       let cap_val_ty = c_layout.captures[i].0;
       self.emit(Instruction::LocalGet(ptr));
-      self.emit(Instruction::LocalGet(cap_wasm_idx));
+      if let Some((native_idx, kind)) = self.lookup_native_local(&cap_local) {
+        self.emit(Instruction::LocalGet(native_idx));
+        self.emit_native_to_f64(kind);
+      } else {
+        let cap_wasm_idx = self.lookup_local(&cap_local)?;
+        self.emit(Instruction::LocalGet(cap_wasm_idx));
+      }
       self.emit_store_slot(ClosureLayout::capture_offset(i), cap_val_ty);
     }
 
@@ -20702,13 +20934,35 @@ impl<'a> FnCodegen<'a> {
     if a_own.is_scalar() && b_own.is_scalar() {
       match lhs_ty {
         ValType::F64 => {
-          self.emit_expr(&args[0])?;
-          let a = self.alloc_local(ValType::F64);
-          self.emit(Instruction::LocalSet(a));
-          self.emit_expr(&args[1])?;
-          let b = self.alloc_local(ValType::F64);
-          self.emit(Instruction::LocalSet(b));
-          self.emit_f64_eq_locals(a, b);
+          if let Some(kind) = self.common_native_cmp_kind(&args[..2]) {
+            self.emit_native_numeric_expr(&args[0], kind)?;
+            let a = self.alloc_local(kind.val_type());
+            self.emit(Instruction::LocalSet(a));
+            self.emit_native_numeric_expr(&args[1], kind)?;
+            let b = self.alloc_local(kind.val_type());
+            self.emit(Instruction::LocalSet(b));
+            match kind {
+              NativeNumericKind::I32S | NativeNumericKind::I32U => {
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I32Eq);
+              }
+              NativeNumericKind::I64S | NativeNumericKind::I64U => {
+                self.emit(Instruction::LocalGet(a));
+                self.emit(Instruction::LocalGet(b));
+                self.emit(Instruction::I64Eq);
+              }
+              NativeNumericKind::F32 => self.emit_f32_eq_locals(a, b),
+            }
+          } else {
+            self.emit_expr(&args[0])?;
+            let a = self.alloc_local(ValType::F64);
+            self.emit(Instruction::LocalSet(a));
+            self.emit_expr(&args[1])?;
+            let b = self.alloc_local(ValType::F64);
+            self.emit(Instruction::LocalSet(b));
+            self.emit_f64_eq_locals(a, b);
+          }
         }
         ValType::I32 => {
           self.emit_expr(&args[0])?;
@@ -20838,17 +21092,57 @@ impl<'a> FnCodegen<'a> {
     args: &[PerceusExpr],
   ) -> Result<(), PerceusCodegenError> {
     match proc {
-      CalcitProc::NativeAdd => self.emit_f64_binop(args, Instruction::F64Add, "&+"),
+      CalcitProc::NativeAdd => {
+        if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_kind(args, true)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.add_instr());
+          self.emit_native_to_f64(kind);
+          Ok(())
+        } else {
+          self.emit_f64_binop(args, Instruction::F64Add, "&+")
+        }
+      }
       CalcitProc::NativeMinus => {
         if args.len() == 1 {
-          self.emit_expr(&args[0])?;
-          self.emit(Instruction::F64Neg);
+          if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+            self.emit(Instruction::I64Const(0));
+            self.emit_native_numeric_expr(&args[0], kind)?;
+            self.emit(Instruction::I64Sub);
+            self.emit_native_to_f64(kind);
+            Ok(())
+          } else {
+            self.emit_expr(&args[0])?;
+            self.emit(Instruction::F64Neg);
+            Ok(())
+          }
+        } else if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_kind(args, false)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.sub_instr());
+          self.emit_native_to_f64(kind);
           Ok(())
         } else {
           self.emit_f64_binop(args, Instruction::F64Sub, "&-")
         }
       }
-      CalcitProc::NativeMultiply => self.emit_f64_binop(args, Instruction::F64Mul, "&*"),
+      CalcitProc::NativeMultiply => {
+        if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_mul_kind(args)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.mul_instr());
+          self.emit_native_to_f64(kind);
+          Ok(())
+        } else {
+          self.emit_f64_binop(args, Instruction::F64Mul, "&*")
+        }
+      }
       CalcitProc::NativeDivide => self.emit_f64_binop(args, Instruction::F64Div, "&/"),
       CalcitProc::Floor => self.emit_f64_unop(args, Instruction::F64Floor, "floor"),
       CalcitProc::Ceil => self.emit_f64_unop(args, Instruction::F64Ceil, "ceil"),
@@ -20893,8 +21187,8 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::F64Sub);
         Ok(())
       }
-      CalcitProc::NativeLessThan => self.emit_f64_binop(args, Instruction::F64Lt, "&<"),
-      CalcitProc::NativeGreaterThan => self.emit_f64_binop(args, Instruction::F64Gt, "&>"),
+      CalcitProc::NativeLessThan => self.emit_numeric_cmp(args, NativeCmpOp::Lt, Instruction::F64Lt, "&<"),
+      CalcitProc::NativeGreaterThan => self.emit_numeric_cmp(args, NativeCmpOp::Gt, Instruction::F64Gt, "&>"),
       CalcitProc::NativeEquals => self.emit_equals_proc(args),
       CalcitProc::Identical => {
         self.expect_arity("identical?", args, 2)?;
@@ -21058,8 +21352,12 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::BitShr => self.emit_i32_bit_binop(args, Instruction::I32ShrS, "bit-shr"),
       CalcitProc::BitNot => {
         self.expect_arity("bit-not", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit_f64_to_i32_checked();
+        if self.expr_is_signed_i32_proven(&args[0]) {
+          self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit_f64_to_i32_checked();
+        }
         self.emit(Instruction::I32Const(-1));
         self.emit(Instruction::I32Xor);
         self.emit(Instruction::F64ConvertI32S);
@@ -22917,8 +23215,8 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity(name, args, 1)?;
         self.emit_buffer_to_utf8(expr_ty, &args[0])
       }
-      CoreCallIntrinsic::Le => self.emit_f64_chain_cmp(args, Instruction::F64Le, name),
-      CoreCallIntrinsic::Ge => self.emit_f64_chain_cmp(args, Instruction::F64Ge, name),
+      CoreCallIntrinsic::Le => self.emit_numeric_chain_cmp(args, NativeCmpOp::Le, Instruction::F64Le, name),
+      CoreCallIntrinsic::Ge => self.emit_numeric_chain_cmp(args, NativeCmpOp::Ge, Instruction::F64Ge, name),
       CoreCallIntrinsic::NotEq => {
         self.emit_equals_proc(args)?;
         self.emit(Instruction::I32Eqz);
@@ -22938,6 +23236,13 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::Add => {
         if args.is_empty() {
           self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+        } else if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_kind(args, true)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.add_instr());
+          self.emit_native_to_f64(kind);
         } else {
           self.emit_expr(&args[0])?;
           for a in &args[1..] {
@@ -22950,6 +23255,13 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::Mul => {
         if args.is_empty() {
           self.emit(Instruction::F64Const(Ieee64::from(1.0)));
+        } else if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_mul_kind(args)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.mul_instr());
+          self.emit_native_to_f64(kind);
         } else {
           self.emit_expr(&args[0])?;
           for a in &args[1..] {
@@ -22964,8 +23276,22 @@ impl<'a> FnCodegen<'a> {
           return Err(PerceusCodegenError::new(self.owner, "`-` expects at least 1 argument"));
         }
         if args.len() == 1 {
-          self.emit_expr(&args[0])?;
-          self.emit(Instruction::F64Neg);
+          if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+            self.emit(Instruction::I64Const(0));
+            self.emit_native_numeric_expr(&args[0], kind)?;
+            self.emit(Instruction::I64Sub);
+            self.emit_native_to_f64(kind);
+          } else {
+            self.emit_expr(&args[0])?;
+            self.emit(Instruction::F64Neg);
+          }
+        } else if args.len() == 2
+          && let Some(kind) = self.common_widening_i64_kind(args, false)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_numeric_expr(&args[1], kind)?;
+          self.emit(kind.sub_instr());
+          self.emit_native_to_f64(kind);
         } else {
           self.emit_expr(&args[0])?;
           for a in &args[1..] {
@@ -22992,33 +23318,60 @@ impl<'a> FnCodegen<'a> {
         }
         Ok(())
       }
-      CoreCallIntrinsic::Lt => self.emit_f64_chain_cmp(args, Instruction::F64Lt, "<"),
-      CoreCallIntrinsic::Gt => self.emit_f64_chain_cmp(args, Instruction::F64Gt, ">"),
+      CoreCallIntrinsic::Lt => self.emit_numeric_chain_cmp(args, NativeCmpOp::Lt, Instruction::F64Lt, "<"),
+      CoreCallIntrinsic::Gt => self.emit_numeric_chain_cmp(args, NativeCmpOp::Gt, Instruction::F64Gt, ">"),
       CoreCallIntrinsic::Eq => self.emit_equals_proc(args),
       CoreCallIntrinsic::Inc => {
         self.expect_arity("inc", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::F64Const(Ieee64::from(1.0)));
-        self.emit(Instruction::F64Add);
+        if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit(Instruction::I64Const(1));
+          self.emit(Instruction::I64Add);
+          self.emit_native_to_f64(kind);
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::F64Const(Ieee64::from(1.0)));
+          self.emit(Instruction::F64Add);
+        }
         Ok(())
       }
       CoreCallIntrinsic::Dec => {
         self.expect_arity("dec", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::F64Const(Ieee64::from(1.0)));
-        self.emit(Instruction::F64Sub);
+        if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit(Instruction::I64Const(1));
+          self.emit(Instruction::I64Sub);
+          self.emit_native_to_f64(kind);
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::F64Const(Ieee64::from(1.0)));
+          self.emit(Instruction::F64Sub);
+        }
         Ok(())
       }
       CoreCallIntrinsic::Negate => {
         self.expect_arity("negate", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::F64Neg);
+        if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+          self.emit(Instruction::I64Const(0));
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit(Instruction::I64Sub);
+          self.emit_native_to_f64(kind);
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::F64Neg);
+        }
         Ok(())
       }
       CoreCallIntrinsic::Abs => {
         self.expect_arity("abs", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::F64Abs);
+        if let Some(kind) = self.widening_i64_unary_kind(&args[0]) {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_abs_i64();
+          self.emit_native_to_f64(kind);
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::F64Abs);
+        }
         Ok(())
       }
       CoreCallIntrinsic::Min => {
@@ -23858,7 +24211,15 @@ impl<'a> FnCodegen<'a> {
       }
       CoreCallIntrinsic::AssertNumeric => {
         self.expect_arity("&assert-numeric", args, 1)?;
-        self.emit_expr(&args[0])
+        if let Some(kind) = NativeNumericKind::from_type(expr_ty)
+          && self.can_emit_native_arith(&args[0], kind)
+        {
+          self.emit_native_numeric_expr(&args[0], kind)?;
+          self.emit_native_to_f64(kind);
+          Ok(())
+        } else {
+          self.emit_expr(&args[0])
+        }
       }
       CoreCallIntrinsic::ApplyProc
         if args.len() >= 2
@@ -24550,28 +24911,881 @@ impl<'a> FnCodegen<'a> {
 
   fn emit_i32_bit_binop(&mut self, args: &[PerceusExpr], op: Instruction<'static>, name: &str) -> Result<(), PerceusCodegenError> {
     self.expect_arity(name, args, 2)?;
-    self.emit_expr(&args[0])?;
-    let a_f64 = self.alloc_local(ValType::F64);
-    self.emit(Instruction::LocalSet(a_f64));
-    self.emit_expr(&args[1])?;
-    let b_f64 = self.alloc_local(ValType::F64);
-    self.emit(Instruction::LocalSet(b_f64));
-
-    self.emit(Instruction::LocalGet(a_f64));
-    self.emit_f64_to_i32_checked();
+    let a_proven = self.expr_is_signed_i32_proven(&args[0]);
+    let b_proven = self.expr_is_signed_i32_proven(&args[1]);
     let a_i32 = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalSet(a_i32));
+    if a_proven {
+      self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+      self.emit(Instruction::LocalSet(a_i32));
+    } else {
+      self.emit_expr(&args[0])?;
+      let a_f64 = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(a_f64));
+      self.emit(Instruction::LocalGet(a_f64));
+      self.emit_f64_to_i32_checked();
+      self.emit(Instruction::LocalSet(a_i32));
+    }
 
-    self.emit(Instruction::LocalGet(b_f64));
-    self.emit_f64_to_i32_checked();
     let b_i32 = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalSet(b_i32));
+    if b_proven {
+      self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+      self.emit(Instruction::LocalSet(b_i32));
+    } else {
+      self.emit_expr(&args[1])?;
+      let b_f64 = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(b_f64));
+      self.emit(Instruction::LocalGet(b_f64));
+      self.emit_f64_to_i32_checked();
+      self.emit(Instruction::LocalSet(b_i32));
+    }
 
     self.emit(Instruction::LocalGet(a_i32));
     self.emit(Instruction::LocalGet(b_i32));
     self.emit(op);
     self.emit(Instruction::F64ConvertI32S);
     Ok(())
+  }
+
+  fn emit_f64_to_native(&mut self, kind: NativeNumericKind) {
+    match kind {
+      NativeNumericKind::I32S => self.emit(Instruction::I32TruncF64S),
+      NativeNumericKind::I32U => self.emit(Instruction::I32TruncF64U),
+      NativeNumericKind::I64S => self.emit(Instruction::I64TruncF64S),
+      NativeNumericKind::I64U => self.emit(Instruction::I64TruncF64U),
+      NativeNumericKind::F32 => self.emit(Instruction::F32DemoteF64),
+    }
+  }
+
+  fn emit_native_to_f64(&mut self, kind: NativeNumericKind) {
+    match kind {
+      NativeNumericKind::I32S => self.emit(Instruction::F64ConvertI32S),
+      NativeNumericKind::I32U => self.emit(Instruction::F64ConvertI32U),
+      NativeNumericKind::I64S => self.emit(Instruction::F64ConvertI64S),
+      NativeNumericKind::I64U => self.emit(Instruction::F64ConvertI64U),
+      NativeNumericKind::F32 => self.emit(Instruction::F64PromoteF32),
+    }
+  }
+
+  fn emit_native_convert(&mut self, from: NativeNumericKind, to: NativeNumericKind) {
+    use NativeNumericKind::*;
+    match (from, to) {
+      (I32S, I32S)
+      | (I32U, I32U)
+      | (I32S, I32U)
+      | (I32U, I32S)
+      | (I64S, I64S)
+      | (I64U, I64U)
+      | (I64S, I64U)
+      | (I64U, I64S)
+      | (F32, F32) => {}
+      (I32S, I64S) | (I32S, I64U) => self.emit(Instruction::I64ExtendI32S),
+      (I32U, I64S) | (I32U, I64U) => self.emit(Instruction::I64ExtendI32U),
+      (I64S, I32S) | (I64S, I32U) | (I64U, I32S) | (I64U, I32U) => self.emit(Instruction::I32WrapI64),
+      (I32S, F32) => self.emit(Instruction::F32ConvertI32S),
+      (I32U, F32) => self.emit(Instruction::F32ConvertI32U),
+      (I64S, F32) => self.emit(Instruction::F32ConvertI64S),
+      (I64U, F32) => self.emit(Instruction::F32ConvertI64U),
+      (F32, I32S) => self.emit(Instruction::I32TruncF32S),
+      (F32, I32U) => self.emit(Instruction::I32TruncF32U),
+      (F32, I64S) => self.emit(Instruction::I64TruncF32S),
+      (F32, I64U) => self.emit(Instruction::I64TruncF32U),
+    }
+  }
+
+  fn emit_native_zero(&mut self, kind: NativeNumericKind) {
+    match kind {
+      NativeNumericKind::I32S | NativeNumericKind::I32U => self.emit(Instruction::I32Const(0)),
+      NativeNumericKind::I64S | NativeNumericKind::I64U => self.emit(Instruction::I64Const(0)),
+      NativeNumericKind::F32 => self.emit(Instruction::F32Const(Ieee32::from(0.0))),
+    }
+  }
+
+  fn emit_native_one(&mut self, kind: NativeNumericKind) {
+    match kind {
+      NativeNumericKind::I32S | NativeNumericKind::I32U => self.emit(Instruction::I32Const(1)),
+      NativeNumericKind::I64S | NativeNumericKind::I64U => self.emit(Instruction::I64Const(1)),
+      NativeNumericKind::F32 => self.emit(Instruction::F32Const(Ieee32::from(1.0))),
+    }
+  }
+
+  fn emit_native_abs_i32(&mut self) {
+    let x = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalTee(x));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::I32LtS);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalGet(x));
+    self.emit(Instruction::I32Sub);
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(x));
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+  }
+
+  fn emit_native_abs_i64(&mut self) {
+    let x = self.alloc_local(ValType::I64);
+    self.emit(Instruction::LocalTee(x));
+    self.emit(Instruction::I64Const(0));
+    self.emit(Instruction::I64LtS);
+    self.emit(Instruction::If(BlockType::Result(ValType::I64)));
+    self.block_depth += 1;
+    self.emit(Instruction::I64Const(0));
+    self.emit(Instruction::LocalGet(x));
+    self.emit(Instruction::I64Sub);
+    self.emit(Instruction::Else);
+    self.emit(Instruction::LocalGet(x));
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+  }
+
+  fn emit_f32_eq_locals(&mut self, a: u32, b: u32) {
+    self.emit(Instruction::LocalGet(a));
+    self.emit(Instruction::LocalGet(b));
+    self.emit(Instruction::F32Eq);
+    self.emit(Instruction::LocalGet(a));
+    self.emit(Instruction::LocalGet(a));
+    self.emit(Instruction::F32Ne);
+    self.emit(Instruction::LocalGet(b));
+    self.emit(Instruction::LocalGet(b));
+    self.emit(Instruction::F32Ne);
+    self.emit(Instruction::I32And);
+    self.emit(Instruction::I32Or);
+  }
+
+  fn expr_native_kind(&mut self, expr: &PerceusExpr) -> Option<NativeNumericKind> {
+    if let PerceusExprKind::Local { sym, idx } = &expr.kind {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      if let Some((_, kind)) = self.lookup_native_local(&local) {
+        return Some(kind);
+      }
+    }
+    let eff = self.effective_type(expr);
+    NativeNumericKind::from_type(eff.as_ref())
+  }
+
+  fn expr_is_signed_i32_proven(&mut self, expr: &PerceusExpr) -> bool {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) => NativeNumericKind::I32S.fits_literal(*n),
+      PerceusExprKind::Local { sym, idx } => {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if let Some((_, kind)) = self.lookup_native_local(&local) {
+          return kind == NativeNumericKind::I32S;
+        }
+        let eff = self.effective_type(expr);
+        matches!(
+          eff.as_ref(),
+          CalcitTypeAnnotation::Numeric(
+            CalcitNumericRefinement::Int8
+              | CalcitNumericRefinement::Int16
+              | CalcitNumericRefinement::Int32
+              | CalcitNumericRefinement::UInt8
+              | CalcitNumericRefinement::UInt16
+          )
+        )
+      }
+      _ => {
+        let eff = self.effective_type(expr);
+        matches!(
+          eff.as_ref(),
+          CalcitTypeAnnotation::Numeric(
+            CalcitNumericRefinement::Int8
+              | CalcitNumericRefinement::Int16
+              | CalcitNumericRefinement::Int32
+              | CalcitNumericRefinement::UInt8
+              | CalcitNumericRefinement::UInt16
+          )
+        )
+      }
+    }
+  }
+
+  fn kind_compatible_for_target(src: NativeNumericKind, target: NativeNumericKind) -> bool {
+    use NativeNumericKind::*;
+    matches!(
+      (src, target),
+      (I32S, I32S) | (I32U, I32U) | (I64S, I64S) | (I64U, I64U) | (F32, F32) | (I32S, I64S) | (I32U, I64S) | (I32U, I64U)
+    )
+  }
+
+  fn expr_is_native_compatible(&mut self, expr: &PerceusExpr, target: NativeNumericKind) -> bool {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) => target.fits_literal(*n),
+      PerceusExprKind::Local { .. } => self
+        .expr_native_kind(expr)
+        .is_some_and(|k| Self::kind_compatible_for_target(k, target)),
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "&assert-numeric" && args.len() == 1 => {
+        let eff = self.effective_type(expr);
+        NativeNumericKind::from_type(eff.as_ref()).is_some_and(|k| Self::kind_compatible_for_target(k, target))
+      }
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" => {
+        if self.can_emit_native_core_op(callee_def.as_ref(), args, target) {
+          true
+        } else {
+          let eff = self.effective_type(expr);
+          NativeNumericKind::from_type(eff.as_ref()).is_some_and(|k| Self::kind_compatible_for_target(k, target))
+        }
+      }
+      PerceusExprKind::CallProc { proc, args } => {
+        if self.can_emit_native_proc(*proc, args, target) {
+          true
+        } else {
+          let eff = self.effective_type(expr);
+          NativeNumericKind::from_type(eff.as_ref()).is_some_and(|k| Self::kind_compatible_for_target(k, target))
+        }
+      }
+      PerceusExprKind::If {
+        then_branch, else_branch, ..
+      } => {
+        let then_ok = matches!(self.effective_type(then_branch).as_ref(), CalcitTypeAnnotation::Never)
+          || self.expr_is_native_compatible(then_branch, target);
+        let else_ok = matches!(self.effective_type(else_branch).as_ref(), CalcitTypeAnnotation::Never)
+          || self.expr_is_native_compatible(else_branch, target);
+        then_ok && else_ok
+      }
+      PerceusExprKind::Do(items) => items.last().is_some_and(|last| self.expr_is_native_compatible(last, target)),
+      _ => {
+        let eff = self.effective_type(expr);
+        NativeNumericKind::from_type(eff.as_ref()).is_some_and(|k| Self::kind_compatible_for_target(k, target))
+      }
+    }
+  }
+
+  fn can_emit_native_proc(&mut self, proc: CalcitProc, args: &[PerceusExpr], target: NativeNumericKind) -> bool {
+    match proc {
+      CalcitProc::NativeAdd | CalcitProc::NativeMultiply => {
+        args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
+      }
+      CalcitProc::NativeMinus => {
+        if args.len() == 1 {
+          (target.is_signed() || target == NativeNumericKind::F32) && self.expr_is_native_compatible(&args[0], target)
+        } else {
+          args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
+        }
+      }
+      CalcitProc::NativeDivide => args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target)),
+      CalcitProc::NativeNumberRem => {
+        target.is_int() && args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
+      }
+      CalcitProc::BitAnd | CalcitProc::BitOr | CalcitProc::BitXor | CalcitProc::BitShl | CalcitProc::BitShr => {
+        target == NativeNumericKind::I32S && args.len() == 2 && args.iter().all(|a| self.expr_is_signed_i32_proven(a))
+      }
+      CalcitProc::BitNot => target == NativeNumericKind::I32S && args.len() == 1 && self.expr_is_signed_i32_proven(&args[0]),
+      _ => false,
+    }
+  }
+
+  fn can_emit_native_core_op(&mut self, name: &str, args: &[PerceusExpr], target: NativeNumericKind) -> bool {
+    match CoreCallIntrinsic::from_name(name) {
+      Some(CoreCallIntrinsic::Add | CoreCallIntrinsic::Mul) => args.iter().all(|a| self.expr_is_native_compatible(a, target)),
+      Some(CoreCallIntrinsic::Sub) => {
+        if args.is_empty() {
+          false
+        } else if args.len() == 1 {
+          (target.is_signed() || target == NativeNumericKind::F32) && self.expr_is_native_compatible(&args[0], target)
+        } else {
+          args.iter().all(|a| self.expr_is_native_compatible(a, target))
+        }
+      }
+      Some(CoreCallIntrinsic::Div) => {
+        if args.len() == 1 {
+          target == NativeNumericKind::F32 && self.expr_is_native_compatible(&args[0], target)
+        } else {
+          args.len() >= 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
+        }
+      }
+      Some(CoreCallIntrinsic::Inc | CoreCallIntrinsic::Dec) => args.len() == 1 && self.expr_is_native_compatible(&args[0], target),
+      Some(CoreCallIntrinsic::Negate) => {
+        args.len() == 1 && (target.is_signed() || target == NativeNumericKind::F32) && self.expr_is_native_compatible(&args[0], target)
+      }
+      Some(CoreCallIntrinsic::Abs) => args.len() == 1 && self.expr_is_native_compatible(&args[0], target),
+      Some(CoreCallIntrinsic::Rem) => {
+        target.is_int() && args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
+      }
+      _ => false,
+    }
+  }
+
+  fn can_emit_native_arith(&mut self, expr: &PerceusExpr, target: NativeNumericKind) -> bool {
+    match &expr.kind {
+      PerceusExprKind::CallProc { proc, args } => self.can_emit_native_proc(*proc, args, target),
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" => self.can_emit_native_core_op(callee_def.as_ref(), args, target),
+      _ => false,
+    }
+  }
+
+  fn common_native_cmp_kind(&mut self, args: &[PerceusExpr]) -> Option<NativeNumericKind> {
+    if args.len() < 2 {
+      return None;
+    }
+    let mut joined: Option<NativeNumericKind> = None;
+    let mut literals: Vec<f64> = Vec::new();
+    for arg in args {
+      if let Some(k) = self.expr_native_kind(arg) {
+        joined = match joined {
+          None => Some(k),
+          Some(prev) => Some(NativeNumericKind::join_for_cmp(prev, k)?),
+        };
+      } else if let PerceusExprKind::Literal(TypedLiteral::Number(n)) = &arg.kind {
+        literals.push(*n);
+      } else {
+        return None;
+      }
+    }
+    let kind = joined?;
+    if literals.iter().all(|n| kind.fits_literal(*n)) {
+      Some(kind)
+    } else {
+      None
+    }
+  }
+
+  fn widening_i64_unary_kind(&mut self, arg: &PerceusExpr) -> Option<NativeNumericKind> {
+    match self.expr_native_kind(arg) {
+      Some(NativeNumericKind::I32S | NativeNumericKind::I32U | NativeNumericKind::I64S) => Some(NativeNumericKind::I64S),
+      _ => None,
+    }
+  }
+
+  fn common_widening_i64_kind(&mut self, args: &[PerceusExpr], is_add: bool) -> Option<NativeNumericKind> {
+    if args.len() != 2 {
+      return None;
+    }
+    let mut saw_typed = false;
+    let mut all_u64 = true;
+    for arg in args {
+      match self.expr_native_kind(arg) {
+        Some(NativeNumericKind::I32S | NativeNumericKind::I32U | NativeNumericKind::I64S) => {
+          saw_typed = true;
+          all_u64 = false;
+        }
+        Some(NativeNumericKind::I64U) => {
+          saw_typed = true;
+        }
+        Some(NativeNumericKind::F32) => return None,
+        None => {
+          if let PerceusExprKind::Literal(TypedLiteral::Number(n)) = &arg.kind {
+            if !NativeNumericKind::I64S.fits_literal(*n) {
+              return None;
+            }
+            if *n < 0.0 {
+              all_u64 = false;
+            }
+          } else {
+            return None;
+          }
+        }
+      }
+    }
+    if !saw_typed {
+      return None;
+    }
+    if is_add && all_u64 {
+      Some(NativeNumericKind::I64U)
+    } else if all_u64 {
+      // Subtraction of safe UInt64 values (<= 2^53 - 1) can be negative, so widen to I64S.
+      None
+    } else {
+      Some(NativeNumericKind::I64S)
+    }
+  }
+
+  fn common_widening_i64_mul_kind(&mut self, args: &[PerceusExpr]) -> Option<NativeNumericKind> {
+    if args.len() != 2 {
+      return None;
+    }
+    let mut saw_typed = false;
+    let mut all_u32 = true;
+    for arg in args {
+      match self.expr_native_kind(arg) {
+        Some(NativeNumericKind::I32S) => {
+          saw_typed = true;
+          all_u32 = false;
+        }
+        Some(NativeNumericKind::I32U) => {
+          saw_typed = true;
+        }
+        Some(NativeNumericKind::I64S | NativeNumericKind::I64U | NativeNumericKind::F32) => return None,
+        None => {
+          if let PerceusExprKind::Literal(TypedLiteral::Number(n)) = &arg.kind {
+            if NativeNumericKind::I32S.fits_literal(*n) {
+              if *n < 0.0 {
+                all_u32 = false;
+              }
+            } else if NativeNumericKind::I32U.fits_literal(*n) {
+              // fits u32 only
+            } else {
+              return None;
+            }
+          } else {
+            return None;
+          }
+        }
+      }
+    }
+    if !saw_typed {
+      return None;
+    }
+    if all_u32 {
+      Some(NativeNumericKind::I64U)
+    } else {
+      Some(NativeNumericKind::I64S)
+    }
+  }
+
+  fn emit_native_rem_checked(
+    &mut self,
+    a_expr: &PerceusExpr,
+    b_expr: &PerceusExpr,
+    kind: NativeNumericKind,
+  ) -> Result<(), PerceusCodegenError> {
+    let vt = kind.val_type();
+    self.emit_native_numeric_expr(a_expr, kind)?;
+    let a = self.alloc_local(vt);
+    self.emit(Instruction::LocalSet(a));
+    self.emit_native_numeric_expr(b_expr, kind)?;
+    let b = self.alloc_local(vt);
+    self.emit(Instruction::LocalSet(b));
+
+    // Divisor must not be zero.
+    self.emit(Instruction::LocalGet(b));
+    match kind {
+      NativeNumericKind::I32S | NativeNumericKind::I32U => self.emit(Instruction::I32Eqz),
+      NativeNumericKind::I64S | NativeNumericKind::I64U => self.emit(Instruction::I64Eqz),
+      NativeNumericKind::F32 => unreachable!(),
+    }
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    match kind {
+      NativeNumericKind::I32S => {
+        // Guard `i32::MIN % -1` which traps in WASM `i32.rem_s` (mathematically 0).
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I32Const(-1));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.block_depth += 1;
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::Else);
+        self.emit(Instruction::LocalGet(a));
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I32RemS);
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      NativeNumericKind::I32U => {
+        self.emit(Instruction::LocalGet(a));
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I32RemU);
+      }
+      NativeNumericKind::I64S => {
+        // Guard `i64::MIN % -1` which traps in WASM `i64.rem_s` (mathematically 0).
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I64Const(-1));
+        self.emit(Instruction::I64Eq);
+        self.emit(Instruction::If(BlockType::Result(ValType::I64)));
+        self.block_depth += 1;
+        self.emit(Instruction::I64Const(0));
+        self.emit(Instruction::Else);
+        self.emit(Instruction::LocalGet(a));
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I64RemS);
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      NativeNumericKind::I64U => {
+        self.emit(Instruction::LocalGet(a));
+        self.emit(Instruction::LocalGet(b));
+        self.emit(Instruction::I64RemU);
+      }
+      NativeNumericKind::F32 => unreachable!(),
+    }
+    Ok(())
+  }
+
+  fn emit_native_numeric_expr(&mut self, expr: &PerceusExpr, target: NativeNumericKind) -> Result<(), PerceusCodegenError> {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) if target.fits_literal(*n) => {
+        match target {
+          NativeNumericKind::I32S => self.emit(Instruction::I32Const(*n as i32)),
+          NativeNumericKind::I32U => self.emit(Instruction::I32Const((*n as u32) as i32)),
+          NativeNumericKind::I64S => self.emit(Instruction::I64Const(*n as i64)),
+          NativeNumericKind::I64U => self.emit(Instruction::I64Const((*n as u64) as i64)),
+          NativeNumericKind::F32 => self.emit(Instruction::F32Const(Ieee32::from(*n as f32))),
+        }
+        return Ok(());
+      }
+      PerceusExprKind::Local { sym, idx } => {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if let Some((native_idx, local_kind)) = self.lookup_native_local(&local) {
+          self.emit(Instruction::LocalGet(native_idx));
+          self.emit_native_convert(local_kind, target);
+          return Ok(());
+        }
+      }
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "&assert-numeric" && args.len() == 1 => {
+        return self.emit_native_numeric_expr(&args[0], target);
+      }
+      PerceusExprKind::CallProc { proc, args } if self.can_emit_native_proc(*proc, args, target) => {
+        match proc {
+          CalcitProc::NativeAdd => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            self.emit_native_numeric_expr(&args[1], target)?;
+            self.emit(target.add_instr());
+          }
+          CalcitProc::NativeMinus => {
+            if args.len() == 1 {
+              if target == NativeNumericKind::F32 {
+                self.emit_native_numeric_expr(&args[0], target)?;
+                self.emit(Instruction::F32Neg);
+              } else {
+                self.emit_native_zero(target);
+                self.emit_native_numeric_expr(&args[0], target)?;
+                self.emit(target.sub_instr());
+              }
+            } else {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              self.emit_native_numeric_expr(&args[1], target)?;
+              self.emit(target.sub_instr());
+            }
+          }
+          CalcitProc::NativeMultiply => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            self.emit_native_numeric_expr(&args[1], target)?;
+            self.emit(target.mul_instr());
+          }
+          CalcitProc::NativeDivide => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            self.emit_native_numeric_expr(&args[1], target)?;
+            self.emit(target.div_instr());
+          }
+          CalcitProc::NativeNumberRem => {
+            self.emit_native_rem_checked(&args[0], &args[1], target)?;
+          }
+          CalcitProc::BitAnd => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32And);
+          }
+          CalcitProc::BitOr => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32Or);
+          }
+          CalcitProc::BitXor => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32Xor);
+          }
+          CalcitProc::BitShl => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32Shl);
+          }
+          CalcitProc::BitShr => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32ShrS);
+          }
+          CalcitProc::BitNot => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32Const(-1));
+            self.emit(Instruction::I32Xor);
+          }
+          _ => unreachable!(),
+        }
+        return Ok(());
+      }
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" && self.can_emit_native_core_op(callee_def.as_ref(), args, target) => {
+        match CoreCallIntrinsic::from_name(callee_def.as_ref()).expect("guarded core op") {
+          CoreCallIntrinsic::Add => {
+            if args.is_empty() {
+              self.emit_native_zero(target);
+            } else {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              for a in &args[1..] {
+                self.emit_native_numeric_expr(a, target)?;
+                self.emit(target.add_instr());
+              }
+            }
+          }
+          CoreCallIntrinsic::Mul => {
+            if args.is_empty() {
+              self.emit_native_one(target);
+            } else {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              for a in &args[1..] {
+                self.emit_native_numeric_expr(a, target)?;
+                self.emit(target.mul_instr());
+              }
+            }
+          }
+          CoreCallIntrinsic::Sub => {
+            if args.len() == 1 {
+              if target == NativeNumericKind::F32 {
+                self.emit_native_numeric_expr(&args[0], target)?;
+                self.emit(Instruction::F32Neg);
+              } else {
+                self.emit_native_zero(target);
+                self.emit_native_numeric_expr(&args[0], target)?;
+                self.emit(target.sub_instr());
+              }
+            } else {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              for a in &args[1..] {
+                self.emit_native_numeric_expr(a, target)?;
+                self.emit(target.sub_instr());
+              }
+            }
+          }
+          CoreCallIntrinsic::Div => {
+            if args.len() == 1 {
+              self.emit_native_one(target);
+              self.emit_native_numeric_expr(&args[0], target)?;
+              self.emit(target.div_instr());
+            } else {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              for a in &args[1..] {
+                self.emit_native_numeric_expr(a, target)?;
+                self.emit(target.div_instr());
+              }
+            }
+          }
+          CoreCallIntrinsic::Inc => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            self.emit_native_one(target);
+            self.emit(target.add_instr());
+          }
+          CoreCallIntrinsic::Dec => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            self.emit_native_one(target);
+            self.emit(target.sub_instr());
+          }
+          CoreCallIntrinsic::Negate => {
+            if target == NativeNumericKind::F32 {
+              self.emit_native_numeric_expr(&args[0], target)?;
+              self.emit(Instruction::F32Neg);
+            } else {
+              self.emit_native_zero(target);
+              self.emit_native_numeric_expr(&args[0], target)?;
+              self.emit(target.sub_instr());
+            }
+          }
+          CoreCallIntrinsic::Abs => {
+            self.emit_native_numeric_expr(&args[0], target)?;
+            match target {
+              NativeNumericKind::I32U | NativeNumericKind::I64U => {}
+              NativeNumericKind::F32 => self.emit(Instruction::F32Abs),
+              NativeNumericKind::I32S => self.emit_native_abs_i32(),
+              NativeNumericKind::I64S => self.emit_native_abs_i64(),
+            }
+          }
+          CoreCallIntrinsic::Rem => {
+            self.emit_native_rem_checked(&args[0], &args[1], target)?;
+          }
+          _ => unreachable!(),
+        }
+        return Ok(());
+      }
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        if let Some(static_cond) = self.static_bool_condition(cond) {
+          self.emit_expr(cond)?;
+          self.emit(Instruction::Drop);
+          let live_branch = if static_cond { then_branch } else { else_branch };
+          if matches!(self.effective_type(live_branch).as_ref(), CalcitTypeAnnotation::Never) {
+            self.emit_expr(live_branch)?;
+            self.emit(Instruction::Unreachable);
+          } else {
+            self.emit_native_numeric_expr(live_branch, target)?;
+          }
+          return Ok(());
+        }
+        self.emit_expr(cond)?;
+        self.emit(Instruction::If(BlockType::Result(target.val_type())));
+        self.block_depth += 1;
+        if matches!(self.effective_type(then_branch).as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(then_branch)?;
+          self.emit(Instruction::Unreachable);
+        } else {
+          self.emit_native_numeric_expr(then_branch, target)?;
+        }
+        self.emit(Instruction::Else);
+        if matches!(self.effective_type(else_branch).as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(else_branch)?;
+          self.emit(Instruction::Unreachable);
+        } else {
+          self.emit_native_numeric_expr(else_branch, target)?;
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        return Ok(());
+      }
+      PerceusExprKind::Do(items) if !items.is_empty() => {
+        let last = items.len() - 1;
+        for item in &items[..last] {
+          let eff = self.effective_type(item);
+          let is_heap =
+            effective_ownership(item.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+          self.emit_expr(item)?;
+          if is_heap {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        return self.emit_native_numeric_expr(&items[last], target);
+      }
+      PerceusExprKind::Let { binding, init, body } if !body.is_empty() => {
+        let init_eff = self.effective_type(init);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
+        let init_val_ty = wasm_val_type(init_eff.as_ref());
+        let val_ty = wasm_val_type(bind_eff.as_ref());
+        let local = binding.local();
+        if init_val_ty == ValType::F64
+          && val_ty == ValType::F64
+          && let Some(kind) = NativeNumericKind::from_type(bind_eff.as_ref())
+        {
+          self.emit_native_numeric_expr(init, kind)?;
+          let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.emit(Instruction::LocalSet(native_idx));
+        } else {
+          self.emit_expr(init)?;
+          if init_val_ty != val_ty {
+            match (init_val_ty, val_ty) {
+              (ValType::I32, ValType::F64) => {
+                if effective_ownership(init.ownership, init_eff.as_ref()).is_heap_managed() {
+                  self.emit(Instruction::Call(FN_RC_DROP));
+                } else {
+                  self.emit(Instruction::Drop);
+                }
+                self.emit(Instruction::F64Const(0.0.into()));
+              }
+              (ValType::F64, ValType::I32) => {
+                self.emit(Instruction::Drop);
+                self.emit(Instruction::I32Const(0));
+              }
+              _ => {}
+            }
+          }
+          let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+          self.emit(Instruction::LocalSet(wasm_idx));
+        }
+        let last = body.len() - 1;
+        let mut res = Ok(());
+        for item in &body[..last] {
+          let eff = self.effective_type(item);
+          let is_heap =
+            effective_ownership(item.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+          if let Err(e) = self.emit_expr(item) {
+            res = Err(e);
+            break;
+          }
+          if is_heap {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        if res.is_ok() {
+          res = self.emit_native_numeric_expr(&body[last], target);
+        }
+        self.unbind_local(&local);
+        return res;
+      }
+      _ => {}
+    }
+    self.emit_expr(expr)?;
+    self.emit_f64_to_native(target);
+    Ok(())
+  }
+
+  fn emit_numeric_cmp(
+    &mut self,
+    args: &[PerceusExpr],
+    cmp: NativeCmpOp,
+    f64_op: Instruction<'static>,
+    name: &str,
+  ) -> Result<(), PerceusCodegenError> {
+    self.expect_arity(name, args, 2)?;
+    if let Some(kind) = self.common_native_cmp_kind(args) {
+      self.emit_native_numeric_expr(&args[0], kind)?;
+      self.emit_native_numeric_expr(&args[1], kind)?;
+      self.emit(kind.cmp_instr(cmp));
+      Ok(())
+    } else {
+      self.emit_f64_binop(args, f64_op, name)
+    }
+  }
+
+  fn emit_numeric_chain_cmp(
+    &mut self,
+    args: &[PerceusExpr],
+    cmp: NativeCmpOp,
+    f64_op: Instruction<'static>,
+    name: &str,
+  ) -> Result<(), PerceusCodegenError> {
+    if args.len() < 2 {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!("`{name}` expects at least 2 arguments, got {}", args.len()),
+      ));
+    }
+    if let Some(kind) = self.common_native_cmp_kind(args) {
+      let op = kind.cmp_instr(cmp);
+      if args.len() == 2 {
+        self.emit_native_numeric_expr(&args[0], kind)?;
+        self.emit_native_numeric_expr(&args[1], kind)?;
+        self.emit(op);
+        return Ok(());
+      }
+      let vt = kind.val_type();
+      let mut vals = Vec::with_capacity(args.len());
+      for arg in args {
+        self.emit_native_numeric_expr(arg, kind)?;
+        let l = self.alloc_local(vt);
+        self.emit(Instruction::LocalSet(l));
+        vals.push(l);
+      }
+      self.emit(Instruction::LocalGet(vals[0]));
+      self.emit(Instruction::LocalGet(vals[1]));
+      self.emit(op.clone());
+      for pair in vals.windows(2).skip(1) {
+        self.emit(Instruction::LocalGet(pair[0]));
+        self.emit(Instruction::LocalGet(pair[1]));
+        self.emit(op.clone());
+        self.emit(Instruction::I32And);
+      }
+      return Ok(());
+    }
+    self.emit_f64_chain_cmp(args, f64_op, name)
   }
 
   fn emit_any_box(&mut self, value: &PerceusExpr, precomputed_key: &str) -> Result<(), PerceusCodegenError> {
@@ -29064,6 +30278,13 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_number_rem_checked(&mut self, a_expr: &PerceusExpr, b_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    if let Some(kind) = self.common_native_cmp_kind(&[a_expr.clone(), b_expr.clone()])
+      && kind.is_int()
+    {
+      self.emit_native_rem_checked(a_expr, b_expr, kind)?;
+      self.emit_native_to_f64(kind);
+      return Ok(());
+    }
     self.emit_expr(a_expr)?;
     let a = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalSet(a));
@@ -38624,6 +39845,7 @@ fn compile_perceus_fn(
   let mut cg = FnCodegen::new(owner, perceus_fn, false, env, type_sec, sig_cache);
   let has_recur = perceus_fn.body.iter().any(expr_contains_recur);
   if has_recur {
+    cg.init_recur_native_params(&perceus_fn.params);
     let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
     cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
     cg.block_depth += 1;
@@ -38656,6 +39878,7 @@ fn compile_lambda_fn(
   let has_recur = entry.func.body.iter().any(expr_contains_recur);
   let shared_env_local = cg.alloc_local(ValType::I32);
   if has_recur {
+    cg.init_recur_native_params(&entry.func.params);
     cg.emit(Instruction::LocalGet(0));
     cg.emit(Instruction::LocalSet(shared_env_local));
     cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
@@ -41205,5 +42428,270 @@ mod tests {
     let mut non_fixed_defs: HashSet<Arc<str>> = HashSet::new();
     non_fixed_defs.insert(Arc::from("custom-variadic"));
     assert!(!is_core_def_eta_expandable("custom-variadic", &fixed_sig, &non_fixed_defs));
+  }
+
+  #[test]
+  fn native_numeric_lowering_emits_i32_i64_f32_instructions_and_preserves_i64_precision() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot = r#"
+{} (:about |) (:package |demo.numnative) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.numnative/main!) (:mode :native) (:reload-fn 'demo.numnative/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.numnative
+    %{} 'FileEntry
+      :defs $ {}
+        'sum-i32-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-i32-loop (n acc)
+            if (&< n 1)
+              , acc
+              recur (assert-type (&- n 1) Int32) (assert-type (&+ acc n) Int32)
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> Int32)
+        'ops-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-i32 (a b)
+            let
+                prod $ assert-type (&* a b) Int32
+                quot $ assert-type (&/ prod b) Int32
+                r $ assert-type (&number:rem a b) Int32
+              assert-type (&+ quot r) Int32
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> Int32)
+        'ops-u32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-u32 (a b)
+            let
+                ok $ if (&< b a) (assert-type 1 UInt32) (assert-type 0 UInt32)
+                q $ assert-type (&/ a b) UInt32
+                r $ assert-type (&number:rem a b) UInt32
+              assert-type (&+ ok (&+ q r)) UInt32
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt32 (-> UInt32)
+        'i64-high-precision $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn i64-high-precision (base delta)
+            let
+                sq $ assert-type (&* base base) Int64
+                hi1 $ assert-type (&+ sq delta) Int64
+                hi2 $ assert-type (&+ sq (assert-type (&+ delta 1) Int64)) Int64
+                is-diff $ if (&= hi1 hi2) (assert-type 0 Int64) (assert-type 1 Int64)
+                ordered $ if (&< hi1 hi2) (assert-type 1 Int64) (assert-type 0 Int64)
+                half $ assert-type (&/ hi1 (assert-type 2 Int64)) Int64
+                half-base $ assert-type (&/ sq (assert-type 2 Int64)) Int64
+                half-diff $ assert-type (&- half half-base) Int64
+                rem-v $ assert-type (&number:rem hi1 (assert-type 10 Int64)) Int64
+                exact-delta $ assert-type (&- hi1 sq) Int64
+              assert-type (&+ exact-delta (&+ half-diff (&+ rem-v (&+ is-diff ordered)))) Int64
+          :examples $ []
+          :schema $ quote $ Fn Int64 Int64 (-> Int64)
+        'i64-past-2p53-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn i64-past-2p53-loop (steps cur start)
+            if (&< steps 1)
+              assert-type (&- cur start) Int64
+              recur (assert-type (&- steps 1) Int64) (assert-type (&+ cur 1) Int64) start
+          :examples $ []
+          :schema $ quote $ Fn Int64 Int64 Int64 (-> Int64)
+        'ops-u64 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-u64 (a b)
+            let
+                ok $ if (&< b a) (assert-type 1 UInt64) (assert-type 0 UInt64)
+                q $ assert-type (&/ a b) UInt64
+                r $ assert-type (&number:rem a b) UInt64
+              assert-type (&+ ok (&+ q r)) UInt64
+          :examples $ []
+          :schema $ quote $ Fn UInt64 UInt64 (-> UInt64)
+        'ops-f32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-f32 (a b)
+            let
+                s $ assert-type (&+ a b) Float32
+                d $ assert-type (&- a b) Float32
+                p $ assert-type (&* s d) Float32
+                q $ assert-type (&/ p b) Float32
+                lt $ if (&< b a) (assert-type 1.0 Float32) (assert-type 0.0 Float32)
+              assert-type (&+ q lt) Float32
+          :examples $ []
+          :schema $ quote $ Fn Float32 Float32 (-> Float32)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r1 $ sum-i32-loop (assert-type 10 Int32) (assert-type 0 Int32)
+                r2 $ ops-i32 (assert-type 40 Int32) (assert-type 12 Int32)
+                r3 $ ops-u32 (assert-type 3000000001 UInt32) (assert-type 1000000000 UInt32)
+                r4 $ i64-high-precision (assert-type 1000000000 Int64) (assert-type 42 Int64)
+                r5 $ i64-past-2p53-loop (assert-type 10 Int64) (assert-type 9007199254740990 Int64) (assert-type 9007199254740990 Int64)
+                r6 $ ops-u64 (assert-type 5000000000007 UInt64) (assert-type 1000000000000 UInt64)
+                r7 $ ops-f32 (assert-type 1.5 Float32) (assert-type 0.5 Float32)
+              &+ r1 (&+ r2 (&+ r3 (&+ r4 (&+ r5 (&+ r6 r7)))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.numnative
+"#;
+    let perceus = compile_snapshot_to_perceus(
+      snapshot,
+      "demo.numnative",
+      &[
+        "sum-i32-loop",
+        "ops-i32",
+        "ops-u32",
+        "i64-high-precision",
+        "i64-past-2p53-loop",
+        "ops-u64",
+        "ops-f32",
+        "main!",
+      ],
+    );
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.numnative".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit native numeric wasm");
+
+    // Inspect emitted WASM bytecode using wasmparser to verify native i32/i64/f32 instructions.
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut func_bodies_seen = 0usize;
+    let mut total_funcs = 0usize;
+    for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+      match payload.expect("valid wasm payload") {
+        wasmparser::Payload::FunctionSection(reader) => {
+          total_funcs = reader.count() as usize;
+        }
+        wasmparser::Payload::CodeSectionEntry(body) => {
+          // User functions are emitted at the end of the code section; inspect user functions only.
+          let is_user_fn = func_bodies_seen + 8 >= total_funcs;
+          func_bodies_seen += 1;
+          if !is_user_fn {
+            continue;
+          }
+          let mut ops = body.get_operators_reader().expect("ops reader");
+          while !ops.eof() {
+            match ops.read().expect("valid wasm op") {
+              wasmparser::Operator::I32Add => {
+                seen.insert("i32.add");
+              }
+              wasmparser::Operator::I32Sub => {
+                seen.insert("i32.sub");
+              }
+              wasmparser::Operator::I32Mul => {
+                seen.insert("i32.mul");
+              }
+              wasmparser::Operator::I32DivS => {
+                seen.insert("i32.div_s");
+              }
+              wasmparser::Operator::I32DivU => {
+                seen.insert("i32.div_u");
+              }
+              wasmparser::Operator::I32RemS => {
+                seen.insert("i32.rem_s");
+              }
+              wasmparser::Operator::I32RemU => {
+                seen.insert("i32.rem_u");
+              }
+              wasmparser::Operator::I32LtS => {
+                seen.insert("i32.lt_s");
+              }
+              wasmparser::Operator::I32LtU => {
+                seen.insert("i32.lt_u");
+              }
+              wasmparser::Operator::I64Add => {
+                seen.insert("i64.add");
+              }
+              wasmparser::Operator::I64Sub => {
+                seen.insert("i64.sub");
+              }
+              wasmparser::Operator::I64Mul => {
+                seen.insert("i64.mul");
+              }
+              wasmparser::Operator::I64DivS => {
+                seen.insert("i64.div_s");
+              }
+              wasmparser::Operator::I64DivU => {
+                seen.insert("i64.div_u");
+              }
+              wasmparser::Operator::I64RemS => {
+                seen.insert("i64.rem_s");
+              }
+              wasmparser::Operator::I64RemU => {
+                seen.insert("i64.rem_u");
+              }
+              wasmparser::Operator::I64LtS => {
+                seen.insert("i64.lt_s");
+              }
+              wasmparser::Operator::I64LtU => {
+                seen.insert("i64.lt_u");
+              }
+              wasmparser::Operator::I64Eq => {
+                seen.insert("i64.eq");
+              }
+              wasmparser::Operator::F32Add => {
+                seen.insert("f32.add");
+              }
+              wasmparser::Operator::F32Sub => {
+                seen.insert("f32.sub");
+              }
+              wasmparser::Operator::F32Mul => {
+                seen.insert("f32.mul");
+              }
+              wasmparser::Operator::F32Div => {
+                seen.insert("f32.div");
+              }
+              wasmparser::Operator::F32Lt => {
+                seen.insert("f32.lt");
+              }
+              _ => {}
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+
+    for expected in [
+      "i32.add",
+      "i32.sub",
+      "i32.mul",
+      "i32.div_s",
+      "i32.div_u",
+      "i32.rem_s",
+      "i32.rem_u",
+      "i32.lt_s",
+      "i32.lt_u",
+      "i64.add",
+      "i64.sub",
+      "i64.mul",
+      "i64.div_s",
+      "i64.div_u",
+      "i64.rem_s",
+      "i64.rem_u",
+      "i64.lt_s",
+      "i64.lt_u",
+      "i64.eq",
+      "f32.add",
+      "f32.sub",
+      "f32.mul",
+      "f32.div",
+      "f32.lt",
+    ] {
+      assert!(
+        seen.contains(expected),
+        "expected native WASM instruction `{expected}` in user functions; saw: {seen:?}"
+      );
+    }
+
+    let metrics = run_wasm_main_f64(&wasm);
+    // r1 = 55
+    // r2 = 40 + 4 = 44
+    // r3 = 1 + 3 + 1 = 5
+    // r4 = 42 + 21 + 2 + 1 + 1 = 67 (10^18 + 42 exact in i64!)
+    // r5 = 10 (loop crosses 2^53 = 9007199254740992 without losing precision!)
+    // r6 = 1 + 5 + 7 = 13
+    // r7 = ((2.0 * 1.0) / 0.5) + 1.0 = 5.0
+    // total = 55 + 44 + 5 + 67 + 10 + 13 + 5 = 199.0
+    assert_eq!(metrics.result, 199.0);
+    assert_eq!(metrics.live_allocs, 0, "zero leaks");
+    assert_eq!(metrics.total_allocs, 0, "zero heap allocations for native scalar numeric paths");
   }
 }
