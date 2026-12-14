@@ -2067,7 +2067,9 @@ impl<'a> CoreLintEnv<'a> {
     if is_any_struct_type(expected) && (is_any_struct_type(actual) || self.resolve_struct(actual, current_ns).is_some()) {
       return true;
     }
-    if is_any_enum_type(expected) && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some()) {
+    if (is_any_enum_type(expected) || matches!(expected, CalcitTypeAnnotation::EnumValue(def) if is_anonymous_enum_def(def)))
+      && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some())
+    {
       return true;
     }
     if is_any_fn_type(expected) && (is_any_fn_type(actual) || self.resolve_to_fn(actual, current_ns).is_some()) {

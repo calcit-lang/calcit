@@ -3371,7 +3371,6 @@ fn test_zero_payload_canonical_schema_wrappers_survive_repeated_round_trips() {
     "Map",
     "Set",
     "Fn",
-    "Enum",
     "Ref",
     "Buffer",
     "CirruQuote",
@@ -3394,6 +3393,12 @@ fn test_zero_payload_canonical_schema_wrappers_survive_repeated_round_trips() {
       "{symbol} should not degrade on the second save"
     );
   }
+  let err = parse_loaded_schema_annotation(&Edn::enum_value("Enum", vec![]), "test/schema")
+    .expect_err("zero-payload Enum wrapper should be rejected as retired AnonymousEnum");
+  assert!(
+    err.contains("E_REMOVED_ANONYMOUS_ENUM"),
+    "expected E_REMOVED_ANONYMOUS_ENUM, got: {err}"
+  );
 }
 
 #[test]
