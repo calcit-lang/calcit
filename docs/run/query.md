@@ -502,8 +502,9 @@ calcit query search "reload"
 For comparison, built-in functions inspect live data and definitions at runtime (for static method/trait discovery before running, prefer `calcit query type <type>` or `calcit query def`):
 
 ```cirru
+defstruct Point (:x Number) (:y Number)
+
 let
-    Point $ defstruct Point (:x :number) (:y :number)
     p (Point :x 1 :y 2)
   do
     ; 'Get the definition tag name of a struct value'

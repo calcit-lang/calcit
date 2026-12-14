@@ -96,11 +96,12 @@ let
 需要区分错误类别以便上层分流（如 HTTP 状态码映射或重试策略）时，应定义名义错误枚举而不是把一切错误编码成非结构化字符串：
 
 ```cirru
+defenum ParseError
+  :empty
+  :negative Number
+  :syntax String
+
 let
-    ParseError $ defenum ParseError
-      :empty
-      :negative Number
-      :syntax String
     parse-port $ fn (raw)
       hint-fn $ Fn String $ -> (Result Number ParseError)
       if (blank? raw)

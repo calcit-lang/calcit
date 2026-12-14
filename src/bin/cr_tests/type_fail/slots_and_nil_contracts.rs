@@ -941,7 +941,7 @@ fn unwrap_or_nil_on_an_open_option_reports_the_erasure() {
 fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "defstruct Point (:x Number) (:y Number)\ndefn main! ()\n  let\n      a $ %{} Point (:x 1) (:y 2)\n      b $ Point :x 1 :y 2\n      L $ defstruct L (:z Number)\n      c $ %{} L (:z 1)\n      d $ %{} _ (:z 1)\n    [] a b c d",
+      "defstruct Point (:x Number) (:y Number)\ndefstruct LocalBox (:z Number)\ndefn main! ()\n  let\n      a $ %{} Point (:x 1) (:y 2)\n      b $ Point :x 1 :y 2\n      L LocalBox\n      c $ %{} L (:z 1)\n      d $ %{} _ (:z 1)\n    [] a b c d",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();

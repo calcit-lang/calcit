@@ -82,18 +82,21 @@
               assert= 1 $ :port $ DefaultFields :host |a :port 1
               assert= (DefaultOnly :size 12) (DefaultOnly)
             :tags $ #{} :struct-defaults :unit
+        'DefaultEmptyContainers $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct DefaultEmptyContainers
+            :items (List String) ([])
+            :table (Map Tag Number) ({})
+            :marks (Set Tag) (#{})
+          :examples $ []
+          :schema $ quote StructDef
         'DefaultOnly $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct DefaultOnly (:size Number 12)
             :hint $ Option String
           :examples $ []
           :schema $ quote StructDef
-          :tests $ [] $ %{} 'TestEntry (:name |local-definition-fills-empty-container-defaults)
+          :tests $ [] $ %{} 'TestEntry (:name |top-level-definition-fills-empty-container-defaults)
             :code $ quote $ let
-                Local $ defstruct Local
-                  :items (List String) ([])
-                  :table (Map Tag Number) ({})
-                  :marks Set $ #{}
-                value $ Local
+                value $ DefaultEmptyContainers
               assert= ([]) (:items value)
               assert= ({}) (:table value)
               assert= (#{}) (:marks value)

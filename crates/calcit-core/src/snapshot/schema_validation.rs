@@ -646,10 +646,11 @@ pub(super) fn validate_standalone_type_schema(schema: &Cirru) -> Result<(), Stri
         if head.as_ref() != "{}" || pair.len() != 2 || !matches!(&pair[0], Cirru::Leaf(key) if key.as_ref() == ":open") {
           return Err("`Ref` metadata clause only supports `(:open <reason>)`".to_owned());
         }
+        if matches!(&pair[1], Cirru::Leaf(value) if value.as_ref() == ":cache") {
+          return Err(crate::calcit::type_expr::removed_open_cache_ref_message());
+        }
         if !matches!(&pair[1], Cirru::Leaf(value) if value.starts_with(':') && crate::calcit::FnOpenReason::parse(value).is_some()) {
-          return Err(
-            "`:open` must be `:reflect`, `:decode`, `:host` or `:cache` (`:intrinsic` is reserved for calcit.core)".to_owned(),
-          );
+          return Err("`:open` must be `:reflect`, `:decode` or `:host` (`:intrinsic` is reserved for calcit.core)".to_owned());
         }
       }
       _ => {
@@ -1023,10 +1024,13 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
     return Err("`:open` is only allowed on `Fn` schemas, not on `Macro` contracts".to_owned());
   }
 
-  if let Some(open) = open_node
-    && !matches!(open, Cirru::Leaf(value) if value.starts_with(':') && crate::calcit::FnOpenReason::parse(value).is_some())
-  {
-    return Err("`:open` must be `:reflect`, `:decode`, `:host` or `:cache` (`:intrinsic` is reserved for calcit.core)".to_owned());
+  if let Some(open) = open_node {
+    if matches!(open, Cirru::Leaf(value) if value.as_ref() == ":cache") {
+      return Err(crate::calcit::type_expr::removed_open_cache_fn_message());
+    }
+    if !matches!(open, Cirru::Leaf(value) if value.starts_with(':') && crate::calcit::FnOpenReason::parse(value).is_some()) {
+      return Err("`:open` must be `:reflect`, `:decode` or `:host` (`:intrinsic` is reserved for calcit.core)".to_owned());
+    }
   }
 
   if let Some(async_value) = async_node

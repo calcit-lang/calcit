@@ -35,7 +35,7 @@ related:
 | 层级标识 | 含义 | 代表能力 |
 | --- | --- | --- |
 | `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`（`any:box`/`any:downcast`）、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
-| `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界、开放解析与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)`、`unsafe-coerce`、`parse-cirru-edn`/`json-parse`、`type-of`/`struct-match`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`turn-tag`/`to-tag`/`turn-symbol`、`try`/`eval`/`&inspect-*`、裸 `nil` |
+| `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界、开放解析与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)`、`unsafe-coerce`、`parse-cirru-edn`/`json-parse`、`type-of`/`struct-match`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`turn-tag`/`to-tag`/`turn-symbol`、`try`/`eval`/`&inspect-*`、裸 `nil` |
 | `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`try-js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`JsCallable`、`js-callable`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
 | `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
 | `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`hint-fn`、`assert-type`、`assert-traits`、`macroexpand*` |
@@ -54,9 +54,10 @@ calcit query def app.domain/validate-order --summary --format edn
 在 Static Core 命名空间中，以下代码可以通过统一静态检查并在三端保持一致语义：
 
 ```cirru
+defenum Currency (:usd) (:cny)
+defenum OrderError $ :non-positive
+
 let
-    Currency $ defenum Currency (:usd) (:cny)
-    OrderError $ defenum OrderError $ :non-positive
     check-amount $ fn (amount currency)
       hint-fn $ Fn Number Currency $ -> (Result Number OrderError)
       match currency

@@ -384,12 +384,12 @@
           :doc "|Restores a value from a type-erased cache without checking it, so `%::` has to."
           :code $ quote $ defn erased-cells (x) (unsafe-coerce x 'Cells)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Cells) (:features :erased-cache) (:open :cache)
+          :schema $ quote $ Fn Dynamic (-> Cells) (:features :erased-cache) (:open :decode)
         'erased-loop $ %{} 'CodeEntry
           :doc "|Restores a Loop from a type-erased cache without checking it, so `%::` has to."
           :code $ quote $ defn erased-loop (x) (unsafe-coerce x 'Loop)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Loop) (:features :erased-cache) (:open :cache)
+          :schema $ quote $ Fn Dynamic (-> Loop) (:features :erased-cache) (:open :decode)
         'json-size $ %{} 'CodeEntry (:doc "|Counts every node of a Json value.")
           :code $ quote $ defn json-size (j)
             match j

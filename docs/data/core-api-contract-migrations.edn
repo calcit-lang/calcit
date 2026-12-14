@@ -2,6 +2,30 @@
 {}
   :migrations $ []
     {} (:family |definitions)
+      :reason "|removed_legacy_ref_watcher_add-watch!_in_0.63.0"
+      :version |0.63.0
+      :before $ {} (:declaration nil)
+        :failure "|重复_Tag_key_抛错，回调接收新旧值，成功返回_Unit"
+        :name 'calcit.core/add-watch!
+        :runtime-arity $ {} (:max 3) (:min 3)
+        :schema $ quote $ {} (:kind :fn) (:return 'Unit)
+          :args $ [] (:: 'Ref 'T) 'Tag $ :: 'Fn
+            {} (:return 'Unit)
+              :args $ [] 'T 'T
+          :generics $ [] 'T
+      :after nil
+    {} (:family |definitions)
+      :reason "|removed_legacy_ref_watcher_remove-watch!_in_0.63.0"
+      :version |0.63.0
+      :before $ {} (:declaration nil)
+        :failure "|不存在的_Tag_key_抛错，成功返回_Unit"
+        :name 'calcit.core/remove-watch!
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn) (:return 'Unit)
+          :args $ [] (:: 'Ref 'T) 'Tag
+          :generics $ [] 'T
+      :after nil
+    {} (:family |definitions)
       :reason "|stage32_removed_deprecated_open_try-parse-json_in_favor_of_closed_json:parse"
       :version |0.62.0
       :before $ {} (:declaration nil)

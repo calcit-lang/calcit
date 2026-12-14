@@ -10662,13 +10662,13 @@ fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
 }
 
 #[test]
-fn static_core_rejects_open_ref_cache_annotations() {
+fn static_core_rejects_open_ref_host_annotations() {
   let _guard = lock_preprocess_test_state();
-  let marked = cirru_parser::parse("Ref Dynamic (:open :cache)").expect("parse schema").remove(0);
+  let marked = cirru_parser::parse("Ref Dynamic (:open :host)").expect("parse schema").remove(0);
   let schema = crate::snapshot::parse_schema_annotation_for_write(&marked).expect("open ref schema parses");
   let reason = static_core::find_non_static_core_type_reason(schema.as_ref(), &mut HashSet::new())
     .expect("--static-core must reject open Ref boundary annotations");
-  assert!(reason.contains("(:open cache)"), "unexpected reason: {reason}");
+  assert!(reason.contains("(:open host)"), "unexpected reason: {reason}");
 }
 
 #[test]

@@ -29,8 +29,9 @@ aliases:
 ## 代码对比示例
 
 ```cirru
+defstruct Account (:owner String) (:balance Number)
+
 let
-    Account $ defstruct Account (:owner String) (:balance Number)
     accounts $ [] (Account :owner |Ada :balance 120) (Account :owner |Bob :balance 40)
     rich-owners $ -> accounts
       .filter $ fn (acc)

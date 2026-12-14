@@ -398,7 +398,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 ### 开放类型的理由 `(:open …)` 与 `W_OPEN_FAMILY`
 
-开放类型（`AnyEnum`、`AnyFn`、`AnyStruct`、`Dynamic`）只应留在确实需要的位置。确认过的签名可在 `Fn` 里加 `:open` 选项写明理由，和 `:generics`、`:features` 同一层；用于框架级异构缓存或注册表的 `Ref <T>`（如 `defref *cache`）也支持在 `Ref` 后附加可选 `(:open <reason>)` 元数据：
+开放类型（`AnyEnum`、`AnyFn`、`AnyStruct`、`Dynamic`）只应留在确实需要的位置。确认过的签名可在 `Fn` 里加 `:open` 选项写明理由，和 `:generics`、`:features` 同一层；需要显式标记开放宿主边界的 `Ref <T>` 也支持在 `Ref` 后附加可选 `(:open <reason>)` 元数据：
 
 ```cirru.no-check
 ; 对任意 enum 做反射（显示、比较、序列化）
@@ -407,11 +407,11 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 :schema $ quote $ Fn Dynamic (-> app.schema/Config) (:open :decode)
 ; 透传 JS 宿主值
 :schema $ quote $ Fn Dynamic (-> Unit) (:features :js-ffi) (:open :host)
-; 框架级异构 defref 缓存/状态注册表
-:schema $ quote $ Ref Dynamic (:open :cache)
+; 显式宿主开放 Ref 边界
+:schema $ quote $ Ref Dynamic (:open :host)
 ```
 
-公开可用理由为 `:reflect`、`:decode`、`:host` 和 `:cache` 四种，不改变类型关系：带与不带 `:open` 的同一签名或 `Ref` 在静态类型关系里是等价类型，而格式化、Snapshot 持久化与类型覆盖审计会保留该边界说明。`--static-core` 仍会按 `E_STATIC_CORE_BOUNDARY` 拒绝显式标记为开放边界的 `Ref`。
+公开可用理由为 `:reflect`、`:decode` 和 `:host` 三种（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_OPEN_CACHE`），不改变类型关系：带与不带 `:open` 的同一签名或 `Ref` 在静态类型关系里是等价类型，而格式化、Snapshot 持久化与类型覆盖审计会保留该边界说明。`--static-core` 仍会按 `E_STATIC_CORE_BOUNDARY` 拒绝显式标记为开放边界的 `Ref`。
 
 `calcit.core` 另有保留理由 `:intrinsic`，标在由检查器按接收者或内建规则决定类型的函数上，例如 `filter`、`first`、`get`、`assoc`、`each`。其中 12 个纯数据分派的核心函数（`first`、`last`、`get`、`any?`、`every?`、`each`、`filter`、`map`、`dissoc`、`includes?`、`pairs-map`、`&list:sort-by`）已将按接收者特化的签名直接写在 schema 的 `:cases` 子句中；`any?`、`every?`、`each` 在 `Map K V` 接收者上也已统一为 `Tuple K V` 回调入参。其余涉及字段查找或路径算子的核心函数仍保留内建规则。项目代码在 `Fn` 或 `Ref` 中均不能使用 `:intrinsic`，写了会报 `E_OPEN_WITHOUT_REASON`。
 
@@ -434,7 +434,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 - **查询渲染**：`calcit query def --summary` 与 `calcit query schema` 会直接从 schema 渲染 `## Cases` 段落（结构化输出中的 `data.cases`）；仅有剩余内建规则的 core 函数才额外展示 `## Checker rules`（`data.checker_rules`）。
 - **限制**：`:cases` 内不能嵌套 `:cases`，且每条 case 至少需要一个接收者参数；`calcit.core` 标注 `:open :intrinsic` 的底层内建函数因直接分派到内部原语与动态方法回退，豁免定义处逐 case 函数体校验，改由核心 `:tests` 覆盖。
 
-`calcit analyze weak-types` 把带 `:open` 理由的签名或 `Ref` 里的开放槽位归到 `intentional-open`，不计入 `unresolved` 债务，也不让该定义的 coverage 降为 partial（例如显式声明 `Ref Dynamic (:open :cache)` 的 `defref`）；`--intent intentional-open` 可以单独列出这些位置。
+`calcit analyze weak-types` 把带 `:open` 理由的签名或 `Ref` 里的开放槽位归到 `intentional-open`，不计入 `unresolved` 债务，也不让该定义的 coverage 降为 partial（例如显式声明 `Ref Dynamic (:open :host)` 的 `defref`）；`--intent intentional-open` 可以单独列出这些位置。
 
 0.39.0 起，`Fn` 签名里的 `AnyEnum`、`AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyEnum`/`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
 

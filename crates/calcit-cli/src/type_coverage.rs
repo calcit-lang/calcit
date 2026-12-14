@@ -1190,7 +1190,7 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
     return "Bind this slot in the selected entry with `calcit config set-type-slot <slot> <namespace/definition>`; a `Dynamic` binding does not count as bound.";
   }
   if occurrence.kind == WeakTypeKind::SchemaOpen {
-    return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, `(:open :host)`, or `(:open :cache)`.";
+    return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, or `(:open :host)`.";
   }
   if occurrence.kind == WeakTypeKind::CodeDynamic {
     return "Replace this `Dynamic` with a concrete type; use a declared type variable when input and output types are related, or a trait plus `:where` when only a capability is required. Keep `Dynamic` only at a documented boundary.";
@@ -4864,14 +4864,14 @@ mod tests {
   }
 
   #[test]
-  fn ref_open_cache_boundary_has_intentional_open_intent_and_full_coverage() {
+  fn ref_open_host_boundary_has_intentional_open_intent_and_full_coverage() {
     let schema = |text: &str| {
       let form = cirru_parser::parse(text).expect("parse schema").remove(0);
       calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
     };
     let mut cached_entry =
       calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse("defref *cache $ {}").expect("parse defref").remove(0));
-    cached_entry.schema = schema("Ref Dynamic (:open :cache)");
+    cached_entry.schema = schema("Ref Dynamic (:open :host)");
 
     let cached_cov = super::analyze_code_entry("app.main", "*cache", &cached_entry);
     assert_eq!(cached_cov.level, super::CoverageLevel::Full);

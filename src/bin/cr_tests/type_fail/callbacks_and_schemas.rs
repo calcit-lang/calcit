@@ -14,7 +14,7 @@ fn type_fail_struct_update_after_option_match_rejects_invalid_fields_and_values(
       ),
     ] {
       let snippet = format!(
-        "let\n    Draft $ defstruct Draft (:ready? Bool) (:maybe $ :: Option 'Number)\n    drafts $ {{}} $ |a $ Draft :ready? false :maybe (Option :some 1)\n  match (get drafts |a)\n    (:some draft) $ {update}\n    (:none) &unit"
+        "defstruct Draft (:ready? Bool) (:maybe $ :: Option 'Number)\nlet\n    drafts $ {{}} $ |a $ Draft :ready? false :maybe (Option :some 1)\n  match (get drafts |a)\n    (:some draft) $ {update}\n    (:none) &unit"
       );
       let entries = load_snippet_entries(&snippet);
       let warnings = RefCell::new(vec![]);
@@ -157,7 +157,7 @@ fn type_fail_tag_access_shorthand_matches_tag_call_diagnostics() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let collect = |access: &str| -> Vec<(Option<String>, String)> {
-      let snippet = format!("let\n    Ev $ defstruct Ev (:type Tag)\n    ev $ Ev :type :create\n  {access}");
+      let snippet = format!("defstruct Ev (:type Tag)\nlet\n    ev $ Ev :type :create\n  {access}");
       let entries = load_snippet_entries(&snippet);
       let warnings = RefCell::new(vec![]);
       runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())

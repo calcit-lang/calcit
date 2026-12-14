@@ -170,9 +170,9 @@ fn buffer_list_procs_reject_tag_receivers() {
 #[test]
 fn enum_definition_constructor_requires_an_entry() {
   run_with_large_stack(|| {
-    let entries = load_snippet_entries("&enum-def:new :Empty");
+    let entries = load_snippet_entries("def BadEnum $ &enum-def:new :Empty\ndefn main! () BadEnum");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "BadEnum", &warnings, &CallStackList::default())
       .expect("missing EnumDef entry should be diagnosed during preprocessing");
 
     let warnings = warnings.borrow();
@@ -190,8 +190,9 @@ fn union_definition_requires_two_member_forms_with_a_local_name() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries("let ((name :CssValue)) (&union-def:new name (quote Number))");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("the primitive arity check should diagnose the missing member without resolving the name");
+    let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+      .expect_err("local &union-def:new should also be rejected as non-top-level");
+    assert_eq!(err.code.as_deref(), Some("E_LOCAL_NOMINAL_FORBIDDEN"));
     let warnings = warnings.borrow();
     assert!(
       warnings.iter().any(|warning| {
@@ -553,7 +554,7 @@ fn removed_tag_match_reports_the_published_migration_path() {
 fn collection_path_operations_do_not_traverse_struct_fields() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "do\n  let\n      Person $ defstruct Person (:name 'String)\n      person $ %{} Person (:name |Ada)\n      people $ {} (:current person)\n    do\n      get-in person ([] :name)\n      get-in people ([] :current :name)\n      contains-in? person ([] :name)\n      assoc-in person ([] :name) |Grace\n      update-in person ([] :name) $ fn (current) (, current)\n      dissoc-in person ([] :name)",
+      "defstruct Person (:name String)\ndefn main! ()\n  let\n      person $ %{} Person (:name |Ada)\n      people $ {} (:current person)\n    do\n      get-in person ([] :name)\n      get-in people ([] :current :name)\n      contains-in? person ([] :name)\n      assoc-in person ([] :name) |Grace\n      update-in person ([] :name) $ fn (current) (, current)\n      dissoc-in person ([] :name)",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
 

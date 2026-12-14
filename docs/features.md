@@ -67,9 +67,10 @@ Calcit 围绕**静态可移植核心（Core Language）**构建：在编译期�
 ## 综合特性代码示例
 
 ```cirru
+defstruct Item (:sku String) (:price Number)
+  :tags (Set Tag) (#{})
+
 let
-    Item $ defstruct Item (:sku String) (:price Number)
-      :tags (Set Tag) (#{})
     catalog $ []
       Item :sku |kb-01 :price 120 :tags $ #{} :hw :featured
       Item :sku |ms-02 :price 45 :tags $ #{} :hw

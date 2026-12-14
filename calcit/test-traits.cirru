@@ -344,10 +344,9 @@
               :code $ quote $ let
                   left $ make-marker
                   right $ make-marker
-                  Item $ defenum Item $ :item
-                  left-impl $ defimpl Item left
-                  same-impl $ defimpl Item left
-                  right-impl $ defimpl Item right
+                  left-impl $ defimpl IdentityItem left
+                  same-impl $ defimpl IdentityItem left
+                  right-impl $ defimpl IdentityItem right
                 assert= true $ = left-impl same-impl
                 assert= false $ = left-impl right-impl
                 assert= 0 $ &compare left-impl same-impl
@@ -355,15 +354,25 @@
               :tags $ #{} :trait :unit
             %{} 'TestEntry (:name |orders-definition-kinds-like-native)
               :code $ quote $ let
-                  NominalRecord $ defstruct NominalRecord $ :value Number
-                  Choice $ defenum Choice $ :choice
                   marker $ make-marker
-                  implementation $ defimpl NominalRecord marker
-                assert= -1 $ &compare NominalRecord Choice
-                assert= -1 $ &compare Choice marker
+                  implementation $ defimpl IdentityNominalRecord marker
+                assert= -1 $ &compare IdentityNominalRecord IdentityChoice
+                assert= -1 $ &compare IdentityChoice marker
                 assert= -1 $ &compare marker implementation
                 assert= 1 $ &compare implementation marker
               :tags $ #{} :trait :unit
+        'IdentityItem $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum IdentityItem $ :item
+          :examples $ []
+          :schema $ quote EnumDef
+        'IdentityNominalRecord $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IdentityNominalRecord $ :value Number
+          :examples $ []
+          :schema $ quote StructDef
+        'IdentityChoice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum IdentityChoice $ :choice
+          :examples $ []
+          :schema $ quote EnumDef
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-traits.identity
     'test-traits.main $ %{} 'FileEntry
@@ -2037,139 +2046,6 @@
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ []
-            %{} 'TestEntry (:name |preserves-equivalent-definition-control)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value Number
-                  right $ defstruct ComparedRecord $ :value Number
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |distinguishes-field-contracts)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value Number
-                  right $ defstruct ComparedRecord $ :value String
-                assert= false $ = left right
-                assert= 2 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |distinguishes-declared-generic-slots)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord (:generics T) (:value Number)
-                  right $ defstruct ComparedRecord (:generics T U) (:value Number)
-                assert= false $ = left right
-                assert= 2 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |distinguishes-trait-bounds)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord (:generics T)
-                    :where $ T Debug
-                    :value T
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ T ToString
-                    :value T
-                assert= false $ = left right
-                assert= 2 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-canonical-field-type-aliases)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value Number
-                  right $ defstruct ComparedRecord $ :value Number
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |orders-same-named-nominal-bounds)
-              :code $ quote $ let
-                  left-origin $ deftrait Marker
-                  right-origin $ deftrait Marker
-                  left $ defstruct ComparedRecord (:generics T)
-                    :where $ T left-origin
-                    :value T
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ T right-origin
-                    :value T
-                assert= false $ = left right
-                assert= false $ = 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |distinguishes-old-edn-definitions)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      Point $ defstruct Point $ :x Number
-                      live $ Point :x 1
-                      parsed $ .unwrap $ &try-parse-cirru-edn Result (format-cirru-edn live)
-                    if (&struct? parsed)
-                      assert= false $ =
-                        .unwrap $ struct-definition live
-                        .unwrap $ struct-definition parsed
-                      raise |expected-struct
-                  , &unit
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-equivalent-trait-bound-forms)
-              :code $ quote $ let
-                  marker $ deftrait Marker
-                  left $ defstruct ComparedRecord (:generics T)
-                    :where $ T marker
-                    :value T
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ T $ [] marker
-                    :value T
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-nested-container-aliases)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value
-                    Map Tag $ List Number
-                  right $ defstruct ComparedRecord $ :value
-                    Map Tag $ List Number
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-default-container-arguments)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value List
-                  right $ defstruct ComparedRecord $ :value (List Dynamic)
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-function-type-aliases)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn Number $ -> String
-                  right $ defstruct ComparedRecord $ :callback
-                    Fn Number $ -> String
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |orders-distinct-function-rest-contracts)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn Number & String $ -> Bool
-                  right $ defstruct ComparedRecord $ :callback
-                    Fn Number & Number $ -> Bool
-                assert= false $ = left right
-                assert= false $ = 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |orders-distinct-function-feature-contracts)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn Number $ -> Bool
-                  right $ defstruct ComparedRecord $ :callback
-                    Fn Number (-> Bool) (:features :js-ffi)
-                assert= false $ = left right
-                assert= false $ = 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |orders-nominal-trait-field-contracts)
-              :code $ quote $ let
-                  left-origin $ deftrait Marker
-                  right-origin $ deftrait Marker
-                  left $ defstruct ComparedRecord $ :value left-origin
-                  right $ defstruct ComparedRecord $ :value right-origin
-                assert= false $ = left right
-                assert= false $ = 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry (:name |distinguishes-local-field-nominal-origins)
               :code $ quote $ let
                   left $ test-traits.struct-left/make-holder
@@ -2187,149 +2063,6 @@
                 assert= 2 $ count $ #{} left right
                 assert= (Some |left) (.get values left)
                 assert= (Some |right) (.get values right)
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-generic-shadowing-of-nominal-names)
-              :code $ quote $ let
-                  left $ test-traits.struct-left/make-generic-holder
-                  right $ test-traits.struct-right/make-generic-holder
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-function-schema-defaults)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn $ -> Bool
-                  right $ defstruct ComparedRecord $ :callback
-                    :: 'Fn $ {}
-                      :args $ []
-                      :return 'Bool
-                      :kind 'Fn
-                      :features $ #{}
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-serialized-open-field-contracts)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      Open $ defstruct Open $ :value Dynamic
-                      live $ Open :value 1
-                      parsed $ .unwrap $ &try-parse-cirru-edn Result (format-cirru-edn live)
-                    if (&struct? parsed)
-                      assert= true $ =
-                        .unwrap $ struct-definition live
-                        .unwrap $ struct-definition parsed
-                      raise |expected-struct
-                  , &unit
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-deduplicated-generic-parameters)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord (:generics T) (:value T)
-                  right $ defstruct ComparedRecord (:generics T T) (:value T)
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-function-generic-defaults)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn Number $ -> Bool
-                  right $ defstruct ComparedRecord $ :callback
-                    :: 'Fn $ {}
-                      :args $ [] 'Number
-                      :return 'Bool
-                      :generics $ []
-                      :where $ {}
-                      :async false
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |orders-function-async-contracts)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback
-                    Fn $ -> Bool
-                  right $ defstruct ComparedRecord $ :callback
-                    Fn (-> Bool) (:async)
-                assert= false $ = left right
-                assert= false $ = 0 $ &compare left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-open-callback-spellings)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :callback AnyFn
-                  right $ defstruct ComparedRecord $ :callback
-                    :: 'Fn $ {}
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-host-nullable-type-aliases)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value (JsNullish Number)
-                  right $ defstruct ComparedRecord $ :value (JsNullish Number)
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-variadic-type-aliases)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord $ :value (Variadic Number)
-                  right $ defstruct ComparedRecord $ :value (Variadic Number)
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |does-not-invent-host-type-aliases)
-              :code $ quote $ let
-                  named $ test-traits.struct-left/make-host-holder
-                  host $ defstruct ComparedRecord $ :value JsObject
-                assert= false $ = named host
-                assert= false $ = 0 $ &compare named host
-                assert= 2 $ count $ #{} named host
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-string-bound-keys)
-              :code $ quote $ let
-                  marker $ deftrait Marker
-                  left $ defstruct ComparedRecord (:generics T)
-                    :where $ T marker
-                    :value T
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ |:T marker
-                    :value T
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |does-not-invent-bounds-from-tag-keys)
-              :code $ quote $ let
-                  marker $ deftrait Marker
-                  left $ defstruct ComparedRecord (:generics T) (:value T)
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ :T marker
-                    :value T
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |does-not-invent-bounds-from-scalar-types)
-              :code $ quote $ let
-                  left $ defstruct ComparedRecord (:generics T) (:value T)
-                  right $ defstruct ComparedRecord (:generics T)
-                    :where $ T 'Number
-                    :value T
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
-              :tags $ #{} :struct-definition-equality :unit
-            %{} 'TestEntry (:name |preserves-native-builtin-type-priority)
-              :code $ quote $ let
-                  left $ test-traits.struct-left/make-builtin-holder
-                  right $ test-traits.struct-right/make-builtin-holder
-                assert= true $ = left right
-                assert= 0 $ &compare left right
-                assert= 1 $ count $ #{} left right
               :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry
               :name |distinguishes-qualified-builtin-spelled-nominal-types
@@ -2399,14 +2132,6 @@
                       raise "|expected restored Struct"
                   , &unit
               :tags $ #{} :struct-origin :unit
-            %{} 'TestEntry (:name |preserves-ownerless-local-pattern-semantics)
-              :code $ quote $ let
-                  Pattern $ defstruct Point $ :x String
-                  OtherPattern $ defstruct OtherPoint $ :x Number
-                  point $ test-traits.struct-left/Point :x 2
-                assert= true $ &struct:matches? point Pattern
-                assert= false $ &struct:matches? point OtherPattern
-              :tags $ #{} :struct-origin :unit
             %{} 'TestEntry (:name |preserves-generic-declaration-matching)
               :code $ quote $ do
                 assert= true $ &struct:matches? (test-traits.struct-left/GenericBox :value 1) test-traits.struct-left/GenericBox
@@ -2458,29 +2183,28 @@
           :code $ quote $ defstruct jsobject (:value Number)
           :examples $ []
           :schema $ quote StructDef
-        'make-builtin-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-builtin-holder ()
-            defstruct Holder $ :value StructDef
+        'BuiltinHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder $ :value StructDef
           :examples $ []
-          :schema $ quote $ Fn (-> StructDef)
-        'make-generic-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-generic-holder ()
-            defstruct Holder (:generics Point) (:point Point)
+          :schema $ quote StructDef
+        'PointHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder $ :point Point
+          :examples $ []
+          :schema $ quote StructDef
+        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder $ :value test-traits.struct-left/StructDef
+          :examples $ []
+          :schema $ quote StructDef
+        'make-builtin-holder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-builtin-holder () BuiltinHolder
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
         'make-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-holder ()
-            defstruct Holder $ :point Point
-          :examples $ []
-          :schema $ quote $ Fn (-> StructDef)
-        'make-host-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-host-holder ()
-            defstruct ComparedRecord $ :value jsobject
+          :code $ quote $ defn make-holder () PointHolder
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
         'make-qualified-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-qualified-holder ()
-            defstruct Holder $ :value test-traits.struct-left/StructDef
+          :code $ quote $ defn make-qualified-holder () QualifiedHolder
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
         'read-origin-point $ %{} 'CodeEntry (:doc |)
@@ -2506,24 +2230,20 @@
           :code $ quote $ defn definition () Point
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
-        'make-builtin-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-builtin-holder ()
-            defstruct Holder $ :value StructDef
+        'PointHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder $ :point Point
           :examples $ []
-          :schema $ quote $ Fn (-> StructDef)
-        'make-generic-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-generic-holder ()
-            defstruct Holder (:generics Point) (:point Point)
+          :schema $ quote StructDef
+        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder $ :value test-traits.struct-right/StructDef
           :examples $ []
-          :schema $ quote $ Fn (-> StructDef)
+          :schema $ quote StructDef
         'make-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-holder ()
-            defstruct Holder $ :point Point
+          :code $ quote $ defn make-holder () PointHolder
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
         'make-qualified-holder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn make-qualified-holder ()
-            defstruct Holder $ :value test-traits.struct-right/StructDef
+          :code $ quote $ defn make-qualified-holder () QualifiedHolder
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
       :ns $ %{} 'NsEntry (:doc |)

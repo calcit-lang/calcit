@@ -43,10 +43,11 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 将请求/响应 `Struct`、业务 `Enum` 与纯校验逻辑放在零宿主效应的共享命名空间中，可同时被 `js` 与 `wasi` 目标直接引用：
 
 ```cirru
+defstruct CreateTodoReq (:title String) (:priority UInt8)
+defstruct TodoItem (:id UInt32) (:title String) (:done? Bool false)
+defenum ApiError (:empty-title) (:bad-payload String)
+
 let
-    CreateTodoReq $ defstruct CreateTodoReq (:title String) (:priority UInt8)
-    TodoItem $ defstruct TodoItem (:id UInt32) (:title String) (:done? Bool false)
-    ApiError $ defenum ApiError (:empty-title) (:bad-payload String)
     sample-id $ match (number->uint32 1)
       (:ok n) n
       (:err msg) (raise msg)
@@ -300,12 +301,13 @@ defn handle-order-json (raw)
 纯静态契约逻辑（请求校验、可选 `Option` 字段与错误枚举分支）可在同一单块内直接验证：
 
 ```cirru
+defstruct CreateOrderReq (:title String) (:quantity UInt16)
+  :note $ Option String
+defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32)
+  :note $ Option String
+defenum AppError (:empty-title) (:invalid-quantity String)
+
 let
-    CreateOrderReq $ defstruct CreateOrderReq (:title String) (:quantity UInt16)
-      :note $ Option String
-    OrderResp $ defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32)
-      :note $ Option String
-    AppError $ defenum AppError (:empty-title) (:invalid-quantity String)
     fulfill-order $ fn (req)
       hint-fn $ Fn CreateOrderReq $ -> (Result OrderResp AppError)
       let

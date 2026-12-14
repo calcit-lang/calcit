@@ -92,10 +92,12 @@ let
 ## 4. 名义数据结构（`Struct` / `Enum` / `Option` / `Result`）
 
 ```cirru
+defstruct Endpoint (:host String) (:port Number 8080) (:tls? Bool false)
+  :token $ Option String
+
+defenum Health (:up Number) (:down String)
+
 let
-    Endpoint $ defstruct Endpoint (:host String) (:port Number 8080) (:tls? Bool false)
-      :token $ Option String
-    Health $ defenum Health (:up Number) (:down String)
     ep $ Endpoint :host |127.0.0.1 :token |secret
     ep2 $ struct-with ep (:port 443) (:tls? true)
     check $ fn (h)

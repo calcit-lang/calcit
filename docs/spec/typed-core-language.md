@@ -110,9 +110,10 @@ $$
 以下示例展示名义结构体、枚举模式匹配与不可变集合在静态核心中的组合用法：
 
 ```cirru
+defstruct Metric (:name String) (:value Number)
+defenum Sample (:ok Metric) (:skipped String)
+
 let
-    Metric $ defstruct Metric (:name String) (:value Number)
-    Sample $ defenum Sample (:ok Metric) (:skipped String)
     score-sample $ fn (s)
       hint-fn $ Fn Sample $ -> Number
       match s
