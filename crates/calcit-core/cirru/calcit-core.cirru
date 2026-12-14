@@ -8219,58 +8219,58 @@
             %{} 'TestEntry (:name |public-enum-some-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= true $ has-index (Some 1) 0
+                assert= true $ has-index (JsonValue :number 1) 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= true $ has-index (Some 1) 1
+                assert= true $ has-index (JsonValue :number 1) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-fraction)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= true $ has-index (Some 1) 1.5
+                assert= true $ has-index (JsonValue :number 1) 1.5
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-end)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= false $ has-index (Some 1) 2
+                assert= false $ has-index (JsonValue :number 1) 2
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-negative)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= false $ has-index (Some 1) -1
+                assert= false $ has-index (JsonValue :number 1) -1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= true $ has-index None 0
+                assert= true $ has-index (JsonValue :null) 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
-                assert= false $ has-index None 1
+                assert= false $ has-index (JsonValue :null) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-generic-index-keeps-number-evidence)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
+                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
                     contains? value index
-                  value $ Some 1
+                  value $ JsonValue :number 1
                 assert= ([] true false false false false)
                   [] (has-index value -0) (has-index value 2)
                     has-index value $ / 1 0
@@ -8280,48 +8280,48 @@
             %{} 'TestEntry (:name |public-enum-evaluates-receiver-then-key-once)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains?
                       do (println |contains-receiver) value
                       do (println |contains-key) index
-                assert= true $ has-index (Some 1) 1
-                assert= false $ has-index None 1
+                assert= true $ has-index (JsonValue :number 1) 1
+                assert= false $ has-index (JsonValue :null) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-if-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
+                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
                     contains? (if flag value value) index
-                assert= true $ has-index (Some 1) 1 true
+                assert= true $ has-index (JsonValue :number 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-let-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
+                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
                     contains?
                       let
                           copied value
                         , copied
                       , index
-                assert= true $ has-index (Some 1) 1 true
+                assert= true $ has-index (JsonValue :number 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-shadow-does-not-leak)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
+                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
                     do
                       assert= false $ contains?
                         let
-                            value None
+                            value $ JsonValue :null
                           , value
                         , index
                       contains? value index
-                assert= true $ has-index (Some 1) 1 true
+                assert= true $ has-index (JsonValue :number 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= ([] true false true)
                   []
@@ -8331,7 +8331,7 @@
                     assert-type
                       contains? ([] :a) 1
                       , Bool
-                    has-index (Some 42) 1
+                    has-index (JsonValue :number 42) 1
               :tags $ #{} :core :unit
         'cos $ %{} 'CodeEntry
           :doc "|公开的余弦函数。cos n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
