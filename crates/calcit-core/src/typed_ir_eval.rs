@@ -24,10 +24,13 @@ use std::sync::{Arc, Weak};
 use cirru_edn::EdnTag;
 
 use crate::builtins;
+use crate::calcit::data_shape::{DataShapeGraph, DataShapeNode};
+use crate::calcit::type_annotation::CalcitNumericRefinement;
 use crate::calcit::{
   CORE_NS, Calcit, CalcitAnyBox, CalcitArgLabel, CalcitDynTrait, CalcitEnumDef, CalcitEnumValue, CalcitErr, CalcitErrKind, CalcitFn,
-  CalcitFnArgs, CalcitFnCallShape, CalcitFnUsageMeta, CalcitLocal, CalcitScope, CalcitStructDef, CalcitStructValue, CalcitSyntax,
-  CalcitTypeAnnotation, gen_core_id,
+  CalcitFnArgs, CalcitFnCallShape, CalcitFnUsageMeta, CalcitImpl, CalcitLocal, CalcitProc, CalcitScope, CalcitStructDef,
+  CalcitStructValue, CalcitSymbolInfo, CalcitSyntax, CalcitTypeAnnotation, CompiledAnyTypeId, MethodKind, gen_core_id,
+  is_bundled_core_ns,
 };
 use crate::call_stack::{CallStackList, StackKind, using_stack};
 use crate::program;
@@ -103,10 +106,6 @@ pub struct VerifiedNativeTypedProgram {
   pub opt_stats: TypedIrOptStats,
 }
 
-fn is_internal_or_core_ns(ns: &str) -> bool {
-  ns == CORE_NS || ns.starts_with("calcit.$")
-}
-
 /// Collect the `(ns, def)` pairs reachable from `(init_ns, init_def)` within `program.modules`.
 fn collect_reachable_defs(program: &TypedProgram, init_ns: &str, init_def: &str) -> BTreeSet<(Arc<str>, Arc<str>)> {
   let mut visited: BTreeSet<(Arc<str>, Arc<str>)> = BTreeSet::new();
@@ -125,9 +124,14 @@ fn collect_reachable_defs(program: &TypedProgram, init_ns: &str, init_def: &str)
     collect_refs_in_def(def, program, &mut queue);
   }
 
-  // Always retain nominal type/trait/impl declarations in reached namespaces so Core Lint
-  // and runtime trait dispatch have complete static metadata.
-  let reached_namespaces: HashSet<Arc<str>> = visited.iter().map(|(ns, _)| ns.clone()).collect();
+  // Always retain nominal type/trait/impl declarations in reached non-core namespaces so
+  // Core Lint and runtime trait dispatch have complete static metadata without pulling
+  // unrelated bundled core impls into single-definition core tests.
+  let reached_namespaces: HashSet<Arc<str>> = visited
+    .iter()
+    .map(|(ns, _)| ns.clone())
+    .filter(|ns| !is_bundled_core_ns(ns.as_ref()))
+    .collect();
   let mut extra_impl_queue = Vec::new();
   for ns in &reached_namespaces {
     if let Some(module) = program.modules.get(ns.as_ref()) {
@@ -324,7 +328,7 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
 
   let mut target_namespaces: HashSet<String> = compiled
     .keys()
-    .filter(|ns| !is_internal_or_core_ns(ns.as_ref()) || ns.as_ref() == init_ns)
+    .filter(|ns| !is_bundled_core_ns(ns.as_ref()) || ns.as_ref() == init_ns)
     .map(|ns| ns.to_string())
     .collect();
   target_namespaces.insert(init_ns.to_owned());
@@ -341,12 +345,29 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
 
   // Prune to the entry-reachable static closure so unrelated sibling definitions do not
   // pollute per-entry verification, while keeping every definition reachable from the entry.
-  let reachable = collect_reachable_defs(&typed_program, init_ns, init_def);
+  // For synthetic definition-attached `:tests` living inside a bundled core namespace
+  // (`calcit.core/&calcit:test:<n>`), treat only the test wrapper itself as the lowered
+  // unit and move sibling bundled core schemas into `external_schemas`, matching how user
+  // namespaces call `calcit.core` definitions without auditing core's internal bodies.
+  let is_core_synthetic_test = is_bundled_core_ns(init_ns) && init_def.starts_with("&calcit:test:");
+  let reachable = if is_core_synthetic_test {
+    let mut only_entry = BTreeSet::new();
+    only_entry.insert((Arc::from(init_ns), Arc::from(init_def)));
+    only_entry
+  } else {
+    collect_reachable_defs(&typed_program, init_ns, init_def)
+  };
   if !reachable.is_empty() {
     for (ns, module) in &mut typed_program.modules {
-      module
-        .defs
-        .retain(|def_name, _| reachable.contains(&(ns.clone(), def_name.clone())));
+      let mut kept = std::collections::BTreeMap::new();
+      for (def_name, def) in std::mem::take(&mut module.defs) {
+        if reachable.contains(&(ns.clone(), def_name.clone())) {
+          kept.insert(def_name, def);
+        } else if is_core_synthetic_test && is_bundled_core_ns(ns.as_ref()) {
+          typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(def.schema);
+        }
+      }
+      module.defs = kept;
     }
     typed_program.modules.retain(|_, module| !module.defs.is_empty());
   }
@@ -603,21 +624,29 @@ impl<'a> TypedIrEvaluator<'a> {
       }
     }
 
+    let frame_stack;
+    let eval_stack = if using_stack() {
+      frame_stack = call_stack.extend(fn_ns.clone(), fn_name.clone(), StackKind::Fn, &Calcit::Nil, initial_args);
+      &frame_stack
+    } else {
+      call_stack
+    };
+
     let mut current_args: Vec<Calcit> = initial_args.to_vec();
     let mut fn_scope = CalcitScope::from_parent(captured_scope, func.params.len() + usize::from(func.rest_param.is_some()));
     let checkpoint = fn_scope.frame_checkpoint();
 
     loop {
-      runner::check_shutdown(call_stack)?;
-      runner::check_stack_budget(call_stack)?;
+      runner::check_shutdown(eval_stack)?;
+      runner::check_stack_budget(eval_stack)?;
       fn_scope.restore_frame(checkpoint);
-      bind_fn_params(fn_name, func, &current_args, &mut fn_scope, call_stack)?;
+      bind_fn_params(fn_name, func, &current_args, &mut fn_scope, eval_stack)?;
 
       let mut last_value = Calcit::Unit;
       let mut recur_args: Option<Vec<Calcit>> = None;
       for (idx, stmt) in func.body.iter().enumerate() {
         let is_last = idx + 1 == func.body.len();
-        match self.eval_expr_step(stmt, &fn_scope, fn_ns, call_stack)? {
+        match self.eval_expr_step(stmt, &fn_scope, fn_ns, eval_stack)? {
           EvalOutcome::Value(v) => {
             last_value = v;
           }
@@ -627,7 +656,7 @@ impl<'a> TypedIrEvaluator<'a> {
                 CalcitErrKind::Unexpected,
                 format!("non-tail `recur` in `{fn_ns}/{fn_name}`"),
                 NATIVE_TYPED_IR_ERROR_CODE,
-                call_stack,
+                eval_stack,
                 stmt.location.as_deref().cloned(),
               ));
             }
@@ -720,6 +749,35 @@ impl<'a> TypedIrEvaluator<'a> {
         callee_def,
         args,
       } => {
+        // Handle synthetic `&try-catch` lazily so the handler expression is only evaluated
+        // when the body thunk fails (matching `builtins::syntax::call_try`).
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" {
+          if args.len() != 2 {
+            return Err(CalcitErr::use_msg_stack_location_with_code(
+              CalcitErrKind::Arity,
+              format!("`&try-catch` expected 2 arguments (body thunk, handler), got {}", args.len()),
+              NATIVE_TYPED_IR_ERROR_CODE,
+              call_stack,
+              loc(),
+            ));
+          }
+          let body_res = if let TypedExprKind::Lambda(body_fn) = &args[0].kind {
+            self.eval_typed_fn(current_ns, &Arc::from("<try>"), body_fn, scope, &[], call_stack)
+          } else {
+            let thunk_val = self.eval_expr(&args[0], scope, current_ns, call_stack)?;
+            self.invoke_value(&thunk_val, &[], call_stack)
+          };
+          let val = match body_res {
+            Ok(v) => v,
+            Err(failure) => {
+              let handler_val = self.eval_expr(&args[1], scope, current_ns, call_stack)?;
+              let err_data = Calcit::Str(failure.msg.into());
+              self.invoke_value(&handler_val, &[err_data], call_stack)?
+            }
+          };
+          return Ok(EvalOutcome::Value(val));
+        }
+
         let mut arg_vals = Vec::with_capacity(args.len());
         for arg in args {
           arg_vals.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
@@ -822,6 +880,8 @@ impl<'a> TypedIrEvaluator<'a> {
             ordered,
           ))))
         } else {
+          // Sort anonymous struct fields alphabetically to match `builtins::structs::call_loose_struct`.
+          evaluated_fields.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
           let (tags, vals): (Vec<EdnTag>, Vec<Calcit>) = evaluated_fields.into_iter().unzip();
           Ok(EvalOutcome::Value(Calcit::Struct(CalcitStructValue::from_anonymous_pairs(
             tags, vals,
@@ -912,7 +972,10 @@ impl<'a> TypedIrEvaluator<'a> {
         for payload in payloads {
           evaluated_payloads.push(self.eval_expr(payload, scope, current_ns, call_stack)?);
         }
-        let resolved_enum = enum_def.as_ref().map(|e| resolve_runtime_enum_def(e, call_stack));
+        let resolved_enum = enum_def
+          .as_ref()
+          .filter(|e| !is_anonymous_enum_def(e))
+          .map(|e| resolve_runtime_enum_def(e, call_stack));
         Ok(EvalOutcome::Value(Calcit::Enum(CalcitEnumValue::new(
           Arc::new(Calcit::Tag(variant.clone())),
           evaluated_payloads,
@@ -1169,7 +1232,27 @@ impl<'a> TypedIrEvaluator<'a> {
         TypedDefKind::StructDef(s) => Calcit::StructDef(resolve_runtime_struct_def(s, call_stack)),
         TypedDefKind::EnumDef(e) => Calcit::EnumDef(resolve_runtime_enum_def(e, call_stack)),
         TypedDefKind::TraitDef(t) => Calcit::Trait(t.clone()),
-        TypedDefKind::ImplDef(_) => runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack)?,
+        TypedDefKind::ImplDef(impl_def) => {
+          match runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack) {
+            Ok(existing) => existing,
+            Err(err) if err.kind == CalcitErrKind::Var => {
+              let mut pairs: Vec<(EdnTag, Calcit)> = Vec::with_capacity(impl_def.methods.len());
+              for (method_tag, method_expr) in &impl_def.methods {
+                let method_val = self.eval_expr(method_expr, &CalcitScope::default(), ns, call_stack)?;
+                pairs.push((method_tag.clone(), method_val));
+              }
+              pairs.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
+              let (fields, values): (Vec<EdnTag>, Vec<Calcit>) = pairs.into_iter().unzip();
+              Calcit::Impl(Arc::new(CalcitImpl {
+                name: impl_def.name.clone(),
+                origin: impl_def.origin.clone(),
+                fields: Arc::new(fields),
+                values: Arc::new(values),
+              }))
+            }
+            Err(err) => return Err(err),
+          }
+        }
       };
       self.globals.insert(key, val.clone());
       return Ok(val);
@@ -1202,12 +1285,116 @@ impl<'a> TypedIrEvaluator<'a> {
       return self.invoke_value(&target, args, call_stack);
     }
 
-    if callee_ns.as_ref() == CORE_NS && builtins::is_registered_proc(callee_def.as_ref()) {
-      return builtins::call_registered_proc(callee_def, args.to_vec(), call_stack);
+    if callee_ns.as_ref() == CORE_NS {
+      match callee_def.as_ref() {
+        "&try-catch" => return self.eval_try_catch_intrinsic(args, call_stack),
+        "&apply-proc" => return self.eval_apply_proc_intrinsic(args, call_stack),
+        "&method-spread" => return self.eval_method_spread_intrinsic(args, call_stack),
+        "parse-cirru-edn-as" => return eval_parse_cirru_edn_as_intrinsic(args, call_stack),
+        "try-parse-cirru-edn-as" => {
+          return match eval_parse_cirru_edn_as_intrinsic(args, call_stack) {
+            Ok(value) => builtins::core_enum_value("Result", "ok", vec![value]),
+            Err(failure) => builtins::core_enum_value("Result", "err", vec![Calcit::Str(failure.msg.into())]),
+          };
+        }
+        "decode-map-as" => return eval_decode_map_as_intrinsic(args, call_stack),
+        "try-decode-map-as" => {
+          return match eval_decode_map_as_intrinsic(args, call_stack) {
+            Ok(value) => builtins::core_enum_value("Result", "ok", vec![value]),
+            Err(failure) => builtins::core_enum_value("Result", "err", vec![Calcit::Str(failure.msg.into())]),
+          };
+        }
+        "encode-map-as" => return eval_encode_map_as_intrinsic(args, call_stack),
+        _ => {}
+      }
+      if builtins::is_registered_proc(callee_def.as_ref()) {
+        return builtins::call_registered_proc(callee_def, args.to_vec(), call_stack);
+      }
     }
 
     let callee = runner::evaluate_symbol_from_program(callee_def.as_ref(), callee_ns.as_ref(), None, call_stack)?;
     self.invoke_value(&callee, args, call_stack)
+  }
+
+  fn eval_try_catch_intrinsic(&mut self, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+    if args.len() != 2 {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Arity,
+        format!("`&try-catch` expected 2 arguments, got {}", args.len()),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        call_stack,
+        None,
+      ));
+    }
+    match self.invoke_value(&args[0], &[], call_stack) {
+      Ok(v) => Ok(v),
+      Err(failure) => self.invoke_value(&args[1], &[Calcit::Str(failure.msg.into())], call_stack),
+    }
+  }
+
+  fn eval_apply_proc_intrinsic(&mut self, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+    if args.len() < 2 {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Arity,
+        format!("`&apply-proc` expected callee and spread list, got {} argument(s)", args.len()),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        call_stack,
+        None,
+      ));
+    }
+    let flat_args = flatten_spread_args(&args[1..], "&apply-proc", call_stack)?;
+    match &args[0] {
+      Calcit::Str(proc_name) => {
+        let proc: CalcitProc = proc_name.as_ref().parse().map_err(|_| {
+          CalcitErr::use_msg_stack_location_with_code(
+            CalcitErrKind::Var,
+            format!("`&apply-proc` targets unknown proc `{proc_name}`"),
+            NATIVE_TYPED_IR_ERROR_CODE,
+            call_stack,
+            None,
+          )
+        })?;
+        builtins::handle_proc(proc, &flat_args, call_stack)
+      }
+      callee => self.invoke_value(callee, &flat_args, call_stack),
+    }
+  }
+
+  fn eval_method_spread_intrinsic(&mut self, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+    if args.len() < 2 {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Arity,
+        format!(
+          "`&method-spread` expected method name and spread list, got {} argument(s)",
+          args.len()
+        ),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        call_stack,
+        None,
+      ));
+    }
+    let Calcit::Str(method_name) = &args[0] else {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Type,
+        format!("`&method-spread` expected method name string, got: {}", args[0]),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        call_stack,
+        None,
+      ));
+    };
+    let method_args = flatten_spread_args(&args[1..], "&method-spread", call_stack)?;
+    if using_stack() {
+      let next_stack = call_stack.extend(
+        Arc::from(CORE_NS),
+        method_name.clone(),
+        StackKind::Method,
+        &Calcit::Nil,
+        &method_args,
+      );
+      builtins::meta::invoke_method(method_name.as_ref(), &method_args, &next_stack)
+    } else {
+      builtins::meta::invoke_method(method_name.as_ref(), &method_args, call_stack)
+    }
   }
 
   fn invoke_value(&mut self, callee: &Calcit, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
@@ -1221,36 +1408,23 @@ impl<'a> TypedIrEvaluator<'a> {
       }
       Calcit::Proc(proc) => builtins::handle_proc(*proc, args, call_stack),
       Calcit::Registered(alias) => builtins::call_registered_proc(alias, args.to_vec(), call_stack),
-      Calcit::Tag(tag) => {
-        if args.len() != 1 {
-          return Err(CalcitErr::use_msg_stack_location_with_code(
-            CalcitErrKind::Arity,
-            format!("tag accessor `:{tag}` expected 1 argument, got {}", args.len()),
-            NATIVE_TYPED_IR_ERROR_CODE,
-            call_stack,
-            None,
-          ));
-        }
-        match &args[0] {
-          Calcit::Struct(s) => s.get(tag.ref_str()).cloned().ok_or_else(|| {
-            CalcitErr::use_msg_stack_location_with_code(
-              CalcitErrKind::Type,
-              format!("struct `{}` does not define field `:{tag}`", s.struct_ref.name),
-              NATIVE_TYPED_IR_ERROR_CODE,
-              call_stack,
-              None,
-            )
-          }),
-          Calcit::Map(m) => Ok(m.get(&Calcit::Tag(tag.clone())).cloned().unwrap_or(Calcit::Nil)),
-          other => Err(CalcitErr::use_msg_stack_location_with_code(
-            CalcitErrKind::Type,
-            format!("tag accessor `:{tag}` expected a struct or map, got: {other}"),
-            NATIVE_TYPED_IR_ERROR_CODE,
-            call_stack,
-            None,
-          )),
-        }
+      Calcit::Tag(tag) => eval_tag_accessor(tag, args, call_stack),
+      Calcit::StructDef(struct_def) => {
+        let resolved = resolve_runtime_struct_def(struct_def, call_stack);
+        let mut call_args = Vec::with_capacity(args.len() + 1);
+        call_args.push(Calcit::StructDef(resolved));
+        call_args.extend_from_slice(args);
+        builtins::structs::call_struct(&call_args)
       }
+      Calcit::EnumDef(enum_def) => {
+        let resolved = resolve_runtime_enum_def(enum_def, call_stack);
+        let mut call_args = Vec::with_capacity(args.len() + 1);
+        call_args.push(Calcit::EnumDef(resolved));
+        call_args.extend_from_slice(args);
+        builtins::meta::new_named_enum_value(&call_args)
+      }
+      Calcit::Method(name, MethodKind::Invoke(_)) => builtins::meta::invoke_method(name.as_ref(), args, call_stack),
+      Calcit::Method(name, MethodKind::TagAccess) => eval_tag_accessor(&EdnTag::new(name.as_ref()), args, call_stack),
       other => Err(CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Type,
         format!("cannot invoke non-callable value `{other}` in Typed Core IR evaluator"),
@@ -1379,6 +1553,426 @@ fn bind_fn_params(
   Ok(())
 }
 
+fn is_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
+  def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/AnonymousEnum")
+    || (def.definition_ref().is_none() && def.name().ref_str() == "AnonymousEnum")
+}
+
+fn flatten_spread_args(parts: &[Calcit], intrinsic_name: &str, call_stack: &CallStackList) -> Result<Vec<Calcit>, CalcitErr> {
+  let Some((last, prefix)) = parts.split_last() else {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!("`{intrinsic_name}` expected a trailing spread list"),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  };
+  let Calcit::List(tail) = last else {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!("`{intrinsic_name}` expected a List as final spread argument, got: {last}"),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  };
+  let mut flat = Vec::with_capacity(prefix.len() + tail.len());
+  flat.extend_from_slice(prefix);
+  for item in tail.iter() {
+    flat.push(item.to_owned());
+  }
+  Ok(flat)
+}
+
+fn eval_parse_cirru_edn_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!("parse-cirru-edn-as expected 2 arguments, got {}", args.len()),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  }
+  let Calcit::Str(text) = &args[0] else {
+    return Err(CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!(
+        "parse-cirru-edn-as expected a string, got :{}",
+        crate::calcit::brief_type_of_value(&args[0])
+      ),
+      call_stack,
+      None,
+    ));
+  };
+  let graph = parse_shape_arg(&args[1], "parse-cirru-edn-as", call_stack)?;
+  let input = cirru_edn::parse(text.as_ref()).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Syntax,
+      format!("parse-cirru-edn-as failed to parse Cirru EDN: {error}"),
+      call_stack,
+      None,
+    )
+  })?;
+  crate::data::edn_decode::decode(&graph, &input)
+    .map_err(|error| CalcitErr::use_msg_stack_location(CalcitErrKind::Type, error.to_string(), call_stack, None))
+}
+
+fn eval_decode_map_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!("decode-map-as expected 2 arguments, got {}", args.len()),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  }
+  let graph = parse_shape_arg(&args[1], "decode-map-as", call_stack)?;
+  crate::data::edn_decode::decode_map(&graph, &args[0]).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("decode-map-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      None,
+    )
+  })
+}
+
+fn eval_encode_map_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!("encode-map-as expected 2 arguments, got {}", args.len()),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  }
+  let graph = parse_shape_arg(&args[1], "encode-map-as", call_stack)?;
+  crate::data::map_encode::encode_map(&graph, &args[0]).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("encode-map-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      None,
+    )
+  })
+}
+
+fn parse_shape_arg(arg: &Calcit, intrinsic_name: &str, call_stack: &CallStackList) -> Result<DataShapeGraph, CalcitErr> {
+  if let Some(handle) = DataShapeGraph::from_calcit_handle(arg) {
+    return Ok(handle.as_ref().clone());
+  }
+  let Calcit::Str(json) = arg else {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Unexpected,
+      format!("{intrinsic_name} expected serialized DataShapeGraph JSON string, got: {arg}"),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  };
+  deserialize_data_shape_graph_json(json.as_ref(), call_stack).map_err(|msg| {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Unexpected,
+      format!("{intrinsic_name} failed to deserialize DataShapeGraph: {msg}"),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    )
+  })
+}
+
+fn deserialize_data_shape_graph_json(json: &str, call_stack: &CallStackList) -> Result<DataShapeGraph, String> {
+  let root_val: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+  let root = root_val
+    .get("root")
+    .and_then(|v| v.as_u64())
+    .ok_or_else(|| "missing numeric `root`".to_owned())? as usize;
+  let nodes_arr = root_val
+    .get("nodes")
+    .and_then(|v| v.as_array())
+    .ok_or_else(|| "missing `nodes` array".to_owned())?;
+
+  let mut nodes = Vec::with_capacity(nodes_arr.len());
+  for (idx, item) in nodes_arr.iter().enumerate() {
+    let kind = item
+      .get("k")
+      .and_then(|v| v.as_str())
+      .ok_or_else(|| format!("node #{idx} missing `k`"))?;
+    let node = match kind {
+      "dynamic" => DataShapeNode::Dynamic,
+      "nil" => DataShapeNode::Nil,
+      "unit" => DataShapeNode::Unit,
+      "bool" => DataShapeNode::Bool,
+      "number" => DataShapeNode::Number,
+      "numeric" => {
+        let name = item
+          .get("kind")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} numeric missing `kind`"))?;
+        let refinement =
+          CalcitNumericRefinement::from_name(name).ok_or_else(|| format!("node #{idx} unknown numeric refinement `{name}`"))?;
+        DataShapeNode::Numeric(refinement)
+      }
+      "string" => DataShapeNode::String,
+      "symbol" => DataShapeNode::Symbol,
+      "tag" => DataShapeNode::Tag,
+      "buffer" => DataShapeNode::Buffer,
+      "quote" => DataShapeNode::CirruQuote,
+      "ffi_resource" => DataShapeNode::FfiResource,
+      "list" => {
+        let inner = item
+          .get("inner")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} list missing `inner`"))? as usize;
+        DataShapeNode::List(inner)
+      }
+      "set" => {
+        let inner = item
+          .get("inner")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} set missing `inner`"))? as usize;
+        DataShapeNode::Set(inner)
+      }
+      "ref" => {
+        let inner = item
+          .get("inner")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} ref missing `inner`"))? as usize;
+        DataShapeNode::Ref(inner)
+      }
+      "tuple" => {
+        let slots = item
+          .get("slots")
+          .and_then(|v| v.as_array())
+          .ok_or_else(|| format!("node #{idx} tuple missing `slots`"))?
+          .iter()
+          .map(|v| {
+            v.as_u64()
+              .map(|n| n as usize)
+              .ok_or_else(|| format!("node #{idx} invalid tuple slot"))
+          })
+          .collect::<Result<Vec<_>, _>>()?;
+        DataShapeNode::Tuple(slots)
+      }
+      "map" => {
+        let key = item
+          .get("key")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} map missing `key`"))? as usize;
+        let value = item
+          .get("value")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} map missing `value`"))? as usize;
+        DataShapeNode::Map { key, value }
+      }
+      "map_option" => {
+        let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("calcit.core/Option");
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Option");
+        let inner = item
+          .get("inner")
+          .and_then(|v| v.as_u64())
+          .ok_or_else(|| format!("node #{idx} map_option missing `inner`"))? as usize;
+        let (nominal, nominal_path) = resolve_shape_enum_def(id, name, &[("none", 0), ("some", 1)], call_stack)?;
+        DataShapeNode::MapOption {
+          nominal,
+          nominal_path,
+          inner,
+        }
+      }
+      "struct" => {
+        let id = item
+          .get("id")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} struct missing `id`"))?;
+        let name = item
+          .get("name")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} struct missing `name`"))?;
+        let fields_arr = item
+          .get("fields")
+          .and_then(|v| v.as_array())
+          .ok_or_else(|| format!("node #{idx} struct missing `fields`"))?;
+        let mut fields = Vec::with_capacity(fields_arr.len());
+        for f in fields_arr {
+          let pair = f.as_array().ok_or_else(|| format!("node #{idx} struct field not array"))?;
+          if pair.len() != 2 {
+            return Err(format!("node #{idx} struct field pair expected length 2"));
+          }
+          let tag = pair[0].as_str().ok_or_else(|| format!("node #{idx} struct field tag not string"))?;
+          let child = pair[1].as_u64().ok_or_else(|| format!("node #{idx} struct field child not u64"))? as usize;
+          fields.push((EdnTag::new(tag), child));
+        }
+        let field_tags: Vec<EdnTag> = fields.iter().map(|(t, _)| t.clone()).collect();
+        let (nominal, nominal_path) = resolve_shape_struct_def(id, name, &field_tags, call_stack);
+        DataShapeNode::Struct {
+          nominal,
+          nominal_path,
+          type_args: Arc::from([]),
+          fields,
+        }
+      }
+      "enum" => {
+        let id = item
+          .get("id")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} enum missing `id`"))?;
+        let name = item
+          .get("name")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} enum missing `name`"))?;
+        let variants_arr = item
+          .get("variants")
+          .and_then(|v| v.as_array())
+          .ok_or_else(|| format!("node #{idx} enum missing `variants`"))?;
+        let mut variants = Vec::with_capacity(variants_arr.len());
+        let mut fallback_variants: Vec<(&str, usize)> = Vec::with_capacity(variants_arr.len());
+        for v in variants_arr {
+          let pair = v.as_array().ok_or_else(|| format!("node #{idx} enum variant not array"))?;
+          if pair.len() != 2 {
+            return Err(format!("node #{idx} enum variant pair expected length 2"));
+          }
+          let tag = pair[0].as_str().ok_or_else(|| format!("node #{idx} enum variant tag not string"))?;
+          let payloads = pair[1]
+            .as_array()
+            .ok_or_else(|| format!("node #{idx} enum variant payloads not array"))?
+            .iter()
+            .map(|p| {
+              p.as_u64()
+                .map(|n| n as usize)
+                .ok_or_else(|| format!("node #{idx} invalid payload idx"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+          fallback_variants.push((tag, payloads.len()));
+          variants.push((EdnTag::new(tag), payloads));
+        }
+        let (nominal, nominal_path) = resolve_shape_enum_def(id, name, &fallback_variants, call_stack)?;
+        DataShapeNode::Enum {
+          nominal,
+          nominal_path,
+          type_args: Arc::from([]),
+          variants,
+        }
+      }
+      "union" => {
+        let name = item
+          .get("name")
+          .and_then(|v| v.as_str())
+          .ok_or_else(|| format!("node #{idx} union missing `name`"))?;
+        let members = item
+          .get("members")
+          .and_then(|v| v.as_array())
+          .ok_or_else(|| format!("node #{idx} union missing `members`"))?
+          .iter()
+          .map(|m| {
+            m.as_u64()
+              .map(|n| n as usize)
+              .ok_or_else(|| format!("node #{idx} invalid union member"))
+          })
+          .collect::<Result<Vec<_>, _>>()?;
+        DataShapeNode::Union {
+          name: Arc::from(name),
+          nominal_path: None,
+          members,
+        }
+      }
+      other => return Err(format!("node #{idx} unknown data shape kind `{other}`")),
+    };
+    nodes.push(node);
+  }
+  DataShapeGraph::from_nodes(root, nodes).map_err(|e| e.to_string())
+}
+
+type NominalPath = (Arc<str>, Arc<str>);
+
+fn resolve_shape_struct_def(
+  id: &str,
+  name: &str,
+  field_tags: &[EdnTag],
+  call_stack: &CallStackList,
+) -> (Arc<CalcitStructDef>, Option<NominalPath>) {
+  if let Some((ns, def_name)) = id.rsplit_once('/') {
+    let path = Some((Arc::from(ns), Arc::from(def_name)));
+    if let Ok(Calcit::StructDef(live)) = runner::evaluate_symbol_from_program(def_name, ns, None, call_stack) {
+      return (live, path);
+    }
+    let mut def = CalcitStructDef::from_fields(EdnTag::new(name), field_tags.to_vec());
+    def.definition_ref = Some(Arc::from(id));
+    return (Arc::new(def), path);
+  }
+  (Arc::new(CalcitStructDef::from_fields(EdnTag::new(name), field_tags.to_vec())), None)
+}
+
+fn resolve_shape_enum_def(
+  id: &str,
+  name: &str,
+  fallback_variants: &[(&str, usize)],
+  call_stack: &CallStackList,
+) -> Result<(Arc<CalcitEnumDef>, Option<NominalPath>), String> {
+  if let Some((ns, def_name)) = id.rsplit_once('/') {
+    let path = Some((Arc::from(ns), Arc::from(def_name)));
+    if let Ok(Calcit::EnumDef(live)) = runner::evaluate_symbol_from_program(def_name, ns, None, call_stack) {
+      return Ok((live, path));
+    }
+    let synthetic = build_fallback_enum_def(name, Some((ns, def_name)), fallback_variants)?;
+    return Ok((Arc::new(synthetic), path));
+  }
+  let synthetic = build_fallback_enum_def(name, None, fallback_variants)?;
+  Ok((Arc::new(synthetic), None))
+}
+
+fn build_fallback_enum_def(name: &str, def_ref: Option<(&str, &str)>, variants: &[(&str, usize)]) -> Result<CalcitEnumDef, String> {
+  let mut sorted: Vec<(EdnTag, Calcit)> = variants
+    .iter()
+    .map(|(tag, arity)| {
+      let payload_tags: Vec<Calcit> = (0..*arity).map(|_| Calcit::tag("dynamic")).collect();
+      (EdnTag::new(*tag), Calcit::from(payload_tags))
+    })
+    .collect();
+  sorted.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
+  let (fields, values): (Vec<EdnTag>, Vec<Calcit>) = sorted.into_iter().unzip();
+  let mut struct_def = CalcitStructDef::from_fields(EdnTag::new(name), fields);
+  if let Some((ns, def)) = def_ref {
+    struct_def.definition_ref = Some(Arc::from(format!("{ns}/{def}")));
+  }
+  let proto = CalcitStructValue::from_values(Arc::new(struct_def), values);
+  CalcitEnumDef::from_struct(proto)
+}
+
+fn eval_tag_accessor(tag: &EdnTag, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 1 {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!("tag accessor `:{tag}` expected 1 argument, got {}", args.len()),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    ));
+  }
+  match &args[0] {
+    Calcit::Struct(s) => s.get(tag.ref_str()).cloned().ok_or_else(|| {
+      CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Type,
+        format!("struct `{}` does not define field `:{tag}`", s.struct_ref.name),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        call_stack,
+        None,
+      )
+    }),
+    Calcit::Map(m) => Ok(m.get(&Calcit::Tag(tag.clone())).cloned().unwrap_or(Calcit::Nil)),
+    other => Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!("tag accessor `:{tag}` expected a struct or map, got: {other}"),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      call_stack,
+      None,
+    )),
+  }
+}
+
 fn resolve_runtime_struct_def(def: &Arc<CalcitStructDef>, call_stack: &CallStackList) -> Arc<CalcitStructDef> {
   if let Some(fqn) = &def.definition_ref
     && let Some((ns, name)) = fqn.rsplit_once('/')
@@ -1399,6 +1993,35 @@ fn resolve_runtime_enum_def(def: &Arc<CalcitEnumDef>, call_stack: &CallStackList
   def.clone()
 }
 
+fn make_fallback_local(param: &crate::typed_ir::TypedParam, current_ns: &Arc<str>) -> Calcit {
+  Calcit::Local(CalcitLocal {
+    idx: param.idx,
+    sym: param.sym.clone(),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: current_ns.clone(),
+      at_def: Arc::from("<typed-ir>"),
+    }),
+    location: None,
+    type_info: param.ty.clone(),
+  })
+}
+
+fn make_fallback_global(ns: &Arc<str>, def: &Arc<str>, def_id: Option<u32>, current_ns: &Arc<str>) -> Calcit {
+  if ns.as_ref() == CORE_NS && builtins::is_registered_proc(def.as_ref()) {
+    return Calcit::Registered(def.clone());
+  }
+  Calcit::Import(crate::calcit::CalcitImport {
+    ns: ns.clone(),
+    def: def.clone(),
+    info: Arc::new(crate::calcit::ImportInfo::NsAs {
+      alias: ns.clone(),
+      at_def: Arc::from("<typed-ir>"),
+      at_ns: current_ns.clone(),
+    }),
+    def_id,
+  })
+}
+
 /// Fallback bridge that reconstructs a minimal `Calcit` expression for a `TypedFn` body
 /// solely when a `Lambda` escapes into an external `calcit.core` higher-order function
 /// (such as `map`, `filter`, or `foldl`) executed by the legacy `runner`.
@@ -1408,23 +2031,14 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
     TypedExprKind::Local { sym, idx } => Calcit::Local(CalcitLocal {
       idx: *idx,
       sym: sym.clone(),
-      info: Arc::new(crate::calcit::CalcitSymbolInfo {
+      info: Arc::new(CalcitSymbolInfo {
         at_ns: current_ns.clone(),
         at_def: Arc::from("<typed-ir>"),
       }),
       location: expr.location.as_ref().map(|loc| loc.coord.clone()),
       type_info: expr.ty.clone(),
     }),
-    TypedExprKind::GlobalRef { ns, def, def_id } => Calcit::Import(crate::calcit::CalcitImport {
-      ns: ns.clone(),
-      def: def.clone(),
-      info: Arc::new(crate::calcit::ImportInfo::NsAs {
-        alias: ns.clone(),
-        at_def: Arc::from("<typed-ir>"),
-        at_ns: current_ns.clone(),
-      }),
-      def_id: *def_id,
-    }),
+    TypedExprKind::GlobalRef { ns, def, def_id } => make_fallback_global(ns, def, *def_id, current_ns),
     TypedExprKind::CallProc { proc, args } => {
       let mut list = Vec::with_capacity(args.len() + 1);
       list.push(Calcit::Proc(*proc));
@@ -1438,17 +2052,30 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       callee_def,
       args,
     } => {
+      if callee_ns.as_ref() == CORE_NS
+        && callee_def.as_ref() == "&try-catch"
+        && args.len() == 2
+        && let TypedExprKind::Lambda(body_fn) = &args[0].kind
+      {
+        let body_expr = if body_fn.body.len() == 1 {
+          lower_typed_expr_to_calcit_fallback(&body_fn.body[0], current_ns)
+        } else {
+          let mut block = Vec::with_capacity(body_fn.body.len() + 2);
+          block.push(Calcit::Syntax(CalcitSyntax::CoreLet, current_ns.clone()));
+          block.push(Calcit::from(Vec::<Calcit>::new()));
+          for item in &body_fn.body {
+            block.push(lower_typed_expr_to_calcit_fallback(item, current_ns));
+          }
+          Calcit::from(block)
+        };
+        return Calcit::from(vec![
+          Calcit::Syntax(CalcitSyntax::Try, current_ns.clone()),
+          body_expr,
+          lower_typed_expr_to_calcit_fallback(&args[1], current_ns),
+        ]);
+      }
       let mut list = Vec::with_capacity(args.len() + 1);
-      list.push(Calcit::Import(crate::calcit::CalcitImport {
-        ns: callee_ns.clone(),
-        def: callee_def.clone(),
-        info: Arc::new(crate::calcit::ImportInfo::NsAs {
-          alias: callee_ns.clone(),
-          at_def: Arc::from("<typed-ir>"),
-          at_ns: current_ns.clone(),
-        }),
-        def_id: None,
-      }));
+      list.push(make_fallback_global(callee_ns, callee_def, None, current_ns));
       for a in args {
         list.push(lower_typed_expr_to_calcit_fallback(a, current_ns));
       }
@@ -1476,16 +2103,7 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       let mut list = Vec::with_capacity(body.len() + 2);
       list.push(Calcit::Syntax(CalcitSyntax::CoreLet, current_ns.clone()));
       let pair = Calcit::from(vec![
-        Calcit::Local(CalcitLocal {
-          idx: binding.idx,
-          sym: binding.sym.clone(),
-          info: Arc::new(crate::calcit::CalcitSymbolInfo {
-            at_ns: current_ns.clone(),
-            at_def: Arc::from("<typed-ir>"),
-          }),
-          location: None,
-          type_info: binding.ty.clone(),
-        }),
+        make_fallback_local(binding, current_ns),
         lower_typed_expr_to_calcit_fallback(init, current_ns),
       ]);
       list.push(pair);
@@ -1497,7 +2115,7 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
     TypedExprKind::Do(items) => {
       let mut list = Vec::with_capacity(items.len() + 2);
       list.push(Calcit::Syntax(CalcitSyntax::CoreLet, current_ns.clone()));
-      list.push(Calcit::Nil);
+      list.push(Calcit::from(Vec::<Calcit>::new()));
       for item in items {
         list.push(lower_typed_expr_to_calcit_fallback(item, current_ns));
       }
@@ -1505,7 +2123,7 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
     }
     TypedExprKind::Recur(args) => {
       let mut list = Vec::with_capacity(args.len() + 1);
-      list.push(Calcit::Proc(crate::calcit::CalcitProc::Recur));
+      list.push(Calcit::Proc(CalcitProc::Recur));
       for a in args {
         list.push(lower_typed_expr_to_calcit_fallback(a, current_ns));
       }
@@ -1513,22 +2131,126 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
     }
     TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => {
       let mut list = Vec::with_capacity(elements.len() + 1);
-      list.push(Calcit::Proc(crate::calcit::CalcitProc::List));
+      list.push(Calcit::Proc(CalcitProc::List));
       for e in elements {
         list.push(lower_typed_expr_to_calcit_fallback(e, current_ns));
       }
       Calcit::from(list)
     }
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      if let Some(def) = struct_def {
+        let resolved = resolve_runtime_struct_def(def, &CallStackList::default());
+        let mut list = Vec::with_capacity(fields.len() * 2 + 2);
+        list.push(Calcit::Proc(CalcitProc::NativeStruct));
+        list.push(Calcit::StructDef(resolved));
+        for (tag, val_expr) in fields {
+          list.push(Calcit::Tag(tag.clone()));
+          list.push(lower_typed_expr_to_calcit_fallback(val_expr, current_ns));
+        }
+        Calcit::from(list)
+      } else {
+        let mut list = Vec::with_capacity(fields.len() * 2 + 1);
+        list.push(Calcit::Proc(CalcitProc::NativeLooseStruct));
+        for (tag, val_expr) in fields {
+          list.push(Calcit::Tag(tag.clone()));
+          list.push(lower_typed_expr_to_calcit_fallback(val_expr, current_ns));
+        }
+        Calcit::from(list)
+      }
+    }
     TypedExprKind::StructFieldGet { target, field, .. } => Calcit::from(vec![
-      Calcit::Method(Arc::from(field.ref_str()), crate::calcit::MethodKind::TagAccess),
+      Calcit::Method(Arc::from(field.ref_str()), MethodKind::TagAccess),
       lower_typed_expr_to_calcit_fallback(target, current_ns),
     ]),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      if updates.is_empty() {
+        return lower_typed_expr_to_calcit_fallback(target, current_ns);
+      }
+      let mut list = Vec::with_capacity(updates.len() * 2 + 2);
+      list.push(Calcit::Proc(CalcitProc::NativeStructWith));
+      list.push(lower_typed_expr_to_calcit_fallback(target, current_ns));
+      for upd in updates {
+        list.push(Calcit::Tag(upd.field.clone()));
+        list.push(lower_typed_expr_to_calcit_fallback(&upd.value, current_ns));
+      }
+      Calcit::from(list)
+    }
+    TypedExprKind::EnumConstruct {
+      enum_def,
+      variant,
+      payloads,
+      ..
+    } => {
+      if let Some(def) = enum_def.as_ref().filter(|e| !is_anonymous_enum_def(e)) {
+        let resolved = resolve_runtime_enum_def(def, &CallStackList::default());
+        let mut list = Vec::with_capacity(payloads.len() + 3);
+        list.push(Calcit::Proc(CalcitProc::NativeNamedEnumNew));
+        list.push(Calcit::EnumDef(resolved));
+        list.push(Calcit::Tag(variant.clone()));
+        for p in payloads {
+          list.push(lower_typed_expr_to_calcit_fallback(p, current_ns));
+        }
+        Calcit::from(list)
+      } else {
+        let mut list = Vec::with_capacity(payloads.len() + 2);
+        list.push(Calcit::Proc(CalcitProc::NativeEnum));
+        list.push(Calcit::Tag(variant.clone()));
+        for p in payloads {
+          list.push(lower_typed_expr_to_calcit_fallback(p, current_ns));
+        }
+        Calcit::from(list)
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let mut list = Vec::with_capacity(arms.len() + 2);
+      list.push(Calcit::Syntax(CalcitSyntax::Match, current_ns.clone()));
+      list.push(lower_typed_expr_to_calcit_fallback(scrutinee, current_ns));
+      for arm in arms {
+        let pat = match &arm.pattern {
+          TypedMatchPattern::Wildcard => Calcit::Symbol {
+            sym: Arc::from("_"),
+            info: Arc::new(CalcitSymbolInfo {
+              at_ns: current_ns.clone(),
+              at_def: Arc::from("<typed-ir>"),
+            }),
+            location: None,
+          },
+          TypedMatchPattern::Variant { tag, bindings, .. } => {
+            let mut pat_items = Vec::with_capacity(bindings.len() + 1);
+            pat_items.push(Calcit::Tag(tag.clone()));
+            for b in bindings {
+              pat_items.push(make_fallback_local(b, current_ns));
+            }
+            Calcit::from(pat_items)
+          }
+        };
+        list.push(Calcit::from(vec![pat, lower_typed_expr_to_calcit_fallback(&arm.body, current_ns)]));
+      }
+      Calcit::from(list)
+    }
     TypedExprKind::CallMethod { receiver, method, args } => {
       let mut list = Vec::with_capacity(args.len() + 2);
-      list.push(Calcit::Method(
-        method.clone(),
-        crate::calcit::MethodKind::Invoke(receiver.ty.clone()),
-      ));
+      list.push(Calcit::Method(method.clone(), MethodKind::Invoke(receiver.ty.clone())));
+      list.push(lower_typed_expr_to_calcit_fallback(receiver, current_ns));
+      for a in args {
+        list.push(lower_typed_expr_to_calcit_fallback(a, current_ns));
+      }
+      Calcit::from(list)
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      trait_ref,
+      method,
+      receiver,
+      args,
+    } => {
+      let mut list = Vec::with_capacity(args.len() + 4);
+      list.push(Calcit::Proc(CalcitProc::NativeTraitCall));
+      list.push(match trait_def {
+        Some(td) => Calcit::Trait(td.clone()),
+        None => lower_typed_expr_to_calcit_fallback(trait_ref, current_ns),
+      });
+      list.push(Calcit::Tag(method.clone()));
       list.push(lower_typed_expr_to_calcit_fallback(receiver, current_ns));
       for a in args {
         list.push(lower_typed_expr_to_calcit_fallback(a, current_ns));
@@ -1536,13 +2258,13 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       Calcit::from(list)
     }
     TypedExprKind::TupleNth { tuple, index } => Calcit::from(vec![
-      Calcit::Proc(crate::calcit::CalcitProc::NativeListNth),
+      Calcit::Proc(CalcitProc::NativeListNth),
       lower_typed_expr_to_calcit_fallback(tuple, current_ns),
       Calcit::Number(*index as f64),
     ]),
     TypedExprKind::MapLiteral { entries, .. } => {
       let mut list = Vec::with_capacity(entries.len() * 2 + 1);
-      list.push(Calcit::Proc(crate::calcit::CalcitProc::NativeMap));
+      list.push(Calcit::Proc(CalcitProc::NativeMap));
       for (k, v) in entries {
         list.push(lower_typed_expr_to_calcit_fallback(k, current_ns));
         list.push(lower_typed_expr_to_calcit_fallback(v, current_ns));
@@ -1551,28 +2273,69 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
     }
     TypedExprKind::SetLiteral { elements, .. } => {
       let mut list = Vec::with_capacity(elements.len() + 1);
-      list.push(Calcit::Proc(crate::calcit::CalcitProc::Set));
+      list.push(Calcit::Proc(CalcitProc::Set));
       for e in elements {
         list.push(lower_typed_expr_to_calcit_fallback(e, current_ns));
       }
       Calcit::from(list)
     }
     TypedExprKind::TypeValue(tv) => match tv {
-      TypedTypeValue::StructDef(s) => Calcit::StructDef(s.clone()),
-      TypedTypeValue::EnumDef(e) => Calcit::EnumDef(e.clone()),
+      TypedTypeValue::StructDef(s) => Calcit::StructDef(resolve_runtime_struct_def(s, &CallStackList::default())),
+      TypedTypeValue::EnumDef(e) => Calcit::EnumDef(resolve_runtime_enum_def(e, &CallStackList::default())),
       TypedTypeValue::Trait(t) => Calcit::Trait(t.clone()),
       TypedTypeValue::Impl(i) => Calcit::Impl(i.clone()),
     },
+    TypedExprKind::DynBox { value, trait_def } => Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::DynBox, current_ns.clone()),
+      lower_typed_expr_to_calcit_fallback(value, current_ns),
+      Calcit::Trait(trait_def.clone()),
+    ]),
+    TypedExprKind::AnyBox { value, type_key, .. } => Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::AnyBox, current_ns.clone()),
+      lower_typed_expr_to_calcit_fallback(value, current_ns),
+      CompiledAnyTypeId::new(type_key.clone()).into_calcit_handle(),
+    ]),
+    TypedExprKind::AnyDowncast { boxed, type_key, .. } => Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::AnyDowncast, current_ns.clone()),
+      lower_typed_expr_to_calcit_fallback(boxed, current_ns),
+      Calcit::Nil,
+      CompiledAnyTypeId::new(type_key.clone()).into_calcit_handle(),
+    ]),
+    TypedExprKind::Lambda(func) => {
+      let mut params_list = Vec::with_capacity(func.params.len() + usize::from(func.rest_param.is_some()) * 2);
+      for p in &func.params {
+        params_list.push(make_fallback_local(p, current_ns));
+      }
+      if let Some(rest) = &func.rest_param {
+        params_list.push(Calcit::Syntax(CalcitSyntax::ArgSpread, current_ns.clone()));
+        params_list.push(make_fallback_local(rest, current_ns));
+      }
+      let mut list = Vec::with_capacity(func.body.len() + 3);
+      list.push(Calcit::Syntax(CalcitSyntax::Defn, current_ns.clone()));
+      list.push(Calcit::Symbol {
+        sym: Arc::from("<lambda>"),
+        info: Arc::new(CalcitSymbolInfo {
+          at_ns: current_ns.clone(),
+          at_def: Arc::from("<typed-ir>"),
+        }),
+        location: None,
+      });
+      list.push(Calcit::from(params_list));
+      for item in &func.body {
+        list.push(lower_typed_expr_to_calcit_fallback(item, current_ns));
+      }
+      Calcit::from(list)
+    }
     TypedExprKind::ResetRef { target, value } => Calcit::from(vec![
       Calcit::Syntax(CalcitSyntax::Reset, current_ns.clone()),
       lower_typed_expr_to_calcit_fallback(target, current_ns),
       lower_typed_expr_to_calcit_fallback(value, current_ns),
     ]),
     TypedExprKind::Opaque(raw) => raw.clone(),
-    other => Calcit::from(vec![
-      Calcit::Proc(crate::calcit::CalcitProc::Raise),
+    TypedExprKind::JsHostBoundary(op) => Calcit::from(vec![
+      Calcit::Proc(CalcitProc::Raise),
       Calcit::Str(Arc::from(format!(
-        "[{NATIVE_TYPED_IR_UNSUPPORTED_CODE}] escaping Typed Core IR callback form `{other:?}` cannot be executed via legacy runner fallback"
+        "[{NATIVE_TYPED_IR_UNSUPPORTED_CODE}] escaping Typed Core IR callback form `JsHostBoundary({op:?})` cannot be executed via legacy runner fallback"
       ))),
     ]),
   }
@@ -1994,5 +2757,316 @@ mod tests {
       .eval_entry("app.main", "main!", &[], &CallStackList::default())
       .expect("eval_entry");
     assert_eq!(result, Calcit::Number(42.0));
+  }
+
+  #[test]
+  fn eval_try_catch_handles_success_lazily_and_catches_errors() {
+    let idx_err = CalcitLocal::track_sym(&Arc::from("err"));
+    let program = TypedProgram::default();
+    let mut eval = TypedIrEvaluator::new(&program);
+
+    // Success path: handler expression raises if evaluated, proving lazy handler semantics.
+    let ok_thunk = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty(),
+        body: vec![num_lit(99.0)],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    );
+    let poison_handler = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::Raise,
+        args: vec![TypedExpr::new(
+          str_ty(),
+          TypedExprKind::Literal(TypedLiteral::Str(Arc::from("handler should not be evaluated"))),
+        )],
+      },
+    );
+    let ok_try = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&try-catch"),
+        args: vec![ok_thunk, poison_handler],
+      },
+    );
+    let ok_val = eval
+      .eval_expr(&ok_try, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+      .expect("try-catch success");
+    assert_eq!(ok_val, Calcit::Number(99.0));
+
+    // Error path: body raises and handler receives the error message string.
+    let err_thunk = TypedExpr::new(
+      str_ty(),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: str_ty(),
+        body: vec![TypedExpr::new(
+          str_ty(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::Raise,
+            args: vec![TypedExpr::new(
+              str_ty(),
+              TypedExprKind::Literal(TypedLiteral::Str(Arc::from("boom"))),
+            )],
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    );
+    let catch_handler = TypedExpr::new(
+      str_ty(),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![test_param("err", idx_err, str_ty())],
+        rest_param: None,
+        return_ty: str_ty(),
+        body: vec![TypedExpr::new(
+          str_ty(),
+          TypedExprKind::Local {
+            sym: Arc::from("err"),
+            idx: idx_err,
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    );
+    let err_try = TypedExpr::new(
+      str_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&try-catch"),
+        args: vec![err_thunk, catch_handler],
+      },
+    );
+    let caught = eval
+      .eval_expr(&err_try, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+      .expect("try-catch recovery");
+    assert_eq!(caught, Calcit::Str(Arc::from("boom")));
+  }
+
+  #[test]
+  fn eval_apply_proc_and_anonymous_struct_enum_semantics() {
+    let program = TypedProgram::default();
+    let mut eval = TypedIrEvaluator::new(&program);
+
+    // `&apply-proc` with fixed prefix + spread list: `(&apply-proc "&list:concat" ([] 1) ([] ([] 2 3) ([] 4)))`
+    let spread_concat = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::List(num_ty())),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("&list:concat")))),
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::List(num_ty())),
+            TypedExprKind::ListLiteral {
+              elem_ty: num_ty(),
+              elements: vec![num_lit(1.0)],
+            },
+          ),
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::List(num_ty())))),
+            TypedExprKind::ListLiteral {
+              elem_ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
+              elements: vec![
+                TypedExpr::new(
+                  Arc::new(CalcitTypeAnnotation::List(num_ty())),
+                  TypedExprKind::ListLiteral {
+                    elem_ty: num_ty(),
+                    elements: vec![num_lit(2.0), num_lit(3.0)],
+                  },
+                ),
+                TypedExpr::new(
+                  Arc::new(CalcitTypeAnnotation::List(num_ty())),
+                  TypedExprKind::ListLiteral {
+                    elem_ty: num_ty(),
+                    elements: vec![num_lit(4.0)],
+                  },
+                ),
+              ],
+            },
+          ),
+        ],
+      },
+    );
+    let concat_val = eval
+      .eval_expr(
+        &spread_concat,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect("evaluate &apply-proc");
+    assert_eq!(
+      concat_val,
+      Calcit::from(vec![
+        Calcit::Number(1.0),
+        Calcit::Number(2.0),
+        Calcit::Number(3.0),
+        Calcit::Number(4.0)
+      ])
+    );
+
+    // Anonymous struct with unsorted fields must sort fields so `.get` / binary search works.
+    let anon_struct = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::StructConstruct {
+        struct_def: None,
+        fields: vec![
+          (EdnTag::new("z"), num_lit(3.0)),
+          (EdnTag::new("a"), num_lit(1.0)),
+          (EdnTag::new("m"), num_lit(2.0)),
+        ],
+      },
+    );
+    let struct_val = eval
+      .eval_expr(
+        &anon_struct,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect("evaluate anonymous struct");
+    let Calcit::Struct(sv) = struct_val else {
+      panic!("expected Struct, got {struct_val}");
+    };
+    assert_eq!(sv.get("a"), Some(&Calcit::Number(1.0)));
+    assert_eq!(sv.get("m"), Some(&Calcit::Number(2.0)));
+    assert_eq!(sv.get("z"), Some(&Calcit::Number(3.0)));
+
+    // `calcit.core/AnonymousEnum` must produce an anonymous runtime enum (`sum_type: None`).
+    let anon_enum_def = Arc::new(
+      build_fallback_enum_def("AnonymousEnum", Some((CORE_NS, "AnonymousEnum")), &[("pair", 1)]).expect("build AnonymousEnum"),
+    );
+    let anon_enum_expr = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      TypedExprKind::EnumConstruct {
+        enum_def: Some(anon_enum_def),
+        variant: EdnTag::new("pair"),
+        variant_index: Some(0),
+        payloads: vec![num_lit(7.0)],
+      },
+    );
+    let enum_val = eval
+      .eval_expr(
+        &anon_enum_expr,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect("evaluate AnonymousEnum");
+    let Calcit::Enum(ev) = enum_val else {
+      panic!("expected Enum, got {enum_val}");
+    };
+    assert!(ev.sum_type.is_none(), "AnonymousEnum must have sum_type == None");
+  }
+
+  #[test]
+  fn eval_data_shape_codecs_roundtrip() {
+    let program = TypedProgram::default();
+    let mut eval = TypedIrEvaluator::new(&program);
+
+    // Shape for `List Number`: root = 1, nodes = [Number, List(0)]
+    let shape_json = r#"{"root":1,"nodes":[{"k":"number"},{"k":"list","inner":0}]}"#;
+    let parse_expr = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::List(num_ty())),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("parse-cirru-edn-as"),
+        args: vec![
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("[] 1 2 3")))),
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(shape_json)))),
+        ],
+      },
+    );
+    let parsed = eval
+      .eval_expr(
+        &parse_expr,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect("parse-cirru-edn-as");
+    assert_eq!(
+      parsed,
+      Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
+    );
+
+    // `parse-cirru-edn-as` on invalid input returns a type error.
+    let bad_parse = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::List(num_ty())),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("parse-cirru-edn-as"),
+        args: vec![
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("[] |oops")))),
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(shape_json)))),
+        ],
+      },
+    );
+    let err = eval
+      .eval_expr(
+        &bad_parse,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect_err("invalid EDN must fail parse-cirru-edn-as");
+    assert_eq!(err.kind, CalcitErrKind::Type);
+
+    // `encode-map-as` / `decode-map-as` roundtrip on a struct shape.
+    let struct_shape_json = r#"{"root":1,"nodes":[{"k":"number"},{"k":"struct","id":"test.ns/Box","name":"Box","fields":[["v",0]]}]}"#;
+    let map_input = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty())),
+      TypedExprKind::MapLiteral {
+        key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+        val_ty: num_ty(),
+        entries: vec![(
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Tag),
+            TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("v"))),
+          ),
+          num_lit(42.0),
+        )],
+      },
+    );
+    let decode_expr = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("decode-map-as"),
+        args: vec![
+          map_input,
+          TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(struct_shape_json)))),
+        ],
+      },
+    );
+    let decoded = eval
+      .eval_expr(
+        &decode_expr,
+        &CalcitScope::default(),
+        &Arc::from("test.ns"),
+        &CallStackList::default(),
+      )
+      .expect("decode-map-as");
+    let Calcit::Struct(ref sv) = decoded else {
+      panic!("expected decoded Struct, got {decoded}");
+    };
+    assert_eq!(sv.get("v"), Some(&Calcit::Number(42.0)));
+
+    let encoded = eval_encode_map_as_intrinsic(&[decoded, Calcit::Str(Arc::from(struct_shape_json))], &CallStackList::default())
+      .expect("encode-map-as");
+    let Calcit::Map(m) = encoded else {
+      panic!("expected encoded Map, got {encoded}");
+    };
+    assert_eq!(m.get(&Calcit::Tag(EdnTag::new("v"))), Some(&Calcit::Number(42.0)));
   }
 }

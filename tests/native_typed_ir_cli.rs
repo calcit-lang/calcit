@@ -850,3 +850,129 @@ fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
     "expected postfix .:a map-key shorthand warning in:\n{stdout}"
   );
 }
+
+#[test]
+fn strict_typed_ir_handles_try_catch_spread_codecs_and_escaping_hof_callbacks() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+  let snapshot = tmp.path().join("calcit.cirru");
+
+  // Exercises:
+  // 1. `try` error recovery (`&try-catch`)
+  // 2. Spread calls (`&apply-proc` via `&` on `dissoc` and `&list:concat`)
+  // 3. `DataShapeGraph` codecs (`parse-cirru-edn-as`, `try-parse-cirru-edn-as`, `decode-map-as`, `encode-map-as`)
+  // 4. Escaping closures passed to `calcit.core` HOFs (`map`, `filter-map-kv`, `each` calling `println`)
+  //    constructing structs/enums, updating structs, matching enums, and using `Do` blocks + nested lambdas.
+  write_snapshot(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Item $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Item (:id Number) (:weight Number)
+          :schema $ quote StructDef
+        'TagVal $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum TagVal (:num Number) (:empty)
+          :schema $ quote EnumDef
+        'compute $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn compute ()
+              let
+                  recovered $ try
+                    do (raise |boom) 0
+                    fn (msg)
+                      if (= msg |boom) 10 0
+                  extra-lists $ [] ([] 2) ([] 3)
+                  joined $ &list:concat ([] 0) & extra-lists
+                  from-spread $ &+ (&list:nth joined 1) (&list:nth joined 2)
+                  parsed $ parse-cirru-edn-as "|%{} :Item (:id 2) (:weight 7)" Item
+                  encoded $ encode-map-as parsed Item
+                  decoded $ decode-map-as encoded Item
+                  bad-parse $ match (try-parse-cirru-edn-as "|[] 1 2" Item)
+                    (:ok _) 0
+                    (:err _) 3
+                  items $ map ([] 1 2)
+                    fn (n)
+                      let
+                          base $ Item :id n :weight (&* n 3)
+                          bumped $ &struct:with base :weight (&+ (:weight base) 1)
+                          wrapped $ TagVal :num (:weight bumped)
+                        match wrapped
+                          (:num w) w
+                          (:empty) 0
+                  kept $ filter-map-kv ({} (:k1 4) (:k2 1))
+                    fn (k v)
+                      if (&> v 2)
+                        MapEntryDecision :keep k (&* v 2)
+                        MapEntryDecision :drop
+                  from-kept $ match (.get kept :k1)
+                    (:some v) v
+                    (:none) 0
+                  sum-items $ &+ (&list:nth items 0) (&list:nth items 1)
+                &+ recovered (&+ from-spread (&+ (:weight decoded) (&+ bad-parse (&+ sum-items from-kept))))
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              let
+                  v $ compute
+                each ([] |ok)
+                  fn (label)
+                    println label v
+                    , &unit
+                , v
+          :schema $ quote $ Fn (-> Number) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () nil
+          :schema $ quote $ Fn (-> Nil)
+      :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
+        :code $ quote (ns app.main)
+        :schema $ quote Dynamic
+"#,
+  );
+
+  // Expected: recovered(10) + from-map(5) + decoded.weight(7) + bad-parse(3) + sum-items(4+7=11) + from-kept(8) = 44
+  // 1. Legacy Native
+  let legacy = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .env_remove("CALCIT_NATIVE_TYPED_IR")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot)
+    .output()
+    .expect("run legacy native");
+  assert!(
+    legacy.status.success(),
+    "legacy native failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&legacy.stdout),
+    String::from_utf8_lossy(&legacy.stderr)
+  );
+  let legacy_val = parse_took_f64(&String::from_utf8_lossy(&legacy.stdout), &String::from_utf8_lossy(&legacy.stderr));
+  assert_eq!(legacy_val, 44.0);
+
+  // 2. Native --strict-typed-ir
+  let (ok_flag, stdout_flag, stderr_flag) = run_native_strict_cli(&home, &snapshot, false);
+  assert!(
+    ok_flag,
+    "native --strict-typed-ir failed:\nstdout:\n{stdout_flag}\nstderr:\n{stderr_flag}"
+  );
+  assert_eq!(parse_took_f64(&stdout_flag, &stderr_flag), legacy_val);
+  assert!(stdout_flag.contains("ok 44"), "expected `each`/`println` output in:\n{stdout_flag}");
+
+  // 3. Native CALCIT_NATIVE_TYPED_IR=1
+  let (ok_env, stdout_env, stderr_env) = run_native_strict_cli(&home, &snapshot, true);
+  assert!(
+    ok_env,
+    "native CALCIT_NATIVE_TYPED_IR=1 failed:\nstdout:\n{stdout_env}\nstderr:\n{stderr_env}"
+  );
+  assert_eq!(parse_took_f64(&stdout_env, &stderr_env), legacy_val);
+}
