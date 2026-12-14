@@ -980,13 +980,7 @@ impl GraphBuilder {
     self.nodes.push(None);
     self.nominal_nodes.insert(key, node_id);
 
-    let argument_context = self.resolving_aliases.clone();
-    let argument_base = self.alias_arguments.len();
-    self.alias_arguments.extend(
-      args
-        .iter()
-        .map(|arg| (Arc::as_ptr(arg) as usize, argument_context.clone(), default_ns.to_owned())),
-    );
+    let argument_base = self.push_argument_contexts(args, default_ns);
     let mut fields = Vec::with_capacity(nominal.fields.len());
     for (field, field_type) in nominal.fields.iter().zip(nominal.field_types.iter()) {
       let resolved = field_type.substitute_type_vars(&bindings);
@@ -1032,13 +1026,7 @@ impl GraphBuilder {
     self.nodes.push(None);
     self.nominal_nodes.insert(key, node_id);
 
-    let argument_context = self.resolving_aliases.clone();
-    let argument_base = self.alias_arguments.len();
-    self.alias_arguments.extend(
-      args
-        .iter()
-        .map(|arg| (Arc::as_ptr(arg) as usize, argument_context.clone(), default_ns.to_owned())),
-    );
+    let argument_base = self.push_argument_contexts(args, default_ns);
     let mut variants = Vec::with_capacity(nominal.variants().len());
     for variant in nominal.variants() {
       let mut payloads = Vec::with_capacity(variant.payload_types().len());
@@ -1062,6 +1050,20 @@ impl GraphBuilder {
       variants,
     });
     Ok(node_id)
+  }
+
+  /// Record caller namespace and alias context for forwarded generic arguments
+  /// that do not already carry provenance from an enclosing alias expansion.
+  fn push_argument_contexts(&mut self, args: &[Arc<CalcitTypeAnnotation>], default_ns: &str) -> usize {
+    let argument_base = self.alias_arguments.len();
+    let argument_context = self.resolving_aliases.clone();
+    for arg in args {
+      let ptr = Arc::as_ptr(arg) as usize;
+      if !self.alias_arguments.iter().any(|(existing, _, _)| *existing == ptr) {
+        self.alias_arguments.push((ptr, argument_context.clone(), default_ns.to_owned()));
+      }
+    }
+    argument_base
   }
 }
 

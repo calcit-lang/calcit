@@ -4603,10 +4603,10 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     ">=" => "$geChain".to_owned(),
     "&<=" => "(($a, $b) => ($a <= $b))".to_owned(),
     "&>=" => "(($a, $b) => ($a >= $b))".to_owned(),
-    "&max" => "(($a, $b) => Math.max($a, $b))".to_owned(),
-    "&min" => "(($a, $b) => Math.min($a, $b))".to_owned(),
-    "max" => "(($a, ...$rest) => $rest.length === 0 ? $collMax($a) : Math.max($a, ...$rest))".to_owned(),
-    "min" => "(($a, ...$rest) => $rest.length === 0 ? $collMin($a) : Math.min($a, ...$rest))".to_owned(),
+    "&max" => "$numMax".to_owned(),
+    "&min" => "$numMin".to_owned(),
+    "max" => "$maxFn".to_owned(),
+    "min" => "$minFn".to_owned(),
     "&list:max" | "&set:max" => "$collMax".to_owned(),
     "&list:min" | "&set:min" => "$collMin".to_owned(),
     "blank?" => "(($s) => $s.trim().length === 0)".to_owned(),
@@ -11070,6 +11070,22 @@ function $emptyColl(v) {
   if (typeof v === "string") return "";
   if (typeof v === "number") return 0;
   throw new Error(`empty unsupported on value: ${$toStr(v)}`);
+}
+
+function $numMax(a, b) {
+  return Math.max(a, b);
+}
+
+function $numMin(a, b) {
+  return Math.min(a, b);
+}
+
+function $maxFn(a, ...rest) {
+  return rest.length === 0 ? $collMax(a) : Math.max(a, ...rest);
+}
+
+function $minFn(a, ...rest) {
+  return rest.length === 0 ? $collMin(a) : Math.min(a, ...rest);
 }
 
 function $collMax(xs) {
