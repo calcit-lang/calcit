@@ -14660,4 +14660,67 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       assert_eq!(stdout, "27");
     }
   }
+
+  #[test]
+  fn recursive_union_decoder_and_nullable_union_subtype_in_typed_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot_text = r#"
+{} (:about |) (:package |demo.rec_union_js) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rec_union_js/main!) (:mode :js) (:reload-fn 'demo.rec_union_js/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rec_union_js
+    %{} 'FileEntry
+      :defs $ {}
+        'StateKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateKey Tag String Number
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateValue Bool Number String Tag (List (JsNullish StateValue)) (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype StateMap (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote (Map StateKey (JsNullish StateValue))
+        'SceneStateNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion SceneStateNode Tag Number String Bool (List SceneStateNode) (Map Tag SceneStateNode)
+          :examples $ []
+          :schema $ quote UnionDef
+        'count-state-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn count-state-map (m) (.len m)
+          :examples $ []
+          :schema $ quote $ Fn StateMap (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw $ {} (:a 1) (:b ({} (:c |hi) (:d ([] 2 true ({} (:e :leaf))))))
+                decoded $ decode-map-as raw (Map Tag SceneStateNode)
+                len-ok $ count-state-map decoded
+                try-ok $ if (.ok? (try-decode-map-as raw SceneStateNode)) 1 0
+                edn-ok $ if (.ok? (try-parse-cirru-edn-as "|{} (:x 1) (:y ([] :k ({} (:z |ok))))" SceneStateNode)) 1 0
+                bad-map $ if (.err? (try-decode-map-as ({} (|bad-key 1)) SceneStateNode)) 1 0
+                bad-edn $ if (.err? (try-parse-cirru-edn-as "|{} (|bad-key 1)" SceneStateNode)) 1 0
+              &+ len-ok (&+ try-ok (&+ edn-ok (&+ bad-map bad-edn)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rec_union_js
+"#;
+    let ir = compile_and_lower_snapshot(
+      snapshot_text,
+      "demo.rec_union_js",
+      &["StateKey", "StateValue", "StateMap", "SceneStateNode", "count-state-map", "main!"],
+    );
+    calcit_core::typed_ir::validate_reachable_typed_js_target(&ir, &[("demo.rec_union_js", "main!")])
+      .unwrap_or_else(|err| panic!("recursive union decoder + JsNullish subtype must pass JS-target validation, got: {err:#?}"));
+    let js = emit_typed_program_to_js(&ir).expect("emit recursive union decoder typed JS");
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      // len-ok(2) + try-ok(1) + edn-ok(1) + bad-map(1) + bad-edn(1) = 6
+      assert_eq!(stdout, "6");
+    }
+  }
 }
