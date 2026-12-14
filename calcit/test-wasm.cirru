@@ -91,7 +91,7 @@
           :examples $ []
           :schema $ quote StructDef
         'Point $ %{} 'CodeEntry
-          :doc "|Struct definition (via legacy defrecord) for WASM test"
+          :doc "|Struct definition for WASM test"
           :code $ quote $ defstruct Point (:x Number) (:y Number)
           :examples $ []
           :schema $ quote StructDef

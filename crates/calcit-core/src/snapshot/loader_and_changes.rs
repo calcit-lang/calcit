@@ -575,7 +575,6 @@ pub(super) const TOP_LEVEL_DEF_HEADS: &[&str] = &[
   "defimpl",
   "deftype",
   "defmacro",
-  "defrecord",
 ];
 
 /// Extract the binding name from a top-level definition form.
@@ -670,6 +669,11 @@ pub fn create_file_from_snippet(raw: &str) -> Result<FileInSnapShot, String> {
           && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ";")
         {
           continue;
+        }
+        if let Cirru::List(ref items) = line
+          && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defrecord")
+        {
+          return Err("`defrecord` was removed in 0.63.0; use `defstruct` instead".to_owned());
         }
         if let Cirru::List(ref items) = line
           && let Some(name) = extract_def_name(items, idx)

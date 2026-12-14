@@ -4070,6 +4070,16 @@ fn create_file_from_snippet_keeps_implementations_separate_from_their_type() {
 }
 
 #[test]
+fn create_file_from_snippet_rejects_removed_defrecord_with_migration_hint() {
+  let err =
+    create_file_from_snippet("defrecord Point (:x Number) (:y Number)").expect_err("retired top-level defrecord snippet must fail");
+  assert!(
+    err.contains("defrecord") && err.contains("defstruct") && err.contains("0.63.0"),
+    "expected 0.63.0 defstruct migration hint, got: {err}"
+  );
+}
+
+#[test]
 fn create_file_from_expression_uses_a_structured_open_entry_schema() {
   let file = create_file_from_snippet("+ 1 2").expect("expression snippet should parse");
   let CalcitTypeAnnotation::Fn(schema) = file.defs["main!"].schema.as_ref() else {

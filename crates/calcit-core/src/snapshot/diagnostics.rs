@@ -256,9 +256,9 @@ pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
     Some("hint-fn") => {
       type_slots.extend(items.iter().skip(1));
     }
-    Some(kind @ ("defstruct" | "defrecord" | "defenum" | "defunion" | "deftrait")) => {
+    Some(kind @ ("defstruct" | "defenum" | "defunion" | "deftrait")) => {
       let rest = &items[2.min(items.len())..];
-      let clauses = if matches!(kind, "defstruct" | "defrecord" | "defenum" | "defunion") {
+      let clauses = if matches!(kind, "defstruct" | "defenum" | "defunion") {
         crate::calcit::type_expr::data_definition_clause_count(rest)
       } else {
         0
@@ -266,7 +266,7 @@ pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
       for slot in rest.iter().skip(clauses) {
         match (kind, slot) {
           ("defunion", _) => type_slots.push(slot),
-          ("defstruct" | "defrecord", Cirru::List(entry)) => {
+          ("defstruct", Cirru::List(entry)) => {
             if is_cirru_leaf(entry.first(), "{}") {
               for wrapped in entry.iter().skip(1) {
                 if let Cirru::List(pair) = wrapped
@@ -1034,7 +1034,7 @@ pub(super) fn code_type_slots(items: &[Cirru]) -> Vec<Vec<u16>> {
     Some("assert-type" | "unsafe-coerce") if items.len() >= 3 => vec![vec![2]],
     _ if is_decoder_type_head(head) && items.len() == 3 => vec![vec![2]],
     Some("hint-fn") => (1..items.len()).map(|index| vec![index as u16]).collect(),
-    Some("defstruct" | "defrecord") => member_types(true),
+    Some("defstruct") => member_types(true),
     Some("defenum" | "deftrait") => member_types(false),
     Some("defunion") => (2..items.len()).map(|index| vec![index as u16]).collect(),
     Some("fn" | "defn" | "defmacro" | "defcomp" | "defeffect") => {
@@ -1142,7 +1142,7 @@ pub fn collect_broad_type_hits(snapshot: &Snapshot, namespaces: &HashSet<String>
       let definition_kind = match &entry.code {
         Cirru::List(items) => match items.first() {
           Some(Cirru::Leaf(head)) => match head.as_ref() {
-            "defstruct" | "defrecord" => Some("StructDef"),
+            "defstruct" => Some("StructDef"),
             "defenum" => Some("EnumDef"),
             "deftrait" | "defexternal" => Some("Trait"),
             "defimpl" => Some("Impl"),

@@ -604,18 +604,24 @@ fn variadic_of(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
 }
 
 impl CalcitProc {
+  /// Compiler-internal lowered proc heads without a public `calcit.core` Snapshot entry.
+  pub const COMPILER_INTERNAL_PROCS: &'static [Self] =
+    &[Self::NativeNamedEnumNew, Self::NativeStructImplTraits, Self::NativeEnumImplTraits];
+
+  /// Whether this proc is a compiler-internal lowered head without a public
+  /// `calcit.core` Snapshot entry.
+  pub const fn is_compiler_internal(self) -> bool {
+    matches!(
+      self,
+      Self::NativeNamedEnumNew | Self::NativeStructImplTraits | Self::NativeEnumImplTraits
+    )
+  }
+
   /// Parse a builtin proc name written in user source code, excluding
   /// compiler-internal lowered constructors and `(:impls …)` attachment heads.
   pub fn parse_source_proc(s: &str) -> Option<Self> {
     let proc = s.parse::<Self>().ok()?;
-    if matches!(
-      proc,
-      Self::NativeNamedEnumNew | Self::NativeStructImplTraits | Self::NativeEnumImplTraits
-    ) {
-      None
-    } else {
-      Some(proc)
-    }
+    if proc.is_compiler_internal() { None } else { Some(proc) }
   }
 
   /// Whether a typed `Variadic<T>` is a homogeneous call contract rather than

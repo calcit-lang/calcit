@@ -151,7 +151,7 @@ pub(super) fn canonicalize_code_type_syntax_in(node: &Cirru, decoders: bool, quo
         changed += 1;
       }
     }
-    Some("defstruct" | "defrecord" | "defenum") if items.len() >= 3 => {
+    Some("defstruct" | "defenum") if items.len() >= 3 => {
       for index in 2..items.len() {
         let Cirru::List(field) = &items[index] else {
           continue;
