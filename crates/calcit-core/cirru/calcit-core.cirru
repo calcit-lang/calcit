@@ -1850,7 +1850,7 @@
           :doc "|Validate an enum value against its definition.\nReturns &unit when validation succeeds; raises an error otherwise."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Tag (-> Unit)
+          :schema $ quote $ Fn T Tag (-> Unit) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&exclude $ %{} 'CodeEntry
           :doc "|internal function for excluding from set\nSyntax: (&exclude set element)\nParams: set (set), element (any)\nReturns: set\nReturns new set with element excluded"
