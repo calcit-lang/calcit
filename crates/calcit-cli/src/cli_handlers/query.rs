@@ -538,11 +538,11 @@ fn lookup_special_builtin_query_meta(namespace: &str, definition: &str) -> Resul
 
   let meta = match definition {
     "to-calcit-data" => Some(SpecialBuiltinQueryMeta {
-      doc: "convert JS values recursively; optional second Bool noKeyword defaults to false (keyword text becomes Tag); true preserves String values and object keys; existing Calcit containers are unchanged",
+      doc: "convert JS values recursively (call as calcit.js/to-calcit-data in :js-ffi); optional second Bool noKeyword defaults to false (keyword text becomes Tag); true preserves String values and object keys; existing Calcit containers are unchanged",
       schema: special_builtin_dynamic_fn(vec![DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::Bool)]),
       runtime_arity: Some(RuntimeCallArity { min: 1, max: Some(2) }),
       examples: parse_special_builtin_examples(&[
-        "calcit.js/to-calcit-data $ calcit.js/js-array 1 ([] 2 3) (:: :quote $ [] 'a 'b)",
+        "calcit.js/to-calcit-data $ calcit.js/js-array 1 ([] 2 3) |hello",
         "calcit.js/to-calcit-data $ calcit.js/&js-object |a 1 |:b 2 :c ([] 3 4)",
         "assert= ([] |:keyword) $ calcit.js/to-calcit-data (calcit.js/js-array |:keyword) true",
         "assert= ([] :keyword) $ calcit.js/to-calcit-data (calcit.js/js-array |:keyword) false",
@@ -553,7 +553,7 @@ fn lookup_special_builtin_query_meta(namespace: &str, definition: &str) -> Resul
       semantic_tags: &["js-ffi"],
     }),
     "to-js-data" => Some(SpecialBuiltinQueryMeta {
-      doc: "convert Calcit data into JS-compatible data recursively; JS FFI keeps value and options dynamically typed",
+      doc: "convert Calcit data into JS-compatible data recursively (call as calcit.js/to-js-data in :js-ffi); JS FFI keeps value and options dynamically typed",
       schema: special_builtin_dynamic_fn(vec![DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone()]),
       runtime_arity: None,
       examples: parse_special_builtin_examples(&[
@@ -566,37 +566,43 @@ fn lookup_special_builtin_query_meta(namespace: &str, definition: &str) -> Resul
       semantic_tags: &["js-ffi"],
     }),
     "to-cirru-edn" => Some(SpecialBuiltinQueryMeta {
-      doc: "convert Calcit data into Cirru EDN data",
+      doc: "convert Calcit data into Cirru EDN data (call as calcit.js/to-cirru-edn in JS FFI contexts)",
       schema: special_builtin_dynamic_fn(vec![DYNAMIC_TYPE.clone()]),
       runtime_arity: None,
-      examples: vec![],
+      examples: parse_special_builtin_examples(&["calcit.js/to-cirru-edn $ {} (:a 1) (:b $ [] 2 3)"])?,
       expr_preview: "builtin proc to-cirru-edn (data conversion helper)",
       cirru_note: "(builtin proc; runtime helper without snapshot source)",
       semantic_tags: &[],
     }),
     "extract-cirru-edn" => Some(SpecialBuiltinQueryMeta {
-      doc: "extract Cirru EDN data into regular Calcit values when possible",
+      doc: "extract Cirru EDN data into regular Calcit values when possible (call as calcit.js/extract-cirru-edn in JS FFI contexts)",
       schema: special_builtin_dynamic_fn(vec![DYNAMIC_TYPE.clone()]),
       runtime_arity: None,
-      examples: vec![],
+      examples: parse_special_builtin_examples(&["calcit.js/extract-cirru-edn $ calcit.js/to-cirru-edn $ {} (:a 1)"])?,
       expr_preview: "builtin proc extract-cirru-edn (data conversion helper)",
       cirru_note: "(builtin proc; runtime helper without snapshot source)",
       semantic_tags: &[],
     }),
     "js-array" => Some(SpecialBuiltinQueryMeta {
-      doc: "build a JS array value in JS interop contexts",
+      doc: "build a JS array value in JS interop contexts (call as calcit.js/js-array in :js-ffi)",
       schema: runner::preprocess::special_js_intrinsic_signature("js-array").expect("js-array intrinsic signature"),
       runtime_arity: None,
-      examples: vec![],
+      examples: parse_special_builtin_examples(&[
+        "calcit.js/js-array 1 |two true",
+        "calcit.js/to-calcit-data $ calcit.js/js-array 1 2 3",
+      ])?,
       expr_preview: "builtin proc js-array (JS interop helper)",
       cirru_note: "(builtin proc; runtime helper without snapshot source)",
       semantic_tags: &["js-ffi"],
     }),
     "&js-object" => Some(SpecialBuiltinQueryMeta {
-      doc: "build a plain JS object value in JS interop contexts",
+      doc: "build a plain JS object value from alternating key/value pairs in JS interop contexts (call as calcit.js/&js-object in :js-ffi)",
       schema: runner::preprocess::special_js_intrinsic_signature("&js-object").expect("&js-object intrinsic signature"),
       runtime_arity: None,
-      examples: vec![],
+      examples: parse_special_builtin_examples(&[
+        "calcit.js/&js-object |name |Ada |active true",
+        "calcit.js/to-calcit-data $ calcit.js/&js-object |a 1 :b ([] 2 3)",
+      ])?,
       expr_preview: "builtin proc &js-object (JS interop helper)",
       cirru_note: "(builtin proc; runtime helper without snapshot source)",
       semantic_tags: &["js-ffi"],
