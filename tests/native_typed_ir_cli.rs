@@ -520,7 +520,7 @@ fn native_strict_typed_ir_optimized_execution_matches_js_and_wasm() {
 }
 
 #[test]
-fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
+fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let home = tmp.path().join("home");
   fs::create_dir_all(&home).expect("create home");
@@ -528,6 +528,7 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
   let cases = [
     (
       "ref-fn-schema",
+      "E_REF_CYCLE_UNSAFE",
       r#"'*cb $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *cb (fn (x) (hint-fn $ Fn Number (-> Number)) x)
           :examples $ []
@@ -535,6 +536,7 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
     ),
     (
       "ref-any-schema",
+      "E_REF_CYCLE_UNSAFE",
       r#"'*erased $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *erased (any:box 1)
           :examples $ []
@@ -542,6 +544,7 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
     ),
     (
       "local-ref-fn",
+      "E_REF_CYCLE_UNSAFE",
       r#"'mk $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mk ()
             let
@@ -553,6 +556,7 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
     ),
     (
       "struct-with-fn-in-ref",
+      "E_REF_CYCLE_UNSAFE",
       r#"'CbHolder $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct CbHolder (:cb (Fn Number (-> Number)))
           :examples $ []
@@ -562,14 +566,22 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
           :examples $ []
           :schema $ quote $ Fn (Ref CbHolder) (-> Number)"#,
     ),
+    (
+      "legacy-open-cache-ref",
+      "E_STATIC_CORE_BOUNDARY",
+      r#"'*cache $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *cache (fn (x) (hint-fn $ Fn Number (-> Number)) x)
+          :examples $ []
+          :schema $ quote $ Ref Dynamic (:open :cache)"#,
+    ),
   ];
 
-  for (label, bad_def) in cases {
+  for (label, expected_static_err, def_code) in cases {
     let snapshot = tmp.path().join(format!("refsafe_{label}.cirru"));
     write_snapshot(
       &snapshot,
       &format!(
-        r#"{{}} (:package |refsafe-default-{label})
+        r#"{{}} (:package |refsafe-scope-{label})
   :entries $ {{}} $ :default
     {{}} (:description |) (:init-fn 'demo.rs/main!) (:mode :native) (:reload-fn 'demo.rs/main!)
       :feature-policy $ {{}}
@@ -578,7 +590,7 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
   :files $ {{}} $ 'demo.rs
     %{{}} 'FileEntry
       :defs $ {{}}
-        {bad_def}
+        {def_code}
         'main! $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
@@ -588,23 +600,52 @@ fn default_ref_safe_rejects_cyclic_ref_payloads_without_wasm_or_static_core() {
 "#
       ),
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+
+    // 1. Default Native/JS preprocessing (tracing-GC host) allows typed Ref<T>
+    //    holding closures / Any / Dyn Trait as well as legacy (:open :cache).
+    let default_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .env("HOME", &home)
       .env("NO_COLOR", "1")
       .env("CALCIT_PROOF_AUDIT", "0")
       .args(["--tips-level", "none", "--check-only", "--all-defs"])
       .arg(&snapshot)
       .output()
-      .expect("run calcit --check-only");
-    let combined = format!(
+      .expect("run default calcit --check-only");
+    let default_combined = format!(
       "{}\n{}",
-      String::from_utf8_lossy(&output.stdout),
-      String::from_utf8_lossy(&output.stderr)
+      String::from_utf8_lossy(&default_output.stdout),
+      String::from_utf8_lossy(&default_output.stderr)
     );
-    assert!(!output.status.success(), "default --check-only must reject `{label}`:\n{combined}");
     assert!(
-      combined.contains("E_REF_CYCLE_UNSAFE"),
-      "expected E_REF_CYCLE_UNSAFE on `{label}`, got:\n{combined}"
+      default_output.status.success(),
+      "default --check-only must accept `{label}` on tracing-GC host:\n{default_combined}"
+    );
+    assert!(
+      !default_combined.contains("E_REF_CYCLE_UNSAFE"),
+      "default --check-only must not emit E_REF_CYCLE_UNSAFE on `{label}`:\n{default_combined}"
+    );
+
+    // 2. --static-core enforces Perceus RefSafe cycle-freedom and rejects all cases.
+    let static_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("HOME", &home)
+      .env("NO_COLOR", "1")
+      .env("CALCIT_PROOF_AUDIT", "0")
+      .args(["--tips-level", "none", "--static-core", "--check-only", "--all-defs"])
+      .arg(&snapshot)
+      .output()
+      .expect("run calcit --static-core --check-only");
+    let static_combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&static_output.stdout),
+      String::from_utf8_lossy(&static_output.stderr)
+    );
+    assert!(
+      !static_output.status.success(),
+      "--static-core --check-only must reject `{label}`:\n{static_combined}"
+    );
+    assert!(
+      static_combined.contains(expected_static_err),
+      "expected {expected_static_err} under --static-core on `{label}`, got:\n{static_combined}"
     );
   }
 }
