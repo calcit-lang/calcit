@@ -1097,7 +1097,9 @@ fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold
                   extras $ [] 2 3 4
                   spread-sum $ sum-rest 1 & extras
                   dict $ {} (:a 10)
-                  postfix-v $ if (&= dict.:a 10) 10 0
+                  postfix-v $ match (.get dict :a)
+                    (:some v) v
+                    (:none) 0
                   distinct-none $ if (identical? None None) 0 5
                   loop-val $ loop
                       i 1
