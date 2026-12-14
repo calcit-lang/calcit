@@ -891,7 +891,7 @@ fn find_removed_open_cache_in_schema_edn(value: &Edn) -> Option<bool> {
   match value {
     Edn::Enum(enum_value) => {
       if enum_value.type_name.is_none()
-        && enum_value.variant.as_ref() == "Ref"
+        && enum_value.variant.as_ref().eq_ignore_ascii_case("Ref")
         && let Some(Edn::Map(meta)) = enum_value.extra.get(1)
         && matches!(meta.tag_get("open"), Some(Edn::Tag(tag)) if tag.ref_str() == "cache")
       {

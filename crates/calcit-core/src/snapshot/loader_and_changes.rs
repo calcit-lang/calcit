@@ -667,6 +667,11 @@ pub fn create_file_from_snippet(raw: &str) -> Result<FileInSnapShot, String> {
 
       for (idx, line) in body_lines.into_iter().enumerate() {
         if let Cirru::List(ref items) = line
+          && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ";")
+        {
+          continue;
+        }
+        if let Cirru::List(ref items) = line
           && let Some(name) = extract_def_name(items, idx)
         {
           let (normalized_code, generated_ffi) = normalize_entry_external(line, None, &name)?;
@@ -678,7 +683,10 @@ pub fn create_file_from_snippet(raw: &str) -> Result<FileInSnapShot, String> {
         }
       }
 
-      if !expr_lines.is_empty() && !def_dict.contains_key("main!") {
+      if !expr_lines.is_empty() {
+        if def_dict.contains_key("main!") {
+          return Err("Snippet cannot define both `defn main!` and top-level executable expressions".to_owned());
+        }
         let mut func_code = vec![Cirru::leaf("defn"), "main!".into(), Cirru::List(vec![])];
         func_code.extend(expr_lines);
         def_dict.insert("main!".into(), snippet_runtime_entry(Cirru::List(func_code)));

@@ -2435,14 +2435,33 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     .collect()
 }
 
+fn find_local_nominal_in_quasiquote(expr: &Calcit) -> Option<(&'static str, Option<NodeLocation>)> {
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  if items.is_empty() {
+    return None;
+  }
+  if matches!(
+    items.first(),
+    Some(Calcit::Syntax(
+      CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
+      _
+    ))
+  ) {
+    return items.iter().skip(1).find_map(|item| find_local_nominal_in_expr(item, false));
+  }
+  items.iter().find_map(find_local_nominal_in_quasiquote)
+}
+
 fn find_local_nominal_in_expr(expr: &Calcit, allow_top_level_nominal: bool) -> Option<(&'static str, Option<NodeLocation>)> {
   match expr {
     Calcit::List(items) if !items.is_empty() => {
-      if matches!(
-        items.first(),
-        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _))
-      ) {
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
         return None;
+      }
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _))) {
+        return items.iter().skip(1).find_map(find_local_nominal_in_quasiquote);
       }
       match items.first() {
         Some(Calcit::Proc(

@@ -1062,6 +1062,25 @@ fn ref_open_host_round_trips_and_open_cache_is_rejected() {
     canonical_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
     "expected E_REMOVED_OPEN_CACHE, got: {canonical_ref_cache_err}"
   );
+  let nested_ref_cache_err = parse_schema_annotation_for_write(&parse_one(":: 'List (:: 'Ref 'Dynamic ({} (:open :cache)))"))
+    .expect_err("nested canonical Ref (:open :cache) must fail");
+  assert!(
+    nested_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) && nested_ref_cache_err.contains("RefSafe"),
+    "expected E_REMOVED_OPEN_CACHE with Ref advice, got: {nested_ref_cache_err}"
+  );
+  let lowercase_ref_cache = Edn::enum_value(
+    "ref",
+    vec![
+      Edn::tag("dynamic"),
+      Edn::Map(cirru_edn::EdnMapView([(Edn::tag("open"), Edn::tag("cache"))].into_iter().collect())),
+    ],
+  );
+  let lowercase_ref_cache_err =
+    parse_loaded_schema_annotation(&lowercase_ref_cache, "app.main/*legacy").expect_err("lowercase ref (:open :cache) must fail");
+  assert!(
+    lowercase_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) && lowercase_ref_cache_err.contains("RefSafe"),
+    "expected Ref migration advice for lowercase ref, got: {lowercase_ref_cache_err}"
+  );
 
   // Unknown reasons, missing inner type, and surplus clauses are rejected cleanly.
   assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref (:open :host)")).is_err());

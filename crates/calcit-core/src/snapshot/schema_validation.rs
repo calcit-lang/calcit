@@ -583,6 +583,29 @@ pub(super) fn check_no_legacy_data_type_names(schema: &Cirru) -> Result<(), Stri
       if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ":features") {
         return Ok(());
       }
+      // Reject retired `(:open :cache)` anywhere in canonical schema trees (including nested Ref/Fn).
+      if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "::")
+        && items.get(1).and_then(canonical_schema_symbol_from_cirru) == Some("Ref")
+        && let Some(Cirru::List(meta_items)) = items.get(3)
+        && matches!(meta_items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "{}")
+        && meta_items.iter().skip(1).any(|entry| {
+          matches!(
+            entry,
+            Cirru::List(pair)
+              if pair.len() == 2
+                && matches!(&pair[0], Cirru::Leaf(key) if key.as_ref() == ":open")
+                && matches!(&pair[1], Cirru::Leaf(val) if val.as_ref() == ":cache")
+          )
+        })
+      {
+        return Err(crate::calcit::type_expr::removed_open_cache_ref_message());
+      }
+      if items.len() == 2
+        && matches!(&items[0], Cirru::Leaf(key) if key.as_ref() == ":open")
+        && matches!(&items[1], Cirru::Leaf(val) if val.as_ref() == ":cache")
+      {
+        return Err(crate::calcit::type_expr::removed_open_cache_fn_message());
+      }
       // `:: 'Tuple A B` is the applied positional type; only its head may name it.
       let applied_tuple = matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "::")
         && matches!(items.get(1), Some(Cirru::Leaf(name)) if name.trim_start_matches('\'') == "Tuple");

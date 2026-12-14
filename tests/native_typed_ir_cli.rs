@@ -848,11 +848,12 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
     "expected E_REMOVED_OPEN_CACHE on Fn:\n{combined}"
   );
 
-  // 3. Local `defstruct`, `defenum`, and `defunion` inside function bodies fail with `E_LOCAL_NOMINAL_FORBIDDEN`.
+  // 3. Local `defstruct`, `defenum`, `defunion`, and `quasiquote` `~` interpolations fail with `E_LOCAL_NOMINAL_FORBIDDEN`.
   for (kind, decl) in [
     ("defstruct", "LocalPoint $ defstruct LocalPoint (:x Number)"),
     ("defenum", "LocalColor $ defenum LocalColor (:red) (:blue)"),
     ("defunion", "LocalAtom $ defunion LocalAtom Number String"),
+    ("defstruct", "QuotedLocal $ quasiquote $ ~ $ defstruct LocalInQq (:x Number)"),
   ] {
     let local_snap = tmp.path().join(format!("local_{kind}.cirru"));
     write_snapshot(
