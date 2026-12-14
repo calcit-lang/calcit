@@ -3062,26 +3062,57 @@ pub(crate) fn try_emit_codec_proc(
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodecCoreIntrinsic {
+  JsonStringify { pretty: bool },
+  EdnFormat { legacy_args: bool },
+  JsonParse,
+  EdnParse,
+  ParseCirruEdnAs { unwrap: bool },
+  DecodeMapAs { unwrap: bool },
+  EncodeMapAs,
+}
+
+impl CodecCoreIntrinsic {
+  fn from_name(name: &str) -> Option<Self> {
+    match name {
+      "json:stringify" | "json-stringify" => Some(Self::JsonStringify { pretty: false }),
+      "json:pretty" | "json-pretty" => Some(Self::JsonStringify { pretty: true }),
+      "format-cirru-edn" => Some(Self::EdnFormat { legacy_args: true }),
+      "edn:format" => Some(Self::EdnFormat { legacy_args: false }),
+      "json:parse" | "&try-parse-json-value" => Some(Self::JsonParse),
+      "edn:parse" | "&edn:parse-pure" => Some(Self::EdnParse),
+      "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
+      "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
+      "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
+      "decode-map-as" => Some(Self::DecodeMapAs { unwrap: true }),
+      "encode-map-as" => Some(Self::EncodeMapAs),
+      _ => None,
+    }
+  }
+}
+
+pub(crate) fn is_codec_core_intrinsic(name: &str) -> bool {
+  CodecCoreIntrinsic::from_name(name).is_some()
+}
+
 pub(crate) fn try_emit_codec_core_call(
   cg: &mut PerceusWasmCtx<'_>,
   expr_ty: &CalcitTypeAnnotation,
   name: &str,
   args: &[PerceusExpr],
 ) -> Result<bool, PerceusCodegenError> {
-  match name {
-    "json:stringify" | "json-stringify" => {
+  let Some(intrinsic) = CodecCoreIntrinsic::from_name(name) else {
+    return Ok(false);
+  };
+  match intrinsic {
+    CodecCoreIntrinsic::JsonStringify { pretty } => {
       cg.expect_arity(name, args, 1)?;
       let val_eff = cg.effective_type(&args[0]);
-      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), false)?;
+      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), pretty)?;
       Ok(true)
     }
-    "json:pretty" | "json-pretty" => {
-      cg.expect_arity(name, args, 1)?;
-      let val_eff = cg.effective_type(&args[0]);
-      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), true)?;
-      Ok(true)
-    }
-    "format-cirru-edn" | "edn:format" => {
+    CodecCoreIntrinsic::EdnFormat { legacy_args } => {
       if args.is_empty() || args.len() > 2 {
         return Err(PerceusCodegenError::new(
           cg.owner,
@@ -3089,22 +3120,22 @@ pub(crate) fn try_emit_codec_core_call(
         ));
       }
       let val_eff = cg.effective_type(&args[0]);
-      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), name == "format-cirru-edn")?;
+      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), legacy_args)?;
       Ok(true)
     }
-    "json:parse" | "&try-parse-json-value" => {
+    CodecCoreIntrinsic::JsonParse => {
       cg.expect_arity(name, args, 1)?;
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(cg.codecs.fn_json_parse_entry));
       Ok(true)
     }
-    "edn:parse" | "&edn:parse-pure" => {
+    CodecCoreIntrinsic::EdnParse => {
       cg.expect_arity(name, args, 1)?;
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(cg.codecs.fn_edn_parse_ev_entry));
       Ok(true)
     }
-    "try-parse-cirru-edn-as" | "parse-cirru-edn-as" => {
+    CodecCoreIntrinsic::ParseCirruEdnAs { unwrap } => {
       cg.expect_arity(name, args, 2)?;
       let PerceusExprKind::Literal(TypedLiteral::Str(shape_json)) = &args[1].kind else {
         return Err(PerceusCodegenError::new(
@@ -3121,15 +3152,15 @@ pub(crate) fn try_emit_codec_core_call(
       let root_ty = spec.node_types[spec.graph.root].clone();
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(entry_idx));
-      if name == "parse-cirru-edn-as" {
+      if unwrap {
         emit_unwrap_codec_result_or_trap(cg, &root_ty, expr_ty)?;
       }
       Ok(true)
     }
-    "try-decode-map-as" | "decode-map-as" => {
+    CodecCoreIntrinsic::DecodeMapAs { unwrap } => {
       cg.expect_arity(name, args, 2)?;
       let PerceusExprKind::Literal(TypedLiteral::Str(shape_json)) = &args[1].kind else {
-        if name == "decode-map-as" {
+        if unwrap {
           return Ok(false);
         }
         return Err(PerceusCodegenError::new(
@@ -3140,7 +3171,7 @@ pub(crate) fn try_emit_codec_core_call(
       let in_eff = cg.effective_type(&args[0]);
       let (in_tag, _) = match classify_map_decode_input(cg.owner, in_eff.as_ref()) {
         Ok(pair) => pair,
-        Err(_) if name == "decode-map-as" => return Ok(false),
+        Err(_) if unwrap => return Ok(false),
         Err(_) => {
           emit_static_try_decode_map_as(cg, expr_ty, &args[0], in_eff.as_ref(), shape_json.as_ref(), false)?;
           return Ok(true);
@@ -3156,12 +3187,12 @@ pub(crate) fn try_emit_codec_core_call(
       let root_ty = spec.node_types[spec.graph.root].clone();
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(entry_idx));
-      if name == "decode-map-as" {
+      if unwrap {
         emit_unwrap_codec_result_or_trap(cg, &root_ty, expr_ty)?;
       }
       Ok(true)
     }
-    "encode-map-as" => {
+    CodecCoreIntrinsic::EncodeMapAs => {
       cg.expect_arity(name, args, 2)?;
       let PerceusExprKind::Literal(TypedLiteral::Str(shape_json)) = &args[1].kind else {
         return Err(PerceusCodegenError::new(
@@ -3180,7 +3211,6 @@ pub(crate) fn try_emit_codec_core_call(
       cg.emit_raw(Instruction::Call(entry_idx));
       Ok(true)
     }
-    _ => Ok(false),
   }
 }
 

@@ -15081,55 +15081,112 @@ pub(crate) fn try_emit_wasi_method(
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WasiCoreIntrinsic {
+  GetArgs,
+  GetEnv,
+  Quit,
+  ReadStdinText,
+  FsPath,
+  FsPathReadText,
+  FsPathReadBytes,
+  FsPathWrite,
+  FsPathReadDir { recursive: bool },
+  TryReadDir,
+  FsReadDirProc,
+  FsPathToString,
+  WaitMs,
+  WaitMsProc,
+  ClockMs { kind: i32 },
+  ConsumeReadableByteStream,
+  SecureRandomBytes,
+  SecureRandomBytesProc,
+}
+
+impl WasiCoreIntrinsic {
+  fn from_name(name: &str) -> Option<Self> {
+    match name {
+      "get-args" | "&get-args" => Some(Self::GetArgs),
+      "get-env" | "&get-env" => Some(Self::GetEnv),
+      "quit!" => Some(Self::Quit),
+      "read-stdin-text" | "&read-stdin-text" => Some(Self::ReadStdinText),
+      "fs:path" => Some(Self::FsPath),
+      "fs-path:read-text" => Some(Self::FsPathReadText),
+      "fs-path:read-bytes" => Some(Self::FsPathReadBytes),
+      "fs-path:write-text" | "fs-path:write-text!" | "fs-path:write-bytes" | "fs-path:write-bytes!" => Some(Self::FsPathWrite),
+      "fs-path:read-dir" => Some(Self::FsPathReadDir { recursive: false }),
+      "fs-path:walk-dir" => Some(Self::FsPathReadDir { recursive: true }),
+      "try-read-dir" => Some(Self::TryReadDir),
+      "&fs-read-dir" => Some(Self::FsReadDirProc),
+      "fs-path:to-string" => Some(Self::FsPathToString),
+      "wait-ms" => Some(Self::WaitMs),
+      "&wait-ms" => Some(Self::WaitMsProc),
+      "monotonic-time-ms" => Some(Self::ClockMs { kind: 1 }),
+      "unix-time-ms" => Some(Self::ClockMs { kind: 0 }),
+      "consume-readable-byte-stream" => Some(Self::ConsumeReadableByteStream),
+      "secure-random-bytes" => Some(Self::SecureRandomBytes),
+      "&secure-random-bytes" => Some(Self::SecureRandomBytesProc),
+      _ => None,
+    }
+  }
+}
+
+pub(crate) fn is_wasi_core_intrinsic(name: &str) -> bool {
+  WasiCoreIntrinsic::from_name(name).is_some()
+}
+
 pub(crate) fn try_emit_wasi_core_call(
   ctx: &mut PerceusWasmCtx<'_>,
   _expr_ty: &CalcitTypeAnnotation,
   name: &str,
   args: &[PerceusExpr],
 ) -> Result<bool, PerceusCodegenError> {
-  match name {
-    "get-args" | "&get-args" => {
+  let Some(intrinsic) = WasiCoreIntrinsic::from_name(name) else {
+    return Ok(false);
+  };
+  match intrinsic {
+    WasiCoreIntrinsic::GetArgs => {
       ctx.expect_arity(name, args, 0)?;
       let fn_idx = ctx.component.fn_cli_get_args.expect("fn_cli_get_args");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "get-env" | "&get-env" => {
+    WasiCoreIntrinsic::GetEnv => {
       ctx.expect_arity(name, args, 1)?;
       ctx.emit_expr(&args[0])?;
       let fn_idx = ctx.component.fn_cli_get_env.expect("fn_cli_get_env");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "quit!" => {
+    WasiCoreIntrinsic::Quit => {
       emit_quit_expr(ctx, args)?;
       Ok(true)
     }
-    "read-stdin-text" | "&read-stdin-text" => {
+    WasiCoreIntrinsic::ReadStdinText => {
       ctx.expect_arity(name, args, 0)?;
       let fn_idx = ctx.component.fn_cli_read_stdin.expect("fn_cli_read_stdin");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "fs:path" => {
+    WasiCoreIntrinsic::FsPath => {
       emit_fs_path_construct(ctx, args)?;
       Ok(true)
     }
-    "fs-path:read-text" => {
+    WasiCoreIntrinsic::FsPathReadText => {
       ctx.expect_arity(name, args, 1)?;
       ctx.emit_expr(&args[0])?;
       let fn_idx = ctx.component.fn_fs_read_text.expect("fn_fs_read_text");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "fs-path:read-bytes" => {
+    WasiCoreIntrinsic::FsPathReadBytes => {
       ctx.expect_arity(name, args, 1)?;
       ctx.emit_expr(&args[0])?;
       let fn_idx = ctx.component.fn_fs_read_bytes.expect("fn_fs_read_bytes");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "fs-path:write-text" | "fs-path:write-text!" | "fs-path:write-bytes" | "fs-path:write-bytes!" => {
+    WasiCoreIntrinsic::FsPathWrite => {
       ctx.expect_arity(name, args, 2)?;
       ctx.emit_expr(&args[0])?;
       let r_loc = ctx.alloc_local(ValType::I32);
@@ -15143,60 +15200,49 @@ pub(crate) fn try_emit_wasi_core_call(
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
-    "fs-path:read-dir" => {
+    WasiCoreIntrinsic::FsPathReadDir { recursive } => {
       ctx.expect_arity(name, args, 1)?;
-      emit_wasi_fs_path_read_dir_expr(ctx, &args[0], false)?;
+      emit_wasi_fs_path_read_dir_expr(ctx, &args[0], recursive)?;
       Ok(true)
     }
-    "fs-path:walk-dir" => {
-      ctx.expect_arity(name, args, 1)?;
-      emit_wasi_fs_path_read_dir_expr(ctx, &args[0], true)?;
-      Ok(true)
-    }
-    "try-read-dir" => {
+    WasiCoreIntrinsic::TryReadDir => {
       emit_wasi_try_read_dir_expr(ctx, args)?;
       Ok(true)
     }
-    "&fs-read-dir" => {
+    WasiCoreIntrinsic::FsReadDirProc => {
       emit_wasi_fs_read_dir_proc_expr(ctx, args)?;
       Ok(true)
     }
-    "fs-path:to-string" => {
+    WasiCoreIntrinsic::FsPathToString => {
       ctx.expect_arity(name, args, 1)?;
       emit_fs_path_to_string(ctx, &args[0])?;
       Ok(true)
     }
-    "wait-ms" => {
+    WasiCoreIntrinsic::WaitMs => {
       emit_wasi_public_wait_ms_expr(ctx, args)?;
       Ok(true)
     }
-    "&wait-ms" => {
+    WasiCoreIntrinsic::WaitMsProc => {
       emit_wasi_wait_proc_expr(ctx, args)?;
       Ok(true)
     }
-    "monotonic-time-ms" => {
+    WasiCoreIntrinsic::ClockMs { kind } => {
       ctx.expect_arity(name, args, 0)?;
-      emit_wasi_clock_ms_expr(ctx, 1)?;
+      emit_wasi_clock_ms_expr(ctx, kind)?;
       Ok(true)
     }
-    "unix-time-ms" => {
-      ctx.expect_arity(name, args, 0)?;
-      emit_wasi_clock_ms_expr(ctx, 0)?;
-      Ok(true)
-    }
-    "consume-readable-byte-stream" => {
+    WasiCoreIntrinsic::ConsumeReadableByteStream => {
       emit_wasi_http_consume_stream_expr(ctx, args)?;
       Ok(true)
     }
-    "secure-random-bytes" => {
+    WasiCoreIntrinsic::SecureRandomBytes => {
       emit_wasi_public_secure_random_bytes_expr(ctx, args)?;
       Ok(true)
     }
-    "&secure-random-bytes" => {
+    WasiCoreIntrinsic::SecureRandomBytesProc => {
       emit_wasi_secure_random_bytes_expr(ctx, args)?;
       Ok(true)
     }
-    _ => Ok(false),
   }
 }
 
