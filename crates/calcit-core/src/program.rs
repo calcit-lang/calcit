@@ -132,6 +132,14 @@ impl CompiledDefKind {
   }
 }
 
+/// Structured metadata for a compiler-synthesized impl method callable
+/// materialized by `synthesize_nominal_impl_callable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynthesizedImplMeta {
+  pub method_name: Arc<str>,
+  pub impl_owner: Option<Arc<str>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledDef {
   pub def_id: DefId,
@@ -144,6 +152,7 @@ pub struct CompiledDef {
   pub source_code: Option<Calcit>,
   pub schema: Arc<CalcitTypeAnnotation>,
   pub proven_guard: Option<Arc<CalcitTypeAnnotation>>,
+  pub synthesized_impl: Option<SynthesizedImplMeta>,
   pub doc: Arc<str>,
   pub examples: Vec<Cirru>,
 }
@@ -157,6 +166,7 @@ pub struct CompiledDefPayload {
   pub source_code: Option<Calcit>,
   pub schema: Arc<CalcitTypeAnnotation>,
   pub proven_guard: Option<Arc<CalcitTypeAnnotation>>,
+  pub synthesized_impl: Option<SynthesizedImplMeta>,
   pub doc: Arc<str>,
   pub examples: Vec<Cirru>,
 }
@@ -579,6 +589,7 @@ fn build_compiled_def(ns: &str, def: &str, payload: CompiledDefPayload) -> Compi
     source_code: payload.source_code,
     schema: payload.schema,
     proven_guard: payload.proven_guard,
+    synthesized_impl: payload.synthesized_impl,
     doc: payload.doc,
     examples: payload.examples,
   }
@@ -600,6 +611,7 @@ fn build_runtime_only_snapshot_fallback_compiled_def(ns: &str, def: &str, runtim
     source_code: None,
     schema: DYNAMIC_TYPE.clone(),
     proven_guard: None,
+    synthesized_impl: None,
     doc: Arc::from(""),
     examples: vec![],
   })

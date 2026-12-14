@@ -2400,6 +2400,7 @@ fn store_preprocessed_compiled_output(
       source_code: Some(source_code.to_owned()),
       schema,
       proven_guard,
+      synthesized_impl: None,
       doc,
       examples: program::lookup_def_examples(ns, def).unwrap_or_default(),
     },
