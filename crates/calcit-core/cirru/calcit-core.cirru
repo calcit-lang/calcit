@@ -6574,51 +6574,6 @@
           :tests $ [] $ %{} 'TestEntry (:name |normalizes-negative-magnitude)
             :code $ quote $ assert= 4 (abs -4)
             :tags $ #{} :core :unit
-        'add-watch! $ %{} 'CodeEntry
-          :doc "|给 Ref<T> 注册 watcher。Tag key 不可重复；callback 接收新值和旧值，返回 Unit。注册会修改 Ref 的 watcher 状态。"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn (Ref T) Tag
-            Fn T T (-> Unit) (:features :io :state)
-            -> Unit
-            :generics T
-          :tags $ #{} :builtin :dynamic :internal :state :watch
-          :tests $ []
-            %{} 'TestEntry (:name |registers-once-and-preserves-callback-order)
-              :code $ quote $ let
-                  source $ ref 0
-                  calls $ ref 0
-                assert= &unit $ add-watch! source :change $ fn (current previous) (assert= 1 current) (assert= 0 previous)
-                  reset! calls $ inc @calls
-                  , &unit
-                assert= "|add-watch! failed: listener with key `change` already existed" $ try
-                  add-watch! source :change $ fn (current previous) &unit
-                  fn (error) error
-                assert= 1 $ reset! source 1
-                assert= 1 @calls
-                assert= &unit $ remove-watch! source :change
-                assert= 2 $ reset! source 2
-                assert= 1 @calls
-              :tags $ #{} :core :state :unit
-            %{} 'TestEntry (:name |open-ref-keeps-checked-input-and-removal)
-              :code $ quote $ let
-                  make-source $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> (Ref Dynamic)
-                    ref value
-                  source $ make-source nil
-                  observed $ ref 0
-                assert= &unit $ add-watch! source :open $ fn (current previous)
-                  assert= true $ nil? previous
-                  if (number? current)
-                    reset! observed $ inc current
-                    raise |Expected-Number
-                  , &unit
-                assert= 7 $ reset! source 7
-                assert= 8 $ deref observed
-                assert= &unit $ remove-watch! source :open
-                assert= |after-removal $ reset! source |after-removal
-                assert= 8 $ deref observed
-              :tags $ #{} :core :open-callback-input :state :unit
         'and $ %{} 'CodeEntry
           :doc "|Logical conjunction macro for Bool expressions with left-to-right short-circuit evaluation.\nReturns true when every condition evaluates to true, false otherwise. Rejects non-Bool conditions statically and at runtime."
           :code $ quote $ defmacro and (item & xs)
@@ -10854,17 +10809,23 @@
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |async-scope-keeps-local-callbacks-sync)
             :code $ quote $ let
-                explicit-sync $ fn (counter)
-                  hint-fn $ Fn (Ref Number) (-> Unit) (:async)
-                  add-watch! counter :changes $ fn (current previous)
+                accept-sync $ fn (callback)
+                  hint-fn $ Fn
+                    Fn Number Number (-> Unit)
+                    -> Unit
+                  assert= true $ fn? callback
+                  , &unit
+                explicit-sync $ fn ()
+                  hint-fn $ Fn (-> Unit) (:async)
+                  accept-sync $ fn (current previous)
                     hint-fn $ {}
                       :args $ [] 'Number 'Number
                       :return 'Unit
                       :async false
                     , &unit
-                implicit-sync $ fn (counter)
-                  hint-fn $ Fn (Ref Number) (-> Unit) (:async)
-                  add-watch! counter :changes $ fn (current previous) &unit
+                implicit-sync $ fn ()
+                  hint-fn $ Fn (-> Unit) (:async)
+                  accept-sync $ fn (current previous) &unit
                 accept-async $ fn (callback)
                   hint-fn $ Fn
                     Fn Number Number (-> Unit) (:async)
@@ -11492,11 +11453,6 @@
                 assert= None $ get open-path true
                 assert= None $ get open-path nil
               :tags $ #{} :checked-exit-proof :core :unit
-            %{} 'TestEntry (:name |reads-tag-keys-via-postfix)
-              :code $ quote $ let
-                  dict $ &{} :a 1
-                assert= 1 dict.:a
-              :tags $ #{} :core :unit
             %{} 'TestEntry (:name |uses-strict-named-calls)
               :code $ quote $ let
                   xs $ [] 1 2 3 4
@@ -15194,7 +15150,7 @@
               reduce ([] 3 4 5) 2 +
             :tags $ #{} :core :unit
         'ref $ %{} 'CodeEntry
-          :doc "|创建局部 Ref<T>，初始值为 value；type-of 返回 :ref，ref? 为 true。用 deref 或 @ 读取，reset! / swap! 写入，add-watch! / remove-watch! 管理 watcher。"
+          :doc "|创建局部 Ref<T>，初始值为 value；ref? 为 true。用 deref 或 @ 读取，reset! / swap! 写入。"
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             let
@@ -15209,7 +15165,6 @@
             :code $ quote $ let
                 counter $ ref 1
                 legacy $ ref 1
-                calls $ ref 0
               assert= :ref $ &type-of counter
               assert= true $ ref? counter
               assert= (&type-of legacy) (&type-of counter)
@@ -15218,12 +15173,6 @@
               swap! counter &+ 2
               assert= 7 $ deref counter
               assert= 7 $ .deref counter
-              assert= &unit $ add-watch! counter :count $ fn (current previous) (swap! calls inc) &unit
-              reset! counter 8
-              assert= 1 @calls
-              assert= &unit $ remove-watch! counter :count
-              reset! counter 9
-              assert= 1 @calls
               assert= false $ identical? counter legacy
               assert= true $ identical? counter counter
             :tags $ #{} :core :state :unit
@@ -15238,20 +15187,6 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :dynamic :effect :internal
-        'remove-watch! $ %{} 'CodeEntry
-          :doc "|按 Tag key 移除 Ref<T> 的 watcher，返回 Unit；key 不存在时报错。移除会修改 watcher 状态。"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn (Ref T) Tag (-> Unit) (:generics T)
-          :tags $ #{} :builtin :dynamic :internal :state :watch
-          :tests $ [] $ %{} 'TestEntry (:name |rejects-missing-key-without-repeating-effect)
-            :code $ quote $ let
-                source $ ref 0
-              assert= &unit $ add-watch! source :change $ fn (current previous) &unit
-              assert= &unit $ remove-watch! source :change
-              assert= "|remove-watch! failed: listener with key `change` not found" $ try (remove-watch! source :change)
-                fn (error) error
-            :tags $ #{} :core :state :unit
         'repeat $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn repeat (x n0)
             loop

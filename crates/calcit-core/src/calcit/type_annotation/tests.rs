@@ -3967,7 +3967,7 @@ fn runtime_container_checks_walk_their_elements() {
   assert!(!value_matches_type_annotation(&wrong_key, &tag_numbers));
 
   let number_ref = T::Ref(Arc::new(T::Number), FnOpenReasonNote(None));
-  let cell = |value: Calcit| Calcit::Ref(Arc::from("deep-check"), Arc::new(std::sync::Mutex::new((value, HashMap::new()))));
+  let cell = |value: Calcit| Calcit::Ref(Arc::from("deep-check"), Arc::new(std::sync::Mutex::new(value)));
   assert!(value_matches_type_annotation(&cell(Calcit::Number(1.0)), &number_ref));
   assert!(!value_matches_type_annotation(&cell(Calcit::Str("x".into())), &number_ref));
 

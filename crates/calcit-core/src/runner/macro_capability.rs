@@ -114,9 +114,7 @@ fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
     | NativeBufListPush
     | NativeBufListConcat
     | Ref
-    | AtomDeref
-    | AddWatch
-    | RemoveWatch => MacroCapability::MutableState,
+    | AtomDeref => MacroCapability::MutableState,
     WriteFile => return Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite)),
     NativeWaitMs | NativeReadStdinText => return Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),
     Quit => return Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),

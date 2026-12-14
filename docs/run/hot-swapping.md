@@ -54,16 +54,21 @@ if (import.meta.hot) {
 }
 ```
 
-Calcit 侧 `reload!` 典型写法（无编译错误时刷新视图 watcher 并保留 `@*store` 状态）：
+Calcit 侧 `reload!` 典型写法（无编译错误时保留 `@*store` 状态并通过显式渲染入口重绘视图）：
 
 ```cirru.no-check
 ns app.main $ :require (|./calcit.build-errors :default build-errors) (|bottom-tip :default hud!)
 
+defn dispatch! (op)
+  hint-fn $ Fn AppOp (-> Unit) (:features :state :js-ffi)
+  swap! *store updater op
+  render-app!
+  , &unit
+
 defn reload! ()
   hint-fn $ Fn (-> Unit) (:features :state :js-ffi)
   if (js-nullish? build-errors)
-    do (remove-watch! *store :render) (render-app!)
-      add-watch! *store :render $ fn (_next _prev) (render-app!) &unit
+    do (render-app!)
       hud! |ok |Reloaded
     hud! |error build-errors
 ```

@@ -4370,26 +4370,6 @@ fn lower_list_expr(
           location: None,
         };
       }
-      if import.ns.as_ref() == CORE_NS && import.def.as_ref() == "add-watch!" {
-        return TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::Unit),
-          kind: TypedExprKind::CallProc {
-            proc: CalcitProc::AddWatch,
-            args,
-          },
-          location: None,
-        };
-      }
-      if import.ns.as_ref() == CORE_NS && import.def.as_ref() == "remove-watch!" {
-        return TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::Unit),
-          kind: TypedExprKind::CallProc {
-            proc: CalcitProc::RemoveWatch,
-            args,
-          },
-          location: None,
-        };
-      }
       if import.ns.as_ref() == CORE_NS
         && import.def.as_ref() == "nth"
         && args.len() == 2
@@ -4448,40 +4428,20 @@ fn lower_list_expr(
         location: None,
       }
     }
-    Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "swap!" | "add-watch!" | "remove-watch!") => {
+    Calcit::Symbol { sym, .. } if sym.as_ref() == "swap!" => {
       let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
-      match sym.as_ref() {
-        "add-watch!" => TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::Unit),
-          kind: TypedExprKind::CallProc {
-            proc: CalcitProc::AddWatch,
-            args,
-          },
-          location: None,
+      let ty = match args.first().map(|a| a.ty.as_ref()) {
+        Some(CalcitTypeAnnotation::Ref(inner, _)) => inner.clone(),
+        _ => DYNAMIC_TYPE.clone(),
+      };
+      TypedExpr {
+        ty,
+        kind: TypedExprKind::CallDirect {
+          callee_ns: Arc::from(CORE_NS),
+          callee_def: Arc::from("swap!"),
+          args,
         },
-        "remove-watch!" => TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::Unit),
-          kind: TypedExprKind::CallProc {
-            proc: CalcitProc::RemoveWatch,
-            args,
-          },
-          location: None,
-        },
-        _ => {
-          let ty = match args.first().map(|a| a.ty.as_ref()) {
-            Some(CalcitTypeAnnotation::Ref(inner, _)) => inner.clone(),
-            _ => DYNAMIC_TYPE.clone(),
-          };
-          TypedExpr {
-            ty,
-            kind: TypedExprKind::CallDirect {
-              callee_ns: Arc::from(CORE_NS),
-              callee_def: Arc::from("swap!"),
-              args,
-            },
-            location: None,
-          }
-        }
+        location: None,
       }
     }
     Calcit::Symbol { sym, .. } if is_js_host_syntax_symbol(sym.as_ref()) => {
@@ -7807,7 +7767,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
       CalcitTypeAnnotation::Ref(inner, _) => Some(inner.clone()),
       _ => None,
     },
-    ("add-watch!" | "remove-watch!" | "each", _) => Some(Arc::new(CalcitTypeAnnotation::Unit)),
+    ("each", _) => Some(Arc::new(CalcitTypeAnnotation::Unit)),
     ("concat", []) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
     ("concat", [first, ..]) => Some(first.ty.clone()),
     ("slice", [xs, ..]) => Some(xs.ty.clone()),
@@ -8319,7 +8279,7 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       Some(inner) => Arc::new(CalcitTypeAnnotation::Ref(inner.ty.clone(), Default::default())),
       None => DYNAMIC_TYPE.clone(),
     },
-    AddWatch | RemoveWatch | WriteFile => Arc::new(CalcitTypeAnnotation::Unit),
+    WriteFile => Arc::new(CalcitTypeAnnotation::Unit),
     ReadFile => Arc::new(CalcitTypeAnnotation::String),
     ReadDir | GetArgs => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
     GetEnv => core_option_type(Arc::new(CalcitTypeAnnotation::String)),
@@ -14786,12 +14746,9 @@ mod tests {
         'exercise! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn exercise! ()
             let
-                _ $ add-watch! *store :audit $ fn (curr prev)
-                  hint-fn $ Fn Number Number (-> Unit) (:features :state)
-                  reset! *history (append (deref *history) (+ curr prev))
-                  , &unit
+                prev $ deref *store
                 v1 $ swap! *store + 5
-                _ $ remove-watch! *store :audit
+                _ $ reset! *history (append (deref *history) (+ v1 prev))
                 v2 $ swap! *store inc
                 tup $ make-entry :ok v2
                 tup-num $ nth tup 1

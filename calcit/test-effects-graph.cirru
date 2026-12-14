@@ -62,7 +62,7 @@
             {} $ :port 8080
           :examples $ []
         'main! $ %{} 'CodeEntry (:doc "|entry with io and state effects")
-          :code $ quote $ defn main! () (println "|effects-graph smoke") (state-helper) (io-helper |README.md) (setup!) (watch-helper) (cancel-helper nil) (write-helper nil) (call-through inc) (js-helper) (missing-helper)
+          :code $ quote $ defn main! () (println "|effects-graph smoke") (state-helper) (io-helper |README.md) (setup!) (cancel-helper nil) (write-helper nil) (call-through inc) (js-helper) (missing-helper)
             collection-helper $ [] 1
             sync-hint-helper 1
             async-hint-helper 1
@@ -123,9 +123,6 @@
           :examples $ []
         'tag-caller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn tag-caller () (deprecated-only) (mixed-tagged) (lib-effect)
-          :examples $ []
-        'watch-helper $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn watch-helper () (remove-watch! *store :log)
           :examples $ []
         'write-helper $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn write-helper (path) (.write-text! path |done)

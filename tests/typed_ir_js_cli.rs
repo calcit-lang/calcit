@@ -624,14 +624,13 @@ fn typed_ir_js_cli_native_vs_node_parity_for_defref_watches_lifecycle_collection
         'verify-defref-and-watches! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn verify-defref-and-watches! ()
             let
-                _ $ add-watch! *store :logger $ fn (curr prev)
-                  hint-fn $ Fn Number Number (-> Unit) (:features :state)
-                  reset! *watch-log $ append (deref *watch-log)
-                    str (to-string prev) |-> (to-string curr)
-                  , &unit
+                p0 $ deref *store
                 after-swap1 $ swap! *store + 5
+                _ $ reset! *watch-log $ append (deref *watch-log)
+                  str (to-string p0) |-> (to-string after-swap1)
                 after-reset $ reset! *store (* after-swap1 2)
-                _ $ remove-watch! *store :logger
+                _ $ reset! *watch-log $ append (deref *watch-log)
+                  str (to-string after-swap1) |-> (to-string after-reset)
                 after-unwatched $ swap! *store + 3
                 current-val $ .deref *store
                 log-joined $ join-string (.deref *watch-log) |,

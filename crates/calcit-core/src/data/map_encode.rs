@@ -134,11 +134,10 @@ impl MapEncoder<'_> {
           "the encoded value would decode as another union member; the union has members that share one shape",
         ))
       }
-      (DataShapeNode::Ref(inner), Calcit::Ref(_, value_and_listeners)) => {
-        let inner_value = value_and_listeners
+      (DataShapeNode::Ref(inner), Calcit::Ref(_, cell)) => {
+        let inner_value = cell
           .lock()
           .map_err(|_| DataShapeValueError::at(path, "cannot read poisoned ref"))?
-          .0
           .clone();
         Ok(quick_build_atom(self.encode_node(
           *inner,

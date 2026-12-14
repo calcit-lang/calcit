@@ -1097,40 +1097,8 @@ export let reset_$x_ = (a: CalcitRef, v: CalcitValue): CalcitValue => {
   if (!(a instanceof CalcitRef)) {
     throw new Error("Expected ref for reset!");
   }
-  let prev = a.value;
   a.value = v;
-  a.listeners.forEach((f) => {
-    f(v, prev);
-  });
   return v;
-};
-
-export let add_watch_$x_ = (a: CalcitRef, k: CalcitTag, f: CalcitFn): void => {
-  if (!(a instanceof CalcitRef)) {
-    throw new Error("Expected ref for add-watch!");
-  }
-  if (!(k instanceof CalcitTag)) {
-    throw new Error("Expected watcher key in tag");
-  }
-  if (!(typeof f === "function")) {
-    throw new Error("Expected watcher function");
-  }
-  for (const listenerKey of a.listeners.keys()) {
-    if (listenerKey instanceof CalcitTag && listenerKey.value === k.value) {
-      throw new Error(`add-watch! failed: listener with key \`${k.value}\` already existed`);
-    }
-  }
-  a.listeners.set(k, f);
-};
-
-export let remove_watch_$x_ = (a: CalcitRef, k: CalcitTag): void => {
-  for (const listenerKey of a.listeners.keys()) {
-    if (listenerKey instanceof CalcitTag && listenerKey.value === k.value) {
-      a.listeners.delete(listenerKey);
-      return;
-    }
-  }
-  throw new Error(`remove-watch! failed: listener with key \`${k.value}\` not found`);
 };
 
 // Same eager range limit as native `MAX_RANGE_LEN` and WASM, 2^24 elements (#1852).

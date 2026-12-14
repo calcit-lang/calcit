@@ -569,13 +569,12 @@ impl MapDecoder<'_> {
         Err(first_error.unwrap_or_else(|| map_kind_mismatch(path, &self.shape.describe_union(name, members), input)))
       }
       DataShapeNode::Ref(inner) => {
-        let Calcit::Ref(_, value_and_listeners) = input else {
+        let Calcit::Ref(_, cell) = input else {
           return Err(map_kind_mismatch(path, "ref", input));
         };
-        let inner_value = value_and_listeners
+        let inner_value = cell
           .lock()
           .map_err(|_| EdnDecodeError::at(path, "cannot read poisoned ref"))?
-          .0
           .clone();
         Ok(quick_build_atom(self.decode_node(
           *inner,

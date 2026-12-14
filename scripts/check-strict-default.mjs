@@ -517,8 +517,12 @@ try {
   expectStatus(run([invalid, "query", "def", "app.main/async-callback", "--format", "json"]), 0,
     "inspect the owned async callback before adding its consumer");
   const operations = [
+    ["edit", "def", "app.main/accept-sync", "--input-format", "cirru", "--code",
+      "quote $ defn accept-sync (cb) (cb 1 2) &unit"],
+    ["edit", "schema", "app.main/accept-sync", "--input-format", "cirru", "--code",
+      "quote $ Fn (Fn Number Number (-> Unit)) (-> Unit)"],
     ["edit", "def", "app.main/watch-counter", "--input-format", "cirru", "--code",
-      "quote $ defn watch-counter (counter) (add-watch! counter :changes async-callback) &unit"],
+      "quote $ defn watch-counter (counter) (accept-sync async-callback) &unit"],
     ["edit", "schema", "app.main/watch-counter", "--input-format", "cirru", "--code",
       "quote $ Fn (Ref Number) (-> Unit)"],
   ];
@@ -530,19 +534,20 @@ try {
   for (const mode of [["--check-only", "--ns", "app.main"], ["--check-only", "--all-defs"],
     ["fix", "--workflow", "strict", "--verify", "--format", "json"]]) {
     const result = run([invalid, ...mode]);
-    expectStatus(result, 1, "an owned async callable cannot satisfy a synchronous watch callback");
+    expectStatus(result, 1, "an owned async callable cannot satisfy a synchronous callback");
     assert.match(result.stdout + result.stderr, /async fn/);
-    assert.match(result.stdout + result.stderr, /add-watch!|watch-counter/);
+    assert.match(result.stdout + result.stderr, /accept-sync|watch-counter/);
   }
 } finally {
   await rm(ownedAsyncFixture, { recursive: true, force: true });
 }
 
-const asyncWatcher = run(["eval", `fn (counter)
-  hint-fn $ {}
-    :args $ [] $ :: 'Ref 'Number
-    :return 'Unit
-  add-watch! counter :changes $ fn (current previous)
+const asyncWatcher = run(["eval", `let
+    accept-sync $ fn (cb)
+      hint-fn $ Fn (Fn Number Number (-> Unit)) (-> Unit)
+      cb 1 2
+      , &unit
+  accept-sync $ fn (current previous)
     hint-fn $ {}
       :args $ [] 'Number 'Number
       :return 'Unit

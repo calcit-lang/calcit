@@ -99,20 +99,21 @@ let
   assert= (Result :ok 3.14) num-res
 ```
 
-## 5. `Ref` 局部状态与 `add-watch!` 变更监听
+## 5. `Ref` 局部状态与显式更新记录
 
-`Ref<T>` 的监听回调接收 `(new-val prev-val)` 并返回 `Unit`（`&unit`）：
+`Ref<T>` 通过 `deref`（或 `@`）读取、通过 `reset!` / `swap!` 更新；需要同步记录变更历史时，使用显式更新函数完成状态写入与投影：
 
 ```cirru
 let
     counter $ ref 0
     history $ ref $ assert-type ([]) (List Number)
-  add-watch! counter :logger $ fn (next _prev)
-    swap! history $ fn (xs) (xs .append next)
-    , &unit
-  swap! counter inc
-  reset! counter 10
-  remove-watch! counter :logger
+    update-counter! $ fn (next)
+      hint-fn $ Fn Number (-> Unit)
+      reset! counter next
+      swap! history $ fn (xs) (xs .append next)
+      , &unit
+  update-counter! $ inc (deref counter)
+  update-counter! 10
   swap! counter inc
   assert= 11 $ deref counter
   assert= ([] 1 10) (deref history)

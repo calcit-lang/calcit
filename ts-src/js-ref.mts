@@ -1,16 +1,13 @@
 import { Hash } from "@calcit/ternary-tree";
-import type { CalcitFn } from "./calcit-data.mjs";
 import type { CalcitValue } from "./js-primes.mts";
 
 export class CalcitRef {
   value: CalcitValue;
   path: string;
-  listeners: Map<CalcitValue, CalcitFn>;
   cachedHash: Hash;
   constructor(x: CalcitValue, path: string) {
     this.value = x;
     this.path = path;
-    this.listeners = new Map();
     this.cachedHash = null;
   }
   toString(): string {

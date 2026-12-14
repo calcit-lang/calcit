@@ -1176,8 +1176,8 @@ impl<'a> TypedIrEvaluator<'a> {
         let target_val = self.eval_expr(target, scope, current_ns, call_stack)?;
         let new_val = self.eval_expr(value, scope, current_ns, call_stack)?;
         match target_val {
-          Calcit::Ref(_path, locked_pair) => {
-            builtins::modify_ref(locked_pair, new_val.clone(), call_stack)?;
+          Calcit::Ref(_path, locked_cell) => {
+            builtins::modify_ref(locked_cell, new_val.clone());
             Ok(EvalOutcome::Value(new_val))
           }
           other => Err(CalcitErr::use_msg_stack_location_with_code(
@@ -2235,8 +2235,9 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       }
     }
     TypedExprKind::StructFieldGet { target, field, .. } => Calcit::from(vec![
-      Calcit::Method(Arc::from(field.ref_str()), MethodKind::TagAccess),
+      Calcit::Proc(CalcitProc::NativeStructGet),
       lower_typed_expr_to_calcit_fallback(target, current_ns),
+      Calcit::Tag(field.clone()),
     ]),
     TypedExprKind::StructFieldUpdate { target, updates } => {
       if updates.is_empty() {

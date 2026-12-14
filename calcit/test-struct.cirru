@@ -316,16 +316,6 @@
                 assert= :create ev.:type
                 assert= |p ev.:path
                 assert= (:type ev) ev.:type
-            %{} 'TestEntry (:name |map-receiver)
-              :code $ quote $ let
-                  m $ {} $ :k 1
-                assert= 1 m.:k
-                assert= nil m.:absent
-            %{} 'TestEntry (:name |untyped-param-struct)
-              :code $ quote $ let
-                  ev $ TagShorthandEvent :type :create :path |p
-                  read-type $ fn (x) x.:type
-                assert= :create $ read-type ev
         'TypedStyle $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct TypedStyle
             :style $ Option $ Map StyleKey CssValue

@@ -378,7 +378,7 @@ calcit test '<namespace>/<definition>'
 
 读取 `query type`、`type-at` 或 `context` 的方法契约时，先看 `status`：`proven` 表示接收者实例化后，调用参数与结果已有精确类型；`open` 表示仍含 `Dynamic`/`DynFn` 或缺少可证明的 schema，不能据此生成精确调用。例如普通 `Option<Dynamic>` 的 `.unwrap-or` 是开放契约，但已证明为空的 core `Option :none` 可以由具体 fallback 推断类型；不读取内部值的 `.some? -> Bool` 仍可证明。`ambiguous` 需要先消除 trait/impl 来源冲突，不要按展示顺序猜一个实现。查询不再给方法分配首选/兼容角色；名字的语义与迁移路线通过现有 API 命名文档和升级指南查询，不能仅凭 `proven` 或列表顺序猜测首选。
 
-创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），`type-of` 返回 `:ref`，谓词为 `ref?`。不要用 `ref` 作局部绑定或参数名。watcher 入口使用 `add-watch! ref :key callback` 与 `remove-watch! ref :key`。
+创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），谓词为 `ref?`。不要用 `ref` 作局部绑定或参数名。需要响应状态变化时，使用显式更新/分派函数（在 `reset!` / `swap!` 后显式调用投影或更新回调）；旧的 `add-watch!` / `remove-watch!` 已在 0.63.0 移除。
 
 最后运行当前仓库规定的测试和目标 codegen。只有项目目标是 JS 时，`calcit js` 才是对应的编译检查；它不是所有 Calcit 项目的通用完成证明。
 

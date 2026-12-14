@@ -321,10 +321,10 @@
           :code $ quote $ defn test-method-tag-access ()
             let
                 reel $ make-reel-for-tag-access
-              assert= 1 reel.:store
-              assert= 1 $ let
+              assert= (Some 1) (.get reel :store)
+              assert= (Some 1) $ let
                   another $ make-reel-for-tag-access
-                , another.:store
+                .get another :store
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |registers-method-only-tag)

@@ -4422,8 +4422,6 @@ fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::RangeInclus
     "deref" => ("$deref", EXACT_1),
     "reset!" => ("$resetRef", EXACT_2),
     "swap!" => ("$swapRef", AT_LEAST_2),
-    "add-watch!" => ("$addWatch", EXACT_3),
-    "remove-watch!" => ("$removeWatch", EXACT_2),
     "abs" => ("Math.abs", EXACT_1),
     "pow" => ("$pow", EXACT_2),
     "sin" => ("Math.sin", EXACT_1),
@@ -5377,8 +5375,6 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     // Refs & Watches
     Ref => check_unary(proc, &emitted, ctx, |v| format!("new $Ref({v})")),
     AtomDeref => check_unary(proc, &emitted, ctx, |r| format!("$deref({r})")),
-    AddWatch => check_ternary(proc, &emitted, ctx, |r, k, f| format!("$addWatch({r}, {k}, {f})")),
-    RemoveWatch => check_binary(proc, &emitted, ctx, |r, k| format!("$removeWatch({r}, {k})")),
 
     // Type predicates
     NilQuestion => check_unary(proc, &emitted, ctx, |v| format!("({v} === null)")),
@@ -6414,8 +6410,6 @@ function $callMethod(receiver, method, ...args) {
   if ($isRef(receiver)) {
     switch (method) {
       case "deref": return receiver.value;
-      case "add-watch!": return $addWatch(receiver, args[0], args[1]);
-      case "remove-watch!": return $removeWatch(receiver, args[0]);
     }
   }
   if (receiver && receiver.__struct === "calcit.core/FsPath") {
@@ -6767,13 +6761,7 @@ function $deref(target) {
 
 function $resetRef(target, value) {
   if (!$isRef(target)) throw new TypeError("reset! expected a Ref");
-  const prev = target.value;
   target.value = value;
-  if (target.watches && target.watches.size > 0) {
-    for (const watchFn of Array.from(target.watches.values())) {
-      watchFn(value, prev);
-    }
-  }
   return value;
 }
 
@@ -6781,36 +6769,6 @@ function $swapRef(target, fn, ...args) {
   if (!$isRef(target)) throw new TypeError("swap! expected a Ref");
   if (typeof fn !== "function") throw new TypeError("swap! expected an updater function");
   return $resetRef(target, fn(target.value, ...args));
-}
-
-function $watchKeyLabel(key) {
-  if (typeof key === "symbol") {
-    return (Symbol.keyFor(key) ?? String(key)).replace(/^:/, "");
-  }
-  return String(key);
-}
-
-function $addWatch(target, key, fn) {
-  if (!$isRef(target)) throw new TypeError("add-watch! expected a Ref");
-  if (typeof key !== "symbol") throw new TypeError("add-watch! expected a Tag key");
-  if (typeof fn !== "function") throw new TypeError("add-watch! expected a watcher function");
-  const watches = (target.watches ??= new Map());
-  if (watches.has(key)) {
-    throw new Error(`add-watch! failed: listener with key \`${$watchKeyLabel(key)}\` already existed`);
-  }
-  watches.set(key, fn);
-  return undefined;
-}
-
-function $removeWatch(target, key) {
-  if (!$isRef(target)) throw new TypeError("remove-watch! expected a Ref");
-  if (typeof key !== "symbol") throw new TypeError("remove-watch! expected a Tag key");
-  const watches = target.watches;
-  if (!watches || !watches.has(key)) {
-    throw new Error(`remove-watch! failed: listener with key \`${$watchKeyLabel(key)}\` not found`);
-  }
-  watches.delete(key);
-  return undefined;
 }
 
 function $raise(msg) {
@@ -13050,19 +13008,17 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
-                _ $ add-watch! *count :delta $ fn (next-val prev-val)
-                  hint-fn $ Fn Number Number (-> Unit) (:features :state)
-                  reset! *deltas (append (deref *deltas) (- next-val prev-val))
-                  , &unit
+                p0 $ deref *count
                 v1 $ swap! *count + 5
+                _ $ reset! *deltas (append (deref *deltas) (- v1 p0))
                 v2 $ swap! *count * 2
+                _ $ reset! *deltas (append (deref *deltas) (- v2 v1))
               + v1 v2 (reduce (.deref *deltas) 0 +)
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! ()
             let
-                _ $ remove-watch! *count :delta
                 v3 $ swap! *count + 7
               + v3 (reduce (.deref *deltas) 0 +)
           :examples $ []
@@ -13105,7 +13061,7 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
 
       // 2. Lifecycle ESM import (`main_$x_` then `reload_$x_`) without double-executing on import:
       // After `main_$x_()`: *count = 30, *deltas = [5, 15] => 65
-      // `reload_$x_()` removes watch `:delta`, swaps *count + 7 => 37, *deltas stays [5, 15] (sum 20) => 57
+      // `reload_$x_()` swaps *count + 7 => 37, *deltas stays [5, 15] (sum 20) => 57
       let driver_path = out_dir.path().join("driver.mjs");
       std::fs::write(
         &driver_path,
@@ -13113,21 +13069,8 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
 import { _$starcount } from "./demo.store.mjs";
 const beforeMain = _$starcount.value;
 const initRes = main_$x_();
-let dupErr = false;
-try {
-  // Re-calling main_$x_ without removing `:delta` must fail with duplicate watch key error!
-  main_$x_();
-} catch (e) {
-  dupErr = String(e).includes("already existed");
-}
 const reloadRes = reload_$x_();
-let missingErr = false;
-try {
-  reload_$x_();
-} catch (e) {
-  missingErr = String(e).includes("not found");
-}
-console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr }));
+console.log(JSON.stringify({ beforeMain, initRes, reloadRes }));
 "#,
       )
       .expect("write driver.mjs");
@@ -13140,7 +13083,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       );
       assert_eq!(
         String::from_utf8_lossy(&lifecycle.stdout).trim(),
-        r#"{"beforeMain":10,"initRes":65,"dupErr":true,"reloadRes":57,"missingErr":true}"#
+        r#"{"beforeMain":10,"initRes":65,"reloadRes":57}"#
       );
     }
 

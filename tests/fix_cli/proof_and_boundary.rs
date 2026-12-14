@@ -228,7 +228,7 @@ fn callable_contract_proof_preserves_open_storage_and_reviews_concrete_use() {
       "watch-context",
       "Fn",
       "Number",
-      "let ((watched (ref 1)) (observed (ref 0))) (add-watch! watched :proof (fn (current previous) (reset! observed (&+ current previous)) &unit)) (reset! watched 2) (remove-watch! watched :proof) (deref observed)",
+      "let ((counter (ref 1)) (bump (fn (x) (&+ x 2)))) (reset! counter (bump (deref counter))) (deref counter)",
     ),
     (
       "owned-feature",

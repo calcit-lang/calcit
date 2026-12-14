@@ -655,37 +655,45 @@ fn preprocess_list_call_at(
     );
   }
 
-  // A typed `.:field receiver` is the prefix form of external-object field
-  // access. Preserve the source spelling while lowering it to a direct JS
-  // property operation later in codegen.
-  if let Calcit::Method(field_name, calcit::MethodKind::TagAccess) = &head_form
-    && args.len() == 1
-    && let Some(receiver_type) = resolve_type_value(&args[0], scope_types)
-    && is_external_trait_field(receiver_type.as_ref(), field_name.as_ref())
-  {
-    let typed_access = Calcit::Method(field_name.clone(), calcit::MethodKind::ExternalAccess(receiver_type));
-    require_js_ffi_feature_for_operation(&typed_access, file_ns, def_name.as_ref(), check_warnings, call_stack)?;
-    let processed_receiver = preprocess_expr(&args[0], scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-    return Ok(Calcit::from(CalcitList::from(&[typed_access, processed_receiver])));
-  }
-
   // `.:field receiver` (and `receiver.:field`) is receiver-first shorthand for
-  // `(:field receiver)`. For a typed Struct receiver, lower it to the canonical
-  // tag-call form so field validation and backend behavior are shared. Other
-  // receivers (plain maps) keep the runtime tag-access path.
-  if let Calcit::Method(field_name, calcit::MethodKind::TagAccess) = &head_form
-    && args.len() == 1
-    && resolve_type_value(&args[0], scope_types).is_some_and(|t| t.as_ref().resolve_to_struct().is_some())
-  {
-    let items = vec![Calcit::tag(field_name.as_ref()), args[0].clone()];
-    return preprocess_expr(
-      &Calcit::from(CalcitList::from(items.as_slice())),
-      scope_defs,
-      scope_types,
-      file_ns,
-      check_warnings,
+  // external-object properties and nominal Struct fields. Legacy Map / dynamic
+  // `m.:field` shorthand was removed in 0.63.0 (`E_REMOVED_TAG_ACCESS`).
+  if let Calcit::Method(field_name, calcit::MethodKind::TagAccess) = &head_form {
+    if args.len() == 1 {
+      let receiver_type = resolve_type_value(&args[0], scope_types).or_else(|| {
+        preprocess_expr(&args[0], scope_defs, scope_types, file_ns, check_warnings, call_stack)
+          .ok()
+          .and_then(|processed| resolve_type_value(&processed, scope_types))
+      });
+      if let Some(receiver_type) = receiver_type {
+        if is_external_trait_field(receiver_type.as_ref(), field_name.as_ref()) {
+          let typed_access = Calcit::Method(field_name.clone(), calcit::MethodKind::ExternalAccess(receiver_type));
+          require_js_ffi_feature_for_operation(&typed_access, file_ns, def_name.as_ref(), check_warnings, call_stack)?;
+          let processed_receiver = preprocess_expr(&args[0], scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
+          return Ok(Calcit::from(CalcitList::from(&[typed_access, processed_receiver])));
+        }
+        if receiver_type.as_ref().resolve_to_struct().is_some() {
+          let items = vec![Calcit::tag(field_name.as_ref()), args[0].clone()];
+          return preprocess_expr(
+            &Calcit::from(CalcitList::from(items.as_slice())),
+            scope_defs,
+            scope_types,
+            file_ns,
+            check_warnings,
+            call_stack,
+          );
+        }
+      }
+    }
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!(
+        "postfix `.:{field_name}` map-key / dynamic shorthand was removed in 0.63.0; use `(.get m :{field_name})` for explicit `Option<V>` lookup or define a nominal `defstruct` (and use `(:{field_name} x)` or `x.:{field_name}` on a typed Struct)"
+      ),
+      "E_REMOVED_TAG_ACCESS",
       call_stack,
-    );
+      head_form.get_location().or_else(|| args.first().and_then(Calcit::get_location)),
+    ));
   }
 
   // === Postfix struct field access / method call detection ===

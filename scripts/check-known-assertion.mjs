@@ -1481,8 +1481,12 @@ try {
           ["edit", "add-ns", "app.open-ref-proof"],
           ["edit", "def", "app.open-ref-proof/*wire", "--input-format", "cirru", "--code", "quote $ defref *wire nil"],
           ["edit", "schema", "app.open-ref-proof/*wire", "--input-format", "cirru", "--code", "quote $ Ref Dynamic"],
+          ["edit", "def", "app.open-ref-proof/on-change", "--input-format", "cirru", "--code",
+            "quote $ defn on-change (r f) (let ((v (deref r))) (f v v))"],
+          ["edit", "schema", "app.open-ref-proof/on-change", "--input-format", "cirru", "--code",
+            "quote $ Fn (Ref T) (Fn T T (-> Unit)) (-> Unit) (:generics T) (:features :state)"],
           ["edit", "def", "app.open-ref-proof/consume", "--input-format", "cirru", "--code",
-            `quote $ defn consume () (add-watch! *wire :changes $ ${callback}) &unit`],
+            `quote $ defn consume () (on-change *wire $ ${callback}) &unit`],
           ["edit", "schema", "app.open-ref-proof/consume", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit) (:features :state)"],
         ]);
         const preview = JSON.parse(run("edit", "transaction", "--code", operations, "--dry-run", "--format", "json"));

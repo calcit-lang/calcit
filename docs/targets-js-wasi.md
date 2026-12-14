@@ -33,7 +33,7 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 | --- | --- | --- | --- |
 | **产物形态** | `calcit.cirru` Snapshot | ES Modules（`.mjs`）+ Source Map v3 | WASI 0.3 Component / HTTP Proxy / Realtime 状态组件（`.wasm`，遵循 `calcit:realtime@0.1.0` 契约） |
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:parse` / `json:parse` / `try-decode-map-as` / `Any` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
-| **状态模型** | 不可变持久化数据 | 顶层 `defref` + `add-watch!` 驱动 Respo 增量渲染与热重载 | 单次请求隔离或受控顶层状态；HTTP / Realtime 宿主管理实例复用与快照 |
+| **状态模型** | 不可变持久化数据 | 顶层 `defref` + 显式 `dispatch!` / 更新函数驱动 Respo 增量渲染与热重载 | 单次请求隔离或受控顶层状态；HTTP / Realtime 宿主管理实例复用与快照 |
 | **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
 | **异步与流** | 纯同步状态转移 | `hint-fn Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
 | **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |

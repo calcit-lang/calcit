@@ -1084,10 +1084,7 @@ fn resolve_def_call_from_expr(code: &Calcit, current_ns: &str) -> Option<(String
 }
 
 fn is_state_operator(name: &str) -> bool {
-  matches!(
-    name,
-    "defref" | "reset!" | "swap!" | "ref" | "deref" | "add-watch!" | "remove-watch!" | "set!"
-  )
+  matches!(name, "defref" | "reset!" | "swap!" | "ref" | "deref" | "set!")
 }
 
 fn record_state_operator(
@@ -1100,7 +1097,6 @@ fn record_state_operator(
   let kind = match op_name {
     "defref" | "ref" => "atom-def",
     "reset!" | "swap!" => "atom-write",
-    "add-watch!" | "remove-watch!" => "watch",
     "deref" => "atom-read",
     "set!" => "local-write",
     _ => "state",
@@ -1129,9 +1125,7 @@ fn extract_state_target(list: Option<&calcit_core::calcit::CalcitList>, op_name:
     return op_name.to_string();
   };
   match op_name {
-    "swap!" | "reset!" | "deref" | "add-watch!" | "remove-watch!" | "set!" => {
-      list.get(1).and_then(extract_symbol_name).unwrap_or_else(|| op_name.to_string())
-    }
+    "swap!" | "reset!" | "deref" | "set!" => list.get(1).and_then(extract_symbol_name).unwrap_or_else(|| op_name.to_string()),
     "defref" => list.get(1).and_then(extract_symbol_name).unwrap_or_else(|| "?".to_string()),
     // A local `(ref init)` has no name of its own; index 1 is the initializer.
     "ref" => "?".to_string(),
@@ -2730,10 +2724,6 @@ mod tests {
     assert_eq!(core_kinds(&index, "read-file"), strings(&["io/file"]));
     assert_eq!(core_kinds(&index, "&read-file"), strings(&["io/file"]));
     assert_eq!(core_kinds(&index, "&read-dir"), strings(&["io/file"]));
-    for name in ["add-watch!", "remove-watch!"] {
-      assert!(is_state_operator(name));
-      assert_eq!(core_kinds(&index, name), strings(&["state/watch"]), "{name}");
-    }
     for name in ["monotonic-time-ms", "unix-time-ms", "wait-ms", "read-stdin-text", "generate-id!"] {
       assert_eq!(core_kinds(&index, name), strings(&["io"]), "{name}");
     }
@@ -2859,7 +2849,6 @@ mod tests {
     assert_eq!(effects["load-config"], vec![]);
     assert_eq!(effects["setup!"], vec![]);
     // Unmarked writes are found through core tags.
-    assert_eq!(effects["watch-helper"], pair("state/watch", "remove-watch!"));
     assert_eq!(effects["cancel-helper"], pair("effect", ".cancel!"));
     assert_eq!(effects["write-helper"], pair("io/file", ".write-text!"));
     // Calling a parameter calls a function value supplied by the caller.

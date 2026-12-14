@@ -86,7 +86,6 @@ use compare::{
   compare_calcit_trait_values, compare_map_values, compare_set_values, compare_struct_values,
 };
 
-use crate::builtins::ValueAndListeners;
 use crate::call_stack::CallStackList;
 
 /// dead simple counter for ID generator, better use nanoid in business
@@ -119,7 +118,7 @@ pub enum Calcit {
   /// and it is still different from quoted data which was intentionally turned in to data.
   Thunk(CalcitThunk), // code, value
   /// atom, holding a path to its state, data inside remains during hot code swapping
-  Ref(Arc<str>, Arc<Mutex<ValueAndListeners>>),
+  Ref(Arc<str>, Arc<Mutex<Calcit>>),
   /// Enum value. `definition` is absent for anonymous enum values.
   Enum(CalcitEnumValue),
   /// binary data, to be used by FFIs. Immutable and shared: cloning the value does not copy the bytes.

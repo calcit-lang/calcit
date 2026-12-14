@@ -4292,10 +4292,7 @@ fn is_core_def_eta_expandable(
     if canon_sig.fn_kind != calcit_core::calcit::SchemaKind::Fn || canon_sig.rest_type.is_some() {
       return false;
     }
-    if !is_concrete_sig
-      && (!canon_sig.where_bounds.is_empty()
-        || (canon_sig.arg_types.len() > 1 && canon_sig.arg_types.last().is_some_and(|t| t.is_option_type())))
-    {
+    if !is_concrete_sig && canon_sig.arg_types.len() > 1 && canon_sig.arg_types.last().is_some_and(|t| t.is_option_type()) {
       return false;
     }
     if canon_sig.open_reason.0 == Some(calcit_core::calcit::FnOpenReason::Intrinsic)
@@ -21949,19 +21946,6 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NativeEnumDefinition => {
         self.expect_arity("&enum:definition", args, 1)?;
         self.emit_enum_definition(expr_ty, &args[0])
-      }
-      CalcitProc::AddWatch | CalcitProc::RemoveWatch => {
-        for arg in args {
-          let a_eff = self.effective_type(arg);
-          self.emit_expr(arg)?;
-          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
-            self.emit(Instruction::Call(FN_RC_DROP));
-          } else {
-            self.emit(Instruction::Drop);
-          }
-        }
-        self.emit(Instruction::Unreachable);
-        Ok(())
       }
       CalcitProc::NativeBufListNew => {
         self.expect_arity("&buf-list:new", args, 0)?;
