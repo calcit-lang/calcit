@@ -26,7 +26,7 @@ related:
 
 ## 0.63.0-alpha.1 移除遗留动态特性、Native Typed-IR 100% Core 对齐与文档全面刷新
 
-试用时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0-alpha.1`（npm 预发布渠道 `next`）。本预览版物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性及匿名枚举类型注解，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告；同时完成 Native Typed-IR 100% Static Core 测试对齐、Typed Core JS 全局引用修复与全套内嵌文档刷新：
+试用时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0-alpha.1`（npm 预发布渠道 `next`）。本预览版物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性及匿名枚举类型注解，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告；同时完成 Native Typed-IR 100% Static Core 测试对齐、Typed Core JS 全局引用修复以及文档与标准库元数据全面刷新：
 
 ### 破坏性移除与迁移
 
@@ -65,8 +65,10 @@ related:
   - 统一通过 `globalThis` 限定 `js/<global>` 引用，避免局部绑定名与 JS 运行时全局对象重名时触发遮蔽或 TDZ（Temporal Dead Zone）错误。
 - **编译器内置表与元数据清理**：
   - 合并核心纯度表、效果标签与内置原语契约，并改为由元数据自动推导 WASM eta-expansion 条件与统一内置原语表，减少多处重复硬编码。
-- **内嵌文档与标准库元数据全面刷新**：
-  - 同步 `calcit docs`（核心规范、类型指南、Agent 契约、特性、运行与安装手册）至 `0.62.0` / `0.63.0` 契约，并刷新 `calcit-core.cirru` 中的 `:doc`、`:examples` 与特殊内置查询元数据。
+- **内嵌 Agent 契约与标准库元数据刷新**：
+  - 刷新编译进二进制的内嵌 Agent 契约与 `calcit-core.cirru` 中的 `:doc`、`:examples` 及特殊内置查询元数据。
+- **指南文档同步**：
+  - 仓库文档（核心规范、类型指南、特性、运行与安装手册）已同步至 `0.62.0` / `0.63.0` 契约；如本地通过 `~/.config/calcit/docs` 查阅离线指南，升级二进制后请同步更新至对应版本。
 
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
