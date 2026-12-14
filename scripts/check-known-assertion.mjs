@@ -3431,8 +3431,9 @@ try {
       // Generic Number calls must specialize, rather than trap with bad keys.
       const enumKeyTarget = "calcit.assert-evidence/enum-key";
       const enumKeyCode = ["defn", "enum-key", ["value", "key"], [".contains?", "value", "key"]];
-      const enumKeySchema = ["::", "'Fn", ["{}", [":generics", ["[]", "'K"]],
-        [":args", ["[]", ["::", "'Option", "'Number"], "'K"]], [":return", "'Bool"]]];
+      const enumKeySchema = ["::", "'Fn", ["{}", [":generics", ["[]", "'T", "'K"]],
+        [":where", ["{}", ["'T", ["[]", "'Contains"]]]],
+        [":args", ["[]", "'T", "'K"]], [":return", "'Bool"]]];
       const enumKeyCases = [
         ["zero", "0", true], ["negative-zero", "-0", true], ["fraction", "1.5", true],
         ["nil", "nil", false], ["false", "false", false], ["true", "true", false],

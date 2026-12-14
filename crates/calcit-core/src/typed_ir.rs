@@ -8543,9 +8543,12 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeEnum => DYNAMIC_TYPE.clone(),
+    NativeEnum => Arc::new(CalcitTypeAnnotation::EnumValue(empty_anonymous_enum_def())),
     NativeEnumNth => infer_enum_nth_return_type(args),
-    NativeEnumAssoc => args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+    NativeEnumAssoc => args
+      .first()
+      .map(|a| a.ty.clone())
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::EnumValue(empty_anonymous_enum_def()))),
     NativeStructToMap => infer_struct_to_map_return_type(args),
     NativeStructTryToMap => core_option_type(Arc::new(CalcitTypeAnnotation::Map(
       Arc::new(CalcitTypeAnnotation::Tag),
