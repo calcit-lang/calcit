@@ -1106,36 +1106,11 @@ fn qualify_struct_def_in_ns(raw: &CalcitStructDef, ns: &str, def_name: &str) -> 
 }
 
 fn qualify_enum_def_in_ns(raw: &CalcitEnumDef, ns: &str, def_name: &str) -> Arc<CalcitEnumDef> {
-  let mut fields = Vec::with_capacity(raw.variants().len());
-  let mut values = Vec::with_capacity(raw.variants().len());
-  for v in raw.variants() {
-    fields.push(v.tag.clone());
-    if v.payload_types().is_empty() {
-      values.push(Calcit::Nil);
-    } else {
-      let payloads: Vec<Calcit> = v
-        .payload_types()
-        .iter()
-        .map(|pt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(pt), ns).to_calcit())
-        .collect();
-      values.push(Calcit::from(payloads));
-    }
+  let mut mapped = raw.map_payload_types(|pt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(pt), ns));
+  if mapped.definition_ref().is_none() {
+    mapped = mapped.with_definition_ref(ns, def_name);
   }
-  let mut struct_ref = CalcitStructDef::from_fields(raw.name().clone(), fields);
-  struct_ref.definition_ref = raw
-    .definition_ref()
-    .cloned()
-    .or_else(|| Some(Arc::from(format!("{ns}/{def_name}"))));
-  struct_ref.generics = Arc::new(raw.generics().to_vec());
-  struct_ref.where_bounds = Arc::new(raw.where_bounds().to_vec());
-  let struct_val = CalcitStructValue::from_values(Arc::new(struct_ref), values);
-  match CalcitEnumDef::from_struct(struct_val) {
-    Ok(mut built) => {
-      built.set_impls(raw.impls().to_vec());
-      Arc::new(built)
-    }
-    Err(_) => Arc::new(raw.clone().with_definition_ref(ns, def_name)),
-  }
+  Arc::new(mapped)
 }
 
 fn qualify_trait_def_in_ns(raw: &CalcitTrait, ns: &str, def_name: &str) -> Arc<CalcitTrait> {
@@ -4588,6 +4563,14 @@ fn lower_list_expr(
       }
       if let Some(fn_sig) = callee.ty.resolve_to_fn() {
         specialize_fn_sig_callbacks(&fn_sig, &raw_args, &mut args, scope, compiled);
+        for (idx, arg) in args.iter_mut().enumerate() {
+          if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
+            && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
+            && !expected.contains_type_var()
+          {
+            coerce_expr_to_expected_type(arg, expected);
+          }
+        }
       }
       let ty = if let TypedExprKind::Local { sym, idx } = &callee.kind
         && scope.contains_key(&(Arc::from(format!("#never_return:{sym}")), *idx))
@@ -4650,7 +4633,11 @@ fn lower_struct_construct_expr(
     };
   }
   let ty = match &struct_def {
-    Some(def) => infer_struct_construct_type(def, &fields),
+    Some(def) => {
+      let inferred = infer_struct_construct_type(def, &fields);
+      coerce_struct_construct_fields(def, &inferred, &mut fields);
+      inferred
+    }
     None => DYNAMIC_TYPE.clone(),
   };
   TypedExpr {
@@ -4674,6 +4661,7 @@ fn lower_direct_struct_def_call(
     }
   }
   let ty = infer_struct_construct_type(struct_def, &fields);
+  coerce_struct_construct_fields(struct_def, &ty, &mut fields);
   TypedExpr {
     ty,
     kind: TypedExprKind::StructConstruct {
@@ -4804,6 +4792,19 @@ fn lower_struct_field_update_expr(
     }
     _ => {}
   }
+  for update in &mut updates {
+    let expected_field = update
+      .field_index
+      .and_then(|idx| resolve_struct_field_by_index(&target.ty, idx))
+      .or_else(|| resolve_struct_field_by_name(&target.ty, update.field.ref_str()).map(|(_, t)| t));
+    if let Some(expected_field) = expected_field
+      && !is_dynamic_expr_type(&expected_field)
+      && !expected_field.contains_type_var()
+      && !type_has_empty_never_slot(&expected_field)
+    {
+      coerce_expr_to_expected_type(&mut update.value, &expected_field);
+    }
+  }
   let ty = target.ty.clone();
   TypedExpr {
     ty,
@@ -4825,10 +4826,14 @@ fn lower_enum_construct_expr(
     .get(2)
     .and_then(extract_tag_from_calcit)
     .unwrap_or_else(|| EdnTag(Arc::from("")));
-  let payloads: Vec<TypedExpr> = items.iter().skip(3).map(|e| lower_expr(e, scope, compiled)).collect();
+  let mut payloads: Vec<TypedExpr> = items.iter().skip(3).map(|e| lower_expr(e, scope, compiled)).collect();
   let variant_index = enum_def.as_ref().and_then(|e| e.variants().iter().position(|v| v.tag == variant));
   let ty = match &enum_def {
-    Some(def) => infer_enum_construct_type(def, &variant, &payloads),
+    Some(def) => {
+      let inferred = infer_enum_construct_type(def, &variant, &payloads);
+      coerce_enum_construct_payloads(def, &variant, &inferred, &mut payloads);
+      inferred
+    }
     None => DYNAMIC_TYPE.clone(),
   };
   TypedExpr {
@@ -4853,9 +4858,10 @@ fn lower_direct_enum_def_call(
     .get(1)
     .and_then(extract_tag_from_calcit)
     .unwrap_or_else(|| EdnTag(Arc::from("")));
-  let payloads: Vec<TypedExpr> = items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)).collect();
+  let mut payloads: Vec<TypedExpr> = items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)).collect();
   let variant_index = enum_def.variants().iter().position(|v| v.tag == variant);
   let ty = infer_enum_construct_type(enum_def, &variant, &payloads);
+  coerce_enum_construct_payloads(enum_def, &variant, &ty, &mut payloads);
   TypedExpr {
     ty,
     kind: TypedExprKind::EnumConstruct {
@@ -5400,50 +5406,40 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       _ => {}
     },
     CalcitTypeAnnotation::List(elem_expected) => {
-      if let TypedExprKind::ListLiteral { elem_ty, elements } = &mut expr.kind {
-        if !elements.is_empty() {
-          for el in elements.iter_mut() {
-            coerce_expr_to_expected_type(el, elem_expected);
-          }
-          *elem_ty = elem_expected.clone();
-          expr.ty = expected.clone();
-        } else if !is_dynamic_expr_type(elem_expected) && !elem_expected.contains_type_var() {
-          *elem_ty = elem_expected.clone();
-          expr.ty = expected.clone();
+      if let TypedExprKind::ListLiteral { elem_ty, elements } = &mut expr.kind
+        && !is_dynamic_expr_type(elem_expected)
+        && !elem_expected.contains_type_var()
+      {
+        for el in elements.iter_mut() {
+          coerce_expr_to_expected_type(el, elem_expected);
         }
+        *elem_ty = elem_expected.clone();
+        expr.ty = expected.clone();
       }
     }
     CalcitTypeAnnotation::Set(elem_expected) => {
-      if let TypedExprKind::SetLiteral { elem_ty, elements } = &mut expr.kind {
-        if !elements.is_empty() {
-          for el in elements.iter_mut() {
-            coerce_expr_to_expected_type(el, elem_expected);
-          }
-          *elem_ty = elem_expected.clone();
-          expr.ty = expected.clone();
-        } else if !is_dynamic_expr_type(elem_expected) && !elem_expected.contains_type_var() {
-          *elem_ty = elem_expected.clone();
-          expr.ty = expected.clone();
+      if let TypedExprKind::SetLiteral { elem_ty, elements } = &mut expr.kind
+        && !is_dynamic_expr_type(elem_expected)
+        && !elem_expected.contains_type_var()
+      {
+        for el in elements.iter_mut() {
+          coerce_expr_to_expected_type(el, elem_expected);
         }
+        *elem_ty = elem_expected.clone();
+        expr.ty = expected.clone();
       }
     }
     CalcitTypeAnnotation::Map(k_expected, v_expected) => match &mut expr.kind {
-      TypedExprKind::MapLiteral { key_ty, val_ty, entries } if !entries.is_empty() => {
-        for (k, v) in entries.iter_mut() {
-          coerce_expr_to_expected_type(k, k_expected);
-          coerce_expr_to_expected_type(v, v_expected);
-        }
-        *key_ty = k_expected.clone();
-        *val_ty = v_expected.clone();
-        expr.ty = expected.clone();
-      }
       TypedExprKind::MapLiteral { key_ty, val_ty, entries }
-        if entries.is_empty()
-          && !is_dynamic_expr_type(k_expected)
+        if !is_dynamic_expr_type(k_expected)
           && !is_dynamic_expr_type(v_expected)
           && !k_expected.contains_type_var()
           && !v_expected.contains_type_var() =>
       {
+        for (k, v) in entries.iter_mut() {
+          coerce_expr_to_expected_type(k, k_expected);
+          coerce_expr_to_expected_type(v, v_expected);
+        }
         *key_ty = k_expected.clone();
         *val_ty = v_expected.clone();
         expr.ty = expected.clone();
@@ -5505,6 +5501,7 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
           CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
             Some(args.as_slice())
           }
+          CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::StructValue(_) => Some(&[]),
           _ => None,
         };
         match &mut expr.kind {
@@ -5934,6 +5931,86 @@ fn resolve_trait_def_from_expr(expr: &Calcit, compiled: &program::CompiledProgra
       }
     }
     _ => None,
+  }
+}
+
+fn coerce_struct_construct_fields(
+  struct_def: &Arc<CalcitStructDef>,
+  constructed_ty: &Arc<CalcitTypeAnnotation>,
+  fields: &mut [(EdnTag, TypedExpr)],
+) {
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  if !struct_def.generics.is_empty()
+    && let CalcitTypeAnnotation::Struct(_, args) = constructed_ty.as_ref()
+    && args.len() == struct_def.generics.len()
+  {
+    for (g, a) in struct_def.generics.iter().zip(args.iter()) {
+      if !is_dynamic_expr_type(a) && !a.contains_type_var() && !type_has_empty_never_slot(a) {
+        bindings.insert(g.clone(), a.clone());
+      }
+    }
+  }
+  let struct_owner_ns = struct_def
+    .definition_ref
+    .as_deref()
+    .and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+  for (field_tag, field_expr) in fields.iter_mut() {
+    if let Some(idx) = struct_def.index_of(field_tag.ref_str())
+      && let Some(raw_tmpl) = struct_def.field_types.get(idx)
+    {
+      let qual_tmpl = match struct_owner_ns {
+        Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
+        None => raw_tmpl.clone(),
+      };
+      let expected_field = if bindings.is_empty() {
+        qual_tmpl
+      } else {
+        qual_tmpl.substitute_type_vars(&bindings)
+      };
+      if !is_dynamic_expr_type(&expected_field) && !expected_field.contains_type_var() && !type_has_empty_never_slot(&expected_field) {
+        coerce_expr_to_expected_type(field_expr, &expected_field);
+      }
+    }
+  }
+}
+
+fn coerce_enum_construct_payloads(
+  enum_def: &Arc<CalcitEnumDef>,
+  variant: &EdnTag,
+  constructed_ty: &Arc<CalcitTypeAnnotation>,
+  payloads: &mut [TypedExpr],
+) {
+  let Some(var_def) = enum_def.find_variant_by_name(variant.ref_str()) else {
+    return;
+  };
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  if !enum_def.generics().is_empty()
+    && let CalcitTypeAnnotation::Enum(_, args) = constructed_ty.as_ref()
+    && args.len() == enum_def.generics().len()
+  {
+    for (g, a) in enum_def.generics().iter().zip(args.iter()) {
+      if !is_dynamic_expr_type(a) && !a.contains_type_var() && !type_has_empty_never_slot(a) {
+        bindings.insert(g.clone(), a.clone());
+      }
+    }
+  }
+  let enum_owner_ns = enum_def.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+  for (payload, raw_tmpl) in payloads.iter_mut().zip(var_def.payload_types().iter()) {
+    let qual_tmpl = match enum_owner_ns {
+      Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
+      None => raw_tmpl.clone(),
+    };
+    let expected_payload = if bindings.is_empty() {
+      qual_tmpl
+    } else {
+      qual_tmpl.substitute_type_vars(&bindings)
+    };
+    if !is_dynamic_expr_type(&expected_payload)
+      && !expected_payload.contains_type_var()
+      && !type_has_empty_never_slot(&expected_payload)
+    {
+      coerce_expr_to_expected_type(payload, &expected_payload);
+    }
   }
 }
 

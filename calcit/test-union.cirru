@@ -37,6 +37,29 @@
           :code $ quote $ defunion Cells String (List Number)
           :examples $ []
           :schema $ quote UnionDef
+          :tests $ [] $ %{} 'TestEntry (:name |heterogeneous-option-union-map-literal-in-struct)
+            :code $ quote $ let
+                store $ CellsStore :data
+                  {}
+                    :k1 (Some |a)
+                    :k2 (Some ([]))
+                    :k3 (Some ([] 1 2))
+                    :k4 None
+                updated $ &struct:assoc store :data
+                  {}
+                    :k1 (Some ([] 3))
+                    :k2 (Some |b)
+              assert= (Some (Some |a)) (get (:data store) :k1)
+              assert= (Some (Some ([]))) (get (:data store) :k2)
+              assert= (Some (Some ([] 1 2))) (get (:data store) :k3)
+              assert= (Some None) (get (:data store) :k4)
+              assert= (Some (Some ([] 3))) (get (:data updated) :k1)
+              assert= (Some (Some |b)) (get (:data updated) :k2)
+            :tags $ #{} :union :unit
+        'CellsStore $ %{} 'CodeEntry (:doc "|Struct holding a map of optional union values.")
+          :code $ quote $ defstruct CellsStore (:data (Map Tag (Option Cells)))
+          :examples $ []
+          :schema $ quote StructDef
         'CssValue $ %{} 'CodeEntry (:doc "|A style value: text or a number of pixels.")
           :code $ quote $ defunion CssValue String Number
           :examples $ []
@@ -55,6 +78,30 @@
                 assert= (Some |auto) (pick true)
                 assert= (Some 12) (pick false)
               :tags $ #{} :union :unit
+        'EdnOrLabel $ %{} 'CodeEntry (:doc "|A user union containing recursive EdnValue preserves EdnValue container payload types.")
+          :code $ quote $ defunion EdnOrLabel LabelA EdnValue
+          :examples $ []
+          :schema $ quote UnionDef
+          :tests $ [] $ %{} 'TestEntry (:name |preserves-recursive-edn-value-payloads)
+            :code $ quote $ let
+                count-edn-map $ fn (m)
+                  hint-fn $ Fn (Map EdnValue EdnValue) (-> Number)
+                  count m
+                inspect $ fn (x)
+                  hint-fn $ Fn EdnOrLabel (-> Number)
+                  match x
+                    (LabelA l) (count (:text l))
+                    (EdnValue e)
+                      match e
+                        (:map m) (count-edn-map m)
+                        (:list xs) (count xs)
+                        (:set s) (count s)
+                        _ 0
+              assert= 3 $ inspect (LabelA :text |abc)
+              assert= 2 $ inspect (EdnValue :list ([] (EdnValue :number 1) (EdnValue :number 2)))
+              assert= 1 $ inspect (EdnValue :map ({} ((EdnValue :tag |k) (EdnValue :number 9))))
+              assert= 1 $ inspect (EdnValue :set (#{} (EdnValue :tag |s)))
+            :tags $ #{} :union :unit
         'Geo $ %{} 'CodeEntry (:doc "|Members told apart by their definitions.")
           :code $ quote $ defunion Geo Point Shape String
           :examples $ []

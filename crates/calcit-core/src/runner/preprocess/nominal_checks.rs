@@ -1460,6 +1460,7 @@ pub(super) fn check_struct_update_fields(
     }
     if let Some(actual_type) = resolve_type_value(value_arg, scope_types)
       && !actual_type.as_ref().is_compatible_with(expected_type.as_ref())
+      && !type_checking::expression_is_proven_for(value_arg, &expected_type, scope_types, false)
     {
       gen_check_warning_code(
         format!(
@@ -1629,6 +1630,7 @@ pub(crate) fn check_enum_construction(
 
     if let Some(actual_type) = resolve_type_value(payload_arg, scope_types)
       && !actual_type.as_ref().is_compatible_with(expected_type.as_ref())
+      && !type_checking::expression_is_proven_for(payload_arg, &expected_type, scope_types, false)
     {
       let expected_str = expected_type.as_ref().to_brief_string();
       let actual_str = actual_type.as_ref().to_brief_string();
