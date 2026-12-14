@@ -391,6 +391,9 @@ fn fold_proc(proc: CalcitProc, args: &[TypedExpr]) -> Option<TypedLiteral> {
 }
 
 fn fold_core_call(def: &str, args: &[TypedExpr]) -> Option<TypedLiteral> {
+  if let Ok(proc) = def.parse::<CalcitProc>() {
+    return fold_proc(proc, args);
+  }
   match def {
     "+" => {
       let mut acc = 0.0_f64;
@@ -470,10 +473,6 @@ fn fold_core_call(def: &str, args: &[TypedExpr]) -> Option<TypedLiteral> {
       [a, b] => Some(TypedLiteral::Bool(!scalar_literal_eq(a, b)?)),
       _ => None,
     },
-    "not" => match args {
-      [a] => Some(TypedLiteral::Bool(!as_bool(a)?)),
-      _ => None,
-    },
     "str" => {
       let mut out = String::new();
       for arg in args {
@@ -481,48 +480,6 @@ fn fold_core_call(def: &str, args: &[TypedExpr]) -> Option<TypedLiteral> {
       }
       Some(TypedLiteral::Str(Arc::from(out)))
     }
-    "starts-with?" => match args {
-      [s, prefix] => Some(TypedLiteral::Bool(as_str(s)?.starts_with(as_str(prefix)?))),
-      _ => None,
-    },
-    "ends-with?" => match args {
-      [s, suffix] => Some(TypedLiteral::Bool(as_str(s)?.ends_with(as_str(suffix)?))),
-      _ => None,
-    },
-    "blank?" => match args {
-      [s] => Some(TypedLiteral::Bool(as_str(s)?.trim().is_empty())),
-      _ => None,
-    },
-    "replace" | "str-replace" => match args {
-      [s, from, to] => Some(TypedLiteral::Str(Arc::from(as_str(s)?.replace(as_str(from)?, as_str(to)?)))),
-      _ => None,
-    },
-    "floor" => match args {
-      [a] => {
-        let res = as_finite_number(a)?.floor();
-        res.is_finite().then_some(TypedLiteral::Number(res))
-      }
-      _ => None,
-    },
-    "ceil" => match args {
-      [a] => {
-        let res = as_finite_number(a)?.ceil();
-        res.is_finite().then_some(TypedLiteral::Number(res))
-      }
-      _ => None,
-    },
-    "integer?" => match args {
-      [a] => Some(TypedLiteral::Bool(as_finite_number(a)?.fract() == 0.0)),
-      _ => None,
-    },
-    "nil?" => match args {
-      [a] => match &a.kind {
-        TypedExprKind::Literal(TypedLiteral::Nil) => Some(TypedLiteral::Bool(true)),
-        TypedExprKind::Literal(_) => Some(TypedLiteral::Bool(false)),
-        _ => None,
-      },
-      _ => None,
-    },
     "non-nil?" => match args {
       [a] => match &a.kind {
         TypedExprKind::Literal(TypedLiteral::Nil) => Some(TypedLiteral::Bool(false)),
@@ -677,75 +634,53 @@ fn check_def_purity(
   is_pure
 }
 
-fn is_pure_expr_with_program(
-  expr: &TypedExpr,
-  program: &TypedProgram,
-  memo: &mut HashMap<(Arc<str>, Arc<str>), bool>,
-  visiting: &mut HashSet<(Arc<str>, Arc<str>)>,
-) -> bool {
+trait PurityResolver {
+  fn is_pure_global_ref(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool;
+  fn is_pure_direct_call(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool;
+}
+
+fn is_pure_expr_with(expr: &TypedExpr, resolver: &mut impl PurityResolver) -> bool {
   match &expr.kind {
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Lambda(_) => true,
-    TypedExprKind::GlobalRef { ns, def, .. } => match program.modules.get(ns).and_then(|m| m.defs.get(def)) {
-      Some(d) if matches!(d.kind, TypedDefKind::Const(_)) => {
-        d.effects == TypedEffects::default() && check_def_purity(&(ns.clone(), def.clone()), program, memo, visiting)
-      }
-      _ => true,
-    },
+    TypedExprKind::GlobalRef { ns, def, .. } => resolver.is_pure_global_ref(ns, def),
     TypedExprKind::ListLiteral { elements, .. }
     | TypedExprKind::TupleLiteral { elements }
     | TypedExprKind::SetLiteral { elements, .. }
     | TypedExprKind::Do(elements)
-    | TypedExprKind::EnumConstruct { payloads: elements, .. } => {
-      elements.iter().all(|e| is_pure_expr_with_program(e, program, memo, visiting))
-    }
+    | TypedExprKind::EnumConstruct { payloads: elements, .. } => elements.iter().all(|e| is_pure_expr_with(e, resolver)),
     TypedExprKind::MapLiteral { entries, .. } => entries
       .iter()
-      .all(|(k, v)| is_pure_expr_with_program(k, program, memo, visiting) && is_pure_expr_with_program(v, program, memo, visiting)),
-    TypedExprKind::StructConstruct { fields, .. } => fields.iter().all(|(_, v)| is_pure_expr_with_program(v, program, memo, visiting)),
-    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
-      is_pure_expr_with_program(target, program, memo, visiting)
-    }
+      .all(|(k, v)| is_pure_expr_with(k, resolver) && is_pure_expr_with(v, resolver)),
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().all(|(_, v)| is_pure_expr_with(v, resolver)),
+    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => is_pure_expr_with(target, resolver),
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      is_pure_expr_with_program(target, program, memo, visiting)
-        && updates.iter().all(|u| is_pure_expr_with_program(&u.value, program, memo, visiting))
+      is_pure_expr_with(target, resolver) && updates.iter().all(|u| is_pure_expr_with(&u.value, resolver))
     }
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } | TypedExprKind::AnyDowncast { boxed: value, .. } => {
-      is_pure_expr_with_program(value, program, memo, visiting)
+      is_pure_expr_with(value, resolver)
     }
-    TypedExprKind::Let { init, body, .. } => {
-      is_pure_expr_with_program(init, program, memo, visiting)
-        && body.iter().all(|e| is_pure_expr_with_program(e, program, memo, visiting))
-    }
+    TypedExprKind::Let { init, body, .. } => is_pure_expr_with(init, resolver) && body.iter().all(|e| is_pure_expr_with(e, resolver)),
     TypedExprKind::If {
       cond,
       then_branch,
       else_branch,
-    } => {
-      is_pure_expr_with_program(cond, program, memo, visiting)
-        && is_pure_expr_with_program(then_branch, program, memo, visiting)
-        && is_pure_expr_with_program(else_branch, program, memo, visiting)
-    }
+    } => is_pure_expr_with(cond, resolver) && is_pure_expr_with(then_branch, resolver) && is_pure_expr_with(else_branch, resolver),
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      is_pure_expr_with_program(scrutinee, program, memo, visiting)
-        && arms.iter().all(|arm| is_pure_expr_with_program(&arm.body, program, memo, visiting))
+      is_pure_expr_with(scrutinee, resolver) && arms.iter().all(|arm| is_pure_expr_with(&arm.body, resolver))
     }
-    TypedExprKind::CallProc { proc, args } => {
-      is_pure_total_proc(*proc, args) && args.iter().all(|a| is_pure_expr_with_program(a, program, memo, visiting))
-    }
+    TypedExprKind::CallProc { proc, args } => is_pure_total_proc(*proc, args) && args.iter().all(|a| is_pure_expr_with(a, resolver)),
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
       args,
     } => {
-      let args_pure = args.iter().all(|a| is_pure_expr_with_program(a, program, memo, visiting));
-      if !args_pure {
+      if !args.iter().all(|a| is_pure_expr_with(a, resolver)) {
         return false;
       }
       if callee_ns.as_ref() == CORE_NS && is_pure_total_core_call(callee_def.as_ref(), args) {
         return true;
       }
-      let key = (callee_ns.clone(), callee_def.clone());
-      check_def_purity(&key, program, memo, visiting)
+      resolver.is_pure_direct_call(callee_ns, callee_def)
     }
     TypedExprKind::CallDynamic { .. }
     | TypedExprKind::CallMethod { .. }
@@ -755,6 +690,52 @@ fn is_pure_expr_with_program(
     | TypedExprKind::JsHostBoundary(_)
     | TypedExprKind::Opaque(_) => false,
   }
+}
+
+struct ProgramPurityResolver<'a> {
+  program: &'a TypedProgram,
+  memo: &'a mut HashMap<(Arc<str>, Arc<str>), bool>,
+  visiting: &'a mut HashSet<(Arc<str>, Arc<str>)>,
+}
+
+impl PurityResolver for ProgramPurityResolver<'_> {
+  fn is_pure_global_ref(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool {
+    match self.program.modules.get(ns).and_then(|m| m.defs.get(def)) {
+      Some(d) if matches!(d.kind, TypedDefKind::Const(_)) => {
+        d.effects == TypedEffects::default() && check_def_purity(&(ns.clone(), def.clone()), self.program, self.memo, self.visiting)
+      }
+      _ => true,
+    }
+  }
+
+  fn is_pure_direct_call(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool {
+    check_def_purity(&(ns.clone(), def.clone()), self.program, self.memo, self.visiting)
+  }
+}
+
+struct PrecomputedPurityResolver<'a> {
+  pure_fns: &'a HashSet<(Arc<str>, Arc<str>)>,
+  impure_consts: &'a HashSet<(Arc<str>, Arc<str>)>,
+}
+
+impl PurityResolver for PrecomputedPurityResolver<'_> {
+  fn is_pure_global_ref(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool {
+    !self.impure_consts.contains(&(ns.clone(), def.clone()))
+  }
+
+  fn is_pure_direct_call(&mut self, ns: &Arc<str>, def: &Arc<str>) -> bool {
+    self.pure_fns.contains(&(ns.clone(), def.clone()))
+  }
+}
+
+fn is_pure_expr_with_program(
+  expr: &TypedExpr,
+  program: &TypedProgram,
+  memo: &mut HashMap<(Arc<str>, Arc<str>), bool>,
+  visiting: &mut HashSet<(Arc<str>, Arc<str>)>,
+) -> bool {
+  let mut resolver = ProgramPurityResolver { program, memo, visiting };
+  is_pure_expr_with(expr, &mut resolver)
 }
 
 /// Returns `true` only when `expr` is provably pure and total (safe to discard
@@ -769,77 +750,8 @@ fn is_pure_expr_with_impure_consts(
   pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
   impure_consts: &HashSet<(Arc<str>, Arc<str>)>,
 ) -> bool {
-  match &expr.kind {
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Lambda(_) => true,
-    TypedExprKind::GlobalRef { ns, def, .. } => !impure_consts.contains(&(ns.clone(), def.clone())),
-    TypedExprKind::ListLiteral { elements, .. }
-    | TypedExprKind::TupleLiteral { elements }
-    | TypedExprKind::SetLiteral { elements, .. }
-    | TypedExprKind::Do(elements)
-    | TypedExprKind::EnumConstruct { payloads: elements, .. } => {
-      elements.iter().all(|e| is_pure_expr_with_impure_consts(e, pure_fns, impure_consts))
-    }
-    TypedExprKind::MapLiteral { entries, .. } => entries.iter().all(|(k, v)| {
-      is_pure_expr_with_impure_consts(k, pure_fns, impure_consts) && is_pure_expr_with_impure_consts(v, pure_fns, impure_consts)
-    }),
-    TypedExprKind::StructConstruct { fields, .. } => fields
-      .iter()
-      .all(|(_, v)| is_pure_expr_with_impure_consts(v, pure_fns, impure_consts)),
-    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
-      is_pure_expr_with_impure_consts(target, pure_fns, impure_consts)
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      is_pure_expr_with_impure_consts(target, pure_fns, impure_consts)
-        && updates
-          .iter()
-          .all(|u| is_pure_expr_with_impure_consts(&u.value, pure_fns, impure_consts))
-    }
-    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } | TypedExprKind::AnyDowncast { boxed: value, .. } => {
-      is_pure_expr_with_impure_consts(value, pure_fns, impure_consts)
-    }
-    TypedExprKind::Let { init, body, .. } => {
-      is_pure_expr_with_impure_consts(init, pure_fns, impure_consts)
-        && body.iter().all(|e| is_pure_expr_with_impure_consts(e, pure_fns, impure_consts))
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      is_pure_expr_with_impure_consts(cond, pure_fns, impure_consts)
-        && is_pure_expr_with_impure_consts(then_branch, pure_fns, impure_consts)
-        && is_pure_expr_with_impure_consts(else_branch, pure_fns, impure_consts)
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      is_pure_expr_with_impure_consts(scrutinee, pure_fns, impure_consts)
-        && arms
-          .iter()
-          .all(|arm| is_pure_expr_with_impure_consts(&arm.body, pure_fns, impure_consts))
-    }
-    TypedExprKind::CallProc { proc, args } => {
-      is_pure_total_proc(*proc, args) && args.iter().all(|a| is_pure_expr_with_impure_consts(a, pure_fns, impure_consts))
-    }
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } => {
-      if !args.iter().all(|a| is_pure_expr_with_impure_consts(a, pure_fns, impure_consts)) {
-        return false;
-      }
-      if callee_ns.as_ref() == CORE_NS && is_pure_total_core_call(callee_def.as_ref(), args) {
-        return true;
-      }
-      pure_fns.contains(&(callee_ns.clone(), callee_def.clone()))
-    }
-    TypedExprKind::CallDynamic { .. }
-    | TypedExprKind::CallMethod { .. }
-    | TypedExprKind::TraitCall { .. }
-    | TypedExprKind::Recur(_)
-    | TypedExprKind::ResetRef { .. }
-    | TypedExprKind::JsHostBoundary(_)
-    | TypedExprKind::Opaque(_) => false,
-  }
+  let mut resolver = PrecomputedPurityResolver { pure_fns, impure_consts };
+  is_pure_expr_with(expr, &mut resolver)
 }
 
 fn is_nonzero_finite_literal(expr: &TypedExpr) -> bool {
@@ -913,23 +825,79 @@ fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
   }
 }
 
+/// Non-proc `calcit.core` definitions that are provably pure and total
+/// (effect-free, non-throwing, terminating) for dead-code elimination.
+///
+/// Builtin `CalcitProc` names are routed through [`is_pure_total_proc`] instead
+/// of being duplicated here. A unit test verifies every entry against
+/// `calcit-core.cirru` metadata so retired or effectful defs cannot drift in.
+const PURE_TOTAL_CORE_DEFS: &[&str] = &[
+  "+",
+  "-",
+  "*",
+  "=",
+  "not=",
+  "/=",
+  "<",
+  "<=",
+  "&<=",
+  ">",
+  ">=",
+  "&>=",
+  "str",
+  "str-spaced",
+  "strip-prefix",
+  "strip-suffix",
+  "str-find-index",
+  "to-string",
+  "count",
+  "empty?",
+  "non-nil?",
+  "ref?",
+  "buffer?",
+  "hash",
+  "compare",
+  "min",
+  "max",
+  "&min",
+  "&max",
+  "option:some?",
+  "option:none?",
+  "option:unwrap-or",
+  "result:ok?",
+  "result:err?",
+  "result:unwrap-or",
+  "result:ok",
+  "result:err",
+  "nil->option",
+  "fs:path",
+  "fs-path:to-string",
+  "contains-field?",
+  "contains-index?",
+  "concat",
+  "distinct",
+  "map-entries",
+  "select-keys",
+  "merge",
+  "include",
+  "exclude",
+  "union",
+  "difference",
+  "intersection",
+];
+
 fn is_pure_total_core_call(def: &str, args: &[TypedExpr]) -> bool {
-  match def {
-    "+" | "-" | "*" | "=" | "not=" | "/=" | "<" | "<=" | "&<=" | ">" | ">=" | "&>=" | "not" | "str" | "str-spaced" | "starts-with?"
-    | "ends-with?" | "blank?" | "replace" | "str-replace" | "strip-prefix" | "strip-suffix" | "str-find-index" | "to-string"
-    | "count" | "empty?" | "nil?" | "non-nil?" | "number?" | "string?" | "bool?" | "tag?" | "list?" | "map?" | "set?" | "fn?"
-    | "struct?" | "enum?" | "integer?" | "ref?" | "buffer?" | "type-of" | "hash" | "round" | "floor" | "ceil" | "compare" | "min"
-    | "max" | "&min" | "&max" | "option:some?" | "option:none?" | "option:unwrap-or" | "option:or" | "result:ok?" | "result:err?"
-    | "result:unwrap-or" | "result:ok" | "result:err" | "nil->option" | "fs:path" | "fs-path:to-string" | "contains-field?"
-    | "contains-index?" | "concat" | "distinct" | "to-list" | "map-entries" | "select-keys" | "merge" | "include" | "exclude"
-    | "union" | "difference" | "intersection" => true,
-    "/" => match args {
+  if let Ok(proc) = def.parse::<CalcitProc>() {
+    return is_pure_total_proc(proc, args);
+  }
+  if def == "/" {
+    return match args {
       [x] => is_nonzero_finite_literal(x),
       [_, rest @ ..] if !rest.is_empty() => rest.iter().all(is_nonzero_finite_literal),
       _ => false,
-    },
-    _ => false,
+    };
   }
+  PURE_TOTAL_CORE_DEFS.contains(&def)
 }
 
 #[cfg(test)]
@@ -1781,5 +1749,47 @@ mod tests {
     assert!(matches!(fn_body(&lowered, "demo.opt", "main!")[0].kind, TypedExprKind::Let { .. }));
 
     verify_typed_program(&lowered).expect("post-opt CoreLint must pass on lowered snapshot");
+  }
+
+  #[test]
+  fn pure_total_core_and_proc_tables_match_core_snapshot_metadata() {
+    use strum::IntoEnumIterator;
+
+    let snapshot = crate::load_core_snapshot().expect("load core snapshot");
+    let core = snapshot.files.get(crate::calcit::CORE_NS).expect("calcit.core file");
+
+    let mut seen = HashSet::new();
+    for &name in super::PURE_TOTAL_CORE_DEFS {
+      assert!(seen.insert(name), "duplicate entry `{name}` in PURE_TOTAL_CORE_DEFS");
+      assert!(
+        name.parse::<CalcitProc>().is_err(),
+        "PURE_TOTAL_CORE_DEFS entry `{name}` is already a CalcitProc and should be handled by is_pure_total_proc"
+      );
+      let entry = core
+        .defs
+        .get(name)
+        .unwrap_or_else(|| panic!("PURE_TOTAL_CORE_DEFS entry `{name}` does not exist in calcit-core.cirru"));
+      assert!(
+        !crate::runner::preprocess::has_effect_tag(&entry.tags),
+        "PURE_TOTAL_CORE_DEFS entry `{name}` declares effect tags in calcit-core.cirru: {:?}",
+        entry.tags
+      );
+    }
+
+    for proc in CalcitProc::iter() {
+      if super::is_pure_total_proc(proc, &[]) {
+        assert!(
+          crate::runner::preprocess::proc_effect(&proc).is_none(),
+          "pure-total proc `{proc}` must not declare a runtime effect in proc_effect"
+        );
+        if let Some(entry) = core.defs.get(proc.as_ref()) {
+          assert!(
+            !crate::runner::preprocess::has_effect_tag(&entry.tags),
+            "pure-total proc `{proc}` declares effect tags in calcit-core.cirru: {:?}",
+            entry.tags
+          );
+        }
+      }
+    }
   }
 }

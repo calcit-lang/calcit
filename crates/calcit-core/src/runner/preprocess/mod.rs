@@ -78,9 +78,11 @@ pub use static_core::{
 
 use crate::calcit::NullableOrigin;
 pub use broad_type_evidence::push_broad_type_advisory;
+#[cfg(test)]
+pub(crate) use effect_features::proc_effect;
 pub use effect_features::{
   DBG_IN_ENTRY_ERROR, DBG_IN_ENTRY_WARNING, EffectSummary, IO_FEATURE_ERROR, IO_FEATURE_WARNING, STATE_FEATURE_ERROR,
-  STATE_FEATURE_WARNING, start_effect_summaries, take_effect_summaries,
+  STATE_FEATURE_WARNING, has_effect_tag, start_effect_summaries, tags_to_effect_kinds, take_effect_summaries,
 };
 use js_ffi::*;
 pub(crate) use js_ffi::{is_host_value_type, trait_is_external_object};

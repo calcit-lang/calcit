@@ -118,6 +118,47 @@ pub(crate) fn registered_effect(name: &str) -> Option<Effect> {
   .then_some(Effect::Io)
 }
 
+/// Map Snapshot `:tags` on a core/host definition to normalized effect kinds.
+/// Shared between `effects_graph` analysis and `typed_ir_opt` purity invariants.
+pub fn tags_to_effect_kinds(tags: &HashSet<cirru_edn::EdnTag>) -> Vec<String> {
+  let mut kinds = vec![];
+  if tags.contains(&cirru_edn::EdnTag::new("log")) {
+    kinds.push("console".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("file")) {
+    kinds.push("io/file".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("env")) {
+    kinds.push("env".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("control")) {
+    kinds.push("control".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("interop")) {
+    kinds.push("interop/host".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("async")) {
+    kinds.push("async".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("watch")) {
+    kinds.push("state/watch".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("io")) && kinds.is_empty() {
+    kinds.push("io".into());
+  }
+  if tags.contains(&cirru_edn::EdnTag::new("effect")) {
+    kinds.push("effect".into());
+  }
+  kinds.sort();
+  kinds.dedup();
+  kinds
+}
+
+/// Returns `true` when Snapshot `:tags` declare any observable effect kind.
+pub fn has_effect_tag(tags: &HashSet<cirru_edn::EdnTag>) -> bool {
+  !tags_to_effect_kinds(tags).is_empty()
+}
+
 fn declared_effects(features: &HashSet<cirru_edn::EdnTag>) -> HashSet<Effect> {
   let mut effects = HashSet::new();
   for feature in features {
