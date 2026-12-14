@@ -695,8 +695,9 @@ value to a concrete or nominal type.
 Use the name defined by `defstruct` or `defenum`:
 
 ```cirru
+defstruct User $ :name String
+
 let
-    User $ defstruct User $ :name String
     get-name $ fn (u)
       hint-fn $ Fn User (-> String)
       :name u
@@ -842,8 +843,9 @@ let
 ### Struct Types
 
 ```cirru
+defstruct Point (:x Number) (:y Number)
+
 let
-    Point $ defstruct Point (:x :number) (:y :number)
     p $ Point :x 10 :y 20
     x-val $ :x p
   ; x-val inferred as :number from field type

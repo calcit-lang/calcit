@@ -322,7 +322,7 @@ calcit analyze weak-types --ffi-evidence --format edn
 calcit calcit.cirru query context app.browser/update-banner! --format edn
 ```
 
-需要存放异构运行时状态时，在 JavaScript 与 `--static-core` 目标下使用闭合 `Ref (Map Tag Any)`（配合 `any:box` / `any:downcast`）或具名 `defenum` / `(Dyn Trait)`；仅在 Native 运行时保留的开放缓存可将 `:schema` 声明为 `quote $ Ref Dynamic (:open :cache)`（或对透传句柄签名附加 `(:open :host)`），`analyze weak-types` 会将其计为 `intentional-open`。
+需要存放异构运行时状态时，在 Native 与 Browser JS 目标下可直接使用具名 `Ref (Map Tag Any)`（配合 `any:box` / `any:downcast`）或 `Ref (Dyn Trait)`；在 WASM/WASI 与 `--static-core` 目标下使用无环 `RefSafe` 名义类型或容器；仅在需要透传未定型宿主值时对签名或 `Ref` 附加 `(:open :host)`，`analyze weak-types` 会将其计为 `intentional-open`。
 
 | 诊断编号 | 触发原因 | 修复方式 |
 | --- | --- | --- |

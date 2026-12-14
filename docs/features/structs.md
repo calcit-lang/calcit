@@ -30,12 +30,14 @@ parent: core/features
 字段格式为 `(:name Type [literal-default])`。声明为 `Option<T>` 的字段在构造时可省略（自动填入 `None`）；当字段为具体类型 `Option<T>` 且实参为具体 `T` 值（排除泛型 `Option<T>` 字段、以及 `Dynamic` 与 `Nil` 实参）时，构造器会自动包装为 `Some`；泛型 `Option<T>` 字段请显式传入 `Some v` 或 `None`：
 
 ```cirru
+defstruct ServerCfg (:host String) (:port Number 8080) (:tls? Bool false)
+  :token $ Option String
+  :origins (List String) ([])
+
+defstruct OptBox (:generics T)
+  :item $ Option T
+
 let
-    ServerCfg $ defstruct ServerCfg (:host String) (:port Number 8080) (:tls? Bool false)
-      :token $ Option String
-      :origins (List String) ([])
-    OptBox $ defstruct OptBox (:generics T)
-      :item $ Option T
     c1 $ ServerCfg :host |127.0.0.1
     c2 $ ServerCfg :host |0.0.0.0 :port 443 :tls? true :token |sec-key
     b1 $ OptBox :item $ Some |hello
@@ -53,11 +55,12 @@ let
 使用 `(:generics T ...)` 与可选 `(:where (T Trait) ...)` 在数据定义层约束类型参数：
 
 ```cirru
+defstruct Boxed (:generics T)
+  :where $ T Debug
+  :value T
+  :version Number 1
+
 let
-    Boxed $ defstruct Boxed (:generics T)
-      :where $ T Debug
-      :value T
-      :version Number 1
     unbox $ fn (b)
       hint-fn $ Fn (Boxed T) (-> T) (:generics T)
       :value b
@@ -74,8 +77,9 @@ let
 静态已知结构体直接用 `(:field val)` 或 `let{}` 读取（拼错字段名在检查期报 `E_UNKNOWN_STRUCT_FIELD`，不使用返回 `Option` 的 `get`）：
 
 ```cirru
+defstruct Account (:id Number) (:owner String) (:balance Number)
+
 let
-    Account $ defstruct Account (:id Number) (:owner String) (:balance Number)
     acc0 $ Account :id 10 :owner |Ada :balance 100
     acc1 $ struct-with acc0 (:balance 250) (:owner |Ada-L)
   let{} (id owner balance) acc1 (assert= 10 id) (assert= |Ada-L owner) (assert= 250 balance)

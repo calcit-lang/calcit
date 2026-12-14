@@ -2552,15 +2552,12 @@ fn ensure_annotation_slot_representatives(
   Ok(())
 }
 
-/// Effect-feature, `:dynamic`, and legacy dynamic deprecation advisories for one project definition.
+/// Effect-feature and `:dynamic` policy advisories for one project definition.
 fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_code: &Calcit) {
   for advisory in effect_features::check_definition(ns, def, resolved_code) {
     push_advisory(advisory);
   }
   for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
-    push_advisory(advisory);
-  }
-  for advisory in static_core::check_deprecated_legacy_dynamic_advisories(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }
 }
@@ -2661,6 +2658,7 @@ fn ensure_ns_def_preprocessed(
       static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       nominal_checks::reject_cyclic_ref_types_in_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       nominal_checks::reject_non_hashable_collection_types_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
+      static_core::reject_local_nominal_declarations_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
       if ns != calcit::CORE_NS && should_emit_project_source_lint(ns) {
         emit_project_policy_advisories(ns, def, &code, &resolved_code);
       }

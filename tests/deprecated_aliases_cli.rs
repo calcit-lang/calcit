@@ -1579,11 +1579,15 @@ fn deprecated_call_skips_synthetic_top_level_impl_traits() {
         |Show $ %{} :CodeEntry (:doc |) (:schema $ quote Trait)
           :code $ quote $ deftrait Show
             .show $ Fn Self (-> String)
+        |LocalBox $ %{} :CodeEntry (:doc |) (:schema $ quote StructDef)
+          :code $ quote $ defstruct LocalBox (:n Number)
+        |LocalImpl $ %{} :CodeEntry (:doc |) (:schema $ quote Impl)
+          :code $ quote $ defimpl LocalBox Show
+            .show $ fn (self) |ok
         |legacy! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
           :code $ quote
             defn legacy! ()
-              let ((LocalBox (defstruct LocalBox (:n Number))) (LocalImpl (defimpl LocalBox Show (.show (fn (self) |ok)))))
-                impl-traits LocalBox LocalImpl
+              impl-traits LocalBox LocalImpl
               , &unit
         |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
           :code $ quote $ defn main! () (legacy!)

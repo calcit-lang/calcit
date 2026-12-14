@@ -36,10 +36,11 @@ let
 使用 `defstruct`、`defenum`、`Option` 与 `Result` 精确建模业务状态，编译期拦截拼写错误与未处理分支：
 
 ```cirru
+defenum LoadState (:idle)
+  :ready $ List String
+  :failed String
+
 let
-    LoadState $ defenum LoadState (:idle)
-      :ready $ List String
-      :failed String
     render-count $ fn (state)
       hint-fn $ Fn LoadState $ -> Number
       match state

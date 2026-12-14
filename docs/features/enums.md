@@ -25,8 +25,9 @@ Calcit enums are tagged unions: each variant has a tag and zero or more typed pa
 ## Defining Enums
 
 ```cirru
+defenum Color (:red) (:green) (:blue)
+
 let
-    Color $ defenum Color (:red) (:green) (:blue)
     c $ Color :red
   println c
   ; => $ %:: 'Color :red
@@ -37,8 +38,9 @@ Variants with payloads:
 payload 的类型名与 `defstruct` 字段相同，直接写 `Number`、`Point` 这样的裸符号；带参数的复合类型同样直接写，如 `(:items $ List Number)`；注意保留 `$` 或括号，`(:items List Number)` 是两个 payload `List` 和 `Number`。旧写法 `quote $ List Number` 仍可使用，`calcit edit format` 会去掉 quote。旧写法 `'Number` 仍然可用，`calcit edit format` 会改为 `Number`。
 
 ```cirru
+defenum Shape (:circle Number) (:rect Number Number)
+
 let
-    Shape $ defenum Shape (:circle Number) (:rect Number Number)
     c $ Shape :circle 5
     r $ Shape :rect 3 4
   println c
@@ -64,8 +66,9 @@ let
 `defenum` 在类型名后用 `(:generics T E)` 子句声明泛型参数，和 `Fn` 的 `:generics` 一致（0.41.1 起，#2700）。0.41.0 的位置式写法 `([] T E)` 仍可加载，`calcit edit format` 会改写成子句，0.43.0 删除。在断言和复合 payload 里直接写 `ResultX Number String` 套用具体类型。
 
 ```cirru
+defenum ResultX (:generics T E) (:ok T) (:err E)
+
 let
-    ResultX $ defenum ResultX (:generics T E) (:ok T) (:err E)
     ok $ ResultX :ok 1
     err $ ResultX :err |oops
   assert-type ok $ ResultX Number String
@@ -81,11 +84,12 @@ At the type level, `quote $ ResultX Number String` means the first slot is bound
 After `(:generics …)`, `defenum` may also take a `(:where (T Trait) …)` clause to constrain type variables with traits. This is useful when enum payloads must support methods like `.debug`.
 
 ```cirru
+defenum ShownMaybe (:generics T)
+  :where $ T Debug
+  :some T
+  :none
+
 let
-    ShownMaybe $ defenum ShownMaybe (:generics T)
-      :where $ T Debug
-      :some T
-      :none
     some-val $ ShownMaybe :some 1
     none-val $ ShownMaybe :none
   assert-type some-val $ ShownMaybe Number
@@ -116,11 +120,12 @@ let
 Applied generic structs also work in enum payloads:
 
 ```cirru
+defstruct Box (:generics T) (:value T)
+defenum Wrapped (:generics T)
+  :box $ Box T
+  :empty
+
 let
-    Box $ defstruct Box (:generics T) (:value T)
-    Wrapped $ defenum Wrapped (:generics T)
-      :box $ Box T
-      :empty
     value $ Wrapped :box $ %{} Box (:value 1)
   assert-type value $ Wrapped Number
   assert= 1 $ match value
@@ -150,8 +155,9 @@ When you annotate an enum payload with a struct type, `%::` validates both the v
 Call the enum definition with the variant tag and then the payload values:
 
 ```cirru
+defenum ApiResult (:ok String) (:err String)
+
 let
-    ApiResult $ defenum ApiResult (:ok :string) (:err :string)
     ok $ ApiResult :ok |success
     err $ ApiResult :err |network-error
   println ok
@@ -169,8 +175,9 @@ let
 ### Basic usage
 
 ```cirru
+defenum Shape (:circle Number) (:rect Number Number)
+
 let
-    Shape $ defenum Shape (:circle :number) (:rect :number :number)
     c $ Shape :circle 5
     area $ match c
       (:circle radius) (* radius radius 3.14159)
@@ -184,8 +191,9 @@ let
 When a branch body needs more than one expression, indent subsequent lines under the branch:
 
 ```cirru
+defenum ApiResult (:ok String) (:err String)
+
 let
-    ApiResult $ defenum ApiResult (:ok :string) (:err :string)
     r $ ApiResult :err |network-error
     msg $ match r
       (:ok v) (str-spaced |OK: v)
@@ -209,8 +217,9 @@ The check fires only when the compiler can infer the enum type of the matched va
 Use `_` as a wildcard to catch remaining variants:
 
 ```cirru
+defenum Shape (:circle Number) (:rect Number Number)
+
 let
-    Shape $ defenum Shape (:circle :number) (:rect :number :number)
     c $ Shape :circle 5
     label $ match c
       (:circle _r) |round
@@ -265,8 +274,9 @@ review 并应用迁移后，运行受影响的 Calcit `:tests` 与 JS/WASM build
 When a variant has no payload, the pattern is just the tag wrapped in parentheses:
 
 ```cirru
+defenum MaybeInt (:some Number) (:none)
+
 let
-    MaybeInt $ defenum MaybeInt (:some Number) (:none)
     some-val $ MaybeInt :some 42
     none-val $ MaybeInt :none
     extracted $ match some-val
@@ -281,8 +291,9 @@ let
 Use the Option-returning `enum-definition` API to inspect the definition behind an enum value:
 
 ```cirru
+defenum ApiResult (:ok Number) (:err String)
+
 let
-    ApiResult $ defenum ApiResult (:ok :number) (:err :string)
     x $ ApiResult :ok 1
   println $ match (enum-definition x)
     (:some original) $ = original ApiResult
@@ -303,8 +314,9 @@ let
 ### Result / Either type
 
 ```cirru
+defenum AppResult (:ok Number) (:err String)
+
 let
-    AppResult $ defenum AppResult (:ok :number) (:err :string)
     compute $ fn (x)
       if (> x 0)
         AppResult :ok $ * x 10
@@ -340,8 +352,9 @@ let
 ### Compose enums with functions
 
 ```cirru
+defenum Status (:pending) (:done String) (:failed String)
+
 let
-    Status $ defenum Status (:pending) (:done :string) (:failed :string)
     pending $ Status :pending
     done $ Status :done |ok
     is-done $ fn (s)
@@ -398,8 +411,9 @@ Runtime type validation is enforced at instance creation — passing the wrong t
 When a function parameter is typed as an enum, the preprocessor can rewrite an anonymous enum (`::`) to the expected named definition.
 
 ```cirru
+defenum Result0 (:err String) (:ok)
+
 let
-    Result0 $ defenum Result0 (:err String) (:ok)
     takes-result $ fn (r)
       hint-fn $ Fn Result0 (-> Tag)
       match r
@@ -425,8 +439,9 @@ The constructed variant's payload arity and types are checked. If no unique targ
 期望类型是确定的 enum 时（参数、struct 字段或函数返回值的声明），裸 tag 字面量直接表示同名的零载荷分支，检查期改写成完整构造：
 
 ```cirru
+defenum Filter (:all) (:active) (:done) (:tagged String)
+
 let
-    Filter $ defenum Filter (:all) (:active) (:done) (:tagged String)
     show-filter $ fn (f)
       hint-fn $ Fn Filter (-> String)
       match f

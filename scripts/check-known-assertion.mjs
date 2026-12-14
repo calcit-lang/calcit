@@ -619,10 +619,6 @@ try {
         execFileSync(binary, ["calcit/test-enum.cirru", "fix", "--rule", "concrete-return-proof-v1",
           "--ns", "test-enum.main", "--def", definition, "--format", "edn"], options);
       }
-      // A struct defined inside a function has no source declaration; its let
-      // binding is its identity. Another same-shaped definition stays distinct.
-      execFileSync(binary, ["calcit/test-enum.cirru", "fix", "--rule", "callable-contract-proof-v1",
-        "--ns", "test-enum.main", "--def", "read-runtime-local-type", "--format", "edn"], options);
       const recursiveSnapshot = join(project, "recursive-nominal.cirru");
       await copyFile("calcit/add.cirru", recursiveSnapshot);
       const runRecursive = (...args) => execFileSync(binary, [recursiveSnapshot, ...args], options);
@@ -2992,11 +2988,13 @@ try {
       await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
       // Open update implementation contracts must preserve precise receiver checks.
       run("edit", "add-ns", "calcit.update-proof");
+      run("edit", "def", "calcit.update-proof/Point", "--input-format", "cirru", "--code",
+        "quote $ defstruct Point (:n Number)");
       for (const [label, body] of [
         ["map-return", "update ({} (:n 1)) :n (fn (x) |wrong)"],
         ["list-return", "update ([] 1 2) 0 (fn (x) |wrong)"],
         ["list-index", "update ([] 1 2) |wrong inc"],
-        ["struct-return", "let ((Point (defstruct Point (:n Number))) (p (Point :n 1))) (update p :n $ fn (x) |wrong)"],
+        ["struct-return", "let ((p (Point :n 1))) (update p :n $ fn (x) |wrong)"],
       ]) {
         run("edit", "def", "calcit.update-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defn rejected () (${body}) &unit`);

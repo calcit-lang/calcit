@@ -36,8 +36,9 @@ let
 当目标函数参数静态声明为具名 `defenum`（或唯一含该变体的 `defunion`）时，调用处的 `:: :variant ...` 会在编译期自动改写并按目标 `defenum` 校验载荷类型与数量：
 
 ```cirru
+defenum Shape (:circle Number) (:rect Number Number)
+
 let
-    Shape $ defenum Shape (:circle Number) (:rect Number Number)
     calc-area $ fn (s)
       hint-fn $ Fn Shape $ -> Number
       match s

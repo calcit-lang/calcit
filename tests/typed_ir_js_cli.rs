@@ -2501,6 +2501,22 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
               (:err msg) (Result :err msg)
           :examples $ []
           :schema $ quote $ Fn String (-> (Result WireRow String))
+        'LocalRecNum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalRec (:v Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'LocalRecStr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalRec (:v String)
+          :examples $ []
+          :schema $ quote StructDef
+        'LocalRecNum2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalRec (:v Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'ProtoBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ProtoBox (:__proto__ Number)
+          :examples $ []
+          :schema $ quote StructDef
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
@@ -2519,10 +2535,9 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
                 empty-line-fmt $ format-cirru $ [] ([])
                 t1 $ deftrait Marker
                 t2 $ deftrait Marker
-                s-num $ defstruct LocalRec (:v Number)
-                s-str $ defstruct LocalRec (:v String)
-                s-num-2 $ defstruct LocalRec (:v Number)
-                ProtoBox $ defstruct ProtoBox (:__proto__ Number)
+                s-num LocalRecNum
+                s-str LocalRecStr
+                s-num-2 LocalRecNum
                 pbox $ ProtoBox :__proto__ 42
                 proto-imp $ &impl::new :ProtoImpl ([] :__proto__ inc)
                 poly-id $ fn (x) x
@@ -2724,6 +2739,26 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
           :code $ quote $ defstruct WireRec (:id Number)
           :examples $ []
           :schema $ quote StructDef
+        'LocalDef $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalDef (:__def Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'SdD1 $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:x Number 1)
+          :examples $ []
+          :schema $ quote StructDef
+        'SdD2 $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:x Number 2)
+          :examples $ []
+          :schema $ quote StructDef
+        'BoxNum $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct B (:v Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'BoxStr $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct B (:v String)
+          :examples $ []
+          :schema $ quote StructDef
         'read-custom-wire $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn read-custom-wire (r)
             match (&trait-call WireCustom :parse-json r)
@@ -2763,20 +2798,19 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 shadow-fn $ let ((f (fn (v) v)))
                   let ((inner (fn (f) (+ f 10))))
                     [] (inner 5) (f |s)
-                loc-def $ let ((LocalDef (defstruct LocalDef (:__def Number))))
-                  let ((inst (LocalDef :__def 42)))
-                    let ((updated (assoc inst :__def 55)))
-                      [] (:__def inst) (:__def updated) (= (struct-definition inst) (struct-definition updated))
+                loc-def $ let ((inst (LocalDef :__def 42)))
+                  let ((updated (assoc inst :__def 55)))
+                    [] (:__def inst) (:__def updated) (= (struct-definition inst) (struct-definition updated))
                 probe-imp $ &impl::new :Probe ([] :name inc)
                 mk-clos $ fn (k)
                   hint-fn $ Fn Number (-> Impl)
                   &impl::new :Clos ([] :run (fn (x) (hint-fn $ Fn Number (-> Number)) (+ x k)))
                 imp-c1 $ mk-clos 1
                 imp-c2 $ mk-clos 1
-                sd-d1 $ &struct-def:new :Box ([] :x 'Number 1)
-                sd-d2 $ &struct-def:new :Box ([] :x 'Number 2)
-                ol-1 $ let ((B (defstruct B (:v Number)))) (B :v 1)
-                ol-2 $ let ((B (defstruct B (:v String)))) (B :v |s)
+                sd-d1 SdD1
+                sd-d2 SdD2
+                ol-1 $ BoxNum :v 1
+                ol-2 $ BoxStr :v |s
                 jv $ JsonValue :number 7
                 jv-self $ try-decode-map-as jv JsonValue
                 r0 $ ref 7
@@ -2814,7 +2848,8 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
               assert= 0 (&compare imp-c1 imp-c1)
               assert= false (= sd-d1 sd-d2)
               assert= 2 (count (#{{}} sd-d1 sd-d2))
-              assert= true (&struct:matches? ol-1 ol-2)
+              assert= false (&struct:matches? ol-1 ol-2)
+              assert= true (&struct:matches? ol-1 BoxNum)
               assert= (Result :ok jv) jv-self
               assert= 7 (deref r-dec)
               assert= true r-bare-err

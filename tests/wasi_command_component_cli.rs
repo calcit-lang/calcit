@@ -1491,19 +1491,19 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
       "local-defstruct",
       "quote $ defn main! () (let ((LocalBox (defstruct LocalBox (:n Number)))) (let ((_b (LocalBox :n 1))) &unit))",
       "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+      &["E_LOCAL_NOMINAL_FORBIDDEN", "local non-top-level", "top level"],
     ),
     (
       "local-defenum",
       "quote $ defn main! () (let ((LocalChoice (defenum LocalChoice (:ok Number) (:none)))) (let ((_c (LocalChoice :none))) &unit))",
       "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+      &["E_LOCAL_NOMINAL_FORBIDDEN", "local non-top-level", "top level"],
     ),
     (
       "local-defunion",
       "quote $ defn main! () (let ((_u (defunion LocalUnion String Number))) &unit)",
       "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+      &["E_LOCAL_NOMINAL_FORBIDDEN", "local non-top-level", "top level"],
     ),
     (
       "local-deftrait",

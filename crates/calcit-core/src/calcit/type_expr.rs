@@ -296,6 +296,21 @@ fn builtin_constructor_arity(head: &str) -> Option<usize> {
   }
 }
 
+/// Diagnostic code for the retired `(:open :cache)` open-boundary reason (removed in 0.63.0).
+pub const REMOVED_OPEN_CACHE_ERROR: &str = "E_REMOVED_OPEN_CACHE";
+
+pub fn removed_open_cache_ref_message() -> String {
+  format!(
+    "[{REMOVED_OPEN_CACHE_ERROR}] `(:open :cache)` on `Ref` was removed in 0.63.0; on Native/Browser JS drop `(:open :cache)` and use a concrete `Ref<T>` directly, or on WASM/WASI / `--static-core` store an acyclic `RefSafe` payload"
+  )
+}
+
+pub fn removed_open_cache_fn_message() -> String {
+  format!(
+    "[{REMOVED_OPEN_CACHE_ERROR}] `(:open :cache)` was removed in 0.63.0; migrate to closed `Any` (`any:box`/`any:downcast`), `(Dyn Trait)`, concrete nominal types, or `(:open :decode)` / `(:open :reflect)` / `(:open :host)`"
+  )
+}
+
 fn desugar_ref(items: &[Cirru], scope: &[String]) -> Result<Cirru, String> {
   match items {
     [] => Err(String::from(
@@ -304,7 +319,7 @@ fn desugar_ref(items: &[Cirru], scope: &[String]) -> Result<Cirru, String> {
     [inner] => {
       if matches!(inner, Cirru::List(xs) if matches!(xs.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ":open")) {
         return Err(String::from(
-          "`Ref` requires an inner type argument before `(:open ...)`, e.g. `Ref Dynamic (:open :cache)`",
+          "`Ref` requires an inner type argument before `(:open ...)`, e.g. `Ref Dynamic (:open :host)`",
         ));
       }
       Ok(Cirru::List(vec![Cirru::leaf("::"), quoted("Ref"), desugar_type(inner, scope)?]))
@@ -322,6 +337,7 @@ fn desugar_ref(items: &[Cirru], scope: &[String]) -> Result<Cirru, String> {
         ));
       }
       match body {
+        [Cirru::Leaf(reason)] if reason.as_ref() == ":cache" => Err(removed_open_cache_ref_message()),
         [Cirru::Leaf(reason)] if reason.starts_with(':') && crate::calcit::FnOpenReason::parse(reason).is_some() => {
           let meta = Cirru::List(vec![
             Cirru::leaf("{}"),
@@ -335,7 +351,7 @@ fn desugar_ref(items: &[Cirru], scope: &[String]) -> Result<Cirru, String> {
           ]))
         }
         _ => Err(String::from(
-          "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`; `(:open :intrinsic)` is reserved for calcit.core",
+          "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)` or `(:open :host)`; `(:open :intrinsic)` is reserved for calcit.core",
         )),
       }
     }
@@ -580,12 +596,15 @@ fn desugar_fn_inner(items: &[Cirru], outer_scope: &[String], kind: Kind, is_case
           return Err(String::from("duplicate `:open` clause in `Fn`"));
         }
         match body {
+          [Cirru::Leaf(reason)] if reason.as_ref() == ":cache" => {
+            return Err(removed_open_cache_fn_message());
+          }
           [Cirru::Leaf(reason)] if crate::calcit::FnOpenReason::parse(reason).is_some() && reason.starts_with(':') => {
             parts.open = Some(body[0].to_owned());
           }
           _ => {
             return Err(String::from(
-              "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`; `(:open :intrinsic)` is reserved for calcit.core",
+              "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)` or `(:open :host)`; `(:open :intrinsic)` is reserved for calcit.core",
             ));
           }
         }

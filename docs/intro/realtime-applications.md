@@ -20,11 +20,12 @@ Calcit 面向浏览器页面（[Respo](https://github.com/Respo/respo.calcit) + 
 所有状态变更统一建模为闭合的 `Op` 枚举，由纯函数 `updater` 计算新 `Store`，再投影为前端视图或增量同步补丁：
 
 ```cirru
+defstruct Todo (:id String) (:title String) (:done? Bool false)
+defstruct Store (:revision Number 0)
+  :todos (Map String Todo) ({})
+defenum Op (:add String String) (:toggle String) (:clear-done)
+
 let
-    Todo $ defstruct Todo (:id String) (:title String) (:done? Bool false)
-    Store $ defstruct Store (:revision Number 0)
-      :todos (Map String Todo) ({})
-    Op $ defenum Op (:add String String) (:toggle String) (:clear-done)
     updater $ fn (store op)
       hint-fn $ Fn Store Op $ -> Store
       let

@@ -566,14 +566,6 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
           :examples $ []
           :schema $ quote $ Fn (Ref CbHolder) (-> Number)"#,
     ),
-    (
-      "legacy-open-cache-ref",
-      "E_STATIC_CORE_BOUNDARY",
-      r#"'*cache $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defref *cache (fn (x) (hint-fn $ Fn Number (-> Number)) x)
-          :examples $ []
-          :schema $ quote $ Ref Dynamic (:open :cache)"#,
-    ),
   ];
 
   for (label, expected_static_err, def_code) in cases {
@@ -602,7 +594,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
     );
 
     // 1. Default Native/JS preprocessing (tracing-GC host) allows typed Ref<T>
-    //    holding closures / Any / Dyn Trait as well as legacy (:open :cache).
+    //    holding closures / Any / Dyn Trait.
     let default_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .env("HOME", &home)
       .env("NO_COLOR", "1")
@@ -763,69 +755,154 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
 }
 
 #[test]
-fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
+fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let home = tmp.path().join("home");
   fs::create_dir_all(&home).expect("create home");
-  let snapshot = tmp.path().join("deprecated_warts.cirru");
 
+  // 1. `(:open :cache)` on `Ref` fails with `E_REMOVED_OPEN_CACHE` and migration hint.
+  let open_cache_ref = tmp.path().join("removed_open_cache_ref.cirru");
   write_snapshot(
-    &snapshot,
-    r#"{} (:package |deprecated-warts)
+    &open_cache_ref,
+    r#"{} (:package |removed-open-cache-ref)
   :entries $ {} $ :default
-    {} (:description |) (:init-fn 'demo.warts/main!) (:mode :native) (:reload-fn 'demo.warts/main!)
+    {} (:description |) (:init-fn 'demo.cache/main!) (:mode :native) (:reload-fn 'demo.cache/main!)
       :feature-policy $ {}
       :modules $ []
       :type-slots $ {}
-  :files $ {} $ 'demo.warts
+  :files $ {} $ 'demo.cache
     %{} 'FileEntry
       :defs $ {}
         '*cache $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *cache $ {}
           :examples $ []
           :schema $ quote $ Ref Dynamic (:open :cache)
-        'use-local-struct $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn use-local-struct ()
-            let
-                LocalPoint $ defstruct LocalPoint (:x Number)
-              , 0
-          :examples $ []
-          :schema $ quote $ Fn (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns demo.warts
+        :code $ quote $ ns demo.cache
 "#,
   );
-
   let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("HOME", &home)
     .env("NO_COLOR", "1")
     .env("CALCIT_PROOF_AUDIT", "0")
-    .args(["--tips-level", "none", "--check-only", "--all-defs", "--format", "json"])
-    .arg(&snapshot)
+    .args(["--tips-level", "none", "--check-only", "--all-defs"])
+    .arg(&open_cache_ref)
     .output()
-    .expect("run calcit --check-only --format json");
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(
-    output.status.success(),
-    "deprecated legacy dynamic warts must remain non-blocking in default mode:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    .expect("run calcit --check-only on removed Ref (:open :cache)");
+  let combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
   );
+  assert!(!output.status.success(), "Ref (:open :cache) must fail:\n{combined}");
   assert!(
-    stdout.contains("W_DEPRECATED_LEGACY_DYNAMIC"),
-    "expected W_DEPRECATED_LEGACY_DYNAMIC in JSON check output:\n{stdout}"
+    combined.contains("E_REMOVED_OPEN_CACHE") && combined.contains("RefSafe"),
+    "expected E_REMOVED_OPEN_CACHE with RefSafe migration hint:\n{combined}"
   );
+
+  // 2. `(:open :cache)` on `Fn` fails with `E_REMOVED_OPEN_CACHE`.
+  let open_cache_fn = tmp.path().join("removed_open_cache_fn.cirru");
+  write_snapshot(
+    &open_cache_fn,
+    r#"{} (:package |removed-open-cache-fn)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cachefn/main!) (:mode :native) (:reload-fn 'demo.cachefn/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cachefn
+    %{} 'FileEntry
+      :defs $ {}
+        'read-cache $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-cache (x) 0
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :cache)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cachefn
+"#,
+  );
+  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", "--check-only", "--all-defs"])
+    .arg(&open_cache_fn)
+    .output()
+    .expect("run calcit --check-only on removed Fn (:open :cache)");
+  let combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(!output.status.success(), "Fn (:open :cache) must fail:\n{combined}");
   assert!(
-    stdout.contains("(:open :cache)") && stdout.contains("RefSafe"),
-    "expected (:open :cache) on Ref -> RefSafe recommendation in:\n{stdout}"
+    combined.contains("E_REMOVED_OPEN_CACHE"),
+    "expected E_REMOVED_OPEN_CACHE on Fn:\n{combined}"
   );
-  assert!(
-    stdout.contains("local non-top-level `defstruct`"),
-    "expected local defstruct warning in:\n{stdout}"
-  );
+
+  // 3. Local `defstruct`, `defenum`, `defunion`, and `quasiquote` `~` interpolations fail with `E_LOCAL_NOMINAL_FORBIDDEN`.
+  for (kind, decl) in [
+    ("defstruct", "LocalPoint $ defstruct LocalPoint (:x Number)"),
+    ("defenum", "LocalColor $ defenum LocalColor (:red) (:blue)"),
+    ("defunion", "LocalAtom $ defunion LocalAtom Number String"),
+    ("defstruct", "QuotedLocal $ quasiquote $ ~ $ defstruct LocalInQq (:x Number)"),
+  ] {
+    let local_snap = tmp.path().join(format!("local_{kind}.cirru"));
+    write_snapshot(
+      &local_snap,
+      &format!(
+        r#"{{}} (:package |local-{kind})
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.local/main!) (:mode :native) (:reload-fn 'demo.local/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.local
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'use-local $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-local ()
+            let
+                {decl}
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.local
+"#
+      ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("HOME", &home)
+      .env("NO_COLOR", "1")
+      .env("CALCIT_PROOF_AUDIT", "0")
+      .args(["--tips-level", "none", "--check-only", "--all-defs"])
+      .arg(&local_snap)
+      .output()
+      .expect("run calcit --check-only on local nominal");
+    let combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "local {kind} must fail:\n{combined}");
+    assert!(
+      combined.contains("E_LOCAL_NOMINAL_FORBIDDEN") && combined.contains(&format!("local non-top-level `{kind}`")),
+      "expected E_LOCAL_NOMINAL_FORBIDDEN for local {kind}:\n{combined}"
+    );
+  }
 }
 
 #[test]

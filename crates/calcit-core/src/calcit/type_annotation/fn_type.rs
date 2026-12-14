@@ -249,8 +249,6 @@ pub enum FnOpenReason {
   Decode,
   /// Passes host (JS) values through an FFI boundary.
   Host,
-  /// Framework-level heterogeneous cache/registry cell (e.g. memoization or component `defref` cache).
-  Cache,
   /// A `calcit.core` function whose argument and result types the checker
   /// decides with a built-in rule per receiver kind (#2649). The schema keeps
   /// the open shape that the runtime accepts; project code cannot use it.
@@ -263,7 +261,6 @@ impl FnOpenReason {
       FnOpenReason::Reflect => "reflect",
       FnOpenReason::Decode => "decode",
       FnOpenReason::Host => "host",
-      FnOpenReason::Cache => "cache",
       FnOpenReason::Intrinsic => "intrinsic",
     }
   }
@@ -273,7 +270,6 @@ impl FnOpenReason {
       "reflect" => Some(FnOpenReason::Reflect),
       "decode" => Some(FnOpenReason::Decode),
       "host" => Some(FnOpenReason::Host),
-      "cache" => Some(FnOpenReason::Cache),
       "intrinsic" => Some(FnOpenReason::Intrinsic),
       _ => None,
     }

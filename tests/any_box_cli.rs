@@ -710,6 +710,14 @@ fn any_downcast_resolves_lexical_local_structs_and_shadowing() {
   let dir = TestDirectory::create();
   let snapshot = dir.snapshot();
   let extra = r#"
+        'LocalBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalBox (:v Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'LocalCounterShadow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LocalCounterShadow (:label String)
+          :examples $ []
+          :schema $ quote StructDef
         'make-global-counter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-global-counter ()
             any:box $ Counter :n 9
@@ -722,8 +730,7 @@ fn any_downcast_resolves_lexical_local_structs_and_shadowing() {
     r#"'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
-                LocalBox $ defstruct LocalBox (:v Number)
-                Counter $ defstruct LocalCounterShadow (:label String)
+                Counter LocalCounterShadow
                 local-box $ LocalBox :v 41
                 shadow-val $ Counter :label |hi
                 boxed-local $ any:box local-box

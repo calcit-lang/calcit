@@ -658,39 +658,37 @@ pub fn create_file_from_snippet(raw: &str) -> Result<FileInSnapShot, String> {
 
       let body_lines: Vec<Cirru> = lines.into_iter().skip(body_start).collect();
 
-      // If every body line is a top-level definition (def/defn/defcomp/…), promote
-      // each to its own CodeEntry.  This lets the type-checker handle multi-def
-      // snippets that appear in documentation (no-run mode).
-      let all_top_level = !body_lines.is_empty()
-        && body_lines.iter().enumerate().all(|(idx, line)| {
-          if let Cirru::List(items) = line {
-            extract_def_name(items, idx).is_some()
-          } else {
-            false
-          }
-        });
-
+      // Promote top-level definitions (def/defn/defstruct/defenum/defunion/deftrait/defimpl/…)
+      // to their own CodeEntry, and collect any remaining top-level expressions into `main!`.
+      // This lets both multi-def documentation snippets and eval blocks declare nominal types
+      // at module top level alongside executable assertions.
       let mut def_dict: HashMap<String, CodeEntry> = HashMap::with_capacity(body_lines.len() + 2);
+      let mut expr_lines: Vec<Cirru> = Vec::new();
 
-      if all_top_level {
-        for (idx, line) in body_lines.iter().enumerate() {
-          if let Cirru::List(items) = line
-            && let Some(name) = extract_def_name(items, idx)
-          {
-            let (normalized_code, generated_ffi) = normalize_entry_external(line.clone(), None, &name)?;
-            let mut entry = CodeEntry::from_code(normalized_code);
-            entry.ffi = generated_ffi;
-            def_dict.insert(name, entry);
-          }
+      for (idx, line) in body_lines.into_iter().enumerate() {
+        if let Cirru::List(ref items) = line
+          && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ";")
+        {
+          continue;
         }
-        // Each def is registered as its own CodeEntry so the type-checker can
-        // analyse multi-def snippets individually.  A no-op main! is still
-        // required so run_eval_in_process (Run mode) can find the entry point.
-      } else {
+        if let Cirru::List(ref items) = line
+          && let Some(name) = extract_def_name(items, idx)
+        {
+          let (normalized_code, generated_ffi) = normalize_entry_external(line, None, &name)?;
+          let mut entry = CodeEntry::from_code(normalized_code);
+          entry.ffi = generated_ffi;
+          def_dict.insert(name, entry);
+        } else {
+          expr_lines.push(line);
+        }
+      }
+
+      if !expr_lines.is_empty() {
+        if def_dict.contains_key("main!") {
+          return Err("Snippet cannot define both `defn main!` and top-level executable expressions".to_owned());
+        }
         let mut func_code = vec![Cirru::leaf("defn"), "main!".into(), Cirru::List(vec![])];
-        for line in body_lines {
-          func_code.push(line);
-        }
+        func_code.extend(expr_lines);
         def_dict.insert("main!".into(), snippet_runtime_entry(Cirru::List(func_code)));
       }
 

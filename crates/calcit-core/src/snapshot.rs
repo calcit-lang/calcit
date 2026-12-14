@@ -870,10 +870,44 @@ fn parse_loaded_schema_annotation(value: &Edn, owner: &str) -> Result<Arc<Calcit
       "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias in `{hit}`; write `Dynamic` (or a concrete type / `:generics` type variable) instead."
     ));
   }
+  if let Some(is_ref) = find_removed_open_cache_in_schema_edn(value) {
+    let message = if is_ref {
+      crate::calcit::type_expr::removed_open_cache_ref_message()
+    } else {
+      crate::calcit::type_expr::removed_open_cache_fn_message()
+    };
+    return Err(format!("{owner}: {message}"));
+  }
   let annotation = parse_loaded_schema_annotation_form(value, owner)?;
   match crate::calcit::decode_boundary_shape_error(&annotation) {
     Some(reason) => Err(format!("[E_DECODE_BOUNDARY_SHAPE] {owner}: {reason}")),
     None => Ok(annotation),
+  }
+}
+
+/// Returns `Some(true)` if an unquoted canonical EDN schema uses `(:open :cache)` on `Ref`,
+/// or `Some(false)` if it uses `(:open :cache)` on `Fn`.
+fn find_removed_open_cache_in_schema_edn(value: &Edn) -> Option<bool> {
+  match value {
+    Edn::Enum(enum_value) => {
+      if enum_value.type_name.is_none()
+        && enum_value.variant.as_ref().eq_ignore_ascii_case("Ref")
+        && let Some(Edn::Map(meta)) = enum_value.extra.get(1)
+        && matches!(meta.tag_get("open"), Some(Edn::Tag(tag)) if tag.ref_str() == "cache")
+      {
+        return Some(true);
+      }
+      enum_value.extra.iter().find_map(find_removed_open_cache_in_schema_edn)
+    }
+    Edn::Map(map) => {
+      if matches!(map.tag_get("open"), Some(Edn::Tag(tag)) if tag.ref_str() == "cache") {
+        return Some(false);
+      }
+      map.0.iter().find_map(|(_, val)| find_removed_open_cache_in_schema_edn(val))
+    }
+    Edn::List(items) => items.0.iter().find_map(find_removed_open_cache_in_schema_edn),
+    Edn::Set(items) => items.0.iter().find_map(find_removed_open_cache_in_schema_edn),
+    _ => None,
   }
 }
 

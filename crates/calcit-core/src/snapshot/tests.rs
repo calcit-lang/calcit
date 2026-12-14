@@ -1033,9 +1033,9 @@ fn fn_open_reason_round_trips_and_leaves_the_type_unchanged() {
 }
 
 #[test]
-fn ref_open_cache_round_trips_and_audits_without_weakening_type_proof() {
+fn ref_open_host_round_trips_and_open_cache_is_rejected() {
   let _guard = crate::program::lock_program_test_state();
-  let marked = parse_one("Ref Dynamic (:open :cache)");
+  let marked = parse_one("Ref Dynamic (:open :host)");
   let canonical = crate::calcit::type_expr::desugar_type_expr(&marked).expect("compact ref schema desugars");
   validate_schema_for_write(&canonical).expect("canonical open ref schema validates");
   assert_eq!(
@@ -1043,8 +1043,47 @@ fn ref_open_cache_round_trips_and_audits_without_weakening_type_proof() {
     marked
   );
 
+  // Retired `(:open :cache)` is rejected with a clear migration error on both `Ref` and `Fn`.
+  let ref_cache_err = crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref Dynamic (:open :cache)"))
+    .expect_err("retired Ref (:open :cache) must fail");
+  assert!(
+    ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
+    "expected E_REMOVED_OPEN_CACHE, got: {ref_cache_err}"
+  );
+  let fn_cache_err = crate::calcit::type_expr::desugar_type_expr(&parse_one("Fn Dynamic (-> Number) (:open :cache)"))
+    .expect_err("retired Fn (:open :cache) must fail");
+  assert!(
+    fn_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
+    "expected E_REMOVED_OPEN_CACHE, got: {fn_cache_err}"
+  );
+  let canonical_ref_cache_err =
+    validate_schema_for_write(&parse_one(":: 'Ref 'Dynamic ({} (:open :cache))")).expect_err("canonical Ref (:open :cache) must fail");
+  assert!(
+    canonical_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
+    "expected E_REMOVED_OPEN_CACHE, got: {canonical_ref_cache_err}"
+  );
+  let nested_ref_cache_err = parse_schema_annotation_for_write(&parse_one(":: 'List (:: 'Ref 'Dynamic ({} (:open :cache)))"))
+    .expect_err("nested canonical Ref (:open :cache) must fail");
+  assert!(
+    nested_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) && nested_ref_cache_err.contains("RefSafe"),
+    "expected E_REMOVED_OPEN_CACHE with Ref advice, got: {nested_ref_cache_err}"
+  );
+  let lowercase_ref_cache = Edn::enum_value(
+    "ref",
+    vec![
+      Edn::tag("dynamic"),
+      Edn::Map(cirru_edn::EdnMapView([(Edn::tag("open"), Edn::tag("cache"))].into_iter().collect())),
+    ],
+  );
+  let lowercase_ref_cache_err =
+    parse_loaded_schema_annotation(&lowercase_ref_cache, "app.main/*legacy").expect_err("lowercase ref (:open :cache) must fail");
+  assert!(
+    lowercase_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) && lowercase_ref_cache_err.contains("RefSafe"),
+    "expected Ref migration advice for lowercase ref, got: {lowercase_ref_cache_err}"
+  );
+
   // Unknown reasons, missing inner type, and surplus clauses are rejected cleanly.
-  assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref (:open :cache)")).is_err());
+  assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref (:open :host)")).is_err());
   assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref Dynamic (:open :bogus)")).is_err());
   let bogus_canonical = parse_one(":: 'Ref 'Dynamic ({} (:open :bogus))");
   assert!(validate_schema_for_write(&bogus_canonical).is_err());
@@ -1054,7 +1093,7 @@ fn ref_open_cache_round_trips_and_audits_without_weakening_type_proof() {
     annotation.as_ref(),
     CalcitTypeAnnotation::Ref(inner, open_reason)
       if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-        && open_reason.0 == Some(crate::calcit::FnOpenReason::Cache)
+        && open_reason.0 == Some(crate::calcit::FnOpenReason::Host)
   ));
   let plain = parse_schema_annotation_for_write(&parse_one("Ref Dynamic")).expect("plain dynamic ref parses");
   assert_ne!(annotation, plain, "the open reason is preserved on the persisted Ref schema");
@@ -1084,7 +1123,7 @@ fn ref_open_cache_round_trips_and_audits_without_weakening_type_proof() {
   intrinsic_entry.schema = parse_schema_annotation_for_write(&parse_one("Ref Dynamic (:open :intrinsic)")).expect("parses");
   defs.insert("*reserved".to_owned(), intrinsic_entry);
   let mut any_entry = CodeEntry::from_code(Cirru::leaf("nil"));
-  any_entry.schema = parse_schema_annotation_for_write(&parse_one("Ref (Map Tag AnyFn) (:open :cache)")).expect("parses");
+  any_entry.schema = parse_schema_annotation_for_write(&parse_one("Ref (Map Tag AnyFn) (:open :host)")).expect("parses");
   defs.insert("*fn-registry".to_owned(), any_entry);
   snapshot.files.insert(
     "app.main".to_owned(),

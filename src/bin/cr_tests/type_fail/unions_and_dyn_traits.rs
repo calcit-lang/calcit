@@ -302,10 +302,14 @@ deftrait OrdinaryTrait
       "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
       "E_LEGACY_TYPE_SYNTAX",
     );
-    let ok_entries = load_snippet_entries(
+    let local_union_entries = load_snippet_entries(
       "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
     );
-    run_check_only(&ok_entries).expect("valid dynamic-name &union-def:new should pass");
+    let err = run_check_only(&local_union_entries).expect_err("local &union-def:new must fail with E_LOCAL_NOMINAL_FORBIDDEN");
+    assert!(
+      err.contains("E_LOCAL_NOMINAL_FORBIDDEN"),
+      "expected E_LOCAL_NOMINAL_FORBIDDEN: {err}"
+    );
   });
 }
 
@@ -338,11 +342,15 @@ fn union_def_new_validates_literal_and_partial_dynamic_members() {
       );
     }
 
-    // One dynamic member alongside one valid static member must stay accepted.
-    let ok_entries = load_snippet_entries(
+    // Local `&union-def:new` inside a function body is rejected with `E_LOCAL_NOMINAL_FORBIDDEN`.
+    let local_entries = load_snippet_entries(
       "ns app.main\n\ndefn make-ok (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
     );
-    run_check_only(&ok_entries).expect("partial dynamic &union-def:new with valid static String should pass");
+    let err = run_check_only(&local_entries).expect_err("local &union-def:new must fail with E_LOCAL_NOMINAL_FORBIDDEN");
+    assert!(
+      err.contains("E_LOCAL_NOMINAL_FORBIDDEN"),
+      "expected E_LOCAL_NOMINAL_FORBIDDEN: {err}"
+    );
   });
 }
 
@@ -1890,7 +1898,7 @@ defn main! ()
 fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgrade() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  &type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
+      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      pad-a 1\n      pad-b 2\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  &type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
     );
 
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -1908,10 +1916,9 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
       warnings.borrow()
     );
     let (blocking, notes) = runner::preprocess::split_blocking_advisories(legacy_advisories);
-    let downgraded_notes: Vec<_> = notes.iter().filter(|a| a.code() != Some("W_DEPRECATED_LEGACY_DYNAMIC")).collect();
     assert!(
-      downgraded_notes.is_empty(),
-      "unannotated legacy-case must not emit downgraded notes: {downgraded_notes:?}"
+      notes.is_empty(),
+      "unannotated legacy-case must not emit downgraded notes: {notes:?}"
     );
 
     let nil_errors: Vec<_> = blocking

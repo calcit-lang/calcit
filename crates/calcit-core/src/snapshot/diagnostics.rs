@@ -702,7 +702,7 @@ impl OpenWithoutReasonHit {
   pub fn message(&self) -> String {
     if self.reserved_intrinsic {
       return String::from(
-        "[Error] `(:open :intrinsic)` is reserved for calcit.core functions whose types the checker decides with a built-in rule; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`",
+        "[Error] `(:open :intrinsic)` is reserved for calcit.core functions whose types the checker decides with a built-in rule; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
       );
     }
     let mut unique: Vec<&str> = vec![];
@@ -712,7 +712,7 @@ impl OpenWithoutReasonHit {
       }
     }
     format!(
-      "[Error] the `:schema` of this definition uses {} inside a `Fn` without an `(:open …)` reason; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`",
+      "[Error] the `:schema` of this definition uses {} inside a `Fn` without an `(:open …)` reason; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
       unique.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
     )
   }

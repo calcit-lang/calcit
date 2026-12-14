@@ -26,7 +26,7 @@ related:
 
 ## 待发布（0.63.0）
 
-本版本物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的两项遗留动态特性：
+本版本物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的四项遗留动态特性，并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告：
 
 - **移除 `add-watch!` 与 `remove-watch!`**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移方式）：
   - `Ref` 不再持有隐式 watcher 回调表；`reset!` / `swap!` 仅更新引用值本身，与无环 Perceus RC 内存模型保持一致。
@@ -36,6 +36,16 @@ related:
   - **迁移方式**：
     - 对 `Map` 改用显式返回 `Option<V>` 的 `(.get m :field)`（或 `get m :field`），再通过 `match` / `if-let` / `.unwrap-or` 处理缺失值；
     - 对固定字段集合的业务数据，定义名义 `defstruct` 后继续使用 `(:field value)` 或 `value.:field`。
+- **移除 `(:open :cache)` 开放边界理由**（schema 解析与校验直接报 `E_REMOVED_OPEN_CACHE` 并提示迁移方式）：
+  - 自 `0.62.0` 将 `E_REF_CYCLE_UNSAFE`（`RefSafe` 无环校验）按目标后端作用域限定在 `calcit wasm`、`calcit wasi` 与 `--static-core` 后，默认 Native 与 Browser JS 目标已允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`，不再需要 `(:open :cache)` 豁免。
+  - **迁移方式**：
+    - Native / Browser JS 目标上的 `Ref` 直接移除 `(:open :cache)`，改用具体 `Ref <Type>`（或 `Ref (Map Tag Any)` / `Ref (Dyn Trait)`）；确需显式宿主开放边界的 `Ref` 可改用 `(:open :host)`；
+    - WASM / WASI 与 `--static-core` 目标上的 `Ref` 改用无环 `RefSafe` 负载（标量、`String`、`Buffer`、`List`、`Set`、`Map`、`Tuple`、`Option`、`Result` 或无环名义 `Struct`/`Enum`）；
+    - 函数签名上的 `(:open :cache)` 迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)`、具体名义类型，或按实际边界改为 `(:open :decode)` / `(:open :reflect)` / `(:open :host)`。
+- **禁止函数体或局部表达式内的非顶层名义类型声明**（预处理直接报 `E_LOCAL_NOMINAL_FORBIDDEN`）：
+  - 不再允许在 `defn`、`fn`、`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`。
+  - **迁移方式**：将局部 `defstruct` / `defenum` / `defunion` 提升到命名空间顶层，并将 trait 实现声明为顶层 `defimpl` 配合 `(:impls ...)`。
+  - **不新增内置自动改写说明**：按照收敛准则，选择具体 `RefSafe` 负载类型、宿主边界或顶层名义定义名称属于业务与架构决策，不新增逐个场景的内置 `calcit fix` 规则；请先运行 `calcit <snapshot> --check-only --all-defs` 定位所有报错点，再通过 `calcit edit` / `calcit tree` 事务完成迁移并复检。
 
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
@@ -4018,12 +4028,10 @@ defimpl :RenderImpl :Render $ .render
 `&trait-call` 选中。需要能力约束的代码应改成：
 
 ```cirru
-let
-    Render $ deftrait Render (.render :fn)
-    Widget $ defstruct Widget (:name String)
-    RenderImpl $ defimpl Widget Render
-      .render $ fn (x) str x
-  , RenderImpl
+deftrait Render (.render :fn)
+defstruct Widget (:name String)
+defimpl Widget Render
+  .render $ fn (x) str x
 ```
 
 升级时还要修复以前被宽松实现接受的问题：

@@ -2831,24 +2831,46 @@ fn set_growth_procs_reject_mismatched_concrete_members() {
 
 #[test]
 fn retired_trait_attachment_names_fail_with_removed_core_function() {
-  let eval = |expression: &str| {
-    let code = format!(
-      "let ((S (defstruct S (:value Number))) (E (defenum E (:item))) (Marker (deftrait Marker)) (implementation (defimpl S Marker))) {expression}"
-    );
-    Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .args(["--tips-level", "none", "eval", &code])
-      .output()
-      .expect("calcit eval should run")
-  };
-  for (proc, receiver) in [
+  let directory = TestDirectory::create();
+  for (idx, (proc, receiver)) in [
     ("&struct-def:impl-traits", "S"),
     ("&enum-def:impl-traits", "E"),
     ("&struct:impl-traits", "(S :value 1)"),
     ("&enum:impl-traits", "(E :item)"),
     ("impl-traits", "S"),
-  ] {
+  ]
+  .into_iter()
+  .enumerate()
+  {
     let expression = format!("({proc} {receiver} implementation)");
-    let output = eval(&expression);
+    let snapshot = directory.0.join(format!("retired_trait_attach_{idx}.cirru"));
+    fs::write(
+      &snapshot,
+      format!(
+        r#"{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:modules $ []) (:type-slots $ {{}})
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |) (:code $ quote (ns app.main))
+      :defs $ {{}}
+        |Marker $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote Trait)
+          :code $ quote $ deftrait Marker
+        |S $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote StructDef)
+          :code $ quote $ defstruct S (:value Number)
+        |E $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote EnumDef)
+          :code $ quote $ defenum E (:item)
+        |implementation $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote Impl)
+          :code $ quote $ defimpl S Marker
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote (Fn (-> Unit)))
+          :code $ quote $ defn main! ()
+            {expression}
+            , &unit
+"#
+      ),
+    )
+    .expect("write retired trait attachment snapshot");
+    let output = run_calcit(&snapshot, &["--check-only"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{expression} must fail");
     assert!(
@@ -5572,7 +5594,7 @@ fn open_ref_cache_passes_weak_type_gates_and_fails_static_core() {
       :defs $ {}
         |*cache $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defref *cache $ {}
-          :schema $ quote $ Ref Dynamic (:open :cache)
+          :schema $ quote $ Ref Dynamic (:open :host)
         |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Unit)
@@ -5589,7 +5611,7 @@ fn open_ref_cache_passes_weak_type_gates_and_fails_static_core() {
   );
   assert!(
     !combined.contains("W_OPEN_FAMILY"),
-    "reviewed Ref (:open :cache) must not trigger W_OPEN_FAMILY:\n{combined}"
+    "reviewed Ref (:open :host) must not trigger W_OPEN_FAMILY:\n{combined}"
   );
 
   let weak = run_calcit(&snapshot, &["analyze", "weak-types", "--ns", "app.main", "--format", "json"]);
@@ -5622,12 +5644,12 @@ fn open_ref_cache_passes_weak_type_gates_and_fails_static_core() {
     .find(|row| row["id"] == "app.main/*cache")
     .expect("*cache coverage row");
   assert_eq!(cache_row["coverage"], "full");
-  assert_eq!(cache_row["data_type"], "ref<dynamic (:open :cache)>");
+  assert_eq!(cache_row["data_type"], "ref<dynamic (:open :host)>");
 
   let static_core = run_calcit(&snapshot, &["--check-only", "--ns", "app.main", "--static-core"]);
   assert!(
     !static_core.status.success(),
-    "--static-core must still reject open Ref (:open :cache)"
+    "--static-core must still reject open Ref (:open :host)"
   );
   let static_core_text = format!(
     "{}{}",
@@ -5838,7 +5860,7 @@ fn feature_policy_dynamic_isolates_weak_types_to_ffi_and_open_boundaries() {
           :code $ quote $ defref *unannotated $ {{}}
         |*cache $ %{{}} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defref *cache $ {{}}
-          :schema $ quote $ Ref Dynamic (:open :cache)
+          :schema $ quote $ Ref Dynamic (:open :host)
         |bad-dyn-fn $ %{{}} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-dyn-fn (x)
             , |dyn

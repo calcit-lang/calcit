@@ -34,10 +34,12 @@ Calcit 是一门基于 Cirru 缩进语法树的**静态类型化函数式语言*
 ## 30 秒代码速览
 
 ```cirru
+defstruct Metric (:name String) (:value Number)
+  :unit $ Option String
+
+defenum CheckResult (:pass String) (:warn String Number)
+
 let
-    Metric $ defstruct Metric (:name String) (:value Number)
-      :unit $ Option String
-    CheckResult $ defenum CheckResult (:pass String) (:warn String Number)
     m $ Metric :name |latency :value 12.5 :unit |ms
     evaluate $ fn (item limit)
       hint-fn $ Fn Metric Number $ -> CheckResult

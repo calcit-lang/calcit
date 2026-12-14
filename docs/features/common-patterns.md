@@ -40,8 +40,9 @@ let
 用 `Option` 表达可选查找，用 `Result` 表达带原因的业务校验失败，配合 `if-let`、`when-let`、`.and-then` 与 `match` 保持零异常控制流：
 
 ```cirru
+defstruct User (:id String) (:age Number)
+
 let
-    User $ defstruct User (:id String) (:age Number)
     find-adult-age $ fn (users target-id)
       hint-fn $ Fn (List User) String $ -> (Result Number String)
       match

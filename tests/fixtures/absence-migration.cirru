@@ -320,11 +320,13 @@
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/string-outside)
             :tags $ #{} :absence-migration
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person $ :name String
+          :examples $ []
+          :schema $ quote StructDef
         'struct-probe $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn struct-probe ()
-            let
-                Person $ defstruct Person $ :name String
-              nil? $ &struct:definition $ Person :name |Ada
+            nil? $ &struct:definition $ Person :name |Ada
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)

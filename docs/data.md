@@ -82,9 +82,10 @@ let
 跨模块与跨端协议优先使用名义类型，避免裸 `Map` 或 `Dynamic`：
 
 ```cirru
+defstruct Span (:start Number) (:end Number)
+defenum Outcome (:hit Span) (:miss)
+
 let
-    Span $ defstruct Span (:start Number) (:end Number)
-    Outcome $ defenum Outcome (:hit Span) (:miss)
     hit $ Outcome :hit $ Span :start 2 :end 8
     width $ match hit
       (:hit s)
