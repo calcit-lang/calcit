@@ -24,7 +24,9 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 待发布：物理移除旧版 `emit_wasm` 后端与 7 个已弃用开放 API
+## 0.62.0-rc.1 Perceus WASM 成为唯一后端、移除 7 个已弃用开放 API 与 Static-WASM 健全性守卫
+
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-rc.1`。npm 的预发布渠道为 `next`。本版本面向 `0.62.0` 正式版收口核心后端、弃用 API 与静态健全性检查，用户可见变化如下：
 
 - **物理移除旧版 `emit_wasm` 半空间拷贝后端与 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关**：
   - Perceus RC 线性内存后端已完成 100%（668/668）`calcit-core.cirru` `:tests` 对齐，现在是 `calcit wasm` 与 `calcit wasi` 的唯一后端。
@@ -54,7 +56,10 @@ related:
       calcit <snapshot> test --require-match
       ```
 
-- **Static-WASM 语言健全性守卫升级与遗留动态特性弃用提醒**：
+- **`:features` 驱动的 `TypedProgram` 优化与 Native Typed Core IR 严格验证原型**：
+  - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并接入 Native 侧验证入口：可通过 `--strict-typed-ir` 或 `CALCIT_NATIVE_TYPED_IR=1` 启用 Native Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题。
+
+- **Static-WASM 语言健全性守卫升级、遗留动态特性弃用提醒与跨端体验完善**：
   - **默认启用 `RefSafe` 无环校验（`E_REF_CYCLE_UNSAFE`）**：预处理默认拒绝在 `Ref<T>` 中存放具体可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`，以及包含这些字段的名义 `Struct`/`Enum`/`Union`），不再仅在 `--static-core` 或 WASM 编译期报错。显式标注 `(:open :cache)` 的遗留 `Ref Dynamic` 在默认模式下仍可过渡，但在 `--static-core` 与 WASM/WASI 下会被拒绝。
   - **编译期拒绝函数值作为 `Map` 键或 `Set` 元素（`E_NON_HASHABLE_KEY`）**：函数/闭包（`Fn`/`AnyFn`）没有结构化的 `Eq`/`Hash` 实现，预处理阶段直接拒绝在 `{}`、`assoc`/`&map:assoc`、`#{}`、`include`/`&include` 及 `Map`/`Set` 类型注解中将其作为键或元素；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
   - **遗留动态写法新增非阻断弃用告警（`W_DEPRECATED_LEGACY_DYNAMIC`）**：
@@ -62,6 +67,8 @@ related:
     - `add-watch!` / `remove-watch!`：与无环 Perceus RC 不兼容，建议改用显式纯更新函数与确定性状态投影。
     - 局部非顶层 `defstruct` / `defenum` / `defunion` / `impl-traits`：建议将名义类型与 `defimpl` 提升至模块顶层声明。
     - Map 后缀 `.:field` 键访问简写：建议改用 `(.get m :field)` 显式返回 `Option<V>`，或定义名义 `defstruct`。
+  - **调用点尾随 `Option :none` 统一补全**：TypedIR 在调用点统一补全缺省尾部 `Option` 参数，并支持泛型 `GlobalRef` 别名特化与自定义 `Sliceable` 分派。
+  - **`:expect-trap` 跨端测试支持**：definition `:tests` 支持宿主级 `:expect-trap` 断言，用于统一验证 Native / JS / WASM 下的预期运行时 trap 行为。
 
 ## 0.62.0-alpha.6 静态核心效果边界收紧、Typed Core 修复与 Perceus Core 覆盖提升
 
