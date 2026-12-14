@@ -456,13 +456,12 @@ impl DataShapeGraph {
         Ok(())
       }
       DataShapeNode::Ref(inner) => {
-        let Calcit::Ref(_, value_and_listeners) = value else {
+        let Calcit::Ref(_, cell) = value else {
           return Err(shape_kind_mismatch(path, "ref", value));
         };
-        let inner_value = value_and_listeners
+        let inner_value = cell
           .lock()
           .map_err(|_| DataShapeValueError::at(path, "cannot read poisoned ref"))?
-          .0
           .clone();
         self.validate_node_value(*inner, &inner_value, &format!("{path}.value"), depth + 1)
       }

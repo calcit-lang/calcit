@@ -3183,7 +3183,7 @@ mod tests {
       vec![Arc::new(CalcitTypeAnnotation::DynFn)],
     ));
     let list = |items| Calcit::List(Arc::new(CalcitList::Vector(items)));
-    let new_counter = |name: &str| Calcit::Ref(Arc::from(name), Arc::new(Mutex::new((Calcit::Number(0.0), HashMap::new()))));
+    let new_counter = |name: &str| Calcit::Ref(Arc::from(name), Arc::new(Mutex::new(Calcit::Number(0.0))));
     let arguments = new_counter("test.meta/dispatch-arguments");
     let calls = new_counter("test.meta/dispatch-candidates");
     let increment = |counter: &Calcit| {
@@ -3452,7 +3452,7 @@ mod tests {
     ));
     let calls = Calcit::Ref(
       Arc::from("test.meta/runtime-ambiguous-calls"),
-      Arc::new(Mutex::new((Calcit::Number(0.0), HashMap::new()))),
+      Arc::new(Mutex::new(Calcit::Number(0.0))),
     );
     let Calcit::Fn { mut info, .. } = constant_method("unused") else {
       unreachable!()

@@ -784,14 +784,6 @@ fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
           :code $ quote $ defref *cache $ {}
           :examples $ []
           :schema $ quote $ Ref Dynamic (:open :cache)
-        'use-watch! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn use-watch! (r)
-            add-watch! r :k $ fn (curr prev)
-              hint-fn $ Fn Number Number (-> Unit)
-              , &unit
-            remove-watch! r :k
-          :examples $ []
-          :schema $ quote $ Fn (Ref Number) (-> Unit) (:features :state)
         'use-local-struct $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn use-local-struct ()
             let
@@ -799,13 +791,6 @@ fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
               , 0
           :examples $ []
           :schema $ quote $ Fn (-> Number)
-        'use-map-shorthand $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn use-map-shorthand (m)
-            let
-                _ m.:a
-              , 0
-          :examples $ []
-          :schema $ quote $ Fn (Map Tag Number) (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
@@ -838,16 +823,121 @@ fn deprecated_legacy_dynamic_warts_emit_non_blocking_warnings() {
     "expected (:open :cache) on Ref -> RefSafe recommendation in:\n{stdout}"
   );
   assert!(
-    stdout.contains("add-watch!") && stdout.contains("Perceus RC"),
-    "expected add-watch! Perceus RC warning in:\n{stdout}"
-  );
-  assert!(
     stdout.contains("local non-top-level `defstruct`"),
     "expected local defstruct warning in:\n{stdout}"
   );
+}
+
+#[test]
+fn removed_watch_and_map_tag_access_emit_clear_migration_errors() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path().join("home");
+  fs::create_dir_all(&home).expect("create home");
+
+  // 1. `add-watch!` and `remove-watch!` emit `E_REMOVED_CORE_FUNCTION` with migration hint.
+  let watch_snapshot = tmp.path().join("removed_watch.cirru");
+  write_snapshot(
+    &watch_snapshot,
+    r#"{} (:package |removed-watch)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.watch/main!) (:mode :native) (:reload-fn 'demo.watch/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.watch
+    %{} 'FileEntry
+      :defs $ {}
+        'use-watch! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-watch! (r)
+            add-watch! r :k $ fn (curr prev)
+              hint-fn $ Fn Number Number (-> Unit)
+              , &unit
+            remove-watch! r :k
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) (-> Unit) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.watch
+"#,
+  );
+  let watch_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", "--check-only", "--all-defs", "--format", "json"])
+    .arg(&watch_snapshot)
+    .output()
+    .expect("run calcit --check-only on removed watch");
+  let watch_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&watch_out.stdout),
+    String::from_utf8_lossy(&watch_out.stderr)
+  );
+  assert!(!watch_out.status.success(), "removed watch APIs must fail check:\n{watch_combined}");
   assert!(
-    stdout.contains("postfix `.:a` map-key shorthand") && stdout.contains(".get m :a"),
-    "expected postfix .:a map-key shorthand warning in:\n{stdout}"
+    watch_combined.contains("E_REMOVED_CORE_FUNCTION"),
+    "expected E_REMOVED_CORE_FUNCTION in:\n{watch_combined}"
+  );
+  assert!(
+    watch_combined.contains("add-watch!") && watch_combined.contains("remove-watch!") && watch_combined.contains("0.63.0"),
+    "expected 0.63.0 migration hints for add-watch! and remove-watch! in:\n{watch_combined}"
+  );
+
+  // 2. Postfix `m.:a` on Map emits `E_REMOVED_TAG_ACCESS` with migration hint.
+  let tag_snapshot = tmp.path().join("removed_tag_access.cirru");
+  write_snapshot(
+    &tag_snapshot,
+    r#"{} (:package |removed-tag-access)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.tag/main!) (:mode :native) (:reload-fn 'demo.tag/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.tag
+    %{} 'FileEntry
+      :defs $ {}
+        'use-map-shorthand $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-map-shorthand (m)
+            let
+                _ m.:a
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.tag
+"#,
+  );
+  let tag_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", "--check-only", "--all-defs", "--format", "json"])
+    .arg(&tag_snapshot)
+    .output()
+    .expect("run calcit --check-only on removed map tag access");
+  let tag_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&tag_out.stdout),
+    String::from_utf8_lossy(&tag_out.stderr)
+  );
+  assert!(
+    !tag_out.status.success(),
+    "removed map .:a shorthand must fail check:\n{tag_combined}"
+  );
+  assert!(
+    tag_combined.contains("E_REMOVED_TAG_ACCESS"),
+    "expected E_REMOVED_TAG_ACCESS in:\n{tag_combined}"
+  );
+  assert!(
+    tag_combined.contains(".get m :a") && tag_combined.contains("0.63.0"),
+    "expected 0.63.0 migration hint for map .:a in:\n{tag_combined}"
   );
 }
 

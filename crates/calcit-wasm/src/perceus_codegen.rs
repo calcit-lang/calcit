@@ -21950,19 +21950,6 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&enum:definition", args, 1)?;
         self.emit_enum_definition(expr_ty, &args[0])
       }
-      CalcitProc::AddWatch | CalcitProc::RemoveWatch => {
-        for arg in args {
-          let a_eff = self.effective_type(arg);
-          self.emit_expr(arg)?;
-          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
-            self.emit(Instruction::Call(FN_RC_DROP));
-          } else {
-            self.emit(Instruction::Drop);
-          }
-        }
-        self.emit(Instruction::Unreachable);
-        Ok(())
-      }
       CalcitProc::NativeBufListNew => {
         self.expect_arity("&buf-list:new", args, 0)?;
         self.emit_buf_list_new()

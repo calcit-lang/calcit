@@ -406,11 +406,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-refs $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing refs") (assert= 0 @*ref-demo)
-            assert= &unit $ add-watch! *ref-demo :change $ fn (current prev) (println "|change happened:" prev current)
             assert= 2 $ reset! *ref-demo 2
-            assert= &unit $ remove-watch! *ref-demo :change
-            assert= "|remove-watch! failed: listener with key `missing` not found" $ try (remove-watch! *ref-demo :missing)
-              fn (error) error
             assert= 2 @*ref-demo
             assert= :ref $ &type-of *ref-demo
             let
@@ -431,27 +427,6 @@
               assert-type v ValueBox
               assert= 2 $ .deref v
               assert= (Some 1) (nth v 1)
-            let
-                *b $ ref 0
-                *c $ ref 0
-              add-watch! *b :change $ fn (current prev)
-                do
-                  reset! *c $ assert-type current Number
-                  , &unit
-              reset! *b 1
-              assert= 1 @*b
-              assert= 1 @*c
-            let
-                watched $ ref 0
-                notifications $ ref 0
-              assert= &unit $ add-watch! watched :change $ fn (current prev) (assert= 1 current) (assert= 0 prev)
-                reset! notifications $ inc @notifications
-                , &unit
-              assert= 1 $ reset! watched 1
-              assert= 1 @notifications
-              assert= &unit $ remove-watch! watched :change
-              assert= 2 $ reset! watched 2
-              assert= 1 @notifications
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io :state) (:open :reflect)
         'test-tag $ %{} 'CodeEntry (:doc |)

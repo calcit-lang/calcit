@@ -6329,16 +6329,6 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
             try
               + 1 2
               fn (_e) 0
-        'bad-add-watch $ %{} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn bad-add-watch (r)
-            hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)
-            add-watch! r :on-change $ fn (curr prev)
-              hint-fn $ Fn Number Number (-> Unit)
-              , &unit
-        'bad-remove-watch $ %{} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn bad-remove-watch (r)
-            hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)
-            remove-watch! r :on-change
         'bad-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-anon-enum ()
             hint-fn $ Fn (-> Unit)
@@ -6461,8 +6451,6 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
     ("app.legacy/bad-aset", "calcit.js/aset"),
     ("app.legacy/bad-core-to-js", "calcit.js/to-js-data"),
     ("app.legacy/bad-try", "Result<T, E>"),
-    ("app.legacy/bad-add-watch", "updater"),
-    ("app.legacy/bad-remove-watch", "updater"),
     ("app.legacy/bad-anon-enum", "defenum"),
     ("app.legacy/bad-loose-struct", "defstruct"),
     ("app.legacy/bad-dyn-struct", "direct constructor syntax"),

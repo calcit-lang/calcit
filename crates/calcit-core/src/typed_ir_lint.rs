@@ -9292,24 +9292,7 @@ fn verify_method_call(
     }
   }
 
-  // 2. Tag-access shorthand (`m.:key`) on `Map<Tag, V>` returns `V | nil`.
-  if arg_tys.is_empty()
-    && let CalcitTypeAnnotation::Map(k_ty, v_ty) = unfolded_recv.as_ref()
-    && ctx.env.is_subtype(&CalcitTypeAnnotation::Tag, k_ty, ctx.ns)
-    && !CORE_STDLIB_INDEX
-      .method_targets
-      .contains_key(&("&core-map-methods".to_owned(), clean_method.to_owned()))
-  {
-    return Some(match v_ty.as_ref() {
-      CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic => v_ty.clone(),
-      _ => Arc::new(CalcitTypeAnnotation::Nullable(
-        v_ty.clone(),
-        crate::calcit::NullableOrigin::Inferred,
-      )),
-    });
-  }
-
-  // 3. Nominal `Struct` / `Enum` attached impls and program `ImplDef`s.
+  // 2. Nominal `Struct` / `Enum` attached impls and program `ImplDef`s.
   if let Some((struct_def, _)) = ctx.env.resolve_struct(&unfolded_recv, ctx.ns)
     && let Some(ret) = try_resolve_nominal_impl_method(
       ctx,

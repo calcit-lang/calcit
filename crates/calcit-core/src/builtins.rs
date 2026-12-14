@@ -27,7 +27,7 @@ use finger_vec::FingerVec;
 pub use lists::MAX_RANGE_LEN;
 pub(crate) use logics::is_identical;
 pub(crate) use math::rem_numbers;
-pub(crate) use refs::{ValueAndListeners, modify_ref, quick_build_atom};
+pub(crate) use refs::{modify_ref, quick_build_atom};
 
 pub type FnType = fn(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr>;
 pub type SyntaxType = fn(expr: &FingerVec<Calcit>, scope: &CalcitScope, file_ns: &str) -> Result<Calcit, CalcitErr>;
@@ -596,8 +596,6 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     // refs
     Ref => refs::new_ref(args),
     AtomDeref => refs::atom_deref(args),
-    AddWatch => refs::add_watch(args),
-    RemoveWatch => refs::remove_watch(args),
     // structs
     NativeLooseStruct => structs::call_loose_struct(args),
     NativeStruct => structs::call_struct(args),

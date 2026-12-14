@@ -2183,6 +2183,10 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.62.0",
       "use static `Tag` literals, `to-tag` (String -> Tag), `defenum` variants, or `EdnValue`",
     )),
+    "add-watch!" | "remove-watch!" => Some((
+      "0.63.0",
+      "use explicit pure updater functions, dispatch/update callbacks, and deterministic state projection instead of ref watchers",
+    )),
     _ => None,
   }
 }

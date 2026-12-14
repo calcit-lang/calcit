@@ -786,9 +786,6 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     NativeJsCallableCheck => {
       Some("JS-FFI callable primitive (move JS callable validation into a `:target :browser`/`:node` typed FFI adapter)")
     }
-    AddWatch | RemoveWatch => {
-      Some("legacy implicit ref-watch callback API (use explicit pure updater functions and deterministic state projection instead)")
-    }
     _ if is_runtime_type_predicate_proc(proc) => Some("runtime reflection or dynamic structure primitive"),
     TypeOf
     | NativeInspectType
@@ -856,10 +853,6 @@ fn is_js_backed_import(import: &CalcitImport) -> bool {
 
 fn forbidden_core_import_message(import: &CalcitImport, file_ns: &str, def_name: &str) -> String {
   match import.def.as_ref() {
-    "add-watch!" | "remove-watch!" => format!(
-      "`{}/{}` is a legacy implicit ref-watch callback API that is incompatible with acyclic Perceus RC and is not allowed in Static Core `{file_ns}/{def_name}`; use explicit pure updater functions and deterministic state projection instead",
-      import.ns, import.def
-    ),
     "%{}" | "?{}" => format!(
       "`{}/{}` is a legacy dynamic struct constructor and is not portable in Static Core `{file_ns}/{def_name}`; define a nominal `defstruct` and use direct constructor syntax (e.g. `Point :x 1`)",
       import.ns, import.def
@@ -2510,28 +2503,6 @@ fn collect_deprecated_legacy_dynamic_in_expr(
   };
 
   match expr {
-    Calcit::Import(import)
-      if import.ns.as_ref() == calcit::CORE_NS && matches!(import.def.as_ref(), "add-watch!" | "remove-watch!") =>
-    {
-      push_warn(
-        out,
-        format!(
-          "`{}/{}` in `{ns}/{def}` is deprecated and incompatible with acyclic Perceus RC; use explicit pure updater functions and deterministic state projection instead",
-          import.ns, import.def
-        ),
-        expr.get_location(),
-      );
-    }
-    Calcit::Proc(proc @ (CalcitProc::AddWatch | CalcitProc::RemoveWatch)) => {
-      push_warn(
-        out,
-        format!(
-          "`{}` in `{ns}/{def}` is deprecated and incompatible with acyclic Perceus RC; use explicit pure updater functions and deterministic state projection instead",
-          proc.as_ref()
-        ),
-        expr.get_location(),
-      );
-    }
     Calcit::List(items) if !items.is_empty() => {
       if matches!(
         items.first(),
@@ -2549,15 +2520,6 @@ fn collect_deprecated_legacy_dynamic_in_expr(
         );
       }
       match items.first() {
-        Some(Calcit::Method(field_name, MethodKind::TagAccess)) => {
-          push_warn(
-            out,
-            format!(
-              "postfix `.:{field_name}` map-key shorthand in `{ns}/{def}` is deprecated; use `(.get m :{field_name})` for explicit `Option<V>` lookup or define a nominal `defstruct`"
-            ),
-            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
-          );
-        }
         Some(Calcit::Proc(
           proc @ (CalcitProc::NativeStructNew
           | CalcitProc::NativeEnumNew
@@ -2621,9 +2583,8 @@ fn collect_deprecated_legacy_dynamic_in_expr(
 
 /// Emit non-breaking deprecation advisories (`W_DEPRECATED_LEGACY_DYNAMIC`) for
 /// legacy dynamic warts that conflict with Static Portable Core and acyclic
-/// Perceus RC: `(:open :cache)`, `add-watch!`/`remove-watch!`, local
-/// non-top-level `defstruct`/`defenum`/`defunion`/`impl-traits`, and postfix
-/// `.:field` map-key shorthand.
+/// Perceus RC: `(:open :cache)` and local non-top-level
+/// `defstruct`/`defenum`/`defunion`/`impl-traits`.
 pub(super) fn check_deprecated_legacy_dynamic_advisories(
   ns: &str,
   def: &str,
@@ -3732,20 +3693,6 @@ mod tests {
         "bad-calcit-js-array",
         "defn bad-calcit-js-array ()\n  hint-fn $ Fn (-> Unit)\n  calcit.js/js-array 1 2\n  , &unit",
         "calcit.js/js-array",
-      ),
-      (
-        "add-watch!",
-        "ns app.static_core_test",
-        "bad-add-watch",
-        "defn bad-add-watch (r)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  add-watch! r :tick $ fn (curr prev)\n    hint-fn $ Fn Number Number (-> Unit)\n    , &unit",
-        "updater",
-      ),
-      (
-        "remove-watch!",
-        "ns app.static_core_test",
-        "bad-remove-watch",
-        "defn bad-remove-watch (r)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  remove-watch! r :tick",
-        "updater",
       ),
       (
         "try",

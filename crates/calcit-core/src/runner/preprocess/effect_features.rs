@@ -86,7 +86,7 @@ impl Effect {
 pub(crate) fn proc_effect(proc: &CalcitProc) -> Option<Effect> {
   use CalcitProc::*;
   match proc {
-    AtomDeref | AddWatch | RemoveWatch => Some(Effect::State),
+    AtomDeref => Some(Effect::State),
     GenerateId | NativeResetGenSymIndex => Some(Effect::State),
     NativeDisplayStack
     | GetEnv
@@ -515,7 +515,7 @@ impl Checker<'_> {
           self.walk(item, scope, near);
         }
       }
-      Some(Calcit::Proc(proc @ (CalcitProc::AtomDeref | CalcitProc::AddWatch | CalcitProc::RemoveWatch))) => {
+      Some(Calcit::Proc(proc @ CalcitProc::AtomDeref)) => {
         let label = proc.to_string();
         self.check_ref_target(items.get(1), &label, scope, near);
         for item in items.iter().skip(2) {

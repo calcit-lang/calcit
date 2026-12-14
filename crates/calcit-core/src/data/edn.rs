@@ -126,9 +126,9 @@ pub fn calcit_to_edn(x: &Calcit) -> Result<Edn, String> {
       MethodKind::InvokeNativeOptional => Ok(Edn::Symbol(format!(".?!{name}").into())),
     },
     AnyRef(r) => Ok(Edn::AnyRef(r.to_owned())),
-    Ref(_p, pair) => {
-      let pair = pair.lock().expect("read ref");
-      Ok(Edn::Atom(Box::new(calcit_to_edn(&pair.0)?)))
+    Ref(_p, cell) => {
+      let value = cell.lock().expect("read ref");
+      Ok(Edn::Atom(Box::new(calcit_to_edn(&value)?)))
     }
     a => Err(format!("not able to generate EDN: {a:?}")), // TODO more types to handle
   }

@@ -482,10 +482,6 @@ pub enum CalcitProc {
   Ref,
   #[strum(serialize = "&atom:deref")]
   AtomDeref,
-  #[strum(serialize = "add-watch!")]
-  AddWatch,
-  #[strum(serialize = "remove-watch!")]
-  RemoveWatch,
   // records
   #[strum(serialize = "?{}")]
   NativeLooseStruct,
@@ -915,29 +911,6 @@ mod tests {
       atom.arg_types.first().map(AsRef::as_ref),
       Some(CalcitTypeAnnotation::TypeVar(name)) if name.as_ref() == "T"
     ));
-
-    let add_watch = CalcitProc::AddWatch.get_type_signature().expect("add-watch signature");
-    assert!(matches!(
-      add_watch.arg_types.as_slice(),
-      [reference, key, callback]
-        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner, _)
-          if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
-          && matches!(key.as_ref(), CalcitTypeAnnotation::Tag)
-          && matches!(callback.as_ref(), CalcitTypeAnnotation::Fn(signature)
-            if matches!(signature.arg_types.as_slice(), [current, previous]
-              if matches!(current.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
-                && matches!(previous.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
-              && matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Unit))
-    ));
-
-    let remove_watch = CalcitProc::RemoveWatch.get_type_signature().expect("remove-watch! signature");
-    assert!(matches!(
-      remove_watch.arg_types.as_slice(),
-      [reference, key]
-        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner, _)
-          if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
-          && matches!(key.as_ref(), CalcitTypeAnnotation::Tag)
-    ));
   }
 
   #[test]
@@ -1024,8 +997,6 @@ mod tests {
       CalcitProc::NativeDisplayStack,
       CalcitProc::NativeResetGenSymIndex,
       CalcitProc::NativeEnumValidate,
-      CalcitProc::AddWatch,
-      CalcitProc::RemoveWatch,
       CalcitProc::WriteFile,
       CalcitProc::Quit,
       CalcitProc::RegisterCalcitBuiltinImpls,

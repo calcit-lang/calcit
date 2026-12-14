@@ -209,8 +209,6 @@ impl CalcitProc {
 
       // refs
       Ref | AtomDeref => Total,
-      AddWatch => Raises("a listener with the same key already exists"),
-      RemoveWatch => Raises("no listener has the key"),
 
       // structs
       NativeStructImpls | NativeStructMatches | NativeStructGetName | NativeStructToMap | NativeStructCount | NativeStructContains => {

@@ -62,7 +62,7 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
           return true;
         };
         // Clone the content and release the lock before recursing, so a nested Ref cannot re-lock it.
-        let current = cell.lock().ok().map(|guard| guard.0.clone());
+        let current = cell.lock().ok().map(|guard| guard.clone());
         current.is_some_and(|inner| value_matches_type_annotation(&inner, item))
       }
       _ => false,

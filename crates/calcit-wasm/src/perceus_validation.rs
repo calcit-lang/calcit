@@ -464,9 +464,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Proc(CalcitProc::Ref) if target == WasmTarget::Wasi => Some(format!(
       "E_WASM_TARGET: {label} uses local mutable `ref`, which is not supported in the WASI microservice profile; pass immutable values across pure functions or use top-level `defref` for module state"
     )),
-    Calcit::Proc(proc @ (CalcitProc::AddWatch | CalcitProc::RemoveWatch)) if target == WasmTarget::Wasi => Some(format!(
-      "E_WASM_TARGET: {label}: unsupported proc in WASM: {proc}; WASI state does not support runtime ref watchers"
-    )),
     Calcit::Proc(CalcitProc::RegisterCalcitBuiltinImpls) => Some(format!(
       "E_WASM_TARGET: {label}: runtime builtin impl registration must be eliminated before WASM codegen"
     )),

@@ -24,6 +24,19 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 待发布（0.63.0）
+
+本版本物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的两项遗留动态特性：
+
+- **移除 `add-watch!` 与 `remove-watch!`**（预处理直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移方式）：
+  - `Ref` 不再持有隐式 watcher 回调表；`reset!` / `swap!` 仅更新引用值本身，与无环 Perceus RC 内存模型保持一致。
+  - **迁移方式**：将隐式 watcher 改写为显式状态更新/分派函数（例如 `dispatch!` 或 `update-store!`），在调用 `reset!` / `swap!` 后显式调用纯投影或更新回调，然后运行 `calcit <snapshot> --check-only --all-defs` 与 `calcit <snapshot> test --require-match` 验证。
+- **移除 Map / 动态接收者上的后缀 `.:field` 键访问简写**（预处理直接报 `E_REMOVED_TAG_ACCESS` 并提示迁移方式）：
+  - 名义 `defstruct` 字段读取（`ev.:field` / `(:field ev)`）与 `defexternal` 外部对象属性读取保持不变；仅移除在普通 `Map` 或未定型动态值上使用 `m.:field` 返回 `V | nil` 的隐式简写。
+  - **迁移方式**：
+    - 对 `Map` 改用显式返回 `Option<V>` 的 `(.get m :field)`（或 `get m :field`），再通过 `match` / `if-let` / `.unwrap-or` 处理缺失值；
+    - 对固定字段集合的业务数据，定义名义 `defstruct` 后继续使用 `(:field value)` 或 `value.:field`。
+
 ## 0.62.0 正式版：Typed Core JS、Perceus WASM/WASI 唯一后端与静态核心健全性收口
 
 升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.62.0`（npm 正式渠道 `latest`）。`0.62.0` 正式版汇总并稳定了 `0.62.0-alpha.*` 与 `0.62.0-rc.*` 周期的全部核心变更，并补充了最终的类型系统与 Perceus IR 清理：
