@@ -60,6 +60,22 @@
           :code $ quote $ defunion Json String Number Bool (List Json) (Map String Json)
           :examples $ []
           :schema $ quote UnionDef
+          :tests $ [] $ %{} 'TestEntry (:name |recursive-union-decode-roundtrip)
+            :code $ quote $ let
+                nested $ {}
+                  |items $ [] 1 |two true ({} (|k |v))
+                  |meta $ {} (|depth 2) (|ok false)
+                decoded $ decode-map-as nested Json
+                try-ok $ try-decode-map-as nested Json
+                edn-ok $ try-parse-cirru-edn-as "|{} (|a 1) (|b ([] true |c ({} (|d 2))))" Json
+                try-bad $ try-decode-map-as ({} (:not-string-key 1)) Json
+                edn-bad $ try-parse-cirru-edn-as "|[] :unexpected-tag" Json
+              assert= 10 $ json-size decoded
+              assert= true $ .ok? try-ok
+              assert= true $ .ok? edn-ok
+              assert= true $ .err? try-bad
+              assert= true $ .err? edn-bad
+            :tags $ #{} :unit
         'Label $ %{} 'CodeEntry (:doc "|Every member of Label is also a member of Geo.")
           :code $ quote $ defunion Label String Point
           :examples $ []

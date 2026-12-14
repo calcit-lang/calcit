@@ -2070,11 +2070,25 @@ impl<'a> CoreLintEnv<'a> {
           .iter()
           .any(|m| self.is_subtype_with_assumptions(actual, m, current_ns, assumed_unions));
       }
-      (Some((_, u1_members)), None) => {
-        return !u1_members.is_empty()
+      (Some((u1_key, u1_members)), None) => {
+        // Recursive unions can cycle back to the same `(union, non-union)` pair
+        // through wrappers such as `Nullable(OtherRecursiveUnion)` (e.g.
+        // `SceneStateNode <: JsNullish<StateValue>` where `StateValue` contains
+        // `Map<K, JsNullish<StateValue>>`). Guard coinductively just like
+        // union-to-union subtyping.
+        let pair = (
+          u1_key,
+          format!("ty:{}", self.structural_type_identity_key(&unfolded_expected, current_ns)),
+        );
+        if !assumed_unions.insert(pair.clone()) {
+          return true;
+        }
+        let ok = !u1_members.is_empty()
           && u1_members
             .iter()
             .all(|m| self.is_subtype_with_assumptions(m, expected, current_ns, assumed_unions));
+        assumed_unions.remove(&pair);
+        return ok;
       }
       (None, None) => {}
     }
@@ -14846,6 +14860,92 @@ mod tests {
     assert_eq!(
       out.get(&("&core-demo-methods".to_owned(), "local".to_owned())),
       Some(&(Arc::from(CORE_NS), Arc::from("bar")))
+    );
+  }
+
+  #[test]
+  fn recursive_union_subtype_of_nullable_recursive_union_terminates() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rec_union/pass-valid) (:mode :js) (:reload-fn 'demo.rec_union/pass-valid) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rec_union
+    %{} 'FileEntry
+      :defs $ {}
+        'StateKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateKey Tag String Number
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateValue Bool Number String Tag (List (JsNullish StateValue)) (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype StateMap (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote (Map StateKey (JsNullish StateValue))
+        'SceneStateAtom $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion SceneStateAtom Tag Number
+          :examples $ []
+          :schema $ quote UnionDef
+        'SceneStateNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion SceneStateNode Tag Number Bool (List SceneStateAtom) (Map Tag SceneStateNode)
+          :examples $ []
+          :schema $ quote UnionDef
+        'BadSceneNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadSceneNode Tag Number Buffer (Map Tag BadSceneNode)
+          :examples $ []
+          :schema $ quote UnionDef
+        'accept-state-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-state-map (m) (.len m)
+          :examples $ []
+          :schema $ quote $ Fn StateMap (-> Number)
+        'pass-valid $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pass-valid (m) (accept-state-map m)
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag SceneStateNode) (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rec_union
+"#;
+    let lowered = compile_and_lower_snapshot(
+      snapshot,
+      "demo.rec_union",
+      &[
+        "StateKey",
+        "StateValue",
+        "StateMap",
+        "SceneStateAtom",
+        "SceneStateNode",
+        "BadSceneNode",
+        "accept-state-map",
+        "pass-valid",
+      ],
+    );
+    let (_report, js_errs) = lint_typed_program_for_js(&lowered);
+    assert!(
+      js_errs.is_empty(),
+      "recursive union subtype of JsNullish<OtherRecursiveUnion> must pass JS Core Lint without stack overflow, got: {js_errs:#?}"
+    );
+
+    let env = CoreLintEnv::build(&lowered);
+    let scene_node = CalcitTypeAnnotation::TypeRef(Arc::from("demo.rec_union/SceneStateNode"), Arc::new(vec![]));
+    let bad_node = CalcitTypeAnnotation::TypeRef(Arc::from("demo.rec_union/BadSceneNode"), Arc::new(vec![]));
+    let nullable_state_value = CalcitTypeAnnotation::Nullable(
+      Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("demo.rec_union/StateValue"),
+        Arc::new(vec![]),
+      )),
+      crate::calcit::NullableOrigin::JsHost,
+    );
+    assert!(
+      env.is_subtype(&scene_node, &nullable_state_value, "demo.rec_union"),
+      "SceneStateNode should be a subtype of JsNullish<StateValue>"
+    );
+    assert!(
+      !env.is_subtype(&bad_node, &nullable_state_value, "demo.rec_union"),
+      "BadSceneNode (with Buffer member) must be rejected as a subtype of JsNullish<StateValue>"
     );
   }
 }
