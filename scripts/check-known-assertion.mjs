@@ -873,7 +873,7 @@ try {
         {
           label: "shortcut-cannot-specialize-caller", diagnostic: /E_FN_RETURN_UNPROVEN/,
           schema: "quote $ Fn T (-> $ Option T) (:generics T)",
-          source: "defn producer (value)\n  foldr-shortcut ([] value) (Option :none) (Option :none) $ fn (_acc item)\n    hint-fn $ {} (:args $ [] (:: 'Option 'T) 'T) (:return 'AnyEnum)\n    :: true $ Option :some 1",
+          source: "defn producer (value)\n  foldr-shortcut ([] value) (Option :none) (Option :none) $ fn (_acc item)\n    hint-fn $ {} (:args $ [] (:: 'Option 'T) 'T) (:return 'Dynamic)\n    :: true $ Option :some 1",
         },
         {
           label: "bound-missing-impl", diagnostic: /E_GENERIC_WHERE_BOUND_MISMATCH/, schema: plainUnit, returnProof: false,
@@ -3432,7 +3432,7 @@ try {
       const enumKeyTarget = "calcit.assert-evidence/enum-key";
       const enumKeyCode = ["defn", "enum-key", ["value", "key"], [".contains?", "value", "key"]];
       const enumKeySchema = ["::", "'Fn", ["{}", [":generics", ["[]", "'K"]],
-        [":args", ["[]", "'AnyEnum", "'K"]], [":return", "'Bool"], [":open", ":reflect"]]];
+        [":args", ["[]", ["::", "'Option", "'Number"], "'K"]], [":return", "'Bool"]]];
       const enumKeyCases = [
         ["zero", "0", true], ["negative-zero", "-0", true], ["fraction", "1.5", true],
         ["nil", "nil", false], ["false", "false", false], ["true", "true", false],
@@ -3623,8 +3623,8 @@ try {
         "assert-type (Option :some 3) (:: 'Result 'Number 'String)",
       ];
       const detailed = new Map([
-        ["assert-type (to-pairs (&{} :a 1)) (:: 'Set 'AnyEnum)",
-          ["expected `set<:enum>`", "got `set<tuple<:tag, :number>>`"]],
+        ["assert-type (to-pairs (&{} :a 1)) (:: 'Set (:: 'Option 'Number))",
+          ["expected `set<'Option<:number>>`", "got `set<tuple<:tag, :number>>`"]],
         ["assert-type (.map (Option :some 3) $ fn (x) ([] x)) (:: 'Option (:: 'List 'String))",
           ["expected `'Option<list<:string>>`", "got `'calcit.core/Option<list<:number>>`"]],
         ["assert-type (.map (Result :ok 3) $ fn (x) ([] x)) (:: 'Result (:: 'List 'String) 'String)",

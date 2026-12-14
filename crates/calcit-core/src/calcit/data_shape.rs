@@ -815,7 +815,6 @@ impl GraphBuilder {
       CalcitTypeAnnotation::Dynamic if self.allow_dynamic => Ok(self.push(DataShapeNode::Dynamic)),
       CalcitTypeAnnotation::Dynamic => Err(unsupported_type("Dynamic is forbidden in a closed data shape")),
       CalcitTypeAnnotation::TypeVar(name) => Err(unsupported_type(&format!("generic variable '{name} is not bound"))),
-      CalcitTypeAnnotation::AnonymousEnum => Err(unsupported_type("anonymous enum has no declared enum schema")),
       CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => Err(unsupported_type("function values are not closed data")),
       CalcitTypeAnnotation::Method => Err(unsupported_type("method selectors are not closed data")),
       CalcitTypeAnnotation::Macro(_) | CalcitTypeAnnotation::Syntax(_) => {

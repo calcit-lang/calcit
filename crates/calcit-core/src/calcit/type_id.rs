@@ -75,7 +75,7 @@ pub fn canonical_type_hash(type_key: &str) -> u64 {
 /// monomorphic Calcit type annotation.
 ///
 /// Rejects open or non-monomorphic types (`Dynamic`, `TypeVar`, `DynFn`, `AnyFn`,
-/// `AnyStruct`, `AnyEnum`, `AnonymousEnum`, unresolved `TypeSlot`, bare non-external
+/// `AnyStruct`, unresolved `TypeSlot`, bare non-external
 /// `Trait`/`TraitSet`, `Never` including `List Never` / `Option Never`, etc.)
 /// with `E_ANY_OPEN_TYPE`.
 pub fn canonical_type_key(ty: &CalcitTypeAnnotation, default_ns: Option<&str>) -> Result<String, CanonicalTypeIdError> {
@@ -445,9 +445,6 @@ fn canonical_type_key_inner(
     CalcitTypeAnnotation::DynFn => Err(CanonicalTypeIdError::open_type(
       "`DynFn` / unannotated `Fn` signature is open and cannot be boxed into or downcast from `Any`; annotate concrete parameter and return types",
     )),
-    CalcitTypeAnnotation::AnonymousEnum => Err(CanonicalTypeIdError::open_type(
-      "anonymous `Enum` is an open type and cannot be boxed into or downcast from `Any`; declare a named `defenum`",
-    )),
     CalcitTypeAnnotation::Never => Err(CanonicalTypeIdError::open_type(
       "`Never` (such as an empty list `[]` or unannotated `None`) has no concrete element type and cannot be boxed into or downcast from `Any`; annotate it explicitly",
     )),
@@ -555,7 +552,6 @@ mod tests {
       CalcitTypeAnnotation::Dynamic,
       CalcitTypeAnnotation::TypeVar(Arc::from("T")),
       CalcitTypeAnnotation::DynFn,
-      CalcitTypeAnnotation::AnonymousEnum,
       CalcitTypeAnnotation::Never,
       CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)),
       CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)),

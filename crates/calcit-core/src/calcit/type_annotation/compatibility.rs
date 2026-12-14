@@ -187,7 +187,7 @@ impl CalcitTypeAnnotation {
     if matches!(self, Self::StructValue(_) | Self::Struct(_, _)) {
       return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
     }
-    if matches!(self, Self::AnonymousEnum | Self::EnumValue(_) | Self::Enum(_, _)) {
+    if matches!(self, Self::EnumValue(_) | Self::Enum(_, _)) {
       return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsIndex"];
     }
     match self.core_impl_list_symbol() {
@@ -852,8 +852,6 @@ impl CalcitTypeAnnotation {
       {
         true
       }
-      // AnonymousEnum matches any other AnonymousEnum
-      (Self::AnonymousEnum, Self::AnonymousEnum) => true,
       // Function type matching: DynFn accepts non-`:pass` functions and satisfies concrete signatures;
       // a `:pass` callback cannot escape into an erased `AnyFn` (`DynFn`) contract (#2841).
       (Self::Fn(actual), Self::DynFn) => !actual.is_pass_callback(),
@@ -882,26 +880,10 @@ impl CalcitTypeAnnotation {
       (Self::EnumValue(a), Self::Enum(b, _)) | (Self::Enum(b, _), Self::EnumValue(a)) => {
         Self::enum_nominal_match(a, b).unwrap_or_else(|| a.name() == b.name())
       }
-      (Self::EnumValue(_), Self::Custom(expected))
-        if Self::custom_keyword_matches(expected, "tuple") || Self::custom_keyword_matches(expected, "enum") =>
-      {
-        true
-      }
-      (Self::EnumValue(_), Self::AnonymousEnum) | (Self::AnonymousEnum, Self::EnumValue(_)) => true,
-      // Enum values use a tagged runtime representation, so a concrete named
-      // enum is safe wherever a builtin proc accepts a dynamic enum. Keep the
-      // relation directional: a dynamic enum cannot satisfy a named enum.
-      (Self::Enum(_, _), Self::AnonymousEnum) => true,
-      (type_ref @ Self::TypeRef(_, _), Self::AnonymousEnum) if type_ref.resolve_to_enum().is_some() => true,
       (type_ref @ Self::TypeRef(_, _), Self::Custom(expected)) | (Self::Custom(expected), type_ref @ Self::TypeRef(_, _))
         if Self::custom_keyword_matches(expected, "record") || Self::custom_keyword_matches(expected, "struct") =>
       {
         type_ref.resolve_to_struct().is_some()
-      }
-      (type_ref @ Self::TypeRef(_, _), Self::Custom(expected)) | (Self::Custom(expected), type_ref @ Self::TypeRef(_, _))
-        if Self::custom_keyword_matches(expected, "tuple") || Self::custom_keyword_matches(expected, "enum") =>
-      {
-        type_ref.resolve_to_enum().is_some()
       }
       // TypeRef schema resolution: when a TypeRef doesn't match any concrete type above,
       // try to resolve it as a type alias by looking up the definition's schema.
@@ -1130,15 +1112,6 @@ impl CalcitTypeAnnotation {
       {
         NeedsBoundary(Boundary::UnresolvedNominalIdentity)
       }
-      (Self::AnonymousEnum, expected)
-        if matches!(expected, Self::Enum(_, _) | Self::EnumValue(_) | Self::TypeRef(_, _)) && expected.resolve_to_enum().is_some() =>
-      {
-        NeedsBoundary(Boundary::UnresolvedNominalIdentity)
-      }
-      (Self::Enum(_, _) | Self::EnumValue(_) | Self::AnonymousEnum, Self::AnonymousEnum) => Proven,
-      // A schema alias may itself denote Enum. Only resolved nominal enum
-      // references use this shortcut; aliases continue through normal expansion.
-      (actual @ Self::TypeRef(_, _), Self::AnonymousEnum) if actual.resolve_to_enum().is_some() => Proven,
       (Self::Struct(_, _) | Self::StructValue(_), Self::Custom(expected))
         if Self::custom_keyword_matches(expected, "struct") || Self::custom_keyword_matches(expected, "record") =>
       {

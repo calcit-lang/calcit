@@ -117,7 +117,7 @@ fn short_name(reference: &str) -> Arc<str> {
 fn mentions_dynamic(annotation: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
   match annotation {
-    T::Dynamic | T::DynFn | T::AnonymousEnum | T::Custom(_) | T::JsObject => true,
+    T::Dynamic | T::DynFn | T::Custom(_) | T::JsObject => true,
     T::List(inner) | T::Set(inner) | T::Ref(inner, _) | T::Nullable(inner, _) | T::Variadic(inner) => mentions_dynamic(inner),
     T::Map(key, value) => mentions_dynamic(key) || mentions_dynamic(value),
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) | T::Tuple(args) => args.iter().any(|arg| mentions_dynamic(arg)),

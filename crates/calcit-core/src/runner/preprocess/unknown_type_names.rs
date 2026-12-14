@@ -48,7 +48,6 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
   "Impl",
   "AnyFn",
   "AnyStruct",
-  "AnyEnum",
 ];
 
 /// A type reference that resolves to no definition.

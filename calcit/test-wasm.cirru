@@ -176,9 +176,10 @@
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
         'enum-index-helper $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn enum-index-helper (value key) (.contains? value key)
+          :code $ quote $ defn enum-index-helper (value key) (contains? value key)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum K (-> Bool) (:generics K) (:open :reflect)
+          :schema $ quote $ Fn T K (-> Bool) (:generics T K)
+            :where $ T Contains
         'factorial $ %{} 'CodeEntry (:doc "|Factorial — recursive")
           :code $ quote $ defwasm-export factorial (n)
             if (&< n 2) 1 $ &* n $ factorial (&- n 1)
@@ -246,7 +247,8 @@
                   if (= index 1) (raise |recur-key-error) (- index 1)
               contains? value 0
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Number (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:features :io)
+            :where $ T Contains
         'recur-enum-receiver-failure? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn recur-enum-receiver-failure? (value index)
             if (> index 0)
@@ -256,7 +258,8 @@
                 do (println |recur-key) (- index 1)
               contains? value 0
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Number (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:features :io)
+            :where $ T Contains
         'recursive-bool-number-kind $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn recursive-bool-number-kind (remaining value extra)
             if (<= remaining 0)

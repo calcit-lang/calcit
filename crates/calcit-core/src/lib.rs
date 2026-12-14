@@ -219,7 +219,6 @@ mod core_snapshot_tests {
         | CalcitTypeAnnotation::Tag
         | CalcitTypeAnnotation::Buffer
         | CalcitTypeAnnotation::CirruQuote
-        | CalcitTypeAnnotation::AnonymousEnum
         | CalcitTypeAnnotation::Custom(_) => Some(format!("{t:?}")),
         CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => Some("List".to_owned()),
         CalcitTypeAnnotation::Map(..) => Some("Map".to_owned()),

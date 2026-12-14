@@ -103,7 +103,7 @@
             assert= ([] n) (&enum:params acc)
             :: :next $ &+ n 1
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Number (-> AnyEnum) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |named-fold)
             :code $ quote $ do
               foldl ([] 0 1) (:: :initial 0) advance
@@ -223,7 +223,7 @@
           :code $ quote $ defn choose (named?)
             if named? (Some 1) (:: :some 1)
           :examples $ []
-          :schema $ quote $ Fn Bool (-> AnyEnum) (:open :reflect)
+          :schema $ quote $ Fn Bool (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |same-shape-different-definitions)
             :code $ quote $ do
               assert= true $ same-definition? (choose true) None
@@ -721,7 +721,7 @@
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum
+          :schema $ quote $ Fn Dynamic
             -> $ List Dynamic
             :open :reflect
           :tests $ []
@@ -779,7 +779,7 @@
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |anonymous-parameters)
             :code $ quote $ do
               assert= ([])
@@ -869,7 +869,7 @@
               recur (:: false 1) false
               &type-of $ &enum:nth e 0
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Bool (-> Tag) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Bool (-> Tag) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |named-loop-keeps-rebound-type)
             :code $ quote $ assert= ([] :tag :bool)
               []
@@ -890,7 +890,7 @@
           :code $ quote $ defn rest-head-kind (e & xs)
             &type-of $ &enum:nth e 0
           :examples $ []
-          :schema $ quote $ Fn AnyEnum (& Number) (-> Tag) (:open :reflect)
+          :schema $ quote $ Fn Dynamic (& Number) (-> Tag) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |nominal-with-rest)
             :code $ quote $ assert= :tag
               rest-head-kind (Pair :pair true false) 1 2
@@ -905,7 +905,7 @@
           :code $ quote $ defn same-definition? (a b)
             = (enum-definition a) (enum-definition b)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum AnyEnum (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |distinct-origins)
               :code $ quote $ assert= false
@@ -942,7 +942,7 @@
           :code $ quote $ defn same-head? (a b)
             &= (&enum:nth a 0) (&enum:nth b 0)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum AnyEnum (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |nominal-arguments)
             :code $ quote $ do
               assert= true $ same-head? (Pair :pair true false) (Pair :pair false true)
@@ -970,13 +970,13 @@
               recur (:: false 1) false
               , e
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |nominal-to-boolean-head)
               :code $ quote $ assert= false (returns-tag-after-swap?)
             %{} 'TestEntry (:name |reflects-rebound-head-inside-loop)
               :code $ quote $ assert= :bool
-                (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (&type-of (&enum:nth e 0))))
+                (fn (e step?) (hint-fn (Fn Dynamic Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (&type-of (&enum:nth e 0))))
                   Pair :pair true false
                   , true
         'switch-list $ %{} 'CodeEntry (:doc |)
@@ -1060,7 +1060,7 @@
               recur (:: :next 1) false
               &= ([] 0) (&enum:params e)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum Bool (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Bool (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |same-loop-payload)
             :code $ quote $ assert= ([] true false)
               []

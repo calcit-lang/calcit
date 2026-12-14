@@ -1040,10 +1040,9 @@ fn strict_family_bounds_admit_named_members_only() {
     injection::inject_platform_apis();
     run_check_only(&load_fixture_entries(fixture)).expect("named enums and structs satisfy family bounds");
     for (entry, family) in [
-      ("dynamic", "AnyEnum"),
-      ("family", "AnyEnum"),
-      ("number", "AnyEnum"),
-      ("struct-for-enum", "AnyEnum"),
+      ("dynamic", "AnyStruct"),
+      ("family", "AnyStruct"),
+      ("number", "AnyStruct"),
       ("enum-for-struct", "AnyStruct"),
     ] {
       let entries = load_fixture_entries_with_entry(fixture, Some(entry));
@@ -1632,9 +1631,10 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
       }
     }
 
-    // Bare family `AnyStruct` value-style aliases are rejected just like `AnyEnum` (#2762),
+    // Bare family `AnyStruct` value-style aliases are rejected (#2762),
     // while nominal struct re-exports (`def PointAlias Point`) continue to pass.
-    for (family_name, should_pass) in [("AnyStruct", false), ("AnyEnum", false)] {
+    {
+      let family_name = "AnyStruct";
       let snippet = "defstruct Wrapper (:value Number)\n\ndef Old $ Wrapper :value 1\n\ndefn consume (x) 1\n\ndefn main! () (consume $ Wrapper :value 1)\n\ndefn reload! () &unit";
       let mut snapshot = snapshot::Snapshot::default();
       builtins::effects::init_effects_states();
@@ -1650,11 +1650,9 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
       let _strict = StrictTypesReset::enabled();
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let result = runner::preprocess::ensure_ns_def_compiled("app.main", "consume", &warnings, &CallStackList::default());
-      if !should_pass {
-        let err = result.expect_err(&format!("value-style {family_name} alias must be rejected"));
-        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
-        assert!(err.msg.contains(family_name), "{err:?}");
-      }
+      let err = result.expect_err(&format!("value-style {family_name} alias must be rejected"));
+      assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+      assert!(err.msg.contains(family_name), "{err:?}");
     }
 
     let nominal_reexport_snippet = "defstruct Point (:x Number) (:y Number)\n\ndef PointAlias Point\n\ndefn read-x (p) 1\n\ndefn main! () (read-x $ Point :x 1 :y 2)\n\ndefn reload! () &unit";

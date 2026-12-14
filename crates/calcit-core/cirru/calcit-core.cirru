@@ -925,27 +925,25 @@
             %{} 'TestEntry (:name |count-has-one-dispatch-origin)
               :code $ quote $ let
                   count-of $ fn (v)
-                    hint-fn $ Fn AnyEnum $ -> Number
+                    hint-fn $ Fn T (-> Number) (:generics T) (:where (T Countable))
                     .count v
-                assert= 3 $ count-of $ :: :point 1 2
                 assert= 2 $ count-of $ Some 1
                 assert= 1 $ count-of None
               :tags $ #{} :unit
             %{} 'TestEntry (:name |contains-has-one-dispatch-origin)
               :code $ quote $ let
                   has-index? $ fn (v i)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     .contains? v i
-                  point $ :: :point 1 2
-                assert= true $ has-index? point 2
-                assert= false $ has-index? point 3
-                assert= false $ has-index? point -1
                 assert= true $ has-index? (Some 1) 1
+                assert= false $ has-index? (Some 1) 2
+                assert= false $ has-index? (Some 1) -1
+                assert= true $ has-index? None 0
               :tags $ #{} :unit
             %{} 'TestEntry (:name |contains-preserves-number-range)
               :code $ quote $ let
                   has-index? $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     .contains? value index
                   present $ Some 1
                   absent None
@@ -965,7 +963,7 @@
             %{} 'TestEntry (:name |contains-specializes-generic-number-keys)
               :code $ quote $ let
                   has-index? $ fn (value key)
-                    hint-fn $ Fn AnyEnum K (-> Bool) (:generics K)
+                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
                     .contains? value key
                   present $ Some 1
                 assert= true $ has-index? present 0
@@ -978,7 +976,7 @@
           :code $ quote $ def &core-enum-methods
             &impl::new :&core-enum-methods (:: :nth nth) (:: :get get) (:: :assoc &enum:assoc) (:: :first first) (:: :last last)
               :: :empty? $ defn &enum:empty?-impl (x)
-                hint-fn $ Fn Enum $ -> Bool
+                hint-fn $ Fn T (-> Bool) (:generics T)
                 &= 0 $ &enum:count x
           :examples $ []
           :schema $ quote Impl
@@ -1806,20 +1804,21 @@
         '&enum:assoc $ %{} 'CodeEntry (:doc "|Associate a payload position on an enum value.")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum Number Dynamic (-> Enum) (:open :reflect)
+          :schema $ quote $ Fn T Number Dynamic (-> T) (:generics T) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:count $ %{} 'CodeEntry
           :doc "|Count tag and payload positions in an enum value."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum (-> Number)
+          :schema $ quote $ Fn T (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
         '&enum:definition $ %{} 'CodeEntry
           :doc "|Return `Option :some EnumDef` for a nominal enum value and `Option :none` for an anonymous enum."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum
+          :schema $ quote $ Fn T
             -> $ Option EnumDef
+            :generics T
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |nominal-definition-evidence)
             :code $ quote $ let
@@ -1832,25 +1831,26 @@
           :doc "|Return implementations attached to an enum value."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum
+          :schema $ quote $ Fn T
             -> $ List Impl
+            :generics T
           :tags $ #{} :builtin :internal
         '&enum:nth $ %{} 'CodeEntry
           :doc "|Read a tag or payload position from an enum value."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum Number (-> Dynamic) (:open :reflect)
+          :schema $ quote $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:params $ %{} 'CodeEntry (:doc "|Return enum payload parameters as a list.")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum (-> List) (:open :reflect)
+          :schema $ quote $ Fn Dynamic (-> List) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:validate $ %{} 'CodeEntry
           :doc "|Validate an enum value against its definition.\nReturns &unit when validation succeeds; raises an error otherwise."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum Tag (-> Unit)
+          :schema $ quote $ Fn Dynamic Tag (-> Unit)
           :tags $ #{} :builtin :dynamic :internal
         '&exclude $ %{} 'CodeEntry
           :doc "|internal function for excluding from set\nSyntax: (&exclude set element)\nParams: set (set), element (any)\nReturns: set\nReturns new set with element excluded"
@@ -2986,7 +2986,7 @@
         '&list:find-last $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:find-last (xs f)
             foldr-shortcut xs None None $ fn (_acc x)
-              hint-fn $ Fn (Option T) T $ -> Enum
+              hint-fn $ Fn (Option T) T $ -> Dynamic
               if (f x)
                 :: true $ Some x
                 :: false None
@@ -5228,13 +5228,13 @@
             quote $ assert= (:: :point 1 2) (: :point 1 2)
             quote $ assert= (:: :name |calcit) (: |name |calcit)
           :schema $ quote $ Macro Syntax (& Syntax)
-            -> $ Expr Enum
+            -> $ Expr Dynamic
           :tags $ #{} :macro
         ':: $ %{} 'CodeEntry
           :doc "|Construct an anonymous enum value. The implicit enum definition is `_`."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Enum) (:open :intrinsic)
+          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :dynamic :internal
         '< $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn < (x & ys)
@@ -5463,7 +5463,7 @@
         'ContainsIndex $ %{} 'CodeEntry
           :doc "|Enum 位置存在性 trait：索引必须是非负有限整数；与旧 Contains 的宽松范围判断不同。"
           :code $ quote $ deftrait ContainsIndex
-            .contains-index? $ Fn Enum Number $ -> Bool
+            .contains-index? $ Fn Self Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'ControlFlow $ %{} 'CodeEntry
@@ -5524,7 +5524,7 @@
             %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
               :code $ quote $ let
                   replace $ fn (value flag)
-                    hint-fn $ Fn AnyEnum Bool (-> Dynamic) (:open :reflect)
+                    hint-fn $ Fn Data Bool (-> Dynamic) (:open :reflect)
                     &enum:nth (&enum:assoc value 1 flag) 1
                   open-key $ replace (Data :other 1) false
                   closed-key $ replace (Data :bool false) true
@@ -5539,10 +5539,10 @@
             %{} 'TestEntry (:name |retag-preserves-field-type)
               :code $ quote $ let
                   field $ fn (value i)
-                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    hint-fn $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
                     &enum:nth value i
                   renamed? $ fn (value)
-                    hint-fn $ Fn AnyEnum (-> Bool) (:open :reflect)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
                     match value
                       (:renamed _) true
                       _ false
@@ -5557,7 +5557,7 @@
             %{} 'TestEntry (:name |boxed-bool-enum-updates)
               :code $ quote $ let
                   field $ fn (v i)
-                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    hint-fn $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
                     &enum:nth v i
                   verify $ fn (v)
                     hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
@@ -6183,7 +6183,7 @@
             :some T $ List T
             :none
           :examples $ []
-          :schema $ quote Enum
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'MapDestruct $ %{} 'CodeEntry
           :doc "|Nominal result of destruct-map: none, or a key, value, and remaining map."
@@ -6191,7 +6191,7 @@
             :some K V $ Map K V
             :none
           :examples $ []
-          :schema $ quote Enum
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'MapEntry $ %{} 'CodeEntry
           :doc "|保留键和值各自类型的具名 Map 条目，可用于排序和索引映射；不改变旧的 &map:to-list 返回值。"
@@ -6463,7 +6463,7 @@
             :some T $ Set T
             :none
           :examples $ []
-          :schema $ quote Enum
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'Show $ %{} 'CodeEntry
           :doc "|Core trait: Show. User-facing presentation is opt-in; implement it explicitly with defimpl."
@@ -6498,7 +6498,7 @@
           :doc "|Nominal result of destruct-str: none, or the first character with the remaining string."
           :code $ quote $ defenum StringDestruct (:some String String) (:none)
           :examples $ []
-          :schema $ quote Enum
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'ToString $ %{} 'CodeEntry
           :doc "|标量转文本的类型契约；与 Show 的用户展示、Debug 的诊断表示不同。仅有明确实现的值支持 .to-string。"
@@ -7966,11 +7966,11 @@
         'contains-index? $ %{} 'CodeEntry
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)
-            hint-fn $ Fn Enum Number $ -> Bool
+            hint-fn $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
             and (integer? index) (&>= index 0)
               &< index $ &enum:count value
           :examples $ []
-          :schema $ quote $ Fn Enum Number (-> Bool)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T ContainsIndex))
           :tests $ [] $ %{} 'TestEntry
             :name |checks-enum-position-and-legacy-fractional-boundary
             :code $ quote $ do
@@ -8199,7 +8199,7 @@
               :code $ quote $ let
                   value $ Some 1
                   has-index $ fn (value key)
-                    hint-fn $ Fn AnyEnum K (-> Bool) (:generics K)
+                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
                     .contains? value key
                 assert=
                   [] true true true true false false false false false
@@ -8226,56 +8226,56 @@
             %{} 'TestEntry (:name |public-enum-some-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (Some 1) 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (Some 1) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-fraction)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (Some 1) 1.5
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-end)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= false $ has-index (Some 1) 2
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-negative)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= false $ has-index (Some 1) -1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= true $ has-index None 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= false $ has-index None 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-generic-index-keeps-number-evidence)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum K (-> Bool) (:generics K)
+                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
                     contains? value index
                   value $ Some 1
                 assert= ([] true false false false false)
@@ -8287,7 +8287,7 @@
             %{} 'TestEntry (:name |public-enum-evaluates-receiver-then-key-once)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains?
                       do (println |contains-receiver) value
                       do (println |contains-key) index
@@ -8297,14 +8297,14 @@
             %{} 'TestEntry (:name |public-enum-if-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn AnyEnum Number Bool $ -> Bool
+                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
                     contains? (if flag value value) index
                 assert= true $ has-index (Some 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-let-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn AnyEnum Number Bool $ -> Bool
+                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
                     contains?
                       let
                           copied value
@@ -8315,7 +8315,7 @@
             %{} 'TestEntry (:name |public-enum-shadow-does-not-leak)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn AnyEnum Number Bool $ -> Bool
+                    hint-fn $ Fn (Option Number) Number Bool $ -> Bool
                     do
                       assert= false $ contains?
                         let
@@ -8328,7 +8328,7 @@
             %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    hint-fn $ Fn (Option Number) Number $ -> Bool
                     contains? value index
                 assert= ([] true false true)
                   []
@@ -10161,8 +10161,9 @@
             quote $ assert= (Some Option)
               enum-definition $ Some 1
             quote $ assert= None $ enum-definition (:: :plain 1)
-          :schema $ quote $ Fn Enum
+          :schema $ quote $ Fn T
             -> $ Option EnumDef
+            :generics T
           :tests $ []
             %{} 'TestEntry (:name |distinct-definition-names)
               :code $ quote $ let
@@ -10212,7 +10213,7 @@
             quote $ assert= true $ enum? (:: :ok 1)
             quote $ assert= false $ enum?
               {} $ :ok 1
-          :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Enum)
+          :schema $ quote $ Fn T (-> Bool) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
           :tests $ []
             %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
@@ -11028,7 +11029,7 @@
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn (List T) U U
-            Fn U T (-> Enum) (:features :pass)
+            Fn U T (-> Dynamic) (:features :pass)
             -> Dynamic
             :generics T U
             :open :intrinsic
@@ -17581,7 +17582,7 @@
         '&core-contains-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-enum-impl
             &impl::new :&core-contains-enum-impl $ :: :contains? $ fn (x k)
-              hint-fn $ Fn Enum K (-> Bool) (:generics K)
+              hint-fn $ Fn T K (-> Bool) (:generics T K)
               if (number? k)
                 if (&>= k 0)
                   &< k $ &enum:count x

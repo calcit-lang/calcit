@@ -41,7 +41,6 @@ impl Hash for CalcitTypeAnnotation {
         "enum-value".hash(state);
         enum_def.name().hash(state);
       }
-      Self::AnonymousEnum => "dyntuple".hash(state),
       Self::DynFn => "dynfn".hash(state),
       Self::Method => "method".hash(state),
       Self::Fn(signature) => {
@@ -239,7 +238,7 @@ pub struct CalcitFnTypeAnnotation {
   pub cases: Arc<Vec<Arc<CalcitFnTypeAnnotation>>>,
 }
 
-/// Why a function signature deliberately keeps `AnyEnum` / `AnyFn` /
+/// Why a function signature deliberately keeps `AnyFn` / `AnyStruct` / `Dynamic`
 /// `AnyStruct` / `Dynamic` in its contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FnOpenReason {

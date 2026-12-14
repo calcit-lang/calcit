@@ -260,7 +260,7 @@ pub(super) fn static_runtime_type_kind(ty: &CalcitTypeAnnotation) -> Option<&'st
     T::CirruQuote => Some("cirru-quote"),
     T::Struct(_, _) | T::StructValue(_) => Some("struct"),
     T::StructDef(_) => Some("struct-def"),
-    T::Enum(_, _) | T::EnumValue(_) | T::AnonymousEnum => Some("enum"),
+    T::Enum(_, _) | T::EnumValue(_) => Some("enum"),
     T::EnumDef(_) => Some("enum-def"),
     T::TypeRef(_, _) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));

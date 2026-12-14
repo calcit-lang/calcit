@@ -712,7 +712,7 @@ fn resolve_checked_call_contract_inner(
       let member_type = match value {
         T::List(item_type) => item_type.clone(),
         T::String => Arc::new(T::String),
-        T::EnumValue(_) | T::AnonymousEnum => crate::calcit::DYNAMIC_TYPE.clone(),
+        T::EnumValue(_) => crate::calcit::DYNAMIC_TYPE.clone(),
         value if value.resolve_to_enum().is_some() => crate::calcit::DYNAMIC_TYPE.clone(),
         _ => return None,
       };
@@ -810,13 +810,11 @@ fn resolve_checked_call_contract_inner(
       return_type: core_type_ref("Option", vec![Arc::new(T::String)]),
       lowering: Some(CheckedCallLowering::TypedOptionalAccess),
     }),
-    ("get", value) if matches!(value, T::EnumValue(_) | T::AnonymousEnum) || value.resolve_to_enum().is_some() => {
-      Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type, Arc::new(T::Number)]),
-        return_type: core_type_ref("Option", vec![crate::calcit::DYNAMIC_TYPE.clone()]),
-        lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-      })
-    }
+    ("get", value) if matches!(value, T::EnumValue(_)) || value.resolve_to_enum().is_some() => Some(CheckedCallContract {
+      expected_types: Some(vec![receiver_type, Arc::new(T::Number)]),
+      return_type: core_type_ref("Option", vec![crate::calcit::DYNAMIC_TYPE.clone()]),
+      lowering: Some(CheckedCallLowering::TypedOptionalAccess),
+    }),
     ("update", T::List(item_type)) => Some(CheckedCallContract {
       expected_types: Some(vec![
         receiver_type.clone(),
@@ -999,10 +997,6 @@ fn pairs_map_element_error(element_type: &Arc<CalcitTypeAnnotation>) -> Option<S
         None
       }
     }
-    T::AnonymousEnum => Some(
-      "expects 2-element List or Tuple pair elements, but got `AnyEnum` (anonymous enum values such as `(:: ...)` are not Lists)"
-        .to_owned(),
-    ),
     T::Custom(_) if expanded.open_family_name().is_none() => None,
     T::Macro(_) | T::Syntax(_) | T::Variadic(_) => None,
     _ => Some(format!(
@@ -1301,8 +1295,7 @@ pub(super) fn check_collection_update_call(
   }
 
   let is_struct = is_direct_struct_receiver(receiver_type.as_ref()) || receiver_type.open_family_name() == Some("AnyStruct");
-  let is_enum =
-    matches!(receiver_type.as_ref(), T::EnumValue(_) | T::Enum(..) | T::AnonymousEnum) || receiver_type.resolve_to_enum().is_some();
+  let is_enum = matches!(receiver_type.as_ref(), T::EnumValue(_) | T::Enum(..)) || receiver_type.resolve_to_enum().is_some();
 
   if !is_list && !is_map && !is_struct && !is_enum {
     let actual_str = diagnostic_type_string(receiver_type.as_ref());
@@ -1437,7 +1430,10 @@ mod tests {
     let open = CalcitList::from(&[local("sequence", crate::calcit::DYNAMIC_TYPE.clone())] as &[Calcit]);
     assert!(resolve_checked_call_contract(calcit::CORE_NS, "first", &open, &ScopeTypes::new()).is_none());
 
-    let enum_args = CalcitList::from(&[local("sequence", Arc::new(CalcitTypeAnnotation::AnonymousEnum))] as &[Calcit]);
+    let enum_args = CalcitList::from(&[local(
+      "sequence",
+      Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS))),
+    )] as &[Calcit]);
     let enum_contract = resolve_checked_call_contract(calcit::CORE_NS, "first", &enum_args, &ScopeTypes::new())
       .expect("an enum retains its existing optional access lowering");
     assert_eq!(
@@ -1819,7 +1815,7 @@ mod tests {
     assert!(pairs_map_element_error(&crate::calcit::type_annotation::NEVER_TYPE).is_none());
 
     assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Number)).is_some());
-    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::AnonymousEnum)).is_some());
+    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS)))).is_some());
     assert!(
       pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(
         CalcitTypeAnnotation::Tag
@@ -1865,7 +1861,6 @@ mod tests {
     }
 
     let any_struct_ty = CalcitTypeAnnotation::parse_type_annotation_form(&symbol("AnyStruct"));
-    let any_enum_ty = CalcitTypeAnnotation::parse_type_annotation_form(&symbol("AnyEnum"));
     let result_enum_ty = Arc::new(CalcitTypeAnnotation::Enum(
       result_enum(calcit::CORE_NS),
       Arc::new(vec![number.clone(), Arc::new(CalcitTypeAnnotation::String)]),
@@ -1877,11 +1872,9 @@ mod tests {
       &Arc::new(CalcitTypeAnnotation::Tag),
       &Arc::new(CalcitTypeAnnotation::Nil),
       &Arc::new(CalcitTypeAnnotation::Unit),
-      &Arc::new(CalcitTypeAnnotation::AnonymousEnum),
       &Arc::new(CalcitTypeAnnotation::FfiResource),
       &Arc::new(CalcitTypeAnnotation::JsObject),
       &any_struct_ty,
-      &any_enum_ty,
       &result_enum_ty,
       &Arc::new(CalcitTypeAnnotation::Nullable(
         number.clone(),
@@ -1963,7 +1956,7 @@ mod tests {
       (
         "dissoc",
         vec![
-          local("enum-val", Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+          local("enum-val", Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS)))),
           Calcit::Number(0.0),
         ],
         "E_FN_ARG_TYPE_MISMATCH",

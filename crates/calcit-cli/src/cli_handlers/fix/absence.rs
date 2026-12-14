@@ -361,7 +361,7 @@ fn check_call(
     | (Domain::List, CalcitTypeAnnotation::List(_))
     | (Domain::Set, CalcitTypeAnnotation::Set(_))
     | (Domain::String, CalcitTypeAnnotation::String)
-    | (Domain::Enum, CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum)
+    | (Domain::Enum, CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_))
     | (Domain::Struct, CalcitTypeAnnotation::Struct(..) | CalcitTypeAnnotation::StructValue(_)) => true,
     (Domain::Impl, CalcitTypeAnnotation::Custom(value)) => matches!(value.as_ref(), Calcit::Impl(_)),
     (Domain::Traversal, annotation) => traversal_proven(annotation, &items[2]),
@@ -423,7 +423,7 @@ fn traversal_proven(base: &CalcitTypeAnnotation, path: &Cirru) -> bool {
       CalcitTypeAnnotation::String if safe_index() => {}
       // The tag is always present. Other enum indices require variant/arity
       // evidence because raw enum indexing can throw where public nth is None.
-      CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum => {
+      CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) => {
         return position + 1 == keys.len() && leaf_value(key).and_then(|value| value.parse::<f64>().ok()) == Some(0.0);
       }
       _ => return false,

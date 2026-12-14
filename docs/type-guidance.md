@@ -211,7 +211,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：
 
 - **已证明的二项元组**：`List (Tuple K V)`（或同型二项元组组成的同型 `Tuple`）推导为 `Map K V`；由合法键值对组成的异构 `Tuple` 推导为 `Map Dynamic Dynamic`。
-- **已知非法输入**：非 List 接收者（如 `pairs-map 42` 报 `E_FN_ARG_TYPE_MISMATCH`，`.pairs-map 42` 报 `E_UNKNOWN_METHOD`），以及元素已知不是二项 List/Tuple 的输入（例如 `List Number`、`List AnyEnum`、长度不为 `2` 的定长 `Tuple`、或字面量 `([] ...)` 中的非键值对/错误长度字面量元素），在调用点直接报告 `E_CALL_ARGUMENT_MISMATCH`。外层期望的 `Map` 类型不会反推输入合法。
+- **已知非法输入**：非 List 接收者（如 `pairs-map 42` 报 `E_FN_ARG_TYPE_MISMATCH`，`.pairs-map 42` 报 `E_UNKNOWN_METHOD`），以及元素已知不是二项 List/Tuple 的输入（例如 `List Number`、`List (Option Number)`、长度不为 `2` 的定长 `Tuple`、或字面量 `([] ...)` 中的非键值对/错误长度字面量元素），在调用点直接报告 `E_CALL_ARGUMENT_MISMATCH`。外层期望的 `Map` 类型不会反推输入合法。
 - **运行前形状未知的开放输入**：普通 `List (List T)` 推导为 `Map T T`（不凭元素类型假定长度为 `2`），`List Dynamic` 与空列表 `[]` 保持 `Map Dynamic Dynamic`；这些调用仍可通过静态检查，并在运行时逐项校验长度（失败报 `expects pair for pairs-map`）。
 
 **迁移**：原先在 `try` 中直接传入 `([] 1)`、`([] ([] :a))`、`([] ([] :a 1 2))` 等静态字面量错误输入的测试，应改为断言调用点编译诊断；开放边界的逐项失败测试应传入类型标注为 `List Dynamic` 或 `List (List T)` 的值。
@@ -361,7 +361,7 @@ assert-type store $ quote $ reel.typed/State app.schema/Op app.schema/Store
 defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 ```
 
-确实接受该族任意成员的位置写 `AnyFn`、`AnyStruct`、`AnyEnum`：它们和裸 `Fn`、`Struct`、`Enum` 是同一个类型，检查、调用和运行时字段校验都一样，只是表明这里有意开放，不报 `E_BROAD_TYPE`。
+确实接受该族任意成员的位置写 `AnyFn`、`AnyStruct`：它们和裸 `Fn`、`Struct` 是同一个类型，检查、调用和运行时字段校验都一样，只是表明这里有意开放，不报 `E_BROAD_TYPE`（旧的 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除并报 `E_REMOVED_ANONYMOUS_ENUM`，请改用名义 `defenum` / `defunion` / `Option` / `Result` 或 trait `:where` 约束）。
 
 ```cirru.no-check
 ; 任意参数个数的回调，例如 memo 辅助函数
@@ -369,7 +369,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 ; 对任意 struct 做反射
 :schema $ quote $ Fn AnyStruct AnyStruct (-> Bool)
 ; 库回调承载应用定义的 enum；现有 `Fn Enum (-> Unit)` 的调用方不受影响
-:schema $ quote $ Fn (Fn AnyEnum $ -> Unit) (-> Unit)
+:schema $ quote $ Fn (Fn AnyStruct $ -> Unit) (-> Unit)
 ```
 
 库需要把调用方的具体类型原样传回时（如 `reel.typed/State` 的操作类型参数），用 `:generics` 类型变量。类型变量不限定为 enum，可以绑定任意类型，所以它不等价于 `Enum`；只对任意 enum 做底层操作的少数位置会继续得到提示。
@@ -378,7 +378,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 `assert-type`、`unsafe-coerce`、`hint-fn`、解码目标、函数返回标注、`defstruct` 字段、`defenum` 载荷和 `deftrait` 成员。
 
 ```text
-[E_BROAD_TYPE] [Error] bare `Enum` accepts any enum and drops its variants, so payloads read back as Dynamic; name the concrete enum, such as `Option Number` or `app.schema/Action`. Write `AnyEnum` where any enum is intended. @app.main/on-op @3.1.1
+[E_BROAD_TYPE] [Error] bare `Struct` accepts any struct and drops its fields, so field reads return Dynamic; name the concrete struct, such as `app.schema/Point`. Write `AnyStruct` where any struct is intended. @app.main/on-point @3.1.1
 ```
 
 函数 `:schema` 里参数位置的裸 `Enum` / `Struct`（包括回调参数的参数，如 `Fn (Fn Enum (-> Unit)) …`）会参考本次检查到达的调用点：
@@ -394,15 +394,15 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 - `E_BROAD_TYPE` 让 `--check-only`、严格检查（该定义记为 failed，依赖它的定义记为 blocked）和运行前的预检失败。`edit format` 不改写这些写法：具体类型只有作者知道。
 - 内置的 `calcit.core`、`calcit.internal` 等命名空间里对任意 enum / struct 工作的底层 proc 保留宽泛签名，依赖模块的定义不报告。
-- `AnyFn` / `AnyStruct` / `AnyEnum` 不约束到某个具体定义，读出的载荷、字段和调用结果仍是 Dynamic；能写出具体类型时仍应写具体类型。
+- `AnyFn` / `AnyStruct` 不约束到某个具体定义，读出的字段和调用结果仍是 Dynamic；能写出具体类型时仍应写具体类型。
 
 ### 开放类型的理由 `(:open …)` 与 `W_OPEN_FAMILY`
 
-开放类型（`AnyEnum`、`AnyFn`、`AnyStruct`、`Dynamic`）只应留在确实需要的位置。确认过的签名可在 `Fn` 里加 `:open` 选项写明理由，和 `:generics`、`:features` 同一层；需要显式标记开放宿主边界的 `Ref <T>` 也支持在 `Ref` 后附加可选 `(:open <reason>)` 元数据：
+开放类型（`AnyFn`、`AnyStruct`、`Dynamic`）只应留在确实需要的位置。确认过的签名可在 `Fn` 里加 `:open` 选项写明理由，和 `:generics`、`:features` 同一层；需要显式标记开放宿主边界的 `Ref <T>` 也支持在 `Ref` 后附加可选 `(:open <reason>)` 元数据：
 
 ```cirru.no-check
 ; 对任意 enum 做反射（显示、比较、序列化）
-:schema $ quote $ Fn AnyEnum (-> String) (:open :reflect)
+:schema $ quote $ Fn AnyStruct (-> String) (:open :reflect)
 ; 接收解码前的数据
 :schema $ quote $ Fn Dynamic (-> app.schema/Config) (:open :decode)
 ; 透传 JS 宿主值
@@ -436,11 +436,11 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 `calcit analyze weak-types` 把带 `:open` 理由的签名或 `Ref` 里的开放槽位归到 `intentional-open`，不计入 `unresolved` 债务，也不让该定义的 coverage 降为 partial（例如显式声明 `Ref Dynamic (:open :host)` 的 `defref`）；`--intent intentional-open` 可以单独列出这些位置。
 
-0.39.0 起，`Fn` 签名里的 `AnyEnum`、`AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyEnum`/`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
+0.39.0 起，`Fn` 签名里的 `AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
 
 在强类型上下文位置，未写 `hint-fn` 的匿名 `fn` 回调同样会继承期望入参类型（包含 `Struct` 构造字段及 `assoc` 字段更新、`Map K (Fn ...)` 字面量与 `assoc` 条目、`Some` / `Result :ok` / `Result :err` 与泛型 `Enum` 构造载荷，以及泛型高阶调用中由外层期望结果或后续实参确定的回调输入），同时保持原有的返回证明与严格检查约束不变。
 
-普通 `--check-only` 通过且计数不为零时，在最后打印一行 `Open types: [W_OPEN_FAMILY] …` 汇总（检查失败、`--all-defs` / `--keep-going` / `--incremental` 和运行前的预检不打印），统计项目自身定义 `:schema` 里没有 `:open` 理由的 `AnyEnum`、`AnyFn`、`AnyStruct` 和 `Dynamic` 个数，并指出第一个出现的定义。带 `:open` 的 `Fn` 连同它内部的类型都不计入；依赖库和内置 core 不计入。汇总不算 Notes，不进入 `--format json` 报告，也不改变检查结果。`calcit analyze weak-types` 只列出 Dynamic 的位置，`AnyEnum` / `AnyFn` / `AnyStruct` 的逐处列表暂未提供。
+普通 `--check-only` 通过且计数不为零时，在最后打印一行 `Open types: [W_OPEN_FAMILY] …` 汇总（检查失败、`--all-defs` / `--keep-going` / `--incremental` 和运行前的预检不打印），统计项目自身定义 `:schema` 里没有 `:open` 理由的 `AnyFn`、`AnyStruct` 和 `Dynamic` 个数，并指出第一个出现的定义。带 `:open` 的 `Fn` 连同它内部的类型都不计入；依赖库和内置 core 不计入。汇总不算 Notes，不进入 `--format json` 报告，也不改变检查结果。`calcit analyze weak-types` 只列出 Dynamic 的位置，`AnyFn` / `AnyStruct` 的逐处列表暂未提供。
 
 ## 定长元组 `Tuple`
 
@@ -783,7 +783,7 @@ let
     (:none) (assert= true false)
 ```
 
-`any:box` 在编译期推导值类型并展开 `deftype` 别名，递归拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、`AnyFn`/`AnyStruct`/`AnyEnum`、匿名 `Enum`、未解析的 `TypeSlot`、非外部裸 `Trait` 与包含 `Never`（如裸 `[]`、`None`）的开放或非单态类型（报 `E_ANY_OPEN_TYPE`）。`any:downcast` 要求首个实参已证明为 `Any`（非 `Any` 或 `Dynamic` 报 `E_ANY_DOWNCAST_RECEIVER`），按精确 `TypeId` 比对（例如 `Int32` 与 `Number` 互不匹配，`defunion` 仅匹配其自身联合类型）。`Any` 只静态实现 `Debug`（统一输出 `(&any-box)`），不静态实现 `Eq` / `Hash` / `Compare`，而运行时的 `=` 与 `&hash` 在 Native、JS 和 WASM 上均按 `(type_id, value)` 比较与哈希。
+`any:box` 在编译期推导值类型并展开 `deftype` 别名，递归拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、`AnyFn`/`AnyStruct`、未解析的 `TypeSlot`、非外部裸 `Trait` 与包含 `Never`（如裸 `[]`、`None`）的开放或非单态类型（报 `E_ANY_OPEN_TYPE`）。`any:downcast` 要求首个实参已证明为 `Any`（非 `Any` 或 `Dynamic` 报 `E_ANY_DOWNCAST_RECEIVER`），按精确 `TypeId` 比对（例如 `Int32` 与 `Number` 互不匹配，`defunion` 仅匹配其自身联合类型）。`Any` 只静态实现 `Debug`（统一输出 `(&any-box)`），不静态实现 `Eq` / `Hash` / `Compare`，而运行时的 `=` 与 `&hash` 在 Native、JS 和 WASM 上均按 `(type_id, value)` 比较与哈希。
 
 在泛型函数（`:generics T`）内对类型参数 `T` 调用 `any:box` 或 `any:downcast` 会被拒绝（`E_ANY_OPEN_TYPE`），这是封闭 `Any` 的健壮性不变量：Native 与 JS 后端采用泛型擦除，运行时值并不保留完整静态类型（例如空列表 `[]` 无法区分 `List Number` 与 `List String`、`None` 无法区分 `Option Number` 与 `Option String`、JS 数值擦除 `Int32`/`Number`），不能在无单态证据的情况下安全生成规范 `TypeId`。需要通用缓存或异构容器时，请在单态调用点（或通过 `defmacro` 在调用点展开 `any:box` / `any:downcast`）完成装箱与解箱，再把 `Any` 传入通用函数。
 

@@ -208,7 +208,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
 }
 
 fn is_weak_type_token(name: &str) -> bool {
-  matches!(name, "Dynamic" | "AnyFn" | "AnyStruct" | "AnyEnum" | "Nil")
+  matches!(name, "Dynamic" | "AnyFn" | "AnyStruct" | "Nil")
 }
 
 fn cirru_root_head(code: &Cirru) -> Option<&str> {
@@ -263,7 +263,6 @@ fn classify_schema_boundary(
     CalcitTypeAnnotation::FfiResource => Some(ApiLayer::NativeFfiBoundary),
     CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::DynFn
-    | CalcitTypeAnnotation::AnonymousEnum
     | CalcitTypeAnnotation::Nil
     | CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)
       if include_dynamic =>
@@ -1040,7 +1039,6 @@ pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation
     CalcitTypeAnnotation::Dynamic => Some("unproven `Dynamic`".to_owned()),
     CalcitTypeAnnotation::Nil => Some("legacy `Nil` type; use `Option<T>` or `Unit`".to_owned()),
     CalcitTypeAnnotation::DynFn => Some("open family type `AnyFn` / bare `Fn`".to_owned()),
-    CalcitTypeAnnotation::AnonymousEnum => Some("open family type `AnyEnum` / bare `Enum`".to_owned()),
     CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       Some("open family type `AnyStruct` / bare `Struct`".to_owned())
     }
@@ -1877,7 +1875,6 @@ fn find_unisolated_weak_type(annotation: &Arc<CalcitTypeAnnotation>) -> Option<&
     &mut |candidate, _| match candidate.as_ref() {
       CalcitTypeAnnotation::Dynamic => Some("Dynamic"),
       CalcitTypeAnnotation::DynFn => Some("AnyFn"),
-      CalcitTypeAnnotation::AnonymousEnum => Some("AnyEnum"),
       CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
         Some("AnyStruct")
       }
@@ -3087,13 +3084,6 @@ mod tests {
     assert!(
       find_non_static_core_type_reason(&fresh_dyn_fn, &mut HashSet::new()).is_some(),
       "structural DynFn must be rejected"
-    );
-
-    let fresh_anon_enum = Arc::new(CalcitTypeAnnotation::AnonymousEnum);
-    assert_eq!(fresh_anon_enum.open_family_name(), None);
-    assert!(
-      find_non_static_core_type_reason(&fresh_anon_enum, &mut HashSet::new()).is_some(),
-      "structural AnonymousEnum must be rejected"
     );
 
     let fresh_any_struct = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))));

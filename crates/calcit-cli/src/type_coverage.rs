@@ -248,7 +248,7 @@ fn entry_polymorphism(entry: &snapshot::CodeEntry) -> (Vec<String>, Vec<String>)
 #[serde(rename_all = "kebab-case")]
 pub enum WeakTypeKind {
   SchemaDynamic,
-  /// `AnyFn` / `AnyStruct` / `AnyEnum` in a written schema (#2976).
+  /// `AnyFn` / `AnyStruct` in a written schema (#2976).
   SchemaOpen,
   UnresolvedTypeSlot,
   CodeDynamic,
@@ -1165,7 +1165,7 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
   }
   if occurrence.intent == WeakTypeIntent::IntentionalOpen {
     if occurrence.kind == WeakTypeKind::SchemaOpen {
-      return "This open family type (`AnyFn` / `AnyStruct` / `AnyEnum`) sits in a signature that states why it stays open with `(:open …)`. Keep the reason accurate; replace it with a concrete type, `:generics` type parameter, or trait `:where` bound once callers need more than the open contract.";
+      return "This open family type (`AnyFn` / `AnyStruct`) sits in a signature that states why it stays open with `(:open …)`. Keep the reason accurate; replace it with a concrete type, `:generics` type parameter, or trait `:where` bound once callers need more than the open contract.";
     }
     return "This Dynamic sits in a signature that states why it stays open with `(:open …)`. Keep the reason accurate; replace it with a concrete type or type parameter once callers need more than the open contract.";
   }
@@ -1190,7 +1190,7 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
     return "Bind this slot in the selected entry with `calcit config set-type-slot <slot> <namespace/definition>`; a `Dynamic` binding does not count as bound.";
   }
   if occurrence.kind == WeakTypeKind::SchemaOpen {
-    return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, or `(:open :host)`.";
+    return "Replace `AnyFn` / `AnyStruct` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, or `(:open :host)`.";
   }
   if occurrence.kind == WeakTypeKind::CodeDynamic {
     return "Replace this `Dynamic` with a concrete type; use a declared type variable when input and output types are related, or a trait plus `:where` when only a capability is required. Keep `Dynamic` only at a documented boundary.";
@@ -4586,13 +4586,13 @@ mod tests {
 
     let mut plain_entry =
       calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse("defn f (x) x").expect("parse code").remove(0));
-    plain_entry.schema = schema("Fn AnyEnum (-> AnyStruct)");
+    plain_entry.schema = schema("Fn AnyFn (-> AnyStruct)");
     let plain_row = super::analyze_weak_types_entry("app.main", "f", &plain_entry, &WeakTypeKind::all())
-      .expect("AnyEnum/AnyStruct must appear in weak-types");
+      .expect("AnyFn/AnyStruct must appear in weak-types");
     assert_eq!(plain_row.occurrences.len(), 2);
     assert!(plain_row.occurrences.iter().all(|it| it.kind == WeakTypeKind::SchemaOpen));
     assert!(plain_row.occurrences.iter().all(|it| it.intent == WeakTypeIntent::Unresolved));
-    assert_eq!(plain_row.occurrences[0].detail, "schema-open:AnyEnum:arg");
+    assert_eq!(plain_row.occurrences[0].detail, "schema-open:AnyFn:arg");
     assert_eq!(plain_row.occurrences[1].detail, "schema-open:AnyStruct:return");
 
     // Inner (:open ...) keeps its own reason while outer (:open ...) covers outer open families.

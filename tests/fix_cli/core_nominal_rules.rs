@@ -145,7 +145,7 @@ fn staged_fix_rejects_a_new_compiler_warning_without_writing() {
       "schema",
       "fix-command.main/fixable",
       "--code",
-      "quote $ Fn Enum (-> $ Option Tag)",
+      "quote $ Fn (Option Number) (-> $ Option Tag)",
     ],
   );
   assert!(

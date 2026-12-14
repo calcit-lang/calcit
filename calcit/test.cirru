@@ -148,9 +148,9 @@
               nth (:: :a :b) 1
             assert= (Some :c)
               nth (:: :a :b :c) 2
-            assert= 2 $ count $ :: :a :b
-            assert= 3 $ count $ :: :a :b :c
-            assert= 4 $ count $ :: :a :b :c :d
+            assert= 2 $ &enum:count $ :: :a :b
+            assert= 3 $ &enum:count $ :: :a :b :c
+            assert= 4 $ &enum:count $ :: :a :b :c :d
             assert= (Some :a)
               get (:: :a :b) 0
             assert= (Some :b)
@@ -168,10 +168,10 @@
               update (:: 0 0 0) 1 inc
             assert= (:: 0 0 1)
               update (:: 0 0 0) 2 inc
-            assert= 1 $ count $ :: :none
+            assert= 1 $ &enum:count $ :: :none
             assert-detect enum? $ .unwrap $ &try-parse-cirru-edn Result "|:: :none"
-            assert= false $ = (:: :t 1) (:: :t 2)
-            assert= false $ = (:: :t 1) (:: :t 1 2)
+            assert= false $ &= (:: :t 1) (:: :t 2)
+            assert= false $ &= (:: :t 1) (:: :t 1 2)
             let
                 a $ :: :a 1
                 b $ Demo :a 1
@@ -388,7 +388,7 @@
                 _ $ do (assert-type a0 NumBox)
                   let
                       a0-tuple a0
-                    assert-type a0-tuple AnyEnum
+                    assert-type a0-tuple NumBox
                     assert= true $ any? (&enum:impls a0-tuple)
                       fn (impl)
                         = (impl-origin impl) (Some NumTrait)

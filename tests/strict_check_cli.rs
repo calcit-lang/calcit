@@ -385,7 +385,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     String::from_utf8_lossy(&legacy.stderr)
   );
   assert!(legacy_text.contains("E_VALUE_TYPE_ALIAS"), "{legacy_text}");
-  assert!(legacy_text.contains("deftype ViewDispatch $ AnyEnum"), "{legacy_text}");
+  assert!(legacy_text.contains("deftype ViewDispatch $ AnyStruct"), "{legacy_text}");
   assert_success(
     &run_calcit(
       &snapshot,
@@ -397,7 +397,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
         "--input-format",
         "cirru",
         "--code",
-        "quote $ defn main! () (consume $ :: :sample)",
+        "quote $ defn main! () (consume $ RemoteOp :send |hi)",
       ],
     ),
     "reach the value alias from the entry",
@@ -410,7 +410,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     String::from_utf8_lossy(&rejected.stderr)
   );
   assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
-  assert!(text.contains("deftype ViewDispatch $ AnyEnum"), "{text}");
+  assert!(text.contains("deftype ViewDispatch $ AnyStruct"), "{text}");
   for args in [
     vec![
       "edit",
@@ -420,7 +420,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ deftype ViewDispatch AnyEnum",
+      "quote $ deftype ViewDispatch AnyStruct",
     ],
     vec!["edit", "schema", "demo.main/ViewDispatch", "--clear"],
     vec![
@@ -430,14 +430,14 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ :: :sample)",
+      "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |sample)",
     ],
   ] {
-    assert_success(&run_calcit(&snapshot, &args), "configure a deftype-bound enum slot");
+    assert_success(&run_calcit(&snapshot, &args), "configure a deftype-bound struct slot");
   }
   assert_success(
     &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "a deftype AnyEnum slot accepts nominal and anonymous enum callback arguments",
+    "a deftype AnyStruct slot accepts nominal struct callback arguments",
   );
   assert_success(
     &run_calcit(
@@ -765,7 +765,7 @@ fn enum_schema_and_inferred_aliases_prove_entry_slots_without_accepting_open_inp
         "--input-format",
         "cirru",
         "--code",
-        "quote $ def Effectful $ do (println |SLOT_INITIALIZER_EXECUTED) (:: :sample)",
+        "quote $ def Effectful $ do (println |SLOT_INITIALIZER_EXECUTED) (Op :kind :sample)",
       ],
     ),
     "add effectful representative",
@@ -794,7 +794,10 @@ fn enum_schema_and_inferred_aliases_prove_entry_slots_without_accepting_open_inp
     ),
     "add inferred wrong kind",
   );
-  for (kind, code) in [("def", "quote $ def ExplicitDynamic $ :: :sample"), ("schema", "quote Dynamic")] {
+  for (kind, code) in [
+    ("def", "quote $ def ExplicitDynamic $ Op :kind :sample"),
+    ("schema", "quote Dynamic"),
+  ] {
     assert_success(
       &run_calcit(
         &snapshot,
@@ -915,11 +918,11 @@ fn entry_slot_preparation_respects_scope_dependencies_and_snapshot_reuse() {
   fs::copy("tests/fixtures/enum-slot-alias.cirru", &snapshot).unwrap();
   edit(
     "app.main/ARepresentative",
-    "quote $ def ARepresentative $ do (accept callback) (:: :sample)",
+    "quote $ def ARepresentative $ do (accept callback) (Op :kind :sample)",
   );
   edit(
     "app.main/ZRepresentative",
-    "quote $ def ZRepresentative $ do (deftype-slot :inventory-once) (:: :sample)",
+    "quote $ def ZRepresentative $ do (deftype-slot :inventory-once) (Op :kind :sample)",
   );
   for (slot, binding) in [
     ("a-dependent", "app.main/ARepresentative"),
@@ -933,7 +936,7 @@ fn entry_slot_preparation_respects_scope_dependencies_and_snapshot_reuse() {
   edit("app.main/SlotAlias", "quote $ deftype SlotAlias $ Fn *a-dependent (-> Unit)");
   edit(
     "app.main/require-dependent",
-    "quote $ defn require-dependent (callback) $ callback (:: :sample)",
+    "quote $ defn require-dependent (callback) $ callback (Op :kind :sample)",
   );
   assert_success(
     &run_calcit(
@@ -4459,8 +4462,8 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
       "pairs-map (assert-type ([] ([] :a 1 2)) (List (Tuple Tag Number Number)))",
       "E_CALL_ARGUMENT_MISMATCH",
     ),
-    ("pairs-map ([] (:: :a 1))", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map ([] (:: :a 1))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map ([] (Option :some 1))", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map ([] (Option :some 1))", "E_CALL_ARGUMENT_MISMATCH"),
     ("pairs-map (assert-type ([] 1 2) (Tuple Number Number))", "E_CALL_ARGUMENT_MISMATCH"),
     (
       ".pairs-map (assert-type ([] 1 2) (Tuple Number Number))",
@@ -7896,4 +7899,48 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
     json_text.contains("\"calcit.core/try\""),
     "expected deprecated API `calcit.core/try` in report: {json_text}"
   );
+}
+
+#[test]
+fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  for (label, schema) in [
+    ("AnyEnum param", "Fn AnyEnum (-> Unit) (:open :reflect)"),
+    ("bare Enum param", "Fn Enum (-> Unit)"),
+    ("AnyEnum where bound", "Fn T (-> T) (:generics T) (:where (T AnyEnum))"),
+  ] {
+    fs::write(
+      &snapshot,
+      format!(
+        r#"
+{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {{}} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {{}}
+        |bad $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad (x) x
+          :schema $ quote $ {schema}
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#
+      ),
+    )
+    .expect("write retired AnyEnum snapshot");
+    let res = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+    assert!(!res.status.success(), "{label} must fail check-only");
+    let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
+    assert!(
+      out.contains("E_REMOVED_ANONYMOUS_ENUM"),
+      "{label}: expected E_REMOVED_ANONYMOUS_ENUM:\n{out}"
+    );
+  }
 }

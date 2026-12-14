@@ -30,13 +30,6 @@
       :feature-policy $ {}
       :modules $ []
       :type-slots $ {}
-    :struct-for-enum $ {} (:description |)
-      :init-fn 'type-fail-family-bound.main/reject-struct-for-enum
-      :mode :native
-      :reload-fn 'type-fail-family-bound.main/reload!
-      :feature-policy $ {}
-      :modules $ []
-      :type-slots $ {}
   :files $ {} $ 'type-fail-family-bound.main
     %{} 'FileEntry
       :defs $ {}
@@ -51,39 +44,34 @@
         'accept-members $ %{} 'CodeEntry
           :doc "|Named members fit and the result keeps the concrete type."
           :code $ quote $ defn accept-members ()
-            needs-color $ same-enum $ Color :red
             needs-point $ same-struct $ Point :x 1 :y 2
-            count-both (Color :red) (Color :green)
-            forward $ Color :green
+            count-both (Point :x 1 :y 2) (Point :x 3 :y 4)
+            forward $ Point :x 5 :y 6
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'count-any $ %{} 'CodeEntry (:doc "|Reflection that takes any enum.")
-          :code $ quote $ defn count-any (x) (&enum:count x)
+        'count-any $ %{} 'CodeEntry (:doc "|Reflection that takes any struct.")
+          :code $ quote $ defn count-any (x) (&struct:count x)
           :examples $ []
-          :schema $ quote $ Fn AnyEnum (-> Number) (:open :reflect)
-        'count-both $ %{} 'CodeEntry (:doc "|Reflects on two values of one enum type.")
+          :schema $ quote $ Fn AnyStruct (-> Number) (:open :reflect)
+        'count-both $ %{} 'CodeEntry (:doc "|Reflects on two values of one struct type.")
           :code $ quote $ defn count-both (a b)
-            &+ (&enum:count a) (&enum:count b)
+            &+ (&struct:count a) (&struct:count b)
           :examples $ []
           :schema $ quote $ Fn T T (-> Number) (:generics T)
-            :where $ T AnyEnum
+            :where $ T AnyStruct
         'forward $ %{} 'CodeEntry
           :doc "|A bounded variable may be passed where the family is expected."
           :code $ quote $ defn forward (x) (count-any x)
           :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
-            :where $ T AnyEnum
-        'needs-color $ %{} 'CodeEntry (:doc "|Accepts only Color.")
-          :code $ quote $ defn needs-color (c) &unit
-          :examples $ []
-          :schema $ quote $ Fn type-fail-family-bound.main/Color (-> Unit)
+            :where $ T AnyStruct
         'needs-point $ %{} 'CodeEntry (:doc "|Accepts only Point.")
           :code $ quote $ defn needs-point (p) &unit
           :examples $ []
           :schema $ quote $ Fn type-fail-family-bound.main/Point (-> Unit)
-        'reject-dynamic $ %{} 'CodeEntry (:doc "|Dynamic is not a named enum.")
-          :code $ quote $ defn reject-dynamic (x) (same-enum x) &unit
+        'reject-dynamic $ %{} 'CodeEntry (:doc "|Dynamic is not a named struct.")
+          :code $ quote $ defn reject-dynamic (x) (same-struct x) &unit
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Unit)
         'reject-enum-for-struct $ %{} 'CodeEntry (:doc "|An enum does not fit a struct family bound.")
@@ -92,30 +80,18 @@
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'reject-family $ %{} 'CodeEntry (:doc "|The family itself is not a named enum.")
-          :code $ quote $ defn reject-family (x) (same-enum x) &unit
+        'reject-family $ %{} 'CodeEntry (:doc "|The family itself is not a named struct.")
+          :code $ quote $ defn reject-family (x) (same-struct x) &unit
           :examples $ []
-          :schema $ quote $ Fn AnyEnum (-> Unit) (:open :reflect)
-        'reject-number $ %{} 'CodeEntry (:doc "|A Number is not an enum.")
-          :code $ quote $ defn reject-number () (same-enum 1) &unit
-          :examples $ []
-          :schema $ quote $ Fn (-> Unit)
-        'reject-struct-for-enum $ %{} 'CodeEntry (:doc "|A struct does not fit an enum family bound.")
-          :code $ quote $ defn reject-struct-for-enum ()
-            same-enum $ Point :x 1 :y 2
-            , &unit
+          :schema $ quote $ Fn AnyStruct (-> Unit) (:open :reflect)
+        'reject-number $ %{} 'CodeEntry (:doc "|A Number is not a struct.")
+          :code $ quote $ defn reject-number () (same-struct 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'same-enum $ %{} 'CodeEntry
-          :doc "|Returns its enum argument with the caller's type."
-          :code $ quote $ defn same-enum (x) x
-          :examples $ []
-          :schema $ quote $ Fn T (-> T) (:generics T)
-            :where $ T AnyEnum
         'same-struct $ %{} 'CodeEntry
           :doc "|Returns its struct argument with the caller's type."
           :code $ quote $ defn same-struct (x) x

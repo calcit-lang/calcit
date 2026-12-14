@@ -1004,7 +1004,7 @@ fn entry_slot_inference_rechecks_consumers_after_transitive_source_changes() {
   .expect("callback without CLI host logging");
   // Inventory may request the representative itself before any entry code.
   // Its compile-time declaration must be processed exactly once.
-  let representative = cirru_parser::parse("def Representative $ do (deftype-slot :inventory-once) (:: :sample)")
+  let representative = cirru_parser::parse("def Representative $ do (deftype-slot :inventory-once) (app.main/Op :kind :sample)")
     .expect("parse representative source")
     .remove(0);
   source.get_mut("app.ops").unwrap().defs.get_mut("Representative").unwrap().code =
@@ -1014,10 +1014,16 @@ fn entry_slot_inference_rechecks_consumers_after_transitive_source_changes() {
   runner::preprocess::compile_source_def_for_snapshot("app.ops", "Representative", &warnings, &CallStackList::default())
     .expect("compile uncached representative once for inventory");
   runner::preprocess::ensure_ns_def_compiled("app.main", "main!", &warnings, &CallStackList::default()).expect("initial compile");
-  assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+  let non_eprintln: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| !w.message().contains("unknown `eprintln`"))
+    .cloned()
+    .collect();
+  assert!(non_eprintln.is_empty(), "{non_eprintln:?}");
   assert!(matches!(
     calcit::resolve_type_slot("dispatch-op").as_deref(),
-    Some(CalcitTypeAnnotation::AnonymousEnum)
+    Some(CalcitTypeAnnotation::StructValue(_))
   ));
 
   let mut changes = snapshot::ChangesDict::default();

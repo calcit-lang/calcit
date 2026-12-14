@@ -609,7 +609,6 @@ pub const OPEN_FAMILY_WARNING: &str = "W_OPEN_FAMILY";
 /// lists the individual sites.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenFamilyCount {
-  pub any_enum: usize,
   pub any_fn: usize,
   pub any_struct: usize,
   pub dynamic: usize,
@@ -619,14 +618,13 @@ pub struct OpenFamilyCount {
 
 impl OpenFamilyCount {
   pub fn total(&self) -> usize {
-    self.any_enum + self.any_fn + self.any_struct + self.dynamic
+    self.any_fn + self.any_struct + self.dynamic
   }
 
   pub fn message(&self) -> String {
     format!(
-      "{} open type(s) in project schemas without `(:open …)`: AnyEnum {}, AnyFn {}, AnyStruct {}, Dynamic {}",
+      "{} open type(s) in project schemas without `(:open …)`: AnyFn {}, AnyStruct {}, Dynamic {}",
       self.total(),
-      self.any_enum,
       self.any_fn,
       self.any_struct,
       self.dynamic
@@ -634,7 +632,7 @@ impl OpenFamilyCount {
   }
 }
 
-/// Count `AnyEnum` / `AnyFn` / `AnyStruct` / `Dynamic` in the written
+/// Count `AnyFn` / `AnyStruct` / `Dynamic` in the written
 /// `:schema` of project definitions. A `Fn` marked `(:open :reflect)`,
 /// `(:open :decode)` or `(:open :host)` is skipped with everything inside it.
 /// `(:open :intrinsic)` is reserved for calcit.core and gives no reason here.
@@ -667,7 +665,6 @@ pub fn collect_open_family_count(snapshot: &Snapshot, namespaces: &HashSet<Strin
           return false;
         }
         match annotation.open_family_name() {
-          Some("AnyEnum") => count.any_enum += 1,
           Some("AnyFn") => count.any_fn += 1,
           Some("AnyStruct") => count.any_struct += 1,
           _ if matches!(annotation, CalcitTypeAnnotation::Dynamic) => count.dynamic += 1,
@@ -1083,12 +1080,11 @@ pub(super) fn collect_broad_types_in_code(node: &Cirru, coord: &mut Vec<u16>, ou
 
 /// The value family that a definition schema's root names, if it is bare.
 pub(super) fn broad_annotation_family(annotation: &CalcitTypeAnnotation) -> Option<&'static str> {
-  // `AnyFn`, `AnyStruct` and `AnyEnum` mark the openness as intended (#2594).
+  // `AnyFn` and `AnyStruct` mark the openness as intended (#2594).
   if annotation.open_family_name().is_some() {
     return None;
   }
   match annotation {
-    CalcitTypeAnnotation::AnonymousEnum => Some("Enum"),
     CalcitTypeAnnotation::DynFn => Some("Fn"),
     CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
       Calcit::Tag(tag) => match tag.ref_str() {

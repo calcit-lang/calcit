@@ -30,7 +30,7 @@ related:
 
 Typed Core 采用严格的静态类型学科（无渐进类型的隐式相容性关系 $\mathsf{Dynamic} \sim \tau$，也不暴露借用检查器生命周期标注）：
 
-1. **核心零 `Dynamic`**：核心类型集不包含 `Dynamic`、`AnyFn`、`AnyStruct`、`AnyEnum` 或未降级的 `Opaque` 语法节点。
+1. **核心零 `Dynamic`**：核心类型集不包含 `Dynamic`、`AnyFn`、`AnyStruct` 或未降级的 `Opaque` 语法节点。
 2. **异构受控装箱**：语言内部异构容器唯一通过封闭存在类型 $\mathsf{Any}$（`any:box` / `any:downcast`）或对象安全存在特征 `(Dyn Trait)`（`dyn:box`）显式表达。
 3. **多语言受检边界**：外部宿主句柄以不透明外部块 $\mathsf{Foreign}\langle H \rangle$ 隔离，跨入核心必须经过返回 `Option<T>` 或 `Result<T, E>` 的受检编解码原语。
 4. **暂停无关内存回收**：线性内存后端通过 Perceus 精确引用计数与编译期原地复用（`DropReuse` / `ReuseAlloc`）实现确定性内存管理。
@@ -230,7 +230,7 @@ $$
 仅当类型 $\tau$ 为**闭合单态核心类型**时满足 $\vdash \tau : \mathsf{Typeable}$，编译器为其生成跨后端一致的规范化文本键 $\mathsf{key}(\tau)$ 与确定性 64 位 FNV-1a 指纹 $\mathsf{hash}(\tau)$：
 
 - 允许：基础标量与容器（如 `Number`、`String`、`List<Number>`、`Map<Tag, String>`）、已闭合实例化的名义 `Struct`/`Enum`（如 `Option<Number>`、`Result<User, String>`）、闭合函数签名与对象安全 `(Dyn Trait)`。
-- 拒绝：未绑定泛型变量 $\alpha$、含底类型占位符的不完整容器（如 `List<Never>`、`Option<Never>`）、开放家族（`AnyFn`/`AnyStruct`/`AnyEnum`）及任何 `Dynamic`。
+- 拒绝：未绑定泛型变量 $\alpha$、含底类型占位符的不完整容器（如 `List<Never>`、`Option<Never>`）、开放家族（`AnyFn`/`AnyStruct`）及任何 `Dynamic`。
 
 ### 3.2 引入、消除与求值归约公理
 

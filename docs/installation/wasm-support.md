@@ -74,9 +74,9 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 | `&buffer`、`buffer?`、`buffer:to-utf8`（`.to-utf8`）与 `Buffer` `Debug`/`Eq`/`Hash` | supported | 支持以字节数值（按半值远离零取整并饱和到 `0..=255`）及两位十六进制字符串（静态或运行时值）构造 `Buffer`，支持 `buffer?` 类型收窄、`.to-utf8` 严格 UTF-8 解码与 `(&buffer ...)` 调试输出；非法的十六进制字符串或非数值/字符串参数在运行时 trap；原生/native 边界空参 `(&buffer)` 在运行时 trap（Component HTTP 边界保留 0 字节回退） | `calcit.core/&core-buffer-impls`、`calcit.core/buffer:to-utf8`、`calcit.core/buffer?`、`calcit.core/HttpBody` |
 | `&number:format`（`.format`） | supported | 复用内嵌纯 WASM 定点格式化器按 IEEE-754 精确值实现半值远离零（half away from zero）舍入并输出 `0..=100` 位小数（未调用时由链接器裁剪）；小数位数超出 `0..=100` 或非整数时在运行时 trap | `calcit.core/&number:format#formats-decimal-places`、`calcit.core/&number:format#rounds-ties-away-from-zero` |
 
-名义 Enum 的第 0 项是变体标签。例如，`&enum:nth (Some 1) 0` 返回 `:some`。两个名义值传给接收 `AnyEnum` 的函数后，仍可用 `&=` 比较它们的标签。匿名 Enum 的头也可以是布尔值；循环若从名义值换为匿名值，返回值的头按实际类型判断。
+名义 Enum 的第 0 项是变体标签。例如，`&enum:nth (Some 1) 0` 返回 `:some`。两个名义值传给声明了 `(:open :reflect)` 的函数后，仍可用 `&=` 比较它们的标签。匿名 Enum 的头也可以是布尔值；循环若从名义值换为匿名值，返回值的头按实际类型判断。
 
-对已知构造的枚举，`&enum:params` 可取回具体字段。例如，`&enum:params $ :: :args 0 2` 得到 `[] 0 2`。名义 Enum 将 Number 存入声明为 Dynamic 的字段后，经接收 AnyEnum 的函数投影，取出的 Number 仍可直接参加算术运算。投影支持空字段、同型字段，以及编译器能逐项确定表示的部分混合字段。若构造来源或字段表示无法确定，编译器会报告 `E_WASM_NIL_TYPE_EVIDENCE`。
+对已知构造的枚举，`&enum:params` 可取回具体字段。例如，`&enum:params $ :: :args 0 2` 得到 `[] 0 2`。名义 Enum 将 Number 存入声明为 Dynamic 的字段后，经 `(:open :reflect)` 函数投影，取出的 Number 仍可直接参加算术运算。投影支持空字段、同型字段，以及编译器能逐项确定表示的部分混合字段。若构造来源或字段表示无法确定，编译器会报告 `E_WASM_NIL_TYPE_EVIDENCE`。
 
 匹配已知的名义变体时，编译器可把构造时确定的字段类型带入对应分支。例如，同一个补丁函数可从 replace 分支返回 Map，也可用 assoc 分支携带的 Tag 更新 Map。如果函数体直接匹配实参，且已知变体所在的分支直接返回，其他分支的递归调用不会抹去这个返回值的类型。一般的开放 Map 仍要求编译器能区分键和值的类型，尤其是可能共享底层数值的 nil、false 和 0。相关的跨后端用例见 [枚举定义测试](../../tests/fixtures/wasm-enum-definition.cirru)。
 

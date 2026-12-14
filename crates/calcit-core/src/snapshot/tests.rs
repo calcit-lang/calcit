@@ -856,10 +856,17 @@ fn test_validate_schema_for_write() {
   let parsed_serialized_tag = parse_schema_annotation_for_write(&serialized_tag).expect("serialized Tag schema should parse");
   assert!(matches!(parsed_serialized_tag.as_ref(), CalcitTypeAnnotation::Tag));
 
-  for (legacy, replacement) in [("'Record", "'Struct"), (":record", "'Struct"), (":tuple", "'Enum")] {
+  for (legacy, replacement) in [("'Record", "'Struct"), (":record", "'Struct")] {
     let error =
       validate_schema_for_write(&Cirru::Leaf(Arc::from(legacy))).expect_err("legacy data type names must be rejected on write");
     assert!(error.contains(replacement), "error should point to {replacement}: {error}");
+  }
+  for retired in [":tuple", ":enum", "'Enum", "AnyEnum"] {
+    let error = validate_schema_for_write(&Cirru::Leaf(Arc::from(retired))).expect_err("retired anonymous enum names must be rejected");
+    assert!(
+      error.contains(crate::calcit::type_expr::REMOVED_ANONYMOUS_ENUM_ERROR),
+      "error for {retired} should report E_REMOVED_ANONYMOUS_ENUM: {error}"
+    );
   }
 
   // `Tuple` is the positional type now; it needs its element types.
@@ -911,13 +918,11 @@ fn test_validate_schema_for_write() {
   assert!(validate_schema_for_write(&leaf_boxed_any).is_ok(), "'Any leaf should pass");
   let leaf_trait = Cirru::Leaf(Arc::from(":trait"));
   assert!(validate_schema_for_write(&leaf_trait).is_ok(), ":trait leaf should pass");
-  let leaf_enum = Cirru::Leaf(Arc::from(":enum"));
-  assert!(validate_schema_for_write(&leaf_enum).is_ok(), ":enum leaf should pass");
   let leaf_struct = Cirru::Leaf(Arc::from(":struct"));
   assert!(validate_schema_for_write(&leaf_struct).is_ok(), ":struct leaf should pass");
   let leaf_impl = Cirru::Leaf(Arc::from(":impl"));
   assert!(validate_schema_for_write(&leaf_impl).is_ok(), ":impl leaf should pass");
-  for kind in ["struct", "enum", "trait", "impl"] {
+  for kind in ["struct", "trait", "impl"] {
     let schema = Cirru::Leaf(Arc::from(format!(":{kind}")));
     let annotation = parse_schema_annotation_for_write(&schema).unwrap_or_else(|error| panic!(":{kind} should parse: {error}"));
     assert!(
@@ -944,7 +949,7 @@ fn test_validate_schema_for_write() {
 #[test]
 fn open_family_schemas_validate_and_keep_their_spelling() {
   let _guard = crate::program::lock_program_test_state();
-  for name in ["AnyFn", "AnyStruct", "AnyEnum"] {
+  for name in ["AnyFn", "AnyStruct"] {
     assert!(
       validate_schema_for_write(&Cirru::leaf(name)).is_ok(),
       "{name} is a complete root schema"
@@ -964,7 +969,7 @@ fn open_family_schemas_validate_and_keep_their_spelling() {
 #[test]
 fn fn_open_reason_round_trips_and_leaves_the_type_unchanged() {
   let _guard = crate::program::lock_program_test_state();
-  let marked = parse_one("Fn AnyEnum (-> String) (:open :reflect)");
+  let marked = parse_one("Fn AnyStruct (-> String) (:open :reflect)");
   let canonical = crate::calcit::type_expr::desugar_type_expr(&marked).expect("compact schema desugars");
   validate_schema_for_write(&canonical).expect("canonical open schema validates");
   let mut bogus = canonical.clone();
@@ -993,7 +998,7 @@ fn fn_open_reason_round_trips_and_leaves_the_type_unchanged() {
     panic!("expected a Fn schema, got {annotation}")
   };
   assert_eq!(signature.open_reason.0, Some(crate::calcit::FnOpenReason::Reflect));
-  let plain = parse_schema_annotation_for_write(&parse_one("Fn AnyEnum (-> String)")).expect("plain schema parses");
+  let plain = parse_schema_annotation_for_write(&parse_one("Fn AnyStruct (-> String)")).expect("plain schema parses");
   assert!(
     annotation.is_proven_for(&plain) && plain.is_proven_for(&annotation),
     "the open reason does not change the type relation"
@@ -1136,7 +1141,7 @@ fn ref_open_host_round_trips_and_open_cache_is_rejected() {
     },
   );
   let count = collect_open_family_count(&snapshot, &HashSet::from(["app.main".to_owned()]));
-  assert_eq!((count.any_enum, count.any_fn, count.any_struct, count.dynamic), (0, 0, 0, 1));
+  assert_eq!((count.any_fn, count.any_struct, count.dynamic), (0, 0, 1));
   assert_eq!(count.first, Some(("app.main".to_owned(), "*reserved".to_owned())));
 
   let hits = collect_open_without_reason_hits(&snapshot, &HashSet::from(["app.main".to_owned()]));
@@ -1182,8 +1187,8 @@ fn open_family_count_skips_reviewed_signatures() {
   let mut snapshot = Snapshot::default();
   let mut defs = HashMap::new();
   for (name, schema) in [
-    ("show", "Fn AnyEnum (-> String) (:open :reflect)"),
-    ("dispatch", "Fn AnyEnum (Fn AnyFn $ -> Dynamic) (-> Unit)"),
+    ("show", "Fn AnyStruct (-> String) (:open :reflect)"),
+    ("dispatch", "Fn AnyStruct (Fn AnyFn $ -> Dynamic) (-> Unit)"),
     ("plain", "Fn Number (-> String)"),
     // Reserved for calcit.core: counted like an unreasoned signature.
     ("reserved", "Fn Dynamic (-> Unit) (:open :intrinsic)"),
@@ -1203,7 +1208,7 @@ fn open_family_count_skips_reviewed_signatures() {
     },
   );
   let count = collect_open_family_count(&snapshot, &HashSet::from(["app.main".to_owned()]));
-  assert_eq!((count.any_enum, count.any_fn, count.any_struct, count.dynamic), (1, 1, 0, 2));
+  assert_eq!((count.any_fn, count.any_struct, count.dynamic), (1, 1, 2));
   assert_eq!(count.first, Some(("app.main".to_owned(), "dispatch".to_owned())));
 }
 
@@ -1213,15 +1218,15 @@ fn open_families_in_unreasoned_fn_schemas_are_errors() {
   let mut snapshot = Snapshot::default();
   let mut defs = HashMap::new();
   for (name, schema) in [
-    ("show", "Fn AnyEnum (-> String) (:open :reflect)"),
-    ("plain", "Fn AnyEnum (-> String)"),
+    ("show", "Fn AnyStruct (-> String) (:open :reflect)"),
+    ("plain", "Fn AnyStruct (-> String)"),
     ("nested", "Fn (Fn AnyFn (-> Unit)) AnyStruct (-> Unit)"),
-    ("inner-reason", "Fn (Fn AnyEnum (-> Unit) (:open :reflect)) (-> Unit)"),
+    ("inner-reason", "Fn (Fn AnyStruct (-> Unit) (:open :reflect)) (-> Unit)"),
     ("outer-reason", "Fn (Fn AnyFn (-> Unit)) (-> Unit) (:open :reflect)"),
     ("handlers", "Ref (Map Tag AnyFn)"),
     ("number", "Fn Number (-> String)"),
     ("intrinsic", "Fn Dynamic (-> Unit) (:open :intrinsic)"),
-    ("intrinsic-any", "Fn AnyEnum (-> String) (:open :intrinsic)"),
+    ("intrinsic-any", "Fn AnyStruct (-> String) (:open :intrinsic)"),
     ("macro-input", "Macro (Expr (Fn AnyFn (-> Unit))) (-> (Expr Number))"),
     (
       "macro-reasoned",
@@ -1248,10 +1253,10 @@ fn open_families_in_unreasoned_fn_schemas_are_errors() {
     found,
     vec![
       ("intrinsic", vec![]),
-      ("intrinsic-any", vec!["AnyEnum"]),
+      ("intrinsic-any", vec!["AnyStruct"]),
       ("macro-input", vec!["AnyFn"]),
       ("nested", vec!["AnyFn", "AnyStruct"]),
-      ("plain", vec!["AnyEnum"])
+      ("plain", vec!["AnyStruct"])
     ]
   );
   // `:intrinsic` is reserved for calcit.core, so project code gets no reason from it.
@@ -1797,11 +1802,11 @@ fn broad_types_are_reported_with_their_place() {
       .collect::<Vec<_>>()
   };
   type Expected<'a> = Vec<(&'a str, Vec<u16>, &'a str, Option<&'a str>)>;
-  let cases: [(&str, &str, Expected); 9] = [
+  let cases: [(&str, &str, Expected); 7] = [
     (
-      "$ quote $ Fn Enum (-> String)",
+      "$ quote $ Fn Struct (-> String)",
       "(defn main! (x) (str x))",
-      vec![(":schema", vec![], "Enum", None)],
+      vec![(":schema", vec![], "Struct", None)],
     ),
     (
       "nil",
@@ -1816,20 +1821,9 @@ fn broad_types_are_reported_with_their_place() {
     ),
     (
       "nil",
-      "(defenum main! (:ok Enum) (:done $ :: Fn Number (-> Unit)))",
-      vec![("", vec![2, 1], "Enum", None)],
-    ),
-    (
-      "nil",
       "(defn main! (xs) (assert-type xs $ List $ Map Tag Trait) xs)",
       // A bare `Trait` is a definition kind, like `StructDef`, not a broad family.
       vec![],
-    ),
-    // Members wrapped in one `{}` form; the struct default `:enum` is a value.
-    (
-      "nil",
-      "(defstruct main! $ {} (:kind Enum :enum) (:size Number))",
-      vec![("", vec![2, 1, 1], "Enum", None)],
     ),
     (
       "nil",
@@ -1839,9 +1833,9 @@ fn broad_types_are_reported_with_their_place() {
     // A `deftrait` keeps `Trait` as its definition kind.
     ("$ quote Trait", "(deftrait main! (.run $ :: Fn main! (-> Unit)))", vec![]),
     (
-      "$ quote Enum",
+      "$ quote Struct",
       "(defstruct main! (:name String))",
-      vec![(":schema", vec![], "Enum", Some("StructDef"))],
+      vec![(":schema", vec![], "Struct", Some("StructDef"))],
     ),
   ];
   for (schema, code, expected) in cases {
@@ -1857,15 +1851,15 @@ fn broad_types_are_reported_with_their_place() {
     "(defn main! () (quote $ assert-type x 'Enum))",
     "(defstruct main! (:kind Tag :enum) (:on-change $ :: Fn String (-> Unit)))",
     "(defn main! (raw) (decode-map-as raw $ List mini/Item))",
-    // `AnyFn`, `AnyStruct` and `AnyEnum` are open on purpose (#2594).
-    "(defstruct main! (:callback AnyFn) (:item AnyStruct) (:op AnyEnum))",
-    "(defn main! (f x) (hint-fn $ Fn AnyFn AnyStruct (-> AnyEnum)) (f x))",
+    // `AnyFn` and `AnyStruct` are open on purpose (#2594).
+    "(defstruct main! (:callback AnyFn) (:item AnyStruct))",
+    "(defn main! (f x) (hint-fn $ Fn AnyFn AnyStruct (-> AnyStruct)) (f x))",
   ] {
     assert_eq!(hits_for("nil", code), vec![], "{code}");
   }
   assert_eq!(
     hits_for(
-      "$ quote $ Fn AnyFn (Fn AnyEnum (-> Unit)) AnyStruct (-> Unit)",
+      "$ quote $ Fn AnyFn (Fn AnyStruct (-> Unit)) AnyStruct (-> Unit)",
       "(defn main! (f d s) (f d s))"
     ),
     vec![]
@@ -3352,7 +3346,7 @@ fn test_custom_kind_schema_tags_round_trip_instead_of_degrading_to_dynamic() {
   // save previously coerced these back through `builtin_tag_name`, which doesn't know
   // about `Custom` and silently fell back to `:dynamic`, destroying the original kind
   // on every unrelated `calcit edit`/`calcit tree` write to the containing file.
-  for kind in ["struct", "enum", "trait", "impl", "record"] {
+  for kind in ["struct", "trait", "impl", "record"] {
     let schema = CalcitTypeAnnotation::from_tag_name(kind);
     let edn = schema_annotation_to_edn(&schema);
     assert_eq!(

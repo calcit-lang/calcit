@@ -127,7 +127,7 @@ pub(super) fn try_specialize_polymorphic_call(
     ("count", T::Set(_)) => NativeSetCount,
     ("count", T::String) => NativeStrCount,
     ("count", T::Buffer) => NativeBufferCount,
-    ("count", T::EnumValue(_) | T::AnonymousEnum) => NativeEnumCount,
+    ("count", T::EnumValue(_)) => NativeEnumCount,
     ("count", T::StructValue(_)) => NativeStructCount,
     // empty?
     ("empty?", T::List(_)) => NativeListEmpty,
@@ -149,7 +149,7 @@ pub(super) fn try_specialize_polymorphic_call(
     ("assoc", T::List(_)) => NativeListAssoc,
     ("assoc", T::Tuple(slots)) if T::homogeneous_tuple_item(slots).is_some() => NativeListAssoc,
     ("assoc", T::Map(_, _)) => NativeMapAssoc,
-    ("assoc", T::EnumValue(_) | T::AnonymousEnum) => NativeEnumAssoc,
+    ("assoc", T::EnumValue(_)) => NativeEnumAssoc,
     ("assoc", T::StructValue(_)) => NativeStructAssoc,
     // A nominal Struct reference is the same value family; lower it so the
     // field write is checked here instead of reaching the generic assoc.
@@ -1724,13 +1724,6 @@ pub(super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<V
     impls.extend(attached);
     return Some(impls);
   }
-  if let CalcitTypeAnnotation::AnonymousEnum = type_value {
-    // Untyped enum: only core impls
-    if let Some(core_impls) = resolve_core_impls("&core-enum-impls") {
-      return Some(core_impls);
-    }
-  }
-
   if let Some(class_symbol) = core_impl_list_symbol_from_type_annotation(type_value) {
     return match resolve_program_value_for_preprocess(calcit::CORE_NS, class_symbol, None) {
       Some(value) => collect_impls_from_value(&value),
@@ -2734,7 +2727,7 @@ pub(super) fn public_predicate_dispatch(
 ) -> Option<PredicateDispatch> {
   use CalcitTypeAnnotation as T;
   if receiver.open_family_name() == Some("AnyStruct")
-    || matches!(receiver, T::AnonymousEnum | T::List(_) | T::Tuple(_) | T::Map(..) | T::Set(_))
+    || matches!(receiver, T::List(_) | T::Tuple(_) | T::Map(..) | T::Set(_))
     || (name != "filter" && matches!(receiver, T::String))
   {
     return None;
@@ -2948,7 +2941,7 @@ fn public_attached_method_contract(
       let contract = static_method_contract_with_impls(receiver, method_name, Some(std::slice::from_ref(&resolved)), None, Some(scope));
       contract.generics.is_empty().then_some(contract)
     }
-    _ if receiver.open_family_name().is_some() || matches!(receiver, T::AnonymousEnum | T::Nullable(..)) => None,
+    _ if receiver.open_family_name().is_some() || matches!(receiver, T::Nullable(..)) => None,
     _ => {
       let (_, attached) = nominal_impl_tables(receiver)?;
       if !type_inference::expr_has_complete_impls(value, receiver, scope) {
@@ -3003,7 +2996,7 @@ pub(super) fn public_contains_key_type(
     }
     T::Map(k, _) | T::Set(k) => Some(k.clone()),
     T::List(_) | T::Tuple(_) | T::String => Some(Arc::new(T::Number)),
-    _ if receiver.open_family_name().is_some() || matches!(receiver, T::AnonymousEnum | T::Nullable(..)) => None,
+    _ if receiver.open_family_name().is_some() || matches!(receiver, T::Nullable(..)) => None,
     _ => {
       let (core, attached) = nominal_impl_tables(receiver)?;
       if !type_inference::expr_has_complete_impls(value, receiver, scope) {

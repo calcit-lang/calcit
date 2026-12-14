@@ -11,14 +11,14 @@
     %{} 'FileEntry
       :defs $ {}
         'RemoteOp $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum RemoteOp (:send String)
+          :code $ quote $ defstruct RemoteOp (:send String)
           :examples $ []
-          :schema $ quote EnumDef
+          :schema $ quote StructDef
         'ViewDispatch $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def ViewDispatch
-            :: :states ([]) nil
+            RemoteOp :send |init
           :examples $ []
-          :schema $ quote AnyEnum
+          :schema $ quote AnyStruct
         'forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward (f value)
             hint-fn $ Fn

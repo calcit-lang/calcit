@@ -401,15 +401,14 @@ fn lookup_schema_registered(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnnotat
   }
 }
 
-// `AnyFn`, `AnyStruct` and `AnyEnum` (#2594) are the bare family types written
+// `AnyFn` and `AnyStruct` (#2594) are the bare family types written
 // on purpose. They parse to these shared nodes, so every relation treats them
-// exactly like `Fn`, `Struct` and `Enum`; the node identity keeps the spelling
+// exactly like `Fn` and `Struct`; the node identity keeps the spelling
 // for serialization and lets `E_BROAD_TYPE` skip them, as `DYNAMIC_TYPE` does
 // for omitted container arguments.
 static ANY_FN_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> = LazyLock::new(|| Arc::new(CalcitTypeAnnotation::DynFn));
 static ANY_STRUCT_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> =
   LazyLock::new(|| Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))));
-static ANY_ENUM_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> = LazyLock::new(|| Arc::new(CalcitTypeAnnotation::AnonymousEnum));
 
 /// Resolve a TypeRef name (formatted as "ns/def") as a type alias.
 ///
@@ -728,8 +727,6 @@ pub enum CalcitTypeAnnotation {
   StructValue(Arc<CalcitStructDef>),
   /// An enum value's inferred type, identified by its enum definition.
   EnumValue(Arc<CalcitEnumDef>),
-  /// An anonymous/open enum value whose closed variant set is unknown.
-  AnonymousEnum,
   /// function type without a known signature
   DynFn,
   /// A receiver-dependent method selector, without a standalone function signature.
@@ -1247,7 +1244,6 @@ impl CalcitTypeAnnotation {
       | Self::String
       | Self::Symbol
       | Self::Tag
-      | Self::AnonymousEnum
       | Self::DynFn
       | Self::Buffer
       | Self::BufList
@@ -1283,7 +1279,6 @@ impl CalcitTypeAnnotation {
       "list" => Some(Self::List(DYNAMIC_TYPE.clone())),
       "map" => Some(Self::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone())),
       "set" => Some(Self::Set(DYNAMIC_TYPE.clone())),
-      "tuple" | "enum" => Some(Self::AnonymousEnum),
       "fn" => Some(Self::DynFn),
       "method" => Some(Self::Method),
       "ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
@@ -1313,7 +1308,6 @@ impl CalcitTypeAnnotation {
       Self::DynFn => Some("fn"),
       Self::Method => Some("method"),
       Self::Set(_) => Some("set"),
-      Self::AnonymousEnum => Some("enum"),
       Self::Ref(_, _) => Some("ref"),
       Self::Buffer => Some("buffer"),
       Self::BufList => Some("buf-list"),
@@ -1355,9 +1349,6 @@ impl CalcitTypeAnnotation {
       "fn" | "Fn" => Some("Fn"),
       "macro" | "Macro" => Some("Macro"),
       "Syntax" => Some("Syntax"),
-      // Lowercase `tuple` and `Record` are legacy input spellings of the
-      // Enum/Struct value model. `Tuple` is the fixed-length positional type.
-      "tuple" | "enum" | "Enum" => Some("Enum"),
       "Tuple" => Some("Tuple"),
       "Dyn" => Some("Dyn"),
       "ref" | "Ref" => Some("Ref"),
@@ -1380,25 +1371,22 @@ impl CalcitTypeAnnotation {
     }
   }
 
-  /// The shared node for `AnyFn`, `AnyStruct` or `AnyEnum`, quoted or not.
+  /// The shared node for `AnyFn` or `AnyStruct`, quoted or not.
   pub(crate) fn open_family_type(name: &str) -> Option<Arc<Self>> {
     match name.trim_start_matches('\'') {
       "AnyFn" => Some(ANY_FN_TYPE.clone()),
       "AnyStruct" => Some(ANY_STRUCT_TYPE.clone()),
-      "AnyEnum" => Some(ANY_ENUM_TYPE.clone()),
       _ => None,
     }
   }
 
-  /// The source spelling when this node was written as `AnyFn`, `AnyStruct`
-  /// or `AnyEnum`; the type itself equals the bare family.
+  /// The source spelling when this node was written as `AnyFn` or `AnyStruct`;
+  /// the type itself equals the bare family.
   pub fn open_family_name(&self) -> Option<&'static str> {
     if std::ptr::eq(self, ANY_FN_TYPE.as_ref()) {
       Some("AnyFn")
     } else if std::ptr::eq(self, ANY_STRUCT_TYPE.as_ref()) {
       Some("AnyStruct")
-    } else if std::ptr::eq(self, ANY_ENUM_TYPE.as_ref()) {
-      Some("AnyEnum")
     } else {
       None
     }
@@ -1428,7 +1416,6 @@ impl CalcitTypeAnnotation {
       "Set" => Some(Self::Set(DYNAMIC_TYPE.clone())),
       "Fn" | "Macro" => Some(Self::DynFn),
       "Syntax" => Some(Self::Syntax(Arc::new(MacroSyntaxType::Syntax))),
-      "Enum" => Some(Self::AnonymousEnum),
       "Ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "Buffer" => Some(Self::Buffer),
       "BufList" => Some(Self::BufList),

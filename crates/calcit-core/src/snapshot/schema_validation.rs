@@ -563,9 +563,13 @@ pub(super) fn check_no_legacy_data_type_names(schema: &Cirru) -> Result<(), Stri
         ));
       }
       let name = value.trim_start_matches(['\'', ':']);
+      if matches!(name, "AnyEnum" | "Enum" | "enum" | "tuple") {
+        return Err(crate::calcit::type_expr::removed_anonymous_enum_message(
+          value.trim_start_matches('\''),
+        ));
+      }
       let replacement = match name {
         "record" | "Record" => Some("Struct"),
-        "tuple" => Some("Enum"),
         _ => None,
       };
       if let Some(replacement) = replacement {

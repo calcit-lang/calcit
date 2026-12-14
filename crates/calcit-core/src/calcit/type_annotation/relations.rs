@@ -1,14 +1,13 @@
 use super::*;
 
-/// #2611: `:where (T AnyEnum)` and `:where (T AnyStruct)` are family bounds.
-/// They parse as bare trait references named after the family; this names the
+/// #2611: `:where (T AnyStruct)` is a family bound.
+/// It parses as a bare trait reference named after the family; this names the
 /// family such a reference stands for.
 pub(crate) fn family_of_bound_trait(trait_def: &CalcitTrait) -> Option<&'static str> {
   if trait_def.runtime_id.is_some() || trait_def.definition_ref.is_some() || !trait_def.methods.is_empty() {
     return None;
   }
   match trait_def.name.ref_str() {
-    "AnyEnum" => Some("AnyEnum"),
     "AnyStruct" => Some("AnyStruct"),
     _ => None,
   }
@@ -31,12 +30,7 @@ pub(super) fn is_family_member(actual: &CalcitTypeAnnotation, family: &str, capa
       .and_then(|items| items.get(name))
       .is_some_and(|capability| capability_has_family(capability, family));
   }
-  if actual.open_family_name().is_some()
-    || matches!(
-      actual,
-      CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Custom(_)
-    )
-  {
+  if actual.open_family_name().is_some() || matches!(actual, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Custom(_)) {
     return false;
   }
   CalcitTypeAnnotation::open_family_type(family).is_some_and(|node| actual.is_proven_for(&node))
@@ -56,7 +50,6 @@ pub(super) fn family_bound_proof(
     _ => {
       // Substitution rebuilds nodes, so match the family by shape, not identity.
       let family = match required {
-        CalcitTypeAnnotation::AnonymousEnum => "AnyEnum",
         _ if required == ANY_STRUCT_TYPE.as_ref() => "AnyStruct",
         _ => return None,
       };
@@ -1359,7 +1352,6 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (Type::JsObject, Type::JsObject)
       | (Type::FfiResource, Type::FfiResource)
       | (Type::Any, Type::Any)
-      | (Type::AnonymousEnum, Type::AnonymousEnum)
       | (Type::Nil, Type::Nil)
       | (Type::Unit, Type::Unit) => {}
       (Type::Numeric(actual), Type::Numeric(expected)) if actual == expected => {}

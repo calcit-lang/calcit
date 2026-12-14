@@ -860,10 +860,6 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
         "defn bad () (dyn:box (fn (x) (+ x 1)) Debug)\ndefn main! () (do bad &unit)",
       ),
       (
-        "dyn:box AnonymousEnum",
-        "defn bad (x)\n  hint-fn $ Fn Enum (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
-      ),
-      (
         "dyn:box polymorphic Fn",
         "defn bad ()\n  let ((f (fn (x) (hint-fn $ Fn T (-> T) (:generics T)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
@@ -886,10 +882,6 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
       (
         "dyn:box open family AnyStruct",
         "defn bad (x)\n  hint-fn $ Fn AnyStruct (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
-      ),
-      (
-        "dyn:box open family AnyEnum",
-        "defn bad (x)\n  hint-fn $ Fn AnyEnum (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box Fn with deftype alias to Dynamic",
