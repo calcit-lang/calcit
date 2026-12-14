@@ -106,7 +106,7 @@ let
 
 | 容器 | 构造与读取 | 适用场景与边界 |
 | --- | --- | --- |
-| `Ref<T>` | `ref init` / `defref *s init`、`deref`、`swap!`、`reset!` | 受控可变状态（顶层 `defref` 热重载保留状态），修改须声明 `:state` |
+| `Ref<T>` | `ref init` / `defref *s init`、`deref`、`swap!`、`reset!` | 受控可变状态（顶层 `defref` 热重载保留状态），修改须声明 `:state`；Native/Browser JS 允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`，Perceus WASM/WASI 与 `--static-core` 强制要求无环 `RefSafe` |
 | `(Dyn Trait)` | `dyn:box value Trait` | 对象安全的异构接口集合（WASM 编译为 16 字节 fat pointer + `BrTable`） |
 | `Any` | `any:box value`、`any:downcast box Type` | 封闭单态值的类型擦除盒子（按精确 `TypeId` 安全还原为 `Option<T>`） |
 | `JsObject` / `AnyRef` | 宿主返回句柄 | 不透明外部对象引用，不可直接序列化传输 |

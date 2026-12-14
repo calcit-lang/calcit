@@ -14,13 +14,13 @@ Core design:
 - Persistent Data Structure
 - Indentation-based Cirru syntax, friendly to plain text editing
 - Code-as-data macros and functional style
-- Nominal structs/enums, traits, methods, Option/Result, and static analysis
-- Compiles to JavaScript in ES Modules, JavaScript Interop
+- Nominal structs/enums/unions, traits, methods, Option/Result, Typed Core IR, and static analysis
+- Compiles to JavaScript ES Modules (Typed Core JS) and WebAssembly / WASI Components (Perceus RC)
 - Hot code swapping friendly
 
 Current direction:
 
-- 编译后端的新增投入集中在 WebAssembly，并以共享 Calcit 语义用例逐步扩大可编译范围
+- Perceus RC 已成为 `calcit wasm` / `calcit wasi` 唯一后端并完成核心语义对齐，持续以共享 Calcit `:tests` 扩展跨端覆盖
 - `calcit.cirru` is the canonical source snapshot; retired `compact.cirru` inputs receive migration guidance
 - CLI-first development with the `calcit` runtime and the independently released `caps` package manager, designed to work well with AI agents in terminal workflows
 - Better CLI editing and validation for CI, docs lookup, module management, and incremental updates
@@ -151,7 +151,7 @@ Related examples and workflows:
 `deps.cirru` declares dependencies that need to download, which correspond to repositories on GitHub. Specify a branch or a tag:
 
 ```cirru
-{} (:calcit-version |0.9.11)
+{} (:calcit-version |0.62.0)
   :dependencies $ {} (|calcit-lang/memof |0.0.11) (|calcit-lang/lilac |main)
   :dev-dependencies $ {} (|calcit-lang/calcit-test |0.1.0)
 ```

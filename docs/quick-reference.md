@@ -28,11 +28,12 @@ calcit calcit.cirru
 calcit eval "assert= 3 (&+ 1 2)"
 calcit calcit.cirru --check-only
 calcit calcit.cirru --check-only --static-core --ns app.contract
+calcit calcit.cirru --strict-typed-ir   # Native Typed Core IR 严格验证（等价 CALCIT_NATIVE_TYPED_IR=1）
 
-# 浏览器 / Node ESM 编译（带 Source Map）
+# 浏览器 / Node ESM 编译（Typed Core JS，带 Source Map）
 calcit --emit-path dist/js --entry browser calcit.cirru js
 
-# WASI 0.3 CLI 组件与 HTTP 微服务组件
+# WASI 0.3 CLI 组件与 HTTP 微服务组件（唯一 Perceus RC 后端）
 calcit wasi calcit.cirru --emit-path target/cli
 calcit wasi calcit.cirru --entry http --world http --emit-path target/http
 
@@ -77,7 +78,7 @@ let
 | **名义与复合类型** | `User`、`Option String`、`Result Data Err`、`List T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote` |
 | **函数、泛型与约束** | `Fn (List T) (Fn T (-> U)) (-> (List U)) (:generics T U) (:where (T ToString))` | 支持泛型类型变量与静态 Trait 约束 |
 | **异构接口与擦除** | `(Dyn ToString)`、`Any` | `dyn:box` 装箱对象安全 Trait；`any:box` / `any:downcast` 擦除还原封闭单态值 |
-| **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` / `:cache` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放边界 / 缓存 `defref` |
+| **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放边界；`(:open :cache)` 已于 `0.63.0` 移除 |
 
 ```cirru
 let
@@ -114,7 +115,7 @@ let
 
 - **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.ok-or` / `.ok-or-else` / `.unwrap-or-else`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-or-else`。
 
-- **Trait 绑定**：顶层 `defstruct` / `defenum` 使用 `(:impls TraitA TraitB)` 并配对 `defimpl TypeName TraitA (.method (fn (self ...) ...))`；`defunion` 声明封闭无标签联合，`deftype` 声明零开销类型别名。
+- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `hint-fn`。
 
 ## 5. 不可变集合与字符串常用 API
 
@@ -124,7 +125,7 @@ let
 | **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`get-in m path`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`pairs-map`、`keys` |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
 | **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
-| **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v` |
+| **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`（Native/JS 允许闭包/`Any`/`(Dyn Trait)`；WASM/WASI 与 `--static-core` 要求无环 `RefSafe`） |
 
 ```cirru
 let
@@ -159,12 +160,12 @@ let
     , e
 ```
 
-- **开放运行时 Map 转名义类型**：`try-decode-map-as raw-val User`（返回 `Result<User, String>` 并附带精确路径 `$.field`）；反向编码使用 `encode-map-as user User`。
+- **开放值与 Struct 边界**：未知结构文本使用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`）；运行时开放值或封闭 wire 值转名义类型使用 `try-decode-map-as raw-val User`（返回 `Result<User, String>` 并附带精确路径 `$.field`），反向编码使用 `encode-map-as user User`；开放 Struct 转 Map 使用 `try-struct->map`，受检动态 Struct 字段更新使用 `try-struct-assoc`。
 
 ## 7. 双端与 FFI 入口速查
 
 | 目标边界 | 关键声明与原语 | 详细章节 |
 | --- | --- | --- |
-| **JS 宿主互操作** | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`js-await`、`:ffi :js` | [JS Interop](features/js-interop.md) · [双端指南](targets-js-wasi.md) |
+| **JS 宿主互操作** | `defexternal`、`js-cast` / `try-js-cast`、`try-js`、`JsObject`、`JsNullish<T>`、`js-await`、`:ffi :js`（`:refer` 精确匹配 JS 导出名） | [JS Interop](features/js-interop.md) · [双端指南](targets-js-wasi.md) |
 | **WASI HTTP / WIT 组件** | `defwasm-import`、`defwasm-export`、`HttpRequest`/`HttpResponse`、`ReadableByteStream` | [WASI HTTP](installation/wasi-http.md) · [WASM 支持](installation/wasm-support.md) |
 | **Native Rust C ABI** | `&call-dylib-edn`、`&call-dylib-edn-fn`、`ffi:task`、`ffi:response` | [Rust FFI 绑定](installation/ffi-bindings.md) |

@@ -129,7 +129,7 @@ let
 
 ## 2. 双向类型检查与两阶段泛型调用推断
 
-前端类型检查采用 Dunfield-Krishnaswami 风格的双向类型判断，使顶层函数仅需声明 `:schema`，函数体内的局部 `let` 绑定、高阶匿名回调与泛型构造器即可获得确定性单态或受约束多态类型：
+前端类型检查采用 Dunfield-Krishnaswami 风格的双向类型判断，使顶层函数仅需声明 `:schema`（局部 `hint-fn` 亦支持直接展开 `deftype` 定义的函数类型别名），函数体内的局部 `let` 绑定、高阶匿名回调、`match` 分支（含 `Option<Union>` 统一）、集合字面量（`[]` / `{}` / `#{}`）与泛型构造器即可通过期望类型传播获得确定性单态或受约束多态类型：
 
 - **类型合成（Synthesis）** $\Gamma; \Sigma_{\mathsf{ret}} \vdash e \Rightarrow \tau$：从表达式 $e$ 自底向上唯一推导出类型 $\tau$（其中 $\Sigma_{\mathsf{ret}}$ 为当前尾递归上下文参数向量类型）。
 - **类型检查（Checking）** $\Gamma; \Sigma_{\mathsf{ret}} \vdash e \Leftarrow \tau$：在已知期望类型 $\tau$ 的上下文中验证表达式 $e$。
@@ -311,7 +311,9 @@ let
 
 ## 5. Perceus 线性引用计数与原地复用守恒律
 
-在通过类型核验的 `TypedProgram` 之上，`perceus_rc` 阶段将其降级为显式携带所有权指令（`Dup`、`Drop`、`DropReuse`、`ReuseAlloc`）的 `PerceusProgram`，无需用户编写生命周期标注即可在线性内存 WASM 后端实现无 GC 暂停的确定性回收。
+在通过类型核验的 `TypedProgram` 之上，`perceus_rc` 阶段将其降级为显式携带所有权指令（`Dup`、`Drop`、`DropReuse`、`ReuseAlloc`）的 `PerceusProgram`，无需用户编写生命周期标注即可在唯一 WASM/WASI 后端（Perceus RC，已完成 100% core 测试集对齐并移除旧版 `emit_wasm` / `--legacy-wasm`）上实现无 GC 暂停的确定性回收。
+
+为保证无循环收集器的线性内存不发生引用环泄漏，Perceus WASM/WASI 目标与 `--static-core` 模式对 `Ref<T>` 强制执行无环 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`），拒绝在 `Ref` 中存放嵌套 `Ref`、闭包、`Any`、`(Dyn Trait)` 或含此类字段的名义类型；具备宿主追踪式 GC 的默认 Native 与 Browser JS 目标则允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`。
 
 ### 5.1 引用计数守恒方程（Ownership Conservation Law）
 
@@ -379,7 +381,12 @@ calcit calcit.cirru analyze typed-ir --ns app.main --strict --format edn
 
 # 输出与 EDN 语义等价的 JSON 兼容报告
 calcit calcit.cirru analyze typed-ir --ns app.main --strict --format json
+
+# Native Typed Core IR 严格验证（或通过环境变量 CALCIT_NATIVE_TYPED_IR=1 启用）
+calcit calcit.cirru --strict-typed-ir
 ```
+
+跨后端（Native / JS / WASM）验证预期运行时 trap 行为时，在 definition `:tests` 中使用 `:expect-trap` 断言，保持与核心测试集一致的校验边界。
 
 ---
 

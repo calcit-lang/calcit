@@ -228,9 +228,9 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
   - `dissoc` 对 `List` 传入 0 个或多个索引（如 `dissoc ([] 5 9)`、`dissoc ([] 5 9) 0 1`、或字面量展开后参数不为 2 个）或对 `Map` 传入 0 个键（如 `dissoc ({} (:a 1))` 或 `& ([])`）时，在调用点报 `E_FN_ARITY`。
   - `Struct` 上 `assoc` 传入非 `Tag`/`String` 键、`update` 传入非 `Tag` 键、`Enum` 上 `update` 传入非 `Number` 索引，均报 `E_FN_ARG_TYPE_MISMATCH`。
 - **开放值的运行时可捕获错误**：
-  - 接收者本身为显式 `Dynamic`（如解码前输入 `parse-cirru-edn` 或 `assert-type ... Dynamic`）、未特化的泛型 `TypeVar`、以及 `dissoc` 中无法静态展开长度的开放列表展开（如 `dissoc m & keys`）保持兼容路径，其失败仍由运行期抛出并可被 `try` 捕获；`List` 越界索引或 `Map` 空集合/缺失键的运行期语义不变。
+  - 接收者本身为显式 `Dynamic`（如 `(:open :decode)` / `(:open :reflect)` 边界入参或 `assert-type ... Dynamic`）、未特化的泛型 `TypeVar`、以及 `dissoc` 中无法静态展开长度的开放列表展开（如 `dissoc m & keys`）保持兼容路径，其失败仍由运行期抛出并可被 `try` 捕获；`List` 越界索引或 `Map` 空集合/缺失键的运行期语义不变。
 
-**迁移**：原先在 `try` 中直接传入 `42` 等封闭非法接收者，或直接传入 `dissoc ([] 1 2) 0 1` / `dissoc ({} (:a 1))` 来测试运行期报错的用例，应改为断言严格检查诊断；若要测试开放边界上的运行期错误恢复，应先将接收者标注为 `Dynamic`（或使用 `parse-cirru-edn` 等开放来源）。
+**迁移**：原先在 `try` 中直接传入 `42` 等封闭非法接收者，或直接传入 `dissoc ([] 1 2) 0 1` / `dissoc ({} (:a 1))` 来测试运行期报错的用例，应改为断言严格检查诊断；若要测试开放边界上的运行期错误恢复，应先将接收者标注为 `Dynamic`（或来自显式 `(:open :decode)` 边界）；对预期运行时 trap 的跨端回归测试，优先使用 definition `:tests` 的 `:expect-trap`。
 
 ## 局部类型断言不能覆盖已知矛盾
 
@@ -303,6 +303,8 @@ let
 
 这样 Ref 的类型只由构造位置决定，与后续写入的出现顺序无关，也不会把尚未推导的槽当作 Dynamic。`loop` 参数可以从 `recur` 输入推导空变体的 payload，但 Ref 不按写入推导。
 
+**目标后端作用域（`RefSafe` 无环不变量）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下，`Ref<T>` 会严格执行 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`），拒绝存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 或包含这些字段的名义类型）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`，不再需要已于 `0.63.0` 移除的 `(:open :cache)` 豁免。
+
 ## JavaScript 可空值的容器合同
 
 `JsNullish<T>` 表示 JavaScript 边界上可能缺席的值。已经证明为 `T` 的值和 `nil` 可以进入这个合同；同一关系递归适用于不可变 List、Map 与 Set，不需要逐层插入转换。例如一个保存 `Map<Tag,JsNullish<Number>>` 的 Struct 字段可以接收 `{} (:count 1)` 或 `{} (:count nil)`，具体回调同样可以存入可空回调表，其参数、返回值和 arity 仍按完整签名检查。
@@ -318,7 +320,7 @@ lambda 的参数类型可以从所在位置得到，不必写 `hint-fn`：直接
 或者先用 `let` 绑定、在绑定作用域里只使用一次，并且那一次使用处于上述位置。同一个绑定被使用多次时不推断，需要保留
 `hint-fn`。推断出的签名与写出的 `hint-fn` 不一致时按函数返回声明报错（0.39.0，#2637）。
 
-位置的期望类型也会向里传（0.43.0，#2733）：实参位置上 `if` 的两个分支、`&let` / `let` / `do` 的最后一个表达式，以及 `[]`、`#{}`、`{}` 字面量的成员，都按所在位置的期望类型检查，实参和函数返回值都适用；`match` 的各个分支结果也一样。`[]` 字面量写在期望 `Tuple` 的位置且项数相同时，每一项按对应位置的类型检查。例如参数类型是 `Fn Number (-> Number)` 时可以写 `apply-num (if c (fn (x) (&+ x 1)) (fn (x) (&+ x 2))) 1`，返回类型是 `List (Fn Number (-> Number))` 时可以直接返回 `[] (fn (x) (&+ x 1))`。裸 tag 表示零载荷 enum 分支的规则走同一条通道，见 [enums](features/enums.md)。期望类型里还有未确定的类型变量时不向里传。
+位置的期望类型也会向里传（0.43.0，#2733）：实参位置上 `if` 的两个分支、`&let` / `let` / `do` 的最后一个表达式，以及 `[]`、`#{}`、`{}` 字面量的成员，都按所在位置的期望类型检查，实参和函数返回值都适用；`match` 的各个分支结果（包含 `Option<Union>` 分支统一）以及嵌套 `EdnValue` / 集合构造也沿同一路径传播期望类型。`[]` 字面量写在期望 `Tuple` 的位置且项数相同时，每一项按对应位置的类型检查。例如参数类型是 `Fn Number (-> Number)` 时可以写 `apply-num (if c (fn (x) (&+ x 1)) (fn (x) (&+ x 2))) 1`，返回类型是 `List (Fn Number (-> Number))` 时可以直接返回 `[] (fn (x) (&+ x 1))`。裸 tag 表示零载荷 enum 分支的规则走同一条通道，见 [enums](features/enums.md)。期望类型里还有未确定的类型变量时不向里传。
 
 调用自身所在位置的期望类型还可以反过来确定被调函数的类型变量（0.43.0，#2733）。函数返回类型是 `List Color` 时，`map xs (fn (x) :red)` 里 `map` 的结果变量由 `List Color` 定为 `Color`，回调的返回位置按 `Color` 检查，方法调用 `.map xs (fn (x) :red)` 和自己定义的泛型高阶函数（`Fn (List A) (Fn A (-> B)) (-> (List B))`）相同；泛型参数位置上的裸 tag 和字面量也按这样确定的类型读，例如 `Fn T (-> T)` 的 `pick :red`。这样读出的类型只决定回调返回位置和实参怎样写，类型变量仍然由实参自己的类型证明，所以回调返回了别的类型时照常报返回类型不符。`let` 绑定没有标注时没有期望类型，`let ys (map xs (fn (x) :red))` 得到的仍是 `List Tag`。
 
@@ -430,7 +432,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 ```
 
 - **调用处分派**：检查器按顺序选取第一条第 1 个参数匹配接收者类型的 case，用来检查其余实参（包含内联 lambda 的上下文入参类型推导）并推导返回类型；若接收者是 `Dynamic`、未知或无任何 case 匹配，则回退到外层签名。每条 case 拥有独立的 `:generics`，不与外层签名的泛型名冲突。
-- **定义处逐 case 校验与谓词剪枝**：预处理非 `:open :intrinsic` 的 `defn` 时，检查器在通过外层签名检查后，还会将形参绑定为每条 case 声明的 `:args` / `:rest` 与词法 `:generics`，重新检查函数体并验证返回值满足该 case 的返回类型。在 `if` / `cond` 中，当形参已具备具体或泛型 case 类型时，`list?`、`map?`、`set?`、`string?`、`number?`、`bool?`、`nil?`、`non-nil?`、`tag?`、`symbol?`、`fn?`、`struct?`、`enum?`、`(&= (type-of x) :...)` 及其 `not` 组合会静态判定真假并剪除不可达分支，只校验当前 case 命中的分支；若某条 case 的返回值或分支内实参用法与声明冲突，检查器会报错并指明对应的 `:cases` 条目。
+- **定义处逐 case 校验与谓词剪枝**：预处理非 `:open :intrinsic` 的 `defn` 时，检查器在通过外层签名检查后，还会将形参绑定为每条 case 声明的 `:args` / `:rest` 与词法 `:generics`，重新检查函数体并验证返回值满足该 case 的返回类型。在 `if` / `cond` 中，当形参已具备具体或泛型 case 类型时，`list?`、`map?`、`set?`、`string?`、`number?`、`bool?`、`nil?`、`non-nil?`、`tag?`、`symbol?`、`fn?`、`enum?`（以及 `calcit.core` 内部原语 `&struct?`、`(&= (&type-of x) :...)`）及其 `not` 组合会静态判定真假并剪除不可达分支，只校验当前 case 命中的分支；若某条 case 的返回值或分支内实参用法与声明冲突，检查器会报错并指明对应的 `:cases` 条目。应用代码不再使用已于 `0.62.0` 移除的 `struct?` / `type-of`，名义分支用 `match`，开放 Struct 转 Map 用 `try-struct->map`，受检动态字段更新用 `try-struct-assoc`。
 - **查询渲染**：`calcit query def --summary` 与 `calcit query schema` 会直接从 schema 渲染 `## Cases` 段落（结构化输出中的 `data.cases`）；仅有剩余内建规则的 core 函数才额外展示 `## Checker rules`（`data.checker_rules`）。
 - **限制**：`:cases` 内不能嵌套 `:cases`，且每条 case 至少需要一个接收者参数；`calcit.core` 标注 `:open :intrinsic` 的底层内建函数因直接分派到内部原语与动态方法回退，豁免定义处逐 case 函数体校验，改由核心 `:tests` 覆盖。
 
@@ -470,13 +472,12 @@ let
 
 ## 解析成功不等于数据类型验证成功
 
-String 的 `.parse-cirru-edn` 返回 `Result<Dynamic,String>`：`:ok` 只说明文本符合 Cirru EDN 语法，
-不证明内部元素符合业务类型。`.parse-json` 也是开放协议边界；JSON 不是 Calcit 的默认数据格式。
-查询显示 `open` 时，不应凭调用名字、声明返回类型或浅层 `assert-type` 把 payload 当成已验证的具体值。
+旧开放解析入口 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）已于 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。现代文本解析按是否已知目标形状分为两条受检路径：
 
-已知目标形状时，优先在输入边界使用 `try-parse-cirru-edn-as`，由现有 decoder 真正检查每层数据。
-若数据已经作为开放值保存或传递，再使用 `try-decode-map-as`；它不只接受 Map，也能验证声明的 List 等闭合形状。
-两个入口都返回 `Result<T,String>`，业务必须处理失败，而不是自动插入 unwrap、默认值或 unsafe cast。
+- **未知结构**：使用 `edn:parse`（返回封闭 `Result EdnValue String`）或 `json:parse`（返回封闭 `Result JsonValue String`），再通过穷尽 `match` 读取字段，或直接将得到的 `EdnValue` / `JsonValue` 传给 `try-decode-map-as`。
+- **已知目标形状**：优先在输入边界使用 `try-parse-cirru-edn-as`，由编译期派生的 `DataShapeGraph` 真正检查每层数据。若数据已经作为开放值或封闭 wire 值传递，再使用 `try-decode-map-as`；它不只接受 Map，也能验证声明的 List、Struct、Enum 与 Tuple 等闭合形状。
+
+两个入口都返回 `Result<T,String>`，`:ok` 只在完整满足对应契约时成立；业务必须显式处理 `:err` 分支，而不是自动插入 unwrap、默认值或 `unsafe-coerce`。查询显示 `open` 时，也不应凭调用名字或浅层 `assert-type` 把 payload 当成已验证的具体值。
 
 反方向用 `encode-map-as value TypeExpr`（0.35.0，#2562）：值必须已经是声明的类型，结果是 `decode-map-as` 能读回的开放形状，
 满足 `decode-map-as (encode-map-as x T) T` 等于 `x`。Struct 变成 tag 为 key 的 Map，`Option :some x` 字段写 `x`，
@@ -508,7 +509,7 @@ calcit edit def app.schema/Pair --code 'quote $ deftype Pair (:generics A B) (Tu
 calcit edit def app.schema/Labeler --code 'quote $ deftype Labeler (:generics T) (Fn T (-> String))'
 ```
 
-之后在 schema、`hint-fn`、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_TYPE_ALIAS_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
+之后在 schema、`hint-fn`（包括直接用 `hint-fn Labeler` 或 `hint-fn (Labeler Number)` 展开函数类型别名）、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_TYPE_ALIAS_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
 
 别名定义的运行时值是 quote 后的类型表达式，例如 `Vec3` 求值为 `(quote $ Tuple Number Number Number)`，只用于查看，不要当作业务数据使用。
 
@@ -696,7 +697,7 @@ let
     (:err msg) (raise msg)
 ```
 
-与返回 `Result Dynamic String` 的 `try-parse-json` / `.parse-json` 不同，`JsonValue` 的对象键使用 `String`（`Map String JsonValue`），因此在 WASM/WASI 上也能解析编译期未知的任意 JSON 键名，并且不需要为动态 JSON 标量启用 boxed scalar ABI。
+`JsonValue` 的对象键使用 `String`（`Map String JsonValue`），在 Native、JS 与 WASM/WASI 上都能无动态反射地解析编译期未知的任意 JSON 键名，并且不需要为动态 JSON 标量启用 boxed scalar ABI（旧式返回 `Result Dynamic String` 的 `json-parse` / `try-parse-json` / `.parse-json` 已在 `0.62.0` 物理移除）。
 
 ## 封闭 Cirru EDN 值（EdnValue）
 
@@ -730,7 +731,7 @@ let
     (:err msg) (raise msg)
 ```
 
-与返回 `Result Dynamic String` 的旧式 `try-parse-cirru-edn` / `.parse-cirru-edn`（已在 `0.62.0` 标记为 `:deprecated`）不同，`EdnValue` 将 `:tag` 与 `:symbol` 的名称保存为 `String`，并支持递归 `Set EdnValue` 与 `Map EdnValue EdnValue`，因此在 Native、JS 与 WASM/WASI 上都能无动态反射地解析编译期未知的任意 tag/symbol 与嵌套集合。
+`EdnValue` 将 `:tag` 与 `:symbol` 的名称保存为 `String`，并支持递归 `Set EdnValue` 与 `Map EdnValue EdnValue`，因此在 Native、JS 与 WASM/WASI 上都能无动态反射地解析编译期未知的任意 tag/symbol 与嵌套集合（旧式返回 `Result Dynamic String` 的 `parse-cirru-edn` / `try-parse-cirru-edn` / `.parse-cirru-edn` 已在 `0.62.0` 物理移除）。
 
 ### 异构 EDN 集合去重与开放排序
 
