@@ -190,6 +190,12 @@
               assert= true $ .ok? $ try-parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Ada)" Person
               assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Ada)" schema/Person
               assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:handle |ada)" Person
+              assert= (Result :ok (Some (Person :age 23 :name |Ada)))
+                try-parse-cirru-edn-as "|%:: :Option :some (%{} :Person (:age 23) (:name |Ada))" (Option Person)
+              assert= (Result :ok (Some referred))
+                try-parse-cirru-edn-as "|%:: :Option :some (%{} :External (:label |linked))" (Option External)
+              assert= (Result :ok (Result :ok (Person :age 23 :name |Ada)))
+                try-parse-cirru-edn-as "|%:: :Result :ok (%{} :Person (:age 23) (:name |Ada))" (Result Person String)
               assert= referred $ decode-map-as
                 {} $ :label |linked
                 , schema/External
