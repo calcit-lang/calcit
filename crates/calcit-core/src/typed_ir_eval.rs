@@ -1,14 +1,20 @@
-//! Strict Typed Core IR gate and prototype evaluator for Native execution (Stage 2.4 Phase 1).
+//! Typed Core IR gate and evaluator for Native execution (Stage 2.4).
 //!
 //! Brings Native execution (`calcit <entry>`, `calcit eval`, `calcit test`) into convergence
 //! with Typed Core JS (`calcit js`) and Perceus WASM (`calcit wasm` / `calcit wasi`):
 //!
-//! 1. **Verification gate**: lowers the reachable compiled program into [`TypedProgram`],
-//!    prunes definitions to the entry-reachable static closure, runs [`lint_typed_program`]
-//!    and [`audit_static_core_ir`], and rejects any `Dynamic` leakage, `Opaque` node,
-//!    `JsHostBoundary` construct, or `CoreLint` type/arity/exhaustiveness violation with an
-//!    explicit `E_NATIVE_TYPED_IR` diagnostic.
-//! 2. **Prototype evaluator**: executes the verified [`TypedProgram`] directly over the
+//! 1. **Default Static-Core execution (`Auto`, `0.63.0+`)**: lowers the reachable compiled
+//!    program into [`TypedProgram`], prunes definitions to the entry-reachable static closure,
+//!    runs [`audit_static_core_ir`], [`optimize_typed_program`], and [`lint_typed_program`].
+//!    Clean Static-Core programs execute directly through [`TypedIrEvaluator`]; programs that
+//!    use open-dynamic, opaque, or host-boundary features transparently fall back to the legacy
+//!    AST evaluator *before* any side effects run.
+//! 2. **Strict gate (`--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1`)**: hard-fails with an
+//!    explicit `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` diagnostic instead of
+//!    falling back to legacy AST evaluation.
+//! 3. **Explicit opt-out (`CALCIT_NATIVE_TYPED_IR=0`)**: bypasses Typed Core IR completely and
+//!    runs on the legacy AST evaluator for debugging/bisection.
+//! 4. **Direct evaluator**: executes the verified [`TypedProgram`] directly over the
 //!    static-core expression subset (`Literal`, `Local`, `GlobalRef`, `Let`, `Do`, `If`,
 //!    `Match`, `CallDirect`, `CallProc`, `CallDynamic`, `CallMethod`, `TraitCall`,
 //!    `StructConstruct`, `StructFieldGet`, `StructFieldUpdate`, `EnumConstruct`,
@@ -48,23 +54,86 @@ const NATIVE_TYPED_IR_UNSUPPORTED_CODE: &str = "E_NATIVE_TYPED_IR_UNSUPPORTED";
 
 static NATIVE_TYPED_IR_MODE: AtomicBool = AtomicBool::new(false);
 static NATIVE_TYPED_IR_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_TYPED_IR_DISABLED_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Execution mode for Native Typed Core IR evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeTypedIrMode {
+  /// Default mode (`0.63.0+`): run Static-Core-clean programs through [`TypedIrEvaluator`],
+  /// and transparently fall back to the legacy AST evaluator (before side effects execute)
+  /// when lowering, Static-Core audit, or Core Lint rejects open-dynamic / host features.
+  Auto,
+  /// Strict mode (`--strict-typed-ir`, scoped [`NativeTypedIrGuard`], or `CALCIT_NATIVE_TYPED_IR=1|true`):
+  /// hard-fail with `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` on non-Static-Core programs.
+  Strict,
+  /// Explicit opt-out (`CALCIT_NATIVE_TYPED_IR=0|false|no|off`): bypass Typed Core IR and
+  /// execute directly on the legacy AST evaluator.
+  Disabled,
+}
 
 /// Enable or disable strict Native Typed Core IR mode process-wide.
 pub fn set_native_typed_ir_mode(enabled: bool) {
   NATIVE_TYPED_IR_MODE.store(enabled, Ordering::SeqCst);
 }
 
+/// Resolve the active Native Typed Core IR execution mode.
+///
+/// Explicit CLI/guard activation (`--strict-typed-ir` / [`NativeTypedIrGuard`]) takes precedence
+/// over `CALCIT_NATIVE_TYPED_IR`.
+pub fn native_typed_ir_mode() -> NativeTypedIrMode {
+  if NATIVE_TYPED_IR_MODE.load(Ordering::SeqCst) || NATIVE_TYPED_IR_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
+    return NativeTypedIrMode::Strict;
+  }
+  if NATIVE_TYPED_IR_DISABLED_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
+    return NativeTypedIrMode::Disabled;
+  }
+  match std::env::var(NATIVE_TYPED_IR_ENV).ok().as_deref() {
+    Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON") => NativeTypedIrMode::Strict,
+    Some("0" | "false" | "FALSE" | "no" | "NO" | "off" | "OFF") => NativeTypedIrMode::Disabled,
+    _ => NativeTypedIrMode::Auto,
+  }
+}
+
 /// Returns `true` when strict Native Typed Core IR execution is active via CLI flag
 /// (`--strict-typed-ir`), scoped [`NativeTypedIrGuard`], or `CALCIT_NATIVE_TYPED_IR=1|true`.
 pub fn native_typed_ir_mode_enabled() -> bool {
-  if NATIVE_TYPED_IR_MODE.load(Ordering::SeqCst) || NATIVE_TYPED_IR_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
-    return true;
+  native_typed_ir_mode() == NativeTypedIrMode::Strict
+}
+
+/// RAII guard that explicitly disables Native Typed Core IR execution for the current scope,
+/// forcing fallback to the legacy AST evaluator unless a strict guard is also active.
+pub struct NativeTypedIrDisabledGuard;
+
+impl NativeTypedIrDisabledGuard {
+  pub fn enabled() -> Self {
+    NATIVE_TYPED_IR_DISABLED_GUARD_COUNT.fetch_add(1, Ordering::SeqCst);
+    Self
   }
-  matches!(
-    std::env::var(NATIVE_TYPED_IR_ENV).ok().as_deref(),
-    Some("1" | "true" | "TRUE" | "yes" | "on")
-  )
+}
+
+impl Drop for NativeTypedIrDisabledGuard {
+  fn drop(&mut self) {
+    NATIVE_TYPED_IR_DISABLED_GUARD_COUNT.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
+/// RAII guard marking the current scope as a synthetic `calcit eval` wrapper so both
+/// default `Auto` mode and `Strict` mode refine the wrapper's undeclared `Dynamic` return
+/// schema to its body's synthesized static type.
+pub struct NativeTypedIrEvalWrapperGuard;
+
+impl NativeTypedIrEvalWrapperGuard {
+  pub fn enabled() -> Self {
+    NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT.fetch_add(1, Ordering::SeqCst);
+    Self
+  }
+}
+
+impl Drop for NativeTypedIrEvalWrapperGuard {
+  fn drop(&mut self) {
+    NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT.fetch_sub(1, Ordering::SeqCst);
+  }
 }
 
 /// RAII guard that activates strict Native Typed Core IR mode for the current scope.
@@ -506,12 +575,74 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
   })
 }
 
+/// Evaluate an already-verified [`VerifiedNativeTypedProgram`] directly through [`TypedIrEvaluator`].
+pub fn eval_verified_native_typed_ir(
+  verified: &VerifiedNativeTypedProgram,
+  init_ns: &str,
+  init_def: &str,
+  params: &[Calcit],
+) -> Result<Calcit, CalcitErr> {
+  let mut evaluator = TypedIrEvaluator::new(&verified.program);
+  evaluator.eval_entry(init_ns, init_def, params, &CallStackList::default())
+}
+
 /// Lower, verify via Core Lint + Static Core audit, and evaluate `(init_ns, init_def)`
 /// directly through [`TypedIrEvaluator`].
 pub fn run_verified_native_typed_ir(init_ns: &str, init_def: &str, params: &[Calcit]) -> Result<Calcit, CalcitErr> {
   let verified = lower_and_verify_native_entry(init_ns, init_def)?;
-  let mut evaluator = TypedIrEvaluator::new(&verified.program);
-  evaluator.eval_entry(init_ns, init_def, params, &CallStackList::default())
+  eval_verified_native_typed_ir(&verified, init_ns, init_def, params)
+}
+
+/// Result of attempting Native execution through Typed Core IR according to [`native_typed_ir_mode`].
+pub enum NativeTypedIrAttempt {
+  /// Executed through [`TypedIrEvaluator`] (or hard-failed in [`NativeTypedIrMode::Strict`]).
+  Executed(Result<Calcit, CalcitErr>),
+  /// Not eligible for Static-Core Typed Core IR in [`NativeTypedIrMode::Auto`] (or opted out via
+  /// [`NativeTypedIrMode::Disabled`]); caller should run the legacy AST evaluator.
+  /// No side effects have executed when this variant is returned.
+  FallbackToLegacy,
+}
+
+/// Attempt to execute `(init_ns, init_def)` through [`TypedIrEvaluator`] respecting
+/// [`native_typed_ir_mode`]:
+///
+/// - [`NativeTypedIrMode::Strict`]: lowers, audits, optimizes, lints, and executes; any
+///   verification error is returned as `Executed(Err(..))` (fail-closed).
+/// - [`NativeTypedIrMode::Auto`]: runs lowering + Static-Core audit + optimization + Core Lint
+///   first; if clean, executes via [`TypedIrEvaluator`] and returns `Executed(..)`; otherwise
+///   returns `FallbackToLegacy` *before* any side effects execute.
+/// - [`NativeTypedIrMode::Disabled`]: immediately returns `FallbackToLegacy`.
+pub fn try_run_native_typed_ir(init_ns: &str, init_def: &str, params: &[Calcit]) -> NativeTypedIrAttempt {
+  let verbose = runner::preprocess::verbose_preprocess();
+  match native_typed_ir_mode() {
+    NativeTypedIrMode::Disabled => {
+      if verbose {
+        eprintln!("[verbose] native execution: legacy-ast (disabled via {NATIVE_TYPED_IR_ENV}=0) for `{init_ns}/{init_def}`");
+      }
+      NativeTypedIrAttempt::FallbackToLegacy
+    }
+    NativeTypedIrMode::Strict => {
+      if verbose {
+        eprintln!("[verbose] native execution: typed-ir (strict) for `{init_ns}/{init_def}`");
+      }
+      NativeTypedIrAttempt::Executed(run_verified_native_typed_ir(init_ns, init_def, params))
+    }
+    NativeTypedIrMode::Auto => match lower_and_verify_native_entry(init_ns, init_def) {
+      Ok(verified) => {
+        if verbose {
+          eprintln!("[verbose] native execution: typed-ir (default static-core) for `{init_ns}/{init_def}`");
+        }
+        NativeTypedIrAttempt::Executed(eval_verified_native_typed_ir(&verified, init_ns, init_def, params))
+      }
+      Err(err) => {
+        if verbose {
+          let first_line = err.msg.lines().next().unwrap_or(&err.msg);
+          eprintln!("[verbose] native execution: legacy-ast (fallback for `{init_ns}/{init_def}`: {first_line})");
+        }
+        NativeTypedIrAttempt::FallbackToLegacy
+      }
+    },
+  }
 }
 
 // ---------------------------------------------------------------------------

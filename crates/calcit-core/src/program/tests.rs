@@ -1648,6 +1648,9 @@ fn lazy_runtime_resolution_seeds_from_compiled_when_runtime_slot_is_missing() {
 #[test]
 fn run_program_compiles_then_executes_with_runtime_backfill() {
   let _guard = lock_program_test_state();
+  // Explicitly exercise the legacy AST runner's runtime-cell backfill path, since clean
+  // Static-Core entries execute via `typed_ir_eval` by default in `0.63.0+`.
+  let _disable_typed_ir = crate::typed_ir_eval::NativeTypedIrDisabledGuard::enabled();
   reset_program_test_state();
 
   let fn_code = code_to_calcit(

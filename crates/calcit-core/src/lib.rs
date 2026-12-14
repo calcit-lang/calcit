@@ -438,8 +438,8 @@ pub fn run_program_with_docs(init_ns: Arc<str>, init_def: Arc<str>, params: &[Ca
     });
   }
 
-  if typed_ir_eval::native_typed_ir_mode_enabled() {
-    return match typed_ir_eval::run_verified_native_typed_ir(&init_ns, &init_def, params) {
+  if let typed_ir_eval::NativeTypedIrAttempt::Executed(result) = typed_ir_eval::try_run_native_typed_ir(&init_ns, &init_def, params) {
+    return match result {
       Ok(v) => Ok(v),
       Err(failure) => {
         call_stack::display_stack_with_docs(&failure.msg, &failure.stack, failure.location.as_ref(), failure.hint.as_deref())?;
@@ -472,8 +472,8 @@ pub fn run_program_with_docs(init_ns: Arc<str>, init_def: Arc<str>, params: &[Ca
 /// Run an already-compiled zero-or-more argument entry without printing stack docs on runtime errors.
 /// Used by host-level `:expect-trap` tests where a runtime `CalcitErr` is the expected outcome.
 pub fn run_compiled_program(init_ns: Arc<str>, init_def: Arc<str>, params: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  if typed_ir_eval::native_typed_ir_mode_enabled() {
-    return typed_ir_eval::run_verified_native_typed_ir(&init_ns, &init_def, params);
+  if let typed_ir_eval::NativeTypedIrAttempt::Executed(result) = typed_ir_eval::try_run_native_typed_ir(&init_ns, &init_def, params) {
+    return result;
   }
   match runner::evaluate_symbol_from_program(&init_def, &init_ns, None, &CallStackList::default()) {
     Ok(entry) => match entry {

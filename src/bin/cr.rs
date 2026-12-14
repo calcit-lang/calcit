@@ -1089,8 +1089,9 @@ fn run_cli() -> Result<(), String> {
   }
 
   let _static_core = (check_only && cli_args.static_core).then(runner::preprocess::StaticCoreModeGuard::enabled);
+  let _native_typed_ir_eval_wrapper = is_eval_mode.then(calcit::typed_ir_eval::NativeTypedIrEvalWrapperGuard::enabled);
   let _native_typed_ir = (cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled())
-    .then(|| calcit::typed_ir_eval::NativeTypedIrGuard::enabled_with_eval_wrapper(is_eval_mode));
+    .then(calcit::typed_ir_eval::NativeTypedIrGuard::enabled);
 
   let task = if check_only && public_check_scope {
     if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
