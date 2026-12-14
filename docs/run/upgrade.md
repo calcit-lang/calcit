@@ -24,6 +24,20 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.62.0-rc.2 收敛 `RefSafe` 目标作用域与 Typed-IR / EDN 解码修复
+
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-rc.2`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-rc.1` 基础上收敛 `RefSafe` 校验目标范围并修复多处解码、JS 代码生成与递归联合类型检查问题，无新增破坏性变更：
+
+- **`E_REF_CYCLE_UNSAFE` 收敛至静态核心与 WASM/WASI 目标**：
+  - `RefSafe` 无环校验改为仅在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认浏览器 JS 与 Native 目标重新允许具名 `Ref<T>` 持有闭包（`Fn` / `DynFn`）、`Any`、`Dyn Trait` 以及包含这类字段的名义类型，同时继续保持 `(:open :cache)` 标注兼容。
+- **EDN 解码、JS 运行时与 Typed-IR 缺陷修复**：
+  - 修复 `try-parse-cirru-edn-as` 在嵌套类型中使用未限定类型名时的命名空间解析问题。
+  - 修复 JS 运行时联合键（`Tag` / `String`）在 EDN 解码中的类型混淆。
+  - 修复 Typed-IR JS 后端中 `&max` / `&min` 及标准核心函数作为一等值传递时的代码生成问题。
+  - 修复递归 `defunion` 与非联合类型子类型判定在 `CoreLint` 中的栈溢出问题。
+- **编译器内部清理**：
+  - 统一 `calcit-core` 元数据驱动的布局、API 层与静态核心检查，清理退役 API 硬编码与冗余分派代码（净删约 1,596 行），对外 CLI 与运行时语义无变化。
+
 ## 0.62.0-rc.1 Perceus WASM 成为唯一后端、移除 7 个已弃用开放 API 与 Static-WASM 健全性守卫
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-rc.1`。npm 的预发布渠道为 `next`。本版本面向 `0.62.0` 正式版收口核心后端、弃用 API 与静态健全性检查，用户可见变化如下：
