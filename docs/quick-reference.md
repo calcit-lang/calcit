@@ -122,7 +122,7 @@ let
 | **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`get-in m path`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`pairs-map`、`keys` |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
 | **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
-| **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`、`add-watch! r k cb`、`remove-watch! r k` |
+| **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v` |
 
 ```cirru
 let
