@@ -1069,13 +1069,13 @@
                     initial-result $ &init-builtin-impls!
                     repeated-result $ &init-builtin-impls!
                     enum-empty? $ fn (value)
-                      hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                      hint-fn $ Fn JsonValue (-> Bool)
                       empty? value
                   assert= &unit initial-result
                   assert= &unit repeated-result
                   assert= :unit $ &type-of initial-result
                   assert= :unit $ &type-of repeated-result
-                  assert= false $ enum-empty? None
+                  assert= false $ enum-empty? (JsonValue :null)
                   assert= 3 $ count $ [] 1 2 3
                 , &unit
             :tags $ #{} :builtin-init-unit :unit

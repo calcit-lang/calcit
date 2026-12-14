@@ -9255,12 +9255,17 @@ function $structContainsField(s, k) {
 }
 
 function $containsIndex(coll, idx) {
+  if (coll && coll.__kind === "dyn") {
+    const fn = $implMethod(coll.vtable, "contains-index?");
+    if (typeof fn === "function") return fn(coll.value, idx);
+    coll = coll.value;
+  }
   if (typeof idx !== "number") throw new TypeError(`contains-index? expected a Number index, got ${$toStr(idx)}`);
   if (!Number.isInteger(idx) || idx < 0) return false;
   if (Array.isArray(coll)) return idx < coll.length;
   if (typeof coll === "string") return idx < Array.from(coll).length;
   if ($isEnum(coll)) return idx <= coll.fields.length;
-  throw new TypeError(`contains-index? unsupported on ${$toStr(coll)}`);
+  return $callTrait(coll, "calcit.core/ContainsIndex", "contains-index?", idx);
 }
 
 function $structDefinition(s) {

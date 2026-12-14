@@ -933,20 +933,20 @@
             %{} 'TestEntry (:name |contains-has-one-dispatch-origin)
               :code $ quote $ let
                   has-index? $ fn (v i)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     .contains? v i
-                assert= true $ has-index? (Some 1) 1
-                assert= false $ has-index? (Some 1) 2
-                assert= false $ has-index? (Some 1) -1
-                assert= true $ has-index? None 0
+                assert= true $ has-index? (JsonValue :number 1) 1
+                assert= false $ has-index? (JsonValue :number 1) 2
+                assert= false $ has-index? (JsonValue :number 1) -1
+                assert= true $ has-index? (JsonValue :null) 0
               :tags $ #{} :unit
             %{} 'TestEntry (:name |contains-preserves-number-range)
               :code $ quote $ let
                   has-index? $ fn (value index)
-                    hint-fn $ Fn (Option Number) Number $ -> Bool
+                    hint-fn $ Fn JsonValue Number $ -> Bool
                     .contains? value index
-                  present $ Some 1
-                  absent None
+                  present $ JsonValue :number 1
+                  absent $ JsonValue :null
                 assert= true $ has-index? present 0
                 assert= true $ has-index? present -0
                 assert= true $ has-index? present 1
@@ -963,9 +963,9 @@
             %{} 'TestEntry (:name |contains-specializes-generic-number-keys)
               :code $ quote $ let
                   has-index? $ fn (value key)
-                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
+                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
                     .contains? value key
-                  present $ Some 1
+                  present $ JsonValue :number 1
                 assert= true $ has-index? present 0
                 assert= true $ has-index? present -0
                 assert= true $ has-index? present 1.5
@@ -8190,9 +8190,9 @@
               :tags $ #{} :core :enum-numeric-evidence :unit
             %{} 'TestEntry (:name |enum-generic-number-indices-remain-executable)
               :code $ quote $ let
-                  value $ Some 1
+                  value $ JsonValue :number 1
                   has-index $ fn (value key)
-                    hint-fn $ Fn (Option Number) K (-> Bool) (:generics K)
+                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
                     .contains? value key
                 assert=
                   [] true true true true false false false false false

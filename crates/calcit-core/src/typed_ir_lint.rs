@@ -2067,10 +2067,31 @@ impl<'a> CoreLintEnv<'a> {
     if is_any_struct_type(expected) && (is_any_struct_type(actual) || self.resolve_struct(actual, current_ns).is_some()) {
       return true;
     }
-    if (is_any_enum_type(expected) || matches!(expected, CalcitTypeAnnotation::EnumValue(def) if is_anonymous_enum_def(def)))
-      && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some())
-    {
+    if is_any_enum_type(expected) && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some()) {
       return true;
+    }
+    if let CalcitTypeAnnotation::EnumValue(expected_def) = expected
+      && is_anonymous_enum_def(expected_def)
+      && !expected_def.variants().is_empty()
+      && let Some((actual_def, actual_args)) = self.resolve_enum(actual, current_ns)
+      && !is_anonymous_enum_def(&actual_def)
+    {
+      let actual_subst = build_enum_type_var_subst(&actual_def, &actual_args);
+      if expected_def.variants().iter().all(|expected_variant| {
+        actual_def
+          .find_variant_by_name(expected_variant.tag.ref_str())
+          .is_some_and(|actual_variant| {
+            let expected_payloads = expected_variant.payload_types();
+            let actual_payloads = actual_variant.payload_types();
+            expected_payloads.len() == actual_payloads.len()
+              && expected_payloads.iter().zip(actual_payloads.iter()).all(|(exp_pt, act_pt)| {
+                let act_sub = substitute_enum_slot_ty(act_pt, &actual_subst);
+                self.is_subtype_with_assumptions(&act_sub, exp_pt, current_ns, assumed_unions)
+              })
+          })
+      }) {
+        return true;
+      }
     }
     if is_any_fn_type(expected) && (is_any_fn_type(actual) || self.resolve_to_fn(actual, current_ns).is_some()) {
       return true;
@@ -6440,7 +6461,9 @@ fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope
       CalcitProc::EnumQuestion => {
         if env.resolve_enum(bound_ty, ns).is_none() && !is_any_enum_type(&unfolded_bound) {
           let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
-            if ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            if (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
+              || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some())
+            {
               Some(Arc::new(CalcitTypeAnnotation::EnumValue(
                 crate::calcit::internal_anonymous_enum_def(),
               )))
