@@ -12,8 +12,8 @@ use super::{
   preprocess_expr,
 };
 use crate::calcit::{
-  self, Calcit, CalcitErr, CalcitErrKind, CalcitImport, CalcitList, CalcitLocal, CalcitProc, CalcitTypeAnnotation, CalcitUnionDef,
-  ImportInfo,
+  self, Calcit, CalcitCallKind, CalcitErr, CalcitErrKind, CalcitImport, CalcitList, CalcitLocal, CalcitProc, CalcitTypeAnnotation,
+  CalcitUnionDef, ImportInfo,
   union_def::{UnionMember, UnionMemberKind},
 };
 use crate::program;
@@ -134,12 +134,14 @@ fn definition_ref_node(ns: &Arc<str>, def: &Arc<str>, file_ns: &str, def_name: &
 /// The runtime test selecting one member. `value` is a Dynamic-typed local,
 /// so the tests never observe the union type itself.
 fn member_test(member: &UnionMember, value: &Calcit, file_ns: &str, def_name: &str) -> Calcit {
-  let proc_test = |proc: CalcitProc| generated_call(vec![Calcit::Proc(proc), value.to_owned()]);
-  let core_predicate_test = |pred: &str| {
-    let import = core_import(pred, file_ns);
-    super::static_core::register_lowered_union_predicate_import(&import);
-    generated_call(vec![import, value.to_owned()])
+  let predicate_call = |head: Calcit| {
+    Calcit::from(CalcitList::executable(
+      vec![head, value.to_owned()],
+      CalcitCallKind::LoweredUnionPredicate,
+    ))
   };
+  let proc_test = |proc: CalcitProc| predicate_call(Calcit::Proc(proc));
+  let core_predicate_test = |pred: &str| predicate_call(core_import(pred, file_ns));
   match &member.kind {
     UnionMemberKind::Bool => proc_test(CalcitProc::BoolQuestion),
     UnionMemberKind::Number => proc_test(CalcitProc::NumberQuestion),
@@ -456,7 +458,6 @@ pub(super) fn lower_union_match(
   }
 
   let lowered = generated_let(value_local.clone(), value_form.to_owned(), chain, file_ns);
-  let _union_guard = super::static_core::AllowUnionMatchTargetGuard::for_local(&value_local);
   preprocess_expr(
     &lowered,
     ctx.scope_defs,
