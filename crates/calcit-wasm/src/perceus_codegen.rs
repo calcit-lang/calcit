@@ -4292,10 +4292,7 @@ fn is_core_def_eta_expandable(
     if canon_sig.fn_kind != calcit_core::calcit::SchemaKind::Fn || canon_sig.rest_type.is_some() {
       return false;
     }
-    if !is_concrete_sig
-      && (!canon_sig.where_bounds.is_empty()
-        || (canon_sig.arg_types.len() > 1 && canon_sig.arg_types.last().is_some_and(|t| t.is_option_type())))
-    {
+    if !is_concrete_sig && canon_sig.arg_types.len() > 1 && canon_sig.arg_types.last().is_some_and(|t| t.is_option_type()) {
       return false;
     }
     if canon_sig.open_reason.0 == Some(calcit_core::calcit::FnOpenReason::Intrinsic)
