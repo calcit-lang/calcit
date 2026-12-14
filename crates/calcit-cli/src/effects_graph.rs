@@ -7,6 +7,7 @@ use calcit_core::calcit::{Calcit, CalcitFnArgs, CalcitLocal, CalcitProc, CalcitS
 use calcit_core::program::{
   ImportRule, PROGRAM_CODE_DATA, lookup_codegen_type_hint, lookup_def_code, lookup_def_schema, lookup_ns_target_in_import,
 };
+use calcit_core::runner::preprocess::tags_to_effect_kinds;
 use cirru_edn::{Edn, EdnListView, EdnMapView, EdnTag};
 use cirru_parser::Cirru;
 use colored::Colorize;
@@ -1189,40 +1190,6 @@ pub fn classify_call(name: &str, tags: Option<&HashSet<EdnTag>>) -> Vec<String> 
     return tags_to_effect_kinds(&descriptor.tags);
   }
   vec![UNKNOWN_EFFECT_KIND.to_string()]
-}
-
-fn tags_to_effect_kinds(tags: &HashSet<EdnTag>) -> Vec<String> {
-  let mut kinds = vec![];
-  if tags.contains(&EdnTag::new("log")) {
-    kinds.push("console".into());
-  }
-  if tags.contains(&EdnTag::new("file")) {
-    kinds.push("io/file".into());
-  }
-  if tags.contains(&EdnTag::new("env")) {
-    kinds.push("env".into());
-  }
-  if tags.contains(&EdnTag::new("control")) {
-    kinds.push("control".into());
-  }
-  if tags.contains(&EdnTag::new("interop")) {
-    kinds.push("interop/host".into());
-  }
-  if tags.contains(&EdnTag::new("async")) {
-    kinds.push("async".into());
-  }
-  if tags.contains(&EdnTag::new("watch")) {
-    kinds.push("state/watch".into());
-  }
-  if tags.contains(&EdnTag::new("io")) && kinds.is_empty() {
-    kinds.push("io".into());
-  }
-  if tags.contains(&EdnTag::new("effect")) {
-    kinds.push("effect".into());
-  }
-  kinds.sort();
-  kinds.dedup();
-  kinds
 }
 
 fn format_type_hint(schema: &std::sync::Arc<CalcitTypeAnnotation>) -> Option<String> {

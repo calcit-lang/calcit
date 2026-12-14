@@ -268,18 +268,18 @@ fn is_source_function_form(arg: &Calcit) -> bool {
   )
 }
 
-fn receiver_matches_case(receiver_type: &CalcitTypeAnnotation, case: &calcit::CalcitFnTypeAnnotation, fn_ns: &str) -> bool {
-  let Some(expected_receiver) = case.arg_types.first() else {
+fn arg_matches_case_slot(actual: &Arc<CalcitTypeAnnotation>, case: &calcit::CalcitFnTypeAnnotation, slot: usize, fn_ns: &str) -> bool {
+  let Some(expected) = case.arg_types.get(slot) else {
     return false;
   };
-  let expected_receiver = super::resolve_namespace_type_refs_for_body(expected_receiver.clone(), fn_ns);
-  let actual_arc = Arc::new(receiver_type.clone());
-  let mut proof = crate::calcit::type_annotation::CallTypeProof::new(
-    &case.generics,
-    std::slice::from_ref(&expected_receiver),
-    std::slice::from_ref(&actual_arc),
-  );
-  proof.prove(receiver_type, expected_receiver.as_ref()).is_proven()
+  let expected = super::resolve_namespace_type_refs_for_body(expected.clone(), fn_ns);
+  let mut proof =
+    crate::calcit::type_annotation::CallTypeProof::new(&case.generics, std::slice::from_ref(&expected), std::slice::from_ref(actual));
+  proof.prove(actual.as_ref(), expected.as_ref()).is_proven()
+}
+
+fn receiver_matches_case(receiver_type: &CalcitTypeAnnotation, case: &calcit::CalcitFnTypeAnnotation, fn_ns: &str) -> bool {
+  arg_matches_case_slot(&Arc::new(receiver_type.clone()), case, 0, fn_ns)
 }
 
 /// Select the first `:cases` entry whose receiver (arg 0) matches the actual
@@ -364,10 +364,13 @@ pub(crate) fn select_fn_case(
       let Some(arg1) = args.get(1) else {
         return Some(matched.remove(0));
       };
-      if is_source_function_form(arg1) {
-        return matched
+      let find_fn_arg1_case = |cases: Vec<Arc<calcit::CalcitFnTypeAnnotation>>| {
+        cases
           .into_iter()
-          .find(|case| case.arg_types.get(1).is_some_and(|ty| matches!(ty.as_ref(), T::Fn(_) | T::DynFn)));
+          .find(|case| case.arg_types.get(1).is_some_and(|ty| matches!(ty.as_ref(), T::Fn(_) | T::DynFn)))
+      };
+      if is_source_function_form(arg1) {
+        return find_fn_arg1_case(matched);
       }
       let arg1_type = resolve_type_value(arg1, scope_types).map(resolve_bound_type_slot_chain)?;
       if matches!(arg1_type.as_ref(), T::Dynamic | T::Never) {
@@ -375,22 +378,11 @@ pub(crate) fn select_fn_case(
       }
       let expanded_arg1 = CalcitTypeAnnotation::expand_schema_alias(&arg1_type);
       if matches!(expanded_arg1.as_ref(), T::Fn(_) | T::DynFn) {
-        return matched
-          .into_iter()
-          .find(|case| case.arg_types.get(1).is_some_and(|ty| matches!(ty.as_ref(), T::Fn(_) | T::DynFn)));
+        return find_fn_arg1_case(matched);
       }
-      matched.into_iter().find(|case| {
-        let Some(expected_arg1) = case.arg_types.get(1) else {
-          return false;
-        };
-        let expected_arg1 = super::resolve_namespace_type_refs_for_body(expected_arg1.clone(), fn_ns);
-        let mut proof = crate::calcit::type_annotation::CallTypeProof::new(
-          &case.generics,
-          std::slice::from_ref(&expected_arg1),
-          std::slice::from_ref(&expanded_arg1),
-        );
-        proof.prove(expanded_arg1.as_ref(), expected_arg1.as_ref()).is_proven()
-      })
+      matched
+        .into_iter()
+        .find(|case| arg_matches_case_slot(&expanded_arg1, case, 1, fn_ns))
     }
   }
 }
@@ -734,52 +726,41 @@ fn resolve_checked_call_contract_inner(
         lowering: Some(CheckedCallLowering::TypedOptionalAccess),
       })
     }
-    ("any?" | "every?", T::List(item_type) | T::Set(item_type)) => {
+    ("any?" | "every?" | "each", T::List(item_type) | T::Set(item_type)) => {
+      let (cb_ret, return_type) = if fn_def == "each" {
+        (crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(T::Unit))
+      } else {
+        (Arc::new(T::Bool), Arc::new(T::Bool))
+      };
       let callback_type = if is_syntax_member(item_type) {
         Arc::new(T::DynFn)
       } else {
-        fn_type(vec![item_type.clone()], Arc::new(T::Bool))
+        fn_type(vec![item_type.clone()], cb_ret)
       };
       Some(CheckedCallContract {
         expected_types: Some(vec![receiver_type.clone(), callback_type]),
-        return_type: Arc::new(T::Bool),
+        return_type,
         lowering: None,
       })
     }
-    ("any?" | "every?", T::Map(key_type, value_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        fn_type(
-          vec![Arc::new(T::Tuple(Arc::new(vec![key_type.clone(), value_type.clone()])))],
-          Arc::new(T::Bool),
-        ),
-      ]),
-      return_type: Arc::new(T::Bool),
-      lowering: None,
-    }),
-    ("each", T::List(item_type) | T::Set(item_type)) => {
-      let callback_type = if is_syntax_member(item_type) {
-        Arc::new(T::DynFn)
+    ("any?" | "every?" | "each", T::Map(key_type, value_type)) => {
+      let (cb_ret, return_type) = if fn_def == "each" {
+        (crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(T::Unit))
       } else {
-        fn_type(vec![item_type.clone()], crate::calcit::DYNAMIC_TYPE.clone())
+        (Arc::new(T::Bool), Arc::new(T::Bool))
       };
       Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone(), callback_type]),
-        return_type: Arc::new(T::Unit),
+        expected_types: Some(vec![
+          receiver_type.clone(),
+          fn_type(
+            vec![Arc::new(T::Tuple(Arc::new(vec![key_type.clone(), value_type.clone()])))],
+            cb_ret,
+          ),
+        ]),
+        return_type,
         lowering: None,
       })
     }
-    ("each", T::Map(key_type, value_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        fn_type(
-          vec![Arc::new(T::Tuple(Arc::new(vec![key_type.clone(), value_type.clone()])))],
-          crate::calcit::DYNAMIC_TYPE.clone(),
-        ),
-      ]),
-      return_type: Arc::new(T::Unit),
-      lowering: None,
-    }),
     ("option:fold", T::TypeRef(_, type_args) | T::Enum(_, type_args))
       if receiver_type.is_option_type()
         || matches!(receiver_type.as_ref(), T::Enum(definition, args)
@@ -877,14 +858,16 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("filter", T::List(item_type)) | ("filter", T::Set(item_type)) if !is_syntax_member(item_type) => {
+    ("filter", T::List(item_type) | T::Set(item_type)) => {
       let target = if matches!(receiver_type.as_ref(), T::List(_)) {
         "&list:filter"
       } else {
         "&set:filter"
       };
+      let expected_types =
+        (!is_syntax_member(item_type)).then(|| vec![receiver_type.clone(), fn_type(vec![item_type.clone()], Arc::new(T::Bool))]);
       Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone(), fn_type(vec![item_type.clone()], Arc::new(T::Bool))]),
+        expected_types,
         return_type: receiver_type,
         lowering: Some(CheckedCallLowering::CoreDef(target)),
       })
@@ -900,17 +883,23 @@ fn resolve_checked_call_contract_inner(
       return_type: receiver_type,
       lowering: Some(CheckedCallLowering::CoreDef("&map:filter")),
     }),
-    ("map", T::List(item_type)) | ("map", T::Set(item_type)) if !is_syntax_member(item_type) => {
-      let output_type = mapper_output_type(args.get(1)?, scope_types, std::slice::from_ref(item_type), "MapOutput");
-      let (return_type, target) = if let Some(len) = homogeneous_tuple_len {
+    ("map", T::List(item_type) | T::Set(item_type)) => {
+      let syntax_member = is_syntax_member(item_type);
+      let output_type = if syntax_member {
+        Arc::new(T::TypeVar(Arc::from("MapOutput")))
+      } else {
+        mapper_output_type(args.get(1)?, scope_types, std::slice::from_ref(item_type), "MapOutput")
+      };
+      let (return_type, target) = if !syntax_member && let Some(len) = homogeneous_tuple_len {
         (Arc::new(T::Tuple(Arc::new(vec![output_type.clone(); len]))), "&list:map")
       } else if matches!(receiver_type.as_ref(), T::List(_)) {
         (Arc::new(T::List(output_type.clone())), "&list:map")
       } else {
         (Arc::new(T::Set(output_type.clone())), "&set:map")
       };
+      let expected_types = (!syntax_member).then(|| vec![receiver_type.clone(), fn_type(vec![item_type.clone()], output_type)]);
       Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone(), fn_type(vec![item_type.clone()], output_type)]),
+        expected_types,
         return_type,
         lowering: Some(CheckedCallLowering::CoreDef(target)),
       })
@@ -966,31 +955,6 @@ fn resolve_checked_call_contract_inner(
         ]),
         return_type: Arc::new(T::List(output_type)),
         lowering: None,
-      })
-    }
-    ("filter", T::List(item_type)) | ("filter", T::Set(item_type)) if is_syntax_member(item_type) => {
-      let target = if matches!(receiver_type.as_ref(), T::List(_)) {
-        "&list:filter"
-      } else {
-        "&set:filter"
-      };
-      Some(CheckedCallContract {
-        expected_types: None,
-        return_type: receiver_type,
-        lowering: Some(CheckedCallLowering::CoreDef(target)),
-      })
-    }
-    ("map", T::List(item_type)) | ("map", T::Set(item_type)) if is_syntax_member(item_type) => {
-      let output_type = Arc::new(T::TypeVar(Arc::from("MapOutput")));
-      let (return_type, target) = if matches!(receiver_type.as_ref(), T::List(_)) {
-        (Arc::new(T::List(output_type)), "&list:map")
-      } else {
-        (Arc::new(T::Set(output_type)), "&set:map")
-      };
-      Some(CheckedCallContract {
-        expected_types: None,
-        return_type,
-        lowering: Some(CheckedCallLowering::CoreDef(target)),
       })
     }
     _ => None,
