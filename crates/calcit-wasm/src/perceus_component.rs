@@ -114,6 +114,13 @@ pub(crate) enum CabiType {
     desc_id: i32,
     wit_variants: Vec<(EdnTag, Vec<CabiType>)>,
   },
+  Resource {
+    base_key: String,
+    desc_id: i32,
+    interface: String,
+    resource: String,
+    owned: bool,
+  },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +202,7 @@ fn cabi_memory_layout(ty: &CabiType) -> CabiMemoryLayout {
       let cases: Vec<Vec<CabiType>> = wit_variants.iter().map(|(_, p)| p.clone()).collect();
       cabi_variant_cases_layout(&cases).0
     }
+    CabiType::Resource { .. } => CabiMemoryLayout { size: 4, alignment: 4 },
   }
 }
 
@@ -206,7 +214,67 @@ fn cabi_owns_memory(ty: &CabiType) -> bool {
     CabiType::Result(ok, err) => cabi_owns_memory(ok) || cabi_owns_memory(err),
     CabiType::Struct { wit_fields, .. } => wit_fields.iter().any(|(_, t)| cabi_owns_memory(t)),
     CabiType::Enum { wit_variants, .. } => wit_variants.iter().any(|(_, p)| p.iter().any(cabi_owns_memory)),
-    CabiType::Unit | CabiType::Bool | CabiType::Char | CabiType::Number | CabiType::Numeric(_) => false,
+    CabiType::Unit | CabiType::Bool | CabiType::Char | CabiType::Number | CabiType::Numeric(_) | CabiType::Resource { .. } => false,
+  }
+}
+
+fn cabi_contains_resource(ty: &CabiType) -> bool {
+  match ty {
+    CabiType::Resource { .. } => true,
+    CabiType::List(inner) | CabiType::Option(inner) => cabi_contains_resource(inner),
+    CabiType::Tuple(items) => items.iter().any(cabi_contains_resource),
+    CabiType::Result(ok, err) => cabi_contains_resource(ok) || cabi_contains_resource(err),
+    CabiType::Struct { wit_fields, .. } => wit_fields.iter().any(|(_, t)| cabi_contains_resource(t)),
+    CabiType::Enum { wit_variants, .. } => wit_variants.iter().any(|(_, p)| p.iter().any(cabi_contains_resource)),
+    CabiType::Unit
+    | CabiType::Bool
+    | CabiType::Char
+    | CabiType::Number
+    | CabiType::Numeric(_)
+    | CabiType::String
+    | CabiType::Buffer => false,
+  }
+}
+
+fn collect_cabi_resources(ty: &CabiType, out: &mut BTreeMap<i32, (String, String)>) {
+  match ty {
+    CabiType::Resource {
+      desc_id,
+      interface,
+      resource,
+      ..
+    } => {
+      out.entry(*desc_id).or_insert_with(|| (interface.clone(), resource.clone()));
+    }
+    CabiType::List(inner) | CabiType::Option(inner) => collect_cabi_resources(inner, out),
+    CabiType::Tuple(items) => {
+      for item in items {
+        collect_cabi_resources(item, out);
+      }
+    }
+    CabiType::Result(ok, err) => {
+      collect_cabi_resources(ok, out);
+      collect_cabi_resources(err, out);
+    }
+    CabiType::Struct { wit_fields, .. } => {
+      for (_, field_ty) in wit_fields {
+        collect_cabi_resources(field_ty, out);
+      }
+    }
+    CabiType::Enum { wit_variants, .. } => {
+      for (_, payloads) in wit_variants {
+        for payload in payloads {
+          collect_cabi_resources(payload, out);
+        }
+      }
+    }
+    CabiType::Unit
+    | CabiType::Bool
+    | CabiType::Char
+    | CabiType::Number
+    | CabiType::Numeric(_)
+    | CabiType::String
+    | CabiType::Buffer => {}
   }
 }
 
@@ -259,7 +327,7 @@ fn cabi_numeric_flat_type(kind: CalcitNumericRefinement) -> ValType {
 fn cabi_flat_types(ty: &CabiType) -> Vec<ValType> {
   match ty {
     CabiType::Unit => vec![],
-    CabiType::Bool | CabiType::Char => vec![ValType::I32],
+    CabiType::Bool | CabiType::Char | CabiType::Resource { .. } => vec![ValType::I32],
     CabiType::Number => vec![ValType::F64],
     CabiType::Numeric(kind) => vec![cabi_numeric_flat_type(*kind)],
     CabiType::String | CabiType::Buffer | CabiType::List(_) => vec![ValType::I32, ValType::I32],
@@ -365,18 +433,34 @@ fn struct_field_byte_offset(layout: &StructLayout, field_name: &str) -> u64 {
   8 + (idx as u64) * 8
 }
 
-fn resolve_cabi_type(
+fn lookup_wasm_resource_binding(
+  owner: &str,
+  base_key: &str,
+) -> Result<Option<calcit_core::snapshot::WasmResourceBinding>, PerceusCodegenError> {
+  let Some((ns, def_name)) = base_key.split_once('/') else {
+    return Ok(None);
+  };
+  let Some(ffi) = calcit_core::program::lookup_def_ffi(ns, def_name) else {
+    return Ok(None);
+  };
+  calcit_core::snapshot::parse_wasm_resource_binding(&ffi, base_key)
+    .map_err(|e| PerceusCodegenError::new(owner, format!("E_WASM_RESOURCE_METADATA: {e}")))
+}
+
+fn resolve_cabi_type_with_ownership(
   owner: &str,
   ty: &Arc<CalcitTypeAnnotation>,
   registry: &mut TypeRegistry,
+  resource_owned: bool,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
-  resolve_cabi_type_at_depth(owner, ty, registry, 0)
+  resolve_cabi_type_at_depth(owner, ty, registry, resource_owned, 0)
 }
 
 fn resolve_cabi_type_at_depth(
   owner: &str,
   ty: &Arc<CalcitTypeAnnotation>,
   registry: &mut TypeRegistry,
+  resource_owned: bool,
   depth: usize,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
   if depth >= 48 {
@@ -395,7 +479,7 @@ fn resolve_cabi_type_at_depth(
     CalcitTypeAnnotation::String => Ok((CabiType::String, clean)),
     CalcitTypeAnnotation::Buffer => Ok((CabiType::Buffer, clean)),
     CalcitTypeAnnotation::List(elem) => {
-      let (inner_cabi, _) = resolve_cabi_type_at_depth(owner, elem, registry, depth + 1)?;
+      let (inner_cabi, _) = resolve_cabi_type_at_depth(owner, elem, registry, resource_owned, depth + 1)?;
       Ok((CabiType::List(Box::new(inner_cabi)), clean))
     }
     CalcitTypeAnnotation::Tuple(items) => {
@@ -403,38 +487,38 @@ fn resolve_cabi_type_at_depth(
       let _ = ensure_struct_layout(registry, None, clean.as_ref());
       let mut wit_items = Vec::with_capacity(items.len());
       for item in items.iter() {
-        let (ic, _) = resolve_cabi_type_at_depth(owner, item, registry, depth + 1)?;
+        let (ic, _) = resolve_cabi_type_at_depth(owner, item, registry, resource_owned, depth + 1)?;
         wit_items.push(ic);
       }
       Ok((CabiType::Tuple(wit_items), clean))
     }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
-      resolve_cabi_enum_from_def(owner, &clean, Some(enum_def), args.as_slice(), registry, depth)
+      resolve_cabi_enum_from_def(owner, &clean, Some(enum_def), args.as_slice(), registry, resource_owned, depth)
     }
     CalcitTypeAnnotation::Struct(struct_def, args) => {
-      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), args.as_slice(), registry, depth)
+      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), args.as_slice(), registry, resource_owned, depth)
     }
     CalcitTypeAnnotation::StructValue(struct_def) => {
-      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), &[], registry, depth)
+      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), &[], registry, resource_owned, depth)
     }
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
       let stripped = raw_name.trim_start_matches('\'');
       if matches!(stripped, "Option" | "calcit.core/Option") && args.len() == 1 {
         let _ = ensure_enum_layout(registry, None, clean.as_ref());
-        let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
+        let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, resource_owned, depth + 1)?;
         return Ok((CabiType::Option(Box::new(inner)), clean));
       }
       if matches!(stripped, "Result" | "calcit.core/Result") && args.len() == 2 {
         let _ = ensure_enum_layout(registry, None, clean.as_ref());
-        let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
-        let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
+        let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, resource_owned, depth + 1)?;
+        let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, resource_owned, depth + 1)?;
         return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean));
       }
       if ensure_struct_layout(registry, None, clean.as_ref()).is_some() {
-        return resolve_cabi_struct_from_def(owner, &clean, None, args.as_slice(), registry, depth);
+        return resolve_cabi_struct_from_def(owner, &clean, None, args.as_slice(), registry, resource_owned, depth);
       }
       if ensure_enum_layout(registry, None, clean.as_ref()).is_some() {
-        return resolve_cabi_enum_from_def(owner, &clean, None, args.as_slice(), registry, depth);
+        return resolve_cabi_enum_from_def(owner, &clean, None, args.as_slice(), registry, resource_owned, depth);
       }
       Err(PerceusCodegenError::new(
         owner,
@@ -458,8 +542,9 @@ fn resolve_cabi_struct_from_def(
   owner: &str,
   clean: &Arc<CalcitTypeAnnotation>,
   def_opt: Option<&Arc<CalcitStructDef>>,
-  _args: &[Arc<CalcitTypeAnnotation>],
+  args: &[Arc<CalcitTypeAnnotation>],
   registry: &mut TypeRegistry,
+  resource_owned: bool,
   depth: usize,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
   let layout = ensure_struct_layout(registry, def_opt, clean.as_ref()).ok_or_else(|| {
@@ -480,6 +565,24 @@ fn resolve_cabi_struct_from_def(
       ),
     )
   })?;
+  if let Some(binding) = lookup_wasm_resource_binding(owner, &base_key)? {
+    if !layout.fields.is_empty() || !args.is_empty() {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!("E_WASM_RESOURCE_FIELDS: WIT resource struct `{base_key}` must declare zero fields and zero generic parameters"),
+      ));
+    }
+    return Ok((
+      CabiType::Resource {
+        base_key,
+        desc_id: layout.desc_id,
+        interface: binding.interface,
+        resource: binding.resource,
+        owned: resource_owned,
+      },
+      clean.clone(),
+    ));
+  }
   let resolved_def = def_opt
     .map(|d| d.as_ref().clone())
     .or_else(|| registry.named_structs.get(&base_key).map(|d| d.as_ref().clone()))
@@ -497,7 +600,7 @@ fn resolve_cabi_struct_from_def(
         format!("missing field `:{}` in Perceus StructLayout `{base_key}`", f_tag.ref_str()),
       )
     })?;
-    let (fc, _) = resolve_cabi_type_at_depth(owner, f_ty, registry, depth + 1)?;
+    let (fc, _) = resolve_cabi_type_at_depth(owner, f_ty, registry, resource_owned, depth + 1)?;
     wit_fields.push((f_tag, fc));
   }
   Ok((
@@ -516,6 +619,7 @@ fn resolve_cabi_enum_from_def(
   def_opt: Option<&Arc<CalcitEnumDef>>,
   args: &[Arc<CalcitTypeAnnotation>],
   registry: &mut TypeRegistry,
+  resource_owned: bool,
   depth: usize,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
   let layout = ensure_enum_layout(registry, def_opt, clean.as_ref()).ok_or_else(|| {
@@ -534,12 +638,12 @@ fn resolve_cabi_enum_from_def(
     )
   })?;
   if base_key == "calcit.core/Option" && args.len() == 1 {
-    let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
+    let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, resource_owned, depth + 1)?;
     return Ok((CabiType::Option(Box::new(inner)), clean.clone()));
   }
   if base_key == "calcit.core/Result" && args.len() == 2 {
-    let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
-    let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
+    let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, resource_owned, depth + 1)?;
+    let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, resource_owned, depth + 1)?;
     return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean.clone()));
   }
   let nominal_def = def_opt
@@ -561,7 +665,7 @@ fn resolve_cabi_enum_from_def(
     })?;
     let mut payloads = Vec::with_capacity(payload_types.len());
     for pt in payload_types {
-      let (pc, _) = resolve_cabi_type_at_depth(owner, pt, registry, depth + 1)?;
+      let (pc, _) = resolve_cabi_type_at_depth(owner, pt, registry, resource_owned, depth + 1)?;
       payloads.push(pc);
     }
     wit_variants.push((v_tag, payloads));
@@ -692,6 +796,8 @@ pub(crate) struct ComponentModulePlan {
   export_adapters: Vec<CabiExportAdapter>,
   import_adapters: HashMap<String, CabiImportAdapter>,
   cabi_drop_fns: BTreeMap<CabiType, u32>,
+  /// Maps each imported WIT resource's Perceus `desc_id` to its `[resource-drop]<name>` host import index.
+  pub(crate) resource_drop_hooks: Vec<(i32, u32)>,
 
   // Shared helper function indices
   pub(crate) fn_cabi_realloc: Option<u32>,
@@ -754,6 +860,10 @@ pub(crate) struct HttpStreamGlobals {
 }
 
 impl ComponentModulePlan {
+  pub(crate) fn is_resource_desc(&self, desc_id: i32) -> bool {
+    self.resource_drop_hooks.iter().any(|(d, _)| *d == desc_id)
+  }
+
   fn add_import(&mut self, module: &str, name: &str, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
     let key = (module.to_owned(), name.to_owned());
     if let Some(&idx) = self.host_import_map.get(&key) {
@@ -923,13 +1033,39 @@ pub(crate) fn prepare_component_for_program(
                     ),
                   ));
                 }
-                let result = resolve_cabi_type(&owner, &pf.return_ty, registry)?;
+                let export_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
+                  Some(ffi) => calcit_core::snapshot::parse_wasm_export_binding(&ffi, &owner)
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE_OWN_PARAM: {e}")))?
+                    .map(|b| b.own_params)
+                    .unwrap_or_default(),
+                  None => Vec::new(),
+                };
+                for &idx in &export_own_params {
+                  if idx >= pf.params.len() {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        pf.params.len()
+                      ),
+                    ));
+                  }
+                }
+                let result = resolve_cabi_type_with_ownership(&owner, &pf.return_ty, registry, true)?;
                 let base_symbol = format_export_symbol(interface.as_deref(), symbol);
                 let stream_consumer = extract_perceus_stream_consumer(&owner, pf, is_async, &base_symbol, &result.0, program)?;
                 let mut params = Vec::with_capacity(pf.params.len());
                 if stream_consumer.is_none() {
-                  for p in &pf.params {
-                    params.push(resolve_cabi_type(&owner, &p.ty, registry)?);
+                  for (idx, p) in pf.params.iter().enumerate() {
+                    let is_owned_param = export_own_params.contains(&idx);
+                    let resolved = resolve_cabi_type_with_ownership(&owner, &p.ty, registry, is_owned_param)?;
+                    if is_owned_param && !cabi_contains_resource(&resolved.0) {
+                      return Err(PerceusCodegenError::new(
+                        &owner,
+                        format!("E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                      ));
+                    }
+                    params.push(resolved);
                   }
                 }
                 let emitted_symbol = if stream_consumer.is_some() {
@@ -1009,11 +1145,45 @@ pub(crate) fn prepare_component_for_program(
                     err
                   }
                 };
-                let mut params = Vec::with_capacity(pf.params.len());
-                for p in &pf.params {
-                  params.push(resolve_cabi_type(&owner, &p.ty, registry).map_err(wrap_cabi_err)?);
+                let import_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
+                  Some(ffi) => calcit_core::snapshot::parse_wasm_import_binding(&ffi, &owner)
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE_OWN_PARAM: {e}")))?
+                    .map(|b| b.own_params)
+                    .unwrap_or_default(),
+                  None => Vec::new(),
+                };
+                for &idx in &import_own_params {
+                  if idx >= pf.params.len() {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        pf.params.len()
+                      ),
+                    ));
+                  }
+                  if idx == 0 && resolved_symbol.starts_with("[method]") {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` (`{resolved_symbol}`) cannot mark method receiver parameter 0 as `own`; WIT resource methods always borrow `self`"
+                      ),
+                    ));
+                  }
                 }
-                let result = resolve_cabi_type(&owner, &pf.return_ty, registry).map_err(wrap_cabi_err)?;
+                let mut params = Vec::with_capacity(pf.params.len());
+                for (idx, p) in pf.params.iter().enumerate() {
+                  let is_owned_param = import_own_params.contains(&idx);
+                  let resolved = resolve_cabi_type_with_ownership(&owner, &p.ty, registry, is_owned_param).map_err(wrap_cabi_err)?;
+                  if is_owned_param && !cabi_contains_resource(&resolved.0) {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!("E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                    ));
+                  }
+                  params.push(resolved);
+                }
+                let result = resolve_cabi_type_with_ownership(&owner, &pf.return_ty, registry, true).map_err(wrap_cabi_err)?;
                 plan.import_adapters.insert(
                   owner.clone(),
                   CabiImportAdapter {
@@ -1484,6 +1654,26 @@ pub(crate) fn prepare_component_for_program(
       }
       let idx = plan.add_import(&adapter.module, &import_symbol, wasm_params, wasm_results);
       plan.import_adapters.get_mut(&k).expect("adapter").host_import_idx = idx;
+    }
+
+    // Register `[resource-drop]<name>` host imports for all imported WIT resources referenced by retained adapters.
+    let mut resources: BTreeMap<i32, (String, String)> = BTreeMap::new();
+    for adapter in plan.import_adapters.values() {
+      for (p_cabi, _) in &adapter.params {
+        collect_cabi_resources(p_cabi, &mut resources);
+      }
+      collect_cabi_resources(&adapter.result.0, &mut resources);
+    }
+    for adapter in &plan.export_adapters {
+      for (p_cabi, _) in &adapter.params {
+        collect_cabi_resources(p_cabi, &mut resources);
+      }
+      collect_cabi_resources(&adapter.result.0, &mut resources);
+    }
+    for (desc_id, (interface, resource)) in resources {
+      let drop_sym = format!("[resource-drop]{resource}");
+      let drop_idx = plan.add_import(&interface, &drop_sym, vec![ValType::I32], vec![]);
+      plan.resource_drop_hooks.push((desc_id, drop_idx));
     }
   }
 
@@ -12227,6 +12417,11 @@ impl ComponentModulePlan {
           Instruction::I32Store(mem_i32(dst_off as u64)),
         ]);
       }
+      CabiType::Resource { .. } => {
+        b.extend([Instruction::LocalGet(dst_addr), Instruction::LocalGet(flat_locals[0])]);
+        emit_flat_convert(b, src_types[0], actual_types[0]);
+        b.emit(Instruction::I32Store(mem_i32(dst_off as u64)));
+      }
       CabiType::Number => {
         b.extend([Instruction::LocalGet(dst_addr), Instruction::LocalGet(flat_locals[0])]);
         emit_flat_convert(b, src_types[0], actual_types[0]);
@@ -12510,6 +12705,36 @@ impl ComponentModulePlan {
         b.extend([
           Instruction::LocalGet(src_addr),
           Instruction::F64Load(mem_f64(src_off as u64)),
+          Instruction::LocalSet(out),
+        ]);
+      }
+      CabiType::Resource { desc_id, owned, .. } => {
+        let layout = env
+          .registry
+          .lookup_struct_spec(None, perceus_ty, None)
+          .ok_or_else(|| PerceusCodegenError::new(owner, format!("missing StructLayout for WIT resource desc_id={desc_id}")))?;
+        let handle = b.i32();
+        let cell = b.i32();
+        b.extend([
+          Instruction::LocalGet(src_addr),
+          Instruction::I32Load(mem_i32(src_off as u64)),
+          Instruction::LocalSet(handle),
+          Instruction::I32Const(layout.total_bytes),
+          Instruction::Call(env.import_offset + FN_ALLOC),
+          Instruction::LocalSet(cell),
+          Instruction::LocalGet(cell),
+          Instruction::I32Const(1),
+          Instruction::I32Store(mem_i32(0)),
+          Instruction::LocalGet(cell),
+          Instruction::I32Const(layout.kind_and_size),
+          Instruction::I32Store(mem_i32(4)),
+          Instruction::LocalGet(cell),
+          Instruction::LocalGet(handle),
+          Instruction::I32Store(mem_i32(8)),
+          Instruction::LocalGet(cell),
+          Instruction::I32Const(if *owned { 1 } else { 2 }),
+          Instruction::I32Store(mem_i32(12)),
+          Instruction::LocalGet(cell),
           Instruction::LocalSet(out),
         ]);
       }
@@ -13206,6 +13431,41 @@ impl ComponentModulePlan {
           Instruction::F64Store(mem_f64(dst_off as u64)),
         ]);
       }
+      CabiType::Resource { owned, .. } => {
+        let state = b.i32();
+        b.extend([
+          Instruction::LocalGet(src_local),
+          Instruction::I32Load(mem_i32(12)),
+          Instruction::LocalSet(state),
+        ]);
+        if *owned {
+          b.extend([
+            Instruction::LocalGet(state),
+            Instruction::I32Const(1),
+            Instruction::I32Ne,
+            Instruction::If(BlockType::Empty),
+            Instruction::Unreachable,
+            Instruction::End,
+            Instruction::LocalGet(src_local),
+            Instruction::I32Const(0),
+            Instruction::I32Store(mem_i32(12)),
+          ]);
+        } else {
+          b.extend([
+            Instruction::LocalGet(state),
+            Instruction::I32Eqz,
+            Instruction::If(BlockType::Empty),
+            Instruction::Unreachable,
+            Instruction::End,
+          ]);
+        }
+        b.extend([
+          Instruction::LocalGet(dst_addr),
+          Instruction::LocalGet(src_local),
+          Instruction::I32Load(mem_i32(8)),
+          Instruction::I32Store(mem_i32(dst_off as u64)),
+        ]);
+      }
       CabiType::Numeric(kind) => match kind {
         CalcitNumericRefinement::Float64 => {
           b.extend([
@@ -13675,7 +13935,7 @@ impl ComponentModulePlan {
         b.extend([Instruction::LocalGet(src_addr), Instruction::I32Load8U(mem_u8(src_off as u64))]);
         emit_flat_convert(b, actual_types[0], target_flat_types[0]);
       }
-      CabiType::Char => {
+      CabiType::Char | CabiType::Resource { .. } => {
         b.extend([Instruction::LocalGet(src_addr), Instruction::I32Load(mem_i32(src_off as u64))]);
         emit_flat_convert(b, actual_types[0], target_flat_types[0]);
       }
