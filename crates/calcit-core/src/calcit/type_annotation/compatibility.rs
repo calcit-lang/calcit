@@ -188,7 +188,16 @@ impl CalcitTypeAnnotation {
       return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
     }
     if matches!(self, Self::EnumValue(_) | Self::Enum(_, _)) {
-      return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsIndex"];
+      return &[
+        "Debug",
+        "Eq",
+        "Hash",
+        "Countable",
+        "Contains",
+        "ContainsIndex",
+        "Sequence",
+        "Lookup",
+      ];
     }
     match self.core_impl_list_symbol() {
       Some("&core-list-impls") => &[
@@ -201,8 +210,10 @@ impl CalcitTypeAnnotation {
         "Countable",
         "Sliceable",
         "Emptyable",
+        "Sequence",
+        "Lookup",
       ],
-      Some("&core-map-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
+      Some("&core-map-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
       Some("&core-set-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
       Some("&core-string-impls") => &[
         "Debug",
@@ -215,6 +226,8 @@ impl CalcitTypeAnnotation {
         "Sliceable",
         "ToString",
         "Emptyable",
+        "Sequence",
+        "Lookup",
       ],
       Some("&core-number-impls") => &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"],
       Some("&core-fn-impls") => &["Debug"],
@@ -308,6 +321,22 @@ impl CalcitTypeAnnotation {
     members.iter().all(|member| member.annotation.satisfies_trait_bound(expected_trait))
   }
 
+  /// Returns true when a nominal Struct/Enum has an explicit attached impl matching `expected_trait`
+  /// (as opposed to inheriting shared built-in core capabilities).
+  pub(crate) fn has_attached_trait_impl(&self, expected_trait: &CalcitTrait) -> bool {
+    let resolved = self.resolve_nominal_instance_type();
+    let target = resolved.as_ref().unwrap_or(self);
+    match target {
+      Self::Struct(struct_def, _) | Self::StructValue(struct_def) => {
+        struct_def.impls.iter().any(|imp| Self::impl_matches_trait(imp, expected_trait))
+      }
+      Self::Enum(enum_def, _) | Self::EnumValue(enum_def) => {
+        enum_def.impls().iter().any(|imp| Self::impl_matches_trait(imp, expected_trait))
+      }
+      _ => false,
+    }
+  }
+
   pub(crate) fn satisfies_trait_bound(&self, expected_trait: &CalcitTrait) -> bool {
     if matches!(self, Self::TypeRef(_, _) | Self::TypeSlot(_))
       && self.resolve_nominal_instance_type().is_none()
@@ -330,7 +359,7 @@ impl CalcitTypeAnnotation {
     if let Self::Tuple(items) = self {
       match expected_trait.name.ref_str() {
         "Debug" | "Eq" | "Hash" | "Countable" | "Len" => {}
-        "Mappable" if Self::homogeneous_tuple_item(items).is_some() => {}
+        "Mappable" | "Sequence" | "Lookup" if Self::homogeneous_tuple_item(items).is_some() => {}
         _ => return false,
       }
     }

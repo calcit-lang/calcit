@@ -195,8 +195,7 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
     return None;
   }
   match fn_def {
-    "first" | "last" | "pairs-map" => Some(1),
-    "nth" => Some(2),
+    "pairs-map" => Some(1),
     "any?" | "each" | "every?" | "get" | "filter" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
     "assoc-in" | "option:fold" | "update" | "update-in" | "zip-with" => Some(3),
     _ => None,
@@ -540,11 +539,8 @@ fn resolve_checked_call_contract_inner(
   let receiver_type = match receiver_type.as_ref() {
     T::Tuple(_) => receiver_type,
     _ => match CalcitTypeAnnotation::expand_schema_alias(&receiver_type) {
-      expanded if matches!(expanded.as_ref(), T::Tuple(_)) && fn_def != "nth" => expanded,
-      expanded
-        if matches!(expanded.as_ref(), T::List(_) | T::Map(_, _) | T::String)
-          && matches!(fn_def, "get" | "first" | "last" | "nth" | "pairs-map") =>
-      {
+      expanded if matches!(expanded.as_ref(), T::Tuple(_)) => expanded,
+      expanded if matches!(expanded.as_ref(), T::List(_) | T::Map(_, _) | T::String) && matches!(fn_def, "get" | "pairs-map") => {
         expanded
       }
       _ => receiver_type,
@@ -554,7 +550,7 @@ fn resolve_checked_call_contract_inner(
   // gets the callback's output type (F3).
   let mut homogeneous_tuple_len = None;
   let receiver_type = match receiver_type.as_ref() {
-    T::Tuple(slots) if fn_def != "nth" => match T::homogeneous_tuple_item(slots) {
+    T::Tuple(slots) => match T::homogeneous_tuple_item(slots) {
       Some(item) => {
         homogeneous_tuple_len = Some(slots.len());
         Arc::new(T::List(item.clone()))
@@ -708,24 +704,6 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("first" | "last" | "nth", value) => {
-      let member_type = match value {
-        T::List(item_type) => item_type.clone(),
-        T::String => Arc::new(T::String),
-        T::EnumValue(_) => crate::calcit::DYNAMIC_TYPE.clone(),
-        value if value.resolve_to_enum().is_some() => crate::calcit::DYNAMIC_TYPE.clone(),
-        _ => return None,
-      };
-      Some(CheckedCallContract {
-        expected_types: Some(if fn_def == "nth" {
-          vec![receiver_type.clone(), Arc::new(T::Number)]
-        } else {
-          vec![receiver_type.clone()]
-        }),
-        return_type: core_type_ref("Option", vec![member_type]),
-        lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-      })
-    }
     ("any?" | "every?" | "each", T::List(item_type) | T::Set(item_type)) => {
       let (cb_ret, return_type) = if fn_def == "each" {
         (crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(T::Unit))
@@ -786,35 +764,32 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("get", T::Map(key_type, value_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        // An empty map accepts any lookup key and still returns no payload.
-        // This widens the input contract, not the receiver's member evidence.
-        if matches!(key_type.as_ref(), T::Never) {
-          crate::calcit::DYNAMIC_TYPE.clone()
-        } else {
-          key_type.clone()
-        },
-      ]),
-      return_type: core_type_ref("Option", vec![value_type.clone()]),
-      lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-    }),
-    ("get", T::List(item_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![receiver_type.clone(), Arc::new(T::Number)]),
-      return_type: core_type_ref("Option", vec![item_type.clone()]),
-      lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-    }),
-    ("get", T::String) => Some(CheckedCallContract {
-      expected_types: Some(vec![receiver_type.clone(), Arc::new(T::Number)]),
-      return_type: core_type_ref("Option", vec![Arc::new(T::String)]),
-      lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-    }),
-    ("get", value) if matches!(value, T::EnumValue(_)) || value.resolve_to_enum().is_some() => Some(CheckedCallContract {
-      expected_types: Some(vec![receiver_type, Arc::new(T::Number)]),
-      return_type: core_type_ref("Option", vec![crate::calcit::DYNAMIC_TYPE.clone()]),
-      lowering: Some(CheckedCallLowering::TypedOptionalAccess),
-    }),
+    // Resolve `get` via the receiver's `Lookup` associated types (`Key`, `Value`).
+    ("get", _) => {
+      let lookup_trait = calcit::CalcitTrait::new_reference("calcit.core/Lookup");
+      if !receiver_type.satisfies_trait_bound(&lookup_trait) {
+        return None;
+      }
+      let key_type = T::project_associated_type(receiver_type.clone(), cirru_edn::EdnTag::new("Key"));
+      let value_type = T::project_associated_type(receiver_type.clone(), cirru_edn::EdnTag::new("Value"));
+      if matches!(key_type.as_ref(), T::AssocType(_, _)) || matches!(value_type.as_ref(), T::AssocType(_, _)) {
+        return None;
+      }
+      // An empty map (`Map<Never, Never>`) accepts any lookup key and still returns no payload.
+      let effective_key = if matches!(receiver_type.as_ref(), T::Map(_, _)) && matches!(key_type.as_ref(), T::Never) {
+        crate::calcit::DYNAMIC_TYPE.clone()
+      } else {
+        key_type
+      };
+      let is_builtin_lowering = matches!(receiver_type.as_ref(), T::Map(_, _) | T::List(_) | T::String)
+        || ((matches!(receiver_type.as_ref(), T::EnumValue(_)) || receiver_type.resolve_to_enum().is_some())
+          && !receiver_type.has_attached_trait_impl(&lookup_trait));
+      Some(CheckedCallContract {
+        expected_types: Some(vec![receiver_type, effective_key]),
+        return_type: core_type_ref("Option", vec![value_type]),
+        lowering: is_builtin_lowering.then_some(CheckedCallLowering::TypedOptionalAccess),
+      })
+    }
     ("update", T::List(item_type)) => Some(CheckedCallContract {
       expected_types: Some(vec![
         receiver_type.clone(),
@@ -1403,45 +1378,34 @@ mod tests {
   }
 
   #[test]
-  fn indexed_sequence_contract_shares_member_type_and_lowering_evidence() {
+  fn sequence_associated_item_projection_replaces_hardcoded_checked_contracts() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     for (receiver, member) in [
       (Arc::new(CalcitTypeAnnotation::List(number.clone())), number),
       (Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)),
+      (
+        Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS))),
+        crate::calcit::DYNAMIC_TYPE.clone(),
+      ),
     ] {
+      let seq_trait = calcit::CalcitTrait::new_reference("calcit.core/Sequence");
+      assert!(receiver.satisfies_trait_bound(&seq_trait));
+      assert_eq!(
+        CalcitTypeAnnotation::project_associated_type(receiver.clone(), cirru_edn::EdnTag::new("Item")),
+        member
+      );
       for operation in ["first", "last", "nth"] {
         let mut args = vec![local("sequence", receiver.clone())];
         if operation == "nth" {
           args.push(Calcit::Number(0.0));
         }
         let args = CalcitList::from(args.as_slice());
-        let contract = resolve_checked_call_contract(calcit::CORE_NS, operation, &args, &ScopeTypes::new())
-          .expect("typed sequence access must have one checked contract");
-        let expected = contract.expected_types.expect("typed sequence access must prove its parameters");
-        assert_eq!(expected[0], receiver);
-        if operation == "nth" {
-          assert_eq!(expected[1].as_ref(), &CalcitTypeAnnotation::Number);
-        }
-        assert_eq!(contract.return_type, core_type_ref("Option", vec![member.clone()]));
-        assert_eq!(contract.lowering, Some(CheckedCallLowering::TypedOptionalAccess));
+        assert!(
+          resolve_checked_call_contract(calcit::CORE_NS, operation, &args, &ScopeTypes::new()).is_none(),
+          "`{operation}` now resolves through the `Sequence` associated-type schema instead of a hardcoded contract"
+        );
       }
     }
-
-    let open = CalcitList::from(&[local("sequence", crate::calcit::DYNAMIC_TYPE.clone())] as &[Calcit]);
-    assert!(resolve_checked_call_contract(calcit::CORE_NS, "first", &open, &ScopeTypes::new()).is_none());
-
-    let enum_args = CalcitList::from(&[local(
-      "sequence",
-      Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS))),
-    )] as &[Calcit]);
-    let enum_contract = resolve_checked_call_contract(calcit::CORE_NS, "first", &enum_args, &ScopeTypes::new())
-      .expect("an enum retains its existing optional access lowering");
-    assert_eq!(
-      enum_contract.return_type,
-      core_type_ref("Option", vec![crate::calcit::DYNAMIC_TYPE.clone()])
-    );
-    assert_eq!(enum_contract.lowering, Some(CheckedCallLowering::TypedOptionalAccess));
-    assert!(resolve_checked_call_contract(calcit::CORE_NS, "nth", &enum_args, &ScopeTypes::new()).is_none());
   }
 
   #[test]

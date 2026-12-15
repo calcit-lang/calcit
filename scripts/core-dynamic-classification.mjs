@@ -202,10 +202,6 @@ const compilerSpecializedPositions = new Map([
     "Arbitrary callable arity is not representable in the schema; compatible homogeneous List calls recover the callable return type at preprocessing time, while unproved calls remain Dynamic.",
   ],
   [
-    "first|schema.return.type-arg.0",
-    "Supported sequence receivers recover the Option payload from List, String, or Enum evidence; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
     "&map:assoc|schema.rest",
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],
@@ -224,18 +220,6 @@ const compilerSpecializedPositions = new Map([
   [
     "filter|schema.args.0",
     "Known List, Set, and Map receivers select typed shape-preserving implementations and specialize predicate inputs; unsupported runtime-polymorphic receivers stay on the compatibility facade.",
-  ],
-  [
-    "first|schema.args.0",
-    "List, String, and Enum receivers recover their indexed payload through preprocessing; the facade remains representation-polymorphic because the type grammar has no shared sequence capability with an associated item type.",
-  ],
-  [
-    "last|schema.return.type-arg.0",
-    "Supported sequence receivers recover the Option payload from List, String, or Enum evidence; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "nth|schema.return.type-arg.0",
-    "Supported indexed receivers recover the Option payload from List, String, or Enum evidence; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
   ],
   [
     "get|schema.args.1",
@@ -274,16 +258,8 @@ const compilerSpecializedPositions = new Map([
     "Known Map, List, Set, and String receivers specialize the searched value contract; the public facade keeps the heterogeneous receiver boundary because no common associated-member capability is expressible.",
   ],
   [
-    "last|schema.args.0",
-    "List, String, and Enum receivers recover their indexed payload through preprocessing; the facade remains representation-polymorphic because the type grammar has no shared sequence capability with an associated item type.",
-  ],
-  [
     "map|schema.return",
     "Known List, Set, and Map receivers select typed native implementations whose result follows the callback and receiver family; the public Mappable trait currently cannot express an associated output constructor.",
-  ],
-  [
-    "nth|schema.args.0",
-    "List, String, and Enum receivers recover their indexed payload and enforce a Number index; the facade remains open because their shared associated-item capability is not expressible.",
   ],
   [
     "update|schema.args.1",

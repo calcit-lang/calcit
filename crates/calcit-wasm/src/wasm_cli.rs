@@ -1155,6 +1155,29 @@ where
   let retained_defs_filter = if export_all_entry_ns { None } else { Some(&visited_defs) };
   crate::validate_perceus_target_in_program(&compiled, &reachable_namespaces, retained_defs_filter, &init_ns, &init_def, is_wasi)?;
   let mut typed_program = calcit_core::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
+  let mut reachability_roots: Vec<(String, String)> = vec![(init_ns.clone(), init_def.clone())];
+  for (ns, module) in &typed_program.modules {
+    let is_entry_ns = ns.as_ref() == init_ns.as_str();
+    let allow_import_retain = is_component_wasi && is_entry_pkg_ns(ns.as_ref());
+    let file_opt = snapshot.files.get(ns.as_ref());
+    for def_name in module.defs.keys() {
+      if def_name.contains(":impl-") {
+        continue;
+      }
+      let is_root = (export_all_entry_ns && is_entry_ns)
+        || def_name.starts_with("&calcit:test:")
+        || def_name.as_ref() == "&calcit:check-examples"
+        || visited_defs.contains(&format!("{ns}/{def_name}"))
+        || file_opt.and_then(|file| file.defs.get(def_name.as_ref())).is_some_and(|e| {
+          code_head_is(&e.code, &["defwasm-export"]) || (allow_import_retain && code_head_is(&e.code, &["defwasm-import"]))
+        });
+      if is_root {
+        reachability_roots.push((ns.to_string(), def_name.to_string()));
+      }
+    }
+  }
+  let root_refs: Vec<(&str, &str)> = reachability_roots.iter().map(|(n, d)| (n.as_str(), d.as_str())).collect();
+  let reachable_typed_defs = calcit_core::typed_ir::collect_reachable_typed_defs(&typed_program, &root_refs);
   for (ns, module) in &mut typed_program.modules {
     let is_entry_ns = ns.as_ref() == init_ns.as_str();
     let allow_import_retain = is_component_wasi && is_entry_pkg_ns(ns.as_ref());
@@ -1167,7 +1190,7 @@ where
         return false;
       }
       if (export_all_entry_ns && is_entry_ns)
-        || def_name.contains(":impl-")
+        || (def_name.contains(":impl-") && reachable_typed_defs.contains(&(ns.clone(), def_name.clone())))
         || def_name.starts_with("&calcit:test:")
         || def_name.as_ref() == "&calcit:check-examples"
       {

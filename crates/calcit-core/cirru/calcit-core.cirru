@@ -918,6 +918,31 @@
         '&core-enum-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for enum values.")
           :code $ quote $ def &core-enum-impls
             [] &core-enum-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Countable internal/&core-countable-enum-impl) (&impl::new Contains internal/&core-contains-enum-impl) (&impl::new ContainsIndex internal/&core-contains-index-enum-impl)
+              &impl::new Sequence
+                :: :&associated-types $ [] $ [] :Item 'Dynamic
+                :: :first $ fn (x)
+                  if
+                    &= 0 $ &enum:count x
+                    , None $ Some $ &enum:nth x 0
+                :: :last $ fn (x)
+                  if
+                    &= 0 $ &enum:count x
+                    , None $ Some $ &enum:nth x
+                      &- (&enum:count x) 1
+                :: :nth $ fn (x i)
+                  if
+                    and (number? i) (&>= i 0)
+                      &< i $ &enum:count x
+                    Some $ &enum:nth x i
+                    , None
+              &impl::new Lookup
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
+                :: :get $ fn (x i)
+                  if
+                    and (number? i) (&>= i 0)
+                      &< i $ &enum:count x
+                    Some $ &enum:nth x i
+                    , None
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -975,7 +1000,7 @@
               :tags $ #{} :enum-contains :unit
         '&core-enum-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-enum-methods
-            &impl::new :&core-enum-methods (:: :nth nth) (:: :get get) (:: :assoc &enum:assoc) (:: :first first) (:: :last last)
+            &impl::new :&core-enum-methods (:: :assoc &enum:assoc)
               :: :empty? $ defn &enum:empty?-impl (x)
                 hint-fn $ Fn T (-> Bool) (:generics T)
                 &= 0 $ &enum:count x
@@ -1057,12 +1082,20 @@
             [] &core-list-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Add internal/&core-add-list-impl) (&impl::new Len internal/&core-len-list-impl) (&impl::new Mappable internal/&core-mappable-list-impl) (&impl::new Countable internal/&core-countable-list-impl)
               &impl::new Sliceable $ :: :slice internal/&slice-list
               &impl::new Emptyable $ :: :empty &list:empty
+              &impl::new Sequence
+                :: :&associated-types $ [] $ [] :Item 'T
+                :: :first &list:first
+                :: :last &list:last
+                :: :nth internal/&seq-list-nth
+              &impl::new Lookup
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'T)
+                :: :get internal/&seq-list-nth
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :any? any?) (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :each each) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get get) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :first first) (:: :last last) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
+            &impl::new :&core-list-methods (:: :any? any?) (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :each each) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1070,12 +1103,15 @@
           :code $ quote $ def &core-map-impls
             [] &core-map-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-map-impl) (&impl::new Mappable internal/&core-mappable-map-impl) (&impl::new Countable internal/&core-countable-map-impl)
               &impl::new Emptyable $ :: :empty &map:empty
+              &impl::new Lookup
+                :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
+                :: :get &map:get
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter &map:filter) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get get) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter &map:filter) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1154,12 +1190,20 @@
               &impl::new Sliceable $ :: :slice internal/&slice-string
               &impl::new ToString $ :: :to-string &turn-string
               &impl::new Emptyable $ :: :empty &str:empty
+              &impl::new Sequence
+                :: :&associated-types $ [] $ [] :Item 'String
+                :: :first &str:first
+                :: :last internal/&seq-str-last
+                :: :nth internal/&seq-str-nth
+              &impl::new Lookup
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'String)
+                :: :get internal/&seq-str-nth
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-string-methods
-            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes)
+            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -6183,6 +6227,36 @@
           :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
+        'Lookup $ %{} 'CodeEntry
+          :doc "|按键或索引查询值的能力（关联类型 Key 与 Value）。.get 接收 Self::Key 并返回 Option<Self::Value>。内建实现覆盖 Map、List、String 与 Enum。"
+          :code $ quote $ deftrait Lookup (:types Key Value)
+            .get $ Fn Self Self::Key $ -> (calcit.core/Option Self::Value)
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-lookup-bounds-map-list-string)
+            :code $ quote $ let
+                fetch $ fn (coll k)
+                  hint-fn $ Fn T T::Key
+                    -> $ Option T::Value
+                    :generics T
+                    :where $ T Lookup
+                  .get coll k
+                scores $ {} (:alice 95) (:bob 80)
+                nums $ [] 4 8 15
+                word |calcit
+                r-map $ fetch scores :alice
+                r-list $ fetch nums 2
+                r-str $ fetch word 0
+              assert-type r-map $ Option Number
+              assert-type r-list $ Option Number
+              assert-type r-str $ Option String
+              assert= (Some 95) r-map
+              assert= None $ fetch scores :missing
+              assert= (Some 15) r-list
+              assert= None $ fetch nums 9
+              assert= (Some |c) r-str
+            :tags $ #{} :core :unit
         'MapDestruct $ %{} 'CodeEntry
           :doc "|Nominal result of destruct-map: none, or a key, value, and remaining map."
           :code $ quote $ defenum MapDestruct (:generics K V)
@@ -6449,6 +6523,58 @@
           :examples $ []
           :schema $ quote Struct
           :tags $ #{} :data :internal
+        'Sequence $ %{} 'CodeEntry
+          :doc "|有序序列访问能力（关联类型 Item）。支持 .first、.last 与按 Number 索引的 .nth，均返回 Option<Self::Item>。内建实现覆盖 List、String 与 Enum。"
+          :code $ quote $ deftrait Sequence (:types Item)
+            .first $ Fn Self $ -> (calcit.core/Option Self::Item)
+            .last $ Fn Self $ -> (calcit.core/Option Self::Item)
+            .nth $ Fn Self Number $ -> (calcit.core/Option Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-sequence-bounds-list-and-string)
+            :code $ quote $ let
+                head-of $ fn (seq)
+                  hint-fn $ Fn T
+                    -> $ Option T::Item
+                    :generics T
+                    :where $ T Sequence
+                  .first seq
+                tail-of $ fn (seq)
+                  hint-fn $ Fn T
+                    -> $ Option T::Item
+                    :generics T
+                    :where $ T Sequence
+                  .last seq
+                at-index $ fn (seq idx)
+                  hint-fn $ Fn T Number
+                    -> $ Option T::Item
+                    :generics T
+                    :where $ T Sequence
+                  .nth seq idx
+                nums $ [] 10 20 30
+                word |hello
+                h-num $ head-of nums
+                t-num $ tail-of nums
+                m-num $ at-index nums 1
+                h-str $ head-of word
+                t-str $ tail-of word
+                m-str $ at-index word 4
+              assert-type h-num $ Option Number
+              assert-type t-num $ Option Number
+              assert-type m-num $ Option Number
+              assert-type h-str $ Option String
+              assert-type t-str $ Option String
+              assert-type m-str $ Option String
+              assert= (Some 10) h-num
+              assert= (Some 30) t-num
+              assert= (Some 20) m-num
+              assert= (Some |h) h-str
+              assert= (Some |o) t-str
+              assert= (Some |o) m-str
+              assert= None $ at-index nums 9
+              assert= None $ at-index word 9
+            :tags $ #{} :core :unit
         'Serialize $ %{} 'CodeEntry (:doc "|Core trait: Serialize")
           :code $ quote $ deftrait Serialize
             .serialize $ Fn Self $ -> String
@@ -8963,22 +9089,23 @@
                           &= 2 $ &list:count items
                           &= :method $ &type-of $ &list:nth items 0
                     &let
-                      assoc-bindings $ apply &list:concat
-                        &list:map type-clauses $ fn (clause)
+                      assoc-bindings $ apply &list:concat $ &list:map type-clauses
+                        fn (clause)
                           &let
                             bindings $ &list:rest clause
                             do
-                              assert "|defimpl :types expects at least one (Name Type) binding" $ not (&list:empty? bindings)
+                              assert "|defimpl :types expects at least one (Name Type) binding" $ not $ &list:empty? bindings
                               &list:map bindings $ fn (binding)
                                 do
-                                  assert "|defimpl :types expects (Name Type) pairs" $ and (list? binding) (&= 2 (&list:count binding))
+                                  assert "|defimpl :types expects (Name Type) pairs" $ and (list? binding)
+                                    &= 2 $ &list:count binding
                                   let
                                       n0 $ &list:nth binding 0
                                       t0 $ &list:nth binding 1
                                       k0 $ if (tag? n0) n0 $ if (symbol? n0) (&turn-tag n0)
                                         raise $ str-spaced "|defimpl :types expects associated type name as symbol or tag, got:" n0
                                       t1 $ internal/normalize-trait-type t0
-                                    quasiquote $ [] ~k0 (quote ~t1)
+                                    quasiquote $ [] ~k0 $ quote ~t1
                       &let
                         mapped-methods $ &list:map method-pairs $ fn (pair)
                           &let
@@ -9006,8 +9133,7 @@
                                     raise $ str-spaced "|defimpl expects .method key, got:" k0
                                 quasiquote $ [] ~key ~v0
                         if (&list:empty? assoc-bindings)
-                          quasiquote $ def ~name $ &impl::new (~ trait)
-                            ~@ mapped-methods
+                          quasiquote $ def ~name $ &impl::new (~ trait) (~@ mapped-methods)
                           quasiquote $ def ~name $ &impl::new (~ trait)
                             [] :&associated-types $ [] ~@assoc-bindings
                             ~@ mapped-methods
@@ -9218,19 +9344,17 @@
                         &list:nth entry 1
                         raise $ str-spaced "|deftrait expects (requires Trait) with one trait, got:" $ format-to-lisp entry
                   &let
-                    assoc-types $ apply &list:concat
-                      &list:map (&list:filter entries types-entry?)
-                        fn (entry)
-                          &let
-                            names $ &list:rest entry
-                            do
-                              if (&list:empty? names)
-                                raise "|deftrait :types expects at least one associated type name"
-                                , &unit
-                              &list:map names $ fn (raw-name)
-                                if (tag? raw-name) raw-name
-                                  if (symbol? raw-name) (&turn-tag raw-name)
-                                    raise $ str-spaced "|deftrait :types expects associated type name as symbol or tag, got:" raw-name
+                    assoc-types $ apply &list:concat $ &list:map (&list:filter entries types-entry?)
+                      fn (entry)
+                        &let
+                          names $ &list:rest entry
+                          do
+                            if (&list:empty? names)
+                              raise "|deftrait :types expects at least one associated type name"
+                              , &unit
+                            &list:map names $ fn (raw-name)
+                              if (tag? raw-name) raw-name $ if (symbol? raw-name) (&turn-tag raw-name)
+                                raise $ str-spaced "|deftrait :types expects associated type name as symbol or tag, got:" raw-name
                     &let
                       normalized $ &list:map
                         &list:filter entries $ fn (entry)
@@ -10802,29 +10926,16 @@
             :tags $ #{} :core :unit
         'first $ %{} 'CodeEntry
           :doc "|Return the first item as Option<T>; empty collections produce none."
-          :code $ quote $ defn first (x)
-            cond
-                list? x
-                &list:first x
-              (string? x) (&str:first x)
-              (enum? x)
-                if
-                  &= 0 $ &enum:count x
-                  , None $ Some $ &enum:nth x 0
-              true $ raise $ str-spaced |first |expected |a |list, |string, |or |enum, |got: x
+          :code $ quote $ defn first (x) (.first x)
           :examples $ []
             quote $ assert= (Some 1)
               first $ [] 1 2 3
             quote $ assert= (Some |h) (first |hello)
             quote $ assert= None $ first ([])
-          :schema $ quote $ Fn Dynamic
-            -> $ Option Dynamic
-            :open :intrinsic
-            :cases
-              Fn (List T)
-                -> $ Option T
-                :generics T
-              Fn String $ -> $ Option String
+          :schema $ quote $ Fn T
+            -> $ Option T::Item
+            :generics T
+            :where $ T Sequence
           :tests $ []
             %{} 'TestEntry (:name |returns-first-or-none)
               :code $ quote $ do
@@ -11497,8 +11608,16 @@
                     &struct:contains? base k
                   Some $ &struct:get base $ &turn-tag k
                   , None
-              (or (list? base) (string? base) (enum? base))
-                if (number? k) (nth base k) None
+              (list? base)
+                if (number? k) (internal/&seq-list-nth base k) None
+              (string? base)
+                if (number? k) (internal/&seq-str-nth base k) None
+              (enum? base)
+                if
+                  and (number? k) (&>= k 0)
+                    &< k $ &enum:count base
+                  Some $ &enum:nth base k
+                  , None
               true $ raise $ str-spaced |get |expected |a |map |or |indexed |collection, |got: base
           :examples $ []
             quote $ assert= (Some 2)
@@ -13053,31 +13172,16 @@
               :tags $ #{} :core :types :unit
         'last $ %{} 'CodeEntry
           :doc "|Return the last item as Option<T>; empty collections produce none."
-          :code $ quote $ defn last (xs)
-            cond
-                list? xs
-                &list:last xs
-              (string? xs)
-                if (&str:empty? xs) None $ &str:nth xs $ &- (&str:count xs) 1
-              (enum? xs)
-                if
-                  &= 0 $ &enum:count xs
-                  , None $ Some $ &enum:nth xs
-                    &- (&enum:count xs) 1
-              true $ raise $ str-spaced |last |expected |a |list, |string, |or |enum, |got: xs
+          :code $ quote $ defn last (xs) (.last xs)
           :examples $ []
             quote $ assert= (Some 3)
               last $ [] 1 2 3
             quote $ assert= (Some |o) (last |hello)
             quote $ assert= None $ last ([])
-          :schema $ quote $ Fn Dynamic
-            -> $ Option Dynamic
-            :open :intrinsic
-            :cases
-              Fn (List T)
-                -> $ Option T
-                :generics T
-              Fn String $ -> $ Option String
+          :schema $ quote $ Fn T
+            -> $ Option T::Item
+            :generics T
+            :where $ T Sequence
           :tests $ []
             %{} 'TestEntry (:name |returns-last-or-none)
               :code $ quote $ do
@@ -14165,37 +14269,16 @@
           :tags $ #{} :macro
         'nth $ %{} 'CodeEntry
           :doc "|Return an indexed item from a list, string, or enum as Option<T>. Struct fields are accessed by their declared names."
-          :code $ quote $ defn nth (x i)
-            cond
-                not $ number? i
-                , None
-              (list? x)
-                if
-                  and (&>= i 0)
-                    &< i $ &list:count x
-                  Some $ &list:nth x i
-                  , None
-              (string? x)
-                if
-                  and (&>= i 0)
-                    &< i $ &str:count x
-                  &str:nth x i
-                  , None
-              (enum? x)
-                if
-                  and (&>= i 0)
-                    &< i $ &enum:count x
-                  Some $ &enum:nth x i
-                  , None
-              true $ raise $ str-spaced |nth |expected |a |list, |string, |or |enum, |got: x
+          :code $ quote $ defn nth (x i) (.nth x i)
           :examples $ []
             quote $ assert= (Some 2)
               nth ([] 1 2 3) 1
             quote $ assert= (Some |b) (nth |abc 1)
             quote $ assert= None $ nth ([] 1 2 3) 9
-          :schema $ quote $ Fn Dynamic Number
-            -> $ Option Dynamic
-            :open :intrinsic
+          :schema $ quote $ Fn T Number
+            -> $ Option T::Item
+            :generics T
+            :where $ T Sequence
           :tests $ []
             %{} 'TestEntry (:name |reads-open-list-payload)
               :code $ quote $ let
@@ -17987,6 +18070,39 @@
             &impl::new :&core-multiply-number-impl $ :: :multiply &*
           :examples $ []
           :schema $ quote Impl
+        '&seq-list-nth $ %{} 'CodeEntry
+          :doc "|Safe indexed lookup for List returning Option<T>."
+          :code $ quote $ defn &seq-list-nth (xs i)
+            if
+              and (&>= i 0)
+                &< i $ &list:count xs
+              Some $ &list:nth xs i
+              , None
+          :examples $ []
+          :schema $ quote $ Fn (List T) Number
+            -> $ Option T
+            :generics T
+          :tags $ #{} :internal
+        '&seq-str-last $ %{} 'CodeEntry
+          :doc "|Safe last character lookup for String returning Option<String>."
+          :code $ quote $ defn &seq-str-last (s)
+            if (&str:empty? s) None $ &str:nth s $ &- (&str:count s) 1
+          :examples $ []
+          :schema $ quote $ Fn String
+            -> $ Option String
+          :tags $ #{} :internal
+        '&seq-str-nth $ %{} 'CodeEntry
+          :doc "|Safe indexed character lookup for String returning Option<String>."
+          :code $ quote $ defn &seq-str-nth (s i)
+            if
+              and (&>= i 0)
+                &< i $ &str:count s
+              &str:nth s i
+              , None
+          :examples $ []
+          :schema $ quote $ Fn String Number
+            -> $ Option String
+          :tags $ #{} :internal
         '&slice-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &slice-list (xs start end)
             match end

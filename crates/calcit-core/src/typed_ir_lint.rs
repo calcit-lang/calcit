@@ -316,7 +316,7 @@ impl CoreStdlibIndex {
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![]),
       arg_types: vec![thunk_ty, handler_ty],
-      return_type: t_var.clone(),
+      return_type: t_var,
       fn_kind: SchemaKind::Fn,
       rest_type: None,
       features: Arc::new(HashSet::new()),
@@ -324,44 +324,6 @@ impl CoreStdlibIndex {
     index
       .schemas
       .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);
-
-    let nth_key = (Arc::from(CORE_NS), Arc::from("nth"));
-    if let Some(nth_schema) = index.schemas.get(&nth_key).cloned()
-      && let CalcitTypeAnnotation::Fn(nth_sig) = nth_schema.as_ref()
-      && nth_sig.cases.is_empty()
-    {
-      let str_ty = Arc::new(CalcitTypeAnnotation::String);
-      let num_ty = Arc::new(CalcitTypeAnnotation::Number);
-      let list_case = Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![Arc::from("T")]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![Arc::new(CalcitTypeAnnotation::List(t_var.clone())), num_ty.clone()],
-        return_type: core_option_type(t_var),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      });
-      let str_case = Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![str_ty.clone(), num_ty],
-        return_type: core_option_type(str_ty),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      });
-      let mut updated = nth_sig.as_ref().clone();
-      updated.cases = Arc::new(vec![list_case, str_case]);
-      index.schemas.insert(nth_key, Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated))));
-    }
 
     index
   }
@@ -2845,7 +2807,16 @@ fn builtin_trait_names_for_struct() -> &'static [&'static str] {
 }
 
 fn builtin_trait_names_for_enum() -> &'static [&'static str] {
-  &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsIndex"]
+  &[
+    "Debug",
+    "Eq",
+    "Hash",
+    "Countable",
+    "Contains",
+    "ContainsIndex",
+    "Sequence",
+    "Lookup",
+  ]
 }
 
 fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str] {
@@ -2860,11 +2831,18 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
       "Countable",
       "Sliceable",
       "Emptyable",
+      "Sequence",
+      "Lookup",
     ],
-    CalcitTypeAnnotation::Tuple(_) => &["Debug", "Eq", "Hash", "Countable", "Len"],
-    CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Set(_) => {
-      &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"]
+    CalcitTypeAnnotation::Tuple(slots) => {
+      if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() {
+        &["Debug", "Eq", "Hash", "Countable", "Len", "Mappable", "Sequence", "Lookup"]
+      } else {
+        &["Debug", "Eq", "Hash", "Countable", "Len"]
+      }
     }
+    CalcitTypeAnnotation::Map(_, _) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
+    CalcitTypeAnnotation::Set(_) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
     CalcitTypeAnnotation::String => &[
       "Debug",
       "Eq",
@@ -2876,6 +2854,8 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
       "Sliceable",
       "ToString",
       "Emptyable",
+      "Sequence",
+      "Lookup",
     ],
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => {
       &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"]
@@ -9655,13 +9635,33 @@ fn check_single_fn_case(
   let freshened_sig_storage: Option<CalcitFnTypeAnnotation> = if !fn_sig.generics.is_empty() {
     let mut fresh_generics: Vec<Arc<str>> = Vec::with_capacity(fn_sig.generics.len());
     let mut fresh_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+    let mut raw_sig_vars = Vec::new();
+    for t in fn_sig
+      .arg_types
+      .iter()
+      .chain(std::iter::once(&fn_sig.return_type))
+      .chain(fn_sig.rest_type.iter())
+    {
+      t.walk_components(&mut |node| {
+        if let CalcitTypeAnnotation::TypeVar(v) = node {
+          raw_sig_vars.push(v.clone());
+        }
+        true
+      });
+    }
     for (gi, g) in fn_sig.generics.iter().enumerate() {
       let bare = canonical_type_var_name(g);
       let fresh_name: Arc<str> = Arc::from(format!("#callee_gen_{gi}_{bare}"));
       let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
       fresh_generics.push(fresh_name);
+      fresh_map.insert(g.clone(), fresh_tv.clone());
       fresh_map.insert(Arc::from(bare), fresh_tv.clone());
-      fresh_map.insert(Arc::from(format!("'{bare}")), fresh_tv);
+      fresh_map.insert(Arc::from(format!("'{bare}")), fresh_tv.clone());
+      for raw_v in &raw_sig_vars {
+        if canonical_type_var_name(raw_v) == bare {
+          fresh_map.insert(raw_v.clone(), fresh_tv.clone());
+        }
+      }
     }
     let mut fresh_bounds: Vec<CalcitGenericBound> = Vec::with_capacity(fn_sig.where_bounds.len());
     for wb in fn_sig.where_bounds.iter() {
@@ -9707,6 +9707,7 @@ fn check_single_fn_case(
       let bare = canonical_type_var_name(g);
       let fresh_hint: Arc<str> = Arc::from(format!("#hint_gen_{hi}_{bare}"));
       let tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_hint));
+      hint_map.insert(g.clone(), tv.clone());
       hint_map.insert(Arc::from(bare), tv.clone());
       hint_map.insert(Arc::from(format!("'{bare}")), tv);
     }
@@ -9999,7 +10000,8 @@ fn collect_type_vars_ordered(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<str>>)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_vars_ordered(inner, out),
+    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::AssocType(inner, _) => collect_type_vars_ordered(inner, out),
     CalcitTypeAnnotation::Map(k, v) => {
       collect_type_vars_ordered(k, out);
       collect_type_vars_ordered(v, out);

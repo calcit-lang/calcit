@@ -7596,15 +7596,31 @@ fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, args: &[Type
       collect_type_var_bindings(rest_expected, &arg.ty, &mut bindings);
     }
   }
+  let mut ret_vars = Vec::new();
+  fn_sig.return_type.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(v) = node {
+      ret_vars.push(v.clone());
+    }
+    true
+  });
   for generic in fn_sig.generics.iter() {
     let bare = crate::calcit::type_annotation::source_type_variable(generic).trim_start_matches('\'');
     let bare_key: Arc<str> = Arc::from(bare);
     let ticked_key: Arc<str> = Arc::from(format!("'{bare}"));
-    bindings
-      .entry(generic.clone())
-      .or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
-    bindings.entry(bare_key).or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
-    bindings.entry(ticked_key).or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
+    let bound = bindings
+      .get(generic)
+      .or_else(|| bindings.get(&bare_key))
+      .or_else(|| bindings.get(&ticked_key))
+      .cloned()
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    bindings.entry(generic.clone()).or_insert_with(|| bound.clone());
+    bindings.entry(bare_key).or_insert_with(|| bound.clone());
+    bindings.entry(ticked_key).or_insert_with(|| bound.clone());
+    for raw_v in &ret_vars {
+      if crate::calcit::type_annotation::source_type_variable(raw_v).trim_start_matches('\'') == bare {
+        bindings.entry(raw_v.clone()).or_insert_with(|| bound.clone());
+      }
+    }
   }
   fn_sig.return_type.substitute_type_vars(&bindings)
 }

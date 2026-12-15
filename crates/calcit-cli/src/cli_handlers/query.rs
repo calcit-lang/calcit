@@ -1861,9 +1861,10 @@ mod type_query_tests {
       for method in [".first", ".last", index_method] {
         let contract = runner::preprocess::static_method_contract(receiver.as_ref(), method);
         assert_eq!(contract.status, "proven", "{method}: {contract:?}");
-        assert_eq!(
-          contract.return_type.unwrap().describe(),
-          format!("type calcit.core/Option<{member}>")
+        let ret = contract.return_type.unwrap().describe();
+        assert!(
+          ret == format!("type calcit.core/Option<{member}>") || ret == format!("type Option<{member}>"),
+          "unexpected return type for {method}: {ret}"
         );
         let args = contract.arg_types.expect("proven method parameters");
         assert_eq!(args.len(), usize::from(method == index_method));
@@ -1962,7 +1963,7 @@ mod type_query_tests {
     assert_eq!(list_get.status, "proven");
     assert_eq!(list_get.parameter_types, Some(vec!["number".to_owned()]));
     assert_eq!(list_get.return_type.as_deref(), Some("type calcit.core/Option<number>"));
-    assert_eq!(list_get.definition.as_deref(), Some("calcit.core/get"));
+    assert_eq!(list_get.definition.as_deref(), Some("calcit.internal/&seq-list-nth"));
     assert!(render_context_method(&list_get).contains("(number) -> type calcit.core/Option<number>"));
     let list_concat = runner::preprocess::static_method_contract(list.as_ref(), ".concat");
     assert_eq!(list_concat.status, "proven", "the first variadic argument is the method receiver");

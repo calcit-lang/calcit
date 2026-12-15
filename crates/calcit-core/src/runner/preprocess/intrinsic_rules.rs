@@ -11,16 +11,6 @@
 /// Rules already declared as `:cases` data in `calcit-core.cirru` (#2736) are
 /// rendered directly from the schema and omitted here.
 const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
-  ("first", &["enum value -> Option Dynamic (payload by position)"]),
-  ("last", &["enum value -> Option Dynamic (payload by position)"]),
-  (
-    "nth",
-    &[
-      "List T, Number -> Option T",
-      "String, Number -> Option String",
-      "Tuple: literal index -> that slot's type",
-    ],
-  ),
   ("get", &["enum value, Number -> Option Dynamic"]),
   (
     "update",
@@ -146,9 +136,8 @@ mod tests {
       );
     }
     // Tier-1 pure-data collection contracts are declared via `:cases` (#2736).
+    // (`first` and `last` graduated to pure `Sequence` associated-type schemas.)
     for name in [
-      "first",
-      "last",
       "get",
       "any?",
       "every?",

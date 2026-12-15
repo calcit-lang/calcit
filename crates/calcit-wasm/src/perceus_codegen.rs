@@ -15951,6 +15951,18 @@ impl<'a> FnCodegen<'a> {
             "&core-debug-value" => self.emit_call_proc(eff_ty.as_ref(), CalcitProc::NativeStr, args),
             "&slice-string" => self.emit_str_slice(args),
             "&slice-list" => self.emit_list_slice(args),
+            "&seq-list-nth" => {
+              self.expect_arity("&seq-list-nth", args, 2)?;
+              self.emit_list_nth_optional(eff_ty.as_ref(), &args[0], &args[1])
+            }
+            "&seq-str-nth" => {
+              self.expect_arity("&seq-str-nth", args, 2)?;
+              self.emit_str_nth_or_first(eff_ty.as_ref(), &args[0], Some(&args[1]))
+            }
+            "&seq-str-last" => {
+              self.expect_arity("&seq-str-last", args, 1)?;
+              self.emit_str_last(eff_ty.as_ref(), &args[0])
+            }
             _ => Err(PerceusCodegenError::new(
               self.owner,
               format!("direct call target `{callee_ns}/{callee_def}` not found in PerceusProgram"),
@@ -22689,6 +22701,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".first", args, 0)?;
           self.emit_str_nth_or_first(expr_ty, receiver, None)
         }
+        "last" => {
+          self.expect_arity(".last", args, 0)?;
+          self.emit_str_last(expr_ty, receiver)
+        }
         "rest" => {
           self.expect_arity(".rest", args, 0)?;
           self.emit_str_rest(receiver)
@@ -23815,6 +23831,8 @@ impl<'a> FnCodegen<'a> {
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_edge_optional(expr_ty, &args[0], true)
+        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
+          self.emit_str_last(expr_ty, &args[0])
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
@@ -27613,11 +27631,25 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  fn emit_str_last(&mut self, expr_ty: &CalcitTypeAnnotation, s_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    self.emit_str_nth_impl(expr_ty, s_expr, None, true)
+  }
+
   fn emit_str_nth_or_first(
     &mut self,
     expr_ty: &CalcitTypeAnnotation,
     s_expr: &PerceusExpr,
     idx_expr: Option<&PerceusExpr>,
+  ) -> Result<(), PerceusCodegenError> {
+    self.emit_str_nth_impl(expr_ty, s_expr, idx_expr, false)
+  }
+
+  fn emit_str_nth_impl(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    s_expr: &PerceusExpr,
+    idx_expr: Option<&PerceusExpr>,
+    is_last: bool,
   ) -> Result<(), PerceusCodegenError> {
     let fallback_opt = CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Option"),
@@ -27663,6 +27695,16 @@ impl<'a> FnCodegen<'a> {
       self.block_depth -= 1;
       self.emit(Instruction::LocalGet(f_tmp));
       self.emit(Instruction::I32TruncSatF64S);
+      self.emit(Instruction::LocalSet(idx_tmp));
+    } else if is_last {
+      // `FN_STR_CHAR_COUNT` consumes its string argument; dup so `s_tmp` stays live for slicing and final drop.
+      self.emit(Instruction::LocalGet(s_tmp));
+      self.emit(Instruction::Call(FN_RC_DUP));
+      self.emit(Instruction::LocalGet(s_tmp));
+      self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+      self.emit(Instruction::I32TruncSatF64S);
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Sub);
       self.emit(Instruction::LocalSet(idx_tmp));
     } else {
       self.emit(Instruction::I32Const(0));

@@ -1143,6 +1143,50 @@ impl CalcitTypeAnnotation {
       None
     }
 
+    fn lookup_in_core_impl_list(
+      symbol: &str,
+      assoc: &EdnTag,
+      generics: &[Arc<str>],
+      args: &[Arc<CalcitTypeAnnotation>],
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      if let Some(value) = lookup_runtime_ready_registered(CORE_NS, symbol)
+        && let Some(impls) = CalcitTypeAnnotation::collect_impls_from_value(&value)
+        && let Some(found) = lookup_in_impls(&impls, assoc, generics, args)
+      {
+        return Some(found);
+      }
+      // Bootstrap fallback before `&core-*-impls` has been evaluated at runtime:
+      // inspect the raw `def &core-*-impls ([] ... (&impl::new ...))` code directly.
+      if let Some(code) = lookup_def_code_registered(CORE_NS, symbol)
+        && let Some(Calcit::List(items)) = CalcitTypeAnnotation::extract_def_value_from_code(&code)
+      {
+        for item in items.iter() {
+          if let Some(assoc_pairs) = CalcitTypeAnnotation::extract_associated_types_from_impl_code(item, generics) {
+            for (name, ty) in assoc_pairs {
+              if name.ref_str() == assoc.ref_str() {
+                return Some(instantiate_with_generics(&ty, generics, args));
+              }
+            }
+          }
+        }
+        return None;
+      }
+      // Isolated unit tests without a loaded core snapshot still resolve core
+      // associated types consistently with `builtin_core_trait_names`.
+      let builtin = match (symbol, assoc.ref_str()) {
+        ("&core-list-impls", "Item" | "Value") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+        ("&core-list-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+        ("&core-string-impls", "Item" | "Value") => Some(Arc::new(CalcitTypeAnnotation::String)),
+        ("&core-string-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+        ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
+        ("&core-enum-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+        ("&core-map-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K")))),
+        ("&core-map-impls", "Value") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")))),
+        _ => None,
+      };
+      builtin.map(|ty| instantiate_with_generics(&ty, generics, args))
+    }
+
     let resolved_base = match base.as_ref() {
       Self::TypeSlot(slot) => resolve_type_slot(slot).unwrap_or_else(|| base.clone()),
       Self::TypeRef(_, _) => {
@@ -1180,12 +1224,18 @@ impl CalcitTypeAnnotation {
         {
           return found;
         }
+        if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[]) {
+          return found;
+        }
       }
       Self::EnumValue(enum_def) => {
         if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), &[]) {
           return found;
         }
         if let Some(found) = lookup_in_attached_source(enum_def.definition_ref().map(AsRef::as_ref), &assoc, enum_def.generics(), &[]) {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[]) {
           return found;
         }
       }
@@ -1206,36 +1256,61 @@ impl CalcitTypeAnnotation {
           {
             return found;
           }
+          if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[]) {
+            return found;
+          }
         }
       }
       Self::List(elem) => {
-        if let Some(impls) = resolved_base.collect_static_impls() {
+        let generics = [Arc::from("T")];
+        if let Some(impls) = resolved_base.collect_static_impls()
+          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem))
+        {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem)) {
+          return found;
+        }
+      }
+      Self::Tuple(slots) => {
+        if let Some(elem) = Self::homogeneous_tuple_item(slots) {
           let generics = [Arc::from("T")];
-          if let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem)) {
+          if let Some(found) = lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem)) {
             return found;
           }
         }
       }
       Self::Set(elem) => {
-        if let Some(impls) = resolved_base.collect_static_impls() {
-          let generics = [Arc::from("T")];
-          if let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem)) {
-            return found;
-          }
+        let generics = [Arc::from("T")];
+        if let Some(impls) = resolved_base.collect_static_impls()
+          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem))
+        {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-set-impls", &assoc, &generics, std::slice::from_ref(elem)) {
+          return found;
         }
       }
       Self::Map(k, v) => {
-        if let Some(impls) = resolved_base.collect_static_impls() {
-          let generics = [Arc::from("K"), Arc::from("V")];
-          let args = [k.clone(), v.clone()];
-          if let Some(found) = lookup_in_impls(&impls, &assoc, &generics, &args) {
-            return found;
-          }
+        let generics = [Arc::from("K"), Arc::from("V")];
+        let args = [k.clone(), v.clone()];
+        if let Some(impls) = resolved_base.collect_static_impls()
+          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, &args)
+        {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args) {
+          return found;
         }
       }
       _ => {
         if let Some(impls) = resolved_base.collect_static_impls()
           && let Some(found) = lookup_in_impls(&impls, &assoc, &[], &[])
+        {
+          return found;
+        }
+        if let Some(symbol) = resolved_base.core_impl_list_symbol()
+          && let Some(found) = lookup_in_core_impl_list(symbol, &assoc, &[], &[])
         {
           return found;
         }
@@ -1291,8 +1366,9 @@ impl CalcitTypeAnnotation {
       for item in pairs {
         let Calcit::List(pair) = item else { continue };
         let offset = usize::from(
-          matches!(pair.first(), Some(Calcit::Proc(CalcitProc::List)))
-            || matches!(pair.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]"),
+          matches!(pair.first(), Some(Calcit::Proc(CalcitProc::List | CalcitProc::NativeEnum)))
+            || matches!(pair.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "[]" | "::"))
+            || matches!(pair.first(), Some(Calcit::Import(CalcitImport { ns, def, .. })) if &**ns == CORE_NS && matches!(&**def, "[]" | "::")),
         );
         let (Some(raw_name), Some(raw_type)) = (pair.get(offset), pair.get(offset + 1)) else {
           continue;
@@ -1329,15 +1405,18 @@ impl CalcitTypeAnnotation {
       for entry in items.iter().skip(2) {
         let Calcit::List(list) = entry else { continue };
         let offset = usize::from(
-          matches!(list.first(), Some(Calcit::Proc(CalcitProc::List)))
-            || matches!(list.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]"),
+          matches!(list.first(), Some(Calcit::Proc(CalcitProc::List | CalcitProc::NativeEnum)))
+            || matches!(list.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "[]" | "::"))
+            || matches!(list.first(), Some(Calcit::Import(CalcitImport { ns, def, .. })) if &**ns == CORE_NS && matches!(&**def, "[]" | "::")),
         );
         if matches!(list.get(offset), Some(Calcit::Tag(tag)) if tag.ref_str() == "&associated-types")
-          && let Some(Calcit::List(bindings_list)) = list.get(offset + 1)
+          && let Some(raw_bindings) = list.get(offset + 1)
+          && let Some(bindings_list) = peel(raw_bindings)
         {
           let start = usize::from(
             matches!(bindings_list.first(), Some(Calcit::Proc(CalcitProc::List)))
-              || matches!(bindings_list.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]"),
+              || matches!(bindings_list.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]")
+              || matches!(bindings_list.first(), Some(Calcit::Import(CalcitImport { ns, def, .. })) if &**ns == CORE_NS && &**def == "[]"),
           );
           let rest: Vec<Calcit> = bindings_list.iter().skip(start).cloned().collect();
           out.extend(parse_pair_list(&rest, generics)?);
