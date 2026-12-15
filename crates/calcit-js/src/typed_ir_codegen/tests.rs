@@ -1,0 +1,2448 @@
+use super::defs::emit_function_def;
+use super::expr::qualify_js_global;
+use super::init_order::topo_sort_module_value_defs_checked;
+use super::*;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::process::Command;
+
+use calcit_core::calcit::{Calcit, CalcitProc, CalcitTypeAnnotation, RawCodeType};
+use calcit_core::call_stack::CallStackList;
+use calcit_core::program;
+use calcit_core::runner::preprocess;
+use calcit_core::typed_ir::{
+  TypedDef, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedLiteral, TypedModule, TypedParam,
+  TypedTypeValue, audit_typed_js_target_ir, lower_compiled_program,
+};
+
+/// Helper to load a snapshot string, preprocess the requested definitions in `ns`,
+/// and lower that namespace into [`TypedProgram`].
+fn compile_and_lower_snapshot(snapshot_text: &str, ns: &str, defs: &[&str]) -> TypedProgram {
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in defs {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == ns)
+    .cloned()
+    .collect();
+  assert!(
+    project_warnings.is_empty(),
+    "unexpected preprocess warnings in {ns}: {project_warnings:?}"
+  );
+
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR")
+}
+
+/// Run emitted ES module source in Node.js (when `node` is installed in PATH)
+/// with a small driver snippet appended and return trimmed stdout.
+fn run_in_node(module_js: &str, driver_js: &str) -> Option<String> {
+  use std::io::Write;
+  use std::process::Stdio;
+
+  let check = Command::new("node").arg("--version").output().ok()?;
+  if !check.status.success() {
+    return None;
+  }
+  let combined = format!("{module_js}\n{driver_js}\n");
+  let mut child = Command::new("node")
+    .args(["--input-type=module", "-"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn node");
+  child
+    .stdin
+    .take()
+    .expect("node stdin")
+    .write_all(combined.as_bytes())
+    .expect("write JS module to node stdin");
+  let output = child.wait_with_output().expect("wait for node");
+  assert!(
+    output.status.success(),
+    "node execution failed:\n--- stdout ---\n{}\n--- stderr ---\n{}\n--- js ---\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+    combined
+  );
+  Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[test]
+fn emits_and_executes_nominal_structs_enums_match_and_collections() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-nominal)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.nominal/main!) (:mode :native) (:reload-fn 'demo.nominal/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.nominal
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape (:circle Number) (:rect Number Number)
+          :examples $ []
+          :schema nil
+        'move-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn move-point (p dx)
+            let
+                next-x $ &+ (:x p) dx
+                moved $ &struct:assoc p :x next-x
+              &struct:with moved :y (&+ (:y moved) 1)
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'shape-area $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn shape-area (s)
+            match s
+              (:circle r) (&* r r)
+              (:rect w h) (&* w h)
+          :examples $ []
+          :schema $ quote $ Fn Shape (-> Number)
+        'make-collections $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-collections ()
+            let
+                nums $ [] 1 2 3
+                empty-list $ []
+                tags $ #{} :a :b
+                scores $ &{} :x 10 :y 20
+              &+ (&+ (&list:count nums) (&list:count empty-list)) (&+ (&set:count tags) (&map:count scores))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Point :x 1 :y 2
+                p2 $ move-point p 3
+                s1 $ Shape :circle (:x p2)
+                s2 $ Shape :rect (:x p2) (:y p2)
+              &+ (&+ (shape-area s1) (shape-area s2)) (make-collections)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nominal
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.nominal",
+    &["Point", "Shape", "move-point", "shape-area", "make-collections", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+
+  assert!(js.contains("export const Point = Object.freeze("));
+  assert!(js.contains("export const Shape = Object.freeze("));
+  assert!(js.contains("export function move_point("));
+  assert!(js.contains("export function shape_area("));
+  assert!(js.contains("switch ("));
+  assert!(js.contains("case \"circle\":"));
+  assert!(js.contains("case \"rect\":"));
+  assert!(js.contains("new Set(["));
+  assert!(js.contains("new Map(["));
+
+  // Expected runtime result:
+  // p = (1, 2) -> p2 = (4, 3)
+  // shape-area(:circle 4) = 16
+  // shape-area(:rect 4 3) = 12
+  // make-collections() = 3 + 0 + 2 + 2 = 7
+  // total = 16 + 12 + 7 = 35
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "35");
+  }
+}
+
+#[test]
+fn emits_and_executes_let_if_recur_and_refs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-recur)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.recur/main!) (:mode :native) (:reload-fn 'demo.recur/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.recur
+    %{} 'FileEntry
+      :defs $ {}
+        '*acc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *acc 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'sum-to $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-to (n acc)
+            if (&< n 1) acc
+              let
+                  next-n $ &- n 1
+                  next-acc $ &+ acc n
+                recur next-n next-acc
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                total $ sum-to 5 0
+                prev $ &atom:deref *acc
+              reset! *acc (&+ prev total)
+              &atom:deref *acc
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.recur
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.recur", &["*acc", "sum-to", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+
+  assert!(js.contains("export function sum_to(n, acc)"));
+  assert!(js.contains("while (true)"));
+  assert!(js.contains("[n, acc] = [next_n, next_acc];"));
+  assert!(js.contains("continue;"));
+  assert!(js.contains("$resetRef("));
+
+  // Expected: 10 + (5 + 4 + 3 + 2 + 1) = 25
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "25");
+  }
+}
+
+#[test]
+fn emits_and_executes_traits_dyn_box_and_any_box_downcast() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-traits)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.traits/main!) (:mode :native) (:reload-fn 'demo.traits/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.traits
+    %{} 'FileEntry
+      :defs $ {}
+        'Describable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Describable
+            .describe $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:label String) (:impls Describable)
+          :examples $ []
+          :schema nil
+        'Item:Describable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Item Describable
+            .describe $ fn (self)
+              hint-fn $ Fn Item (-> String)
+              :label self
+          :examples $ []
+          :schema nil
+        'describe-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe-dyn (obj)
+            &str:concat (&trait-call Describable :describe obj) (.describe obj)
+          :examples $ []
+          :schema $ quote $ Fn (Dyn Describable) (-> String)
+        'box-and-downcast-hit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-and-downcast-hit (n)
+            let
+                boxed $ any:box n
+                unboxed $ any:downcast boxed Number
+              match unboxed
+                (:some v) v
+                (:none) 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'box-and-downcast-miss $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-and-downcast-miss (n)
+            let
+                boxed $ any:box n
+                unboxed $ any:downcast boxed String
+              match unboxed
+                (:some s) (&str:count s)
+                (:none) 99
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                item $ Item :label |hello
+                dyn-obj $ dyn:box item Describable
+                text $ describe-dyn dyn-obj
+              &+ (&+ (&str:count text) (box-and-downcast-hit 7)) (box-and-downcast-miss 7)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.traits
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.traits",
+    &[
+      "Describable",
+      "Item",
+      "Item:Describable",
+      "describe-dyn",
+      "box-and-downcast-hit",
+      "box-and-downcast-miss",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+
+  assert!(js.contains("$registerImpl("));
+  assert!(js.contains("$dynBox("));
+  assert!(js.contains("$traitCall("));
+  assert!(js.contains("$callMethod("));
+  assert!(js.contains("$anyBox("));
+  assert!(js.contains("$anyDowncast("));
+
+  // Expected: len("hellohello") = 10, hit = 7, miss = 99 => 116
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "116");
+  }
+}
+
+#[test]
+fn rejects_opaque_and_unsupported_procs_with_clear_errors() {
+  let mut defs = BTreeMap::new();
+  defs.insert(
+    Arc::from("bad-opaque"),
+    TypedDef {
+      ns: Arc::from("demo.err"),
+      name: Arc::from("bad-opaque"),
+      schema: Arc::new(CalcitTypeAnnotation::Number),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Opaque(Calcit::RawCode(RawCodeType::Js, Arc::from("1 + 1"))),
+        location: None,
+      }),
+    },
+  );
+  defs.insert(
+    Arc::from("bad-proc"),
+    TypedDef {
+      ns: Arc::from("demo.err"),
+      name: Arc::from("bad-proc"),
+      schema: Arc::new(CalcitTypeAnnotation::String),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::String),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::NativeGetOs,
+          args: vec![],
+        },
+        location: None,
+      }),
+    },
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.err"),
+    TypedModule {
+      namespace: Arc::from("demo.err"),
+      defs,
+    },
+  );
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  // Strict mode catches Opaque during audit.
+  let strict_err = emit_typed_program_to_js(&program).expect_err("expected strict audit error");
+  assert!(
+    strict_err.iter().any(|e| e.contains("demo.err/bad-opaque") && e.contains("Opaque")),
+    "unexpected strict errors: {strict_err:?}"
+  );
+
+  // Even with strict_audit disabled, Opaque and unsupported procs must return explicit errors.
+  let relaxed_err = emit_typed_program_to_js_with_options(
+    &program,
+    &TypedJsEmitOptions {
+      strict_audit: false,
+      include_runtime_preamble: true,
+      reload_fn: None,
+    },
+  )
+  .expect_err("expected emitter errors for Opaque and unsupported proc");
+  assert!(
+    relaxed_err
+      .iter()
+      .any(|e| e.contains("demo.err/bad-opaque") && e.contains("Opaque")),
+    "missing Opaque error: {relaxed_err:?}"
+  );
+  assert!(
+    relaxed_err
+      .iter()
+      .any(|e| e.contains("demo.err/bad-proc") && e.contains("unsupported proc")),
+    "missing unsupported proc error: {relaxed_err:?}"
+  );
+}
+
+#[test]
+fn emits_per_namespace_modules_with_cross_module_imports() {
+  let mut mod_a_defs = BTreeMap::new();
+  mod_a_defs.insert(
+    Arc::from("helper"),
+    TypedDef {
+      ns: Arc::from("demo.a"),
+      name: Arc::from("helper"),
+      schema: Arc::new(CalcitTypeAnnotation::Number),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(41.0)),
+        location: None,
+      }),
+    },
+  );
+  let mut mod_b_defs = BTreeMap::new();
+  mod_b_defs.insert(
+    Arc::from("answer"),
+    TypedDef {
+      ns: Arc::from("demo.b"),
+      name: Arc::from("answer"),
+      schema: Arc::new(CalcitTypeAnnotation::Number),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::NativeAdd,
+          args: vec![
+            TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::Number),
+              kind: TypedExprKind::GlobalRef {
+                ns: Arc::from("demo.a"),
+                def: Arc::from("helper"),
+                def_id: None,
+              },
+              location: None,
+            },
+            TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::Number),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+              location: None,
+            },
+          ],
+        },
+        location: None,
+      }),
+    },
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.a"),
+    TypedModule {
+      namespace: Arc::from("demo.a"),
+      defs: mod_a_defs,
+    },
+  );
+  modules.insert(
+    Arc::from("demo.b"),
+    TypedModule {
+      namespace: Arc::from("demo.b"),
+      defs: mod_b_defs,
+    },
+  );
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  let per_module = emit_typed_modules_to_js(&program, &TypedJsEmitOptions::default()).expect("emit per-module JS");
+  assert_eq!(per_module.len(), 2);
+  assert!(per_module["demo.a"].contains("export const helper = 41;"));
+  assert!(
+    per_module["demo.a"].contains("function $builtinTraitVtable") && !per_module["demo.a"].contains("./$runtime.mjs"),
+    "public emit_typed_modules_to_js wrapper must stay self-contained without requiring ./$runtime.mjs"
+  );
+  assert!(
+    per_module["demo.b"].contains("import { helper as demo$dot_a__helper }")
+      || per_module["demo.b"].contains("import { helper as demo$dota__helper }")
+  );
+  assert!(per_module["demo.b"].contains("from \"./demo.a.mjs\";"));
+
+  // Also test single-bundle multi-module emission and execution in Node.
+  let bundled = emit_typed_program_to_js(&program).expect("emit bundled multi-module JS");
+  if let Some(stdout) = run_in_node(&bundled, "console.log(JSON.stringify(demo$dotb__answer));") {
+    assert_eq!(stdout, "42");
+  }
+}
+
+#[test]
+fn handles_shadowed_let_bindings_without_tdz_errors() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-shadow)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.shadow/main!) (:mode :native) (:reload-fn 'demo.shadow/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.shadow
+    %{} 'FileEntry
+      :defs $ {}
+        'bump $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump (x)
+            let
+                x $ &+ x 10
+                x $ &* x 2
+              , x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            bump 5
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.shadow
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.shadow", &["bump", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+
+  // (5 + 10) * 2 = 30
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "30");
+  }
+}
+
+#[test]
+fn mangles_reserved_words_and_special_characters_deterministically() {
+  assert_eq!(mangle_ident("default"), "_default");
+  assert_eq!(mangle_ident("class"), "_class");
+  assert_eq!(mangle_ident("main!"), "main$bang");
+  assert_eq!(mangle_ident("empty?"), "empty$q");
+  assert_eq!(mangle_ident("*counter"), "_$starcounter");
+  assert_eq!(mangle_ident("1st"), "_1st");
+}
+
+#[test]
+fn qualifies_js_globals_and_avoids_runtime_global_local_shadowing() {
+  assert_eq!(qualify_js_global("document"), "globalThis.document");
+  assert_eq!(qualify_js_global("document.createElement"), "globalThis.document.createElement");
+  assert_eq!(qualify_js_global("Math.floor"), "globalThis.Math.floor");
+  assert_eq!(qualify_js_global("NaN"), "globalThis.NaN");
+  assert_eq!(qualify_js_global("Infinity"), "globalThis.Infinity");
+  assert_eq!(qualify_js_global("globalThis"), "globalThis");
+  assert_eq!(qualify_js_global("globalThis.document"), "globalThis.document");
+  assert_eq!(qualify_js_global("this"), "this");
+  assert_eq!(qualify_js_global("arguments"), "arguments");
+  assert_eq!(qualify_js_global("true"), "true");
+  assert_eq!(qualify_js_global("false"), "false");
+  assert_eq!(qualify_js_global("null"), "null");
+  assert_eq!(qualify_js_global("undefined"), "undefined");
+  assert_eq!(qualify_js_global("import.meta"), "import.meta");
+
+  assert_eq!(mangle_local_sym("globalThis"), "$local_globalThis");
+  assert_eq!(mangle_local_sym("Math"), "$local_Math");
+  assert_eq!(mangle_local_sym("_Math"), "_Math");
+  assert_eq!(mangle_local_sym("Object"), "$local_Object");
+  assert_eq!(mangle_local_sym("Array"), "$local_Array");
+  assert_eq!(mangle_local_sym("Map"), "$local_Map");
+  assert_eq!(mangle_local_sym("Set"), "$local_Set");
+  assert_eq!(mangle_local_sym("document"), "document");
+}
+
+#[test]
+fn evaluates_proc_arguments_once_for_helper_routed_procs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-single-eval)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.evalonce/main!) (:mode :native) (:reload-fn 'demo.evalonce/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.evalonce
+    %{} 'FileEntry
+      :defs $ {}
+        '*calls $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *calls 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'next-idx! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn next-idx! ()
+            let
+                c $ &atom:deref *calls
+              reset! *calls (&+ c 1)
+              , c
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _a $ &number:fract (&+ (next-idx!) 0.5)
+                _b $ &str:contains? |abc (next-idx!)
+                _c $ &list:contains? ([] 10 20 30) (next-idx!)
+              &atom:deref *calls
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.evalonce
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.evalonce", &["*calls", "next-idx!", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+  assert!(js.contains("$fract("));
+  assert!(js.contains("$strContains("));
+  assert!(js.contains("$listContains("));
+
+  // Each of the 3 procs must evaluate `next-idx!()` exactly once => total 3 calls.
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "3");
+  }
+}
+
+#[test]
+fn emits_and_executes_stdlib_hofs_deref_slice_and_strings() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-stdlib)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.stdlib/main!) (:mode :native) (:reload-fn 'demo.stdlib/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.stdlib
+    %{} 'FileEntry
+      :defs $ {}
+        '*state $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *state 5
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                init-val $ deref *state
+                _ $ reset! *state (+ init-val 10)
+                cur-val $ .deref *state
+                nums $ concat ([] 1 2) ([] 3 4 5)
+                mapped $ map nums $ fn (x) (* x 2)
+                filtered $ filter mapped $ fn (x) (> x 4)
+                sliced $ slice filtered 0 (Some 2)
+                summed $ reduce sliced 0 +
+                tag-set $ map (#{} 1 2 3) $ fn (x) (+ x 10)
+                kept-set $ filter tag-set $ fn (x) (>= x 12)
+                text $ slice (trim "|__hello-world__" "|_") 0 (Some 5)
+                joined $ join-string ([] text |ok) |:
+                all-pos $ if (and (every? sliced (fn (x) (> x 0))) (any? sliced (fn (x) (= x 8)))) 1 0
+              + cur-val summed (count kept-set) (count joined) all-pos
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.stdlib
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.stdlib", &["*state", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit stdlib typed JS");
+
+  // Expected calculation:
+  // cur-val = 5 + 10 = 15
+  // nums = [1, 2, 3, 4, 5] -> mapped = [2, 4, 6, 8, 10] -> filtered = [6, 8, 10]
+  // sliced = [6, 8] -> summed = 14
+  // tag-set = #{11, 12, 13} -> kept-set = #{12, 13} -> count = 2
+  // text = "hello", joined = "hello:ok" -> count = 8
+  // all-pos = 1
+  // total = 15 + 14 + 2 + 8 + 1 = 40
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "40");
+  }
+}
+
+#[test]
+fn emits_and_executes_js_host_boundaries_and_enforces_js_cast_checks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-ffi-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ffi/main!) (:mode :js) (:reload-fn 'demo.ffi/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ffi
+    %{} 'FileEntry
+      :defs $ {}
+        'BoxHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal BoxHost (:target :node)
+            :names $ {} (:invoke-cb! |invokeCb)
+            :tag-name 'String
+            .invoke-cb! $ Fn BoxHost JsCallable (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'new-box-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn new-box-host (tag-name) (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(tagName) => ({ tagName, invokeCb(cb) { return cb(6); } })")
+          :schema $ quote $ Fn String (-> JsObject) (:features :js-ffi)
+        'new-cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn new-cb () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => (x) => x * 7")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'cast-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cast-box (raw)
+            js-cast raw BoxHost
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> BoxHost) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                box-host $ cast-box (new-box-host |ab-cd)
+                cb $ js-callable (new-cb)
+                n1 $ .invoke-cb! box-host cb
+                upper $ .to-upper-case (js-string (.-tag-name box-host))
+                rep $ .replace (js-string upper) |- |:
+                c0 $ match (.char-code-at (js-string rep) 0)
+                  (:some c) c
+                  (:none) 0
+                c-oob $ match (.char-code-at (js-string rep) 99)
+                  (:some c) c
+                  (:none) 3
+                typeof-bonus $ if (= (js/typeof cb) |function) 5 0
+              + n1 c0 c-oob (count rep) typeof-bonus
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ffi
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.ffi",
+    &["BoxHost", "new-box-host", "new-cb", "cast-box", "main!"],
+  );
+  assert!(
+    !calcit_core::typed_ir::audit_static_core_ir(&ir).is_clean_static_core(),
+    "pure static-core audit must reject :js-ffi boundaries"
+  );
+  assert!(
+    audit_typed_js_target_ir(&ir).is_clean_static_core(),
+    "typed JS target audit must accept authorized :js-ffi boundaries"
+  );
+
+  let js = emit_typed_program_to_js(&ir).expect("emit :js-ffi typed JS");
+  // n1 = 42, upper = "AB-CD", rep = "AB:CD" (len 5), c0 = 65 ('A'), c-oob = 3, typeof-bonus = 5
+  // total = 42 + 65 + 3 + 5 + 5 = 120
+  let driver = r#"
+const result = main$bang();
+let rejectedUint8 = false;
+try { cast_box(new Uint8Array([1, 2])); } catch (e) { rejectedUint8 = /Buffer\/Uint8Array/.test(String(e)); }
+let rejectedMissing = false;
+try { cast_box({ tagName: "x" }); } catch (e) { rejectedMissing = /invokeCb/.test(String(e)); }
+console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(stdout, r#"{"result":120,"rejectedUint8":true,"rejectedMissing":true}"#);
+  }
+}
+
+#[test]
+fn emits_reactive_defref_watches_and_index_mjs_lifecycle_bundle() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-lifecycle-watch)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.store/main!) (:mode :js) (:reload-fn 'demo.store/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.store
+    %{} 'FileEntry
+      :defs $ {}
+        '*count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *count 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*deltas $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *deltas ([])
+          :examples $ []
+          :schema $ quote $ Ref (List Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p0 $ deref *count
+                v1 $ swap! *count + 5
+                _ $ reset! *deltas (append (deref *deltas) (- v1 p0))
+                v2 $ swap! *count * 2
+                _ $ reset! *deltas (append (deref *deltas) (- v2 v1))
+              + v1 v2 (reduce (.deref *deltas) 0 +)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! ()
+            let
+                v3 $ swap! *count + 7
+              + v3 (reduce (.deref *deltas) 0 +)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.store
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.store", &["*count", "*deltas", "main!", "reload!"]);
+  let out_dir = tempfile::tempdir().expect("create temp emit dir");
+  let written = emit_typed_js_to_dir(&ir, "demo.store", "main!", out_dir.path(), &TypedJsEmitOptions::default())
+    .expect("emit_typed_js_to_dir should succeed");
+
+  let index_mjs = out_dir.path().join("index.mjs");
+  let main_mjs = out_dir.path().join("main.mjs");
+  assert!(written.contains(&index_mjs), "expected index.mjs in {written:?}");
+  assert!(written.contains(&main_mjs), "expected main.mjs in {written:?}");
+
+  let index_src = std::fs::read_to_string(&index_mjs).expect("read index.mjs");
+  assert!(index_src.contains("export function main_$x_"), "got:\n{index_src}");
+  assert!(index_src.contains("export function reload_$x_"), "got:\n{index_src}");
+  assert!(
+    !index_src.contains("await ") && !index_src.contains("import(") && !index_src.contains("node:"),
+    "index.mjs must be a synchronous ES module with zero top-level await and zero node:* imports:\n{index_src}"
+  );
+
+  let check = Command::new("node").arg("--version").output();
+  if check.is_ok_and(|o| o.status.success()) {
+    // 1. Direct execution `node index.mjs`:
+    // *count: 10 -> 15 (delta 5) -> 30 (delta 15), deltas = [5, 15] (sum 20)
+    // v1 + v2 + sum(deltas) = 15 + 30 + 20 = 65
+    let direct = Command::new("node").arg(&index_mjs).output().expect("run node index.mjs");
+    assert!(
+      direct.status.success(),
+      "node index.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&direct.stdout),
+      String::from_utf8_lossy(&direct.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&direct.stdout).trim(), "65");
+
+    // 2. Lifecycle ESM import (`main_$x_` then `reload_$x_`) without double-executing on import:
+    // After `main_$x_()`: *count = 30, *deltas = [5, 15] => 65
+    // `reload_$x_()` swaps *count + 7 => 37, *deltas stays [5, 15] (sum 20) => 57
+    let driver_path = out_dir.path().join("driver.mjs");
+    std::fs::write(
+      &driver_path,
+      r#"import { main_$x_, reload_$x_ } from "./index.mjs";
+import { _$starcount } from "./demo.store.mjs";
+const beforeMain = _$starcount.value;
+const initRes = main_$x_();
+const reloadRes = reload_$x_();
+console.log(JSON.stringify({ beforeMain, initRes, reloadRes }));
+"#,
+    )
+    .expect("write driver.mjs");
+    let lifecycle = Command::new("node").arg(&driver_path).output().expect("run driver.mjs");
+    assert!(
+      lifecycle.status.success(),
+      "node driver.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&lifecycle.stdout),
+      String::from_utf8_lossy(&lifecycle.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&lifecycle.stdout).trim(),
+      r#"{"beforeMain":10,"initRes":65,"reloadRes":57}"#
+    );
+  }
+
+  // 3. Explicit missing `options.reload_fn` returns a clear error.
+  let bad_reload = emit_typed_js_to_dir(
+    &ir,
+    "demo.store",
+    "main!",
+    out_dir.path(),
+    &TypedJsEmitOptions {
+      reload_fn: Some("demo.store/does-not-exist!".to_owned()),
+      ..TypedJsEmitOptions::default()
+    },
+  )
+  .expect_err("missing reload_fn must error");
+  assert!(
+    bad_reload.iter().any(|e| e.contains("demo.store/does-not-exist!")),
+    "got: {bad_reload:?}"
+  );
+}
+
+#[test]
+fn emits_single_eval_helpers_and_anonymous_tuple_and_try_parse_float() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-helpers-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.helpers/main!) (:mode :native) (:reload-fn 'demo.helpers/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.helpers
+    %{} 'FileEntry
+      :defs $ {}
+        '*evals $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *evals 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'bump! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump! ()
+            swap! *evals inc
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'make-adder! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-adder! ()
+            let
+                k $ bump!
+              fn (x) (+ x k)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Fn Number (-> Number))) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                mapped $ &list:map ([] 10 20 30) (make-adder!)
+                has-target $ if (&list:includes? ([] 1 2 3 4) (bump!)) 1 0
+                folded $ foldl ([] 1 2 3) 0 $ let ((_ (bump!))) +
+                f1 $ match (&parse-float |12.5)
+                  (:some v) v
+                  (:none) 0
+                f2 $ match (&parse-float |12abc)
+                  (:some _v) 999
+                  (:none) 4
+                f3 $ match (parse-float |-3.5)
+                  (:ok v) v
+                  (:err _e) 0
+              + (reduce mapped 0 +) has-target folded f1 f2 f3 (.deref *evals)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.helpers
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.helpers", &["*evals", "bump!", "make-adder!", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit helpers typed JS");
+  // Expected:
+  // 1. make-adder!() evaluated ONCE -> *evals = 1, mapped = [11, 21, 31] (sum = 63)
+  // 2. &list:includes? target bump!() evaluated ONCE -> *evals = 2, 2 in [1,2,3,4] => has-target = 1
+  // 3. foldl callback evaluated ONCE -> *evals = 3, folded = 6
+  // 4. f1 = 12.5, f2 = 4 ("12abc" rejected!), f3 = -3.5, *evals = 3
+  // total = 63 + 1 + 6 + 12.5 + 4 + (-3.5) + 3 = 86
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "86");
+  }
+}
+
+#[test]
+fn runtime_helpers_preserve_get_in_proto_safety_and_generate_id_bounds() {
+  let driver = r#"
+      const m = new Map([[Symbol.for(":a"), new Map([[Symbol.for(":b"), 42]])]]);
+      const gOk = $getIn(m, [Symbol.for(":a"), Symbol.for(":b")]);
+      const gMiss = $getIn(m, [Symbol.for(":a"), Symbol.for(":nope")]);
+      const gShape = $getIn(new Map([[Symbol.for(":a"), 7]]), [Symbol.for(":a"), Symbol.for(":b")]);
+      const nOk = $nativeGetIn(m, [Symbol.for(":a"), Symbol.for(":b")]);
+      const nMiss = $nativeGetIn(m, [Symbol.for(":a"), Symbol.for(":nope")]);
+      const protoMap = new Map([["__proto__", new Map([["injected", 1]])]]);
+      const plainJson = $toJsonPlain(protoMap);
+      const plainJs = $toJsDataInner(protoMap, false);
+      let nanThrew = false;
+      try { $generateId(NaN); } catch { nanThrew = true; }
+      let infThrew = false;
+      try { $generateId(Infinity); } catch { infThrew = true; }
+      let ffiEncErr = "";
+      try { $encodeWithNode(123, 0, [{ k: "ffi_resource" }]); } catch (err) { ffiEncErr = String(err); }
+      console.log(JSON.stringify({
+        gOk: gOk.__enum === "calcit.core/Result" && gOk.tag === "ok" && gOk.fields[0] === 42,
+        gMiss: gMiss.tag === "err" && gMiss.fields[0].__enum === "calcit.core/PathError" && gMiss.fields[0].tag === "missing",
+        gShape: gShape.tag === "err" && gShape.fields[0].__enum === "calcit.core/PathError" && gShape.fields[0].tag === "shape",
+        nOk: nOk.__enum === "calcit.core/Option" && nOk.tag === "some" && nOk.fields[0] === 42,
+        nMiss: nMiss.__enum === "calcit.core/Option" && nMiss.tag === "none",
+        jsonProtoSafe: Object.prototype.hasOwnProperty.call(plainJson, "__proto__") && plainJson.injected === undefined,
+        jsProtoSafe: Object.prototype.hasOwnProperty.call(plainJs, "__proto__") && plainJs.injected === undefined,
+        nanThrew,
+        infThrew,
+        ffiEncOk: ffiEncErr.includes("encode-map-as: expected FfiResource") && !ffiEncErr.includes("ReferenceError"),
+      }));
+    "#;
+  if let Some(stdout) = run_in_node(RUNTIME_PREAMBLE, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"gOk":true,"gMiss":true,"gShape":true,"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true,"ffiEncOk":true}"#
+    );
+  }
+}
+
+#[test]
+fn literal_impl_type_value_emits_callable_methods() {
+  use calcit_core::calcit::{Calcit, CalcitImpl, CalcitImport, CalcitTypeAnnotation, ImportInfo};
+  use calcit_core::typed_ir::{TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedFn, TypedModule, TypedProgram};
+  use cirru_edn::EdnTag;
+
+  let imp = Arc::new(CalcitImpl {
+    name: EdnTag::new("Runner"),
+    origin: None,
+    fields: Arc::new(vec![EdnTag::new("run")]),
+    values: Arc::new(vec![Calcit::Import(CalcitImport {
+      ns: Arc::from("calcit.core"),
+      def: Arc::from("inc"),
+      info: Arc::new(ImportInfo::SameFile {
+        at_def: Arc::from("run-impl"),
+      }),
+      def_id: None,
+    })]),
+    associated_types: Arc::new(vec![]),
+  });
+  let impl_expr = TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
+    kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)),
+    location: None,
+  };
+  let get_expr = TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+    kind: TypedExprKind::CallProc {
+      proc: CalcitProc::NativeImplGet,
+      args: vec![
+        impl_expr,
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("run"))),
+          location: None,
+        },
+      ],
+    },
+    location: None,
+  };
+  let call_expr = TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Number),
+    kind: TypedExprKind::CallDynamic {
+      callee: Box::new(get_expr),
+      args: vec![TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(41.0)),
+        location: None,
+      }],
+    },
+    location: None,
+  };
+  let mut defs = BTreeMap::new();
+  defs.insert(
+    Arc::from("run-impl"),
+    TypedDef {
+      ns: Arc::from("demo.imp"),
+      name: Arc::from("run-impl"),
+      schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Number),
+        body: vec![call_expr],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    },
+  );
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.imp"),
+    TypedModule {
+      namespace: Arc::from("demo.imp"),
+      defs,
+    },
+  );
+  let prog = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+  let mut ctx = EmitContext::new(&prog, false, None);
+  let mut out = String::new();
+  out.push_str(RUNTIME_PREAMBLE);
+  let def = &ctx.program.modules["demo.imp"].defs["run-impl"];
+  if let TypedDefKind::Function(f) = &def.kind {
+    emit_function_def(def, "run_impl", f, &mut ctx, &mut out);
+  }
+  assert!(ctx.errors.is_empty(), "unexpected codegen errors: {:?}", ctx.errors);
+  if let Some(stdout) = run_in_node(&out, "console.log(JSON.stringify(run_impl()));") {
+    assert_eq!(stdout, "42");
+  }
+}
+
+#[test]
+fn topo_sort_module_values_orders_transitive_ref_reads_and_ignores_deferred_lambdas() {
+  let ns: Arc<str> = Arc::from("demo.init");
+  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+
+  // Scenario 1: `(def a (fn () b))` then `(def b a)` -> `a` must initialize before `b`.
+  let def_a = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("a"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: dyn_ty.clone(),
+      kind: TypedExprKind::Lambda(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: dyn_ty.clone(),
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+        body: vec![TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from("b"),
+            def_id: None,
+          },
+          location: None,
+        }],
+      }),
+      location: None,
+    }),
+  };
+  let def_b = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("b"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: dyn_ty.clone(),
+      kind: TypedExprKind::GlobalRef {
+        ns: ns.clone(),
+        def: Arc::from("a"),
+        def_id: None,
+      },
+      location: None,
+    }),
+  };
+
+  // Scenario 2: `(def init-seed 7)`, `(defref r init-seed)`, `(defn read-r () (deref r))`, `(def snapshot (read-r))`
+  // -> `init-seed` before `r`, and `r` before `snapshot`.
+  let def_seed = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("init-seed"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Number),
+      kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+      location: None,
+    }),
+  };
+  let def_r = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("r"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::GlobalRef {
+      value_ty: dyn_ty.clone(),
+      init: Box::new(TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::GlobalRef {
+          ns: ns.clone(),
+          def: Arc::from("init-seed"),
+          def_id: None,
+        },
+        location: None,
+      }),
+    },
+  };
+  let def_read_r = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("read-r"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: dyn_ty.clone(),
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+      body: vec![TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::AtomDeref,
+          args: vec![TypedExpr {
+            ty: dyn_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("r"),
+              def_id: None,
+            },
+            location: None,
+          }],
+        },
+        location: None,
+      }],
+    }),
+  };
+  let def_snapshot = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("snapshot"),
+    schema: dyn_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: dyn_ty,
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("read-r"),
+        args: vec![],
+      },
+      location: None,
+    }),
+  };
+
+  let mut module_defs = BTreeMap::new();
+  for d in [def_a, def_b, def_seed, def_r, def_read_r, def_snapshot] {
+    module_defs.insert(d.name.clone(), d);
+  }
+  let module = TypedModule {
+    namespace: ns.clone(),
+    defs: module_defs,
+  };
+  let mut program_modules = BTreeMap::new();
+  program_modules.insert(ns.clone(), module);
+  let program = TypedProgram {
+    modules: program_modules,
+    ..Default::default()
+  };
+  let mut ctx = EmitContext::new(&program, false, Some(ns.clone()));
+  let mut out = String::new();
+  emit_module_definitions(&program.modules[&ns], &mut ctx, &mut out);
+  assert!(ctx.errors.is_empty(), "unexpected errors: {:?}", ctx.errors);
+
+  let pos_a = out.find("export const a =").expect("emitted a");
+  let pos_b = out.find("export const b =").expect("emitted b");
+  let pos_seed = out.find("export const init_seed =").expect("emitted init_seed");
+  let pos_r = out.find("export const r =").expect("emitted r");
+  let pos_snapshot = out.find("export const snapshot =").expect("emitted snapshot");
+  assert!(pos_a < pos_b, "deferred lambda `a` must emit before eager alias `b`:\n{out}");
+  assert!(pos_seed < pos_r, "`init_seed` must emit before `r`:\n{out}");
+  assert!(pos_r < pos_snapshot, "`r` must emit before `snapshot = (read-r)`:\n{out}");
+}
+
+#[test]
+fn core_shim_exports_dedup_compat_aliases_and_preserve_variadic_list_and_enum_semantics() {
+  let mut emitted = HashSet::new();
+  emitted.insert(Arc::from("option:none?"));
+  emitted.insert(Arc::from("reset!"));
+  let mut out = String::new();
+  append_filtered_core_shim_exports(&emitted, &mut out);
+  assert!(!out.contains("export const option$colonnone$q ="));
+  assert!(!out.contains("export const option_$o_none_$q_ ="));
+  assert!(!out.contains("export const reset$bang ="));
+  assert!(!out.contains("export const reset_$x_ ="));
+
+  let mut full_shim = String::new();
+  full_shim.push_str(RUNTIME_PREAMBLE);
+  full_shim.push('\n');
+  append_filtered_core_shim_exports(&HashSet::new(), &mut full_shim);
+  let non_export_shim = full_shim.replace("export const ", "const ");
+  let probe = r#"
+      const xs = _$L_(1, 2, 3);
+      const anon1 = _PCT__$o__$o_(null, ":hit", 9);
+      const anon2 = new CalcitEnumValue(":hit", [9]);
+      const anonNum = new CalcitEnumValue(42, [9]);
+      const anonStr = new CalcitEnumValue("ready", [9]);
+      const anonDirectStr = _$o__$o_("ready", 9);
+      const unprefixedSome = new CalcitEnumValue("some", [42], Option);
+      const unownedDef = Object.freeze({ __kind: "enum-def", name: "Choice", shortName: "Choice", hasOwner: false, variants: [["a", []], ["b", []]] });
+      const unownedVal = new CalcitEnumValue("a", [], unownedDef);
+      const reflectedDef = $enumDefinition(unownedVal);
+      const someTag = _$n_enum_$o_nth($some(42), 0);
+      const somePayload = _$n_enum_$o_nth($some(42), 1);
+      const anon2Head = _$n_enum_$o_nth(anon2, 0);
+      const anonNumHead = _$n_enum_$o_nth(anonNum, 0);
+      const anonStrHead = _$n_enum_$o_nth(anonStr, 0);
+      const unprefixedHead = _$n_enum_$o_nth(unprefixedSome, 0);
+      const anonType = $typeOf(anon1);
+      let oddMapRejected = false;
+      try { _$n__$M_(Symbol.for(":id")); } catch { oddMapRejected = true; }
+      const okMap = _$n__$M_(turn_tag(":id"), 7);
+      console.log(JSON.stringify([
+        xs,
+        anon1.__enum,
+        anon2.__enum,
+        Symbol.keyFor(someTag),
+        somePayload,
+        Symbol.keyFor(anon2Head),
+        anonNumHead,
+        anonStrHead,
+        $eq(anonStr, anonDirectStr),
+        Symbol.keyFor(unprefixedHead),
+        $eq(unprefixedSome, $some(42)),
+        reflectedDef.fields[0] === unownedDef,
+        Symbol.keyFor(anonType),
+        Symbol.keyFor(turn_tag(":id")),
+        Symbol.keyFor(newTag(":id")),
+        oddMapRejected,
+        $mapGet(okMap, Symbol.for("::id")).fields[0],
+      ]));
+    "#;
+  if let Some(stdout) = run_in_node(&non_export_shim, probe) {
+    assert_eq!(
+      stdout,
+      r#"[[1,2,3],"AnonymousEnum","AnonymousEnum",":some",42,":hit",42,"ready",true,":some",true,true,":enum","::id",":id",true,7]"#
+    );
+  }
+}
+
+#[test]
+fn topo_sort_module_value_defs_does_not_reverse_definite_dep_on_untaken_fn_branch() {
+  let ns: Arc<str> = Arc::from("demo.init");
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+
+  // defn choose(flag) = if flag b 7
+  let choose_fn = TypedFn {
+    params: vec![TypedParam {
+      sym: Arc::from("flag"),
+      idx: 0,
+      ty: bool_ty.clone(),
+    }],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::If {
+        cond: Box::new(TypedExpr {
+          ty: bool_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("flag"),
+            idx: 0,
+          },
+          location: None,
+        }),
+        then_branch: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from("b"),
+            def_id: None,
+          },
+          location: None,
+        }),
+        else_branch: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+          location: None,
+        }),
+      },
+      location: None,
+    }],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  let choose_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("choose"),
+    schema: num_ty.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Function(choose_fn),
+  };
+  // def a = choose(false)
+  let a_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("a"),
+    schema: num_ty.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("choose"),
+        args: vec![TypedExpr {
+          ty: bool_ty,
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+          location: None,
+        }],
+      },
+      location: None,
+    }),
+  };
+  // def b = a
+  let b_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("b"),
+    schema: num_ty.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty,
+      kind: TypedExprKind::GlobalRef {
+        ns: ns.clone(),
+        def: Arc::from("a"),
+        def_id: None,
+      },
+      location: None,
+    }),
+  };
+
+  let mut module_defs = BTreeMap::new();
+  module_defs.insert(Arc::from("choose"), choose_def);
+  module_defs.insert(Arc::from("a"), a_def.clone());
+  module_defs.insert(Arc::from("b"), b_def.clone());
+
+  let sorted = topo_sort_module_value_defs(&ns, &module_defs, vec![&a_def, &b_def]);
+  let names: Vec<&str> = sorted.iter().map(|d| d.name.as_ref()).collect();
+  assert_eq!(names, vec!["a", "b"], "definite dependency `b -> a` must not be inverted");
+
+  // Round-3 regression: `a = read-c()`, `b = choose-c(@flag-src)` (`if flag c 7`), `c = read-b()`
+  // must preserve unconditional transitive read `c -> b` and emit `[flag-src, b, c, a]` regardless of order.
+  let num_ty2 = Arc::new(CalcitTypeAnnotation::Number);
+  let bool_ty2 = Arc::new(CalcitTypeAnnotation::Bool);
+  let make_reader_fn = |name: &str, target: &str| TypedDef {
+    ns: ns.clone(),
+    name: Arc::from(name),
+    schema: num_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty2.clone(),
+      body: vec![TypedExpr {
+        ty: num_ty2.clone(),
+        kind: TypedExprKind::GlobalRef {
+          ns: ns.clone(),
+          def: Arc::from(target),
+          def_id: None,
+        },
+        location: None,
+      }],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  };
+  let choose_c_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("choose-c"),
+    schema: num_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![TypedParam {
+        sym: Arc::from("flag"),
+        idx: 0,
+        ty: bool_ty2.clone(),
+      }],
+      rest_param: None,
+      return_ty: num_ty2.clone(),
+      body: vec![TypedExpr {
+        ty: num_ty2.clone(),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: bool_ty2.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("flag"),
+              idx: 0,
+            },
+            location: None,
+          }),
+          then_branch: Box::new(TypedExpr {
+            ty: num_ty2.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("c"),
+              def_id: None,
+            },
+            location: None,
+          }),
+          else_branch: Box::new(TypedExpr {
+            ty: num_ty2.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+            location: None,
+          }),
+        },
+        location: None,
+      }],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  };
+  let flag_src = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("flag-src"),
+    schema: bool_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::GlobalRef {
+      init: Box::new(TypedExpr {
+        ty: bool_ty2.clone(),
+        kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+        location: None,
+      }),
+      value_ty: bool_ty2.clone(),
+    },
+  };
+  let a3 = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("a"),
+    schema: num_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty2.clone(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("read-c"),
+        args: vec![],
+      },
+      location: None,
+    }),
+  };
+  let ref_bool_ty2 = Arc::new(CalcitTypeAnnotation::Ref(bool_ty2.clone(), Default::default()));
+  let b3 = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("b"),
+    schema: num_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty2.clone(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("choose-c"),
+        args: vec![TypedExpr {
+          ty: bool_ty2,
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::AtomDeref,
+            args: vec![TypedExpr {
+              ty: ref_bool_ty2,
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("flag-src"),
+                def_id: None,
+              },
+              location: None,
+            }],
+          },
+          location: None,
+        }],
+      },
+      location: None,
+    }),
+  };
+  let c3 = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("c"),
+    schema: num_ty2.clone(),
+    effects: calcit_core::typed_ir::TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty2.clone(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("read-b"),
+        args: vec![],
+      },
+      location: None,
+    }),
+  };
+  let mut defs3 = BTreeMap::new();
+  defs3.insert(Arc::from("read-c"), make_reader_fn("read-c", "c"));
+  defs3.insert(Arc::from("read-b"), make_reader_fn("read-b", "b"));
+  defs3.insert(Arc::from("choose-c"), choose_c_def);
+  defs3.insert(Arc::from("flag-src"), flag_src.clone());
+  defs3.insert(Arc::from("a"), a3.clone());
+  defs3.insert(Arc::from("b"), b3.clone());
+  defs3.insert(Arc::from("c"), c3.clone());
+
+  let sorted3 = topo_sort_module_value_defs(&ns, &defs3, vec![&a3, &b3, &c3, &flag_src]);
+  let names3: Vec<&str> = sorted3.iter().map(|d| d.name.as_ref()).collect();
+  assert_eq!(names3, vec!["flag-src", "b", "c", "a"]);
+
+  let mut program_modules3 = BTreeMap::new();
+  program_modules3.insert(
+    ns.clone(),
+    TypedModule {
+      namespace: ns.clone(),
+      defs: defs3,
+    },
+  );
+  let program3 = TypedProgram {
+    modules: program_modules3,
+    ..Default::default()
+  };
+  let mut ctx3 = EmitContext::new(&program3, false, Some(ns.clone()));
+  let mut mod_js3 = String::new();
+  emit_module_definitions(&program3.modules[&ns], &mut ctx3, &mut mod_js3);
+  assert!(ctx3.errors.is_empty(), "unexpected errors: {:?}", ctx3.errors);
+  let runnable3 = format!(
+    "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([b, c, a]));",
+    mod_js3.replace("export const ", "const ").replace("export function ", "function ")
+  );
+  if let Some(stdout) = run_in_node(&runnable3, "") {
+    assert_eq!(stdout, "[7,7,7]");
+  }
+}
+
+#[test]
+fn topo_sort_module_value_defs_handles_try_catch_abruptness_memo_and_call_guards() {
+  let ns: Arc<str> = Arc::from("demo.round4");
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let ref_num_ty = Arc::new(CalcitTypeAnnotation::Ref(num_ty.clone(), Default::default()));
+
+  // 1. 4835719508 & 4835719515:
+  //    r1 = try(do(fail(), snapshot1), handler1), snapshot1 = deref(r1)
+  //    r2 = try(7, h2), h2 = make_handler(deref(r2))
+  let fail_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("fail"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Never),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::Raise,
+          args: vec![TypedExpr {
+            ty: str_ty.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("boom"))),
+            location: None,
+          }],
+        },
+        location: None,
+      }],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  };
+  let r1_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("r1"),
+    schema: ref_num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::GlobalRef {
+      value_ty: num_ty.clone(),
+      init: Box::new(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: Arc::from(CORE_NS),
+          callee_def: Arc::from("&try-catch"),
+          args: vec![
+            TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Lambda(TypedFn {
+                params: vec![],
+                rest_param: None,
+                return_ty: num_ty.clone(),
+                body: vec![TypedExpr {
+                  ty: num_ty.clone(),
+                  kind: TypedExprKind::Do(vec![
+                    TypedExpr {
+                      ty: num_ty.clone(),
+                      kind: TypedExprKind::CallDirect {
+                        callee_ns: ns.clone(),
+                        callee_def: Arc::from("fail"),
+                        args: vec![],
+                      },
+                      location: None,
+                    },
+                    TypedExpr {
+                      ty: num_ty.clone(),
+                      kind: TypedExprKind::GlobalRef {
+                        ns: ns.clone(),
+                        def: Arc::from("snapshot1"),
+                        def_id: None,
+                      },
+                      location: None,
+                    },
+                  ]),
+                  location: None,
+                }],
+                export_kind: TypedExportKind::Normal,
+                is_async: false,
+              }),
+              location: None,
+            },
+            TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Lambda(TypedFn {
+                params: vec![TypedParam {
+                  sym: Arc::from("err"),
+                  idx: 0,
+                  ty: str_ty.clone(),
+                }],
+                rest_param: None,
+                return_ty: num_ty.clone(),
+                body: vec![TypedExpr {
+                  ty: num_ty.clone(),
+                  kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                  location: None,
+                }],
+                export_kind: TypedExportKind::Normal,
+                is_async: false,
+              }),
+              location: None,
+            },
+          ],
+        },
+        location: None,
+      }),
+    },
+  };
+  let snapshot1_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("snapshot1"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::AtomDeref,
+        args: vec![TypedExpr {
+          ty: ref_num_ty.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from("r1"),
+            def_id: None,
+          },
+          location: None,
+        }],
+      },
+      location: None,
+    }),
+  };
+  let r2_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("r2"),
+    schema: ref_num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::GlobalRef {
+      value_ty: num_ty.clone(),
+      init: Box::new(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: Arc::from(CORE_NS),
+          callee_def: Arc::from("&try-catch"),
+          args: vec![
+            TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Lambda(TypedFn {
+                params: vec![],
+                rest_param: None,
+                return_ty: num_ty.clone(),
+                body: vec![TypedExpr {
+                  ty: num_ty.clone(),
+                  kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                  location: None,
+                }],
+                export_kind: TypedExportKind::Normal,
+                is_async: false,
+              }),
+              location: None,
+            },
+            TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("h2"),
+                def_id: None,
+              },
+              location: None,
+            },
+          ],
+        },
+        location: None,
+      }),
+    },
+  };
+  let h2_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("h2"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("seed"),
+          idx: 0,
+          ty: num_ty.clone(),
+        },
+        init: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::AtomDeref,
+            args: vec![TypedExpr {
+              ty: ref_num_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("r2"),
+                def_id: None,
+              },
+              location: None,
+            }],
+          },
+          location: None,
+        }),
+        body: vec![TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::Lambda(TypedFn {
+            params: vec![TypedParam {
+              sym: Arc::from("_err"),
+              idx: 1,
+              ty: str_ty,
+            }],
+            rest_param: None,
+            return_ty: num_ty.clone(),
+            body: vec![TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("seed"),
+                idx: 0,
+              },
+              location: None,
+            }],
+            export_kind: TypedExportKind::Normal,
+            is_async: false,
+          }),
+          location: None,
+        }],
+      },
+      location: None,
+    }),
+  };
+
+  let mut try_defs = BTreeMap::new();
+  for d in [fail_def, r1_def, snapshot1_def, r2_def, h2_def] {
+    try_defs.insert(d.name.clone(), d);
+  }
+  let mut try_modules = BTreeMap::new();
+  try_modules.insert(
+    ns.clone(),
+    TypedModule {
+      namespace: ns.clone(),
+      defs: try_defs,
+    },
+  );
+  let try_prog = TypedProgram {
+    modules: try_modules,
+    ..Default::default()
+  };
+  let mut try_ctx = EmitContext::new(&try_prog, false, Some(ns.clone()));
+  let mut try_js = String::new();
+  emit_module_definitions(&try_prog.modules[&ns], &mut try_ctx, &mut try_js);
+  assert!(try_ctx.errors.is_empty(), "unexpected errors: {:?}", try_ctx.errors);
+  let runnable_try = format!(
+    "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([snapshot1, h2(\"e\")]));",
+    try_js.replace("export const ", "const ").replace("export function ", "function ")
+  );
+  if let Some(stdout) = run_in_node(&runnable_try, "") {
+    assert_eq!(stdout, "[7,7]");
+  }
+
+  // 2. 4835719527: off() -> false, on() -> true across all 6 input permutations of [a-trigger, b-cell, snapshot]
+  let mk_bool_fn = |name: &str, val: bool| TypedDef {
+    ns: ns.clone(),
+    name: Arc::from(name),
+    schema: bool_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: bool_ty.clone(),
+      body: vec![TypedExpr {
+        ty: bool_ty.clone(),
+        kind: TypedExprKind::Literal(TypedLiteral::Bool(val)),
+        location: None,
+      }],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  };
+  let mk_guarded_ref = |name: &str, else_val: f64| TypedDef {
+    ns: ns.clone(),
+    name: Arc::from(name),
+    schema: ref_num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::GlobalRef {
+      value_ty: num_ty.clone(),
+      init: Box::new(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("off"),
+              args: vec![],
+            },
+            location: None,
+          }),
+          then_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("snapshot"),
+              def_id: None,
+            },
+            location: None,
+          }),
+          else_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Number(else_val)),
+            location: None,
+          }),
+        },
+        location: None,
+      }),
+    },
+  };
+  let a_trigger = mk_guarded_ref("a-trigger", 0.0);
+  let b_cell = mk_guarded_ref("b-cell", 7.0);
+  let snapshot_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("snapshot"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::If {
+        cond: Box::new(TypedExpr {
+          ty: bool_ty.clone(),
+          kind: TypedExprKind::CallDirect {
+            callee_ns: ns.clone(),
+            callee_def: Arc::from("on"),
+            args: vec![],
+          },
+          location: None,
+        }),
+        then_branch: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::AtomDeref,
+            args: vec![TypedExpr {
+              ty: ref_num_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("b-cell"),
+                def_id: None,
+              },
+              location: None,
+            }],
+          },
+          location: None,
+        }),
+        else_branch: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+          location: None,
+        }),
+      },
+      location: None,
+    }),
+  };
+  let mut guard_defs = BTreeMap::new();
+  for d in [
+    mk_bool_fn("off", false),
+    mk_bool_fn("on", true),
+    a_trigger.clone(),
+    b_cell.clone(),
+    snapshot_def.clone(),
+  ] {
+    guard_defs.insert(d.name.clone(), d);
+  }
+  for perm in [
+    vec![&a_trigger, &b_cell, &snapshot_def],
+    vec![&a_trigger, &snapshot_def, &b_cell],
+    vec![&b_cell, &a_trigger, &snapshot_def],
+    vec![&b_cell, &snapshot_def, &a_trigger],
+    vec![&snapshot_def, &a_trigger, &b_cell],
+    vec![&snapshot_def, &b_cell, &a_trigger],
+  ] {
+    let (sorted, cycles) = topo_sort_module_value_defs_checked(&ns, &guard_defs, perm);
+    assert!(cycles.is_empty(), "expected no unresolved cycles, got {cycles:?}");
+    let names: Vec<&str> = sorted.iter().map(|d| d.name.as_ref()).collect();
+    let pos_b = names.iter().position(|n| *n == "b-cell").unwrap();
+    let pos_s = names.iter().position(|n| *n == "snapshot").unwrap();
+    assert!(pos_b < pos_s, "b-cell must precede snapshot in {names:?}");
+  }
+  let mut guard_modules = BTreeMap::new();
+  guard_modules.insert(
+    ns.clone(),
+    TypedModule {
+      namespace: ns.clone(),
+      defs: guard_defs,
+    },
+  );
+  let guard_prog = TypedProgram {
+    modules: guard_modules,
+    ..Default::default()
+  };
+  let mut guard_ctx = EmitContext::new(&guard_prog, false, Some(ns.clone()));
+  let mut guard_js = String::new();
+  emit_module_definitions(&guard_prog.modules[&ns], &mut guard_ctx, &mut guard_js);
+  assert!(guard_ctx.errors.is_empty(), "unexpected errors: {:?}", guard_ctx.errors);
+  let runnable_guard = format!(
+    "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([snapshot]));",
+    guard_js.replace("export const ", "const ").replace("export function ", "function ")
+  );
+  if let Some(stdout) = run_in_node(&runnable_guard, "") {
+    assert_eq!(stdout, "[7]");
+  }
+
+  // Also verify unresolvable dynamic mutual `may` cycle reports an ambiguity diagnostic instead of silently misordering.
+  let mut opaque_defs = BTreeMap::new();
+  for name in ["off", "on"] {
+    opaque_defs.insert(
+      Arc::from(name),
+      TypedDef {
+        ns: ns.clone(),
+        name: Arc::from(name),
+        schema: bool_ty.clone(),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![],
+          rest_param: None,
+          return_ty: bool_ty.clone(),
+          body: vec![TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::GlobalCall {
+              name: Arc::from("externalBool"),
+              args: vec![],
+            }),
+            location: None,
+          }],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        }),
+      },
+    );
+  }
+  opaque_defs.insert(a_trigger.name.clone(), a_trigger);
+  opaque_defs.insert(b_cell.name.clone(), b_cell);
+  opaque_defs.insert(snapshot_def.name.clone(), snapshot_def);
+  let mut opaque_modules = BTreeMap::new();
+  opaque_modules.insert(
+    ns.clone(),
+    TypedModule {
+      namespace: ns.clone(),
+      defs: opaque_defs,
+    },
+  );
+  let opaque_prog = TypedProgram {
+    modules: opaque_modules,
+    ..Default::default()
+  };
+  let mut opaque_ctx = EmitContext::new(&opaque_prog, false, Some(ns.clone()));
+  let mut opaque_js = String::new();
+  emit_module_definitions(&opaque_prog.modules[&ns], &mut opaque_ctx, &mut opaque_js);
+  assert!(
+    opaque_ctx
+      .errors
+      .iter()
+      .any(|e| e.contains("ambiguous or cyclic module value initialization")),
+    "expected ambiguity diagnostic, got {:?}",
+    opaque_ctx.errors
+  );
+
+  // 3. 4835719521: 32-level doubled literal specialization chain completes linearly (< 1s, not 2^32 visits).
+  let mut chain_defs = BTreeMap::new();
+  let target_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("z-target"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+      location: None,
+    }),
+  };
+  chain_defs.insert(target_def.name.clone(), target_def.clone());
+  let depth_n = 32_usize;
+  for i in (0..=depth_n).rev() {
+    let fn_name: Arc<str> = Arc::from(format!("f{i}"));
+    let body_expr = if i == depth_n {
+      TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("flag"),
+              idx: 0,
+            },
+            location: None,
+          }),
+          then_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("z-target"),
+              def_id: None,
+            },
+            location: None,
+          }),
+          else_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+            location: None,
+          }),
+        },
+        location: None,
+      }
+    } else {
+      let next_fn: Arc<str> = Arc::from(format!("f{}", i + 1));
+      let mk_call = || TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: next_fn.clone(),
+          args: vec![TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("flag"),
+              idx: 0,
+            },
+            location: None,
+          }],
+        },
+        location: None,
+      };
+      TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::NativeAdd,
+          args: vec![mk_call(), mk_call()],
+        },
+        location: None,
+      }
+    };
+    chain_defs.insert(
+      fn_name.clone(),
+      TypedDef {
+        ns: ns.clone(),
+        name: fn_name,
+        schema: num_ty.clone(),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![TypedParam {
+            sym: Arc::from("flag"),
+            idx: 0,
+            ty: bool_ty.clone(),
+          }],
+          rest_param: None,
+          return_ty: num_ty.clone(),
+          body: vec![body_expr],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        }),
+      },
+    );
+  }
+  let entry_val = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("a-entry"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Const(TypedExpr {
+      ty: num_ty,
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("f0"),
+        args: vec![TypedExpr {
+          ty: bool_ty,
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+          location: None,
+        }],
+      },
+      location: None,
+    }),
+  };
+  chain_defs.insert(entry_val.name.clone(), entry_val.clone());
+  let sorted_chain = topo_sort_module_value_defs(&ns, &chain_defs, vec![&entry_val, &target_def]);
+  let chain_names: Vec<&str> = sorted_chain.iter().map(|d| d.name.as_ref()).collect();
+  assert_eq!(chain_names, vec!["z-target", "a-entry"]);
+}
+
+#[test]
+fn try_struct_assoc_and_try_with_runtime_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |demo.trystruct) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.trystruct/main!) (:mode :js) (:reload-fn 'demo.trystruct/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.trystruct
+    %{} 'FileEntry
+      :defs $ {}
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:age Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Person :name |Ada :age 20
+                ok-age $ match (try-struct-assoc p :age 21)
+                  (:ok next) (:age next)
+                  (:err _) -1
+                ok-name $ match (try-struct-assoc p |name |Grace)
+                  (:ok next) (if (&= (:name next) |Grace) 1 0)
+                  (:err _) 0
+                err-missing $ if (.err? (try-struct-assoc p :unknown 1)) 1 0
+                err-type $ if (.err? (try-struct-assoc p :age |wrong)) 1 0
+                err-key $ if (.err? (try-struct-assoc p 0 |bad)) 1 0
+                err-recv $ if (.err? (try-struct-assoc 42 :age 1)) 1 0
+                ok-multi $ match (&struct:try-with p :name |Lin :age 30)
+                  (:ok next) (if (and (&= (:name next) |Lin) (&= (:age next) 30)) 1 0)
+                  (:err _) 0
+                err-multi $ if (.err? (&struct:try-with p :name |Lin :age |bad)) 1 0
+              &+ ok-age (&+ ok-name (&+ err-missing (&+ err-type (&+ err-key (&+ err-recv (&+ ok-multi err-multi))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trystruct
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.trystruct", &["Person", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit try-struct-assoc typed JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // 21 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 28
+    assert_eq!(stdout, "28");
+  }
+}
+
+#[test]
+fn generic_external_host_method_returning_ref_preserves_type_relationship_in_typed_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |demo.hooks) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hooks/use-atom) (:mode :js) (:reload-fn 'demo.hooks/use-atom) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hooks
+    %{} 'FileEntry
+      :defs $ {}
+        'ReactHooksHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal ReactHooksHost (:target :browser)
+            .use-cell $ Fn ReactHooksHost T (-> T) (:generics T)
+            .use-ref-cell $ Fn ReactHooksHost (Ref Cell) (-> (Ref Cell)) (:generics Cell)
+          :examples $ []
+          :schema $ quote Trait
+        'AtomState $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct AtomState (T)
+            :cell $ Ref T
+          :examples $ []
+          :schema $ quote StructDef
+        'use-atom $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-atom (hooks value)
+            let
+                host $ js-cast hooks ReactHooksHost
+                cell $ .use-cell host $ ref value
+                cell2 $ .use-ref-cell host cell
+              AtomState :cell cell2
+          :examples $ []
+          :schema $ quote $ Fn JsObject T (-> (AtomState T)) (:generics T) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hooks
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.hooks", &["ReactHooksHost", "AtomState", "use-atom"]);
+  calcit_core::typed_ir::validate_reachable_typed_js_target(&ir, &[("demo.hooks", "use-atom")])
+    .unwrap_or_else(|err| panic!("generic external host method returning Ref must pass JS-target validation, got: {err:#?}"));
+  let js = emit_typed_program_to_js(&ir).expect("emit generic external host method typed JS");
+  if let Some(stdout) = run_in_node(
+    &js,
+    "const host = { useCell: (x) => x, useRefCell: (x) => x }; const state = use_atom(host, 42); console.log(JSON.stringify(state.cell.value));",
+  ) {
+    assert_eq!(stdout, "42");
+  }
+}
+
+#[test]
+fn nested_unqualified_named_type_and_union_key_roundtrip_in_typed_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.types) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.types/main!) (:mode :js) (:reload-fn 'app.types/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.types
+    %{} 'FileEntry
+      :defs $ {}
+        'Store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Store (:count Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'CoordKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion CoordKey Tag String
+          :examples $ []
+          :schema $ quote UnionDef
+        'as-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn as-key (k) k
+          :examples $ []
+          :schema $ quote $ Fn CoordKey (-> CoordKey)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                opt-ok $ match (try-parse-cirru-edn-as "|%:: :Option :some (%{} :Store (:count 7))" (Option Store))
+                  (:ok opt)
+                    match opt
+                      (:some s) (:count s)
+                      (:none) -1
+                  (:err _) -2
+                res-ok $ match (try-parse-cirru-edn-as "|%:: :Result :ok (%{} :Store (:count 5))" (Result Store String))
+                  (:ok inner)
+                    match inner
+                      (:ok s) (:count s)
+                      (:err _) -1
+                  (:err _) -2
+                map-raw $ format-cirru-edn ({} ((as-key :tag-a) 1) ((as-key |code-a) 2))
+                union-map-ok $ match (try-parse-cirru-edn-as map-raw (Map CoordKey Number))
+                  (:ok m)
+                    let
+                        v-tag $ match (get m (as-key :tag-a))
+                          (:some n) n
+                          (:none) 0
+                        v-str $ match (get m (as-key |code-a))
+                          (:some n) n
+                          (:none) 0
+                        v-wrong-tag $ match (get m (as-key :code-a))
+                          (:some _) 100
+                          (:none) 0
+                      &+ v-tag (&+ v-str v-wrong-tag)
+                  (:err _) -10
+                strict-tag-err $ if (.err? (try-parse-cirru-edn-as "|do |code-a" Tag)) 1 0
+                strict-sym-err $ if (.err? (try-parse-cirru-edn-as "|do |code-a" Symbol)) 1 0
+              &+ opt-ok (&+ res-ok (&+ union-map-ok (&+ strict-tag-err strict-sym-err)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.types
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "app.types", &["Store", "CoordKey", "as-key", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit nested decoder + union key typed JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // 7 + 5 + (1 + 2 + 0) + 1 + 1 = 17
+    assert_eq!(stdout, "17");
+  }
+}
+
+#[test]
+fn first_class_core_max_min_and_comparison_refs_in_typed_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |demo.firstclass) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.firstclass/main!) (:mode :js) (:reload-fn 'demo.firstclass/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.firstclass
+    %{} 'FileEntry
+      :defs $ {}
+        'apply2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply2 (f a b) (f a b)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number Number (-> Number)) Number Number (-> Number)
+        'apply2-cmp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply2-cmp (f a b) (f a b)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number Number (-> Bool)) Number Number (-> Bool)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                hi $ .foldl ([] 1 9 3) 0 &max
+                lo $ .foldl ([] 5 2 8) 10 &min
+                hi2 $ apply2 &max 4 6
+                lo2 $ apply2 &min 4 6
+                lt-ok $ if (apply2-cmp < 1 2) 1 0
+                le-ok $ if (apply2-cmp <= 2 2) 1 0
+                gt-ok $ if (apply2-cmp > 3 2) 1 0
+                ge-ok $ if (apply2-cmp >= 2 2) 1 0
+                blank-count $ .len (.filter ([] |a "|  " |b "|") blank?)
+              &+ hi (&+ lo (&+ hi2 (&+ lo2 (&+ lt-ok (&+ le-ok (&+ gt-ok (&+ ge-ok blank-count)))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.firstclass
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.firstclass", &["apply2", "apply2-cmp", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit first-class core refs typed JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // 9 + 2 + 6 + 4 + 1 + 1 + 1 + 1 + 2 = 27
+    assert_eq!(stdout, "27");
+  }
+}
+
+#[test]
+fn recursive_union_decoder_and_nullable_union_subtype_in_typed_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |demo.rec_union_js) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rec_union_js/main!) (:mode :js) (:reload-fn 'demo.rec_union_js/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rec_union_js
+    %{} 'FileEntry
+      :defs $ {}
+        'StateKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateKey Tag String Number
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StateValue Bool Number String Tag (List (JsNullish StateValue)) (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote UnionDef
+        'StateMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype StateMap (Map StateKey (JsNullish StateValue))
+          :examples $ []
+          :schema $ quote (Map StateKey (JsNullish StateValue))
+        'SceneStateNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion SceneStateNode Tag Number String Bool (List SceneStateNode) (Map Tag SceneStateNode)
+          :examples $ []
+          :schema $ quote UnionDef
+        'count-state-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn count-state-map (m) (.len m)
+          :examples $ []
+          :schema $ quote $ Fn StateMap (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw $ {} (:a 1) (:b ({} (:c |hi) (:d ([] 2 true ({} (:e :leaf))))))
+                decoded $ decode-map-as raw (Map Tag SceneStateNode)
+                len-ok $ count-state-map decoded
+                try-ok $ if (.ok? (try-decode-map-as raw SceneStateNode)) 1 0
+                edn-ok $ if (.ok? (try-parse-cirru-edn-as "|{} (:x 1) (:y ([] :k ({} (:z |ok))))" SceneStateNode)) 1 0
+                bad-map $ if (.err? (try-decode-map-as ({} (|bad-key 1)) SceneStateNode)) 1 0
+                bad-edn $ if (.err? (try-parse-cirru-edn-as "|{} (|bad-key 1)" SceneStateNode)) 1 0
+              &+ len-ok (&+ try-ok (&+ edn-ok (&+ bad-map bad-edn)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rec_union_js
+"#;
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.rec_union_js",
+    &["StateKey", "StateValue", "StateMap", "SceneStateNode", "count-state-map", "main!"],
+  );
+  calcit_core::typed_ir::validate_reachable_typed_js_target(&ir, &[("demo.rec_union_js", "main!")])
+    .unwrap_or_else(|err| panic!("recursive union decoder + JsNullish subtype must pass JS-target validation, got: {err:#?}"));
+  let js = emit_typed_program_to_js(&ir).expect("emit recursive union decoder typed JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // len-ok(2) + try-ok(1) + edn-ok(1) + bad-map(1) + bad-edn(1) = 6
+    assert_eq!(stdout, "6");
+  }
+}

@@ -1,0 +1,828 @@
+//! Simplified static-core ES Module JavaScript emitter for Unified Typed Core IR.
+//!
+//! Compiles [`calcit_core::typed_ir::TypedProgram`] directly into clean, minimal,
+//! self-contained ES2022+ JavaScript without legacy dynamic runtime baggage.
+//!
+//! # Runtime Representation
+//! - Primitives: `Unit` -> `undefined`, `Nil` -> `null`, `Bool`/`Number`/`String` -> JS primitives,
+//!   `Tag` -> `Symbol.for(":<name>")`, `Buffer` -> `Uint8Array`.
+//! - Collections: `List` -> JS `Array`, `Map` -> JS `Map`, `Set` -> JS `Set` (with
+//!   copy-on-write functional update helpers so Calcit immutability is preserved).
+//! - Nominal structs: frozen plain objects `{ __struct: "<id>", <field>: <value>, ... }`.
+//! - Nominal enums: frozen tagged objects `{ __enum: "<id>", tag: "<variant>", fields: [...] }`.
+//! - Trait objects (`dyn:box`): `{ __kind: "dyn", value, trait, vtable }`.
+//! - Closed existential boxing (`any:box` / `any:downcast`): `{ __kind: "any", value, typeKey, typeHash }`
+//!   with exact `Option` (`{ __enum: "calcit.core/Option", tag: "some" | "none", fields }`) return values.
+//! - Tail recursion (`recur`): lowered to `while (true)` loops with simultaneous parameter reassignment.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine as _;
+
+use calcit_core::calcit::CORE_NS;
+use calcit_core::typed_ir::{TypedDef, TypedDefKind, TypedProgram, collect_reachable_typed_defs, validate_reachable_typed_js_target};
+
+mod defs;
+mod expr;
+mod init_order;
+mod mangle;
+mod nominal;
+mod preamble;
+mod procs;
+mod reachability;
+
+#[cfg(test)]
+mod tests;
+
+use defs::emit_module_definitions;
+#[cfg(test)]
+use init_order::topo_sort_module_value_defs;
+use mangle::{js_string, mangle_local_sym, mangle_qualified_ident};
+pub use mangle::{mangle_file_stem, mangle_ident};
+use preamble::{
+  CORE_SHIM_EXPORTS, RUNTIME_PREAMBLE, append_filtered_core_shim_exports, collect_used_runtime_helpers, shared_runtime_mjs,
+};
+use reachability::{check_static_core_audit, collect_reachable_modules, collect_unreached_wasm_imports, resolve_reload_entry};
+
+/// Configuration options for [`emit_typed_program_to_js_with_options`],
+/// [`emit_typed_modules_to_js`], and [`emit_typed_js_to_dir`].
+#[derive(Clone, Debug)]
+pub struct TypedJsEmitOptions {
+  /// When `true` (default), run [`audit_typed_js_target_ir`] first and reject any
+  /// program that still contains `Dynamic` types or `Opaque` expressions.
+  ///
+  /// Note: even when `strict_audit` is `false`, `TypedExprKind::Opaque` nodes
+  /// and unsupported procs always return explicit errors instead of emitting
+  /// broken JavaScript.
+  pub strict_audit: bool,
+  /// When `true` (default), prepend the minimal pure-JS runtime helper preamble
+  /// so the emitted ES module can execute standalone under Node.js or browsers.
+  pub include_runtime_preamble: bool,
+  /// Optional reload lifecycle target (`"<ns>/<def>"` or `"<def>"` in `init_ns`)
+  /// exported as `reload_$x_` from the generated `index.mjs` entry module.
+  /// When `None`, [`emit_typed_js_to_dir`] automatically wires `reload_$x_` if a
+  /// reload definition (`reload!` or unreferenced reload entry root) is present
+  /// in the lowered program.
+  pub reload_fn: Option<String>,
+}
+
+impl Default for TypedJsEmitOptions {
+  fn default() -> Self {
+    Self {
+      strict_audit: true,
+      include_runtime_preamble: true,
+      reload_fn: None,
+    }
+  }
+}
+
+/// Compile a [`TypedProgram`] into a single self-contained ES Module string
+/// using default strict static-core audit settings.
+pub fn emit_typed_program_to_js(program: &TypedProgram) -> Result<String, Vec<String>> {
+  emit_typed_program_to_js_with_options(program, &TypedJsEmitOptions::default())
+}
+
+/// Compile a [`TypedProgram`] into a single ES Module string with explicit options.
+pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &TypedJsEmitOptions) -> Result<String, Vec<String>> {
+  if options.strict_audit {
+    check_static_core_audit(program)?;
+  }
+  let mut optimized = program.clone();
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
+  let program = &optimized;
+
+  let multi_module = program.modules.len() > 1;
+  let mut ctx = EmitContext::new(program, multi_module, None);
+  let mut body = String::new();
+
+  for (ns, module) in &program.modules {
+    let _ = writeln!(body, "// namespace: {ns}");
+    emit_module_definitions(module, &mut ctx, &mut body);
+  }
+
+  if !ctx.errors.is_empty() {
+    return Err(ctx.errors);
+  }
+
+  let mut out = String::new();
+  if !ctx.js_module_imports.is_empty() {
+    for line in &ctx.js_module_imports {
+      let _ = writeln!(out, "{line}");
+    }
+    out.push('\n');
+  }
+  if options.include_runtime_preamble {
+    out.push_str(RUNTIME_PREAMBLE);
+    out.push('\n');
+  }
+  let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
+  out.push_str(&body);
+  if !ctx.ffi_line_mappings.is_empty() {
+    out.push_str(&crate::emit_js::source_map::source_map_comment(
+      "bundle.mjs",
+      prefix_lines,
+      &ctx.ffi_line_mappings,
+    ));
+  }
+  Ok(out)
+}
+
+struct EmittedJsModule {
+  js_code: String,
+  source_map_json: Option<String>,
+}
+
+/// Compile each namespace in a [`TypedProgram`] into its own ES Module string,
+/// keyed by namespace name in deterministic order.
+pub fn emit_typed_modules_to_js(
+  program: &TypedProgram,
+  options: &TypedJsEmitOptions,
+) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
+  emit_typed_modules_to_js_internal(program, options, None, None, false)
+    .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
+}
+
+fn emit_typed_modules_to_js_internal(
+  program: &TypedProgram,
+  options: &TypedJsEmitOptions,
+  unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
+  reachable_defs: Option<&BTreeSet<(Arc<str>, Arc<str>)>>,
+  shared_runtime: bool,
+) -> Result<BTreeMap<Arc<str>, EmittedJsModule>, Vec<String>> {
+  if options.strict_audit && reachable_defs.is_none() {
+    check_static_core_audit(program)?;
+  }
+
+  let mut results = BTreeMap::new();
+  let mut all_errors = Vec::new();
+  let mut emitted_by_ns: BTreeMap<Arc<str>, HashSet<Arc<str>>> = BTreeMap::new();
+  let mut imports_by_ns = Vec::new();
+
+  for (ns, module) in &program.modules {
+    let mut ctx = EmitContext::new(program, false, Some(ns.clone()));
+    ctx.unreached_wasm_imports = unreached_wasm_imports;
+    ctx.reachable_defs = reachable_defs;
+    let mut body = String::new();
+    let emitted_defs = emit_module_definitions(module, &mut ctx, &mut body);
+    emitted_by_ns.insert(ns.clone(), emitted_defs.clone());
+    imports_by_ns.push((ns.clone(), ctx.external_imports.clone()));
+
+    if !ctx.errors.is_empty() {
+      all_errors.extend(ctx.errors);
+      continue;
+    }
+
+    if ns.as_ref() == CORE_NS && options.include_runtime_preamble {
+      append_filtered_core_shim_exports(&emitted_defs, &mut body);
+    }
+
+    let used_runtime_helpers = if options.include_runtime_preamble && shared_runtime {
+      collect_used_runtime_helpers(&body)
+    } else {
+      Vec::new()
+    };
+
+    let mut out = String::new();
+    let _ = writeln!(out, "// namespace: {ns}");
+    if !used_runtime_helpers.is_empty() {
+      let _ = writeln!(out, "import {{ {} }} from \"./$runtime.mjs\";", used_runtime_helpers.join(", "));
+    }
+    for line in &ctx.js_module_imports {
+      let _ = writeln!(out, "{line}");
+    }
+    for (dep_ns, dep_defs) in &ctx.external_imports {
+      let imports: Vec<String> = dep_defs
+        .iter()
+        .map(|def| {
+          let local_ident = mangle_ident(def);
+          let qualified_ident = mangle_qualified_ident(dep_ns, def);
+          format!("{local_ident} as {qualified_ident}")
+        })
+        .collect();
+      let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
+      let _ = writeln!(out, "import {{ {} }} from {};", imports.join(", "), js_string(&dep_file));
+    }
+    for dep_ns in &ctx.side_effect_imports {
+      if !ctx.external_imports.contains_key(dep_ns) {
+        let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
+        let _ = writeln!(out, "import {};", js_string(&dep_file));
+      }
+    }
+    if !used_runtime_helpers.is_empty()
+      || !ctx.js_module_imports.is_empty()
+      || !ctx.external_imports.is_empty()
+      || !ctx.side_effect_imports.is_empty()
+    {
+      out.push('\n');
+    }
+    if options.include_runtime_preamble && !shared_runtime {
+      out.push_str(RUNTIME_PREAMBLE);
+      out.push('\n');
+    }
+    let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
+    out.push_str(&body);
+    let source_map_json = if !ctx.ffi_line_mappings.is_empty() {
+      let file_name = format!("{}.mjs", mangle_file_stem(ns));
+      let raw_json = crate::emit_js::source_map::source_map_json(&file_name, prefix_lines, &ctx.ffi_line_mappings);
+      let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
+      let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
+      Some(raw_json)
+    } else {
+      None
+    };
+    results.insert(
+      ns.clone(),
+      EmittedJsModule {
+        js_code: out,
+        source_map_json,
+      },
+    );
+  }
+
+  for (ns, ext_imports) in &imports_by_ns {
+    for (dep_ns, dep_defs) in ext_imports {
+      if dep_ns.as_ref() == CORE_NS {
+        continue;
+      }
+      if let Some(dep_emitted) = emitted_by_ns.get(dep_ns) {
+        for dep_def in dep_defs {
+          if !dep_emitted.contains(dep_def) {
+            all_errors.push(format!(
+              "{ns}: imports `{dep_ns}/{dep_def}` which was omitted by JavaScript target validation"
+            ));
+          }
+        }
+      }
+    }
+  }
+
+  if !all_errors.is_empty() {
+    return Err(all_errors);
+  }
+  Ok(results)
+}
+
+struct PreparedTypedJsProgram<'a> {
+  entry_def: &'a TypedDef,
+  reload_target: Option<(&'a str, &'a str, &'a TypedDef)>,
+  pruned_program: TypedProgram,
+  modules: BTreeMap<Arc<str>, EmittedJsModule>,
+}
+
+fn prepare_typed_js_program<'a>(
+  program: &'a TypedProgram,
+  init_ns: &'a str,
+  init_def: &'a str,
+  options: &'a TypedJsEmitOptions,
+) -> Result<PreparedTypedJsProgram<'a>, Vec<String>> {
+  let Some(entry_module) = program.modules.get(init_ns) else {
+    return Err(vec![format!(
+      "typed-ir JS entry namespace `{init_ns}` not found in lowered program"
+    )]);
+  };
+  let Some(entry_def) = entry_module.defs.get(init_def) else {
+    return Err(vec![format!(
+      "typed-ir JS entry definition `{init_ns}/{init_def}` not found in lowered program"
+    )]);
+  };
+
+  let reload_target = resolve_reload_entry(program, init_ns, init_def, options)?;
+  let mut entry_roots: Vec<(&str, &str)> = vec![(init_ns, init_def)];
+  if let Some((r_ns, r_def, _)) = reload_target
+    && (r_ns != init_ns || r_def != init_def)
+  {
+    entry_roots.push((r_ns, r_def));
+  }
+  let reachable_modules = collect_reachable_modules(program, init_ns, reload_target.as_ref().map(|(r_ns, _, _)| *r_ns));
+  let mut pruned_program = TypedProgram {
+    modules: program
+      .modules
+      .iter()
+      .filter(|(ns, _)| reachable_modules.contains(ns.as_ref()))
+      .map(|(k, v)| (k.clone(), v.clone()))
+      .collect(),
+    external_schemas: program.external_schemas.clone(),
+  };
+  if options.strict_audit {
+    validate_reachable_typed_js_target(&pruned_program, &entry_roots)?;
+  }
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut pruned_program);
+  let reachable_defs = collect_reachable_typed_defs(&pruned_program, &entry_roots);
+  let unreached_wasm_imports = collect_unreached_wasm_imports(
+    &pruned_program,
+    init_ns,
+    init_def,
+    reload_target.as_ref().map(|(r_ns, r_def, _)| (*r_ns, *r_def)),
+  );
+  let modules =
+    emit_typed_modules_to_js_internal(&pruned_program, options, Some(&unreached_wasm_imports), Some(&reachable_defs), true)?;
+  Ok(PreparedTypedJsProgram {
+    entry_def,
+    reload_target,
+    pruned_program,
+    modules,
+  })
+}
+
+/// Validate reachable Typed Core JS target rules and dry-run ES Module codegen
+/// from `init_ns/init_def` (plus optional `options.reload_fn`) without creating
+/// directories or writing any files.
+pub fn check_typed_js_emission(
+  program: &TypedProgram,
+  init_ns: &str,
+  init_def: &str,
+  options: &TypedJsEmitOptions,
+) -> Result<(), Vec<String>> {
+  prepare_typed_js_program(program, init_ns, init_def, options).map(|_| ())
+}
+
+/// Emit a [`TypedProgram`] into a shared `./$runtime.mjs`, per-namespace `.mjs`
+/// (and `.mjs.map`) files, a synchronous `index.mjs` lifecycle entry bundle
+/// (exporting `main_$x_` and optional `reload_$x_`), and a `main.mjs` CLI runner
+/// inside `emit_path`, writing only modified files and cleaning up removed
+/// namespace artifacts. Returns the written file paths in deterministic order.
+pub fn emit_typed_js_to_dir(
+  program: &TypedProgram,
+  init_ns: &str,
+  init_def: &str,
+  emit_path: &Path,
+  options: &TypedJsEmitOptions,
+) -> Result<Vec<PathBuf>, Vec<String>> {
+  let PreparedTypedJsProgram {
+    entry_def,
+    reload_target,
+    pruned_program,
+    modules,
+  } = prepare_typed_js_program(program, init_ns, init_def, options)?;
+
+  std::fs::create_dir_all(emit_path).map_err(|e| {
+    vec![format!(
+      "failed to prepare JavaScript output directory {}: {e}",
+      emit_path.display()
+    )]
+  })?;
+
+  let mut planned_writes: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(modules.len() * 2 + 4);
+  let mut active_files: HashSet<PathBuf> = HashSet::with_capacity(modules.len() * 2 + 4);
+
+  if options.include_runtime_preamble {
+    let runtime_path = emit_path.join("$runtime.mjs");
+    planned_writes.push((runtime_path.clone(), shared_runtime_mjs().as_bytes().to_vec()));
+    active_files.insert(runtime_path);
+  }
+
+  for (ns, emitted_mod) in &modules {
+    let stem = mangle_file_stem(ns);
+    let file_path = emit_path.join(format!("{stem}.mjs"));
+    planned_writes.push((file_path.clone(), emitted_mod.js_code.as_bytes().to_vec()));
+    active_files.insert(file_path);
+    if let Some(map_json) = &emitted_mod.source_map_json {
+      let map_path = emit_path.join(format!("{stem}.mjs.map"));
+      planned_writes.push((map_path.clone(), map_json.as_bytes().to_vec()));
+      active_files.insert(map_path);
+    }
+    if stem != ns.as_ref() && !ns.contains(['/', '\\']) && !matches!(ns.as_ref(), "index" | "main" | "$runtime") {
+      let literal_ns_path = emit_path.join(format!("{ns}.mjs"));
+      let reexport_js = format!("// namespace: {ns}\nexport * from {};\n", js_string(&format!("./{stem}.mjs")));
+      planned_writes.push((literal_ns_path.clone(), reexport_js.into_bytes()));
+      active_files.insert(literal_ns_path);
+    }
+  }
+  if !modules.contains_key(CORE_NS) {
+    let core_path = emit_path.join("calcit.core.mjs");
+    let mut core_js = String::from("// namespace: calcit.core\n");
+    if options.include_runtime_preamble {
+      let used_rt = collect_used_runtime_helpers(CORE_SHIM_EXPORTS);
+      if !used_rt.is_empty() {
+        let _ = writeln!(core_js, "import {{ {} }} from \"./$runtime.mjs\";\n", used_rt.join(", "));
+      }
+      core_js.push_str(CORE_SHIM_EXPORTS);
+    } else {
+      core_js.push_str("export {};\n");
+    }
+    planned_writes.push((core_path.clone(), core_js.into_bytes()));
+    active_files.insert(core_path);
+  }
+
+  let entry_stem = mangle_file_stem(init_ns);
+  let mut impl_imports = String::new();
+  for (ns, module) in &pruned_program.modules {
+    if ns.as_ref() == init_ns {
+      continue;
+    }
+    if reload_target.as_ref().is_some_and(|(r_ns, _, _)| *r_ns == ns.as_ref()) {
+      continue;
+    }
+    if module.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))) {
+      let dep_file = format!("./{}.mjs", mangle_file_stem(ns));
+      let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
+    }
+  }
+
+  if entry_stem != "index" {
+    let entry_ident = mangle_ident(init_def);
+    let mut index_imports = String::new();
+    let mut lifecycle_exports = String::new();
+
+    match reload_target {
+      Some((reload_ns, reload_def, _)) if reload_ns == init_ns && reload_def == init_def => {
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return main_$x_(...args);\n}\n");
+      }
+      Some((reload_ns, reload_def, reload_typed_def)) if reload_ns == init_ns => {
+        let reload_ident = mangle_ident(reload_def);
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init, {reload_ident} as __calcit_reload }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        match &reload_typed_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return __calcit_reload(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function reload_$x_() {\n  return __calcit_reload;\n}\n");
+          }
+        }
+      }
+      Some((reload_ns, reload_def, reload_typed_def)) => {
+        let reload_stem = mangle_file_stem(reload_ns);
+        let reload_ident = mangle_ident(reload_def);
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        let _ = writeln!(
+          index_imports,
+          "import {{ {reload_ident} as __calcit_reload }} from {};",
+          js_string(&format!("./{reload_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        match &reload_typed_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return __calcit_reload(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function reload_$x_() {\n  return __calcit_reload;\n}\n");
+          }
+        }
+      }
+      None => {
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+      }
+    }
+
+    let entry_is_async = matches!(&entry_def.kind, TypedDefKind::Function(f) if f.is_async);
+    let direct_invoke_body = if entry_is_async {
+      "  Promise.resolve(main_$x_()).then((__result) => {\n    if (__result !== undefined) {\n      console.log(__result);\n    }\n  });\n"
+    } else {
+      "  const __result = main_$x_();\n  if (__result !== undefined) {\n    console.log(__result);\n  }\n"
+    };
+    let index_js = format!(
+      "// Calcit Typed Core IR — entry bundle for {init_ns}/{init_def}\n\
+       {impl_imports}\
+       {index_imports}\n\
+       {lifecycle_exports}\n\
+       const __isDirectNodeRun = (() => {{\n\
+       \x20\x20const proc = globalThis.process;\n\
+       \x20\x20if (typeof proc !== \"object\" || proc === null || !Array.isArray(proc.argv)) return false;\n\
+       \x20\x20const entryArg = proc.argv[1];\n\
+       \x20\x20if (typeof entryArg !== \"string\" || entryArg.length === 0 || typeof import.meta?.url !== \"string\") return false;\n\
+       \x20\x20try {{\n\
+       \x20\x20\x20\x20let selfPath = decodeURIComponent(new URL(import.meta.url).pathname);\n\
+       \x20\x20\x20\x20if (/^\\/[A-Za-z]:\\//.test(selfPath)) selfPath = selfPath.slice(1);\n\
+       \x20\x20\x20\x20const raw = entryArg.replace(/\\\\/g, \"/\");\n\
+       \x20\x20\x20\x20const base = typeof proc.cwd === \"function\" ? proc.cwd().replace(/\\\\/g, \"/\") : \"\";\n\
+       \x20\x20\x20\x20const joined = raw.startsWith(\"/\") || /^[A-Za-z]:\\//.test(raw) ? raw : `${{base}}/${{raw}}`;\n\
+       \x20\x20\x20\x20const segs = [];\n\
+       \x20\x20\x20\x20for (const part of joined.split(\"/\")) {{\n\
+       \x20\x20\x20\x20\x20\x20if (part === \"\" || part === \".\") continue;\n\
+       \x20\x20\x20\x20\x20\x20if (part === \"..\") segs.pop();\n\
+       \x20\x20\x20\x20\x20\x20else segs.push(part);\n\
+       \x20\x20\x20\x20}}\n\
+       \x20\x20\x20\x20const entryPath = (/^[A-Za-z]:$/.test(segs[0] ?? \"\") ? \"\" : \"/\") + segs.join(\"/\");\n\
+       \x20\x20\x20\x20const stripPrivate = (p) => (p.startsWith(\"/private/\") ? p.slice(\"/private\".length) : p);\n\
+       \x20\x20\x20\x20return stripPrivate(selfPath) === stripPrivate(entryPath);\n\
+       \x20\x20}} catch {{\n\
+       \x20\x20\x20\x20return false;\n\
+       \x20\x20}}\n\
+       }})();\n\
+       if (__isDirectNodeRun) {{\n\
+       {direct_invoke_body}}}\n"
+    );
+    let index_path = emit_path.join("index.mjs");
+    planned_writes.push((index_path.clone(), index_js.into_bytes()));
+    active_files.insert(index_path);
+  }
+
+  if entry_stem != "main" {
+    let entry_is_async = matches!(&entry_def.kind, TypedDefKind::Function(f) if f.is_async);
+    let runner_js = if entry_stem != "index" {
+      let main_call = if entry_is_async { "await main_$x_()" } else { "main_$x_()" };
+      format!(
+        "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+         import {{ main_$x_ }} from \"./index.mjs\";\n\n\
+         const __result = {main_call};\n\
+         if (__result !== undefined) {{\n\
+         \x20\x20console.log(__result);\n\
+         }}\n"
+      )
+    } else {
+      let entry_ident = mangle_ident(init_def);
+      let invoke = match &entry_def.kind {
+        TypedDefKind::Function(f) if f.is_async => "const __result = await __calcit_entry();\n",
+        TypedDefKind::Function(_) => "const __result = __calcit_entry();\n",
+        _ => "const __result = __calcit_entry;\n",
+      };
+      format!(
+        "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+         {impl_imports}\
+         import {{ {entry_ident} as __calcit_entry }} from {};\n\n\
+         {invoke}\
+         if (__result !== undefined) {{\n\
+         \x20\x20console.log(__result);\n\
+         }}\n",
+        js_string(&format!("./{entry_stem}.mjs")),
+      )
+    };
+    let runner_path = emit_path.join("main.mjs");
+    planned_writes.push((runner_path.clone(), runner_js.into_bytes()));
+    active_files.insert(runner_path);
+  }
+
+  for (path, _) in &planned_writes {
+    if path.is_dir() {
+      return Err(vec![format!("failed to write {}: path is a directory", path.display())]);
+    }
+  }
+
+  let mut written = Vec::with_capacity(planned_writes.len());
+  for (path, bytes) in planned_writes {
+    if write_file_if_changed(&path, &bytes).map_err(|e| vec![e])? {
+      written.push(path);
+    }
+  }
+
+  cleanup_stale_namespace_artifacts(emit_path, &active_files);
+
+  Ok(written)
+}
+
+fn write_file_if_changed(path: &Path, content: &[u8]) -> Result<bool, String> {
+  if let Ok(existing) = std::fs::read(path)
+    && existing == content
+  {
+    return Ok(false);
+  }
+  std::fs::write(path, content).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+  Ok(true)
+}
+
+fn file_starts_with_namespace_header(path: &Path) -> bool {
+  let Ok(mut file) = std::fs::File::open(path) else {
+    return false;
+  };
+  let mut prefix = [0_u8; 16];
+  let Ok(read_len) = file.read(&mut prefix) else {
+    return false;
+  };
+  prefix[..read_len].starts_with(b"// namespace: ")
+}
+
+fn is_generated_calcit_source_map(path: &Path) -> bool {
+  std::fs::read_to_string(path).is_ok_and(|s| s.contains("\"calcit://"))
+}
+
+fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<PathBuf>) {
+  let Ok(entries) = std::fs::read_dir(emit_path) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let Ok(file_type) = entry.file_type() else {
+      continue;
+    };
+    if !file_type.is_file() {
+      continue;
+    }
+    let path = entry.path();
+    if active_files.contains(&path) {
+      continue;
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+      continue;
+    };
+    if matches!(
+      file_name,
+      "$runtime.mjs"
+        | "calcit.core.mjs"
+        | "calcit.core.mjs.map"
+        | "index.mjs"
+        | "main.mjs"
+        | "calcit.build-errors.mjs"
+        | "compile-errors.mjs"
+    ) {
+      continue;
+    }
+    if file_name.ends_with(".mjs") {
+      if file_starts_with_namespace_header(&path) {
+        let _ = std::fs::remove_file(&path);
+        let map_path = emit_path.join(format!("{file_name}.map"));
+        if !active_files.contains(&map_path) && map_path.is_file() && is_generated_calcit_source_map(&map_path) {
+          let _ = std::fs::remove_file(&map_path);
+        }
+      }
+    } else if let Some(mjs_name) = file_name.strip_suffix(".map")
+      && mjs_name.ends_with(".mjs")
+    {
+      let mjs_path = emit_path.join(mjs_name);
+      if (!mjs_path.exists() || file_starts_with_namespace_header(&mjs_path)) && is_generated_calcit_source_map(&path) {
+        let _ = std::fs::remove_file(&path);
+      }
+    }
+  }
+}
+
+#[derive(Clone)]
+pub(super) struct RecurTarget {
+  fixed_params: Vec<(String, bool)>,
+  rest_param: Option<String>,
+}
+
+impl RecurTarget {
+  fn contains_ident(&self, ident: &str) -> bool {
+    self.fixed_params.iter().any(|(n, _)| n == ident) || self.rest_param.as_deref() == Some(ident)
+  }
+}
+
+pub(super) struct EmitContext<'a> {
+  program: &'a TypedProgram,
+  multi_module: bool,
+  current_module_only: Option<Arc<str>>,
+  current_ns: Arc<str>,
+  current_owner: String,
+  js_module_imports: BTreeSet<String>,
+  external_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+  side_effect_imports: BTreeSet<Arc<str>>,
+  errors: Vec<String>,
+  tmp_counter: usize,
+  /// Active tail-recursion parameter metadata for the innermost `TypedFn` loop, if any.
+  recur_params: Option<RecurTarget>,
+  /// Lexical bindings currently in scope in enclosing blocks/functions, used to
+  /// avoid JS Temporal Dead Zone errors when `let` shadows an outer name.
+  in_scope: HashSet<String>,
+  /// Per-local `(sym, idx)` JS identifier overrides used when an inner binding
+  /// shadows an active tail-`recur` loop parameter.
+  local_renames: BTreeMap<(Arc<str>, u16), String>,
+  /// Same-module definitions referenced while shadowed by a local binding.
+  self_aliases: BTreeSet<Arc<str>>,
+  /// In directory-bundle mode (`emit_typed_js_to_dir`), unreferenced `WasmImport`
+  /// definitions emit a throwing stub so unrelated host imports in the same
+  /// namespace do not block JS compilation of static-core entrypoints.
+  unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
+  reachable_defs: Option<&'a BTreeSet<(Arc<str>, Arc<str>)>>,
+  ffi_line_mappings: Vec<crate::emit_js::source_map::FfiLineMapping>,
+  tracked_out_bytes: usize,
+  tracked_out_lines: usize,
+}
+
+impl<'a> EmitContext<'a> {
+  fn new(program: &'a TypedProgram, multi_module: bool, current_module_only: Option<Arc<str>>) -> Self {
+    let current_ns = current_module_only.clone().unwrap_or_else(|| Arc::from(""));
+    Self {
+      program,
+      multi_module,
+      current_module_only,
+      current_ns,
+      current_owner: String::new(),
+      js_module_imports: BTreeSet::new(),
+      external_imports: BTreeMap::new(),
+      side_effect_imports: BTreeSet::new(),
+      errors: Vec::new(),
+      tmp_counter: 0,
+      recur_params: None,
+      in_scope: HashSet::new(),
+      local_renames: BTreeMap::new(),
+      self_aliases: BTreeSet::new(),
+      unreached_wasm_imports: None,
+      reachable_defs: None,
+      ffi_line_mappings: Vec::new(),
+      tracked_out_bytes: 0,
+      tracked_out_lines: 0,
+    }
+  }
+
+  fn current_generated_line(&mut self, out: &str) -> usize {
+    if out.len() < self.tracked_out_bytes {
+      self.tracked_out_bytes = 0;
+      self.tracked_out_lines = 0;
+    }
+    if out.len() > self.tracked_out_bytes {
+      let split_crlf = self.tracked_out_bytes > 0
+        && out.as_bytes()[self.tracked_out_bytes - 1] == b'\r'
+        && out.as_bytes()[self.tracked_out_bytes] == b'\n';
+      let delta = &out[self.tracked_out_bytes..];
+      let added = crate::emit_js::source_map::js_line_slices(delta).len() - 1;
+      self.tracked_out_lines += if split_crlf { added.saturating_sub(1) } else { added };
+      self.tracked_out_bytes = out.len();
+    }
+    self.tracked_out_lines
+  }
+
+  fn note_type_owner_module(&mut self, qualified_id: &str) {
+    let Some(current_ns) = &self.current_module_only else {
+      return;
+    };
+    if let Some((dep_ns, _)) = qualified_id.split_once('/')
+      && dep_ns != current_ns.as_ref()
+      && self.program.modules.contains_key(dep_ns)
+    {
+      self.side_effect_imports.insert(Arc::from(dep_ns));
+    }
+  }
+
+  fn resolve_local(&self, sym: &Arc<str>, idx: u16) -> String {
+    if let Some(renamed) = self.local_renames.get(&(sym.clone(), idx)) {
+      renamed.clone()
+    } else {
+      mangle_local_sym(sym)
+    }
+  }
+
+  fn fresh_tmp(&mut self, prefix: &str) -> String {
+    let id = self.tmp_counter;
+    self.tmp_counter += 1;
+    format!("${prefix}_{id}")
+  }
+
+  fn push_error(&mut self, msg: impl Into<String>) {
+    self.errors.push(format!("{}: {}", self.current_owner, msg.into()));
+  }
+
+  fn top_level_ident(&mut self, ns: &Arc<str>, def: &Arc<str>) -> String {
+    if let Some(current_ns) = &self.current_module_only {
+      if current_ns.as_ref() == ns.as_ref() {
+        let ident = mangle_ident(def);
+        if self.in_scope.contains(&ident) {
+          self.self_aliases.insert(def.clone());
+          format!("$self_{ident}")
+        } else {
+          ident
+        }
+      } else if self.program.modules.contains_key(ns.as_ref()) || ns.as_ref() == CORE_NS {
+        self.external_imports.entry(ns.clone()).or_default().insert(def.clone());
+        mangle_qualified_ident(ns, def)
+      } else {
+        self.push_error(format!("unsupported reference `{ns}/{def}` in typed-ir JS codegen"));
+        "undefined".to_owned()
+      }
+    } else if self.multi_module {
+      mangle_qualified_ident(ns, def)
+    } else {
+      mangle_ident(def)
+    }
+  }
+}
