@@ -1824,6 +1824,14 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
       "expected E_LEGACY_NIL_USAGE, got: {err}"
     );
 
+    let aliased_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  let ((f nil->option))\n    f 1";
+    let entries = load_snippet_entries(aliased_bridge);
+    let err = run_check_only(&entries).expect_err("aliased nil->option must fail E_LEGACY_NIL_USAGE");
+    assert!(
+      err.contains(snapshot::LEGACY_NIL_USAGE_ERROR),
+      "expected E_LEGACY_NIL_USAGE for aliased nil->option, got: {err}"
+    );
+
     let host_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)";
     let entries = load_snippet_entries(host_bridge);
     run_check_only(&entries).expect("nil->option inside (:open :host) should remain valid");

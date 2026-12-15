@@ -384,26 +384,27 @@
                 , &unit
               :tags $ #{} :closed-wire :unit
             %{} 'TestEntry (:name |closed-wire-union-option-nil)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :host)
-                  assert= (Result :ok None)
-                    try-decode-map-as
-                      .unwrap $ json:parse |null
-                      , test-edn.main/OptOrString
-                  assert= (Result :ok None)
-                    try-decode-map-as
-                      .unwrap $ edn:parse "|do nil"
-                      , test-edn.main/OptOrString
-                  assert=
-                    Result :ok $ {} (:a None) (:b |ok)
-                      :c $ Some 3
-                    try-decode-map-as
-                      {} (:a nil) (:b |ok)
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :host)
+                    assert= (Result :ok None)
+                      try-decode-map-as
+                        .unwrap $ json:parse |null
+                        , test-edn.main/OptOrString
+                    assert= (Result :ok None)
+                      try-decode-map-as
+                        .unwrap $ edn:parse "|do nil"
+                        , test-edn.main/OptOrString
+                    assert=
+                      Result :ok $ {} (:a None) (:b |ok)
                         :c $ Some 3
-                      Map Tag test-edn.main/OptOrString
-                  assert= true $ .err? $ try-decode-map-as 7 test-edn.main/OptOrString
-                  , &unit
+                      try-decode-map-as
+                        {} (:a nil) (:b |ok)
+                          :c $ Some 3
+                        Map Tag test-edn.main/OptOrString
+                    assert= true $ .err? $ try-decode-map-as 7 test-edn.main/OptOrString
+                    , &unit
+                run!
               :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")

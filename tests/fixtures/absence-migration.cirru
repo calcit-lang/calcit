@@ -207,12 +207,13 @@
               :code $ quote $ assert= true (app.migration/map-nil)
               :tags $ #{} :absence-migration
             %{} 'TestEntry (:name |attached-source)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :host)
-                  assert= true
-                    nil? $ &map:get (&{} :k nil) :k
-                  , &unit
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :host)
+                    assert= true
+                      nil? $ &map:get (&{} :k nil) :k
+                    , &unit
+                run!
               :tags $ #{} :absence-migration
         'map-zero $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn map-zero ()

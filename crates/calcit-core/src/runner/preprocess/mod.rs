@@ -4241,6 +4241,20 @@ fn preprocess_expr_unguarded(
       let symbol_location = location
         .as_ref()
         .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+      if let Calcit::Import(CalcitImport { ns, def, .. }) = &resolved
+        && ns.as_ref() == calcit::CORE_NS
+        && def.as_ref() == "nil->option"
+      {
+        migration_checks::note_legacy_migration_core_call(
+          ns.as_ref(),
+          def.as_ref(),
+          symbol_location
+            .clone()
+            .or_else(|| find_preferred_macro_location(call_stack))
+            .or_else(|| Some(NodeLocation::new(file_ns.into(), info.at_def.to_owned(), Arc::new(vec![])))),
+          file_ns,
+        );
+      }
       static_core::check_resolved_reference(&resolved, &info.at_ns, file_ns, &info.at_def, symbol_location.clone(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         &resolved,
@@ -4306,7 +4320,7 @@ fn preprocess_expr_unguarded(
       }
     }
     Calcit::Nil => {
-      if !is_core_or_replay_ns(file_ns) && should_emit_project_source_lint(file_ns) && !current_function_allows_nil_literal() {
+      if !is_core_or_replay_ns(file_ns) && !current_function_allows_nil_literal() {
         let current_def = current_compiling_def_name(file_ns);
         let location = find_preferred_macro_location(call_stack)
           .or_else(|| Some(NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]))));
@@ -4351,8 +4365,15 @@ fn preprocess_expr_unguarded(
       Ok(expr.to_owned())
     }
     Calcit::Syntax(..) => Ok(expr.to_owned()),
-    Calcit::Import { .. } => {
+    Calcit::Import(CalcitImport { ns, def, .. }) => {
       let current_def = current_compiling_def_name(file_ns);
+      if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "nil->option" {
+        let location = expr
+          .get_location()
+          .or_else(|| find_preferred_macro_location(call_stack))
+          .or_else(|| Some(NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]))));
+        migration_checks::note_legacy_migration_core_call(ns.as_ref(), def.as_ref(), location, file_ns);
+      }
       static_core::check_resolved_reference(expr, file_ns, file_ns, &current_def, expr.get_location(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         expr,

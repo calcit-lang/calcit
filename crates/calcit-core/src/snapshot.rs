@@ -1131,7 +1131,13 @@ fn find_forbidden_nil_in_schema_edn(value: &Edn) -> Option<String> {
     Edn::Quote(code) => find_forbidden_nil_in_type(code).map(render_cirru_inline),
     Edn::List(items) => items.0.iter().find_map(find_forbidden_nil_in_schema_edn),
     Edn::Set(items) => items.0.iter().find_map(find_forbidden_nil_in_schema_edn),
-    Edn::Enum(enum_value) => enum_value.extra.iter().find_map(find_forbidden_nil_in_schema_edn),
+    Edn::Enum(enum_value) => {
+      if enum_value.extra.is_empty() && matches!(enum_value.variant.as_ref(), "Nil" | "nil") {
+        Some(enum_value.variant.to_string())
+      } else {
+        enum_value.extra.iter().find_map(find_forbidden_nil_in_schema_edn)
+      }
+    }
     Edn::Map(map) => map.0.iter().find_map(|(key, val)| {
       if matches!(key, Edn::Tag(tag) if matches!(tag.ref_str(), "features" | "open" | "kind" | "rest" | "guard" | "optional")) {
         None

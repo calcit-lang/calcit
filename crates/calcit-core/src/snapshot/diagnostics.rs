@@ -113,13 +113,18 @@ pub(super) fn legacy_type_syntax_error(owner: &str, path: &str, written: &Cirru,
 /// Reject canonical type forms in code type positions that have a compact
 /// spelling. Value references and partial hints have none and stay accepted.
 pub fn check_code_type_syntax(code: &Cirru, owner: &str, path: &str) -> Result<(), String> {
+  check_code_type_syntax_inner(code, owner, path, true)
+}
+
+fn check_code_type_syntax_inner(code: &Cirru, owner: &str, path: &str, reject_forbidden_nil_types: bool) -> Result<(), String> {
   if let Some(hit) = find_legacy_any_in_code(code) {
     return Err(format!(
       "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias `{}` in `{path}`; write `Dynamic` (or a concrete type / `:generics` type variable) instead.",
       render_cirru_inline(hit)
     ));
   }
-  if !owner_is_bundled_core_ns(owner)
+  if reject_forbidden_nil_types
+    && !owner_is_bundled_core_ns(owner)
     && let Some(hit) = find_forbidden_nil_in_code(code)
   {
     return Err(format!(
@@ -517,7 +522,7 @@ pub(super) fn find_forbidden_nil_in_code(node: &Cirru) -> Option<&Cirru> {
       let type_index = args_index + 1;
       if items.len() > type_index + 1 {
         match items.get(type_index) {
-          Some(type_form @ Cirru::Leaf(leaf)) if leaf.starts_with(['\'', ':']) || leaf.as_ref() == "Nil" => {
+          Some(type_form @ Cirru::Leaf(leaf)) if leaf.starts_with(['\'', ':']) => {
             type_slots.push(type_form);
           }
           Some(type_form @ Cirru::List(inner)) if is_cirru_leaf(inner.first(), "::") => {
@@ -1408,7 +1413,11 @@ pub(super) fn edn_key_text(key: &Edn) -> String {
   }
 }
 
-pub(super) fn check_snapshot_code_type_syntax(files: &HashMap<String, FileInSnapShot>, path: &str) -> Result<(), String> {
+pub(super) fn check_snapshot_code_type_syntax(
+  files: &HashMap<String, FileInSnapShot>,
+  path: &str,
+  reject_forbidden_nil_types: bool,
+) -> Result<(), String> {
   let mut names: Vec<&String> = files.keys().collect();
   names.sort();
   for ns in names {
@@ -1418,12 +1427,17 @@ pub(super) fn check_snapshot_code_type_syntax(files: &HashMap<String, FileInSnap
     for def in defs {
       let entry = &file.defs[def];
       let owner = format!("{ns}/{def}");
-      check_code_type_syntax(&entry.code, &owner, path)?;
+      check_code_type_syntax_inner(&entry.code, &owner, path, reject_forbidden_nil_types)?;
       for example in &entry.examples {
-        check_code_type_syntax(example, &format!("{owner} example"), path)?;
+        check_code_type_syntax_inner(example, &format!("{owner} example"), path, reject_forbidden_nil_types)?;
       }
       for test in &entry.tests {
-        check_code_type_syntax(&test.code, &format!("{owner} test `{}`", test.name), path)?;
+        check_code_type_syntax_inner(
+          &test.code,
+          &format!("{owner} test `{}`", test.name),
+          path,
+          reject_forbidden_nil_types,
+        )?;
       }
     }
   }

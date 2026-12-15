@@ -159,29 +159,31 @@
                 assert= handlers $ :handlers stored
               :tags $ #{} :js-nullish-container
             %{} 'TestEntry (:name |mixed-callback-members)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                  let
-                      callback $ fn (value)
-                        hint-fn $ Fn Number $ -> Unit
-                        , &unit
-                      stored $ NullableEventStore :handlers $ {} (:click callback) (:focus nil)
-                    assert=
-                      {} (:click callback) (:focus nil)
-                      :handlers stored
-                  , &unit
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        callback $ fn (value)
+                          hint-fn $ Fn Number $ -> Unit
+                          , &unit
+                        stored $ NullableEventStore :handlers $ {} (:click callback) (:focus nil)
+                      assert=
+                        {} (:click callback) (:focus nil)
+                        :handlers stored
+                    , &unit
+                run!
               :tags $ #{} :collection-proof
             %{} 'TestEntry (:name |reversed-callback-members)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                  let
-                      stored $ NullableEventStore :handlers $ {} (:focus nil) (:click NullableEvent)
-                    assert=
-                      {} (:focus nil) (:click NullableEvent)
-                      :handlers stored
-                  , &unit
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        stored $ NullableEventStore :handlers $ {} (:focus nil) (:click NullableEvent)
+                      assert=
+                        {} (:focus nil) (:click NullableEvent)
+                        :handlers stored
+                    , &unit
+                run!
               :tags $ #{} :collection-proof
         'NullableLiteralStore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NullableLiteralStore
@@ -192,19 +194,20 @@
           :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |nested-literal-members)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                let
-                    stored $ NullableLiteralStore :items ([] 7 nil) :unique (#{} nil 7) :nested $ {}
-                      :group $ [] $ {} (:present 7) (:absent nil)
-                  assert= ([] 7 nil) (:items stored)
-                  assert= (#{} nil 7) (:unique stored)
-                  assert=
-                    {} $ :group $ []
-                      {} (:present 7) (:absent nil)
-                    :nested stored
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  let
+                      stored $ NullableLiteralStore :items ([] 7 nil) :unique (#{} nil 7) :nested $ {}
+                        :group $ [] $ {} (:present 7) (:absent nil)
+                    assert= ([] 7 nil) (:items stored)
+                    assert= (#{} nil 7) (:unique stored)
+                    assert=
+                      {} $ :group $ []
+                        {} (:present 7) (:absent nil)
+                      :nested stored
+                  , &unit
+              run!
             :tags $ #{} :collection-proof
         'NullableNumberStore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NullableNumberStore
@@ -221,32 +224,34 @@
                 assert= ([] numbers) (:nested stored)
               :tags $ #{} :js-nullish-container
             %{} 'TestEntry (:name |nil-members)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                  let
-                      absent $ {} $ :a nil
-                      stored $ NullableNumberStore :values absent :nested $ [] absent
-                    assert= absent $ :values stored
-                    assert= ([] absent) (:nested stored)
-                  , &unit
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        absent $ {} $ :a nil
+                        stored $ NullableNumberStore :values absent :nested $ [] absent
+                      assert= absent $ :values stored
+                      assert= ([] absent) (:nested stored)
+                    , &unit
+                run!
               :tags $ #{} :js-nullish-container
             %{} 'TestEntry (:name |mixed-literal-members)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                  let
-                      stored $ NullableNumberStore :values
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        stored $ NullableNumberStore :values
+                          {} (:present 7) (:absent nil)
+                          , :nested $ []
+                            {} (:absent nil) (:present 7)
+                      assert=
                         {} (:present 7) (:absent nil)
-                        , :nested $ []
-                          {} (:absent nil) (:present 7)
-                    assert=
-                      {} (:present 7) (:absent nil)
-                      :values stored
-                    assert=
-                      [] $ {} (:absent nil) (:present 7)
-                      :nested stored
-                  , &unit
+                        :values stored
+                      assert=
+                        [] $ {} (:absent nil) (:present 7)
+                        :nested stored
+                    , &unit
+                run!
               :tags $ #{} :collection-proof
         'OptionFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct OptionFields
@@ -458,18 +463,19 @@
           :examples $ []
           :schema $ quote $ Fn (-> NullableNumberStore) (:features :js-ffi)
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                let
-                    stored $ checked-literal-alias
-                  assert=
-                    {} (:present 7) (:absent nil)
-                    :values stored
-                  assert=
-                    [] $ {} (:present 7) (:absent nil)
-                    :nested stored
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  let
+                      stored $ checked-literal-alias
+                    assert=
+                      {} (:present 7) (:absent nil)
+                      :values stored
+                    assert=
+                      [] $ {} (:present 7) (:absent nil)
+                      :nested stored
+                  , &unit
+              run!
             :tags $ #{} :collection-proof
         'collect-unique-proof $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn collect-unique-proof (names)
@@ -621,12 +627,13 @@
             -> $ JsNullish NullableEventHandler
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= NullableEvent $ nullable-callback-choice true
-                assert= nil $ nullable-callback-choice false
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= NullableEvent $ nullable-callback-choice true
+                  assert= nil $ nullable-callback-choice false
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullable-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-choice (present? value) (if present? value nil)
@@ -635,12 +642,13 @@
             -> $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= 7 $ nullable-choice true 7
-                assert= nil $ nullable-choice false 7
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= 7 $ nullable-choice true 7
+                  assert= nil $ nullable-choice false 7
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullable-let-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-let-choice (present? value)
@@ -653,12 +661,13 @@
             -> $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= 7 $ nullable-let-choice true 7
-                assert= nil $ nullable-let-choice false 7
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= 7 $ nullable-let-choice true 7
+                  assert= nil $ nullable-let-choice false 7
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullable-literal-return $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-literal-return (present?)
@@ -671,16 +680,17 @@
             -> $ Map Tag $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert=
-                  {} (:present 7) (:absent nil)
-                  nullable-literal-return true
-                assert=
-                  {} $ :absent nil
-                  nullable-literal-return false
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert=
+                    {} (:present 7) (:absent nil)
+                    nullable-literal-return true
+                  assert=
+                    {} $ :absent nil
+                    nullable-literal-return false
+                  , &unit
+              run!
             :tags $ #{} :collection-proof
         'nullable-match $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-match (selected)
@@ -692,12 +702,13 @@
             -> $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= 7 $ nullable-match $ Some 7
-                assert= nil $ nullable-match None
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= 7 $ nullable-match $ Some 7
+                  assert= nil $ nullable-match None
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullable-raised-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-raised-choice (present? value)
@@ -715,12 +726,13 @@
             -> $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= nil $ nullable-reversed-choice true 7
-                assert= 7 $ nullable-reversed-choice false 7
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= nil $ nullable-reversed-choice true 7
+                  assert= 7 $ nullable-reversed-choice false 7
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullable-shadow-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullable-shadow-choice (present? value)
@@ -734,12 +746,13 @@
             -> $ JsNullish Number
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= 7 $ nullable-shadow-choice true 7
-                assert= nil $ nullable-shadow-choice false 7
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= 7 $ nullable-shadow-choice true 7
+                  assert= nil $ nullable-shadow-choice false 7
+                  , &unit
+              run!
             :tags $ #{} :contextual-proof
         'nullish-literal-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nullish-literal-list () ([] 7 nil)
@@ -748,11 +761,12 @@
             -> $ JsNullish $ List (JsNullish Number)
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
-            :code $ quote $
-              fn ()
-                hint-fn $ Fn (-> Unit) (:features :js-ffi)
-                assert= ([] 7 nil) (nullish-literal-list)
-                , &unit
+            :code $ quote $ let
+                run! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= ([] 7 nil) (nullish-literal-list)
+                  , &unit
+              run!
             :tags $ #{} :collection-proof
         'option-fields-count $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn option-fields-count (fields) (:count fields)
