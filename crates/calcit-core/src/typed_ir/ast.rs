@@ -755,6 +755,126 @@ pub enum TypedExprKind {
   Opaque(Calcit),
 }
 
+impl TypedExpr {
+  /// Visit all direct child [`TypedExpr`] operands of this expression in evaluation order.
+  pub fn for_each_child<'a>(&'a self, mut f: impl FnMut(&'a TypedExpr)) {
+    match &self.kind {
+      TypedExprKind::Literal(_)
+      | TypedExprKind::Local { .. }
+      | TypedExprKind::GlobalRef { .. }
+      | TypedExprKind::TypeValue(_)
+      | TypedExprKind::Opaque(_) => {}
+      TypedExprKind::Let { init, body, .. } => {
+        f(init);
+        for item in body {
+          f(item);
+        }
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        f(cond);
+        f(then_branch);
+        f(else_branch);
+      }
+      TypedExprKind::Do(xs)
+      | TypedExprKind::Recur(xs)
+      | TypedExprKind::CallDirect { args: xs, .. }
+      | TypedExprKind::CallProc { args: xs, .. }
+      | TypedExprKind::ListLiteral { elements: xs, .. }
+      | TypedExprKind::TupleLiteral { elements: xs }
+      | TypedExprKind::SetLiteral { elements: xs, .. }
+      | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+        for x in xs {
+          f(x);
+        }
+      }
+      TypedExprKind::CallDynamic { callee, args } => {
+        f(callee);
+        for arg in args {
+          f(arg);
+        }
+      }
+      TypedExprKind::CallMethod { receiver, args, .. } => {
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      TypedExprKind::TraitCall {
+        trait_ref, receiver, args, ..
+      } => {
+        f(trait_ref);
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      TypedExprKind::StructConstruct { fields, .. } => {
+        for (_, value) in fields {
+          f(value);
+        }
+      }
+      TypedExprKind::StructFieldGet { target, .. }
+      | TypedExprKind::TupleNth { tuple: target, .. }
+      | TypedExprKind::DynBox { value: target, .. }
+      | TypedExprKind::AnyBox { value: target, .. }
+      | TypedExprKind::AnyDowncast { boxed: target, .. } => f(target),
+      TypedExprKind::StructFieldUpdate { target, updates } => {
+        f(target);
+        for update in updates {
+          f(&update.value);
+        }
+      }
+      TypedExprKind::Match { scrutinee, arms, .. } => {
+        f(scrutinee);
+        for arm in arms {
+          f(&arm.body);
+        }
+      }
+      TypedExprKind::MapLiteral { entries, .. } => {
+        for (k, v) in entries {
+          f(k);
+          f(v);
+        }
+      }
+      TypedExprKind::Lambda(func) => {
+        for item in &func.body {
+          f(item);
+        }
+      }
+      TypedExprKind::ResetRef { target, value } => {
+        f(target);
+        f(value);
+      }
+      TypedExprKind::JsHostBoundary(op) => op.for_each_child(f),
+    }
+  }
+}
+
+impl TypedDef {
+  /// Visit all top-level [`TypedExpr`] roots owned by this definition.
+  pub fn for_each_root_expr<'a>(&'a self, mut f: impl FnMut(&'a TypedExpr)) {
+    match &self.kind {
+      TypedDefKind::Function(func) => {
+        for expr in &func.body {
+          f(expr);
+        }
+      }
+      TypedDefKind::GlobalRef { init, .. } => f(init),
+      TypedDefKind::ImplDef(imp) => {
+        for (_, expr) in &imp.methods {
+          f(expr);
+        }
+      }
+      TypedDefKind::Const(expr) => f(expr),
+      TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+    }
+  }
+}
+
 /// Audit summary produced by [`audit_static_core_ir`] and [`audit_typed_js_target_ir`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TypedIrAudit {

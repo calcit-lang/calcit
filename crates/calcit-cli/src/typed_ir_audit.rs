@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use calcit_core::perceus_rc::{PerceusStats, PerceusVerifyError, lower_perceus_program, verify_perceus_program};
 use calcit_core::typed_ir::{
-  TypedDefKind, TypedExportKind, TypedIrAudit, TypedProgram, audit_static_core_ir, audit_typed_js_target_ir, lower_compiled_program,
+  TypedDefKind, TypedExportKind, TypedIrAudit, TypedProgram, audit_static_core_ir, audit_typed_js_target_ir, extract_audit_owner,
+  lower_compiled_program,
 };
 use calcit_core::typed_ir_lint::{CoreLintError, CoreLintErrorKind, CoreLintReport, lint_typed_program, lint_typed_program_for_js};
 use calcit_core::typed_ir_opt::{TypedIrOptStats, optimize_typed_program};
@@ -141,15 +142,6 @@ struct TypedIrReport {
   perceus: PerceusSection,
 }
 
-fn clean_audit_owner(site: &str) -> &str {
-  site
-    .split(" [")
-    .next()
-    .and_then(|head| head.split(" @").next())
-    .and_then(|head| head.split(" ~@").next())
-    .unwrap_or(site)
-}
-
 fn collect_audit_findings(
   dynamic_expressions: &[String],
   opaque_expressions: &[String],
@@ -159,7 +151,7 @@ fn collect_audit_findings(
 ) -> Vec<AuditFindingEntry> {
   let mut unique = BTreeSet::new();
   for site in dynamic_expressions {
-    unique.insert((clean_audit_owner(site).to_owned(), AuditFindingKind::Dynamic));
+    unique.insert((extract_audit_owner(site).to_owned(), AuditFindingKind::Dynamic));
   }
   for owner in opaque_expressions {
     unique.insert((owner.clone(), AuditFindingKind::Opaque));

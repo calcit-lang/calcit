@@ -2734,28 +2734,7 @@ fn validate_typed_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<
   if reachable.is_empty() {
     return Ok(());
   }
-  let mut reachable_modules = BTreeMap::new();
-  for (ns, module) in &typed_program.modules {
-    let mut kept = BTreeMap::new();
-    for (def_name, def) in &module.defs {
-      if reachable.contains(&(ns.clone(), def_name.clone())) {
-        kept.insert(def_name.clone(), def.clone());
-      }
-    }
-    if !kept.is_empty() {
-      reachable_modules.insert(
-        ns.clone(),
-        calcit::typed_ir::TypedModule {
-          namespace: ns.clone(),
-          defs: kept,
-        },
-      );
-    }
-  }
-  let reachable_program = calcit::typed_ir::TypedProgram {
-    modules: reachable_modules,
-    external_schemas: typed_program.external_schemas.clone(),
-  };
+  let reachable_program = calcit::typed_ir::slice_reachable_typed_program(&typed_program, &reachable, false);
   let js_audit = calcit::typed_ir::audit_typed_js_target_ir(&reachable_program);
   if !js_audit.is_clean_static_core()
     || calcit::typed_ir_eval::program_has_dynamic_type_defs(&reachable_program)

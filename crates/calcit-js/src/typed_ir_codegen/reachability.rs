@@ -1,12 +1,12 @@
 //! Reachability analysis, reload entry resolution, unreached WASM import collection, and static-core audit.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use calcit_core::calcit::CORE_NS;
 use calcit_core::typed_ir::{
   TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedLiteral, TypedProgram, TypedTypeValue,
-  audit_typed_js_target_ir,
+  audit_typed_js_program_with_lint,
 };
 
 use super::TypedJsEmitOptions;
@@ -68,21 +68,7 @@ pub(super) fn resolve_reload_entry<'a>(
   let mut referenced: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   for module in program.modules.values() {
     for def in module.defs.values() {
-      match &def.kind {
-        TypedDefKind::Function(f) => {
-          for expr in &f.body {
-            collect_referenced_defs(expr, &mut referenced);
-          }
-        }
-        TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut referenced),
-        TypedDefKind::ImplDef(imp) => {
-          for (_, expr) in &imp.methods {
-            collect_referenced_defs(expr, &mut referenced);
-          }
-        }
-        TypedDefKind::Const(expr) => collect_referenced_defs(expr, &mut referenced),
-        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-      }
+      def.for_each_root_expr(|expr| collect_referenced_defs(expr, &mut referenced));
     }
   }
   let mut unreferenced_roots = Vec::new();
@@ -111,107 +97,8 @@ pub(super) fn collect_referenced_defs(expr: &TypedExpr, out: &mut HashSet<(Arc<s
     TypedExprKind::GlobalRef { ns, def, .. } => {
       out.insert((ns.clone(), def.clone()));
     }
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } => {
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. } => {
       out.insert((callee_ns.clone(), callee_def.clone()));
-      for arg in args {
-        collect_referenced_defs(arg, out);
-      }
-    }
-    TypedExprKind::Let { init, body, .. } => {
-      collect_referenced_defs(init, out);
-      for item in body {
-        collect_referenced_defs(item, out);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_referenced_defs(cond, out);
-      collect_referenced_defs(then_branch, out);
-      collect_referenced_defs(else_branch, out);
-    }
-    TypedExprKind::Do(items) | TypedExprKind::Recur(items) | TypedExprKind::CallProc { args: items, .. } => {
-      for item in items {
-        collect_referenced_defs(item, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_referenced_defs(callee, out);
-      for arg in args {
-        collect_referenced_defs(arg, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_referenced_defs(receiver, out);
-      for arg in args {
-        collect_referenced_defs(arg, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_referenced_defs(trait_ref, out);
-      collect_referenced_defs(receiver, out);
-      for arg in args {
-        collect_referenced_defs(arg, out);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        collect_referenced_defs(v, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. } => collect_referenced_defs(target, out),
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_referenced_defs(target, out);
-      for u in updates {
-        collect_referenced_defs(&u.value, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        collect_referenced_defs(p, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_referenced_defs(scrutinee, out);
-      for arm in arms {
-        collect_referenced_defs(&arm.body, out);
-      }
-    }
-    TypedExprKind::ListLiteral { elements, .. }
-    | TypedExprKind::TupleLiteral { elements }
-    | TypedExprKind::SetLiteral { elements, .. } => {
-      for el in elements {
-        collect_referenced_defs(el, out);
-      }
-    }
-    TypedExprKind::TupleNth { tuple, .. } => collect_referenced_defs(tuple, out),
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_referenced_defs(k, out);
-        collect_referenced_defs(v, out);
-      }
-    }
-    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => collect_referenced_defs(value, out),
-    TypedExprKind::AnyDowncast { boxed, .. } => collect_referenced_defs(boxed, out),
-    TypedExprKind::Lambda(f) => {
-      for item in &f.body {
-        collect_referenced_defs(item, out);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_referenced_defs(target, out);
-      collect_referenced_defs(value, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|child| collect_referenced_defs(child, out));
     }
     TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)) => {
       for v in imp.values.iter() {
@@ -220,8 +107,9 @@ pub(super) fn collect_referenced_defs(expr: &TypedExpr, out: &mut HashSet<(Arc<s
         }
       }
     }
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+    _ => {}
   }
+  expr.for_each_child(|child| collect_referenced_defs(child, out));
 }
 
 pub(super) fn collect_reachable_modules(program: &TypedProgram, init_ns: &str, reload_ns: Option<&str>) -> HashSet<String> {
@@ -257,29 +145,10 @@ pub(super) fn collect_reachable_modules(program: &TypedProgram, init_ns: &str, r
       }
       let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
       for def in module.defs.values() {
-        match &def.kind {
-          TypedDefKind::Function(f) => {
-            for expr in &f.body {
-              collect_referenced_defs(expr, &mut refs);
-              collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
-            }
-          }
-          TypedDefKind::GlobalRef { init, .. } => {
-            collect_referenced_defs(init, &mut refs);
-            collect_type_owner_namespaces_in_expr(init, program, &mut queue);
-          }
-          TypedDefKind::ImplDef(imp) => {
-            for (_, expr) in &imp.methods {
-              collect_referenced_defs(expr, &mut refs);
-              collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
-            }
-          }
-          TypedDefKind::Const(expr) => {
-            collect_referenced_defs(expr, &mut refs);
-            collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
-          }
-          TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-        }
+        def.for_each_root_expr(|expr| {
+          collect_referenced_defs(expr, &mut refs);
+          collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
+        });
       }
       for (dep_ns, _) in refs {
         if program.modules.contains_key(dep_ns.as_ref()) && !reachable.contains(dep_ns.as_ref()) {
@@ -327,60 +196,10 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
     }
   };
   match &expr.kind {
-    TypedExprKind::StructConstruct {
-      struct_def: Some(s),
-      fields,
-    } => {
-      push_id(&struct_id(s, None, None));
-      for (_, v) in fields {
-        collect_type_owner_namespaces_in_expr(v, program, queue);
-      }
-    }
-    TypedExprKind::EnumConstruct {
-      enum_def: Some(e),
-      payloads,
-      ..
-    } => {
-      push_id(&enum_id(e, None, None));
-      for p in payloads {
-        collect_type_owner_namespaces_in_expr(p, program, queue);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_def,
-      trait_ref,
-      receiver,
-      args,
-      ..
-    } => {
-      if let Some(t) = trait_def {
-        push_id(&trait_id(t, "", t.name.ref_str()));
-      }
-      collect_type_owner_namespaces_in_expr(trait_ref, program, queue);
-      collect_type_owner_namespaces_in_expr(receiver, program, queue);
-      for a in args {
-        collect_type_owner_namespaces_in_expr(a, program, queue);
-      }
-    }
-    TypedExprKind::DynBox { value, trait_def } => {
-      push_id(&trait_id(trait_def, "", trait_def.name.ref_str()));
-      collect_type_owner_namespaces_in_expr(value, program, queue);
-    }
-    TypedExprKind::Let { init, body, .. } => {
-      collect_type_owner_namespaces_in_expr(init, program, queue);
-      for b in body {
-        collect_type_owner_namespaces_in_expr(b, program, queue);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_type_owner_namespaces_in_expr(cond, program, queue);
-      collect_type_owner_namespaces_in_expr(then_branch, program, queue);
-      collect_type_owner_namespaces_in_expr(else_branch, program, queue);
-    }
+    TypedExprKind::StructConstruct { struct_def: Some(s), .. } => push_id(&struct_id(s, None, None)),
+    TypedExprKind::EnumConstruct { enum_def: Some(e), .. } => push_id(&enum_id(e, None, None)),
+    TypedExprKind::TraitCall { trait_def: Some(t), .. } => push_id(&trait_id(t, "", t.name.ref_str())),
+    TypedExprKind::DynBox { trait_def, .. } => push_id(&trait_id(trait_def, "", trait_def.name.ref_str())),
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
@@ -400,79 +219,6 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
           push_id(&id);
         }
       }
-      for x in args {
-        collect_type_owner_namespaces_in_expr(x, program, queue);
-      }
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_type_owner_namespaces_in_expr(x, program, queue);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_type_owner_namespaces_in_expr(callee, program, queue);
-      for a in args {
-        collect_type_owner_namespaces_in_expr(a, program, queue);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_type_owner_namespaces_in_expr(receiver, program, queue);
-      for a in args {
-        collect_type_owner_namespaces_in_expr(a, program, queue);
-      }
-    }
-    TypedExprKind::StructConstruct { struct_def: None, fields } => {
-      for (_, v) in fields {
-        collect_type_owner_namespaces_in_expr(v, program, queue);
-      }
-    }
-    TypedExprKind::EnumConstruct {
-      enum_def: None, payloads, ..
-    } => {
-      for p in payloads {
-        collect_type_owner_namespaces_in_expr(p, program, queue);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      collect_type_owner_namespaces_in_expr(target, program, queue);
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_type_owner_namespaces_in_expr(target, program, queue);
-      for u in updates {
-        collect_type_owner_namespaces_in_expr(&u.value, program, queue);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_type_owner_namespaces_in_expr(scrutinee, program, queue);
-      for arm in arms {
-        collect_type_owner_namespaces_in_expr(&arm.body, program, queue);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_type_owner_namespaces_in_expr(k, program, queue);
-        collect_type_owner_namespaces_in_expr(v, program, queue);
-      }
-    }
-    TypedExprKind::Lambda(f) => {
-      for item in &f.body {
-        collect_type_owner_namespaces_in_expr(item, program, queue);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_type_owner_namespaces_in_expr(target, program, queue);
-      collect_type_owner_namespaces_in_expr(value, program, queue);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|child| collect_type_owner_namespaces_in_expr(child, program, queue));
     }
     TypedExprKind::TypeValue(tv) => match tv {
       TypedTypeValue::StructDef(s) => push_id(&struct_id(s, None, None)),
@@ -489,8 +235,9 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
         }
       }
     },
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::Opaque(_) => {}
+    _ => {}
   }
+  expr.for_each_child(|child| collect_type_owner_namespaces_in_expr(child, program, queue));
 }
 
 pub(super) fn extract_shape_json_nominal_ids(shape_json: &str) -> Vec<String> {
@@ -538,21 +285,7 @@ pub(super) fn collect_unreached_wasm_imports(
       continue;
     };
     let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
-    match &def.kind {
-      TypedDefKind::Function(f) => {
-        for expr in &f.body {
-          collect_referenced_defs(expr, &mut refs);
-        }
-      }
-      TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut refs),
-      TypedDefKind::ImplDef(imp) => {
-        for (_, expr) in &imp.methods {
-          collect_referenced_defs(expr, &mut refs);
-        }
-      }
-      TypedDefKind::Const(expr) => collect_referenced_defs(expr, &mut refs),
-      TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-    }
+    def.for_each_root_expr(|expr| collect_referenced_defs(expr, &mut refs));
     for pair in refs {
       if !reachable_defs.contains(&pair) {
         queue.push(pair);
@@ -574,39 +307,6 @@ pub(super) fn collect_unreached_wasm_imports(
   unreached
 }
 
-pub(super) fn extract_audit_owner(entry: &str) -> &str {
-  entry
-    .split(" [")
-    .next()
-    .and_then(|head| head.split(" @").next())
-    .and_then(|head| head.split(" ~@").next())
-    .unwrap_or(entry)
-}
-
 pub(super) fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
-  let audit = audit_typed_js_target_ir(program);
-  let mut errors = Vec::new();
-  let mut dynamic_audit_owners = BTreeSet::new();
-  for site in audit.dynamic_expressions {
-    dynamic_audit_owners.insert(extract_audit_owner(&site).to_owned());
-    errors.push(format!("{site}: static-core audit rejected expression with Dynamic type"));
-  }
-  for site in audit.opaque_expressions {
-    errors.push(format!("{site}: static-core audit rejected Opaque expression"));
-  }
-  for site in audit.js_host_boundary_expressions {
-    errors.push(format!(
-      "{site}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
-    ));
-  }
-  let (_, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(program);
-  for err in lint_errors {
-    if err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
-      && dynamic_audit_owners.contains(calcit_core::typed_ir_lint::normalize_core_lint_owner(&err.owner))
-    {
-      continue;
-    }
-    errors.push(err.to_string());
-  }
-  if errors.is_empty() { Ok(()) } else { Err(errors) }
+  audit_typed_js_program_with_lint(program)
 }

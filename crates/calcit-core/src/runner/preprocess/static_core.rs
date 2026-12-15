@@ -13,6 +13,7 @@
 //!    unproven `Dynamic`, or runtime reflection.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -235,25 +236,203 @@ fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
   }
 }
 
-fn classify_trait_boundary(
+enum TypeBoundaryHit<'a> {
+  OpenFamily(&'static str),
+  Dynamic,
+  Nil,
+  DynFn,
+  AnyStructCustom,
+  JsObject,
+  NullableInferred,
+  NullableJsHost,
+  FfiResource,
+  JsFfiFeature,
+  OpenReason(crate::calcit::FnOpenReason),
+  HostBoundaryType { name: &'a str, layer: ApiLayer },
+  ExternalObjectTrait(String),
+  HostBoundaryTrait { label: String, layer: ApiLayer },
+  WeakTypeRefToken,
+}
+
+fn scan_trait_boundary<T>(
   trait_def: &crate::calcit::CalcitTrait,
   visited: &mut HashSet<Arc<str>>,
-  include_dynamic: bool,
-) -> Option<ApiLayer> {
+  on_hit: &mut impl FnMut(TypeBoundaryHit<'_>) -> ControlFlow<T>,
+) -> ControlFlow<T> {
   if trait_is_external_object(trait_def) {
-    return Some(ApiLayer::JsFfiBoundary);
+    on_hit(TypeBoundaryHit::ExternalObjectTrait(trait_def.origin_label()))?;
+    return ControlFlow::Continue(());
   }
   if let Some(def_ref) = trait_def.definition_ref.as_deref() {
     if let Some(layer) = classify_type_ref_name(def_ref) {
-      return Some(layer);
+      on_hit(TypeBoundaryHit::HostBoundaryTrait {
+        label: def_ref.to_owned(),
+        layer,
+      })?;
+      return ControlFlow::Continue(());
     }
     if !visited.insert(Arc::from(def_ref)) {
-      return None;
+      return ControlFlow::Continue(());
     }
   }
-  trait_def.method_types.iter().fold(None, |acc, method_ty| {
-    merge_layer(acc, classify_schema_boundary(method_ty.as_ref(), visited, include_dynamic))
-  })
+  for method_ty in trait_def.method_types.iter() {
+    scan_type_boundary(method_ty.as_ref(), visited, on_hit)?;
+  }
+  ControlFlow::Continue(())
+}
+
+fn scan_type_boundary<T>(
+  annotation: &CalcitTypeAnnotation,
+  visited: &mut HashSet<Arc<str>>,
+  on_hit: &mut impl FnMut(TypeBoundaryHit<'_>) -> ControlFlow<T>,
+) -> ControlFlow<T> {
+  if let Some(family) = annotation.open_family_name() {
+    on_hit(TypeBoundaryHit::OpenFamily(family))?;
+  }
+  match annotation {
+    CalcitTypeAnnotation::JsObject => on_hit(TypeBoundaryHit::JsObject),
+    CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => on_hit(TypeBoundaryHit::NullableJsHost),
+    CalcitTypeAnnotation::FfiResource => on_hit(TypeBoundaryHit::FfiResource),
+    CalcitTypeAnnotation::Dynamic => on_hit(TypeBoundaryHit::Dynamic),
+    CalcitTypeAnnotation::Nil => on_hit(TypeBoundaryHit::Nil),
+    CalcitTypeAnnotation::DynFn => on_hit(TypeBoundaryHit::DynFn),
+    CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
+      on_hit(TypeBoundaryHit::AnyStructCustom)
+    }
+    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
+      on_hit(TypeBoundaryHit::NullableInferred)?;
+      scan_type_boundary(inner.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
+      scan_trait_boundary(trait_def.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::TraitSet(traits) => {
+      for trait_def in traits.iter() {
+        scan_trait_boundary(trait_def.as_ref(), visited, on_hit)?;
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::Fn(signature) => {
+      if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi") {
+        on_hit(TypeBoundaryHit::JsFfiFeature)?;
+      }
+      if let Some(reason) = signature.open_reason.0 {
+        on_hit(TypeBoundaryHit::OpenReason(reason))?;
+      }
+      for arg in signature.arg_types.iter() {
+        scan_type_boundary(arg.as_ref(), visited, on_hit)?;
+      }
+      if let Some(rest) = signature.rest_type.as_deref() {
+        scan_type_boundary(rest, visited, on_hit)?;
+      }
+      scan_type_boundary(signature.return_type.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::Ref(inner, open_reason) => {
+      if let Some(reason) = open_reason.0 {
+        on_hit(TypeBoundaryHit::OpenReason(reason))?;
+      }
+      scan_type_boundary(inner.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
+      scan_type_boundary(inner.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::Map(k, v) => {
+      scan_type_boundary(k.as_ref(), visited, on_hit)?;
+      scan_type_boundary(v.as_ref(), visited, on_hit)
+    }
+    CalcitTypeAnnotation::Tuple(args) => {
+      for arg in args.iter() {
+        scan_type_boundary(arg.as_ref(), visited, on_hit)?;
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::Struct(struct_def, args) => {
+      if let Some(def_ref) = struct_def.definition_ref.as_deref()
+        && let Some(layer) = classify_type_ref_name(def_ref)
+      {
+        return on_hit(TypeBoundaryHit::HostBoundaryType { name: def_ref, layer });
+      }
+      for arg in args.iter() {
+        scan_type_boundary(arg.as_ref(), visited, on_hit)?;
+      }
+      for field in struct_def.field_types.iter() {
+        scan_type_boundary(field.as_ref(), visited, on_hit)?;
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => {
+      if let Some(def_ref) = struct_def.definition_ref.as_deref()
+        && let Some(layer) = classify_type_ref_name(def_ref)
+      {
+        return on_hit(TypeBoundaryHit::HostBoundaryType { name: def_ref, layer });
+      }
+      for field in struct_def.field_types.iter() {
+        scan_type_boundary(field.as_ref(), visited, on_hit)?;
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::Enum(enum_def, args) => {
+      for arg in args.iter() {
+        scan_type_boundary(arg.as_ref(), visited, on_hit)?;
+      }
+      for variant in enum_def.variants().iter() {
+        for payload in variant.payload_types().iter() {
+          scan_type_boundary(payload.as_ref(), visited, on_hit)?;
+        }
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => {
+      for variant in enum_def.variants().iter() {
+        for payload in variant.payload_types().iter() {
+          scan_type_boundary(payload.as_ref(), visited, on_hit)?;
+        }
+      }
+      ControlFlow::Continue(())
+    }
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      if let Some(layer) = classify_type_ref_name(name.as_ref()) {
+        return on_hit(TypeBoundaryHit::HostBoundaryType {
+          name: name.as_ref(),
+          layer,
+        });
+      }
+      if is_weak_type_token(name.as_ref()) {
+        on_hit(TypeBoundaryHit::WeakTypeRefToken)?;
+      }
+      for arg in args.iter() {
+        scan_type_boundary(arg.as_ref(), visited, on_hit)?;
+      }
+      if !visited.insert(name.clone()) {
+        return ControlFlow::Continue(());
+      }
+      if let Some(struct_def) = annotation.resolve_to_struct() {
+        for field in struct_def.field_types.iter() {
+          scan_type_boundary(field.as_ref(), visited, on_hit)?;
+        }
+      } else if let Some(enum_def) = annotation.resolve_to_enum() {
+        for variant in enum_def.variants().iter() {
+          for payload in variant.payload_types().iter() {
+            scan_type_boundary(payload.as_ref(), visited, on_hit)?;
+          }
+        }
+      } else if let Some(union_def) = annotation.resolve_to_union() {
+        if let Ok(members) = union_def.checked_members() {
+          for member in members {
+            scan_type_boundary(&member.annotation, visited, on_hit)?;
+          }
+        } else {
+          for member in union_def.members().iter() {
+            scan_type_boundary(member.as_ref(), visited, on_hit)?;
+          }
+        }
+      } else if let Some((trait_def, _)) = annotation.resolve_to_source_trait_with_ref() {
+        scan_trait_boundary(trait_def.as_ref(), visited, on_hit)?;
+      }
+      ControlFlow::Continue(())
+    }
+    _ => ControlFlow::Continue(()),
+  }
 }
 
 fn classify_schema_boundary(
@@ -261,147 +440,36 @@ fn classify_schema_boundary(
   visited: &mut HashSet<Arc<str>>,
   include_dynamic: bool,
 ) -> Option<ApiLayer> {
-  match annotation {
-    CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => Some(ApiLayer::JsFfiBoundary),
-    CalcitTypeAnnotation::FfiResource => Some(ApiLayer::NativeFfiBoundary),
-    CalcitTypeAnnotation::Dynamic
-    | CalcitTypeAnnotation::DynFn
-    | CalcitTypeAnnotation::Nil
-    | CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)
-      if include_dynamic =>
-    {
-      Some(ApiLayer::DynamicBoundary)
-    }
-    _ if include_dynamic && annotation.open_family_name().is_some() => Some(ApiLayer::DynamicBoundary),
-    CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
-      classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic)
-    }
-    CalcitTypeAnnotation::Fn(signature) => {
-      if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi") {
-        return Some(ApiLayer::JsFfiBoundary);
-      }
-      let mut layer = if include_dynamic && signature.open_reason.0.is_some() {
-        Some(ApiLayer::DynamicBoundary)
-      } else {
-        None
-      };
-      for arg in signature.arg_types.iter() {
-        layer = merge_layer(layer, classify_schema_boundary(arg.as_ref(), visited, include_dynamic));
-      }
-      if let Some(rest) = signature.rest_type.as_deref() {
-        layer = merge_layer(layer, classify_schema_boundary(rest, visited, include_dynamic));
-      }
-      merge_layer(
-        layer,
-        classify_schema_boundary(signature.return_type.as_ref(), visited, include_dynamic),
-      )
-    }
-    CalcitTypeAnnotation::Ref(inner, open_reason) => {
-      let own = if include_dynamic && open_reason.0.is_some() {
-        Some(ApiLayer::DynamicBoundary)
-      } else {
-        None
-      };
-      merge_layer(own, classify_schema_boundary(inner.as_ref(), visited, include_dynamic))
-    }
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner) => classify_schema_boundary(inner.as_ref(), visited, include_dynamic),
-    CalcitTypeAnnotation::Map(k, v) => merge_layer(
-      classify_schema_boundary(k.as_ref(), visited, include_dynamic),
-      classify_schema_boundary(v.as_ref(), visited, include_dynamic),
-    ),
-    CalcitTypeAnnotation::Tuple(args) => args.iter().fold(None, |acc, arg| {
-      merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
-    }),
-    CalcitTypeAnnotation::Struct(struct_def, args) => {
-      if let Some(def_ref) = struct_def.definition_ref.as_deref()
-        && let Some(layer) = classify_type_ref_name(def_ref)
+  let mut best: Option<ApiLayer> = None;
+  let _ = scan_type_boundary(annotation, visited, &mut |hit| {
+    let layer = match hit {
+      TypeBoundaryHit::JsObject
+      | TypeBoundaryHit::NullableJsHost
+      | TypeBoundaryHit::JsFfiFeature
+      | TypeBoundaryHit::ExternalObjectTrait(_) => Some(ApiLayer::JsFfiBoundary),
+      TypeBoundaryHit::FfiResource => Some(ApiLayer::NativeFfiBoundary),
+      TypeBoundaryHit::HostBoundaryType { layer, .. } | TypeBoundaryHit::HostBoundaryTrait { layer, .. } => Some(layer),
+      TypeBoundaryHit::OpenFamily(_)
+      | TypeBoundaryHit::Dynamic
+      | TypeBoundaryHit::Nil
+      | TypeBoundaryHit::DynFn
+      | TypeBoundaryHit::NullableInferred
+      | TypeBoundaryHit::OpenReason(_)
+      | TypeBoundaryHit::WeakTypeRefToken
+        if include_dynamic =>
       {
-        return Some(layer);
-      }
-      let arg_layer = args.iter().fold(None, |acc, arg| {
-        merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
-      });
-      struct_def.field_types.iter().fold(arg_layer, |acc, field| {
-        merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
-      })
-    }
-    CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => {
-      if let Some(def_ref) = struct_def.definition_ref.as_deref()
-        && let Some(layer) = classify_type_ref_name(def_ref)
-      {
-        return Some(layer);
-      }
-      struct_def.field_types.iter().fold(None, |acc, field| {
-        merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
-      })
-    }
-    CalcitTypeAnnotation::Enum(enum_def, args) => {
-      let arg_layer = args.iter().fold(None, |acc, arg| {
-        merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
-      });
-      enum_def.variants().iter().fold(arg_layer, |acc, variant| {
-        variant.payload_types().iter().fold(acc, |acc, payload| {
-          merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
-        })
-      })
-    }
-    CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => {
-      enum_def.variants().iter().fold(None, |acc, variant| {
-        variant.payload_types().iter().fold(acc, |acc, payload| {
-          merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
-        })
-      })
-    }
-    CalcitTypeAnnotation::TypeRef(name, args) => {
-      if let Some(layer) = classify_type_ref_name(name.as_ref()) {
-        return Some(layer);
-      }
-      let mut layer = if include_dynamic && is_weak_type_token(name.as_ref()) {
         Some(ApiLayer::DynamicBoundary)
-      } else {
-        None
-      };
-      for arg in args.iter() {
-        layer = merge_layer(layer, classify_schema_boundary(arg.as_ref(), visited, include_dynamic));
       }
-      if !visited.insert(name.clone()) {
-        return layer;
-      }
-      if let Some(struct_def) = annotation.resolve_to_struct() {
-        return struct_def.field_types.iter().fold(layer, |acc, field| {
-          merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
-        });
-      }
-      if let Some(enum_def) = annotation.resolve_to_enum() {
-        return enum_def.variants().iter().fold(layer, |acc, variant| {
-          variant.payload_types().iter().fold(acc, |acc, payload| {
-            merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
-          })
-        });
-      }
-      if let Some(union_def) = annotation.resolve_to_union() {
-        if let Ok(members) = union_def.checked_members() {
-          return members.iter().fold(layer, |acc, member| {
-            merge_layer(acc, classify_schema_boundary(&member.annotation, visited, include_dynamic))
-          });
-        }
-        return union_def.members().iter().fold(layer, |acc, member| {
-          merge_layer(acc, classify_schema_boundary(member.as_ref(), visited, include_dynamic))
-        });
-      }
-      if let Some((trait_def, _)) = annotation.resolve_to_source_trait_with_ref() {
-        return merge_layer(layer, classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic));
-      }
-      layer
+      _ => None,
+    };
+    best = merge_layer(best, layer);
+    if best.is_some_and(|l| layer_priority(l) == 4) {
+      ControlFlow::Break(())
+    } else {
+      ControlFlow::Continue(())
     }
-    CalcitTypeAnnotation::TraitSet(traits) => traits.iter().fold(None, |acc, trait_def| {
-      merge_layer(acc, classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic))
-    }),
-    _ => None,
-  }
+  });
+  best
 }
 
 fn is_js_postfix_method_token(token: &str) -> bool {
@@ -445,6 +513,23 @@ fn collect_pattern_bindings<'a>(pattern: &'a Cirru, bound: &mut HashSet<&'a str>
         collect_pattern_bindings(item, bound);
       }
     }
+  }
+}
+
+fn classify_let_binding_pair<'a>(namespace: &str, binding: &'a Cirru, bound: &mut HashSet<&'a str>) -> Option<ApiLayer> {
+  if let Cirru::List(pair) = binding
+    && pair.len() >= 2
+    && let Cirru::Leaf(name) = &pair[0]
+  {
+    let layer = pair[1..].iter().fold(None, |acc, rhs| {
+      merge_layer(acc, classify_source_cirru_boundary(namespace, rhs, false, bound))
+    });
+    if !name.starts_with(['|', '"', ':']) {
+      bound.insert(name.as_ref());
+    }
+    layer
+  } else {
+    classify_source_cirru_boundary(namespace, binding, false, bound)
   }
 }
 
@@ -565,59 +650,25 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
         });
         return merge_layer(Some(ApiLayer::DynamicBoundary), inner);
       }
-      if !quoted && matches!(head, Some("defn" | "defmacro")) && items.len() >= 3 {
-        let mut inner_bound = bound.clone();
-        collect_param_bindings(&items[2], &mut inner_bound);
-        return items[3..].iter().fold(None, |acc, item| {
-          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
-        });
-      }
-      if !quoted && head == Some("fn") && items.len() >= 2 {
-        let mut inner_bound = bound.clone();
-        collect_param_bindings(&items[1], &mut inner_bound);
-        return items[2..].iter().fold(None, |acc, item| {
-          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
-        });
-      }
-      if !quoted && matches!(head, Some("let" | "let*")) && items.len() >= 2 {
-        let mut inner_bound = bound.clone();
-        let mut layer = None;
-        if let Cirru::List(bindings) = &items[1] {
-          for binding in bindings {
-            if let Cirru::List(pair) = binding
-              && pair.len() >= 2
-              && let Cirru::Leaf(name) = &pair[0]
-            {
-              for rhs in &pair[1..] {
-                layer = merge_layer(layer, classify_source_cirru_boundary(namespace, rhs, false, &inner_bound));
-              }
-              if !name.starts_with(['|', '"', ':']) {
-                inner_bound.insert(name.as_ref());
-              }
-            } else {
-              layer = merge_layer(layer, classify_source_cirru_boundary(namespace, binding, false, &inner_bound));
-            }
-          }
+      if !quoted && matches!(head, Some("defn" | "defmacro" | "fn")) {
+        let param_idx = if head == Some("fn") { 1 } else { 2 };
+        if items.len() > param_idx {
+          let mut inner_bound = bound.clone();
+          collect_param_bindings(&items[param_idx], &mut inner_bound);
+          return items[param_idx + 1..].iter().fold(None, |acc, item| {
+            merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
+          });
         }
-        return items[2..].iter().fold(layer, |acc, item| {
-          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
-        });
       }
-      if !quoted && head == Some("&let") && items.len() >= 2 {
+      if !quoted && matches!(head, Some("let" | "let*" | "&let")) && items.len() >= 2 {
         let mut inner_bound = bound.clone();
         let mut layer = None;
-        if let Cirru::List(pair) = &items[1]
-          && pair.len() >= 2
-          && let Cirru::Leaf(name) = &pair[0]
-        {
-          for rhs in &pair[1..] {
-            layer = merge_layer(layer, classify_source_cirru_boundary(namespace, rhs, false, &inner_bound));
+        if head == Some("&let") {
+          layer = merge_layer(layer, classify_let_binding_pair(namespace, &items[1], &mut inner_bound));
+        } else if let Cirru::List(bindings) = &items[1] {
+          for binding in bindings {
+            layer = merge_layer(layer, classify_let_binding_pair(namespace, binding, &mut inner_bound));
           }
-          if !name.starts_with(['|', '"', ':']) {
-            inner_bound.insert(name.as_ref());
-          }
-        } else {
-          layer = merge_layer(layer, classify_source_cirru_boundary(namespace, &items[1], false, &inner_bound));
         }
         return items[2..].iter().fold(layer, |acc, item| {
           merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
@@ -885,6 +936,58 @@ fn is_forbidden_core_import(import: &CalcitImport) -> bool {
       ))
 }
 
+fn forbidden_static_core_value_message(expr: &Calcit, file_ns: &str, def_name: &str, post_lowering: bool) -> Option<String> {
+  match expr {
+    Calcit::RawCode(RawCodeType::Js, name) => Some(format!(
+      "raw JavaScript global `js/{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"
+    )),
+    Calcit::Registered(name)
+      if matches!(
+        name.as_ref(),
+        "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
+      ) =>
+    {
+      Some(format!(
+        "native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"
+      ))
+    }
+    Calcit::Proc(proc) => {
+      let reason = if post_lowering {
+        is_forbidden_post_lowering_proc(proc)
+      } else {
+        is_forbidden_proc(proc)
+      };
+      reason.map(|reason| format!("`{proc}` is a {reason} and is not allowed in Static Core `{file_ns}/{def_name}`"))
+    }
+    Calcit::Struct(struct_def) => struct_def
+      .struct_ref
+      .definition_ref
+      .as_deref()
+      .and_then(classify_type_ref_name)
+      .map(|layer| {
+        let label = if post_lowering {
+          struct_def.name().ref_str()
+        } else {
+          struct_def
+            .struct_ref
+            .definition_ref
+            .as_deref()
+            .unwrap_or_else(|| struct_def.name().ref_str())
+        };
+        format!(
+          "host boundary struct `{label}` ({}) is not allowed in Static Core `{file_ns}/{def_name}`",
+          layer.as_str()
+        )
+      }),
+    Calcit::Import(import) if is_js_backed_import(import) => Some(format!(
+      "JS-backed import `{}/{}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`",
+      import.ns, import.def
+    )),
+    Calcit::Import(import) if is_forbidden_core_import(import) => Some(forbidden_core_import_message(import, file_ns, def_name)),
+    _ => None,
+  }
+}
+
 /// Reject forbidden JS, Native, or runtime reflection symbol references during `--static-core` preprocessing.
 pub(super) fn check_resolved_reference(
   resolved: &Calcit,
@@ -902,55 +1005,10 @@ pub(super) fn check_resolved_reference(
   if origin_ns == calcit::CORE_NS {
     return Ok(());
   }
-  match resolved {
-    Calcit::RawCode(RawCodeType::Js, name) => Err(static_core_error(
-      format!("raw JavaScript global `js/{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
-      call_stack,
-      location,
-    )),
-    Calcit::Registered(name)
-      if matches!(
-        name.as_ref(),
-        "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
-      ) =>
-    {
-      Err(static_core_error(
-        format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
-        call_stack,
-        location,
-      ))
-    }
-    Calcit::Proc(proc) => check_proc_reference(*proc, file_ns, def_name, location, call_stack),
-    Calcit::Struct(struct_def) => {
-      if let Some(def_ref) = struct_def.struct_ref.definition_ref.as_deref()
-        && let Some(layer) = classify_type_ref_name(def_ref)
-      {
-        return Err(static_core_error(
-          format!(
-            "host boundary struct `{def_ref}` ({}) is not allowed in Static Core `{file_ns}/{def_name}`",
-            layer.as_str()
-          ),
-          call_stack,
-          location,
-        ));
-      }
-      Ok(())
-    }
-    Calcit::Import(import) if is_js_backed_import(import) => Err(static_core_error(
-      format!(
-        "JS-backed import `{}/{}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`",
-        import.ns, import.def
-      ),
-      call_stack,
-      location,
-    )),
-    Calcit::Import(import) if is_forbidden_core_import(import) => Err(static_core_error(
-      forbidden_core_import_message(import, file_ns, def_name),
-      call_stack,
-      location,
-    )),
-    _ => Ok(()),
+  if let Some(message) = forbidden_static_core_value_message(resolved, file_ns, def_name, false) {
+    return Err(static_core_error(message, call_stack, location));
   }
+  Ok(())
 }
 
 /// Reject forbidden builtin procs during `--static-core` preprocessing of user-written references.
@@ -1035,177 +1093,28 @@ pub(super) fn check_js_ffi_operation(
 }
 
 pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> Option<String> {
-  if let Some(family) = annotation.open_family_name() {
-    return Some(format!("open family type `{family}`"));
-  }
-  match annotation {
-    CalcitTypeAnnotation::Dynamic => Some("unproven `Dynamic`".to_owned()),
-    CalcitTypeAnnotation::Nil => Some("legacy `Nil` type; use `Option<T>` or `Unit`".to_owned()),
-    CalcitTypeAnnotation::DynFn => Some("open family type `AnyFn` / bare `Fn`".to_owned()),
-    CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
-      Some("open family type `AnyStruct` / bare `Struct`".to_owned())
-    }
-    CalcitTypeAnnotation::JsObject => Some("JS host handle `JsObject`".to_owned()),
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => Some("inferred nullable type; use `Option<T>`".to_owned()),
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => Some("JS nullable host type `JsNullish`".to_owned()),
-    CalcitTypeAnnotation::FfiResource => Some("native host handle `FfiResource`".to_owned()),
-    CalcitTypeAnnotation::Fn(signature) => {
-      if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi") {
-        return Some("JS-FFI capability feature `:js-ffi`".to_owned());
-      }
-      if let Some(reason) = signature.open_reason.0 {
-        return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
-      }
-      for arg in signature.arg_types.iter() {
-        if let Some(reason) = find_non_static_core_type_reason(arg.as_ref(), visited) {
-          return Some(reason);
-        }
-      }
-      if let Some(rest) = signature.rest_type.as_deref()
-        && let Some(reason) = find_non_static_core_type_reason(rest, visited)
-      {
-        return Some(reason);
-      }
-      find_non_static_core_type_reason(signature.return_type.as_ref(), visited)
-    }
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
-      find_non_static_core_type_reason(inner.as_ref(), visited)
-    }
-    CalcitTypeAnnotation::Ref(inner, open_reason) => {
-      if let Some(reason) = open_reason.0 {
-        return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
-      }
-      find_non_static_core_type_reason(inner.as_ref(), visited)
-    }
-    CalcitTypeAnnotation::Map(k, v) => {
-      find_non_static_core_type_reason(k.as_ref(), visited).or_else(|| find_non_static_core_type_reason(v.as_ref(), visited))
-    }
-    CalcitTypeAnnotation::Tuple(args) => args.iter().find_map(|arg| find_non_static_core_type_reason(arg.as_ref(), visited)),
-    CalcitTypeAnnotation::Struct(struct_def, args) => {
-      if let Some(def_ref) = struct_def.definition_ref.as_deref()
-        && let Some(layer) = classify_type_ref_name(def_ref)
-      {
-        return Some(format!("host boundary type `{def_ref}` ({})", layer.as_str()));
-      }
-      args
-        .iter()
-        .find_map(|arg| find_non_static_core_type_reason(arg.as_ref(), visited))
-        .or_else(|| {
-          struct_def
-            .field_types
-            .iter()
-            .find_map(|field| find_non_static_core_type_reason(field.as_ref(), visited))
-        })
-    }
-    CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => {
-      if let Some(def_ref) = struct_def.definition_ref.as_deref()
-        && let Some(layer) = classify_type_ref_name(def_ref)
-      {
-        return Some(format!("host boundary type `{def_ref}` ({})", layer.as_str()));
-      }
-      struct_def
-        .field_types
-        .iter()
-        .find_map(|field| find_non_static_core_type_reason(field.as_ref(), visited))
-    }
-    CalcitTypeAnnotation::Enum(enum_def, args) => args
-      .iter()
-      .find_map(|arg| find_non_static_core_type_reason(arg.as_ref(), visited))
-      .or_else(|| {
-        enum_def.variants().iter().find_map(|variant| {
-          variant
-            .payload_types()
-            .iter()
-            .find_map(|payload| find_non_static_core_type_reason(payload.as_ref(), visited))
-        })
-      }),
-    CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => {
-      enum_def.variants().iter().find_map(|variant| {
-        variant
-          .payload_types()
-          .iter()
-          .find_map(|payload| find_non_static_core_type_reason(payload.as_ref(), visited))
-      })
-    }
-    CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
-      if trait_is_external_object(trait_def.as_ref()) {
-        return Some(format!("external-object host trait `{}`", trait_def.origin_label()));
-      }
-      if let Some(def_ref) = trait_def.definition_ref.as_deref() {
-        if let Some(layer) = classify_type_ref_name(def_ref) {
-          return Some(format!("host boundary trait `{def_ref}` ({})", layer.as_str()));
-        }
-        if !visited.insert(Arc::from(def_ref)) {
-          return None;
-        }
-      }
-      for method_ty in trait_def.method_types.iter() {
-        if let Some(reason) = find_non_static_core_type_reason(method_ty.as_ref(), visited) {
-          return Some(reason);
-        }
-      }
-      None
-    }
-    CalcitTypeAnnotation::TraitSet(traits) => traits.iter().find_map(|trait_def| {
-      if trait_is_external_object(trait_def.as_ref()) {
-        Some(format!("external-object host trait `{}`", trait_def.origin_label()))
-      } else if let Some(layer) = trait_def.definition_ref.as_deref().and_then(classify_type_ref_name) {
-        Some(format!("host boundary trait `{}` ({})", trait_def.origin_label(), layer.as_str()))
-      } else {
-        trait_def
-          .method_types
-          .iter()
-          .find_map(|method_ty| find_non_static_core_type_reason(method_ty.as_ref(), visited))
-      }
-    }),
-    CalcitTypeAnnotation::TypeRef(name, args) => {
-      if let Some(layer) = classify_type_ref_name(name.as_ref()) {
-        return Some(format!("host boundary type `{name}` ({})", layer.as_str()));
-      }
-      if let Some(reason) = args.iter().find_map(|arg| find_non_static_core_type_reason(arg.as_ref(), visited)) {
-        return Some(reason);
-      }
-      if !visited.insert(name.clone()) {
-        return None;
-      }
-      if let Some(struct_def) = annotation.resolve_to_struct() {
-        return struct_def
-          .field_types
-          .iter()
-          .find_map(|field| find_non_static_core_type_reason(field.as_ref(), visited));
-      }
-      if let Some(enum_def) = annotation.resolve_to_enum() {
-        return enum_def.variants().iter().find_map(|variant| {
-          variant
-            .payload_types()
-            .iter()
-            .find_map(|payload| find_non_static_core_type_reason(payload.as_ref(), visited))
-        });
-      }
-      if let Some(union_def) = annotation.resolve_to_union() {
-        if let Ok(members) = union_def.checked_members() {
-          return members
-            .iter()
-            .find_map(|member| find_non_static_core_type_reason(&member.annotation, visited));
-        }
-        return union_def
-          .members()
-          .iter()
-          .find_map(|member| find_non_static_core_type_reason(member.as_ref(), visited));
-      }
-      if let Some((trait_def, _)) = annotation.resolve_to_source_trait_with_ref() {
-        if trait_is_external_object(trait_def.as_ref()) {
-          return Some(format!("external-object host trait `{}`", trait_def.origin_label()));
-        }
-        for method_ty in trait_def.method_types.iter() {
-          if let Some(reason) = find_non_static_core_type_reason(method_ty.as_ref(), visited) {
-            return Some(reason);
-          }
-        }
-      }
-      None
-    }
-    _ => None,
+  match scan_type_boundary(annotation, visited, &mut |hit| {
+    let reason = match hit {
+      TypeBoundaryHit::OpenFamily(family) => format!("open family type `{family}`"),
+      TypeBoundaryHit::Dynamic => "unproven `Dynamic`".to_owned(),
+      TypeBoundaryHit::Nil => "legacy `Nil` type; use `Option<T>` or `Unit`".to_owned(),
+      TypeBoundaryHit::DynFn => "open family type `AnyFn` / bare `Fn`".to_owned(),
+      TypeBoundaryHit::AnyStructCustom => "open family type `AnyStruct` / bare `Struct`".to_owned(),
+      TypeBoundaryHit::JsObject => "JS host handle `JsObject`".to_owned(),
+      TypeBoundaryHit::NullableInferred => "inferred nullable type; use `Option<T>`".to_owned(),
+      TypeBoundaryHit::NullableJsHost => "JS nullable host type `JsNullish`".to_owned(),
+      TypeBoundaryHit::FfiResource => "native host handle `FfiResource`".to_owned(),
+      TypeBoundaryHit::JsFfiFeature => "JS-FFI capability feature `:js-ffi`".to_owned(),
+      TypeBoundaryHit::OpenReason(reason) => format!("open boundary reason `(:open {})`", reason.as_str()),
+      TypeBoundaryHit::HostBoundaryType { name, layer } => format!("host boundary type `{name}` ({})", layer.as_str()),
+      TypeBoundaryHit::ExternalObjectTrait(label) => format!("external-object host trait `{label}`"),
+      TypeBoundaryHit::HostBoundaryTrait { label, layer } => format!("host boundary trait `{label}` ({})", layer.as_str()),
+      TypeBoundaryHit::WeakTypeRefToken => return ControlFlow::Continue(()),
+    };
+    ControlFlow::Break(reason)
+  }) {
+    ControlFlow::Break(reason) => Some(reason),
+    ControlFlow::Continue(()) => None,
   }
 }
 
@@ -1371,20 +1280,8 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("uneliminated runtime `{syn}` syntax value is not portable in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
-    Calcit::RawCode(RawCodeType::Js, name) => Some((
-      format!("raw JavaScript global `js/{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
-      expr.get_location(),
-    )),
-    Calcit::Registered(name)
-      if matches!(
-        name.as_ref(),
-        "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
-      ) =>
-    {
-      Some((
-        format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
-        expr.get_location(),
-      ))
+    Calcit::RawCode(RawCodeType::Js, _) | Calcit::Registered(_) | Calcit::Proc(_) | Calcit::Struct(_) | Calcit::Import(_) => {
+      forbidden_static_core_value_message(expr, ns, def, true).map(|msg| (msg, expr.get_location()))
     }
     Calcit::Method(
       name,
@@ -1400,37 +1297,6 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("JavaScript host method/property `{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
-    Calcit::Proc(proc) => is_forbidden_post_lowering_proc(proc).map(|reason| {
-      (
-        format!("`{proc}` is a {reason} and is not allowed in Static Core `{ns}/{def}`"),
-        expr.get_location(),
-      )
-    }),
-    Calcit::Struct(struct_def) => struct_def
-      .struct_ref
-      .definition_ref
-      .as_deref()
-      .and_then(classify_type_ref_name)
-      .map(|layer| {
-        (
-          format!(
-            "host boundary struct `{}` ({}) is not allowed in Static Core `{ns}/{def}`",
-            struct_def.name().ref_str(),
-            layer.as_str()
-          ),
-          expr.get_location(),
-        )
-      }),
-    Calcit::Import(import) if is_js_backed_import(import) => Some((
-      format!(
-        "JS-backed import `{}/{}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`",
-        import.ns, import.def
-      ),
-      expr.get_location(),
-    )),
-    Calcit::Import(import) if is_forbidden_core_import(import) => {
-      Some((forbidden_core_import_message(import, ns, def), expr.get_location()))
-    }
     Calcit::Fn { info, .. } => find_non_static_core_fn_reason(info, ns, def, expr.get_location()),
     Calcit::Thunk(thunk) => find_non_static_core_runtime_construct(thunk.get_code(), ns, def),
     Calcit::Recur(items) => items.iter().find_map(|item| find_non_static_core_runtime_construct(item, ns, def)),
@@ -1520,55 +1386,32 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
           {
             return Some(found);
           }
-          if items.len() == 4
-            && matches!(items.get(2), Some(Calcit::EnumDef(_)))
-            && let Some(Calcit::List(branches)) = items.get(3)
-          {
-            for branch in branches.iter() {
-              // Unused variant / wildcard slots in lowered indexed `match` tables hold `Calcit::Nil` sentinels.
-              if matches!(branch, Calcit::Nil) {
-                continue;
-              }
-              if let Calcit::List(parts) = branch
-                && parts.len() >= 2
-              {
-                let body: Vec<Calcit> = parts.iter().skip(1).cloned().collect();
-                if let Some(found) = find_non_static_core_runtime_construct_in_body(&body, ns, def) {
-                  return Some(found);
-                }
-              } else if let Some(found) = find_non_static_core_runtime_construct(branch, ns, def) {
-                return Some(found);
-              }
-            }
-            return None;
-          }
-          for branch in items.iter().skip(2) {
+          let check_branch = |branch: &Calcit| -> Option<(String, Option<NodeLocation>)> {
             if let Calcit::List(parts) = branch
               && parts.len() >= 2
             {
               let body: Vec<Calcit> = parts.iter().skip(1).cloned().collect();
-              if let Some(found) = find_non_static_core_runtime_construct_in_body(&body, ns, def) {
-                return Some(found);
-              }
-            } else if let Some(found) = find_non_static_core_runtime_construct(branch, ns, def) {
-              return Some(found);
+              find_non_static_core_runtime_construct_in_body(&body, ns, def)
+            } else {
+              find_non_static_core_runtime_construct(branch, ns, def)
             }
-          }
-          None
-        }
-        Some(Calcit::Proc(CalcitProc::FormatToLisp)) => {
-          if items.len() == 2
-            && let Calcit::List(quoted) = items[1]
-            && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+          };
+          if items.len() == 4
+            && matches!(items.get(2), Some(Calcit::EnumDef(_)))
+            && let Some(Calcit::List(branches)) = items.get(3)
           {
-            return None;
+            // Unused variant / wildcard slots in lowered indexed `match` tables hold `Calcit::Nil` sentinels.
+            return branches.iter().filter(|b| !matches!(b, Calcit::Nil)).find_map(check_branch);
           }
-          Some((
-            format!("runtime `format-to-lisp` without a static quote is not portable in Static Core `{ns}/{def}`"),
-            expr.get_location(),
-          ))
+          items.iter().skip(2).copied().find_map(check_branch)
         }
-        Some(Calcit::Import(import)) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "format-to-lisp" => {
+        Some(Calcit::Proc(CalcitProc::FormatToLisp)) | Some(Calcit::Import(_))
+          if matches!(items.first(), Some(Calcit::Proc(CalcitProc::FormatToLisp)))
+            || matches!(
+              items.first(),
+              Some(Calcit::Import(import)) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "format-to-lisp"
+            ) =>
+        {
           if items.len() == 2
             && let Calcit::List(quoted) = items[1]
             && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
@@ -2437,7 +2280,7 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     .collect()
 }
 
-fn find_local_nominal_in_quasiquote(expr: &Calcit) -> Option<(&'static str, Option<NodeLocation>)> {
+fn find_in_quasiquote<T>(expr: &Calcit, pred: &mut impl FnMut(&Calcit, bool) -> Option<T>) -> Option<T> {
   let Calcit::List(items) = expr else {
     return None;
   };
@@ -2451,67 +2294,43 @@ fn find_local_nominal_in_quasiquote(expr: &Calcit) -> Option<(&'static str, Opti
       _
     ))
   ) {
-    return items.iter().skip(1).find_map(|item| find_local_nominal_in_expr(item, false));
+    return items
+      .iter()
+      .skip(1)
+      .find_map(|item| find_in_expr_skipping_quotes(item, false, pred));
   }
-  items.iter().find_map(find_local_nominal_in_quasiquote)
+  items.iter().find_map(|item| find_in_quasiquote(item, pred))
 }
 
-fn find_local_nominal_in_expr(expr: &Calcit, allow_top_level_nominal: bool) -> Option<(&'static str, Option<NodeLocation>)> {
+fn find_in_expr_skipping_quotes<T>(
+  expr: &Calcit,
+  allow_top_level: bool,
+  pred: &mut impl FnMut(&Calcit, bool) -> Option<T>,
+) -> Option<T> {
+  if let Some(hit) = pred(expr, allow_top_level) {
+    return Some(hit);
+  }
   match expr {
     Calcit::List(items) if !items.is_empty() => {
       if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
         return None;
       }
       if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _))) {
-        return items.iter().skip(1).find_map(find_local_nominal_in_quasiquote);
+        return items.iter().skip(1).find_map(|item| find_in_quasiquote(item, pred));
       }
-      match items.first() {
-        Some(Calcit::Proc(
-          proc @ (CalcitProc::NativeStructNew
-          | CalcitProc::NativeEnumNew
-          | CalcitProc::NativeUnionNew
-          | CalcitProc::NativeStructImplTraits
-          | CalcitProc::NativeEnumImplTraits),
-        )) if !allow_top_level_nominal => {
-          let kind = match proc {
-            CalcitProc::NativeStructNew => "defstruct",
-            CalcitProc::NativeEnumNew => "defenum",
-            CalcitProc::NativeUnionNew => "defunion",
-            CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits => "impl-traits",
-            _ => unreachable!(),
-          };
-          return Some((kind, items.first().and_then(Calcit::get_location).or_else(|| expr.get_location())));
-        }
-        Some(Calcit::Import(import))
-          if !allow_top_level_nominal && import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "impl-traits" =>
-        {
-          return Some((
-            "impl-traits",
-            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
-          ));
-        }
-        _ => {}
-      }
-      let child_allow_top_level = allow_top_level_nominal
+      let child_allow_top_level = allow_top_level
         && matches!(
           items.first(),
           Some(Calcit::Proc(CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits))
         );
-      for item in items.iter() {
-        if let Some(hit) = find_local_nominal_in_expr(item, child_allow_top_level) {
-          return Some(hit);
-        }
-      }
-      None
+      items
+        .iter()
+        .find_map(|item| find_in_expr_skipping_quotes(item, child_allow_top_level, pred))
     }
-    Calcit::Fn { info, .. } => {
-      for body_item in &info.body {
-        if let Some(hit) = find_local_nominal_in_expr(body_item, false) {
-          return Some(hit);
-        }
-      }
-      None
-    }
+    Calcit::Fn { info, .. } => info
+      .body
+      .iter()
+      .find_map(|body_item| find_in_expr_skipping_quotes(body_item, false, pred)),
     _ => None,
   }
 }
@@ -2533,7 +2352,24 @@ pub(super) fn reject_local_nominal_declarations_in_definition(
   }
 
   let allow_top_level_nominal = is_nominal_type_declaration(source, resolved);
-  if let Some((kind, loc)) = find_local_nominal_in_expr(resolved, allow_top_level_nominal) {
+  let hit = find_in_expr_skipping_quotes(resolved, allow_top_level_nominal, &mut |expr, allow_top| {
+    let Calcit::List(items) = expr else {
+      return None;
+    };
+    if allow_top {
+      return None;
+    }
+    let kind = match items.first() {
+      Some(Calcit::Proc(CalcitProc::NativeStructNew)) => "defstruct",
+      Some(Calcit::Proc(CalcitProc::NativeEnumNew)) => "defenum",
+      Some(Calcit::Proc(CalcitProc::NativeUnionNew)) => "defunion",
+      Some(Calcit::Proc(CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits)) => "impl-traits",
+      Some(Calcit::Import(import)) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "impl-traits" => "impl-traits",
+      _ => return None,
+    };
+    Some((kind, items.first().and_then(Calcit::get_location).or_else(|| expr.get_location())))
+  });
+  if let Some((kind, loc)) = hit {
     let location = loc.unwrap_or_else(|| NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
     return Err(
       CalcitErr::use_msg_stack_location(
@@ -2550,47 +2386,6 @@ pub(super) fn reject_local_nominal_declarations_in_definition(
   Ok(())
 }
 
-fn find_try_syntax_in_quasiquote(expr: &Calcit) -> Option<Option<NodeLocation>> {
-  let Calcit::List(items) = expr else {
-    return None;
-  };
-  if items.is_empty() {
-    return None;
-  }
-  if matches!(
-    items.first(),
-    Some(Calcit::Syntax(
-      CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
-      _
-    ))
-  ) {
-    return items.iter().skip(1).find_map(find_try_syntax_in_expr);
-  }
-  items.iter().find_map(find_try_syntax_in_quasiquote)
-}
-
-fn find_try_syntax_in_expr(expr: &Calcit) -> Option<Option<NodeLocation>> {
-  match expr {
-    Calcit::Syntax(CalcitSyntax::Try, _) => Some(expr.get_location()),
-    Calcit::List(items) if !items.is_empty() => {
-      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
-        return None;
-      }
-      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _))) {
-        return items.iter().skip(1).find_map(find_try_syntax_in_quasiquote);
-      }
-      for item in items.iter() {
-        if let Some(hit) = find_try_syntax_in_expr(item) {
-          return Some(hit.or_else(|| expr.get_location()));
-        }
-      }
-      None
-    }
-    Calcit::Fn { info, .. } => info.body.iter().find_map(find_try_syntax_in_expr),
-    _ => None,
-  }
-}
-
 /// Emit a non-breaking migration advisory (`W_DEPRECATED_TRY`) when user code
 /// uses legacy `try` in default mode outside `calcit.core`, `calcit.test`, and
 /// synthetic `:tests` wrappers.
@@ -2601,7 +2396,13 @@ pub(crate) fn check_deprecated_try_advisory(ns: &str, def: &str, source: &Calcit
   if matches!(calcit_root_head(source), Some("defmacro" | "deftype-slot")) {
     return vec![];
   }
-  let Some(loc) = find_try_syntax_in_expr(resolved) else {
+  let Some(loc) = find_in_expr_skipping_quotes(resolved, false, &mut |expr, _| match expr {
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Try, _))) => {
+      Some(items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()))
+    }
+    Calcit::Syntax(CalcitSyntax::Try, _) => Some(expr.get_location()),
+    _ => None,
+  }) else {
     return vec![];
   };
   let location = loc.unwrap_or_else(|| NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));

@@ -37,8 +37,8 @@ pub use ast::{
   TypedStructFieldUpdate, TypedTypeValue, format_location_suffix, format_location_suffix_with_origin,
 };
 pub use audit::{
-  audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_target_ir, collect_reachable_typed_defs,
-  validate_reachable_typed_js_target,
+  audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint, audit_typed_js_target_ir,
+  collect_reachable_typed_defs, extract_audit_owner, slice_reachable_typed_program, validate_reachable_typed_js_target,
 };
 pub(crate) use call_inference::synthesize_fs_read_dir_type_from_prototypes;
 pub use lower_program::{lower_compiled_program, lower_definition};
