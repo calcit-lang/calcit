@@ -272,11 +272,60 @@ pub fn ffi_metadata_value<'a>(ffi: &'a Edn, key: &str) -> Option<&'a Edn> {
   }
 }
 
-/// Optional WIT interface / symbol binding declared under `:ffi` -> `:wasm` on a `defwasm-export`.
+/// Optional WIT interface / symbol / ownership binding declared under `:ffi` -> `:wasm` on a `defwasm-export`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WasmExportBinding {
   pub interface: Option<String>,
   pub symbol: Option<String>,
+  pub own_params: Vec<usize>,
+}
+
+/// Optional ownership binding declared under `:ffi` -> `:wasm` on a `defwasm-import`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WasmImportBinding {
+  pub own_params: Vec<usize>,
+}
+
+/// Imported WIT resource binding declared under `:ffi` -> `:wasm` on a zero-field `defstruct`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WasmResourceBinding {
+  pub interface: String,
+  pub resource: String,
+}
+
+fn is_valid_wit_resource_name(name: &str) -> bool {
+  !name.is_empty()
+    && !name.chars().any(char::is_whitespace)
+    && !name.contains('#')
+    && !name.contains('[')
+    && !name.contains(']')
+    && !name.contains(':')
+    && !name.contains('/')
+    && !name.contains('@')
+}
+
+fn parse_wasm_own_params(value: &Edn, owner: &str) -> Result<Vec<usize>, String> {
+  let Edn::List(items) = value else {
+    return Err(format!(
+      "{owner}: expected `:ffi` `:wasm` `:own-params` to be a list of parameter indices, got `{value}`"
+    ));
+  };
+  let mut out = Vec::with_capacity(items.0.len());
+  for item in &items.0 {
+    let Edn::Number(n) = item else {
+      return Err(format!(
+        "{owner}: expected `:ffi` `:wasm` `:own-params` entries to be non-negative integers, got `{item}`"
+      ));
+    };
+    if !n.is_finite() || *n < 0.0 || n.fract() != 0.0 || *n > (usize::MAX as f64) {
+      return Err(format!("{owner}: invalid parameter index `{n}` in `:ffi` `:wasm` `:own-params`"));
+    }
+    let idx = *n as usize;
+    if !out.contains(&idx) {
+      out.push(idx);
+    }
+  }
+  Ok(out)
 }
 
 fn is_valid_wit_interface_path(iface: &str) -> bool {
@@ -345,14 +394,107 @@ pub fn parse_wasm_export_binding(ffi: &Edn, owner: &str) -> Result<Option<WasmEx
         }
         binding.symbol = Some(sym.to_owned());
       }
+      "own-params" => {
+        binding.own_params = parse_wasm_own_params(value, owner)?;
+      }
       other => {
         return Err(format!(
-          "{owner}: unknown key `:{other}` in `:ffi` `:wasm` metadata; expected `:interface` or `:symbol`"
+          "{owner}: unknown key `:{other}` in `:ffi` `:wasm` metadata; expected `:interface`, `:symbol`, or `:own-params`"
         ));
       }
     }
   }
   Ok(Some(binding))
+}
+
+/// Parse optional `:ffi` -> `:wasm` metadata for a `defwasm-import` definition.
+///
+/// Expected shape: `{} (:wasm $ {} (:own-params $ [] 0))`
+/// where `:own-params` lists 0-based parameter indices that transfer WIT resource ownership (`own<T>`)
+/// instead of borrowing (`borrow<T>`).
+pub fn parse_wasm_import_binding(ffi: &Edn, owner: &str) -> Result<Option<WasmImportBinding>, String> {
+  let Some(wasm_meta) = ffi_metadata_value(ffi, "wasm") else {
+    return Ok(None);
+  };
+  let Edn::Map(map) = wasm_meta else {
+    return Err(format!("{owner}: expected `:ffi` `:wasm` metadata to be a map, got `{wasm_meta}`"));
+  };
+  let mut binding = WasmImportBinding::default();
+  for (key, value) in map.0.iter() {
+    let Edn::Tag(tag) = key else {
+      return Err(format!("{owner}: expected `:ffi` `:wasm` keys to be tags, got `{key}`"));
+    };
+    match tag.ref_str() {
+      "own-params" => {
+        binding.own_params = parse_wasm_own_params(value, owner)?;
+      }
+      other => {
+        return Err(format!(
+          "{owner}: unknown key `:{other}` in `defwasm-import` `:ffi` `:wasm` metadata; expected `:own-params`"
+        ));
+      }
+    }
+  }
+  Ok(Some(binding))
+}
+
+/// Parse optional `:ffi` -> `:wasm` WIT resource metadata for a zero-field `defstruct`.
+///
+/// Expected shape: `{} (:wasm $ {} (:interface |ns:pkg/iface@0.1.0) (:resource |bucket))`.
+pub fn parse_wasm_resource_binding(ffi: &Edn, owner: &str) -> Result<Option<WasmResourceBinding>, String> {
+  let Some(wasm_meta) = ffi_metadata_value(ffi, "wasm") else {
+    return Ok(None);
+  };
+  let Edn::Map(map) = wasm_meta else {
+    return Err(format!("{owner}: expected `:ffi` `:wasm` metadata to be a map, got `{wasm_meta}`"));
+  };
+  let mut interface: Option<String> = None;
+  let mut resource: Option<String> = None;
+  for (key, value) in map.0.iter() {
+    let Edn::Tag(tag) = key else {
+      return Err(format!("{owner}: expected `:ffi` `:wasm` keys to be tags, got `{key}`"));
+    };
+    match tag.ref_str() {
+      "interface" => {
+        let Edn::Str(text) = value else {
+          return Err(format!(
+            "{owner}: expected `:ffi` `:wasm` `:interface` to be a string, got `{value}`"
+          ));
+        };
+        let iface = text.as_ref();
+        if !is_valid_wit_interface_path(iface) {
+          return Err(format!(
+            "{owner}: invalid WIT interface `{iface}` in `:ffi` `:wasm` `:interface`; expected `namespace:package/interface[@version]`"
+          ));
+        }
+        interface = Some(iface.to_owned());
+      }
+      "resource" => {
+        let Edn::Str(text) = value else {
+          return Err(format!(
+            "{owner}: expected `:ffi` `:wasm` `:resource` to be a string, got `{value}`"
+          ));
+        };
+        let res = text.as_ref();
+        if !is_valid_wit_resource_name(res) {
+          return Err(format!("{owner}: invalid WIT resource name `{res}` in `:ffi` `:wasm` `:resource`"));
+        }
+        resource = Some(res.to_owned());
+      }
+      other => {
+        return Err(format!(
+          "{owner}: unknown key `:{other}` in WIT resource `:ffi` `:wasm` metadata; expected `:interface` and `:resource`"
+        ));
+      }
+    }
+  }
+  match (interface, resource) {
+    (Some(interface), Some(resource)) => Ok(Some(WasmResourceBinding { interface, resource })),
+    (None, None) => Ok(None),
+    _ => Err(format!(
+      "{owner}: WIT resource `:ffi` `:wasm` metadata requires both `:interface` and `:resource`"
+    )),
+  }
 }
 
 /// Whether definition-level `:ffi` metadata marks an external-object host trait.

@@ -5521,7 +5521,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   emit_rt_fn(&mut code_sec, build_rt_alloc(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_free(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_rc_dup(), import_offset);
-  emit_rt_fn(&mut code_sec, build_rt_rc_drop_children(&registry), import_offset);
+  code_sec.function(&build_rt_rc_drop_children(&registry, &comp_plan.resource_drop_hooks, import_offset));
   emit_rt_fn(&mut code_sec, build_rt_rc_drop(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_rc_drop_reuse(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_alloc_reuse(), import_offset);
@@ -10129,7 +10129,8 @@ fn build_rt_rc_dup() -> Function {
 /// Dispatches on the object's `desc_id` (`load_i32(ptr + 4) & 0xFFFF`) and
 /// recursively calls `$rc_drop` on all heap-managed child fields, enum payloads,
 /// closure captures, `List<T>`/`Set<T>` heap elements, or `Map<K, V>` heap keys/values.
-fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
+fn build_rt_rc_drop_children(registry: &TypeRegistry, resource_drop_hooks: &[(i32, u32)], import_offset: u32) -> Function {
+  let rc_drop_idx = import_offset + FN_RC_DROP;
   let needs_struct_drop = registry.structs.iter().any(StructLayout::has_heap_fields);
   let needs_enum_drop = registry.enums.iter().any(EnumLayout::has_heap_payloads);
   let needs_closure_drop = registry.closures.iter().any(ClosureLayout::has_heap_captures);
@@ -10138,6 +10139,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
   let needs_ref_drop = registry.uses_heap_ref || registry.uses_buf_list;
   let needs_anon_enum_drop = registry.uses_anon_enum;
   let needs_existential_drop = registry.uses_any_box || registry.uses_dyn_box;
+  let needs_resource_drop = !resource_drop_hooks.is_empty();
   if !needs_struct_drop
     && !needs_enum_drop
     && !needs_closure_drop
@@ -10146,6 +10148,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
     && !needs_ref_drop
     && !needs_anon_enum_drop
     && !needs_existential_drop
+    && !needs_resource_drop
   {
     let mut f = Function::new([]);
     f.instruction(&Instruction::End);
@@ -10165,6 +10168,30 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
   f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::LocalSet(1));
 
+  for &(res_desc_id, drop_import_idx) in resource_drop_hooks {
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(res_desc_id));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      // Call `[resource-drop]` when `state != 0` (`1` = Owned & Alive, `2` = Borrowed from export).
+      // Per Component Model Canonical ABI, borrowed handles received by an export must also be
+      // released via `[resource-drop]` before the export returns (which frees the borrow slot
+      // without dropping the host's underlying resource). `state == 0` means moved/consumed.
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::Call(drop_import_idx));
+      }
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+  }
+
   if needs_ref_drop {
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(DESC_REF_HEAP));
@@ -10177,7 +10204,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
     {
       f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::I32Load(mem_i32(8)));
-      f.instruction(&Instruction::Call(FN_RC_DROP));
+      f.instruction(&Instruction::Call(rc_drop_idx));
       f.instruction(&Instruction::Return);
     }
     f.instruction(&Instruction::End);
@@ -10212,7 +10239,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::I32Load(mem_i32(24)));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
         f.instruction(&Instruction::End);
 
         f.instruction(&Instruction::LocalGet(2));
@@ -10243,7 +10270,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::I32Load(mem_i32(16)));
-      f.instruction(&Instruction::Call(FN_RC_DROP));
+      f.instruction(&Instruction::Call(rc_drop_idx));
       f.instruction(&Instruction::End);
       f.instruction(&Instruction::Return);
     }
@@ -10281,7 +10308,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
         f.instruction(&Instruction::I32Shl);
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I32Load(mem_i32(16)));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
 
         f.instruction(&Instruction::LocalGet(2));
         f.instruction(&Instruction::I32Const(1));
@@ -10335,7 +10362,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::I32Load(mem_i32(16)));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
         f.instruction(&Instruction::End);
 
         // Drop heap value when desc_id is DESC_MAP_SH (7) or DESC_MAP_HH (9)
@@ -10349,7 +10376,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::I32Load(mem_i32(24)));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
         f.instruction(&Instruction::End);
 
         f.instruction(&Instruction::LocalGet(2));
@@ -10377,7 +10404,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
       if own.is_heap_managed() {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Load(mem_i32(ClosureLayout::capture_offset(idx))));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
       }
     }
     f.instruction(&Instruction::Return);
@@ -10396,7 +10423,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
       if field.ownership.is_heap_managed() {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Load(mem_i32(layout.field_offset(idx))));
-        f.instruction(&Instruction::Call(FN_RC_DROP));
+        f.instruction(&Instruction::Call(rc_drop_idx));
       }
     }
     f.instruction(&Instruction::Return);
@@ -10426,7 +10453,7 @@ fn build_rt_rc_drop_children(registry: &TypeRegistry) -> Function {
         if own.is_heap_managed() {
           f.instruction(&Instruction::LocalGet(0));
           f.instruction(&Instruction::I32Load(mem_i32(EnumLayout::payload_offset(p_idx))));
-          f.instruction(&Instruction::Call(FN_RC_DROP));
+          f.instruction(&Instruction::Call(rc_drop_idx));
         }
       }
       f.instruction(&Instruction::Return);
@@ -13829,6 +13856,15 @@ fn build_rt_dispatch_eq_borrow(
     cg.emit(Instruction::I32Eq);
     cg.emit(Instruction::If(BlockType::Empty));
     cg.block_depth += 1;
+    if env.component.is_resource_desc(layout.desc_id) {
+      cg.emit(Instruction::LocalGet(a_local));
+      cg.emit(Instruction::LocalGet(b_local));
+      cg.emit(Instruction::I32Eq);
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+      continue;
+    }
     for (i, field) in layout.fields.iter().enumerate() {
       let offset = layout.field_offset(i);
       let fa = cg.alloc_local(field.val_type);
@@ -14397,6 +14433,17 @@ fn build_rt_dispatch_hash_borrow(
     let h = cg.alloc_local(ValType::I32);
     cg.emit(Instruction::I32Const(fnv1a_hash_str(&layout.base_key)));
     cg.emit(Instruction::LocalSet(h));
+    if env.component.is_resource_desc(layout.desc_id) {
+      cg.emit(Instruction::LocalGet(h));
+      cg.emit(Instruction::I32Const(0x0100_0193));
+      cg.emit(Instruction::I32Mul);
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Xor);
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+      continue;
+    }
     for (i, field) in layout.fields.iter().enumerate() {
       let f_tmp = cg.alloc_local(field.val_type);
       cg.emit(Instruction::LocalGet(ptr));

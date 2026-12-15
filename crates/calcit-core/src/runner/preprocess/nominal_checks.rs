@@ -351,19 +351,62 @@ pub(super) fn reject_opaque_component_handle_construction(
   call_stack: &CallStackList,
   location: Option<NodeLocation>,
 ) -> Result<(), CalcitErr> {
-  let is_readable_byte_stream = |value: &Calcit| match value {
-    Calcit::Import(CalcitImport { ns, def, .. }) => ns.as_ref() == calcit::CORE_NS && def.as_ref() == "ReadableByteStream",
-    Calcit::StructDef(struct_def) => struct_def.definition_ref.as_deref() == Some("calcit.core/ReadableByteStream"),
-    _ => false,
+  let opaque_handle_kind = |value: &Calcit| -> Option<String> {
+    match value {
+      Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "ReadableByteStream" => {
+        Some("ReadableByteStream".to_owned())
+      }
+      Calcit::StructDef(struct_def) if struct_def.definition_ref.as_deref() == Some("calcit.core/ReadableByteStream") => {
+        Some("ReadableByteStream".to_owned())
+      }
+      Calcit::Import(CalcitImport { ns, def, .. }) => {
+        let ffi = crate::program::lookup_def_ffi(ns, def)?;
+        let owner = format!("{ns}/{def}");
+        crate::snapshot::parse_wasm_resource_binding(&ffi, &owner)
+          .ok()
+          .flatten()
+          .map(|_| owner)
+      }
+      Calcit::StructDef(struct_def) => {
+        let def_ref = struct_def.definition_ref.as_deref()?;
+        let (ns, def) = def_ref.split_once('/')?;
+        let ffi = crate::program::lookup_def_ffi(ns, def)?;
+        crate::snapshot::parse_wasm_resource_binding(&ffi, def_ref)
+          .ok()
+          .flatten()
+          .map(|_| def_ref.to_owned())
+      }
+      Calcit::Symbol { sym, info, .. } => {
+        let ffi = crate::program::lookup_def_ffi(&info.at_ns, sym)?;
+        let owner = format!("{}/{sym}", info.at_ns);
+        crate::snapshot::parse_wasm_resource_binding(&ffi, &owner)
+          .ok()
+          .flatten()
+          .map(|_| owner)
+      }
+      _ => None,
+    }
   };
-  let constructs_stream = is_readable_byte_stream(head)
-    || matches!(head, Calcit::Proc(CalcitProc::NativeStruct)) && args.first().is_some_and(is_readable_byte_stream);
-  if !constructs_stream {
+  let constructed = opaque_handle_kind(head).or_else(|| {
+    if matches!(head, Calcit::Proc(CalcitProc::NativeStruct)) {
+      args.first().and_then(opaque_handle_kind)
+    } else {
+      None
+    }
+  });
+  let Some(name) = constructed else {
     return Ok(());
-  }
+  };
+  let msg = if name == "ReadableByteStream" {
+    "ReadableByteStream is an opaque Component host handle and cannot be constructed as an ordinary Calcit Struct".to_owned()
+  } else {
+    format!(
+      "`{name}` is an opaque WIT resource handle and cannot be constructed as an ordinary Calcit Struct; obtain it from a `defwasm-import` constructor or function"
+    )
+  };
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
-    "ReadableByteStream is an opaque Component host handle and cannot be constructed as an ordinary Calcit Struct",
+    msg,
     "E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION",
     call_stack,
     location,
