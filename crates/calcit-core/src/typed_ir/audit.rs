@@ -273,6 +273,85 @@ fn audit_location_marker(expr: &TypedExpr, nearest_loc: Option<&crate::calcit::N
   String::new()
 }
 
+/// Extract the `ns/def` owner prefix from an audit site string
+/// (`ns/def @coord [detail]`, `ns/def ~@coord [detail]`, or `ns/def [detail]`).
+pub fn extract_audit_owner(site: &str) -> &str {
+  site
+    .split(" [")
+    .next()
+    .and_then(|head| head.split(" @").next())
+    .and_then(|head| head.split(" ~@").next())
+    .unwrap_or(site)
+}
+
+fn audit_def_into(
+  owner: &str,
+  def: &TypedDef,
+  allow_authorized_js_ffi: bool,
+  policy_allows_js_ffi: bool,
+  detailed_def_dynamic: bool,
+  audit: &mut TypedIrAudit,
+) {
+  let js_ffi_authorized = allow_authorized_js_ffi && (def.effects.js_ffi || policy_allows_js_ffi);
+  match &def.kind {
+    TypedDefKind::Function(f) => {
+      if matches!(f.export_kind, TypedExportKind::JsFfi { .. }) && !js_ffi_authorized {
+        audit.js_host_boundary_expressions.push(owner.to_owned());
+      }
+      let allow_closed_cases = allow_authorized_js_ffi && fn_has_verified_closed_cases(&def.schema);
+      let allow_decode_dyn = allow_authorized_js_ffi && (fn_has_static_decode_boundary(&def.schema, f) || allow_closed_cases);
+      if (!allow_decode_dyn
+        && (f.params.iter().any(|p| is_dynamic_expr_type(&p.ty)) || f.rest_param.as_ref().is_some_and(|p| is_dynamic_expr_type(&p.ty))))
+        || (!allow_closed_cases && is_dynamic_expr_type(&f.return_ty))
+      {
+        if detailed_def_dynamic {
+          audit
+            .dynamic_expressions
+            .push(format!("{owner} [signature `{}`]", def.schema.to_brief_string()));
+        } else {
+          audit.dynamic_expressions.push(owner.to_owned());
+        }
+      }
+      for (idx, expr) in f.body.iter().enumerate() {
+        let discarded = idx + 1 < f.body.len();
+        let ctx = AuditVisitCtx {
+          owner,
+          nearest_loc: None,
+          allow_authorized_js_ffi,
+          js_ffi_authorized,
+          allow_decode_dyn,
+          value_discarded: discarded,
+        };
+        visit_expr_with_context(expr, ctx, audit);
+      }
+    }
+    TypedDefKind::GlobalRef { init, value_ty } => {
+      if is_dynamic_expr_type(value_ty) {
+        if detailed_def_dynamic {
+          audit
+            .dynamic_expressions
+            .push(format!("{owner} [def value: `{}`]", value_ty.to_brief_string()));
+        } else {
+          audit.dynamic_expressions.push(owner.to_owned());
+        }
+      }
+      let ctx = AuditVisitCtx::new(owner, allow_authorized_js_ffi, js_ffi_authorized);
+      visit_expr(init, ctx, audit);
+    }
+    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+    TypedDefKind::ImplDef(impl_def) => {
+      let ctx = AuditVisitCtx::new(owner, allow_authorized_js_ffi, js_ffi_authorized);
+      for (_, method_expr) in &impl_def.methods {
+        visit_expr(method_expr, ctx, audit);
+      }
+    }
+    TypedDefKind::Const(expr) => {
+      let ctx = AuditVisitCtx::new(owner, allow_authorized_js_ffi, js_ffi_authorized);
+      visit_expr(expr, ctx, audit);
+    }
+  }
+}
+
 fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool) -> TypedIrAudit {
   let mut audit = TypedIrAudit::default();
   let policy_allows_js_ffi =
@@ -281,53 +360,7 @@ fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool)
     for (name, def) in &module.defs {
       audit.definitions += 1;
       let owner = format!("{ns}/{name}");
-      let js_ffi_authorized = allow_authorized_js_ffi && (def.effects.js_ffi || policy_allows_js_ffi);
-      match &def.kind {
-        TypedDefKind::Function(f) => {
-          if matches!(f.export_kind, TypedExportKind::JsFfi { .. }) && !js_ffi_authorized {
-            audit.js_host_boundary_expressions.push(owner.clone());
-          }
-          let allow_closed_cases = allow_authorized_js_ffi && fn_has_verified_closed_cases(&def.schema);
-          let allow_decode_dyn = allow_authorized_js_ffi && (fn_has_static_decode_boundary(&def.schema, f) || allow_closed_cases);
-          if (!allow_decode_dyn
-            && (f.params.iter().any(|p| is_dynamic_expr_type(&p.ty))
-              || f.rest_param.as_ref().is_some_and(|p| is_dynamic_expr_type(&p.ty))))
-            || (!allow_closed_cases && is_dynamic_expr_type(&f.return_ty))
-          {
-            audit.dynamic_expressions.push(owner.clone());
-          }
-          for (idx, expr) in f.body.iter().enumerate() {
-            let discarded = idx + 1 < f.body.len();
-            let ctx = AuditVisitCtx {
-              owner: &owner,
-              nearest_loc: None,
-              allow_authorized_js_ffi,
-              js_ffi_authorized,
-              allow_decode_dyn,
-              value_discarded: discarded,
-            };
-            visit_expr_with_context(expr, ctx, &mut audit);
-          }
-        }
-        TypedDefKind::GlobalRef { init, value_ty } => {
-          if is_dynamic_expr_type(value_ty) {
-            audit.dynamic_expressions.push(owner.clone());
-          }
-          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
-          visit_expr(init, ctx, &mut audit);
-        }
-        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-        TypedDefKind::ImplDef(impl_def) => {
-          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
-          for (_, method_expr) in &impl_def.methods {
-            visit_expr(method_expr, ctx, &mut audit);
-          }
-        }
-        TypedDefKind::Const(expr) => {
-          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
-          visit_expr(expr, ctx, &mut audit);
-        }
-      }
+      audit_def_into(&owner, def, allow_authorized_js_ffi, policy_allows_js_ffi, false, &mut audit);
     }
   }
   audit
@@ -399,11 +432,6 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
       child_reported_dynamic |= visit_expr_with_context(then_branch, child_ctx, audit);
       child_reported_dynamic |= visit_expr_with_context(else_branch, child_ctx, audit);
     }
-    TypedExprKind::Recur(args) => {
-      for arg in args {
-        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
-      }
-    }
     TypedExprKind::Do(args) => {
       for (idx, arg) in args.iter().enumerate() {
         let discarded = ctx.value_discarded || idx + 1 < args.len();
@@ -444,78 +472,11 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
         }
       }
     }
-    TypedExprKind::CallProc { args, .. } => {
-      for arg in args {
-        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      child_reported_dynamic |= visit_expr(callee, child_ctx, audit);
-      for arg in args {
-        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      child_reported_dynamic |= visit_expr(receiver, child_ctx, audit);
-      for arg in args {
-        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      child_reported_dynamic |= visit_expr(trait_ref, child_ctx, audit);
-      child_reported_dynamic |= visit_expr(receiver, child_ctx, audit);
-      for arg in args {
-        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, value) in fields {
-        child_reported_dynamic |= visit_expr(value, child_ctx, audit);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. } => {
-      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
-      for update in updates {
-        child_reported_dynamic |= visit_expr(&update.value, child_ctx, audit);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for payload in payloads {
-        child_reported_dynamic |= visit_expr(payload, child_ctx, audit);
-      }
-    }
     TypedExprKind::Match { scrutinee, arms, .. } => {
       child_reported_dynamic |= visit_expr(scrutinee, child_ctx, audit);
       for arm in arms {
         child_reported_dynamic |= visit_expr_with_context(&arm.body, child_ctx, audit);
       }
-    }
-    TypedExprKind::ListLiteral { elements, .. }
-    | TypedExprKind::TupleLiteral { elements }
-    | TypedExprKind::SetLiteral { elements, .. } => {
-      for elem in elements {
-        child_reported_dynamic |= visit_expr(elem, child_ctx, audit);
-      }
-    }
-    TypedExprKind::TupleNth { tuple, .. } => {
-      child_reported_dynamic |= visit_expr(tuple, child_ctx, audit);
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        child_reported_dynamic |= visit_expr(k, child_ctx, audit);
-        child_reported_dynamic |= visit_expr(v, child_ctx, audit);
-      }
-    }
-    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
-      child_reported_dynamic |= visit_expr(value, child_ctx, audit);
-    }
-    TypedExprKind::AnyDowncast { boxed, .. } => {
-      child_reported_dynamic |= visit_expr(boxed, child_ctx, audit);
     }
     TypedExprKind::Lambda(f) => {
       let lambda_authorizes = ctx.allow_authorized_js_ffi
@@ -530,10 +491,6 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
         let discarded = idx + 1 < f.body.len();
         child_reported_dynamic |= visit_expr_with_context(item, inner_ctx.with_discarded(discarded), audit);
       }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
-      child_reported_dynamic |= visit_expr(value, child_ctx, audit);
     }
     TypedExprKind::JsHostBoundary(op) => {
       // `unsafe-coerce` emits its operand unchanged on the JS target, so it needs no `:js-ffi`
@@ -567,6 +524,11 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
     TypedExprKind::Opaque(_) => {
       audit.opaque_expressions.push(owner.to_owned());
     }
+    _ => {
+      expr.for_each_child(|child| {
+        child_reported_dynamic |= visit_expr(child, child_ctx, audit);
+      });
+    }
   }
 
   let discarded_js_decode_op = ctx.value_discarded
@@ -597,63 +559,15 @@ pub fn audit_typed_def_for_js(def: &TypedDef, policy_allows_js_ffi: bool) -> Res
   const MAX_DYNAMIC_ERRORS_PER_DEF: usize = 12;
   let owner = format!("{}/{}", def.ns, def.name);
   let mut audit = TypedIrAudit::default();
-  let js_ffi_authorized = def.effects.js_ffi || policy_allows_js_ffi;
-  let mut wasm_imports = Vec::new();
-  match &def.kind {
-    TypedDefKind::Function(f) => {
-      if let TypedExportKind::WasmImport { module, symbol } = &f.export_kind {
-        wasm_imports.push(format!(
-          "{owner}: JavaScript target rejected reachable `defwasm-import` (`{module}#{symbol}`); provide a `:ffi :js` binding or `defexternal` host trait for JavaScript"
-        ));
-      }
-      if matches!(f.export_kind, TypedExportKind::JsFfi { .. }) && !js_ffi_authorized {
-        audit.js_host_boundary_expressions.push(owner.clone());
-      }
-      let allow_closed_cases = fn_has_verified_closed_cases(&def.schema);
-      let allow_decode_dyn = fn_has_static_decode_boundary(&def.schema, f) || allow_closed_cases;
-      if (!allow_decode_dyn
-        && (f.params.iter().any(|p| is_dynamic_expr_type(&p.ty)) || f.rest_param.as_ref().is_some_and(|p| is_dynamic_expr_type(&p.ty))))
-        || (!allow_closed_cases && is_dynamic_expr_type(&f.return_ty))
-      {
-        audit
-          .dynamic_expressions
-          .push(format!("{owner} [signature `{}`]", def.schema.to_brief_string()));
-      }
-      for (idx, expr) in f.body.iter().enumerate() {
-        let discarded = idx + 1 < f.body.len();
-        let ctx = AuditVisitCtx {
-          owner: &owner,
-          nearest_loc: None,
-          allow_authorized_js_ffi: true,
-          js_ffi_authorized,
-          allow_decode_dyn,
-          value_discarded: discarded,
-        };
-        visit_expr_with_context(expr, ctx, &mut audit);
-      }
-    }
-    TypedDefKind::GlobalRef { init, value_ty } => {
-      if is_dynamic_expr_type(value_ty) {
-        audit
-          .dynamic_expressions
-          .push(format!("{owner} [def value: `{}`]", value_ty.to_brief_string()));
-      }
-      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
-      visit_expr(init, ctx, &mut audit);
-    }
-    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-    TypedDefKind::ImplDef(impl_def) => {
-      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
-      for (_, method_expr) in &impl_def.methods {
-        visit_expr(method_expr, ctx, &mut audit);
-      }
-    }
-    TypedDefKind::Const(expr) => {
-      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
-      visit_expr(expr, ctx, &mut audit);
-    }
+  let mut errors = Vec::new();
+  if let TypedDefKind::Function(f) = &def.kind
+    && let TypedExportKind::WasmImport { module, symbol } = &f.export_kind
+  {
+    errors.push(format!(
+      "{owner}: JavaScript target rejected reachable `defwasm-import` (`{module}#{symbol}`); provide a `:ffi :js` binding or `defexternal` host trait for JavaScript"
+    ));
   }
-  let mut errors = wasm_imports;
+  audit_def_into(&owner, def, true, policy_allows_js_ffi, true, &mut audit);
   if !audit.dynamic_expressions.is_empty() {
     let mut seen = HashSet::new();
     let mut distinct = Vec::new();
@@ -684,122 +598,65 @@ pub fn audit_typed_def_for_js(def: &TypedDef, policy_allows_js_ffi: bool) -> Res
   if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-fn collect_direct_def_edges_in_expr(expr: &TypedExpr, out: &mut Vec<(Arc<str>, Arc<str>)>) {
+/// Audit a whole [`TypedProgram`] for Typed Core JS codegen by combining
+/// [`audit_typed_js_target_ir`] with [`crate::typed_ir_lint::lint_typed_program_for_js`]
+/// while deduplicating dynamic-leakage lint findings already reported by the IR audit.
+pub fn audit_typed_js_program_with_lint(program: &TypedProgram) -> Result<(), Vec<String>> {
+  let audit = audit_typed_js_target_ir(program);
+  let mut errors = Vec::new();
+  let mut dynamic_audit_owners = BTreeSet::new();
+  for site in audit.dynamic_expressions {
+    dynamic_audit_owners.insert(extract_audit_owner(&site).to_owned());
+    errors.push(format!("{site}: static-core audit rejected expression with Dynamic type"));
+  }
+  for site in audit.opaque_expressions {
+    errors.push(format!("{site}: static-core audit rejected Opaque expression"));
+  }
+  for site in audit.js_host_boundary_expressions {
+    errors.push(format!(
+      "{site}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
+    ));
+  }
+  let (_, lint_errors) = crate::typed_ir_lint::lint_typed_program_for_js(program);
+  for err in lint_errors {
+    if err.kind == crate::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
+      && dynamic_audit_owners.contains(crate::typed_ir_lint::normalize_core_lint_owner(&err.owner))
+    {
+      continue;
+    }
+    errors.push(err.to_string());
+  }
+  if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn collect_expr_reachability_edges(expr: &TypedExpr, current_ns: &Arc<str>, out: &mut Vec<(Arc<str>, Arc<str>)>) {
+  collect_nominal_type_edges(&expr.ty, current_ns, out);
   match &expr.kind {
     TypedExprKind::GlobalRef { ns, def, .. } => out.push((ns.clone(), def.clone())),
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } => {
-      out.push((callee_ns.clone(), callee_def.clone()));
-      for arg in args {
-        collect_direct_def_edges_in_expr(arg, out);
-      }
-    }
-    TypedExprKind::Let { init, body, .. } => {
-      collect_direct_def_edges_in_expr(init, out);
-      for item in body {
-        collect_direct_def_edges_in_expr(item, out);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_direct_def_edges_in_expr(cond, out);
-      collect_direct_def_edges_in_expr(then_branch, out);
-      collect_direct_def_edges_in_expr(else_branch, out);
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_direct_def_edges_in_expr(x, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_direct_def_edges_in_expr(callee, out);
-      for a in args {
-        collect_direct_def_edges_in_expr(a, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_direct_def_edges_in_expr(receiver, out);
-      for a in args {
-        collect_direct_def_edges_in_expr(a, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_direct_def_edges_in_expr(trait_ref, out);
-      collect_direct_def_edges_in_expr(receiver, out);
-      for a in args {
-        collect_direct_def_edges_in_expr(a, out);
-      }
-    }
-    TypedExprKind::StructConstruct { struct_def, fields } => {
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. } => out.push((callee_ns.clone(), callee_def.clone())),
+    TypedExprKind::StructConstruct { struct_def, .. } => {
       if let Some(def_ref) = struct_def.as_ref().and_then(|s| s.definition_ref.as_deref())
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {
         out.push((Arc::from(t_ns), Arc::from(t_def)));
       }
-      for (_, v) in fields {
-        collect_direct_def_edges_in_expr(v, out);
-      }
     }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_direct_def_edges_in_expr(target, out),
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_direct_def_edges_in_expr(target, out);
-      for u in updates {
-        collect_direct_def_edges_in_expr(&u.value, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { enum_def, payloads, .. } => {
+    TypedExprKind::EnumConstruct { enum_def, .. } => {
       if let Some(def_ref) = enum_def.as_ref().and_then(|e| e.definition_ref()).map(|r| r.to_string())
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {
         out.push((Arc::from(t_ns), Arc::from(t_def)));
       }
-      for p in payloads {
-        collect_direct_def_edges_in_expr(p, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_direct_def_edges_in_expr(scrutinee, out);
-      for arm in arms {
-        collect_direct_def_edges_in_expr(&arm.body, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_direct_def_edges_in_expr(k, out);
-        collect_direct_def_edges_in_expr(v, out);
-      }
     }
     TypedExprKind::Lambda(f) => {
-      for item in &f.body {
-        collect_direct_def_edges_in_expr(item, out);
+      for p in &f.params {
+        collect_nominal_type_edges(&p.ty, current_ns, out);
       }
+      collect_nominal_type_edges(&f.return_ty, current_ns, out);
     }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_direct_def_edges_in_expr(target, out);
-      collect_direct_def_edges_in_expr(value, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|child| collect_direct_def_edges_in_expr(child, out));
-    }
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+    _ => {}
   }
+  expr.for_each_child(|child| collect_expr_reachability_edges(child, current_ns, out));
 }
 
 /// Compute the deterministic transitive closure of `(ns, def)` definitions reachable
@@ -856,28 +713,13 @@ pub fn collect_reachable_typed_defs(program: &TypedProgram, entry_roots: &[(&str
             collect_nominal_type_edges(&p.ty, &ns, &mut edges);
           }
           collect_nominal_type_edges(&f.return_ty, &ns, &mut edges);
-          for expr in &f.body {
-            collect_direct_def_edges_in_expr(expr, &mut edges);
-            collect_expr_nominal_type_edges(expr, &ns, &mut edges);
-          }
         }
-        TypedDefKind::GlobalRef { init, value_ty } => {
+        TypedDefKind::GlobalRef { value_ty, .. } => {
           collect_nominal_type_edges(value_ty, &ns, &mut edges);
-          collect_direct_def_edges_in_expr(init, &mut edges);
-          collect_expr_nominal_type_edges(init, &ns, &mut edges);
         }
-        TypedDefKind::ImplDef(imp) => {
-          for (_, expr) in &imp.methods {
-            collect_direct_def_edges_in_expr(expr, &mut edges);
-            collect_expr_nominal_type_edges(expr, &ns, &mut edges);
-          }
-        }
-        TypedDefKind::Const(expr) => {
-          collect_direct_def_edges_in_expr(expr, &mut edges);
-          collect_expr_nominal_type_edges(expr, &ns, &mut edges);
-        }
-        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+        _ => {}
       }
+      def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, &mut edges));
       for (dep_ns, dep_def) in edges {
         if program.modules.contains_key(&dep_ns) && !visited.contains(&(dep_ns.clone(), dep_def.clone())) {
           queue.push((dep_ns, dep_def));
@@ -1032,112 +874,46 @@ fn collect_nominal_type_edges(ty: &CalcitTypeAnnotation, current_ns: &Arc<str>, 
   }
 }
 
-fn collect_expr_nominal_type_edges(expr: &TypedExpr, current_ns: &Arc<str>, out: &mut Vec<(Arc<str>, Arc<str>)>) {
-  collect_nominal_type_edges(&expr.ty, current_ns, out);
-  match &expr.kind {
-    TypedExprKind::Let { init, body, .. } => {
-      collect_expr_nominal_type_edges(init, current_ns, out);
-      for b in body {
-        collect_expr_nominal_type_edges(b, current_ns, out);
+/// Slice `program` to only definitions in `reachable`. When `demote_pruned_to_external`
+/// is true, pruned definitions with non-`Dynamic` schemas are retained in `external_schemas`
+/// so downstream lint passes can still resolve nominal/type references to them.
+pub fn slice_reachable_typed_program(
+  program: &TypedProgram,
+  reachable: &BTreeSet<(Arc<str>, Arc<str>)>,
+  demote_pruned_to_external: bool,
+) -> TypedProgram {
+  let mut reachable_modules: BTreeMap<Arc<str>, TypedModule> = BTreeMap::new();
+  let mut reachable_externals = program.external_schemas.clone();
+  for (ns, module) in &program.modules {
+    let mut kept_defs = BTreeMap::new();
+    for (def_name, def) in &module.defs {
+      if reachable.contains(&(ns.clone(), def_name.clone())) {
+        kept_defs.insert(def_name.clone(), def.clone());
+      } else if demote_pruned_to_external {
+        let fallback_ty = match &def.kind {
+          TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
+          TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
+          TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+          _ => def.schema.clone(),
+        };
+        if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          reachable_externals.entry((ns.clone(), def_name.clone())).or_insert(fallback_ty);
+        }
       }
     }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_expr_nominal_type_edges(cond, current_ns, out);
-      collect_expr_nominal_type_edges(then_branch, current_ns, out);
-      collect_expr_nominal_type_edges(else_branch, current_ns, out);
+    if !kept_defs.is_empty() {
+      reachable_modules.insert(
+        ns.clone(),
+        TypedModule {
+          namespace: ns.clone(),
+          defs: kept_defs,
+        },
+      );
     }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_expr_nominal_type_edges(x, current_ns, out);
-      }
-    }
-    TypedExprKind::CallDirect { args, .. } => {
-      for a in args {
-        collect_expr_nominal_type_edges(a, current_ns, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_expr_nominal_type_edges(callee, current_ns, out);
-      for a in args {
-        collect_expr_nominal_type_edges(a, current_ns, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_expr_nominal_type_edges(receiver, current_ns, out);
-      for a in args {
-        collect_expr_nominal_type_edges(a, current_ns, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_expr_nominal_type_edges(trait_ref, current_ns, out);
-      collect_expr_nominal_type_edges(receiver, current_ns, out);
-      for a in args {
-        collect_expr_nominal_type_edges(a, current_ns, out);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        collect_expr_nominal_type_edges(v, current_ns, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_expr_nominal_type_edges(target, current_ns, out),
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_expr_nominal_type_edges(target, current_ns, out);
-      for u in updates {
-        collect_expr_nominal_type_edges(&u.value, current_ns, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        collect_expr_nominal_type_edges(p, current_ns, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_expr_nominal_type_edges(scrutinee, current_ns, out);
-      for a in arms {
-        collect_expr_nominal_type_edges(&a.body, current_ns, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_expr_nominal_type_edges(k, current_ns, out);
-        collect_expr_nominal_type_edges(v, current_ns, out);
-      }
-    }
-    TypedExprKind::Lambda(f) => {
-      for p in &f.params {
-        collect_nominal_type_edges(&p.ty, current_ns, out);
-      }
-      collect_nominal_type_edges(&f.return_ty, current_ns, out);
-      for item in &f.body {
-        collect_expr_nominal_type_edges(item, current_ns, out);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_expr_nominal_type_edges(target, current_ns, out);
-      collect_expr_nominal_type_edges(value, current_ns, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => op.for_each_child(|c| collect_expr_nominal_type_edges(c, current_ns, out)),
-    TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Opaque(_) => {}
+  }
+  TypedProgram {
+    modules: reachable_modules,
+    external_schemas: reachable_externals,
   }
 }
 
@@ -1177,39 +953,7 @@ pub fn validate_reachable_typed_js_target(program: &TypedProgram, entry_roots: &
 
   // Enforce independent CoreLint verification across the reachable JS program slice without
   // short-circuiting on audit errors so independent type mismatches surface in one pass.
-  let mut reachable_modules: BTreeMap<Arc<str>, TypedModule> = BTreeMap::new();
-  let mut reachable_externals = program.external_schemas.clone();
-  for (ns, module) in &program.modules {
-    let mut kept_defs = BTreeMap::new();
-    for (def_name, def) in &module.defs {
-      if reachable.contains(&(ns.clone(), def_name.clone())) {
-        kept_defs.insert(def_name.clone(), def.clone());
-      } else {
-        let fallback_ty = match &def.kind {
-          TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
-          TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-          TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
-          _ => def.schema.clone(),
-        };
-        if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          reachable_externals.entry((ns.clone(), def_name.clone())).or_insert(fallback_ty);
-        }
-      }
-    }
-    if !kept_defs.is_empty() {
-      reachable_modules.insert(
-        ns.clone(),
-        TypedModule {
-          namespace: ns.clone(),
-          defs: kept_defs,
-        },
-      );
-    }
-  }
-  let reachable_program = TypedProgram {
-    modules: reachable_modules,
-    external_schemas: reachable_externals,
-  };
+  let reachable_program = slice_reachable_typed_program(program, &reachable, true);
   let (_lint_report, lint_errors) = crate::typed_ir_lint::lint_typed_program_for_js(&reachable_program);
   for err in lint_errors {
     if err.kind == crate::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
