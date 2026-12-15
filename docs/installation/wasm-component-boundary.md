@@ -121,6 +121,27 @@ Struct 参数按字段 flat shape 展开，多结果返回使用 Canonical ABI r
 明确宽度的整数/浮点数已在 0.15.2 具备 source-level refinement，Component Interface IR v3
 会确定性导出对应宽度，Canonical ABI adapter 复用相同递归 walker 处理 Struct、Enum、List、Option 与 Result 中的嵌套值。
 
+### 受控 WIT `resource` 句柄（`own<T>` / `borrow<T>`）
+
+自 `0.64.0` 起，Component Canonical ABI 支持受控的 WIT `resource` 句柄（`own<T>` 与 `borrow<T>`），用于无泄露、确定性地跨越宿主接口持有不透明资源（例如 KV bucket、文件描述符或连接句柄）：
+
+- **资源声明**：在命名空间顶层声明一个**零字段** `defstruct`，并在定义元数据 `:ffi` 中标注 `:wasm` 的 `:interface` 与 `:resource` 名称（含字段的资源声明报 `E_WASM_RESOURCE_FIELDS`，元数据缺失或非法报 `E_WASM_RESOURCE_METADATA`）：
+
+```cirru.no-check
+'Bucket $ %{} 'CodeEntry (:doc "|Opaque WIT resource handle")
+  :code $ quote $ defstruct Bucket
+  :examples $ []
+  :ffi $ {} (:wasm $ {} (:interface |demo:kv/store@0.1.0) (:resource |bucket))
+  :schema $ quote StructDef
+```
+
+- **构造与方法导入**：使用 `defwasm-import` 按 WIT Canonical 名称引入构造器与方法（如 `|[constructor]bucket`、`|[method]bucket.get`、`|[method]bucket.set`）。
+- **借用与所有权转移（`borrow<T>` vs `own<T>`）**：
+  - `defwasm-import` 与 `defwasm-export` 中的资源参数默认按 `borrow<T>` 传递，调用方保留所有权；
+  - 需要按 `own<T>` 转移所有权的参数，在 `:ffi` 的 `:wasm` 元数据中通过 `:own-params` 声明零基参数下标（例如 `:ffi $ {} (:wasm $ {} (:own-params $ [] 0))`；下标越界、指向非资源参数，或对 `[method]` 导入将作为接收者的 0 号参数标为 `own` 时，编译期均报 `E_WASM_RESOURCE_OWN_PARAM`——WIT resource 方法的接收者始终按 `borrow<T>` 借用 `self`）；
+  - 函数返回值中的资源（直接返回或包装在 `Option<T>` / `Result<T, E>` 中）统一按 `own<T>` 转移给调用方。
+- **确定性释放与运行期安全**：Perceus RC 在拥有型句柄引用计数归零时自动调用 `[resource-drop]<resource>` 释放资源；将已移动（moved）句柄再次使用，或试图把 `borrow<T>` 句柄转交给要求 `own<T>` 的消费者，均会在运行期确定性触发 trap，不产生悬垂句柄或重复释放。
+
 以下形状不进入同步 Component 边界，并在 contract 导出或 adapter 生成阶段拒绝：
 
 - `Dynamic`、Fn/closure 和 `Ref`；

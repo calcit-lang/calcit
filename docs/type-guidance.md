@@ -182,7 +182,7 @@ schema 写 `Fn (List Task) (-> (Set String))` 即可通过，不需要 `assert-t
 
 `(.call-args f ([] x y))` 可以使用列表字面量中各个位置的证据；长度未知的参数包和含展开标记的列表沿用原有分派。接收者是名义对象时，其同名方法仍按对象自己的合同检查。
 
-`apply f ([] x y)` 和能确定指向 core `apply` 的局部别名会按各个实参位置检查已知函数的参数与返回值。对非字面量列表，仍按可取得的元素类型与参数个数推断，运行时组装的列表走原有展开路径。
+`apply f ([] x y)` 和能确定指向 core `apply` 的局部别名会按各个实参位置检查已知函数的参数与返回值。自 `0.64.0` 起，动态 `apply`（`W_DEPRECATED_DYNAMIC_APPLY`）与用户侧 `defn`/`fn` 变长参数 `& args`（`W_DEPRECATED_USER_VARIADIC`）已弃用（计划 `0.65.0` 移除）；新代码优先使用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 参数省略（`defmacro` 的 `& args` 不受影响）。
 
 类型化方法的接收者关系先由实际接收者证明，再用于检查其余参数与推导结果。
 trait 方法中的隐式接收者变量与普通泛型代换复用同一关系，不会因为未写在
@@ -206,7 +206,9 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 - **`filter` / `includes?`**：除内建集合分支外（`includes?` 亦支持 `String` 子串匹配），在运行时会通过 `.filter` / `.includes?` 进行方法派发。缺少对应方法的已知封闭接收者（如 `filter 42 ...`、`filter |text ...`、`includes? 42 :x`）在调用点报 `E_UNKNOWN_METHOD`；提供合法自定义 `.filter` 或 `.includes?` 方法的名义 `Struct`/`Enum` 与 `(Dyn Trait)` 仍按各自方法签名检查参数、元数及返回值（`includes?` 仍要求返回 `Bool`）。
 - **显式开放边界**：标注为 `Dynamic`（如 `Fn Dynamic (-> Bool) (:open :reflect)`）的接收者继续保留运行时分派与失败行为，不因未命中某个 `:cases` 分支而一律拒绝。
 
-### `pairs-map` 的输入合同
+### `pairs-map` 的输入合同（`0.64.0` 起已弃用）
+
+> `pairs-map` 与 `.pairs-map` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）；新代码请改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）。以下为存量迁移期的输入校验合同：
 
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：
 
@@ -306,6 +308,8 @@ let
 **目标后端作用域（`RefSafe` 无环不变量）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下，`Ref<T>` 会严格执行 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`），拒绝存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 或包含这些字段的名义类型）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`，不再需要已于 `0.63.0` 移除的 `(:open :cache)` 豁免。
 
 ## JavaScript 可空值的容器合同
+
+> 自 `0.64.0` 起，用户命名空间禁止在类型位置书写 `Nil` / `:nil`（`E_NIL_TYPE_FORBIDDEN`），普通表达式禁止裸 `nil` 字面量（`E_NIL_LITERAL_FORBIDDEN`）与普通 `nil->option`（`E_LEGACY_NIL_USAGE`）。下方涉及裸 `nil` 的 `JsNullish<T>` 写法仅适用于显式标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)` 的边界函数；Calcit 内部缺失值统一使用 `Option<T>`（`Some` / `None`），无返回值使用 `Unit`（`&unit`）。
 
 `JsNullish<T>` 表示 JavaScript 边界上可能缺席的值。已经证明为 `T` 的值和 `nil` 可以进入这个合同；同一关系递归适用于不可变 List、Map 与 Set，不需要逐层插入转换。例如一个保存 `Map<Tag,JsNullish<Number>>` 的 Struct 字段可以接收 `{} (:count 1)` 或 `{} (:count nil)`，具体回调同样可以存入可空回调表，其参数、返回值和 arity 仍按完整签名检查。
 
@@ -617,7 +621,9 @@ reason/payload 使用方法级泛型，因此不会为了宿主编码而抹掉�
 普通组合函数以接收者方法
 作为公开形式，`option:*` / `result:*` 直接函数调用主要保留给 core lowering。
 
-## get-in / assoc-in / update-in
+## get-in / assoc-in / update-in（`0.64.0` 起已弃用）
+
+> `get-in`、`assoc-in`、`update-in` 与 `dissoc-in` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）。新代码对固定字段业务数据优先定义名义 `defstruct` 并使用 `(:field value)` / `.with`，对嵌套 `Map` / `List` 改用显式 `.get` / `match` 链与带类型的递归更新（`.assoc` / `.dissoc`）。以下为存量迁移期的行为说明：
 
 `get-in` 是可能失败的开放数据访问，返回 `Result<T, PathError>`；开放输入通常为 `Result<Dynamic, PathError>`。路径缺失或遍历到 nil 返回 `PathError :missing`，中间值形状错误返回 `PathError :shape message`，不能都按旧 Option 的缺失分支处理。当接收者是完整类型的嵌套 Map、路径是非空字面量时，编译器会保留叶子类型，并把路径访问/重建展开为类型化链；调用参数仍按源码顺序各求值一次。`update-in` 的 updater 仍接收 `Option<Leaf>`，重建结果保留同质 Map 类型。空路径查询返回成功的非 nil 接收者；空路径更新仍用 Option 传递整个接收者，回调输出可以是不同类型。版本边界和错误处理见[路径查询迁移](run/upgrade.md#get-in-result)。
 
@@ -666,7 +672,7 @@ Some value
 Result :err message
 ```
 
-Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。`%::` 保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
+Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_DYNAMIC_STYLE`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
 
 ## 封闭 JSON 值（JsonValue）
 

@@ -62,13 +62,16 @@ let
 
 ## 3. 嵌套 `Map` 更新与 `Option` 值过滤
 
+固定字段数据优先使用名义 `defstruct` + `.with`；嵌套 `Map` 更新使用显式 `.get` + `.assoc`（动态深路径门面 `get-in`/`assoc-in`/`update-in`/`dissoc-in` 已于 `0.64.0` 弃用）：
+
 ```cirru
 let
     doc $ {} $ :metrics
       {} $ :hits 10
-    doc2 $ update-in doc ([] :metrics :hits)
-      fn (cur)
-        &+ (.unwrap-or cur 0) 5
+    metrics $ .unwrap-or (doc .get :metrics) ({})
+    hits $ .unwrap-or (metrics .get :hits) 0
+    doc2 $ doc .assoc :metrics
+      metrics .assoc :hits (&+ hits 5)
     raw-opts $ assert-type
       {}
         :a $ Some 1
@@ -79,8 +82,8 @@ let
       match v
         (:some n) (MapEntryDecision :keep k n)
         (:none) (MapEntryDecision :drop)
-  assert= (Result :ok 15)
-    get-in doc2 $ [] :metrics :hits
+  assert= (Some 15)
+    (doc2 .get :metrics) .and-then $ fn (m) (m .get :hits)
   assert=
     {} (:a 1) (:c 3)
     , compact-opts

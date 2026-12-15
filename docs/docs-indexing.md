@@ -30,7 +30,7 @@ leads_to:
 
 | 作用域 | 目录位置 | 职责边界 |
 | --- | --- | --- |
-| `core` | `~/.config/calcit/docs/`（需用户自行安装文档目录） | Calcit 语言核心语义、类型系统、CLI 工作流与后端契约（`docs search`/`docs read` 直接读取该目录，不使用内嵌核心页；内嵌 Agent 指南请用 `calcit docs agents`） |
+| `core` | 内嵌于 `calcit` 二进制（同版本 `docs/**/*.md`，离线可用）；`~/.config/calcit/docs/` 仅补充额外自定义页面 | Calcit 语言核心语义、类型系统、CLI 工作流与后端契约（`docs list`/`search`/`read`/`sections`/`scopes` 离线直读内嵌核心页，同路径优先于过时的本地克隆；Agent 紧凑契约与完整指南另提供 `calcit docs agents`） |
 | `module` | `<project>/.calcit/modules/<mod>/Agents.md` 及 `docs/` | 第三方模块专属 API、约定与领域示例 |
 
 ## 2. Frontmatter 必填与选填字段
