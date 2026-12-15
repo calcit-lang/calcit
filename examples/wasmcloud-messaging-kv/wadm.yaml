@@ -1,0 +1,55 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: calcit-wasmcloud-messaging-kv
+  annotations:
+    version: v0.1.0
+    description: "Stateless Calcit wasmCloud messaging + keyvalue component"
+spec:
+  components:
+    - name: messaging-kv
+      type: component
+      properties:
+        image: file://./build/component.wasm
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1
+        - type: link
+          properties:
+            target: keyvalue
+            namespace: wasi
+            package: keyvalue
+            interfaces: [store]
+            target_config:
+              - name: redis-config
+                properties:
+                  url: redis://127.0.0.1:6379
+        - type: link
+          properties:
+            target: nats
+            namespace: wasmcloud
+            package: messaging
+            interfaces: [consumer]
+
+    - name: nats
+      type: capability
+      properties:
+        image: ghcr.io/wasmcloud/messaging-nats:0.23.1
+      traits:
+        - type: link
+          properties:
+            target: messaging-kv
+            namespace: wasmcloud
+            package: messaging
+            interfaces: [handler]
+            source:
+              config:
+                - name: nats-subscriptions
+                  properties:
+                    subscriptions: "kv.>"
+
+    - name: keyvalue
+      type: capability
+      properties:
+        image: ghcr.io/wasmcloud/keyvalue-redis:0.28.0

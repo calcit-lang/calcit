@@ -108,6 +108,8 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
     interfaces: [handler]
 ```
 
+完整的无状态纯 Calcit wasmCloud + `wadm` 端到端示例见 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（同时演示 `:feature-policy (:dynamic :error) (:global-state :error)`、导出命名接口 `wasmcloud:messaging/handler@0.2.0` 与自定义检查接口、导入带受控 `resource bucket` 句柄的 `wasi:keyvalue/store@0.2.0-draft`、`wasmcloud.toml` / `wadm.yaml` 及可复现构建校验脚本；面向 `wasi:http/incoming-handler` 的无状态 HTTP 示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）。
+
 ```bash
 out=$(mktemp -d)
 calcit ffi export --boundary component > "$out/interface.cirru"

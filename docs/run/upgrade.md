@@ -32,7 +32,7 @@ related:
 
 - **Trait 关联类型（Phase 1）**：`deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_TRAIT_ASSOC_TYPE_MISSING`，未声明或非法投影报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。详见 [Traits 文档](../features/traits.md)。
 - **编译期受控内容内嵌（`include-text` 与 `include-bytes`）**：新增编译期特殊形式 `(include-text |relative/path.txt)`（展开为静态 `String`）与 `(include-bytes |relative/path.bin)`（展开为静态 `Buffer`），强制要求静态字符串字面量路径并拒绝绝对路径及 `..`/符号链接逃逸项目根目录（`E_INCLUDE_PATH_INVALID` / `E_INCLUDE_FILE_READ`），跨 Native / Typed Core JS / Perceus WASM 零运行期文件 IO 并由 watch 模式跟踪失效。
-- **WasmCloud 命名 WIT `interface` 导出加固与端到端验证**：在 WASM Component 命名 WIT 接口导出路径补齐同名导出冲突校验（`E_WASM_EXPORT_COLLISION`），验证完整 Canonical ABI 类型边界，并增加 Wasmtime 与 `wadm.yaml` 端到端 smoke 回归。详见 [WASM Component 边界文档](../installation/wasm-component-boundary.md)。
+- **WasmCloud 命名 WIT `interface` 导出加固与端到端示例**：在 WASM Component 命名 WIT 接口导出路径补齐同名导出冲突校验（`E_WASM_EXPORT_COLLISION`），验证完整 Canonical ABI 类型边界，并补充完整的无状态纯 Calcit wasmCloud + `wadm.yaml` 端到端示例 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（结合命名接口 `wasmcloud:messaging/handler@0.2.0` 与 `wasi:keyvalue/store@0.2.0-draft` 受控 `resource bucket` 句柄）与 Wasmtime/`wash app validate` 回归。详见 [WASM Component 边界文档](../installation/wasm-component-boundary.md)。
 
 ### 破坏性变更与迁移
 

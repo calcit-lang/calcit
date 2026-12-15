@@ -1,0 +1,51 @@
+# wasmCloud Messaging + KeyValue 组件示例
+
+`examples/wasmcloud-messaging-kv` 展示一个完整的无状态纯 Calcit wasmCloud WASI Component。入口配置了 `:feature-policy (:dynamic :error) (:global-state :error)`，完全不使用 `Dynamic` 与全局可变状态（`defref`），并组合以下能力：
+
+- **命名 WIT 接口导出**：导出标准 `wasmcloud:messaging/handler@0.2.0`（`handle-message`）与自定义检查接口 `calcit:wasmcloud-messaging-kv/inspector@0.1.0`（`peek-entry`、`stamp-and-drop`）。
+- **受控 WIT `resource` 句柄导入**：导入标准 `wasi:keyvalue/store@0.2.0-draft`（含不透明资源 `resource bucket`）与 `wasmcloud:messaging/consumer@0.2.0`（`publish`）。`handle-message` 通过 `open("default")` 获取拥有型 `own<bucket>`，借用给 `bucket.get`/`set`/`delete`/`exists`，并在作用域结束时由 Perceus RC 自动触发 `[resource-drop]bucket`；`inspector` 额外演示导出边界上的 `borrow<bucket>` 与 `own<bucket>`（`:own-params $ [] 0`）零泄漏往返。
+- **wasmCloud + `wadm` 部署清单**：提供 `wit/` 接口定义、`wasmcloud.toml`、`wadm.yaml` 与可复现构建校验脚本 `build.sh`。
+
+## 消息协议
+
+组件订阅 `kv.>` 主题，根据 `broker-message.subject` 路由到对应的 `wasi:keyvalue/store` 操作：
+
+| Subject 格式 | KV 操作 | 行为 |
+| --- | --- | --- |
+| `kv.set.<key>` | `bucket.set(key, body)` | 写入原始字节；若提供 `reply-to` 则回发相同负载 |
+| `kv.get.<key>` | `bucket.get(key)` | 读取键；键不存在返回 `Err("key-not-found:<key>")`，存在且提供 `reply-to` 时回发字节 |
+| `kv.delete.<key>` | `bucket.delete(key)` | 删除键；若提供 `reply-to` 则回发 `"deleted"` |
+| `kv.exists.<key>` | `bucket.exists(key)` | 检查键是否存在；若提供 `reply-to` 则回发 `"true"` 或 `"false"` |
+| 其他主题 | 无 | 返回 `Err("unsupported-subject:<subject>")` |
+
+## 本地构建与校验
+
+在示例目录（`examples/wasmcloud-messaging-kv`）下直接运行构建脚本：
+
+```bash
+bash ./build.sh
+```
+
+脚本会依次执行：
+
+1. `calcit calcit.cirru --check-only --all-defs`（全定义校验无 `Dynamic` 与无全局状态）；
+2. `calcit calcit.cirru test --tag unit --require-match`（运行纯 Calcit 路由与错误格式化 `:unit` 测试）；
+3. `calcit calcit.cirru wasm --boundary component --output build/core.wasm`（生成 Component Core WASM）；
+4. `wasm-tools component embed wit --world messaging-kv` 与 `wasm-tools component new`（封装为 `build/component.wasm`）；
+5. `wasm-tools validate --features all` 与 `wasm-tools component wit`（校验组件合法性与导出的命名接口）；
+6. 若本机已安装 `wash`，执行 `wash app validate wadm.yaml` 校验 `wadm` 清单。
+
+## 使用 wasmCloud（`wash` + `wadm`）部署
+
+```bash
+wash build
+wash app validate wadm.yaml
+wash up -d
+wash app deploy wadm.yaml
+```
+
+## 限制
+
+- `wadm.yaml` 使用 `file://./build/component.wasm` 引用本地产物，跨主机部署需先推送至 OCI 仓库并替换镜像地址。
+- `wadm.yaml` 中的 `keyvalue-redis` 与 `messaging-nats` 需本地或集群可访问对应 Redis/NATS 服务；仓库自动化集成测试通过 Wasmtime 内存宿主与 `wash app validate` 离线验证完整 ABI 与资源生命周期。
+- `build.sh` 依赖已安装的 `wasm-tools`（用于嵌入外部 WIT 并封装 Component），`wash` 可选用于校验 `wadm.yaml`。
