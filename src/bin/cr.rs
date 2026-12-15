@@ -844,6 +844,7 @@ fn run_cli() -> Result<(), String> {
     eprintln!("{}", format!("project module folder: {}", module_folder.display()).dimmed());
   }
 
+  let mut include_base_dir = base_dir.to_path_buf();
   if let Some(CalcitCommand::Eval(ref command)) = cli_args.subcommand {
     eval_once = true;
     let snippet = match (&command.snippet, command.stdin) {
@@ -871,6 +872,15 @@ fn run_cli() -> Result<(), String> {
       // A file-only symlink can have a different JS resource directory, so
       // canonicalize the containing directory rather than the Snapshot file.
       let (_, module_snapshot_path, _) = calcit::resolve_module_snapshot_path(module_path, base_dir, &module_folder);
+      if eval_module_paths.is_empty()
+        && let Some(dep_parent) = module_snapshot_path.parent()
+      {
+        include_base_dir = if dep_parent.as_os_str().is_empty() {
+          PathBuf::from(".")
+        } else {
+          dep_parent.to_path_buf()
+        };
+      }
       let module_identity = module_snapshot_path
         .parent()
         .and_then(|parent| parent.join(".").canonicalize().ok())
@@ -1059,6 +1069,7 @@ fn run_cli() -> Result<(), String> {
   }
 
   // now global states
+  program::configure_include_base_dir(Some(include_base_dir));
   {
     let mut prgm = { program::PROGRAM_CODE_DATA.write().expect("open program data") };
     *prgm = program::extract_program_data(&snapshot)?;
@@ -1911,17 +1922,46 @@ pub fn watch_files(
 
   debouncer.watcher().watch(&inc_path, RecursiveMode::NonRecursive).expect("watch");
 
-  let js_ffi_folders: HashSet<PathBuf> = js_ffi_files
-    .iter()
-    .filter_map(|path| path.parent().map(Path::to_path_buf))
-    .collect();
-  for folder in js_ffi_folders {
-    debouncer
-      .watcher()
-      .watch(&folder, RecursiveMode::NonRecursive)
-      .expect("watch JS FFI source folder");
-    println!("JS FFI sources to watch: {}", folder.display());
+  let mut included_files: HashSet<PathBuf> = HashSet::new();
+  let mut watched_folders: HashSet<PathBuf> = HashSet::new();
+  for folder in js_ffi_files.iter().filter_map(|path| path.parent().map(Path::to_path_buf)) {
+    if watched_folders.insert(folder.clone()) {
+      if let Err(e) = debouncer.watcher().watch(&folder, RecursiveMode::NonRecursive) {
+        eprintln!("failed to watch JS FFI source folder `{}`: {e}", folder.display());
+      } else if !calcit::quiet_tool_output() {
+        println!("JS FFI sources to watch: {}", folder.display());
+      }
+    }
   }
+  let sync_included_watches =
+    |watcher: &mut dyn notify::Watcher, tracked: &mut HashSet<PathBuf>, watched_dirs: &mut HashSet<PathBuf>| {
+      for path in program::included_files() {
+        tracked.insert(path.clone());
+        // Watch direct parent non-recursively when it exists; otherwise walk up
+        // to the nearest existing ancestor directory recursively so creating a
+        // missing file or subdirectory triggers watch recovery.
+        if let Some(parent) = path.parent() {
+          if parent.exists() {
+            if watched_dirs.insert(parent.to_path_buf()) {
+              if let Err(e) = watcher.watch(parent, RecursiveMode::NonRecursive) {
+                eprintln!("failed to watch included source folder `{}`: {e}", parent.display());
+              } else if !calcit::quiet_tool_output() {
+                println!("included sources to watch: {}", parent.display());
+              }
+            }
+          } else if let Some(ancestor) = parent.ancestors().find(|dir| dir.exists())
+            && watched_dirs.insert(ancestor.to_path_buf())
+          {
+            if let Err(e) = watcher.watch(ancestor, RecursiveMode::Recursive) {
+              eprintln!("failed to watch ancestor folder `{}`: {e}", ancestor.display());
+            } else if !calcit::quiet_tool_output() {
+              println!("included ancestor to watch: {}", ancestor.display());
+            }
+          }
+        }
+      }
+    };
+  sync_included_watches(debouncer.watcher(), &mut included_files, &mut watched_folders);
 
   if let Some(assets_folder) = assets_watch.as_ref() {
     match debouncer.watcher().watch(Path::new(assets_folder), RecursiveMode::Recursive) {
@@ -1944,7 +1984,40 @@ pub fn watch_files(
         let js_ffi_changed = events
           .iter()
           .any(|event| js_ffi_files.contains(&event.path) || event.path.canonicalize().is_ok_and(|path| js_ffi_files.contains(&path)));
+        let included_changed = events.iter().any(|event| {
+          included_files.contains(&event.path) || event.path.canonicalize().is_ok_and(|path| included_files.contains(&path))
+        });
         let inc_changed = events.iter().any(|event| event.path == inc_path);
+        if included_changed && !inc_changed {
+          if let Err(error) = program::clear_runtime_caches_for_reload(entries.init_ns.clone(), entries.reload_ns.clone(), true) {
+            eprintln!("failed to invalidate caches for included file change: {error}");
+          } else if should_emit_js(&settings.subcommand, configured_run_mode) {
+            if let Err(error) = run_codegen_with_timeout(
+              &entries,
+              resolved_js_emit_path(&settings),
+              js_codegen_target(&settings.subcommand),
+              settings.timeout,
+              settings.verbose,
+            ) {
+              eprintln!("failed to recompile after included file change: {error}");
+            }
+          } else if let Some(CalcitCommand::EmitIr(ir_options)) = &settings.subcommand {
+            if let Err(error) = run_codegen_with_timeout(
+              &entries,
+              &settings.emit_path,
+              CodegenTarget::Ir(ir_emit_options(ir_options)),
+              settings.timeout,
+              settings.verbose,
+            ) {
+              eprintln!("failed to recompile IR after included file change: {error}");
+            }
+          } else if let Err(error) = calcit::run_program_with_docs(entries.reload_ns.to_owned(), entries.reload_def.to_owned(), &[]) {
+            LocatedWarning::print_list(&error.warnings);
+            eprintln!("failed to re-evaluate after included file change: {}", error.msg);
+          }
+          sync_included_watches(debouncer.watcher(), &mut included_files, &mut watched_folders);
+          continue;
+        }
         if js_ffi_changed && !inc_changed && should_emit_js(&settings.subcommand, configured_run_mode) {
           if let Err(error) = run_codegen_with_timeout(
             &entries,
@@ -1970,9 +2043,10 @@ pub fn watch_files(
           eprintln!("failed re-compiling, got empty inc file");
           continue;
         }
-        if let Err(e) = recall_program(&content, &entries, &settings, configured_run_mode) {
+        if let Err(e) = recall_program(&content, &entries, &settings, configured_run_mode, included_changed) {
           eprintln!("error: {e}");
         };
+        sync_included_watches(debouncer.watcher(), &mut included_files, &mut watched_folders);
       }
       Ok(Err(e)) => println!("watch error: {e:?}"),
       Err(RecvTimeoutError::Timeout) => {}
@@ -1992,6 +2066,7 @@ fn recall_program(
   entries: &ProgramEntries,
   settings: &ToplevelCalcit,
   configured_run_mode: snapshot::SnapshotRunMode,
+  force_full_reload: bool,
 ) -> Result<(), String> {
   ensure_host_running("reload")?;
   println!("\n-------- file change --------\n");
@@ -2060,7 +2135,7 @@ fn recall_program(
   println!("{} Changes applied to program", "✓".green());
 
   // clear invalidated runtime cache entries
-  program::clear_runtime_caches_for_changes(&changes, settings.reload_libs)?;
+  program::clear_runtime_caches_for_changes(&changes, settings.reload_libs || force_full_reload)?;
   builtins::meta::force_reset_gensym_index()?;
   ensure_host_running("reload")?;
   println!("cleared runtime caches and reset gensym index.");

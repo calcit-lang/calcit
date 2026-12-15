@@ -5,7 +5,8 @@ pub(crate) mod impl_attach;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::RwLock;
@@ -30,6 +31,8 @@ pub use entry_book::EntryBook;
 static ACTIVE_FEATURE_POLICY: LazyLock<RwLock<HashMap<String, snapshot::FeaturePolicy>>> =
   LazyLock::new(|| RwLock::new(HashMap::new()));
 static ACTIVE_TARGET: RwLock<Option<snapshot::SnapshotTarget>> = RwLock::new(None);
+static ACTIVE_INCLUDE_BASE_DIR: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(|| RwLock::new(None));
+static INCLUDED_FILES: LazyLock<RwLock<BTreeSet<PathBuf>>> = LazyLock::new(|| RwLock::new(BTreeSet::new()));
 
 pub fn configure_entry_feature_policy(policies: &HashMap<String, snapshot::FeaturePolicy>) {
   let mut active = ACTIVE_FEATURE_POLICY.write().expect("write active feature policy");
@@ -62,6 +65,30 @@ pub fn configure_entry_target(target: Option<snapshot::SnapshotTarget>) {
 
 pub fn active_entry_target() -> Option<snapshot::SnapshotTarget> {
   *ACTIVE_TARGET.read().expect("read active entry target")
+}
+
+/// Configure the project root directory used to resolve `include-text` and `include-bytes`.
+/// When `None`, preprocessing falls back to the current working directory.
+pub fn configure_include_base_dir(base_dir: Option<PathBuf>) {
+  let normalized = base_dir.map(|dir| if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir });
+  let mut active = ACTIVE_INCLUDE_BASE_DIR.write().expect("write active include base dir");
+  *active = normalized;
+}
+
+pub fn active_include_base_dir() -> Option<PathBuf> {
+  ACTIVE_INCLUDE_BASE_DIR.read().expect("read active include base dir").clone()
+}
+
+pub fn clear_included_files() {
+  INCLUDED_FILES.write().expect("clear included files").clear();
+}
+
+pub fn record_included_file(path: PathBuf) {
+  INCLUDED_FILES.write().expect("record included file").insert(path);
+}
+
+pub fn included_files() -> Vec<PathBuf> {
+  INCLUDED_FILES.read().expect("read included files").iter().cloned().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +322,8 @@ pub struct ProgramTestStateGuard {
   def_id_index: ProgramDefIdIndex,
   feature_policy: HashMap<String, snapshot::FeaturePolicy>,
   target: Option<snapshot::SnapshotTarget>,
+  include_base_dir: Option<PathBuf>,
+  included_files: BTreeSet<PathBuf>,
 }
 
 impl Drop for ProgramTestStateGuard {
@@ -316,6 +345,8 @@ impl Drop for ProgramTestStateGuard {
     }
     *ACTIVE_FEATURE_POLICY.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.feature_policy);
     *ACTIVE_TARGET.write().unwrap_or_else(|error| error.into_inner()) = self.target;
+    *ACTIVE_INCLUDE_BASE_DIR.write().unwrap_or_else(|error| error.into_inner()) = self.include_base_dir.take();
+    *INCLUDED_FILES.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.included_files);
   }
 }
 
@@ -335,6 +366,8 @@ pub fn lock_program_test_state() -> ProgramTestStateGuard {
     def_id_index: PROGRAM_DEF_ID_INDEX.read().unwrap_or_else(|error| error.into_inner()).clone(),
     feature_policy: ACTIVE_FEATURE_POLICY.read().unwrap_or_else(|error| error.into_inner()).clone(),
     target: *ACTIVE_TARGET.read().unwrap_or_else(|error| error.into_inner()),
+    include_base_dir: ACTIVE_INCLUDE_BASE_DIR.read().unwrap_or_else(|error| error.into_inner()).clone(),
+    included_files: INCLUDED_FILES.read().unwrap_or_else(|error| error.into_inner()).clone(),
   }
 }
 
@@ -1245,6 +1278,7 @@ fn extract_program_data_with_advisories(s: &Snapshot, emit_advisories: bool) -> 
   configure_active_entry_type_slots(s)?;
   configure_entry_feature_policy(&entry.feature_policy);
   configure_entry_target(entry.target);
+  clear_included_files();
 
   let mut xs: ProgramCodeData = HashMap::with_capacity(s.files.len());
 

@@ -119,6 +119,12 @@ pub enum CalcitSyntax {
   /// pattern matching on enums with exhaustiveness detection
   #[strum(serialize = "match")]
   Match,
+  /// Embed a UTF-8 text file relative to the project root as a static String at preprocess time.
+  #[strum(serialize = "include-text")]
+  IncludeText,
+  /// Embed a binary file relative to the project root as a static Buffer at preprocess time.
+  #[strum(serialize = "include-bytes")]
+  IncludeBytes,
 }
 
 impl CalcitSyntax {
@@ -135,6 +141,7 @@ impl CalcitSyntax {
       let symbol_t = Arc::new(CalcitTypeAnnotation::Symbol);
       let tag_t = Arc::new(CalcitTypeAnnotation::Tag);
       let string_t = Arc::new(CalcitTypeAnnotation::String);
+      let buffer_t = Arc::new(CalcitTypeAnnotation::Buffer);
       let nil_t = Arc::new(CalcitTypeAnnotation::Nil);
       let cirru_quote_t = Arc::new(CalcitTypeAnnotation::CirruQuote);
       let any_t = Arc::new(CalcitTypeAnnotation::Any);
@@ -247,6 +254,16 @@ impl CalcitSyntax {
             param_names: vec!["value", "branches"],
             param_types: vec![Arc::clone(&dyn_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&dyn_t),
+          }),
+          IncludeText => Some(SyntaxTypeSignature {
+            param_names: vec!["path"],
+            param_types: vec![Arc::clone(&string_t)],
+            return_type: Arc::clone(&string_t),
+          }),
+          IncludeBytes => Some(SyntaxTypeSignature {
+            param_names: vec!["path"],
+            param_types: vec![Arc::clone(&string_t)],
+            return_type: Arc::clone(&buffer_t),
           }),
           Defn | Defmacro | DefWasmExport | DefWasmImport | ArgSpread | MacroInterpolate | MacroInterpolateSpread => None,
         };

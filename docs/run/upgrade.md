@@ -79,6 +79,8 @@ related:
 
 - **二进制内嵌离线版本化文档（`calcit docs`）**：
   - 将版本化手册语料库直接编译进 `calcit` 二进制，通过 `calcit docs` 可在完全离线环境下浏览目录、阅读指南与全文检索，始终与当前二进制版本一致。
+- **编译期受控内容内嵌（`include-text` 与 `include-bytes`）**：
+  - 新增编译期特殊形式 `(include-text |relative/path.txt)`（展开为静态 `String`）与 `(include-bytes |relative/path.bin)`（展开为静态 `Buffer`），强制要求静态字符串字面量路径并拒绝绝对路径及 `..`/符号链接逃逸项目根目录（`E_INCLUDE_PATH_INVALID` / `E_INCLUDE_FILE_READ`），跨 Native / Typed Core JS / Perceus WASM 零运行期文件 IO 并由 watch 模式跟踪失效。
 - **WASM Component Canonical ABI 受控 WIT `resource` 句柄支持（`own<T>` / `borrow<T>`）**：
   - 在 WASM Component 边界支持受控的 WIT `resource` 句柄类型 `own<T>` 与 `borrow<T>`，补齐 Component Canonical ABI 资源句柄传递与校验能力。
 - **无状态 `:feature-policy (:global-state :allow|:warn|:error)` 补齐未注解定义与顶层初始化检查**：

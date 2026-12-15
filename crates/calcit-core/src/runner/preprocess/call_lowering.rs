@@ -1389,6 +1389,11 @@ fn preprocess_list_call_at(
           let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
           preprocess_match(name, name_ns, &args, &mut ctx)
         }
+        CalcitSyntax::IncludeText | CalcitSyntax::IncludeBytes => {
+          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
+          ctx.call_location = call_location;
+          preprocess_include_file(name, &args, &ctx)
+        }
         CalcitSyntax::ArgSpread => CalcitErr::err_nodes(CalcitErrKind::Syntax, "`&` cannot be preprocessed as operator", &xs.to_vec())
           .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR")),
         CalcitSyntax::MacroInterpolate => {

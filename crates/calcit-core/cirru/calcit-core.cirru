@@ -12522,6 +12522,18 @@
                 assert= (#{} 1)
                   (#{} 1) .include 1
               :tags $ #{} :core :naming-contract :unit
+        'include-bytes $ %{} 'CodeEntry
+          :doc "|Embed a binary file relative to the project root as a static Buffer literal at preprocess time. Syntax: (include-bytes |relative/path.bin). Rejects dynamic paths, absolute paths, and parent traversal outside the project root."
+          :code $ quote $ def include-bytes &runtime-implementation
+          :examples $ [] $ quote (; include-bytes |assets/magic.bin)
+          :schema $ quote $ Fn String (-> Buffer)
+          :tags $ #{} :builtin :syntax
+        'include-text $ %{} 'CodeEntry
+          :doc "|Embed a UTF-8 text file relative to the project root as a static String literal at preprocess time. Syntax: (include-text |relative/path.txt). Rejects dynamic paths, absolute paths, and parent traversal outside the project root."
+          :code $ quote $ def include-text &runtime-implementation
+          :examples $ [] $ quote (; include-text |assets/greeting.txt)
+          :schema $ quote $ Fn String (-> String)
+          :tags $ #{} :builtin :syntax
         'includes? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn includes? (x k)
             if (list? x)

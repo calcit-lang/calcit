@@ -1754,6 +1754,8 @@ fn prepare_program_for_snippet(
   project_namespaces.insert(String::from("app.main"));
   runner::preprocess::set_project_namespaces(&project_namespaces);
 
+  let base_dir = Path::new(entry).parent().unwrap_or_else(|| Path::new("."));
+  program::configure_include_base_dir(Some(base_dir.to_path_buf()));
   {
     let mut prgm = program::PROGRAM_CODE_DATA.write().map_err(|_| "open program data".to_string())?;
     *prgm = program::extract_program_data(&snapshot)?;
