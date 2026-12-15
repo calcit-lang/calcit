@@ -385,15 +385,20 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
 /// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
 /// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
 pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
-  let compiled = program::clone_reachable_compiled_program_snapshot().map_err(|msg| {
-    CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Unexpected,
-      format!("failed to snapshot compiled program for Native Typed Core IR: {msg}"),
-      NATIVE_TYPED_IR_ERROR_CODE,
-      &CallStackList::default(),
-      None,
-    )
-  })?;
+  // Keep `PROGRAM_COMPILED_DATA_STATE` untouched when snapshotting sibling defs
+  // for TypedIR lowering so speculative fills cannot poison later test roots.
+  let compiled = {
+    let _snapshot_checkpoint = program::checkpoint_compiled_program();
+    program::clone_reachable_compiled_program_snapshot().map_err(|msg| {
+      CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Unexpected,
+        format!("failed to snapshot compiled program for Native Typed Core IR: {msg}"),
+        NATIVE_TYPED_IR_ERROR_CODE,
+        &CallStackList::default(),
+        None,
+      )
+    })?
+  };
 
   let mut target_namespaces: HashSet<String> = compiled
     .keys()
@@ -2301,6 +2306,35 @@ fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: &Arc<str>) 
       if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&assert-numeric" && args.len() == 1 {
         return lower_typed_expr_to_calcit_fallback(&args[0], current_ns);
       }
+      if callee_ns.as_ref() == CORE_NS && args.len() == 2 {
+        let codec_syntax = match callee_def.as_ref() {
+          "parse-cirru-edn-as" => Some(CalcitSyntax::ParseCirruEdnAs),
+          "try-parse-cirru-edn-as" => Some(CalcitSyntax::TryParseCirruEdnAs),
+          "decode-map-as" => Some(CalcitSyntax::DecodeMapAs),
+          "try-decode-map-as" => Some(CalcitSyntax::TryDecodeMapAs),
+          "encode-map-as" => Some(CalcitSyntax::EncodeMapAs),
+          _ => None,
+        };
+        if let Some(syntax) = codec_syntax {
+          let shape_handle = match &args[1].kind {
+            TypedExprKind::Literal(TypedLiteral::Str(shape_json)) => {
+              deserialize_data_shape_graph_json(shape_json.as_ref(), &CallStackList::default())
+                .ok()
+                .map(DataShapeGraph::into_calcit_handle)
+            }
+            TypedExprKind::Opaque(raw) if DataShapeGraph::from_calcit_handle(raw).is_some() => Some(raw.clone()),
+            _ => None,
+          };
+          if let Some(handle) = shape_handle {
+            return Calcit::from(vec![
+              Calcit::Syntax(syntax, current_ns.clone()),
+              lower_typed_expr_to_calcit_fallback(&args[0], current_ns),
+              Calcit::Nil,
+              handle,
+            ]);
+          }
+        }
+      }
       if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&call-spread" && args.len() >= 2 {
         let callee_expr = lower_typed_expr_to_calcit_fallback(&args[0], current_ns);
         let tail_expr = lower_typed_expr_to_calcit_fallback(&args[args.len() - 1], current_ns);
@@ -3580,5 +3614,59 @@ mod tests {
       )
       .expect("evaluate tail recur inside &try-catch");
     assert_eq!(recur_val, Calcit::Number(4.0));
+  }
+
+  #[test]
+  fn fallback_lowering_preserves_data_shape_codec_callbacks_for_list_sort_by() {
+    let _guard = program::lock_program_test_state();
+    let core = crate::load_core_snapshot().expect("embedded core");
+    let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.sort/main!) (:reload-fn |demo.sort/main!)
+  :files $ {}
+    |demo.sort $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.sort
+      :defs $ {}
+        |Item $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:rank Number) (:name String)
+        |rank-of $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Map Tag Dynamic) (-> Number) (:open :decode)
+          :code $ quote $ defn rank-of (raw)
+            let
+                item $ decode-map-as raw Item
+              :rank item
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number)) (:open :decode)
+          :code $ quote $ defn main! ()
+            let
+                a $ {} (:rank 3) (:name |c)
+                b $ {} (:rank 1) (:name |a)
+                c $ {} (:rank 2) (:name |b)
+                sorted $ &list:sort-by ([] a b c) rank-of
+              map sorted rank-of
+"#;
+    let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+    let snap = crate::snapshot::load_snapshot_data(&edn, "<sort-by-decode-test>").expect("load snapshot");
+    let mut data = program::extract_program_data(&core).expect("core program");
+    data.extend(program::extract_program_data(&snap).expect("app program"));
+    *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+    let warnings = std::cell::RefCell::new(Vec::new());
+    let stack = CallStackList::default();
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.sort", "main!", &warnings, &stack).expect("preprocess main!");
+
+    let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+    let target_ns = HashSet::from(["demo.sort".to_owned()]);
+    let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+    let mut evaluator = TypedIrEvaluator::new(&typed);
+    let result = evaluator
+      .eval_entry("demo.sort", "main!", &[], &stack)
+      .expect("TypedIrEvaluator should run &list:sort-by with decode-map-as callback");
+
+    assert_eq!(
+      result,
+      Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
+    );
   }
 }

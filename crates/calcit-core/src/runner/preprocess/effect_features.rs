@@ -297,8 +297,37 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     return vec![];
   };
   let is_wasm_export = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::DefWasmExport, _)));
-  if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) && !is_wasm_export {
+  let is_defn = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)));
+  if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defmacro, _))) {
     return vec![];
+  }
+  if !is_defn && !is_wasm_export {
+    if global_state_policy == FeaturePolicy::Allow {
+      return vec![];
+    }
+    let mut checker = Checker {
+      ns,
+      def,
+      local_refs: HashSet::new(),
+      local_open_callback_slots: HashMap::new(),
+      local_callback_effects: HashMap::new(),
+      scope_types: super::ScopeTypes::new(),
+      reported: HashSet::new(),
+      dbg_reported: false,
+      global_state_reported: false,
+      only_global_state: true,
+      failure_report: false,
+      advisories: vec![],
+      summary: None,
+      via_dependency: false,
+    };
+    let scope = Scope {
+      owner: format!("{ns}/{def}"),
+      declared: HashSet::new(),
+      top: true,
+    };
+    checker.walk(resolved, &scope, None);
+    return checker.advisories;
   }
   let state_policy = Effect::State.policy();
   let io_policy = Effect::Io.policy();
@@ -316,14 +345,18 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
   {
     return vec![];
   }
-  // Only a structured `Fn` schema can declare features; eval snippets and
-  // untyped helpers have none and are not checked.
+  // Only a structured `Fn` schema can declare `:state` / `:io` features;
+  // untyped helpers still participate in `:global-state` enforcement when enabled.
   let schema = super::resolve_namespace_type_refs_for_body(program::lookup_def_schema(ns, def), ns);
-  let Some(signature) = schema.resolve_to_fn() else {
+  let signature = schema.resolve_to_fn();
+  if signature.is_none() && global_state_policy == FeaturePolicy::Allow {
     return vec![];
-  };
+  }
+  let only_global_state = is_wasm_export || signature.is_none();
   let mut scope_types = super::ScopeTypes::new();
-  scope_types.bind_function_generics(signature.as_ref(), ns);
+  if let Some(sig) = signature.as_ref() {
+    scope_types.bind_function_generics(sig.as_ref(), ns);
+  }
   if let Some(Calcit::List(params)) = items.get(2) {
     for param in params.iter() {
       if let Calcit::Local(local) = param {
@@ -341,15 +374,15 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     reported: HashSet::new(),
     dbg_reported: false,
     global_state_reported: false,
-    only_global_state: is_wasm_export,
+    only_global_state,
     failure_report: false,
     advisories: vec![],
-    summary: (!is_wasm_export && record).then(EffectSummary::default),
+    summary: (!only_global_state && record).then(EffectSummary::default),
     via_dependency: false,
   };
   let scope = Scope {
     owner: format!("{ns}/{def}"),
-    declared: declared_effects(&signature.features),
+    declared: signature.as_ref().map(|sig| declared_effects(&sig.features)).unwrap_or_default(),
     top: true,
   };
   for item in items.iter().skip(3) {
@@ -2486,5 +2519,91 @@ mod tests {
     );
     let collected_effects: HashSet<Effect> = collected.into_iter().map(|(e, _)| e).collect();
     assert_eq!(collected_effects, HashSet::from([Effect::State, Effect::Io]));
+  }
+
+  #[test]
+  fn global_state_policy_checks_defref_untyped_defn_top_level_def_and_allows_local_ref() {
+    let _guard = load_test_snapshot(
+      r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.stateless/read-typed) (:reload-fn |demo.stateless/read-typed)
+  :files $ {}
+    |demo.stateless $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.stateless
+      :defs $ {}
+        |*counter $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Ref Number
+          :code $ quote $ defref *counter 0
+        |read-typed $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number) (:features :state)
+          :code $ quote $ defn read-typed () (deref *counter)
+        |write-untyped $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn write-untyped () (reset! *counter 1)
+        |snapshot-val $ %{} :CodeEntry (:doc |)
+          :code $ quote $ def snapshot-val (deref *counter)
+        |id-macro $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Macro (-> (Expr Number))
+          :code $ quote $ defmacro id-macro () (generate-id!) 1
+        |local-only $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn local-only ()
+            let
+                r $ ref 1
+              reset! r 2
+              deref r
+"#,
+    );
+
+    // Default (`:allow`): no global-state diagnostics.
+    program::configure_entry_feature_policy(&HashMap::new());
+    assert!(compile_def_warnings("demo.stateless", "*counter").is_empty());
+    assert!(compile_def_warnings("demo.stateless", "read-typed").is_empty());
+    assert!(compile_def_warnings("demo.stateless", "write-untyped").is_empty());
+    assert!(compile_def_warnings("demo.stateless", "snapshot-val").is_empty());
+    assert!(compile_def_warnings("demo.stateless", "local-only").is_empty());
+
+    // `:warn` -> W_GLOBAL_STATE_POLICY (non-blocking) for top-level defref, typed/untyped defn, and top-level def; local ref stays allowed.
+    program::configure_entry_feature_policy(&HashMap::from([(GLOBAL_STATE_POLICY.to_owned(), FeaturePolicy::Warn)]));
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "*counter")),
+      vec![GLOBAL_STATE_WARNING]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "read-typed")),
+      vec![GLOBAL_STATE_WARNING]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "write-untyped")),
+      vec![GLOBAL_STATE_WARNING]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "snapshot-val")),
+      vec![GLOBAL_STATE_WARNING]
+    );
+    assert!(compile_def_warnings("demo.stateless", "local-only").is_empty());
+
+    // `:error` -> E_GLOBAL_STATE_POLICY (blocking) for all global-state forms; local ref stays allowed.
+    program::configure_entry_feature_policy(&HashMap::from([(GLOBAL_STATE_POLICY.to_owned(), FeaturePolicy::Error)]));
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "*counter")),
+      vec![GLOBAL_STATE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "read-typed")),
+      vec![GLOBAL_STATE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "write-untyped")),
+      vec![GLOBAL_STATE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.stateless", "snapshot-val")),
+      vec![GLOBAL_STATE_ERROR]
+    );
+    assert!(compile_def_warnings("demo.stateless", "id-macro").is_empty());
+    assert!(compile_def_warnings("demo.stateless", "local-only").is_empty());
+
+    program::configure_entry_feature_policy(&HashMap::new());
   }
 }

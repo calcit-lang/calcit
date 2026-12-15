@@ -33,6 +33,9 @@ pub const STATIC_CORE_BOUNDARY_ERROR: &str = "E_STATIC_CORE_BOUNDARY";
 pub const DYNAMIC_POLICY: &str = "dynamic";
 pub const DYNAMIC_BOUNDARY_WARNING: &str = "W_DYNAMIC_BOUNDARY_REQUIRED";
 pub const DYNAMIC_BOUNDARY_ERROR: &str = "E_DYNAMIC_BOUNDARY_REQUIRED";
+/// Non-blocking migration advisory emitted in default mode when user code uses
+/// legacy `try` outside `calcit.core`, `calcit.test`, and `:tests` expressions.
+pub const DEPRECATED_TRY_WARNING: &str = "W_DEPRECATED_TRY";
 /// Error code for local non-top-level nominal declarations (`defstruct`/`defenum`/`defunion`/`impl-traits`)
 /// inside function bodies or local expressions (removed in 0.63.0).
 pub const LOCAL_NOMINAL_FORBIDDEN_ERROR: &str = "E_LOCAL_NOMINAL_FORBIDDEN";
@@ -1344,7 +1347,9 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       None,
     )),
     Calcit::Syntax(CalcitSyntax::Try, _) => Some((
-      format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `let?` / `match` instead"),
+      format!(
+        "`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `let?` / `match` for recoverable errors (or use `:expect-trap` for trap tests)"
+      ),
       expr.get_location(),
     )),
     Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => Some((
@@ -2543,6 +2548,73 @@ pub(super) fn reject_local_nominal_declarations_in_definition(
     );
   }
   Ok(())
+}
+
+fn find_try_syntax_in_quasiquote(expr: &Calcit) -> Option<Option<NodeLocation>> {
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  if items.is_empty() {
+    return None;
+  }
+  if matches!(
+    items.first(),
+    Some(Calcit::Syntax(
+      CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
+      _
+    ))
+  ) {
+    return items.iter().skip(1).find_map(find_try_syntax_in_expr);
+  }
+  items.iter().find_map(find_try_syntax_in_quasiquote)
+}
+
+fn find_try_syntax_in_expr(expr: &Calcit) -> Option<Option<NodeLocation>> {
+  match expr {
+    Calcit::Syntax(CalcitSyntax::Try, _) => Some(expr.get_location()),
+    Calcit::List(items) if !items.is_empty() => {
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
+        return None;
+      }
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _))) {
+        return items.iter().skip(1).find_map(find_try_syntax_in_quasiquote);
+      }
+      for item in items.iter() {
+        if let Some(hit) = find_try_syntax_in_expr(item) {
+          return Some(hit.or_else(|| expr.get_location()));
+        }
+      }
+      None
+    }
+    Calcit::Fn { info, .. } => info.body.iter().find_map(find_try_syntax_in_expr),
+    _ => None,
+  }
+}
+
+/// Emit a non-breaking migration advisory (`W_DEPRECATED_TRY`) when user code
+/// uses legacy `try` in default mode outside `calcit.core`, `calcit.test`, and
+/// synthetic `:tests` wrappers.
+pub(crate) fn check_deprecated_try_advisory(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Vec<LocatedWarning> {
+  if static_core_mode() || is_core_or_replay_ns(ns) || def.starts_with("&calcit:test:") {
+    return vec![];
+  }
+  if matches!(calcit_root_head(source), Some("defmacro" | "deftype-slot")) {
+    return vec![];
+  }
+  let Some(loc) = find_try_syntax_in_expr(resolved) else {
+    return vec![];
+  };
+  let location = loc.unwrap_or_else(|| NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
+  vec![LocatedWarning::new_with_detail(
+    format!(
+      "[Warn] `{ns}/{def}` uses legacy `try`, which is rejected under `--static-core` and WASM/WASI; return `Result<T, E>` with `let?` / `match` for business errors, use `try-js` for JS host exceptions, or `:expect-trap` for trap tests"
+    ),
+    location,
+    Some(DEPRECATED_TRY_WARNING.to_owned()),
+    Some(
+      "Migrate recoverable error handling to `Result<T, E>` + `let?` / `match`, JS host exception catching to `try-js`, and trap assertions to `:expect-trap`.".to_owned(),
+    ),
+  )]
 }
 
 #[cfg(test)]
@@ -3911,5 +3983,77 @@ mod tests {
     assert!(is_forbidden_core_reflection_or_open_name("format-cirru"));
     assert!(!is_forbidden_core_reflection_or_open_name("&%{}"));
     assert!(!is_forbidden_core_reflection_or_open_name("map"));
+  }
+
+  #[test]
+  fn deprecated_try_advisory_warns_in_default_mode_and_rejects_in_static_core() {
+    let _guard = program::lock_program_test_state();
+    let app_ns = "app.try-tighten-test";
+    let snapshot = build_test_snapshot_with_ns(
+      app_ns,
+      "ns app.try-tighten-test",
+      &[
+        (
+          "safe-div",
+          "defn safe-div (x)\n  hint-fn $ {} (:args $ [] Number) (:return Number)\n  try\n    do x\n    fn (e) 0",
+        ),
+        ("unquoted-try", "defn unquoted-try ()\n  quasiquote $ ~ $ try 1 (fn (e) 0)"),
+        ("quoted-try", "defn quoted-try ()\n  quasiquote $ try 1 (fn (e) 0)"),
+      ],
+    );
+    let core = load_core_snapshot().expect("load core snapshot");
+    let mut data = program::extract_program_data(&core).expect("extract core program");
+    data.extend(program::extract_program_data(&snapshot).expect("extract test program"));
+    *program::PROGRAM_CODE_DATA.write().expect("program code lock") = data;
+
+    let warnings = RefCell::new(Vec::new());
+    let call_stack = CallStackList::default();
+    let _ = runner::preprocess::take_advisories();
+
+    // Default mode: compiles without error and emits non-blocking W_DEPRECATED_TRY advisory.
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "safe-div", &warnings, &call_stack)
+      .expect("default mode should allow try with migration advisory");
+    let source = program::lookup_def_code(app_ns, "safe-div").expect("safe-div source");
+    let resolved = program::lookup_compiled_def(app_ns, "safe-div")
+      .expect("safe-div compiled")
+      .preprocessed_code;
+    let advisories = check_deprecated_try_advisory(app_ns, "safe-div", &source, &resolved);
+    assert_eq!(advisories.len(), 1);
+    assert_eq!(advisories[0].code(), Some(DEPRECATED_TRY_WARNING));
+    assert!(!runner::preprocess::is_blocking_advisory(&advisories[0]));
+    assert!(advisories[0].message().contains("Result<T, E>"));
+    assert!(advisories[0].message().contains("try-js"));
+    assert!(advisories[0].message().contains(":expect-trap"));
+
+    // Core namespaces and synthetic `:tests` wrappers are exempt.
+    assert!(check_deprecated_try_advisory(calcit::CORE_NS, "safe-div", &source, &resolved).is_empty());
+    assert!(check_deprecated_try_advisory("calcit.test", "safe-div", &source, &resolved).is_empty());
+    assert!(check_deprecated_try_advisory(app_ns, "&calcit:test:0", &source, &resolved).is_empty());
+
+    // Executable unquote inside `quasiquote` triggers W_DEPRECATED_TRY, while template data stays exempt.
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "unquoted-try", &warnings, &call_stack).expect("unquoted-try should compile");
+    let unquoted_source = program::lookup_def_code(app_ns, "unquoted-try").expect("unquoted-try source");
+    let unquoted_resolved = program::lookup_compiled_def(app_ns, "unquoted-try")
+      .expect("unquoted-try compiled")
+      .preprocessed_code;
+    let unquoted_advisories = check_deprecated_try_advisory(app_ns, "unquoted-try", &unquoted_source, &unquoted_resolved);
+    assert_eq!(unquoted_advisories.len(), 1);
+    assert_eq!(unquoted_advisories[0].code(), Some(DEPRECATED_TRY_WARNING));
+
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "quoted-try", &warnings, &call_stack).expect("quoted-try should compile");
+    let quoted_source = program::lookup_def_code(app_ns, "quoted-try").expect("quoted-try source");
+    let quoted_resolved = program::lookup_compiled_def(app_ns, "quoted-try")
+      .expect("quoted-try compiled")
+      .preprocessed_code;
+    assert!(check_deprecated_try_advisory(app_ns, "quoted-try", &quoted_source, &quoted_resolved).is_empty());
+
+    // Static Core mode: rejects `try` at compile time with E_STATIC_CORE_BOUNDARY.
+    let _static_core = StaticCoreModeGuard::enabled();
+    let err = validate_definition(app_ns, "safe-div", &source, &resolved, &ScopeTypes::new(), &call_stack)
+      .expect_err("static core should reject try");
+    assert_eq!(err.code.as_deref(), Some(STATIC_CORE_BOUNDARY_ERROR));
+    assert!(err.msg.contains("Result<T, E>"), "unexpected message: {}", err.msg);
+    assert!(err.msg.contains("let?"), "unexpected message: {}", err.msg);
+    assert!(err.msg.contains(":expect-trap"), "unexpected message: {}", err.msg);
   }
 }
