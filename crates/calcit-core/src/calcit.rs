@@ -1841,12 +1841,14 @@ mod tests {
       origin: Some(Arc::new(trait_left)),
       fields: Arc::new(vec![EdnTag::new("foo")]),
       values: Arc::new(vec![Calcit::Number(1.0)]),
+      associated_types: Arc::new(vec![]),
     }));
     let impl_right = Calcit::Impl(Arc::new(CalcitImpl {
       name: EdnTag::new("Box"),
       origin: Some(Arc::new(trait_right)),
       fields: Arc::new(vec![EdnTag::new("foo")]),
       values: Arc::new(vec![Calcit::Number(1.0)]),
+      associated_types: Arc::new(vec![]),
     }));
     assert_ne!(impl_left, impl_right);
     assert_ne!(impl_left.cmp(&impl_right), Equal);
@@ -1939,6 +1941,7 @@ mod tests {
         vec![DYNAMIC_TYPE.clone()],
       ))),
       fields: Arc::new(vec![EdnTag::new("show")]),
+      associated_types: Arc::new(vec![]),
       values: Arc::new(vec![Calcit::Fn {
         id: Arc::from("fn-1"),
         info: Arc::new(CalcitFn {

@@ -8,6 +8,129 @@
       :modules $ []
       :type-slots $ {}
   :files $ {}
+    'test-traits.assoc $ %{} 'FileEntry
+      :defs $ {}
+        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+        'GenericBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct GenericBox (:generics T) (:value T) (:impls Container)
+          :examples $ []
+          :schema $ quote StructDef
+        'GenericBoxContainer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl GenericBox Container
+            :types (Item T)
+            .first-item $ fn (self)
+              hint-fn $ Fn (GenericBox T) (-> T) (:generics T)
+              :value self
+          :examples $ []
+          :schema $ quote Impl
+        'IntBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IntBox (:value Number) (:impls Container)
+          :examples $ []
+          :schema $ quote StructDef
+        'IntBoxContainer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IntBox Container
+            :types (Item Number)
+            .first-item $ fn (self)
+              hint-fn $ Fn IntBox (-> Number)
+              :value self
+          :examples $ []
+          :schema $ quote Impl
+        'KeyValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait KeyValue
+            :types Key Value
+            .lookup $ Fn Self Self::Key (-> (Option Self::Value))
+          :examples $ []
+          :schema $ quote Trait
+        'PairStore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct PairStore (:k String) (:v Number) (:impls KeyValue)
+          :examples $ []
+          :schema $ quote StructDef
+        'PairStoreKV $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl PairStore KeyValue
+            :types (Key String) (Value Number)
+            .lookup $ fn (self key)
+              hint-fn $ Fn PairStore String (-> (Option Number))
+              if (&= (:k self) key)
+                Some (:v self)
+                , None
+          :examples $ []
+          :schema $ quote Impl
+        'TextBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TextBox (:text String) (:impls Container)
+          :examples $ []
+          :schema $ quote StructDef
+        'TextBoxContainer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TextBox Container
+            :types (Item String)
+            .first-item $ fn (self)
+              hint-fn $ Fn TextBox (-> String)
+              :text self
+          :examples $ []
+          :schema $ quote Impl
+        'assoc-generic-box-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-generic-box-suite ()
+            let
+                gb $ GenericBox :value 99
+                n2 $ take-first gb
+              assert-type n2 Number
+              assert= 99 n2
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |assoc-types-generic-struct)
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-generic-box-suite)
+            :tags $ #{} :unit
+        'assoc-portable-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-portable-suite ()
+            let
+                ib $ IntBox :value 42
+                tb $ TextBox :text |hello
+                ps $ PairStore :k |alice :v 100
+                n1 $ take-first ib
+                s1 $ take-first tb
+                opt1 $ wrap-first ib
+                found $ fetch-key ps |alice
+                missing $ fetch-key ps |bob
+              assert-type n1 Number
+              assert-type s1 String
+              assert-type opt1 (Option Number)
+              assert-type found (Option Number)
+              assert= 42 n1
+              assert= |hello s1
+              assert= (Some 42) opt1
+              assert= (Some 100) found
+              assert= None missing
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |assoc-types-portable-native-js-wasm)
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-portable-suite)
+            :tags $ #{} :struct-origin-portable :unit
+        'fetch-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fetch-key (store k)
+            .lookup store k
+          :examples $ []
+          :schema $ quote $ Fn T T::Key (-> (Option T::Value)) (:generics T)
+            :where $ T KeyValue
+        'take-first $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn take-first (c)
+            .first-item c
+          :examples $ []
+          :schema $ quote $ Fn T (-> T::Item) (:generics T)
+            :where $ T Container
+        'wrap-first $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrap-first (c)
+            Some $ .first-item c
+          :examples $ []
+          :schema $ quote $ Fn T (-> (Option T::Item)) (:generics T)
+            :where $ T Container
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns test-traits.assoc
     'test-traits.dyn $ %{} 'FileEntry
       :defs $ {}
         'Alert01 $ %{} 'CodeEntry (:doc |)

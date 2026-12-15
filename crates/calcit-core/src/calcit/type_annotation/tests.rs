@@ -591,6 +591,7 @@ fn runtime_value_validation_expands_schema_aliases_and_rejects_cycles() {
       origin: Some(display_trait),
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![]),
     })],
   };
   let widget_value = Calcit::Struct(CalcitStructValue::from_values(Arc::new(widget), vec![]));
@@ -1148,6 +1149,7 @@ fn transitive_trait_requirements_prove_bounds_but_invalid_schemas_do_not() {
     defaults: Arc::new(vec![None]),
     method_types: Arc::new(vec![]),
     member_kinds: Arc::new(vec![crate::calcit::CalcitTraitMemberKind::Method]),
+    associated_types: Arc::new(vec![]),
     requires: Arc::new(vec![required]),
   };
   let invalid_annotation = CalcitTypeAnnotation::Trait(Arc::new(invalid.clone()));
@@ -3434,6 +3436,7 @@ fn nominal_proof_uses_qualified_definition_and_schema_identity() {
     origin: None,
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   }));
   let decorated_type = CalcitTypeAnnotation::Struct(Arc::new(decorated), Arc::new(vec![]));
   assert_eq!(
@@ -4387,6 +4390,7 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     origin: None,
     fields: Arc::new(vec![method_tag.clone()]),
     values: Arc::new(vec![Calcit::from(vec![symbol("fn"), Calcit::from(vec![symbol("self")])])]),
+    associated_types: Arc::new(vec![]),
   }))));
   let show_trait = Arc::new(
     CalcitTrait::new_runtime(show_tag.clone(), vec![method_tag.clone()], vec![DYNAMIC_TYPE.clone()])
@@ -4401,6 +4405,7 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
       symbol("f%"),
       Calcit::from(vec![symbol("self")]),
     ])]),
+    associated_types: Arc::new(vec![]),
   }))));
 
   assert!(
@@ -4421,6 +4426,7 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     origin: Some(conflicting_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   }))));
   assert!(
     !post_lowered.is_proven_for(&conflicting_impl),
@@ -4438,6 +4444,7 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     origin: Some(reevaluated_show_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   }))));
   assert!(
     post_lowered.is_proven_for(&reevaluated_impl),

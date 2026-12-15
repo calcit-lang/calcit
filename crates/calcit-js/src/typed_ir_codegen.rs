@@ -5282,8 +5282,9 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeTraitNew => match emitted.as_slice() {
       [name, methods] => format!("$traitNew({name}, {methods})"),
       [name, methods, reqs] => format!("$traitNew({name}, {methods}, {reqs})"),
+      [name, methods, reqs, _assoc] => format!("$traitNew({name}, {methods}, {reqs})"),
       _ => {
-        ctx.push_error(format!("proc `{proc}` expects 2 or 3 arguments, got {}", emitted.len()));
+        ctx.push_error(format!("proc `{proc}` expects 2 to 4 arguments, got {}", emitted.len()));
         "undefined".to_owned()
       }
     },
@@ -5653,6 +5654,14 @@ fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, depth: usize)
     T::Never => "[1, \"Never\"]".to_owned(),
     T::DynFn => "[3]".to_owned(),
     T::TypeVar(v) => format!("[4, {}]", js_string(v)),
+    T::AssocType(base, assoc) => {
+      let projected = T::project_associated_type(base.clone(), assoc.clone());
+      if projected.as_ref() != ty {
+        type_cmp_key_js(projected.as_ref(), depth + 1)
+      } else {
+        format!("[24, {}, {}]", type_cmp_key_js(base, depth + 1), js_string(assoc.ref_str()))
+      }
+    }
     T::List(inner) => format!("[5, {}]", type_cmp_key_js(inner, depth + 1)),
     T::Set(inner) => format!("[6, {}]", type_cmp_key_js(inner, depth + 1)),
     T::Map(k, v) => format!("[7, {}, {}]", type_cmp_key_js(k, depth + 1), type_cmp_key_js(v, depth + 1)),
@@ -9570,6 +9579,7 @@ function $implNew(head, ...items) {
     const fName = typeof kRaw === "symbol"
       ? (Symbol.keyFor(kRaw) ?? "").replace(/^:/, "")
       : (kRaw && kRaw.__kind === "symbol" ? kRaw.value : String(kRaw));
+    if (fName === "&associated-types") continue;
     pairs.push([fName, fnVal]);
   }
   pairs.sort((a, b) => $cmpUnicode(a[0], b[0]));
@@ -13272,6 +13282,7 @@ console.log(JSON.stringify({ beforeMain, initRes, reloadRes }));
         }),
         def_id: None,
       })]),
+      associated_types: Arc::new(vec![]),
     });
     let impl_expr = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),

@@ -700,6 +700,7 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::Nullable(_, _)
     | CalcitTypeAnnotation::TypeVar(_)
     | CalcitTypeAnnotation::TypeSlot(_)
+    | CalcitTypeAnnotation::AssocType(_, _)
     | CalcitTypeAnnotation::Variadic(_)
     | CalcitTypeAnnotation::Syntax(_)
     | CalcitTypeAnnotation::JsObject => false,
@@ -1817,6 +1818,27 @@ pub(super) fn resolve_defimpl_method_context(
     lookup_source_backed_trait_def(&trait_ns, &trait_def_name).map(|t| Arc::new(t.with_definition_ref(&trait_ns, &trait_def_name)))
   }?;
 
+  let mut assoc_bindings: Vec<(EdnTag, Arc<CalcitTypeAnnotation>)> = Vec::new();
+  for clause in args.iter().skip(2) {
+    let Calcit::List(list) = clause else { continue };
+    if matches!(list.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "types") {
+      for binding in list.iter().skip(1) {
+        let Calcit::List(pair) = binding else { continue };
+        let (Some(raw_name), Some(raw_type)) = (pair.first(), pair.get(1)) else {
+          continue;
+        };
+        let assoc_name = match raw_name {
+          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+          Calcit::Tag(tag) => tag.clone(),
+          _ => continue,
+        };
+        let qualified_type_form = crate::builtins::meta::qualify_trait_member_type_form(raw_type, file_ns);
+        let assoc_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&qualified_type_form, &impl_generics);
+        assoc_bindings.push((assoc_name, assoc_ty));
+      }
+    }
+  }
+
   let mut bindings = HashMap::new();
   bindings.insert(Arc::from("Self"), implementing_type);
   let mut methods = HashMap::new();
@@ -1855,7 +1877,8 @@ pub(super) fn resolve_defimpl_method_context(
     } else {
       qualified.substitute_type_vars(&method_rename_types)
     };
-    let substituted = renamed_qualified.substitute_type_vars(&bindings);
+    let with_assoc = crate::builtins::structs::substitute_self_assoc_types(&renamed_qualified, &assoc_bindings);
+    let substituted = with_assoc.substitute_type_vars(&bindings);
     let final_type = match substituted.as_ref() {
       CalcitTypeAnnotation::Fn(sig)
         if sig.generics.iter().any(|g| g.as_ref() == "Self") || !impl_generics.is_empty() || !impl_where_bounds.is_empty() =>
@@ -1944,6 +1967,9 @@ pub(super) fn reject_legacy_trait_method_tag_syntax(
     let Some(Calcit::Tag(method_name)) = pair.first() else {
       continue;
     };
+    if method_name.ref_str() == "types" {
+      continue;
+    }
 
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,

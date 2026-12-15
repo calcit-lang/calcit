@@ -3378,11 +3378,27 @@ fn with_source_requires(mut trait_def: CalcitTrait, requires: Vec<Arc<CalcitTrai
   trait_def
 }
 
+fn is_trait_types_entry(item: &Calcit) -> bool {
+  matches!(item, Calcit::List(entry) if matches!(entry.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "types"))
+}
+
+fn parse_trait_associated_types_from_source<'a>(items: impl Iterator<Item = &'a Calcit>) -> Vec<EdnTag> {
+  let mut out = Vec::new();
+  for item in items {
+    match item {
+      Calcit::Tag(tag) => out.push(tag.to_owned()),
+      Calcit::Symbol { sym, .. } | Calcit::Str(sym) => out.push(EdnTag::new(sym.trim_start_matches('\''))),
+      _ => {}
+    }
+  }
+  out
+}
+
 fn parse_trait_new_source(items: &CalcitList, file_ns: &str) -> Option<CalcitTrait> {
   let name = parse_trait_name_from_source(items.get(1)?)?;
   let Calcit::List(method_specs) = items.get(2)? else { return None };
   let (methods, method_types, member_kinds) = parse_trait_method_specs_from_source(method_specs.iter(), file_ns)?;
-  let trait_def = CalcitTrait::new_with_member_kinds(name, methods, method_types, Some(member_kinds));
+  let mut trait_def = CalcitTrait::new_with_member_kinds(name, methods, method_types, Some(member_kinds));
   let requires = match items.get(3) {
     None => vec![],
     Some(Calcit::List(parents)) => resolve_trait_requires_from_source(
@@ -3393,13 +3409,24 @@ fn parse_trait_new_source(items: &CalcitList, file_ns: &str) -> Option<CalcitTra
     ),
     Some(_) => return None,
   };
+  if let Some(Calcit::List(assoc_items)) = items.get(4) {
+    let assoc_types = parse_trait_associated_types_from_source(assoc_items.iter().filter(|item| {
+      !matches!(item, Calcit::Proc(CalcitProc::List)) && !matches!(item, Calcit::Symbol { sym, .. } if sym.as_ref() == "[]")
+    }));
+    trait_def.associated_types = Arc::new(assoc_types);
+  }
   Some(with_source_requires(trait_def, requires))
 }
 
 fn parse_deftrait_source(items: &CalcitList, file_ns: &str) -> Option<CalcitTrait> {
   let name = parse_trait_name_from_source(items.get(1)?)?;
-  let (methods, method_types, member_kinds) =
-    parse_trait_method_specs_from_source(items.iter().skip(2).filter(|item| !is_trait_requires_entry(item)), file_ns)?;
+  let (methods, method_types, member_kinds) = parse_trait_method_specs_from_source(
+    items
+      .iter()
+      .skip(2)
+      .filter(|item| !is_trait_requires_entry(item) && !is_trait_types_entry(item)),
+    file_ns,
+  )?;
   let parents = items
     .iter()
     .skip(2)
@@ -3409,7 +3436,14 @@ fn parse_deftrait_source(items: &CalcitList, file_ns: &str) -> Option<CalcitTrai
       _ => None,
     })
     .collect::<Vec<_>>();
-  let trait_def = CalcitTrait::new_with_member_kinds(name, methods, method_types, Some(member_kinds));
+  let mut assoc_types = Vec::new();
+  for entry in items.iter().skip(2).filter(|item| is_trait_types_entry(item)) {
+    if let Calcit::List(list) = entry {
+      assoc_types.extend(parse_trait_associated_types_from_source(list.iter().skip(1)));
+    }
+  }
+  let mut trait_def = CalcitTrait::new_with_member_kinds(name, methods, method_types, Some(member_kinds));
+  trait_def.associated_types = Arc::new(assoc_types);
   Some(with_source_requires(
     trait_def,
     resolve_trait_requires_from_source(parents.into_iter(), file_ns),

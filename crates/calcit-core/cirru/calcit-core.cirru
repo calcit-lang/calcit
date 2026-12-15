@@ -4952,10 +4952,10 @@
           :schema $ quote $ Fn Trait Dynamic Dynamic (& Dynamic) (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&trait::new $ %{} 'CodeEntry
-          :doc "|internal function for creating trait values\nSyntax: (&trait::new name methods)\nParams: name (tag/symbol), methods (list of tags)\nReturns: trait\nCreates a trait definition value"
+          :doc "|internal function for creating trait values\nSyntax: (&trait::new name methods [requires] [associated-types])\nParams: name (tag/symbol), methods (list of specs), optional requires list, optional associated type names\nReturns: trait\nCreates a trait definition value"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic List List (-> Trait) (:open :reflect)
+          :schema $ quote $ Fn Dynamic List List List (-> Trait) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&try-parse-cirru $ %{} 'CodeEntry
           :doc "|内部 Cirru 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru 使用。"
@@ -8924,7 +8924,7 @@
                 _ 0
             :tags $ #{} :core :unit
         'defimpl $ %{} 'CodeEntry
-          :doc "|macro for implementing a trait for a struct or enum\nSyntax: (defimpl Type Trait (.method value) ...)\nParams: Type (struct/enum definition symbol), Trait (nominal trait symbol), method pairs\nReturns: impl value\nNotes: declare the type and its `defimpl` at the top level and list the trait in `(:impls Trait …)` so the compiler attaches it automatically from the type's or trait's namespace; `(Dyn Trait)` (`dyn:box`) only boxes values whose type already implements the trait. The retired `defimpl ImplName Trait` form fails with E_LEGACY_DEFIMPL_NAME; legacy tag names/origins fail with E_LEGACY_DEFIMPL_TAG.\nExpands to &impl::new"
+          :doc "|macro for implementing a trait for a struct or enum\nSyntax: (defimpl Type Trait (:types (Item T) ...) (.method value) ...)\nParams: Type (struct/enum definition symbol), Trait (nominal trait symbol), optional (:types ...) associated type bindings, method pairs\nReturns: impl value\nNotes: declare the type and its `defimpl` at the top level and list the trait in `(:impls Trait …)` so the compiler attaches it automatically from the type's or trait's namespace; `(Dyn Trait)` (`dyn:box`) only boxes values whose type already implements the trait. The retired `defimpl ImplName Trait` form fails with E_LEGACY_DEFIMPL_NAME; legacy tag names/origins fail with E_LEGACY_DEFIMPL_TAG.\nExpands to &impl::new"
           :code $ quote $ defmacro defimpl (name trait & pairs)
             if
               not $ symbol? name
@@ -8933,48 +8933,84 @@
               not $ symbol? trait
               raise $ str-spaced "|defimpl expects a nominal trait symbol (E_LEGACY_DEFIMPL_TAG); legacy tag origins are retired, define the trait with deftrait and pass its symbol. Actual:" trait "|Fix: rewrite as (defimpl Type Trait ...)."
             assert "|defimpl expects method pairs" $ and (list? pairs) (every? pairs list?)
-            assert "|defimpl expects (.method value) pairs" $ every? pairs $ fn (pair)
-              &let
-                items $ if
-                  and
-                    not $ &list:empty? pair
-                    &= [] $ &list:nth pair 0
-                  &list:rest pair
-                  if
-                    and
-                      not $ &list:empty? pair
-                      &= (quote ::) (&list:nth pair 0)
-                    &list:rest pair
-                    , pair
+            &let
+              types-entry? $ fn (entry)
+                hint-fn $ Fn (List T) (-> Bool) (:generics T)
                 and
-                  &= 2 $ &list:count items
-                  &= :method $ &type-of $ &list:nth items 0
-            quasiquote $ def ~name $ &impl::new (~ trait)
-              ~@ $ &list:map pairs $ fn (pair)
+                  not $ &list:empty? entry
+                  &= :types $ &list:nth entry 0
+              &let
+                type-clauses $ &list:filter pairs types-entry?
                 &let
-                  items $ if
-                    and
-                      not $ &list:empty? pair
-                      &= [] $ &list:nth pair 0
-                    &list:rest pair
-                    if
-                      and
-                        not $ &list:empty? pair
-                        &= (quote ::) (&list:nth pair 0)
-                      &list:rest pair
-                      , pair
+                  method-pairs $ &list:filter pairs $ fn (pair)
+                    hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                    not $ types-entry? pair
                   do
-                    assert "|defimpl expects (.method value) pairs" $ &= 2 $ &list:count items
-                    let
-                        k0 $ &list:nth items 0
-                        v0 $ &list:nth items 1
-                        key $ if
-                          &= :method $ &type-of k0
-                          let
-                              s $ format-to-lisp k0
-                            &turn-tag $ &str:slice s 1 $ &str:count s
-                          raise $ str-spaced "|defimpl expects .method key, got:" k0
-                      quasiquote $ [] ~key ~v0
+                    assert "|defimpl expects (.method value) pairs" $ every? method-pairs $ fn (pair)
+                      &let
+                        items $ if
+                          and
+                            not $ &list:empty? pair
+                            &= [] $ &list:nth pair 0
+                          &list:rest pair
+                          if
+                            and
+                              not $ &list:empty? pair
+                              &= (quote ::) (&list:nth pair 0)
+                            &list:rest pair
+                            , pair
+                        and
+                          &= 2 $ &list:count items
+                          &= :method $ &type-of $ &list:nth items 0
+                    &let
+                      assoc-bindings $ apply &list:concat
+                        &list:map type-clauses $ fn (clause)
+                          &let
+                            bindings $ &list:rest clause
+                            do
+                              assert "|defimpl :types expects at least one (Name Type) binding" $ not (&list:empty? bindings)
+                              &list:map bindings $ fn (binding)
+                                do
+                                  assert "|defimpl :types expects (Name Type) pairs" $ and (list? binding) (&= 2 (&list:count binding))
+                                  let
+                                      n0 $ &list:nth binding 0
+                                      t0 $ &list:nth binding 1
+                                      k0 $ if (tag? n0) n0 $ if (symbol? n0) (&turn-tag n0)
+                                        raise $ str-spaced "|defimpl :types expects associated type name as symbol or tag, got:" n0
+                                      t1 $ internal/normalize-trait-type t0
+                                    quasiquote $ [] ~k0 (quote ~t1)
+                      &let
+                        mapped-methods $ &list:map method-pairs $ fn (pair)
+                          &let
+                            items $ if
+                              and
+                                not $ &list:empty? pair
+                                &= [] $ &list:nth pair 0
+                              &list:rest pair
+                              if
+                                and
+                                  not $ &list:empty? pair
+                                  &= (quote ::) (&list:nth pair 0)
+                                &list:rest pair
+                                , pair
+                            do
+                              assert "|defimpl expects (.method value) pairs" $ &= 2 $ &list:count items
+                              let
+                                  k0 $ &list:nth items 0
+                                  v0 $ &list:nth items 1
+                                  key $ if
+                                    &= :method $ &type-of k0
+                                    let
+                                        s $ format-to-lisp k0
+                                      &turn-tag $ &str:slice s 1 $ &str:count s
+                                    raise $ str-spaced "|defimpl expects .method key, got:" k0
+                                quasiquote $ [] ~key ~v0
+                        if (&list:empty? assoc-bindings)
+                          quasiquote $ def ~name $ &impl::new (~ trait)
+                            ~@ mapped-methods
+                          quasiquote $ def ~name $ &impl::new (~ trait)
+                            [] :&associated-types $ [] ~@assoc-bindings
+                            ~@ mapped-methods
           :examples $ [] $ quote
             ; defimpl Person Greet $ .greet $ fn (self)
               str "|hi " $ :name self
@@ -9155,7 +9191,7 @@
                 assert= 0 $ :count $ bare :value |a :items ([]) :table ({})
               :tags $ #{} :core :unit
         'deftrait $ %{} 'CodeEntry
-          :doc "|定义 trait。普通方法使用 `.method` 键，例如 `deftrait Shape $ .draw $ Fn Shape (-> Unit)`；只有带 `:ffi {:kind :external-object}` 的宿主属性使用 `:field` 键。省略完整签名时，`:fn` 表示动态函数类型。`(requires Parent)` 子句声明父 trait（每个子句一个，可重复），具备本 trait 的值也须具备父 trait；旧写法 `('requires Parent)` 仍然接受。展开为 `&trait::new`。"
+          :doc "|定义 trait。普通方法使用 `.method` 键，例如 `deftrait Shape $ .draw $ Fn Shape (-> Unit)`；只有带 `:ffi {:kind :external-object}` 的宿主属性使用 `:field` 键。省略完整签名时，`:fn` 表示动态函数类型。`(:types Item ...)` 子句声明关联类型，方法签名中可用 `Self::Item` 引用。`(requires Parent)` 子句声明父 trait（每个子句一个，可重复），具备本 trait 的值也须具备父 trait；旧写法 `('requires Parent)` 仍然接受。展开为 `&trait::new`。"
           :code $ quote $ defmacro deftrait (name & entries)
             if (every? entries list?) &unit $ raise "|deftrait expects each method as (method type) pair"
             &let
@@ -9169,48 +9205,76 @@
                       &= (quote requires) head
                       &= (quote 'requires) head
               &let
-                parents $ &list:map (&list:filter entries requires-entry?)
-                  fn (entry)
-                    if
-                      &= 2 $ &list:count entry
-                      &list:nth entry 1
-                      raise $ str-spaced "|deftrait expects (requires Trait) with one trait, got:" $ format-to-lisp entry
+                types-entry? $ fn (entry)
+                  hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                  and
+                    not $ &list:empty? entry
+                    &= :types $ &list:nth entry 0
                 &let
-                  normalized $ &list:map
-                    &list:filter entries $ fn (entry)
-                      hint-fn $ Fn (List T) (-> Bool) (:generics T)
-                      not $ requires-entry? entry
+                  parents $ &list:map (&list:filter entries requires-entry?)
                     fn (entry)
-                      &let
-                        items $ if
+                      if
+                        &= 2 $ &list:count entry
+                        &list:nth entry 1
+                        raise $ str-spaced "|deftrait expects (requires Trait) with one trait, got:" $ format-to-lisp entry
+                  &let
+                    assoc-types $ apply &list:concat
+                      &list:map (&list:filter entries types-entry?)
+                        fn (entry)
+                          &let
+                            names $ &list:rest entry
+                            do
+                              if (&list:empty? names)
+                                raise "|deftrait :types expects at least one associated type name"
+                                , &unit
+                              &list:map names $ fn (raw-name)
+                                if (tag? raw-name) raw-name
+                                  if (symbol? raw-name) (&turn-tag raw-name)
+                                    raise $ str-spaced "|deftrait :types expects associated type name as symbol or tag, got:" raw-name
+                    &let
+                      normalized $ &list:map
+                        &list:filter entries $ fn (entry)
+                          hint-fn $ Fn (List T) (-> Bool) (:generics T)
                           and
-                            not $ &list:empty? entry
-                            &= [] $ &list:nth entry 0
-                          &list:rest entry
-                          , entry
-                        do
-                          if
-                            &= 2 $ &list:count items
-                            , &unit $ raise $ str-spaced "|deftrait expects each method as (method type), got:" (format-to-lisp entry)
-                          let
-                              m0 $ &list:nth items 0
-                              t0 $ &list:nth items 1
-                              k0 $ if (tag? m0) m0 $ if
-                                &= :method $ &type-of m0
-                                let
-                                    s $ format-to-lisp m0
-                                  &turn-tag $ &str:slice s 1 $ &str:count s
-                                raise $ str-spaced "|deftrait expects method key as :tag or .method, got:" m0
-                              t1 $ internal/normalize-trait-type t0
-                            quasiquote $ [] ~k0 $ quote ~t1
-                  if (&list:empty? parents)
-                    quasiquote $ def ~name $ &trait::new
-                      ~ $ &turn-tag name
-                      [] ~@normalized
-                    quasiquote $ def ~name $ &trait::new
-                      ~ $ &turn-tag name
-                      [] ~@normalized
-                      [] ~@parents
+                            not $ requires-entry? entry
+                            not $ types-entry? entry
+                        fn (entry)
+                          &let
+                            items $ if
+                              and
+                                not $ &list:empty? entry
+                                &= [] $ &list:nth entry 0
+                              &list:rest entry
+                              , entry
+                            do
+                              if
+                                &= 2 $ &list:count items
+                                , &unit $ raise $ str-spaced "|deftrait expects each method as (method type), got:" (format-to-lisp entry)
+                              let
+                                  m0 $ &list:nth items 0
+                                  t0 $ &list:nth items 1
+                                  k0 $ if (tag? m0) m0 $ if
+                                    &= :method $ &type-of m0
+                                    let
+                                        s $ format-to-lisp m0
+                                      &turn-tag $ &str:slice s 1 $ &str:count s
+                                    raise $ str-spaced "|deftrait expects method key as :tag or .method, got:" m0
+                                  t1 $ internal/normalize-trait-type t0
+                                quasiquote $ [] ~k0 $ quote ~t1
+                      if (&list:empty? assoc-types)
+                        if (&list:empty? parents)
+                          quasiquote $ def ~name $ &trait::new
+                            ~ $ &turn-tag name
+                            [] ~@normalized
+                          quasiquote $ def ~name $ &trait::new
+                            ~ $ &turn-tag name
+                            [] ~@normalized
+                            [] ~@parents
+                        quasiquote $ def ~name $ &trait::new
+                          ~ $ &turn-tag name
+                          [] ~@normalized
+                          [] ~@parents
+                          [] ~@assoc-types
           :examples $ [] $ quote
             ; deftrait Greet $ .greet $ Fn Self (-> String)
           :schema $ quote $ Macro Syntax (& SyntaxList)

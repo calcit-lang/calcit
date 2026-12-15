@@ -184,6 +184,14 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
         true // unbound slot: permissive like Dynamic
       }
     }
+    CalcitTypeAnnotation::AssocType(base, assoc) => {
+      let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+      if matches!(projected.as_ref(), CalcitTypeAnnotation::AssocType(_, _)) {
+        true
+      } else {
+        value_matches_type_annotation(value, &projected)
+      }
+    }
     CalcitTypeAnnotation::JsObject => true, // opaque external data, allow any
     CalcitTypeAnnotation::FfiResource => is_native_ffi_resource_value(value),
     CalcitTypeAnnotation::Any => matches!(value, Calcit::AnyBox(_)),

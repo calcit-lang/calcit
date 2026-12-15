@@ -1609,6 +1609,25 @@ impl CalcitTypeAnnotation {
     FnOpenReasonNote(reason)
   }
 
+  fn parse_assoc_type_symbol(raw: &str, generics: &[Arc<str>], strict_named_refs: bool) -> Option<Arc<CalcitTypeAnnotation>> {
+    let (base_name, assoc_name) = raw.split_once("::")?;
+    if base_name.is_empty() || assoc_name.is_empty() || assoc_name.contains("::") {
+      return None;
+    }
+    let base = if let Some(generic) = Self::generic_in_scope(generics, base_name) {
+      Arc::new(Self::TypeVar(generic))
+    } else if base_name == "Self" {
+      Arc::new(Self::TypeVar(Arc::from("Self")))
+    } else if let Some(builtin) = Self::builtin_type_from_symbol_name(base_name) {
+      Arc::new(builtin)
+    } else if strict_named_refs || base_name.contains('/') {
+      Arc::new(Self::TypeRef(Arc::from(base_name), Arc::new(vec![])))
+    } else {
+      Arc::new(Self::TypeVar(Arc::from(base_name)))
+    };
+    Some(Arc::new(Self::AssocType(base, EdnTag::new(assoc_name))))
+  }
+
   pub(super) fn parse_type_annotation_form_inner(
     form: &Calcit,
     generics: &[Arc<str>],
@@ -1650,6 +1669,9 @@ impl CalcitTypeAnnotation {
     }
 
     if let Some(name) = Self::parse_type_var_form(form) {
+      if let Some(assoc) = Self::parse_assoc_type_symbol(&name, generics, strict_named_refs) {
+        return assoc;
+      }
       if let Some(open) = Self::open_family_type(&name) {
         return open;
       }
@@ -1677,6 +1699,9 @@ impl CalcitTypeAnnotation {
     }
 
     if let Calcit::Symbol { sym, .. } = form {
+      if let Some(assoc) = Self::parse_assoc_type_symbol(sym.trim_start_matches('\''), generics, strict_named_refs) {
+        return assoc;
+      }
       if let Some(open) = Self::open_family_type(sym) {
         return open;
       }

@@ -12,6 +12,7 @@ use crate::call_stack::CallStackList;
 use crate::program;
 
 pub(crate) const TRAIT_AS_TYPE_ERROR: &str = "E_TRAIT_AS_TYPE";
+pub(crate) const TRAIT_ASSOC_TYPE_UNKNOWN_ERROR: &str = "E_TRAIT_ASSOC_TYPE_UNKNOWN";
 
 /// A type reference that resolves to a trait definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,27 +67,116 @@ pub(super) fn reject_trait_type_names(
   call_stack: &CallStackList,
   location: Option<NodeLocation>,
 ) -> Result<(), CalcitErr> {
-  let Some(found) = find_trait_type_name(annotation, file_ns, position) else {
+  if let Some(found) = find_trait_type_name(annotation, file_ns, position) {
+    let name = &found.name;
+    let hint = if position == "assert-type" {
+      format!("check the capability with `assert-traits x {name}` instead")
+    } else {
+      format!(
+        "bound a type parameter instead: add `(:generics T) (:where $ T {name})` to the Fn type and write `T` in place of `{name}`, or use `(Dyn {name})` for an object-safe trait object"
+      )
+    };
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "{owner} uses trait `{name}` as a type in {position} at {path}; a trait is a capability, not a value type, and no value has it as its type; {hint}",
+        path = found.path
+      ),
+      TRAIT_AS_TYPE_ERROR,
+      call_stack,
+      location,
+    ));
+  }
+  reject_unknown_assoc_type_projections(owner, position, annotation, file_ns, call_stack, location)
+}
+
+fn resolve_bound_trait_for_assoc(trait_def: &crate::calcit::CalcitTrait, file_ns: &str) -> crate::calcit::CalcitTrait {
+  if !trait_def.associated_types.is_empty() || !trait_def.methods.is_empty() || !trait_def.requires.is_empty() {
+    return trait_def.clone();
+  }
+  if let Some(def_ref) = trait_def.definition_ref.as_deref()
+    && let Some((ns, def)) = def_ref.rsplit_once('/')
+    && let Some(resolved) = super::lookup_source_backed_trait_def(ns, def)
+  {
+    return resolved.with_definition_ref(ns, def);
+  }
+  if let Some((ns, def)) = program::resolve_type_name_in_ns(file_ns, trait_def.name.ref_str())
+    && let Some(resolved) = super::lookup_source_backed_trait_def(&ns, &def)
+  {
+    return resolved.with_definition_ref(&ns, &def);
+  }
+  trait_def.clone()
+}
+
+/// Reject associated type projections `T::Assoc` inside a `Fn` schema when `T` has no `:where`
+/// trait bound declaring `Assoc`.
+pub(super) fn reject_unknown_assoc_type_projections(
+  owner: &str,
+  position: &str,
+  annotation: &Arc<CalcitTypeAnnotation>,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  let CalcitTypeAnnotation::Fn(signature) = annotation.as_ref() else {
     return Ok(());
   };
-  let name = &found.name;
-  let hint = if position == "assert-type" {
-    format!("check the capability with `assert-traits x {name}` instead")
-  } else {
-    format!(
-      "bound a type parameter instead: add `(:generics T) (:where $ T {name})` to the Fn type and write `T` in place of `{name}`, or use `(Dyn {name})` for an object-safe trait object"
-    )
+  let mut bad: Option<String> = None;
+  let check_node = |node: &CalcitTypeAnnotation, bad: &mut Option<String>| {
+    if bad.is_some() {
+      return false;
+    }
+    if let CalcitTypeAnnotation::AssocType(base, assoc) = node
+      && let CalcitTypeAnnotation::TypeVar(var) = base.as_ref()
+    {
+      let clean_var = crate::calcit::type_annotation::source_type_variable(var);
+      if clean_var == "Self" {
+        return true;
+      }
+      let is_declared_generic = signature
+        .generics
+        .iter()
+        .any(|g| crate::calcit::type_annotation::source_type_variable(g) == clean_var);
+      if !is_declared_generic {
+        return true;
+      }
+      let has_bound_assoc = signature
+        .where_bounds
+        .iter()
+        .filter(|b| crate::calcit::type_annotation::source_type_variable(&b.name) == clean_var)
+        .flat_map(|b| b.traits.iter())
+        .any(|t| resolve_bound_trait_for_assoc(t, file_ns).has_reachable_associated_type(assoc.ref_str()));
+      if !has_bound_assoc {
+        *bad = Some(format!(
+          "{owner} projects unknown associated type `{clean_var}::{}` in {position}: type parameter `{clean_var}` has no `:where` trait bound declaring `(:types {})`",
+          assoc.ref_str(),
+          assoc.ref_str()
+        ));
+        return false;
+      }
+    }
+    true
   };
-  Err(CalcitErr::use_msg_stack_location_with_code(
-    CalcitErrKind::Type,
-    format!(
-      "{owner} uses trait `{name}` as a type in {position} at {path}; a trait is a capability, not a value type, and no value has it as its type; {hint}",
-      path = found.path
-    ),
-    TRAIT_AS_TYPE_ERROR,
-    call_stack,
-    location,
-  ))
+  for arg in &signature.arg_types {
+    arg.walk_components(&mut |node| check_node(node, &mut bad));
+  }
+  if let Some(rest) = &signature.rest_type {
+    rest.walk_components(&mut |node| check_node(node, &mut bad));
+  }
+  signature.return_type.walk_components(&mut |node| check_node(node, &mut bad));
+  if let Some(guard) = &signature.guard {
+    guard.walk_components(&mut |node| check_node(node, &mut bad));
+  }
+  if let Some(message) = bad {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      message,
+      TRAIT_ASSOC_TYPE_UNKNOWN_ERROR,
+      call_stack,
+      location,
+    ));
+  }
+  Ok(())
 }
 
 pub(crate) const TRAIT_SELF_RECEIVER_ERROR: &str = "E_TRAIT_SELF_RECEIVER";

@@ -2820,6 +2820,9 @@ fn lower_impl_new_form(ns: &str, name: &str, items: &CalcitList, compiled: &prog
   let mut methods = Vec::new();
   for item in items.iter().skip(2) {
     if let Some((field_tag, raw_method)) = extract_impl_method_pair(item) {
+      if field_tag.ref_str() == "&associated-types" {
+        continue;
+      }
       let mut scope = HashMap::new();
       let method_expr = match raw_method {
         Calcit::List(fn_items) if matches!(fn_items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {

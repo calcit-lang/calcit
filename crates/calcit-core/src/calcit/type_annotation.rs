@@ -222,6 +222,10 @@ pub(crate) fn substitute_type_slot_in_annotation(
   let clean_target = slot_name.trim_start_matches('*').trim_start_matches(':');
   match ty.as_ref() {
     CalcitTypeAnnotation::TypeSlot(name) if name.trim_start_matches('*').trim_start_matches(':') == clean_target => replacement.clone(),
+    CalcitTypeAnnotation::AssocType(base, assoc) => {
+      let next_base = substitute_type_slot_in_annotation(base, clean_target, replacement);
+      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
+    }
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_type_slot_in_annotation(
       inner,
       clean_target,
@@ -792,6 +796,8 @@ pub enum CalcitTypeAnnotation {
   /// A type slot reference declared via `deftype-slot` and bound via `bind-type`.
   /// At type-checking time, this is resolved by looking up the global TYPE_SLOTS registry.
   TypeSlot(Arc<str>),
+  /// Associated type projection on a type or type variable, e.g. `Self::Item` or `T::Item`.
+  AssocType(Arc<CalcitTypeAnnotation>, EdnTag),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1079,6 +1085,10 @@ impl CalcitTypeAnnotation {
       }
       Self::Enum(base, args) => args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option"),
       Self::TypeSlot(name) => resolve_type_slot(name).is_some_and(|bound| bound.is_option_type()),
+      Self::AssocType(base, assoc) => {
+        Self::project_associated_type(base.clone(), assoc.clone()).as_ref().ne(self)
+          && Self::project_associated_type(base.clone(), assoc.clone()).is_option_type()
+      }
       _ => false,
     }
   }
@@ -1096,6 +1106,14 @@ impl CalcitTypeAnnotation {
         (args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option")).then(|| args[0].clone())
       }
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.option_payload()),
+      Self::AssocType(base, assoc) => {
+        let projected = Self::project_associated_type(base.clone(), assoc.clone());
+        if projected.as_ref() == self {
+          None
+        } else {
+          projected.option_payload()
+        }
+      }
       _ => None,
     }
   }
@@ -1229,6 +1247,7 @@ impl CalcitTypeAnnotation {
         }
         Ok(())
       }
+      Self::AssocType(base, _) => base.validate_applied_type_args(),
       Self::StructValue(_)
       | Self::EnumValue(_)
       | Self::StructDef(_)

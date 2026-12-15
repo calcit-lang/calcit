@@ -382,10 +382,16 @@ fn find_unsupported_wasm_runtime_construct_in_top_level_value(expr: &Calcit, lab
         return None;
       }
       Some(Calcit::Proc(CalcitProc::NativeImplNew)) => {
-        return items
-          .iter()
-          .skip(1)
-          .find_map(|item| find_unsupported_wasm_runtime_construct_for_target(item, label, target));
+        return items.iter().skip(1).find_map(|item| {
+          // Compile-time associated type bindings (`([] :&associated-types ...)`) are erased before codegen.
+          if let Calcit::List(pair) = item {
+            let offset = usize::from(matches!(pair.first(), Some(Calcit::Proc(CalcitProc::List))));
+            if matches!(pair.get(offset), Some(Calcit::Tag(tag)) if tag.ref_str() == "&associated-types") {
+              return None;
+            }
+          }
+          find_unsupported_wasm_runtime_construct_for_target(item, label, target)
+        });
       }
       Some(Calcit::Proc(proc @ (CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits))) => {
         let expected_enum = *proc == CalcitProc::NativeEnumImplTraits;

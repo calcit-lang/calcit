@@ -20,6 +20,7 @@ Calcit 通过名义 `Trait` 描述跨类型共享的行为能力：编译期用 
 ## 快速速查 (Quick Recipes)
 
 - **定义 Trait**：`deftrait Render $ .render $ Fn Self (-> String)`
+- **关联类型**：`deftrait Container (:types Item) $ .first-item $ Fn Self (-> Self::Item)`
 - **继承父 Trait**：`deftrait DetailedRender (requires Render) ...`
 - **声明并实现**：`defstruct Card (:title String) (:impls Render)` + `defimpl Card Render ...`
 - **消歧义调用**：`&trait-call Render :render card`
@@ -101,7 +102,33 @@ let
   assert= ([] |200 |ready |false) rendered
 ```
 
-**对象安全条件（违反报 `E_TRAIT_NOT_OBJECT_SAFE`）**：非 `:ffi` Trait、无 `:field` 成员、每个方法具备固定参数个数、首参为裸 `Self`、其余参数与返回值不含 `Self`、无方法级额外泛型参数。
+**对象安全条件（违反报 `E_TRAIT_NOT_OBJECT_SAFE`）**：非 `:ffi` Trait、无 `:field` 成员、无关联类型（`:types`）、每个方法具备固定参数个数、首参为裸 `Self`、其余参数与返回值不含 `Self`、无方法级额外泛型参数。
+
+## 5. 关联类型（Associated Types）
+
+`deftrait` 支持通过 `(:types Name ...)` 声明关联类型，并在方法签名中以 `Self::Name` 引用；带 `:where` 约束的泛型函数可通过 `T::Name` 投影目标类型的关联类型：
+
+```cirru.no-check
+deftrait Container
+  :types Item
+  .first-item $ Fn Self (-> Self::Item)
+
+defstruct IntBox (:value Number) (:impls Container)
+
+defimpl IntBox Container
+  :types (Item Number)
+  .first-item $ fn (self)
+    hint-fn $ Fn IntBox (-> Number)
+    :value self
+
+defn take-first (c)
+  hint-fn $ Fn T (-> T::Item) (:generics T)
+    :where $ T Container
+  .first-item c
+```
+
+- **实现绑定校验**：`defimpl` 必须通过 `(:types (Name Type) ...)` 为 Trait 声明的每个关联类型提供绑定；缺少绑定报 `E_TRAIT_ASSOC_TYPE_MISSING`，绑定了未声明的关联类型或在 `deftrait`/`:where` 中投影不存在的关联类型报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`。
+- **泛型容器与跨后端单态化**：泛型 `defstruct`（如 `defstruct Box (:generics T) (:value T) (:impls Container)`）可在 `defimpl` 中绑定 `(:types (Item T))`，调用点按具体实参实例化投影结果；Native、Typed-IR JS 与 Perceus WASM 均在编译期完成关联类型投影与单态化，无运行期开销。
 
 ## 限制
 

@@ -54,6 +54,14 @@ pub fn check_trait_object_safe(trait_def: &CalcitTrait) -> Result<(), String> {
         required.origin_label()
       ));
     }
+    if !required.associated_types.is_empty() {
+      let names = required.associated_types.iter().map(EdnTag::ref_str).collect::<Vec<_>>().join(", ");
+      return Err(format!(
+        "trait {} is not object-safe: {} declares associated type(s) ({names}), which cannot be erased in `(Dyn ...)`",
+        trait_def.origin_label(),
+        required.origin_label()
+      ));
+    }
 
     for (idx, (member, kind)) in required.methods.iter().zip(required.member_kinds.iter()).enumerate() {
       if *kind == CalcitTraitMemberKind::Field {

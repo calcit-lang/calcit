@@ -2,7 +2,7 @@ use std::{cmp::Ordering, sync::Arc};
 
 use cirru_edn::EdnTag;
 
-use super::{Calcit, CalcitTrait};
+use super::{Calcit, CalcitTrait, CalcitTypeAnnotation};
 
 #[derive(Debug, Clone)]
 pub struct CalcitImpl {
@@ -10,6 +10,8 @@ pub struct CalcitImpl {
   pub origin: Option<Arc<CalcitTrait>>,
   pub fields: Arc<Vec<EdnTag>>,
   pub values: Arc<Vec<Calcit>>,
+  /// Associated type bindings for this trait implementation, e.g. `(Item, Number)`.
+  pub associated_types: Arc<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>>,
 }
 
 impl CalcitImpl {
@@ -19,6 +21,7 @@ impl CalcitImpl {
       origin: None,
       fields: struct_value.struct_ref.fields.to_owned(),
       values: Arc::new(struct_value.values.to_vec()),
+      associated_types: Arc::new(vec![]),
     }
   }
 
@@ -48,6 +51,15 @@ impl CalcitImpl {
 
   pub fn fields(&self) -> &Arc<Vec<EdnTag>> {
     &self.fields
+  }
+
+  /// Look up a bound associated type by name on this impl.
+  pub fn associated_type(&self, name: &str) -> Option<&Arc<CalcitTypeAnnotation>> {
+    self
+      .associated_types
+      .iter()
+      .find(|(tag, _)| tag.ref_str() == name)
+      .map(|(_, ty)| ty)
   }
 
   pub fn get(&self, name: &str) -> Option<&Calcit> {
@@ -85,7 +97,11 @@ impl CalcitImpl {
 
 impl PartialEq for CalcitImpl {
   fn eq(&self, other: &Self) -> bool {
-    self.name == other.name && self.origin == other.origin && self.fields == other.fields && self.values == other.values
+    self.name == other.name
+      && self.origin == other.origin
+      && self.fields == other.fields
+      && self.values == other.values
+      && self.associated_types == other.associated_types
   }
 }
 

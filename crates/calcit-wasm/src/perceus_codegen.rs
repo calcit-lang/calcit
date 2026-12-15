@@ -1828,6 +1828,7 @@ fn ty_has_poly_or_any_enum(ty: &CalcitTypeAnnotation) -> bool {
   }
   match ty {
     CalcitTypeAnnotation::TypeVar(_) => true,
+    CalcitTypeAnnotation::AssocType(base, _) => ty_has_poly_or_any_enum(base.as_ref()),
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
@@ -1939,6 +1940,10 @@ fn sub_mono_ty(ty: &Arc<CalcitTypeAnnotation>, bindings: &HashMap<Arc<str>, Arc<
       }
       let clean = clean_type_var_name(name);
       bindings.get(clean).cloned().unwrap_or_else(|| ty.clone())
+    }
+    CalcitTypeAnnotation::AssocType(base, assoc) => {
+      let next_base = sub_mono_ty(base, bindings);
+      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
     }
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(sub_mono_ty(inner, bindings))),
@@ -5978,6 +5983,13 @@ pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<Calci
       Arc::new(Vec::new()),
     )));
   }
+  if let CalcitTypeAnnotation::AssocType(base, assoc) = ty {
+    let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+    if projected.as_ref() != ty {
+      return Some(unwrap_schema_alias(projected.as_ref()).unwrap_or(projected));
+    }
+    return None;
+  }
   let CalcitTypeAnnotation::TypeRef(name, args) = ty else {
     return None;
   };
@@ -6067,7 +6079,7 @@ fn numeric_refinement_for_core_converter(name: &str) -> Option<calcit_core::calc
 pub(crate) fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
   match ty {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => ValType::F64,
-    CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty)
+    CalcitTypeAnnotation::TypeRef(..) | CalcitTypeAnnotation::AssocType(..) => unwrap_schema_alias(ty)
       .map(|expanded| wasm_val_type(expanded.as_ref()))
       .unwrap_or(ValType::I32),
     CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref())
@@ -6437,8 +6449,20 @@ fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<CalcitTypeAnno
   let lhs = &lhs_exp;
   let rhs = &rhs_exp;
   match (lhs.as_ref(), rhs.as_ref()) {
-    (CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_), _) => rhs.clone(),
-    (_, CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) => lhs.clone(),
+    (
+      CalcitTypeAnnotation::Never
+      | CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::AssocType(_, _),
+      _,
+    ) => rhs.clone(),
+    (
+      _,
+      CalcitTypeAnnotation::Never
+      | CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::AssocType(_, _),
+    ) => lhs.clone(),
     (CalcitTypeAnnotation::List(_), CalcitTypeAnnotation::Tuple(_)) => rhs.clone(),
     (CalcitTypeAnnotation::Tuple(_), CalcitTypeAnnotation::List(_)) => lhs.clone(),
     (CalcitTypeAnnotation::Tuple(a), CalcitTypeAnnotation::Tuple(b)) => {

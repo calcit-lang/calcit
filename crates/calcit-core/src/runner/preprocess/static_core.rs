@@ -3320,6 +3320,7 @@ mod tests {
       runtime_id: None,
       name: cirru_edn::EdnTag::from("HostTrait"),
       definition_ref: Some(Arc::from("app.test/HostTrait")),
+      associated_types: Arc::new(vec![]),
       methods: Arc::new(vec![cirru_edn::EdnTag::from("send")]),
       method_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(
         crate::calcit::CalcitFnTypeAnnotation {

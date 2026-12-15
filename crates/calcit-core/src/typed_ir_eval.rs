@@ -1431,6 +1431,7 @@ impl<'a> TypedIrEvaluator<'a> {
                 origin: impl_def.origin.clone(),
                 fields: Arc::new(fields),
                 values: Arc::new(values),
+                associated_types: Arc::new(vec![]),
               }))
             }
             Err(err) => return Err(err),
