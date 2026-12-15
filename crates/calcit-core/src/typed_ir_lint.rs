@@ -2326,9 +2326,12 @@ impl<'a> CoreLintEnv<'a> {
 
     if f1.generics.is_empty() && !f2.generics.is_empty() {
       // `A <: ∀T. B` iff `A <: B[T := #skolem]` for fresh skolem variables not free in `A`.
+      // Allocate globally unique skolem IDs so nested higher-rank comparisons never collide.
+      static NEXT_SKOLEM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
       let mut sub2 = HashMap::new();
-      for (idx, g2) in f2.generics.iter().enumerate() {
-        let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#skolem_{idx}"))));
+      for g2 in f2.generics.iter() {
+        let skolem_id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#skolem_{skolem_id}"))));
         let b2 = canonical_type_var_name(g2);
         sub2.insert(g2.clone(), skolem.clone());
         sub2.insert(Arc::from(b2), skolem.clone());

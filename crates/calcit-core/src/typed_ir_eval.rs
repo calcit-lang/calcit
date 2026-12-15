@@ -524,7 +524,7 @@ pub fn program_has_dynamic_type_defs(program: &TypedProgram) -> bool {
   false
 }
 
-fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram) -> bool {
+fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram, visited: &mut HashSet<String>) -> bool {
   match ty {
     CalcitTypeAnnotation::TypeSlot(slot) => {
       let clean = slot.trim_start_matches('*').trim_start_matches(':');
@@ -548,47 +548,110 @@ fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram) -
       }
       false
     }
+    CalcitTypeAnnotation::TypeRef(ref_name, items) => {
+      if items.iter().any(|item| type_has_unresolved_slot(item, program, visited)) {
+        return true;
+      }
+      if !visited.insert(ref_name.to_string()) {
+        return false;
+      }
+      if let Some(alias_ty) = program.external_schemas.get(&(Arc::from("#deftype"), Arc::from(ref_name.as_ref())))
+        && type_has_unresolved_slot(alias_ty, program, visited)
+      {
+        return true;
+      }
+      if let Some(union_ty) = program
+        .external_schemas
+        .get(&(Arc::from("#union-members"), Arc::from(ref_name.as_ref())))
+        && type_has_unresolved_slot(union_ty, program, visited)
+      {
+        return true;
+      }
+      if let Some((ns, def)) = ref_name.rsplit_once('/')
+        && let Some(ext_ty) = program.external_schemas.get(&(Arc::from(ns), Arc::from(def)))
+        && type_has_unresolved_slot(ext_ty, program, visited)
+      {
+        return true;
+      }
+      false
+    }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_unresolved_slot(inner, program),
-    CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_slot(k, program) || type_has_unresolved_slot(v, program),
-    CalcitTypeAnnotation::Tuple(items)
-    | CalcitTypeAnnotation::Struct(_, items)
-    | CalcitTypeAnnotation::Enum(_, items)
-    | CalcitTypeAnnotation::TypeRef(_, items) => items.iter().any(|item| type_has_unresolved_slot(item, program)),
+    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_unresolved_slot(inner, program, visited),
+    CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_slot(k, program, visited) || type_has_unresolved_slot(v, program, visited),
+    CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
+      items.iter().any(|item| type_has_unresolved_slot(item, program, visited))
+    }
     CalcitTypeAnnotation::Fn(sig) => {
-      sig.arg_types.iter().any(|a| type_has_unresolved_slot(a, program))
-        || sig.rest_type.as_deref().is_some_and(|r| type_has_unresolved_slot(r, program))
-        || type_has_unresolved_slot(&sig.return_type, program)
+      sig.arg_types.iter().any(|a| type_has_unresolved_slot(a, program, visited))
+        || sig
+          .rest_type
+          .as_deref()
+          .is_some_and(|r| type_has_unresolved_slot(r, program, visited))
+        || type_has_unresolved_slot(&sig.return_type, program, visited)
         || sig.cases.iter().any(|c| {
-          c.arg_types.iter().any(|a| type_has_unresolved_slot(a, program))
-            || c.rest_type.as_deref().is_some_and(|r| type_has_unresolved_slot(r, program))
-            || type_has_unresolved_slot(&c.return_type, program)
+          c.arg_types.iter().any(|a| type_has_unresolved_slot(a, program, visited))
+            || c
+              .rest_type
+              .as_deref()
+              .is_some_and(|r| type_has_unresolved_slot(r, program, visited))
+            || type_has_unresolved_slot(&c.return_type, program, visited)
         })
     }
     _ => false,
   }
 }
 
-/// Check whether `program` references any `TypeSlot` not bound to a resolved type in
-/// `program` (e.g. a lexically scoped `with-type-slot` override not yet lowered into `TypedProgram`).
+/// Check whether `program`'s reachable definitions transitively reference any `TypeSlot`
+/// not bound to a resolved type in `program` (e.g. a lexically scoped `with-type-slot`
+/// override not yet lowered into `TypedProgram`). Unrelated external schemas outside the
+/// reachable closure are ignored.
 pub fn program_has_unresolved_type_slot(program: &TypedProgram) -> bool {
-  for ((ext_ns, _), ext_ty) in &program.external_schemas {
-    if ext_ns.as_ref() != "#type-slot" && type_has_unresolved_slot(ext_ty, program) {
-      return true;
-    }
-  }
+  let mut visited = HashSet::new();
   for module in program.modules.values() {
     for def in module.defs.values() {
-      if type_has_unresolved_slot(&def.schema, program) {
+      if type_has_unresolved_slot(&def.schema, program, &mut visited) {
         return true;
       }
-      if let TypedDefKind::Function(func) = &def.kind
-        && (func.params.iter().any(|p| type_has_unresolved_slot(&p.ty, program)) || type_has_unresolved_slot(&func.return_ty, program))
-      {
-        return true;
+      match &def.kind {
+        TypedDefKind::Function(func) => {
+          if func.params.iter().any(|p| type_has_unresolved_slot(&p.ty, program, &mut visited))
+            || func
+              .rest_param
+              .as_ref()
+              .is_some_and(|rp| type_has_unresolved_slot(&rp.ty, program, &mut visited))
+            || type_has_unresolved_slot(&func.return_ty, program, &mut visited)
+          {
+            return true;
+          }
+        }
+        TypedDefKind::StructDef(s) => {
+          if s.field_types.iter().any(|ft| type_has_unresolved_slot(ft, program, &mut visited)) {
+            return true;
+          }
+        }
+        TypedDefKind::EnumDef(e) => {
+          if e.variants().iter().any(|v| {
+            v.payload_types()
+              .iter()
+              .any(|pt| type_has_unresolved_slot(pt, program, &mut visited))
+          }) {
+            return true;
+          }
+        }
+        TypedDefKind::TraitDef(t) => {
+          if t.method_types.iter().any(|mt| type_has_unresolved_slot(mt, program, &mut visited)) {
+            return true;
+          }
+        }
+        TypedDefKind::GlobalRef { value_ty, .. } => {
+          if type_has_unresolved_slot(value_ty, program, &mut visited) {
+            return true;
+          }
+        }
+        TypedDefKind::Const(_) | TypedDefKind::ImplDef(_) => {}
       }
     }
   }

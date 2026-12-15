@@ -620,6 +620,7 @@ fn run_cli() -> Result<(), String> {
       )
       .map_err(|failure| failure.msg)?;
       if is_js_entry {
+        configure_js_namespace_sources_for_incremental_check(&snapshot, &project_namespaces, &cli_args.input, &selected_entry.modules)?;
         run_js_check_only_if_eligible(&entries)
       } else {
         run_check_only(&entries)
@@ -2654,6 +2655,57 @@ fn run_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
   validate_typed_js_check_only(entries)?;
   print_check_passed_banner(started_time);
   Ok(())
+}
+
+/// Install JS FFI namespace-source owners for `--check-only --incremental` cold runs so
+/// `:js {:file ...}` bindings resolve relative to their project or dependency root even when
+/// invoked outside that directory.
+fn configure_js_namespace_sources_for_incremental_check(
+  snapshot: &snapshot::Snapshot,
+  project_namespaces: &HashSet<String>,
+  snapshot_file: &str,
+  module_paths: &[String],
+) -> Result<(), String> {
+  let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
+  let module_folder = calcit::project_module_folder(base_dir);
+  let mut js_namespace_sources: HashMap<String, calcit::JsNamespaceSource> = HashMap::new();
+  for module_path in module_paths {
+    let loaded = calcit::load_module_with_sources(module_path, base_dir, &module_folder)?;
+    for (namespace, source) in loaded.namespace_sources {
+      if let Some(previous) = js_namespace_sources.insert(namespace.clone(), source.clone())
+        && previous != source
+      {
+        return Err(format!(
+          "namespace `{namespace}` has conflicting JS FFI source owners: {previous:?} and {source:?}"
+        ));
+      }
+    }
+  }
+  for namespace in project_namespaces {
+    if !snapshot.files.get(namespace).is_some_and(|file| {
+      file.defs.values().any(|entry| {
+        entry
+          .ffi
+          .as_ref()
+          .is_some_and(|ffi| calcit::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
+      })
+    }) {
+      continue;
+    }
+    js_namespace_sources.insert(
+      namespace.clone(),
+      calcit::JsNamespaceSource {
+        module: snapshot.package.clone(),
+        version: calcit::module_manifest_version(base_dir)?.unwrap_or_else(|| snapshot.version.clone()),
+        root: if base_dir.as_os_str().is_empty() {
+          PathBuf::from(".")
+        } else {
+          base_dir.to_path_buf()
+        },
+      },
+    );
+  }
+  codegen::emit_js::configure_js_namespace_sources(js_namespace_sources)
 }
 
 /// Target-aware `--check-only` for JS-configured entries (`:mode :js` or `:target :browser`/`:node`):
