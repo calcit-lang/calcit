@@ -441,8 +441,13 @@ fn run_public_check(
   public_api_check::run(options, snapshot, project_namespaces)
 }
 
+mod embedded_docs {
+  include!(concat!(env!("OUT_DIR"), "/embedded_docs.rs"));
+}
+
 fn run_cli() -> Result<(), String> {
   calcit_cli::set_embedded_agents_doc(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/CalcitAgent.md")));
+  calcit_cli::set_embedded_guide_docs(embedded_docs::EMBEDDED_DOCS);
   // deep non-tail recursion should surface as a Calcit error, not a native stack overflow abort
   calcit::runner::arm_stack_guard(CLI_STACK_SIZE);
   // `args_os` never panics; a non-UTF-8 argument is still reported by argh below.

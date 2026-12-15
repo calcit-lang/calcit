@@ -32,6 +32,9 @@ pub static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(target_arch = "wasm32"))]
 static EMBEDDED_AGENTS_DOC_OVERRIDE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
+static EMBEDDED_GUIDE_DOCS_OVERRIDE: std::sync::OnceLock<&'static [(&'static str, &'static str)]> = std::sync::OnceLock::new();
+
 /// Register the embedded `docs/CalcitAgent.md` guide used by `calcit docs agents`.
 /// Library callers invoking `cli_handlers::handle_docs_command` without `--refresh`
 /// must call this before loading the embedded guide.
@@ -40,10 +43,27 @@ pub fn set_embedded_agents_doc(doc: &'static str) {
   let _ = EMBEDDED_AGENTS_DOC_OVERRIDE.set(doc);
 }
 
+/// Register the embedded version-matched `docs/**/*.md` corpus used by `calcit docs`
+/// and `calcit query context`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_embedded_guide_docs(docs: &'static [(&'static str, &'static str)]) {
+  let _ = EMBEDDED_GUIDE_DOCS_OVERRIDE.set(docs);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn embedded_guide_docs() -> Option<&'static [(&'static str, &'static str)]> {
+  EMBEDDED_GUIDE_DOCS_OVERRIDE.get().copied()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn embedded_agents_doc() -> Option<&'static str> {
   if let Some(doc) = EMBEDDED_AGENTS_DOC_OVERRIDE.get() {
     return Some(*doc);
+  }
+  if let Some(docs) = EMBEDDED_GUIDE_DOCS_OVERRIDE.get()
+    && let Some((_, content)) = docs.iter().find(|(path, _)| *path == "CalcitAgent.md")
+  {
+    return Some(*content);
   }
   #[cfg(test)]
   {

@@ -59,6 +59,7 @@ struct GuideDocFrontmatter {
   category: Option<String>,
   aliases: Vec<String>,
   entry_for: Vec<String>,
+  code_refs: Vec<String>,
 }
 
 /// Structured knowledge metadata kept separate from the legacy search metadata.
@@ -90,6 +91,7 @@ struct SearchResult {
   doc_index: usize,
   merged_ranges: Vec<(usize, usize)>,
   score: usize,
+  matched_section: Option<String>,
 }
 
 impl GuideDoc {
@@ -228,35 +230,18 @@ pub(crate) struct DefinitionDocsLookup {
 /// Resolve documentation nodes for a definition by scanning markdown
 /// frontmatter (`id`, `title`, `summary`, `code_refs`) in memory.
 pub(crate) fn lookup_definition_docs(definition: &str) -> Result<DefinitionDocsLookup, String> {
-  let docs_dir = get_guidebook_dir()?;
+  let sources = load_core_doc_sources()?;
   let mut links = Vec::new();
-  let mut unreadable_files = Vec::new();
   let mut seen_ids: HashMap<String, String> = HashMap::new();
-  for entry in WalkDir::new(&docs_dir).sort_by_file_name() {
-    let entry = entry.map_err(|err| format!("Failed to walk documentation directory {docs_dir:?}: {err}"))?;
-    let path = entry.path();
-    if !entry.file_type().is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
-      continue;
-    }
-    let relative_path = path
-      .strip_prefix(&docs_dir)
-      .map_err(|_| format!("Unable to make documentation path relative: {path:?}"))?
-      .to_string_lossy()
-      .replace(std::path::MAIN_SEPARATOR, "/");
-    let content = match fs::read_to_string(path) {
-      Ok(content) => content,
-      Err(err) => {
-        unreadable_files.push((relative_path, err.to_string()));
-        continue;
-      }
-    };
-    let metadata = parse_doc_knowledge_metadata(&content);
+  for entry in sources.entries {
+    let metadata = parse_doc_knowledge_metadata(&entry.content);
     let Some(id) = metadata.id else {
       continue;
     };
-    if let Some(previous_path) = seen_ids.insert(id.clone(), relative_path.clone()) {
+    if let Some(previous_path) = seen_ids.insert(id.clone(), entry.relative_path.clone()) {
       return Err(format!(
-        "Duplicate documentation node id '{id}' in '{previous_path}' and '{relative_path}'"
+        "Duplicate documentation node id '{id}' in '{previous_path}' and '{}'",
+        entry.relative_path
       ));
     }
     if id != definition && !metadata.code_refs.iter().any(|reference| reference == definition) {
@@ -264,14 +249,17 @@ pub(crate) fn lookup_definition_docs(definition: &str) -> Result<DefinitionDocsL
     }
     links.push(DefinitionDocLink {
       id,
-      path: relative_path,
+      path: entry.relative_path,
       title: metadata.title,
       summary: metadata.summary,
     });
   }
   links.sort_by(|left, right| left.id.cmp(&right.id).then(left.path.cmp(&right.path)));
   links.dedup_by(|left, right| left.id == right.id && left.path == right.path);
-  Ok(DefinitionDocsLookup { links, unreadable_files })
+  Ok(DefinitionDocsLookup {
+    links,
+    unreadable_files: sources.unreadable_files,
+  })
 }
 
 const AGENTS_DOC_URL: &str = "https://repo.calcit-lang.org/calcit/docs/CalcitAgent.md";
@@ -304,8 +292,12 @@ fn extract_agent_mutation_contract(content: &str) -> Result<AgentMutationContrac
 }
 
 #[cfg(test)]
+type TestEmbeddedDocsState = Option<Option<Vec<(String, String)>>>;
+
+#[cfg(test)]
 thread_local! {
   static TEST_HOME_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+  static TEST_EMBEDDED_DOCS_OVERRIDE: std::cell::RefCell<TestEmbeddedDocsState> = const { std::cell::RefCell::new(None) };
 }
 
 fn calcit_home_dir() -> Result<PathBuf, String> {
@@ -396,6 +388,10 @@ fn score_doc_query(doc: &GuideDoc, query_lower: &str) -> usize {
 
   for entry in &doc.frontmatter.entry_for {
     score += match_score(entry, query_lower, 180, 96);
+  }
+
+  for code_ref in &doc.frontmatter.code_refs {
+    score += match_score(code_ref, query_lower, 240, 130);
   }
 
   // Document shape ranks actual matches; it must not manufacture relevance.
@@ -494,6 +490,7 @@ fn parse_doc_frontmatter(raw: &str) -> (GuideDocFrontmatter, String) {
         match active_list {
           Some("aliases") => frontmatter.aliases.push(value),
           Some("entry_for") => frontmatter.entry_for.push(value),
+          Some("code_refs") => frontmatter.code_refs.push(value),
           _ => {}
         }
         continue;
@@ -511,8 +508,11 @@ fn parse_doc_frontmatter(raw: &str) -> (GuideDocFrontmatter, String) {
           "category" => frontmatter.category = Some(trim_frontmatter_value(value)),
           "aliases" if value.is_empty() => active_list = Some("aliases"),
           "entry_for" if value.is_empty() => active_list = Some("entry_for"),
+          "code_ref" => frontmatter.code_refs.push(trim_frontmatter_value(value)),
+          "code_refs" if value.is_empty() => active_list = Some("code_refs"),
           "aliases" => frontmatter.aliases.push(trim_frontmatter_value(value)),
           "entry_for" => frontmatter.entry_for.push(trim_frontmatter_value(value)),
+          "code_refs" => frontmatter.code_refs.push(trim_frontmatter_value(value)),
           _ => {}
         }
         continue;
@@ -617,10 +617,134 @@ fn visit_markdown_dir(dir: &Path, base_dir: &Path, docs: &mut Vec<GuideDoc>, sco
   Ok(())
 }
 
+struct RawCoreDocEntry {
+  relative_path: String,
+  content: String,
+}
+
+struct CoreDocSources {
+  entries: Vec<RawCoreDocEntry>,
+  unreadable_files: Vec<(String, String)>,
+}
+
+fn has_hidden_component(path: &Path, base_dir: &Path) -> bool {
+  path
+    .strip_prefix(base_dir)
+    .is_ok_and(|rel| rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))
+}
+
+fn load_embedded_guide_entries() -> Option<Vec<(String, String)>> {
+  #[cfg(test)]
+  if let Some(overridden) = TEST_EMBEDDED_DOCS_OVERRIDE.with(|slot| slot.borrow().clone()) {
+    return overridden;
+  }
+  if let Some(docs) = crate::embedded_guide_docs() {
+    return Some(
+      docs
+        .iter()
+        .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+        .collect(),
+    );
+  }
+  #[cfg(test)]
+  {
+    let repo_docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    if repo_docs.is_dir() {
+      let mut entries = Vec::new();
+      for entry in WalkDir::new(&repo_docs).sort_by_file_name() {
+        let Ok(entry) = entry else {
+          continue;
+        };
+        let path = entry.path();
+        if has_hidden_component(path, &repo_docs) {
+          continue;
+        }
+        if !entry.file_type().is_file() || path.extension().and_then(|v| v.to_str()) != Some("md") {
+          continue;
+        }
+        if let (Ok(rel), Ok(content)) = (path.strip_prefix(&repo_docs), fs::read_to_string(path)) {
+          let rel_str = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+          entries.push((rel_str, content));
+        }
+      }
+      return Some(entries);
+    }
+  }
+  None
+}
+
+fn load_core_doc_sources() -> Result<CoreDocSources, String> {
+  let embedded = load_embedded_guide_entries();
+  let mut entries = Vec::new();
+  let mut embedded_paths = HashSet::new();
+
+  if let Some(embedded_docs) = &embedded {
+    for (relative_path, content) in embedded_docs {
+      embedded_paths.insert(relative_path.clone());
+      entries.push(RawCoreDocEntry {
+        relative_path: relative_path.clone(),
+        content: content.clone(),
+      });
+    }
+  }
+
+  let mut unreadable_files = Vec::new();
+  let external_docs_dir = match calcit_home_dir() {
+    Ok(home_dir) => {
+      let docs_dir = home_dir.join(".config/calcit/docs");
+      docs_dir.exists().then_some(docs_dir)
+    }
+    Err(_) if embedded.is_some() => None,
+    Err(err) => return Err(err),
+  };
+
+  if let Some(docs_dir) = external_docs_dir {
+    for entry in WalkDir::new(&docs_dir).sort_by_file_name() {
+      let entry = entry.map_err(|err| format!("Failed to walk documentation directory {docs_dir:?}: {err}"))?;
+      let path = entry.path();
+      if has_hidden_component(path, &docs_dir) {
+        continue;
+      }
+      if !entry.file_type().is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+        continue;
+      }
+      let relative_path = path
+        .strip_prefix(&docs_dir)
+        .map_err(|_| format!("Unable to make documentation path relative: {path:?}"))?
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+      // Version-matched embedded docs take precedence over an older external clone
+      // on the same relative path, while custom external pages are preserved.
+      if embedded_paths.contains(&relative_path) {
+        continue;
+      }
+      match fs::read_to_string(path) {
+        Ok(content) => entries.push(RawCoreDocEntry { relative_path, content }),
+        Err(err) => unreadable_files.push((relative_path, err.to_string())),
+      }
+    }
+  } else if embedded.is_none() {
+    let _ = get_guidebook_dir()?;
+  }
+
+  entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+  Ok(CoreDocSources { entries, unreadable_files })
+}
+
 fn load_guidebook_docs() -> Result<Vec<GuideDoc>, String> {
-  let docs_dir = get_guidebook_dir()?;
-  let mut guide_docs = Vec::new();
-  visit_markdown_dir(&docs_dir, &docs_dir, &mut guide_docs, &GuideDocScope::Core)?;
+  let sources = load_core_doc_sources()?;
+  if let Some((path, err)) = sources.unreadable_files.first() {
+    return Err(format!("Failed to read file {path:?}: {err}"));
+  }
+  let mut guide_docs = Vec::with_capacity(sources.entries.len());
+  for entry in sources.entries {
+    let filename = Path::new(&entry.relative_path)
+      .file_name()
+      .and_then(|s| s.to_str())
+      .unwrap_or("unknown")
+      .to_string();
+    guide_docs.push(parse_guide_doc(filename, entry.relative_path, &entry.content, GuideDocScope::Core)?);
+  }
   Ok(guide_docs)
 }
 
@@ -711,7 +835,13 @@ fn list_doc_scopes_for_project(project_root: &Path) -> Result<Vec<String>, Strin
 fn list_doc_scopes_from_dir(modules_dir: &Path) -> Result<Vec<String>, String> {
   let mut scopes = vec!["calcit".to_string()];
 
-  for entry in fs::read_dir(modules_dir).map_err(|e| format!("Failed to read modules directory {modules_dir:?}: {e}"))? {
+  let read_dir = match fs::read_dir(modules_dir) {
+    Ok(entries) => entries,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(scopes),
+    Err(err) => return Err(format!("Failed to read modules directory {modules_dir:?}: {err}")),
+  };
+
+  for entry in read_dir {
     let entry = entry.map_err(|e| format!("Failed to read modules directory entry: {e}"))?;
     let path = entry.path();
     if !path.is_dir() {
@@ -750,6 +880,10 @@ fn score_metadata_hit(doc: &GuideDoc, keyword_lower: &str) -> (usize, bool) {
     accumulate_match_score(&mut score, &mut matched, entry, keyword_lower, 180, 90);
   }
 
+  for code_ref in &doc.frontmatter.code_refs {
+    accumulate_match_score(&mut score, &mut matched, code_ref, keyword_lower, 240, 130);
+  }
+
   (score, matched)
 }
 
@@ -784,6 +918,11 @@ fn score_search_hit(doc: &GuideDoc, lines: &[&str], keyword_lower: &str, matchin
   score += match_score(&doc.filename, keyword_lower, 140, 80);
   score += match_score(&doc.path, keyword_lower, 120, 36);
 
+  // Cap plain body-line accumulation so long changelogs cannot drown out
+  // canonical guides matched by title, heading, alias, or `code_refs`.
+  const MAX_BODY_LINE_SCORE: usize = 60;
+  let mut body_line_score: usize = 0;
+
   for line_index in matching_lines {
     let line = lines[*line_index];
     let lower = line.to_lowercase();
@@ -792,28 +931,110 @@ fn score_search_hit(doc: &GuideDoc, lines: &[&str], keyword_lower: &str, matchin
 
     if trimmed.starts_with('#') {
       score += 48;
+      if trimmed_lower == keyword_lower {
+        score += 36;
+      }
+      if trimmed_lower.starts_with(keyword_lower) {
+        score += 18;
+      }
+      if lower.contains(&format!("`{keyword_lower}`")) {
+        score += 14;
+      }
+      if *line_index < 40 {
+        score += 6;
+      }
     } else {
-      score += 10;
-    }
-
-    if trimmed_lower == keyword_lower {
-      score += 36;
-    }
-
-    if trimmed_lower.starts_with(keyword_lower) {
-      score += 18;
-    }
-
-    if lower.contains(&format!("`{keyword_lower}`")) {
-      score += 14;
-    }
-
-    if *line_index < 40 {
-      score += 6;
+      let mut line_score = 10;
+      if trimmed_lower == keyword_lower {
+        line_score += 36;
+      }
+      if trimmed_lower.starts_with(keyword_lower) {
+        line_score += 18;
+      }
+      if lower.contains(&format!("`{keyword_lower}`")) {
+        line_score += 14;
+      }
+      if *line_index < 40 {
+        line_score += 6;
+      }
+      let remaining = MAX_BODY_LINE_SCORE.saturating_sub(body_line_score);
+      let added = line_score.min(remaining);
+      body_line_score += added;
+      score += added;
     }
   }
 
   score
+}
+
+fn find_best_matching_section(content: &str, keyword_lower: &str, matching_lines: &[usize]) -> Option<String> {
+  let sections = build_heading_sections(content);
+  if sections.is_empty() {
+    return None;
+  }
+
+  if let Some(section) = sections
+    .iter()
+    .filter(|section| section.title.to_lowercase().contains(keyword_lower))
+    .max_by(|left, right| {
+      let left_exact = left.title.to_lowercase() == keyword_lower;
+      let right_exact = right.title.to_lowercase() == keyword_lower;
+      left_exact
+        .cmp(&right_exact)
+        .then_with(|| right.level.cmp(&left.level))
+        .then_with(|| right.line.cmp(&left.line))
+    })
+  {
+    return Some(section.title.clone());
+  }
+
+  if matching_lines.is_empty() {
+    return None;
+  }
+
+  let mut counts: HashMap<usize, usize> = HashMap::new();
+  for &line_idx in matching_lines {
+    let line_num = line_idx + 1;
+    // Prefer the most specific (deepest / latest-starting) section containing this line.
+    if let Some((sec_idx, _)) = sections
+      .iter()
+      .enumerate()
+      .filter(|(_, section)| section.line <= line_num && line_num <= section.content_end)
+      .max_by(|(_, left), (_, right)| left.line.cmp(&right.line).then_with(|| left.level.cmp(&right.level)))
+    {
+      *counts.entry(sec_idx).or_insert(0) += 1;
+    }
+  }
+
+  counts
+    .into_iter()
+    .max_by(|(left_idx, left_count), (right_idx, right_count)| {
+      left_count
+        .cmp(right_count)
+        .then_with(|| sections[*left_idx].level.cmp(&sections[*right_idx].level))
+        .then_with(|| sections[*right_idx].line.cmp(&sections[*left_idx].line))
+    })
+    .map(|(sec_idx, _)| sections[sec_idx].title.clone())
+}
+
+fn shell_quote_single(value: &str) -> String {
+  if !value.contains('\'') {
+    format!("'{value}'")
+  } else {
+    format!("'{}'", value.replace('\'', "'\\''"))
+  }
+}
+
+fn format_docs_read_command(path: &str, section: Option<&str>, module_filter: Option<&str>) -> String {
+  let mut parts = vec!["calcit docs read".to_string()];
+  if let Some(module) = module_filter {
+    parts.push(format!("--module {module}"));
+  }
+  parts.push(path.to_string());
+  if let Some(heading) = section {
+    parts.push(shell_quote_single(heading));
+  }
+  parts.join(" ")
 }
 
 fn merge_ranges(mut matching_ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
@@ -882,6 +1103,7 @@ fn collect_search_results(
       doc_index,
       merged_ranges: merge_ranges(matching_ranges),
       score: score_search_hit(doc, &lines, keyword_lower, &matching_lines),
+      matched_section: find_best_matching_section(&doc.content, keyword_lower, &matching_lines),
     });
   }
 
@@ -938,13 +1160,18 @@ fn handle_search(
     }
     println!("{} ({})", title.cyan().bold(), doc.path.dimmed());
 
-    // Summary mode: show only title + summary
+    // Summary mode: show title, summary, best matching section, and a ready-to-run read command
     if summary_mode {
       if let Some(summary) = &doc.frontmatter.summary {
         println!("  {}", summary.dimmed());
       } else {
         println!("  {}", "(no summary)".dimmed());
       }
+      if let Some(section) = &result.matched_section {
+        println!("  {} {}", "Section:".dimmed(), section);
+      }
+      let read_cmd = format_docs_read_command(&doc.path, result.matched_section.as_deref(), module_filter);
+      println!("  {} {}", "Read:".dimmed(), read_cmd.dimmed());
       println!();
       continue;
     }
@@ -967,6 +1194,13 @@ fn handle_search(
 
   if results.is_empty() {
     println!("{}", "No matching content found.".yellow());
+    if command_guidance_enabled() {
+      println!(
+        "{}",
+        "Next: Try `calcit query schema <ns/def>`, `calcit query def <ns/def> --only examples`, `calcit docs list`, or `--module <name>`."
+          .dimmed()
+      );
+    }
   } else if command_guidance_enabled() {
     if summary_mode {
       println!(
