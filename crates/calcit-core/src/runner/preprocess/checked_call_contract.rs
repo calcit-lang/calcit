@@ -781,8 +781,9 @@ fn resolve_checked_call_contract_inner(
       } else {
         key_type
       };
-      let is_builtin_lowering = matches!(receiver_type.as_ref(), T::Map(_, _) | T::List(_) | T::String | T::EnumValue(_))
-        || receiver_type.resolve_to_enum().is_some();
+      let is_builtin_lowering = matches!(receiver_type.as_ref(), T::Map(_, _) | T::List(_) | T::String)
+        || ((matches!(receiver_type.as_ref(), T::EnumValue(_)) || receiver_type.resolve_to_enum().is_some())
+          && !receiver_type.has_attached_trait_impl(&lookup_trait));
       Some(CheckedCallContract {
         expected_types: Some(vec![receiver_type, effective_key]),
         return_type: core_type_ref("Option", vec![value_type]),

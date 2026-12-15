@@ -639,11 +639,59 @@ pub(super) fn nominal_callable_scope_name(receiver_type: &CalcitTypeAnnotation, 
 }
 
 /// Prefer the originating trait contract, then fall back to the evaluated Fn metadata.
+fn substitute_impl_assoc_types(ty: &Arc<CalcitTypeAnnotation>, impl_value: &CalcitImpl) -> Arc<CalcitTypeAnnotation> {
+  use CalcitTypeAnnotation as T;
+  match ty.as_ref() {
+    T::AssocType(base, assoc) if matches!(base.as_ref(), T::TypeVar(name) if name.trim_start_matches('\'') == "Self") => {
+      impl_value.associated_type(assoc.ref_str()).cloned().unwrap_or_else(|| ty.clone())
+    }
+    T::List(inner) => Arc::new(T::List(substitute_impl_assoc_types(inner, impl_value))),
+    T::Set(inner) => Arc::new(T::Set(substitute_impl_assoc_types(inner, impl_value))),
+    T::Ref(inner, open_reason) => Arc::new(T::Ref(substitute_impl_assoc_types(inner, impl_value), *open_reason)),
+    T::Nullable(inner, origin) => Arc::new(T::Nullable(substitute_impl_assoc_types(inner, impl_value), *origin)),
+    T::Variadic(inner) => Arc::new(T::Variadic(substitute_impl_assoc_types(inner, impl_value))),
+    T::Map(k, v) => Arc::new(T::Map(
+      substitute_impl_assoc_types(k, impl_value),
+      substitute_impl_assoc_types(v, impl_value),
+    )),
+    T::Tuple(items) => Arc::new(T::Tuple(Arc::new(
+      items.iter().map(|item| substitute_impl_assoc_types(item, impl_value)).collect(),
+    ))),
+    T::TypeRef(name, args) if !args.is_empty() => Arc::new(T::TypeRef(
+      name.clone(),
+      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
+    )),
+    T::Struct(def, args) if !args.is_empty() => Arc::new(T::Struct(
+      def.clone(),
+      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
+    )),
+    T::Enum(def, args) if !args.is_empty() => Arc::new(T::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
+    )),
+    T::Fn(fn_annot) => {
+      let mut updated = (**fn_annot).clone();
+      updated.arg_types = fn_annot
+        .arg_types
+        .iter()
+        .map(|arg| substitute_impl_assoc_types(arg, impl_value))
+        .collect();
+      updated.rest_type = fn_annot.rest_type.as_ref().map(|r| substitute_impl_assoc_types(r, impl_value));
+      updated.return_type = substitute_impl_assoc_types(&fn_annot.return_type, impl_value);
+      Arc::new(T::Fn(Arc::new(updated)))
+    }
+    _ => ty.clone(),
+  }
+}
+
 pub(super) fn impl_method_schema(impl_value: &CalcitImpl, method_name: &str, fallback: &CalcitFn) -> Arc<CalcitTypeAnnotation> {
   if let Some(trait_def) = impl_value.origin()
     && let Some(method_idx) = trait_def.method_index(method_name)
     && let Some(method_type) = trait_def.method_types.get(method_idx)
   {
+    if !impl_value.associated_types.is_empty() {
+      return substitute_impl_assoc_types(method_type, impl_value);
+    }
     return method_type.clone();
   }
   Arc::new(CalcitTypeAnnotation::from_calcit_fn(fallback))
@@ -1796,7 +1844,18 @@ fn nominal_impl_tables(type_value: &CalcitTypeAnnotation) -> Option<(&'static st
 
 pub(super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitImpl>>> {
   if let Some((core, attached)) = nominal_impl_tables(type_value) {
-    let mut impls = resolve_core_impls(core).unwrap_or_default();
+    let mut impls: Vec<Arc<CalcitImpl>> = resolve_core_impls(core)
+      .unwrap_or_default()
+      .into_iter()
+      .filter(|builtin| {
+        let Some(builtin_origin) = builtin.origin() else {
+          return true;
+        };
+        !attached
+          .iter()
+          .any(|custom| custom.origin().is_some_and(|origin| origin.has_same_origin(builtin_origin)))
+      })
+      .collect();
     impls.extend(attached);
     return Some(impls);
   }

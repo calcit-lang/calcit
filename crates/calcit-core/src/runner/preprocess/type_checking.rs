@@ -40,6 +40,7 @@ use super::{
 
 struct CheckContext<'a> {
   head_form: &'a Calcit,
+  is_core_nth: bool,
   args: &'a CalcitList,
   expected_types: &'a [Arc<CalcitTypeAnnotation>],
   generics: &'a [Arc<str>],
@@ -173,6 +174,7 @@ pub(super) fn check_fn_where_bounds(
   }
   let ctx = CheckContext {
     head_form,
+    is_core_nth: fn_info.def_ns.as_ref() == calcit::CORE_NS && fn_info.name.as_ref() == "nth",
     args,
     expected_types: expected_types.as_ref(),
     generics,
@@ -200,6 +202,7 @@ pub(super) fn check_enum_method_where_bounds(
   }
   let ctx = CheckContext {
     head_form,
+    is_core_nth: false,
     args,
     expected_types: &signature.arg_types,
     generics: &signature.generics,
@@ -294,11 +297,12 @@ fn check_generic_trait_bounds_with_proof_and_declared(
 ) {
   // Tuple `nth` is a special indexed-slot form lowered directly to `&list:nth`
   // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
-  let is_core_nth_head = match ctx.head_form {
-    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "nth",
-    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "nth",
-    _ => false,
-  };
+  let is_core_nth_head = ctx.is_core_nth
+    || match ctx.head_form {
+      Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "nth",
+      Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "nth",
+      _ => false,
+    };
   if is_core_nth_head
     && ctx
       .args
@@ -1649,6 +1653,7 @@ pub(crate) fn check_proc_arg_types(
       let bound_expected = expected_types_with_rest(&active_fn.arg_types, active_fn.rest_type.as_ref());
       let ctx = CheckContext {
         head_form: &head_proc,
+        is_core_nth: false,
         args,
         expected_types: bound_expected.as_ref(),
         generics: &active_fn.generics,
@@ -1907,6 +1912,7 @@ pub(super) fn check_reset_arg_types(
   ];
   let ctx = CheckContext {
     head_form,
+    is_core_nth: false,
     args,
     expected_types: &expected_types,
     generics: &[],
@@ -2009,6 +2015,7 @@ pub(crate) fn check_resolved_fn_call_arg_types(
   let file_ns_owned = call_info.file_ns.to_owned();
   let ctx = CheckContext {
     head_form,
+    is_core_nth: false,
     args,
     expected_types: expected_types.as_ref(),
     generics: &fn_annot.generics,
@@ -2135,6 +2142,7 @@ pub(super) fn check_method_call_arg_types_with_declared(
   check_arg_types_loop_with_declared(
     CheckContext {
       head_form: head,
+      is_core_nth: false,
       args,
       expected_types: &expected_types,
       generics: &signature.generics,
@@ -2243,6 +2251,7 @@ pub(crate) fn check_user_fn_arg_types(
   let file_ns_owned = call_info.file_ns.to_owned();
   let ctx = CheckContext {
     head_form,
+    is_core_nth: fn_def_ns.as_ref() == calcit::CORE_NS && fn_name.as_ref() == "nth",
     args,
     expected_types: expected_types.as_ref(),
     generics: if let Some(case) = selected_case.as_deref() {
@@ -2298,6 +2307,7 @@ pub(crate) fn check_recur_arg_types(
   let args = CalcitList::from(args);
   let context = CheckContext {
     head_form: &head,
+    is_core_nth: false,
     args: &args,
     expected_types,
     generics: &[],

@@ -321,6 +321,22 @@ impl CalcitTypeAnnotation {
     members.iter().all(|member| member.annotation.satisfies_trait_bound(expected_trait))
   }
 
+  /// Returns true when a nominal Struct/Enum has an explicit attached impl matching `expected_trait`
+  /// (as opposed to inheriting shared built-in core capabilities).
+  pub(crate) fn has_attached_trait_impl(&self, expected_trait: &CalcitTrait) -> bool {
+    let resolved = self.resolve_nominal_instance_type();
+    let target = resolved.as_ref().unwrap_or(self);
+    match target {
+      Self::Struct(struct_def, _) | Self::StructValue(struct_def) => {
+        struct_def.impls.iter().any(|imp| Self::impl_matches_trait(imp, expected_trait))
+      }
+      Self::Enum(enum_def, _) | Self::EnumValue(enum_def) => {
+        enum_def.impls().iter().any(|imp| Self::impl_matches_trait(imp, expected_trait))
+      }
+      _ => false,
+    }
+  }
+
   pub(crate) fn satisfies_trait_bound(&self, expected_trait: &CalcitTrait) -> bool {
     if matches!(self, Self::TypeRef(_, _) | Self::TypeSlot(_))
       && self.resolve_nominal_instance_type().is_none()

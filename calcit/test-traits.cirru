@@ -45,9 +45,22 @@
           :examples $ []
           :schema $ quote Trait
         'NumberPair $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct NumberPair (:a Number) (:b Number) (:impls Sequence)
+          :code $ quote $ defstruct NumberPair (:a Number) (:b Number) (:impls Sequence Lookup)
           :examples $ []
           :schema $ quote StructDef
+        'NumberPairLookup $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl NumberPair Lookup
+            :types (Key Number) (Value Number)
+            .get $ fn (self k)
+              hint-fn $ Fn NumberPair Number $ -> (Option Number)
+              cond
+                  &= k 0
+                  Some $ :a self
+                (&= k 1)
+                  Some $ :b self
+                true None
+          :examples $ []
+          :schema $ quote Impl
         'NumberPairSequence $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl NumberPair Sequence
             :types $ Item Number
@@ -82,6 +95,18 @@
                 , None
           :examples $ []
           :schema $ quote Impl
+        'TaggedBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TaggedBox (:text String) (:impls Lookup)
+          :examples $ []
+          :schema $ quote EnumDef
+        'TaggedBoxLookup $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TaggedBox Lookup
+            :types (Key Number) (Value Number)
+            .get $ fn (self k)
+              hint-fn $ Fn TaggedBox Number $ -> (Option Number)
+              if (&= k 0) (Some 42) None
+          :examples $ []
+          :schema $ quote Impl
         'TextBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct TextBox (:text String) (:impls Container)
           :examples $ []
@@ -101,17 +126,26 @@
                 p-first $ seq-first-item pair
                 p-last $ last pair
                 p-nth $ nth pair 1
+                p-get $ get pair 1
+                box $ TaggedBox :text |hi
+                b-get $ get box 0
                 l-first $ seq-first-item $ [] 10 20
                 s-first $ seq-first-item |hello
               assert-type p-first $ Option Number
               assert-type p-last $ Option Number
               assert-type p-nth $ Option Number
+              assert-type p-get $ Option Number
+              assert-type b-get $ Option Number
               assert-type l-first $ Option Number
               assert-type s-first $ Option String
               assert= (Some 7) p-first
               assert= (Some 9) p-last
               assert= (Some 9) p-nth
               assert= None $ nth pair 2
+              assert= (Some 9) p-get
+              assert= None $ get pair 2
+              assert= (Some 42) b-get
+              assert= None $ get box 1
               assert= (Some 10) l-first
               assert= (Some |h) s-first
               , 1

@@ -1085,11 +1085,20 @@ pub(super) fn try_expand_typed_optional_access_call_at(
     _ => receiver_type,
   };
 
+  let sequence_trait = crate::calcit::CalcitTrait::new_reference("calcit.core/Sequence");
+  let lookup_trait = crate::calcit::CalcitTrait::new_reference("calcit.core/Lookup");
+  let enum_overrides_trait = match fn_def {
+    "first" | "last" | "nth" => receiver_type.has_attached_trait_impl(&sequence_trait),
+    "get" => receiver_type.has_attached_trait_impl(&lookup_trait),
+    _ => false,
+  };
   let indexed_procs = match receiver_type.as_ref() {
     T::List(_) => Some((CalcitProc::NativeListCount, CalcitProc::NativeListNth)),
     T::String => Some((CalcitProc::NativeStrCount, CalcitProc::NativeStrNth)),
-    T::EnumValue(_) => Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth)),
-    value if value.resolve_to_enum().is_some() => Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth)),
+    T::EnumValue(_) if !enum_overrides_trait => Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth)),
+    value if value.resolve_to_enum().is_some() && !enum_overrides_trait => {
+      Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth))
+    }
     _ => None,
   };
 
@@ -1165,13 +1174,24 @@ pub(super) fn try_expand_typed_optional_access_call_at(
         .expect("guarded typed last receiver");
       Ok(Some(generated_let(receiver, receiver_expr.to_owned(), body, file_ns)))
     }
-    // Custom nominal types implementing `Sequence` or `Lookup` stay on trait dispatch.
-    ("first" | "last", 1, _) | ("nth", 2, _)
-      if receiver_type.satisfies_trait_bound(&crate::calcit::CalcitTrait::new_reference("calcit.core/Sequence")) =>
+    // Custom nominal types implementing `Sequence` stay on trait dispatch (`first`/`last`/`nth` delegate to `.first`/`.last`/`.nth`).
+    ("first" | "last", 1, _) | ("nth", 2, _) if receiver_type.satisfies_trait_bound(&sequence_trait) => Ok(None),
+    // Custom nominal types implementing `Lookup` (and `Lookup`-bounded generics) lower directly to `.get`
+    // so they invoke their attached `Lookup` implementation rather than falling through to physical struct field lookup.
+    ("get", 2, _)
+      if receiver_type.has_attached_trait_impl(&lookup_trait)
+        || (matches!(
+          receiver_type.as_ref(),
+          T::TypeVar(_) | T::Trait(_) | T::TraitSet(_) | T::DynTrait(_)
+        ) && receiver_type.satisfies_trait_bound(&lookup_trait)) =>
     {
-      Ok(None)
+      Ok(Some(generated_call(vec![
+        Calcit::Method(Arc::from("get"), calcit::MethodKind::Invoke(receiver_type)),
+        receiver_expr.to_owned(),
+        args[1].to_owned(),
+      ])))
     }
-    ("get", 2, _) if receiver_type.satisfies_trait_bound(&crate::calcit::CalcitTrait::new_reference("calcit.core/Lookup")) => Ok(None),
+    ("get", 2, _) if receiver_type.satisfies_trait_bound(&lookup_trait) => Ok(None),
     _ if fn_def == "get"
       && args.len() == 2
       && should_emit_project_source_lint(file_ns)
