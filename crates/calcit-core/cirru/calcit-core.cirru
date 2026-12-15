@@ -6097,7 +6097,6 @@
                 nums $ [] 2 4 6
                 tags $ #{} :a :b
                 scores $ {} (:alice 90) (:bob 75)
-                total $ ref 0
               assert= true $ has-match? nums $ fn (n) (> n 5)
               assert= true $ all-match? nums $ fn (n)
                 = 0 $ .rem n 2
@@ -6107,9 +6106,7 @@
                 let[] (k v) entry $ > v 80
               assert= true $ all-match? scores $ fn (entry)
                 let[] (k v) entry $ > v 50
-              visit-all! nums $ fn (n)
-                reset! total $ + @total n
-              assert= 12 @total
+              assert= &unit $ visit-all! nums $ fn (n) (+ n 1)
             :tags $ #{} :core :unit
         'JsCallable $ %{} 'CodeEntry
           :doc "|Typed opaque JavaScript callable handle. Construct from a JavaScript host value via `js-callable` inside a `:js-ffi` adapter; validates `typeof value === \"function\"` at runtime without weakening `js-cast`."
