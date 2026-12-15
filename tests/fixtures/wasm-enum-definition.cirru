@@ -464,10 +464,10 @@
                       assert= true $ &map:includes? added false
                       assert= false $ &map:includes? added 0
                       assert= true $ &map:includes? (assert-type old Dynamic) nil
-                      assert= true $ includes? (assert-type added Dynamic) false
-                      assert= false $ includes? (assert-type added Dynamic) 0
+                      assert= true $ includes? added false
+                      assert= false $ includes? added 0
                       assert= false $ &map:includes? (assert-type added Dynamic) nil
-                      assert= false $ includes?
+                      assert= false $ &map:includes?
                         assert-type
                           {} (:a 1) (:b 2)
                           , Dynamic

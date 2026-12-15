@@ -444,9 +444,11 @@
               &buf-list:concat buf $ [] 1 2 3 4 5
               &list:count $ filter (&buf-list:to-list buf)
                 fn (x)
-                  &= (&number:rem x 2) 0
+                  if (number? x)
+                    &= (&number:rem x 2) 0
+                    , false
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-buf-list-map $ %{} 'CodeEntry (:doc "||buf-list: concat 3 items, map to-list, count=3")
           :code $ quote $ defwasm-export test-buf-list-map ()
             let

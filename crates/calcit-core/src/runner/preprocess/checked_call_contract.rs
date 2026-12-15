@@ -196,7 +196,7 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
   }
   match fn_def {
     "pairs-map" => Some(1),
-    "get" | "filter" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
+    "get" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
     "assoc-in" | "option:fold" | "update" | "update-in" | "zip-with" => Some(3),
     _ => None,
   }
@@ -796,31 +796,6 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("filter", T::List(item_type) | T::Set(item_type)) => {
-      let target = if matches!(receiver_type.as_ref(), T::List(_)) {
-        "&list:filter"
-      } else {
-        "&set:filter"
-      };
-      let expected_types =
-        (!is_syntax_member(item_type)).then(|| vec![receiver_type.clone(), fn_type(vec![item_type.clone()], Arc::new(T::Bool))]);
-      Some(CheckedCallContract {
-        expected_types,
-        return_type: receiver_type,
-        lowering: Some(CheckedCallLowering::CoreDef(target)),
-      })
-    }
-    ("filter", T::Map(key_type, value_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        fn_type(
-          vec![Arc::new(T::Tuple(Arc::new(vec![key_type.clone(), value_type.clone()])))],
-          Arc::new(T::Bool),
-        ),
-      ]),
-      return_type: receiver_type,
-      lowering: Some(CheckedCallLowering::CoreDef("&map:filter")),
-    }),
     ("map", T::List(item_type) | T::Set(item_type)) => {
       let syntax_member = is_syntax_member(item_type);
       let output_type = if syntax_member {
@@ -1570,18 +1545,16 @@ mod tests {
         local("forms", Arc::new(CalcitTypeAnnotation::List(member))),
         local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
       ] as &[Calcit]);
-      for name in ["filter", "map"] {
-        let contract = resolve_checked_call_contract(calcit::CORE_NS, name, &syntax_args, &ScopeTypes::new())
-          .expect("macro syntax collections retain their lowering target");
-        assert!(contract.expected_types.is_none());
-        assert!(contract.lowering.is_some());
-      }
+      let contract = resolve_checked_call_contract(calcit::CORE_NS, "map", &syntax_args, &ScopeTypes::new())
+        .expect("macro syntax collections retain their lowering target");
+      assert!(contract.expected_types.is_none());
+      assert!(contract.lowering.is_some());
     }
     assert!(!is_syntax_member(&CalcitTypeAnnotation::List(crate::calcit::DYNAMIC_TYPE.clone())));
   }
 
   #[test]
-  fn get_update_and_filter_share_receiver_bound_types() {
+  fn get_and_update_share_receiver_bound_types() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     let string = Arc::new(CalcitTypeAnnotation::String);
     let map_type = Arc::new(CalcitTypeAnnotation::Map(string.clone(), number.clone()));
@@ -1604,17 +1577,6 @@ mod tests {
     };
     assert_eq!(callback.arg_types.as_slice(), std::slice::from_ref(&number));
     assert_eq!(callback.return_type, number);
-
-    let set_type = Arc::new(CalcitTypeAnnotation::Set(number));
-    let predicate = Arc::new(CalcitTypeAnnotation::from_function_parts(
-      vec![Arc::new(CalcitTypeAnnotation::Number)],
-      Arc::new(CalcitTypeAnnotation::Bool),
-    ));
-    let filter_args = CalcitList::from(&[local("ids", set_type.clone()), local("positive?", predicate)] as &[Calcit]);
-    let filter_contract = resolve_checked_call_contract(calcit::CORE_NS, "filter", &filter_args, &ScopeTypes::new())
-      .expect("typed set filter should have one checked contract");
-    assert_eq!(filter_contract.return_type, set_type);
-    assert_eq!(filter_contract.lowering, Some(CheckedCallLowering::CoreDef("&set:filter")));
   }
 
   #[test]

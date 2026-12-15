@@ -1853,6 +1853,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".every?", args, 1)?;
           self.emit_collection_every_or_any(receiver, &args[0], true)
         }
+        "filter" => {
+          self.expect_arity(".filter", args, 1)?;
+          self.emit_list_filter(expr_ty, receiver, &args[0])
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Set method `.{method}` in Perceus RC WASM prototype backend"),
@@ -1907,6 +1911,10 @@ impl<'a> FnCodegen<'a> {
         "filter-map-kv" => {
           self.expect_arity(".filter-map-kv", args, 1)?;
           self.emit_map_filter_map_kv(expr_ty, receiver, &args[0])
+        }
+        "filter" => {
+          self.expect_arity(".filter", args, 1)?;
+          self.emit_map_filter(expr_ty, receiver, &args[0])
         }
         "any?" => {
           self.expect_arity(".any?", args, 1)?;
@@ -2600,10 +2608,7 @@ impl<'a> FnCodegen<'a> {
         } else if extract_map_kv_types(recv_eff.as_ref()).is_some() {
           self.emit_map_includes(&args[0], &args[1])
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `includes?` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "includes?", &args[1..])
         }
       }
       CoreCallIntrinsic::Include => {
@@ -2669,13 +2674,12 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::Filter => {
         self.expect_arity(name, args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
+        if extract_list_elem_type(recv_eff.as_ref()).is_some() || extract_set_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_filter(expr_ty, &args[0], &args[1])
+        } else if extract_map_kv_types(recv_eff.as_ref()).is_some() {
+          self.emit_map_filter(expr_ty, &args[0], &args[1])
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `{name}` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "filter", &args[1..])
         }
       }
       CoreCallIntrinsic::Reduce => {

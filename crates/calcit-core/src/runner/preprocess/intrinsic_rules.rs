@@ -136,13 +136,14 @@ mod tests {
       );
     }
     // Tier-1 pure-data collection contracts are declared via `:cases` (#2736).
-    // (`first`/`last`/`nth` graduated to `Sequence`; `any?`/`every?`/`each` graduated to `Iterable`.)
-    for name in ["get", "filter", "map", "dissoc", "includes?", "pairs-map", "&list:sort-by"] {
+    // (`first`/`last`/`nth` graduated to `Sequence`; `any?`/`every?`/`each` graduated to `Iterable`;
+    // `filter` graduated to `Filterable`; `includes?` graduated to `Searchable`.)
+    for name in ["get", "map", "dissoc", "pairs-map", "&list:sort-by"] {
       assert!(marked.contains(name), "calcit.core/{name} should be marked `(:open :intrinsic)`");
       assert!(with_cases.contains(name), "calcit.core/{name} should declare `:cases`");
     }
     // Fully migrated defs no longer duplicate prose in `intrinsic_rule_summary`.
-    for name in ["filter", "map", "dissoc", "includes?", "pairs-map", "&list:sort-by"] {
+    for name in ["map", "dissoc", "pairs-map", "&list:sort-by"] {
       assert!(
         intrinsic_rule_summary(name).is_none(),
         "calcit.core/{name} is fully covered by `:cases` and should not duplicate prose in intrinsic_rule_summary"

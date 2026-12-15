@@ -202,10 +202,6 @@ const compilerSpecializedPositions = new Map([
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],
   [
-    "filter|schema.args.0",
-    "Known List, Set, and Map receivers select typed shape-preserving implementations and specialize predicate inputs; unsupported runtime-polymorphic receivers stay on the compatibility facade.",
-  ],
-  [
     "get|schema.args.1",
     "The receiver specializes the lookup key to the Map key or indexed Number contract; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
   ],
@@ -228,18 +224,6 @@ const compilerSpecializedPositions = new Map([
   [
     "get-in|schema.return.type-arg.0",
     "A statically typed receiver plus a fully known literal Map/List path recovers the Result payload at preprocessing time; dynamic paths and Struct traversal remain on the reviewed fallback.",
-  ],
-  [
-    "filter|schema.return",
-    "A statically known List, Map, or Set receiver is rewritten to its typed core filter implementation, which preserves the receiver collection shape; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "includes?|schema.args.1",
-    "The receiver specializes the searched value to the Map value, collection member, or String contract; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "includes?|schema.args.0",
-    "Known Map, List, Set, and String receivers specialize the searched value contract; the public facade keeps the heterogeneous receiver boundary because no common associated-member capability is expressible.",
   ],
   [
     "map|schema.return",

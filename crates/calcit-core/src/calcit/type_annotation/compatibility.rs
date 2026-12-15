@@ -213,6 +213,8 @@ impl CalcitTypeAnnotation {
     "Sequence",
     "Lookup",
     "Iterable",
+    "Filterable",
+    "Searchable",
   ];
 
   /// Builtin core trait names for a tuple, widening to sequence/mapping traits
@@ -271,6 +273,8 @@ impl CalcitTypeAnnotation {
         "Sequence",
         "Lookup",
         "Iterable",
+        "Filterable",
+        "Searchable",
       ],
       "&core-map-impls" => &[
         "Debug",
@@ -282,8 +286,21 @@ impl CalcitTypeAnnotation {
         "Emptyable",
         "Lookup",
         "Iterable",
+        "Filterable",
+        "Searchable",
       ],
-      "&core-set-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Iterable"],
+      "&core-set-impls" => &[
+        "Debug",
+        "Eq",
+        "Hash",
+        "Len",
+        "Mappable",
+        "Countable",
+        "Emptyable",
+        "Iterable",
+        "Filterable",
+        "Searchable",
+      ],
       "&core-string-impls" => &[
         "Debug",
         "Eq",
@@ -297,6 +314,7 @@ impl CalcitTypeAnnotation {
         "Emptyable",
         "Sequence",
         "Lookup",
+        "Searchable",
       ],
       "&core-number-impls" => &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"],
       "&core-fn-impls" => &["Debug"],
@@ -442,8 +460,22 @@ impl CalcitTypeAnnotation {
     // that do not return a value of its own type: slicing or emptying would
     // claim the same tuple type for a different length. Mapping needs one
     // element type, which only a homogeneous tuple has.
-    if let Self::Tuple(items) = self
-      && !Self::builtin_tuple_trait_names(items).contains(&expected_trait.name.ref_str())
+    if let Self::Tuple(items) = self {
+      if !Self::builtin_tuple_trait_names(items).contains(&expected_trait.name.ref_str()) {
+        return false;
+      }
+      if expected_trait.name.ref_str() == "Searchable"
+        && let Some(item) = Self::homogeneous_tuple_item(items)
+        && !matches!(item.as_ref(), Self::Dynamic | Self::Never | Self::TypeVar(_))
+        && !item.satisfies_trait_bound(&CalcitTrait::new_reference("calcit.core/Eq"))
+      {
+        return false;
+      }
+    }
+    if let Self::List(item) = self
+      && expected_trait.name.ref_str() == "Searchable"
+      && !matches!(item.as_ref(), Self::Dynamic | Self::Never | Self::TypeVar(_))
+      && !item.satisfies_trait_bound(&CalcitTrait::new_reference("calcit.core/Eq"))
     {
       return false;
     }

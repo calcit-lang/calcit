@@ -3018,7 +3018,7 @@ pub(super) fn preprocess_known_function_call(
             let mut one_binding = HashMap::new();
             one_binding.insert(param0.clone(), actual0);
             let candidate = expected.substitute_type_vars(&one_binding);
-            (!has_uninstantiated_assoc(candidate.as_ref())).then_some(candidate)
+            (!has_uninstantiated_assoc(candidate.as_ref()) && !has_open_callback_input(&candidate)).then_some(candidate)
           } else {
             None
           };
@@ -3287,8 +3287,7 @@ pub(super) fn preprocess_known_function_call(
   let processed_call_args = CalcitList::from(ys.drop_left());
   let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
   let is_core_fold_traversal = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "any?" | "every?" | "each");
-  let is_public_predicate =
-    info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?" | "includes?" | "filter");
+  let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
   let is_indexed_access = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "get" | "nth" | "first" | "last");
   let is_core_collection_update =
     info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "assoc" | "update" | "dissoc");
@@ -3662,11 +3661,9 @@ pub(super) fn preprocess_known_function_call(
   if is_public_predicate && !call_has_type_warnings && (!has_spread || expanded_predicate_args.is_some()) {
     let current_args = expanded_predicate_args.unwrap_or_else(|| CalcitList::from(ys.drop_left()));
     let def = &info.name;
-    let requires_bool_return = def.as_ref() != "filter";
-    if matches!(
-      (def.as_ref(), current_args.len()),
-      ("empty?", 1) | ("contains?" | "includes?" | "filter", 2)
-    ) && let Some(receiver) = current_args.first()
+    let requires_bool_return = true;
+    if matches!((def.as_ref(), current_args.len()), ("empty?", 1) | ("contains?", 2))
+      && let Some(receiver) = current_args.first()
       && let Some(receiver_type) =
         resolve_type_value(receiver, scope_types).map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
       && let Some(dispatch) = public_predicate_dispatch(receiver, receiver_type.as_ref(), def, file_ns, scope_types)

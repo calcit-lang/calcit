@@ -1713,6 +1713,7 @@ function $contains(coll, k) {
 }
 
 function $includes(coll, v) {
+  if ($isStruct(coll) || $isEnum(coll)) return $callMethod(coll, "includes?", v);
   if (coll instanceof Set) return $setHas(coll, v);
   if (coll instanceof Map) return $mapIncludes(coll, v);
   if (Array.isArray(coll)) return coll.some(($el) => $eq($el, v));
@@ -2036,6 +2037,7 @@ function $map(coll, f) {
 }
 
 function $filter(coll, f) {
+  if ($isStruct(coll) || $isEnum(coll)) return $callMethod(coll, "filter", f);
   if (Array.isArray(coll)) return coll.filter(($item) => Boolean(f($item)));
   if (coll instanceof Set) return $setFilter(coll, f);
   if (coll instanceof Map) return $mapFilter(coll, f);
