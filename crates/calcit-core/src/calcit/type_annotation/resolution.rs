@@ -1180,8 +1180,13 @@ impl CalcitTypeAnnotation {
         ("&core-string-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
         ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
         ("&core-enum-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+        ("&core-set-impls", "Item") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
         ("&core-map-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K")))),
         ("&core-map-impls", "Value") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")))),
+        ("&core-map-impls", "Item") => Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
+        ])))),
         _ => None,
       };
       builtin.map(|ty| instantiate_with_generics(&ty, generics, args))

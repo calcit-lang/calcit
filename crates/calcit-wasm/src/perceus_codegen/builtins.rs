@@ -1732,6 +1732,18 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".filter", args, 1)?;
           self.emit_list_filter(expr_ty, receiver, &args[0])
         }
+        "any?" => {
+          self.expect_arity(".any?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], false)
+        }
+        "every?" => {
+          self.expect_arity(".every?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], true)
+        }
+        "each" => {
+          self.expect_arity(".each", args, 1)?;
+          self.emit_list_each(receiver, &args[0])
+        }
         "foldl" | "reduce" => {
           self.expect_arity(".foldl", args, 2)?;
           self.emit_list_foldl(expr_ty, receiver, &args[0], &args[1])
@@ -1833,6 +1845,14 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".min", args, 0)?;
           self.emit_collection_min_max(expr_ty, receiver, false)
         }
+        "any?" => {
+          self.expect_arity(".any?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], false)
+        }
+        "every?" => {
+          self.expect_arity(".every?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], true)
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Set method `.{method}` in Perceus RC WASM prototype backend"),
@@ -1887,6 +1907,14 @@ impl<'a> FnCodegen<'a> {
         "filter-map-kv" => {
           self.expect_arity(".filter-map-kv", args, 1)?;
           self.emit_map_filter_map_kv(expr_ty, receiver, &args[0])
+        }
+        "any?" => {
+          self.expect_arity(".any?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], false)
+        }
+        "every?" => {
+          self.expect_arity(".every?", args, 1)?;
+          self.emit_collection_every_or_any(receiver, &args[0], true)
         }
         "assoc" => {
           if args.len() < 2 || !args.len().is_multiple_of(2) {
@@ -2616,11 +2644,27 @@ impl<'a> FnCodegen<'a> {
       }
       CoreCallIntrinsic::Every => {
         self.expect_arity("every?", args, 2)?;
-        self.emit_collection_every_or_any(&args[0], &args[1], true)
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some()
+          || extract_set_elem_type(recv_eff.as_ref()).is_some()
+          || extract_map_kv_types(recv_eff.as_ref()).is_some()
+        {
+          self.emit_collection_every_or_any(&args[0], &args[1], true)
+        } else {
+          self.emit_call_method(expr_ty, None, &args[0], "every?", &args[1..])
+        }
       }
       CoreCallIntrinsic::Any => {
         self.expect_arity("any?", args, 2)?;
-        self.emit_collection_every_or_any(&args[0], &args[1], false)
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some()
+          || extract_set_elem_type(recv_eff.as_ref()).is_some()
+          || extract_map_kv_types(recv_eff.as_ref()).is_some()
+        {
+          self.emit_collection_every_or_any(&args[0], &args[1], false)
+        } else {
+          self.emit_call_method(expr_ty, None, &args[0], "any?", &args[1..])
+        }
       }
       CoreCallIntrinsic::Filter => {
         self.expect_arity(name, args, 2)?;
@@ -2922,7 +2966,12 @@ impl<'a> FnCodegen<'a> {
       }
       CoreCallIntrinsic::Each => {
         self.expect_arity("each", args, 2)?;
-        self.emit_list_each(&args[0], &args[1])
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
+          self.emit_list_each(&args[0], &args[1])
+        } else {
+          self.emit_call_method(expr_ty, None, &args[0], "each", &args[1..])
+        }
       }
       CoreCallIntrinsic::DestructList => {
         self.expect_arity("destruct-list", args, 1)?;

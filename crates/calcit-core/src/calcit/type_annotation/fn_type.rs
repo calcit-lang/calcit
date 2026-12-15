@@ -792,11 +792,6 @@ impl CalcitFnTypeAnnotation {
     format!(" (:features {rendered})")
   }
 
-  pub fn matches_signature(&self, other: &CalcitFnTypeAnnotation) -> bool {
-    let mut bindings = TypeBindings::new();
-    self.compatible_signature_with_bindings(other, &mut bindings)
-  }
-
   /// Match a callable signature while preserving bindings from its enclosing
   /// generic call. This lets sibling callbacks share a return type variable,
   /// such as the two branches accepted by `option:fold`.

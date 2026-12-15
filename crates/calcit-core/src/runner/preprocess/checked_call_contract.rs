@@ -196,7 +196,7 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
   }
   match fn_def {
     "pairs-map" => Some(1),
-    "any?" | "each" | "every?" | "get" | "filter" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
+    "get" | "filter" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
     "assoc-in" | "option:fold" | "update" | "update-in" | "zip-with" => Some(3),
     _ => None,
   }
@@ -704,41 +704,6 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("any?" | "every?" | "each", T::List(item_type) | T::Set(item_type)) => {
-      let (cb_ret, return_type) = if fn_def == "each" {
-        (crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(T::Unit))
-      } else {
-        (Arc::new(T::Bool), Arc::new(T::Bool))
-      };
-      let callback_type = if is_syntax_member(item_type) {
-        Arc::new(T::DynFn)
-      } else {
-        fn_type(vec![item_type.clone()], cb_ret)
-      };
-      Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone(), callback_type]),
-        return_type,
-        lowering: None,
-      })
-    }
-    ("any?" | "every?" | "each", T::Map(key_type, value_type)) => {
-      let (cb_ret, return_type) = if fn_def == "each" {
-        (crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(T::Unit))
-      } else {
-        (Arc::new(T::Bool), Arc::new(T::Bool))
-      };
-      Some(CheckedCallContract {
-        expected_types: Some(vec![
-          receiver_type.clone(),
-          fn_type(
-            vec![Arc::new(T::Tuple(Arc::new(vec![key_type.clone(), value_type.clone()])))],
-            cb_ret,
-          ),
-        ]),
-        return_type,
-        lowering: None,
-      })
-    }
     ("option:fold", T::TypeRef(_, type_args) | T::Enum(_, type_args))
       if receiver_type.is_option_type()
         || matches!(receiver_type.as_ref(), T::Enum(definition, args)
@@ -1086,6 +1051,10 @@ pub(super) fn reject_strict_malformed_pairs_map_input(
 fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> Option<String> {
   use CalcitTypeAnnotation as T;
   let expanded = CalcitTypeAnnotation::expand_value_type_aliases(receiver_type);
+  let iterable_trait = calcit::CalcitTrait::new_reference("calcit.core/Iterable");
+  if expanded.satisfies_trait_bound(&iterable_trait) {
+    return None;
+  }
   match expanded.as_ref() {
     T::List(_) | T::Set(_) | T::Map(_, _) | T::Tuple(_) => None,
     T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::Trait(_) | T::TraitSet(_) => None,
@@ -1563,40 +1532,40 @@ mod tests {
   }
 
   #[test]
-  fn iteration_contracts_bind_receiver_members_before_callback_preprocessing() {
+  fn iterable_associated_item_projection_replaces_hardcoded_checked_contracts() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
+    let tag = Arc::new(CalcitTypeAnnotation::Tag);
     let list_type = Arc::new(CalcitTypeAnnotation::List(number.clone()));
+    let set_type = Arc::new(CalcitTypeAnnotation::Set(tag.clone()));
+    let map_type = Arc::new(CalcitTypeAnnotation::Map(tag.clone(), number.clone()));
     let predicate = Arc::new(CalcitTypeAnnotation::DynFn);
 
-    for fn_name in ["any?", "every?"] {
-      let args = CalcitList::from(&[local("items", list_type.clone()), local("predicate", predicate.clone())] as &[Calcit]);
-      let contract = resolve_checked_call_contract(calcit::CORE_NS, fn_name, &args, &ScopeTypes::new())
-        .expect("typed collection predicates should have one shared contract");
-      let expected = contract.expected_types.expect("predicate contract should carry callback evidence");
-      let CalcitTypeAnnotation::Fn(callback) = expected[1].as_ref() else {
-        panic!("predicate should receive a concrete callback type");
-      };
-      assert_eq!(callback.arg_types.as_slice(), std::slice::from_ref(&number));
-      assert!(matches!(callback.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-      assert!(matches!(contract.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-    }
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(list_type.clone(), cirru_edn::EdnTag::new("Item")),
+      number
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(set_type, cirru_edn::EdnTag::new("Item")),
+      tag
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(map_type, cirru_edn::EdnTag::new("Item")),
+      Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tag, number])))
+    );
 
-    let each_args = CalcitList::from(&[local("items", list_type), local("effect", predicate)] as &[Calcit]);
-    let each_contract = resolve_checked_call_contract(calcit::CORE_NS, "each", &each_args, &ScopeTypes::new())
-      .expect("typed each should share the receiver-bound callback contract");
-    let expected = each_contract.expected_types.expect("each should carry callback evidence");
-    let CalcitTypeAnnotation::Fn(callback) = expected[1].as_ref() else {
-      panic!("each should receive a concrete callback type");
-    };
-    assert_eq!(callback.arg_types.as_slice(), std::slice::from_ref(&number));
-    assert!(matches!(callback.return_type.as_ref(), CalcitTypeAnnotation::Dynamic));
-    assert!(matches!(each_contract.return_type.as_ref(), CalcitTypeAnnotation::Unit));
+    for fn_name in ["any?", "every?", "each"] {
+      let args = CalcitList::from(&[local("items", list_type.clone()), local("predicate", predicate.clone())] as &[Calcit]);
+      assert!(
+        resolve_checked_call_contract(calcit::CORE_NS, fn_name, &args, &ScopeTypes::new()).is_none(),
+        "{fn_name} should use its pure Iterable associated-type schema instead of a hardcoded checked contract"
+      );
+    }
   }
 
   #[test]
-  fn iteration_contracts_keep_syntax_members_open_and_map_pairs_shaped() {
+  fn iteration_contracts_keep_syntax_members_open() {
     let syntax = Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax)));
-    for member in [syntax.clone(), Arc::new(CalcitTypeAnnotation::List(syntax.clone()))] {
+    for member in [syntax.clone(), Arc::new(CalcitTypeAnnotation::List(syntax))] {
       let syntax_args = CalcitList::from(&[
         local("forms", Arc::new(CalcitTypeAnnotation::List(member))),
         local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
@@ -1609,41 +1578,6 @@ mod tests {
       }
     }
     assert!(!is_syntax_member(&CalcitTypeAnnotation::List(crate::calcit::DYNAMIC_TYPE.clone())));
-    let syntax_args = CalcitList::from(&[
-      local("forms", Arc::new(CalcitTypeAnnotation::List(syntax))),
-      local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
-    ] as &[Calcit]);
-    let syntax_contract = resolve_checked_call_contract(calcit::CORE_NS, "every?", &syntax_args, &ScopeTypes::new())
-      .expect("syntax iteration should retain a non-generic open callback contract");
-    assert!(matches!(
-      syntax_contract.expected_types.as_ref().unwrap()[1].as_ref(),
-      CalcitTypeAnnotation::DynFn
-    ));
-
-    let map_type = Arc::new(CalcitTypeAnnotation::Map(
-      Arc::new(CalcitTypeAnnotation::Tag),
-      Arc::new(CalcitTypeAnnotation::Number),
-    ));
-    let map_args = CalcitList::from(&[
-      local("entries", map_type),
-      local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
-    ] as &[Calcit]);
-    let map_contract = resolve_checked_call_contract(calcit::CORE_NS, "any?", &map_args, &ScopeTypes::new())
-      .expect("map iteration should preserve its pair shape");
-    let CalcitTypeAnnotation::Fn(callback) = map_contract.expected_types.as_ref().unwrap()[1].as_ref() else {
-      panic!("map predicate should be checked as a function");
-    };
-    assert!(matches!(
-      callback.arg_types.as_slice(),
-      [pair]
-        if matches!(
-          pair.as_ref(),
-          CalcitTypeAnnotation::Tuple(slots)
-            if slots.len() == 2
-              && matches!(slots[0].as_ref(), CalcitTypeAnnotation::Tag)
-              && matches!(slots[1].as_ref(), CalcitTypeAnnotation::Number)
-        )
-    ));
   }
 
   #[test]

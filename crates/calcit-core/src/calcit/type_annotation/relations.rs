@@ -200,7 +200,8 @@ pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], f
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Nullable(inner, _)
-      | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
+      | CalcitTypeAnnotation::Variadic(inner)
+      | CalcitTypeAnnotation::AssocType(inner, _) => walk(inner, free_only, bound, names),
       CalcitTypeAnnotation::Map(key, value) => {
         walk(key, free_only, bound, names);
         walk(value, free_only, bound, names);

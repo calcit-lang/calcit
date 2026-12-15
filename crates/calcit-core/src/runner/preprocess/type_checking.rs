@@ -1547,7 +1547,25 @@ pub(crate) fn check_proc_arg_types(
     CalcitProc::Foldl | CalcitProc::NativeListFoldl | CalcitProc::NativeMapFoldKv | CalcitProc::NativeListFoldlShortcut => {
       specialize_collection_fold_expected_types(args, scope_types, &signature.arg_types)
         .map(|specialized| carry_callback_slot_features(&signature.arg_types, specialized))
-        .unwrap_or_else(|| signature.arg_types.clone())
+        .unwrap_or_else(|| {
+          let mut fallback = signature.arg_types.clone();
+          if matches!(proc, CalcitProc::NativeListFoldlShortcut)
+            && let Some(slot) = fallback.get_mut(3)
+            && matches!(slot.as_ref(), CalcitTypeAnnotation::DynFn)
+          {
+            let mut reducer = CalcitTypeAnnotation::from_function_parts(
+              vec![crate::calcit::DYNAMIC_TYPE.clone(), crate::calcit::DYNAMIC_TYPE.clone()],
+              crate::calcit::DYNAMIC_TYPE.clone(),
+            );
+            if let CalcitTypeAnnotation::Fn(ref mut fn_sig) = reducer {
+              let mut updated = fn_sig.as_ref().clone();
+              updated.features = Arc::new(HashSet::from([cirru_edn::EdnTag::from(crate::calcit::PASS_EFFECTS_FEATURE)]));
+              *fn_sig = Arc::new(updated);
+            }
+            *slot = Arc::new(reducer);
+          }
+          fallback
+        })
     }
     CalcitProc::NativeStructWithAt => {
       let mut expected = vec![signature.arg_types[0].clone()];
@@ -3694,37 +3712,31 @@ mod tests {
   fn specialize_collection_callbacks_use_member_and_pair_types() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
 
-    for fn_name in ["any?", "every?", "filter"] {
-      let fn_info = make_core_fn(
-        fn_name,
-        vec![crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::DynFn)],
-      );
-      for receiver in [
-        CalcitTypeAnnotation::List(number.clone()),
-        CalcitTypeAnnotation::Set(number.clone()),
-      ] {
-        let args = CalcitList::from(&[
-          make_local("items", Arc::new(receiver)),
-          make_local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
-        ]);
-        let specialized = specialize_core_expected_types(&fn_info, &args, &ScopeTypes::new(), &fn_info.arg_types)
-          .expect("list and set predicates should specialize");
-        let CalcitTypeAnnotation::Fn(predicate) = specialized[1].as_ref() else {
-          panic!("collection predicate should be a function");
-        };
-        assert!(matches!(predicate.arg_types.as_slice(), [arg] if arg == &number));
-        assert!(matches!(predicate.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-      }
-    }
-
     let fn_info = make_core_fn(
       "filter",
       vec![crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::DynFn)],
     );
+    for receiver in [
+      CalcitTypeAnnotation::List(number.clone()),
+      CalcitTypeAnnotation::Set(number.clone()),
+    ] {
+      let args = CalcitList::from(&[
+        make_local("items", Arc::new(receiver)),
+        make_local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
+      ]);
+      let specialized = specialize_core_expected_types(&fn_info, &args, &ScopeTypes::new(), &fn_info.arg_types)
+        .expect("list and set predicates should specialize");
+      let CalcitTypeAnnotation::Fn(predicate) = specialized[1].as_ref() else {
+        panic!("collection predicate should be a function");
+      };
+      assert!(matches!(predicate.arg_types.as_slice(), [arg] if arg == &number));
+      assert!(matches!(predicate.return_type.as_ref(), CalcitTypeAnnotation::Bool));
+    }
+
     let map_args = CalcitList::from(&[
       make_local(
         "entries",
-        Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), number.clone())),
+        Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), number)),
       ),
       make_local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
     ]);
@@ -3741,25 +3753,6 @@ mod tests {
           if matches!(key.as_ref(), CalcitTypeAnnotation::Tag) && matches!(value.as_ref(), CalcitTypeAnnotation::Number)))
     ));
     assert!(matches!(map_predicate.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-
-    let each_info = make_core_fn(
-      "each",
-      vec![crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::DynFn)],
-    );
-    let each_args = CalcitList::from(&[
-      make_local(
-        "items",
-        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
-      ),
-      make_local("callback", Arc::new(CalcitTypeAnnotation::DynFn)),
-    ]);
-    let each_specialized = specialize_core_expected_types(&each_info, &each_args, &ScopeTypes::new(), &each_info.arg_types)
-      .expect("each callback should specialize");
-    let CalcitTypeAnnotation::Fn(each_callback) = each_specialized[1].as_ref() else {
-      panic!("each callback should be a function");
-    };
-    assert!(matches!(each_callback.arg_types.as_slice(), [arg] if arg == &number));
-    assert!(matches!(each_callback.return_type.as_ref(), CalcitTypeAnnotation::Dynamic));
   }
 
   #[test]

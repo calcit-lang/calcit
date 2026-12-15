@@ -2266,8 +2266,8 @@ fn async_fn_schema_roundtrips_and_changes_callback_contract() {
     features: Arc::new(HashSet::new()),
     ..async_signature.as_ref().clone()
   };
-  assert!(!async_signature.matches_signature(&sync_signature));
-  assert!(!sync_signature.matches_signature(async_signature));
+  assert!(!async_signature.compatible_signature_with_bindings(&sync_signature, &mut TypeBindings::new()));
+  assert!(!sync_signature.compatible_signature_with_bindings(async_signature, &mut TypeBindings::new()));
   assert_ne!(
     CalcitTypeAnnotation::Fn(async_signature.clone()).cmp(&CalcitTypeAnnotation::Fn(Arc::new(sync_signature))),
     Ordering::Equal

@@ -212,9 +212,20 @@ impl CalcitTypeAnnotation {
         "Emptyable",
         "Sequence",
         "Lookup",
+        "Iterable",
       ],
-      "&core-map-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
-      "&core-set-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
+      "&core-map-impls" => &[
+        "Debug",
+        "Eq",
+        "Hash",
+        "Len",
+        "Mappable",
+        "Countable",
+        "Emptyable",
+        "Lookup",
+        "Iterable",
+      ],
+      "&core-set-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Iterable"],
       "&core-string-impls" => &[
         "Debug",
         "Eq",
@@ -376,7 +387,7 @@ impl CalcitTypeAnnotation {
     if let Self::Tuple(items) = self {
       match expected_trait.name.ref_str() {
         "Debug" | "Eq" | "Hash" | "Countable" | "Len" => {}
-        "Mappable" | "Sequence" | "Lookup" if Self::homogeneous_tuple_item(items).is_some() => {}
+        "Mappable" | "Sequence" | "Lookup" | "Iterable" if Self::homogeneous_tuple_item(items).is_some() => {}
         _ => return false,
       }
     }

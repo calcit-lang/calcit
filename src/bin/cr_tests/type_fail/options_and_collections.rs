@@ -1051,9 +1051,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     assert!(
       iteration_warnings.iter().any(|warning| {
         warning.message().contains("calcit.core/each")
-          && warning
-            .message()
-            .contains("expects type `fn(:string) -> dynamic (:features :pass)`")
+          && warning.message().contains("expects type `fn(:string) -> 'R (:features :pass)`")
           && warning.message().contains("got `fn(:number) -> :number`")
       }),
       "each should constrain callback input while allowing any return type: {iteration_warnings:?}"

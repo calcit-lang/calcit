@@ -1693,7 +1693,7 @@ impl<'a> CoreLintEnv<'a> {
             let val_schema = self
               .defs
               .get(&lookup_key)
-              .and_then(|d| matches!(d.kind, TypedDefKind::Const(_)).then_some(&d.schema))
+              .and_then(|d| matches!(d.kind, TypedDefKind::Const(_) | TypedDefKind::Function(_)).then_some(&d.schema))
               .or_else(|| self.external_schemas.get(&lookup_key));
             if let Some(schema) = val_schema
               && !matches!(
@@ -2833,7 +2833,17 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
     CalcitTypeAnnotation::List(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-list-impls"),
     CalcitTypeAnnotation::Tuple(slots) => {
       if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() {
-        &["Debug", "Eq", "Hash", "Countable", "Len", "Mappable", "Sequence", "Lookup"]
+        &[
+          "Debug",
+          "Eq",
+          "Hash",
+          "Countable",
+          "Len",
+          "Mappable",
+          "Sequence",
+          "Lookup",
+          "Iterable",
+        ]
       } else {
         &["Debug", "Eq", "Hash", "Countable", "Len"]
       }

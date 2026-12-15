@@ -1090,12 +1090,17 @@
               &impl::new Lookup
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'T)
                 :: :get internal/&seq-list-nth
+              &impl::new Iterable
+                :: :&associated-types $ [] $ [] :Item 'T
+                :: :any? internal/&iter-list-any?
+                :: :every? internal/&iter-list-every?
+                :: :each internal/&iter-list-each
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :any? any?) (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :each each) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1106,6 +1111,12 @@
               &impl::new Lookup
                 :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
                 :: :get &map:get
+              &impl::new Iterable
+                :: :&associated-types $ [] $ [] :Item
+                  quote $ Tuple K V
+                :: :any? internal/&iter-map-any?
+                :: :every? internal/&iter-map-every?
+                :: :each internal/&iter-map-each
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1175,6 +1186,11 @@
           :code $ quote $ def &core-set-impls
             [] &core-set-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-set-impl) (&impl::new Mappable internal/&core-mappable-set-impl) (&impl::new Countable internal/&core-countable-set-impl)
               &impl::new Emptyable $ :: :empty &set:empty
+              &impl::new Iterable
+                :: :&associated-types $ [] $ [] :Item 'T
+                :: :any? internal/&iter-set-any?
+                :: :every? internal/&iter-set-every?
+                :: :each internal/&iter-set-each
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -6039,6 +6055,59 @@
               assert= 1 $ count $ :headers resp
               assert= (HttpBody :empty) (:body resp)
             :tags $ #{} :core :unit
+        'Iterable $ %{} 'CodeEntry
+          :doc "|可遍历集合能力（关联类型 Item）。支持 .any?、.every? 与 .each；内建实现覆盖 List<T>（Item = T）、Set<T>（Item = T）与 Map<K, V>（Item = Tuple K V）。"
+          :code $ quote $ deftrait Iterable (:types Item)
+            .any? $ Fn Self
+              Fn Self::Item (-> Bool) (:features :pass)
+              -> Bool
+            .every? $ Fn Self
+              Fn Self::Item (-> Bool) (:features :pass)
+              -> Bool
+            .each $ Fn Self
+              Fn Self::Item (-> R) (:features :pass)
+              -> Unit
+              :generics R
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-iterable-bounds-list-set-map)
+            :code $ quote $ let
+                has-match? $ fn (coll pred)
+                  hint-fn $ Fn T
+                    Fn T::Item (-> Bool) (:features :pass)
+                    -> Bool
+                    :generics T
+                    :where $ T Iterable
+                  any? coll pred
+                all-match? $ fn (coll pred)
+                  hint-fn $ Fn T
+                    Fn T::Item (-> Bool) (:features :pass)
+                    -> Bool
+                    :generics T
+                    :where $ T Iterable
+                  every? coll pred
+                visit-all! $ fn (coll f)
+                  hint-fn $ Fn T
+                    Fn T::Item (-> R) (:features :pass)
+                    -> Unit
+                    :generics T R
+                    :where $ T Iterable
+                  each coll f
+                nums $ [] 2 4 6
+                tags $ #{} :a :b
+                scores $ {} (:alice 90) (:bob 75)
+              assert= true $ has-match? nums $ fn (n) (> n 5)
+              assert= true $ all-match? nums $ fn (n)
+                = 0 $ .rem n 2
+              assert= true $ has-match? tags $ fn (t) (= t :b)
+              assert= false $ all-match? tags $ fn (t) (= t :a)
+              assert= true $ has-match? scores $ fn (entry)
+                let[] (k v) entry $ > v 80
+              assert= true $ all-match? scores $ fn (entry)
+                let[] (k v) entry $ > v 50
+              assert= &unit $ visit-all! nums $ fn (n) (+ n 1)
+            :tags $ #{} :core :unit
         'JsCallable $ %{} 'CodeEntry
           :doc "|Typed opaque JavaScript callable handle. Construct from a JavaScript host value via `js-callable` inside a `:js-ffi` adapter; validates `typeof value === \"function\"` at runtime without weakening `js-cast`."
           :code $ quote $ def JsCallable (defstruct JsCallable)
@@ -6776,12 +6845,15 @@
         'any? $ %{} 'CodeEntry
           :doc "|checks if any element in collection satisfies the predicate function, returns true on first match, short-circuits evaluation"
           :code $ quote $ defn any? (xs f)
-            &list:foldl-shortcut xs false false $ defn %any? (acc x)
-              &let
-                matched $ f x
-                if (bool? matched)
-                  if matched (:: true true) (:: false acc)
-                  raise "|any? predicate must return Bool"
+            if
+              or (list? xs) (set? xs) (map? xs)
+              &list:foldl-shortcut xs false false $ defn %any? (acc x)
+                &let
+                  matched $ f x
+                  if (bool? matched)
+                    if matched (:: true true) (:: false acc)
+                    raise "|any? predicate must return Bool"
+              .any? xs f
           :examples $ []
             quote $ assert= true $ any? ([] 1 2 3 4) even?
             quote $ assert= false $ any? ([] 1 3 5 7) even?
@@ -6790,20 +6862,11 @@
               fn (x) (> x 10)
             quote $ assert= true $ any? ([] 5 15 25)
               fn (x) (> x 10)
-          :schema $ quote $ Fn Dynamic Fn (-> Bool) (:open :intrinsic)
-            :cases
-              Fn (List T)
-                Fn T (-> Bool) (:features :pass)
-                -> Bool
-                :generics T
-              Fn (Set T)
-                Fn T (-> Bool) (:features :pass)
-                -> Bool
-                :generics T
-              Fn (Map K V)
-                Fn (Tuple K V) (-> Bool) (:features :pass)
-                -> Bool
-                :generics K V
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+            :where $ T Iterable
           :tests $ []
             %{} 'TestEntry (:name |shortlists-list-members)
               :code $ quote $ assert= true
@@ -10023,30 +10086,20 @@
         'each $ %{} 'CodeEntry
           :doc "|Iterate over a collection, apply a function for side effects, and return Unit."
           :code $ quote $ defn each (xs f)
-            do
-              foldl xs &unit $ defn %each (_acc x) (f x) &unit
-              , &unit
+            if
+              or (list? xs) (set? xs) (map? xs)
+              do
+                foldl xs &unit $ defn %each (_acc x) (f x) &unit
+                , &unit
+              .each xs f
           :examples $ [] $ quote
             assert= &unit $ each ([] 1 2 3)
               fn (x) (&+ x 1)
-          :schema $ quote $ Fn Dynamic
-            Fn Dynamic (-> R) (:features :pass)
+          :schema $ quote $ Fn T
+            Fn T::Item (-> R) (:features :pass)
             -> Unit
-            :generics R
-            :open :intrinsic
-            :cases
-              Fn (List T)
-                Fn T (-> R) (:features :pass)
-                -> Unit
-                :generics T R
-              Fn (Set T)
-                Fn T (-> R) (:features :pass)
-                -> Unit
-                :generics T R
-              Fn (Map K V)
-                Fn (Tuple K V) (-> R) (:features :pass)
-                -> Unit
-                :generics K V R
+            :generics T R
+            :where $ T Iterable
           :tests $ []
             %{} 'TestEntry (:name |returns-unit-after-callbacks)
               :code $ quote $ assert= &unit
@@ -10473,32 +10526,26 @@
         'every? $ %{} 'CodeEntry
           :doc "|Checks whether every element of a collection satisfies a predicate, short-circuiting on the first failure."
           :code $ quote $ defn every? (xs f)
-            &list:foldl-shortcut xs true true $ defn %every? (acc x)
-              &let
-                matched $ f x
-                if (bool? matched)
-                  if matched (:: false acc) (:: true false)
-                  raise "|every? predicate must return Bool"
+            if
+              or (list? xs) (set? xs) (map? xs)
+              &list:foldl-shortcut xs true true $ defn %every? (acc x)
+                &let
+                  matched $ f x
+                  if (bool? matched)
+                    if matched (:: false acc) (:: true false)
+                    raise "|every? predicate must return Bool"
+              .every? xs f
           :examples $ []
             quote $ assert= true $ every? ([] 2 4 6)
               defn %even (x)
                 &= 0 $ .rem x 2
             quote $ assert= false $ every? ([] 1 2 3)
               defn %gt1 (x) (&> x 1)
-          :schema $ quote $ Fn Dynamic Fn (-> Bool) (:open :intrinsic)
-            :cases
-              Fn (List T)
-                Fn T (-> Bool) (:features :pass)
-                -> Bool
-                :generics T
-              Fn (Set T)
-                Fn T (-> Bool) (:features :pass)
-                -> Bool
-                :generics T
-              Fn (Map K V)
-                Fn (Tuple K V) (-> Bool) (:features :pass)
-                -> Bool
-                :generics K V
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+            :where $ T Iterable
           :tests $ []
             %{} 'TestEntry (:name |checks-every-set-member)
               :code $ quote $ assert= true
@@ -18070,6 +18117,128 @@
             &impl::new :&core-multiply-number-impl $ :: :multiply &*
           :examples $ []
           :schema $ quote Impl
+        '&iter-list-any? $ %{} 'CodeEntry
+          :doc "|Built-in Iterable .any? implementation for list."
+          :code $ quote $ defn &iter-list-any? (xs f)
+            &list:foldl-shortcut xs false false $ defn %any? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: true true) (:: false acc)
+                  raise "|any? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (List T)
+            Fn T (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+          :tags $ #{} :internal
+        '&iter-list-each $ %{} 'CodeEntry
+          :doc "|Built-in Iterable .each implementation for list."
+          :code $ quote $ defn &iter-list-each (xs f)
+            do
+              foldl xs &unit $ defn %each (_acc x) (f x) &unit
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (List T)
+            Fn T (-> R) (:features :pass)
+            -> Unit
+            :generics T R
+          :tags $ #{} :internal
+        '&iter-list-every? $ %{} 'CodeEntry
+          :doc "|Built-in Iterable .every? implementation for list."
+          :code $ quote $ defn &iter-list-every? (xs f)
+            &list:foldl-shortcut xs true true $ defn %every? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: false acc) (:: true false)
+                  raise "|every? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (List T)
+            Fn T (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+          :tags $ #{} :internal
+        '&iter-map-any? $ %{} 'CodeEntry (:doc "|Built-in Iterable .any? implementation for map.")
+          :code $ quote $ defn &iter-map-any? (xs f)
+            &list:foldl-shortcut xs false false $ defn %any? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: true true) (:: false acc)
+                  raise "|any? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (Map K V)
+            Fn (Tuple K V) (-> Bool) (:features :pass)
+            -> Bool
+            :generics K V
+          :tags $ #{} :internal
+        '&iter-map-each $ %{} 'CodeEntry (:doc "|Built-in Iterable .each implementation for map.")
+          :code $ quote $ defn &iter-map-each (xs f)
+            do
+              foldl xs &unit $ defn %each (_acc x) (f x) &unit
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (Map K V)
+            Fn (Tuple K V) (-> R) (:features :pass)
+            -> Unit
+            :generics K V R
+          :tags $ #{} :internal
+        '&iter-map-every? $ %{} 'CodeEntry
+          :doc "|Built-in Iterable .every? implementation for map."
+          :code $ quote $ defn &iter-map-every? (xs f)
+            &list:foldl-shortcut xs true true $ defn %every? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: false acc) (:: true false)
+                  raise "|every? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (Map K V)
+            Fn (Tuple K V) (-> Bool) (:features :pass)
+            -> Bool
+            :generics K V
+          :tags $ #{} :internal
+        '&iter-set-any? $ %{} 'CodeEntry (:doc "|Built-in Iterable .any? implementation for set.")
+          :code $ quote $ defn &iter-set-any? (xs f)
+            &list:foldl-shortcut xs false false $ defn %any? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: true true) (:: false acc)
+                  raise "|any? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (Set T)
+            Fn T (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+          :tags $ #{} :internal
+        '&iter-set-each $ %{} 'CodeEntry (:doc "|Built-in Iterable .each implementation for set.")
+          :code $ quote $ defn &iter-set-each (xs f)
+            do
+              foldl xs &unit $ defn %each (_acc x) (f x) &unit
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (Set T)
+            Fn T (-> R) (:features :pass)
+            -> Unit
+            :generics T R
+          :tags $ #{} :internal
+        '&iter-set-every? $ %{} 'CodeEntry
+          :doc "|Built-in Iterable .every? implementation for set."
+          :code $ quote $ defn &iter-set-every? (xs f)
+            &list:foldl-shortcut xs true true $ defn %every? (acc x)
+              &let
+                matched $ f x
+                if (bool? matched)
+                  if matched (:: false acc) (:: true false)
+                  raise "|every? predicate must return Bool"
+          :examples $ []
+          :schema $ quote $ Fn (Set T)
+            Fn T (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+          :tags $ #{} :internal
         '&seq-list-nth $ %{} 'CodeEntry
           :doc "|Safe indexed lookup for List returning Option<T>."
           :code $ quote $ defn &seq-list-nth (xs i)
