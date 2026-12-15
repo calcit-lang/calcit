@@ -252,15 +252,6 @@ fn canonical_type_key_inner(
         depth,
       )
     }
-    CalcitTypeAnnotation::StructValue(struct_def) => {
-      if struct_def.definition_ref.as_deref() == Some("calcit.core/JsValue") {
-        return Err(CanonicalTypeIdError::open_type(
-          "`JsValue` is an untyped JavaScript host boundary and cannot be boxed into or downcast from `Any`; narrow it with `js-value:as-*` first",
-        ));
-      }
-      let name = nominal_label(struct_def.definition_ref.as_deref(), None, struct_def.name.ref_str());
-      canonical_nominal_args("struct", &name, struct_def.generics.len(), &[], visiting, visited_aliases, depth)
-    }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
       let name = nominal_label(enum_def.definition_ref().map(AsRef::as_ref), None, enum_def.name().ref_str());
       canonical_nominal_args(
@@ -272,10 +263,6 @@ fn canonical_type_key_inner(
         visited_aliases,
         depth,
       )
-    }
-    CalcitTypeAnnotation::EnumValue(enum_def) => {
-      let name = nominal_label(enum_def.definition_ref().map(AsRef::as_ref), None, enum_def.name().ref_str());
-      canonical_nominal_args("enum", &name, enum_def.generics().len(), &[], visiting, visited_aliases, depth)
     }
 
     CalcitTypeAnnotation::TypeSlot(slot_name) => {
@@ -528,7 +515,7 @@ mod tests {
   fn struct_value_matches_struct_annotation_key() {
     let def = CalcitStructDef::from_fields(EdnTag::new("Counter"), vec![EdnTag::new("n")]).with_definition_ref("app.main", "Counter");
     let def_arc = Arc::new(def);
-    let val_key = canonical_type_key(&CalcitTypeAnnotation::StructValue(def_arc.clone()), None).unwrap();
+    let val_key = canonical_type_key(&CalcitTypeAnnotation::struct_type(def_arc.clone()), None).unwrap();
     let ann_key = canonical_type_key(&CalcitTypeAnnotation::Struct(def_arc, Arc::new(vec![])), None).unwrap();
     assert_eq!(val_key, "struct:app.main/Counter[]");
     assert_eq!(val_key, ann_key);
@@ -547,7 +534,7 @@ mod tests {
       ))
       .expect("enum prototype"),
     );
-    let err = canonical_type_key(&CalcitTypeAnnotation::EnumValue(generic_def.clone()), None).unwrap_err();
+    let err = canonical_type_key(&CalcitTypeAnnotation::enum_type(generic_def.clone()), None).unwrap_err();
     assert_eq!(err.code, "E_ANY_OPEN_TYPE");
 
     let concrete = canonical_type_key(

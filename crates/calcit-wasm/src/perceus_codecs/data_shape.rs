@@ -426,7 +426,7 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
         .or_else(|| registry.named_structs.get(name.as_str()))
       {
         if def.generics.is_empty() {
-          return Ok(Arc::new(CalcitTypeAnnotation::StructValue(def.clone())));
+          return Ok(Arc::new(CalcitTypeAnnotation::struct_type(def.clone())));
         }
         let mut inferred_args = Vec::with_capacity(def.generics.len());
         for g in def.generics.iter() {
@@ -498,7 +498,7 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
         .or_else(|| registry.named_enums.get(name.as_str()))
       {
         if def.generics().is_empty() {
-          return Ok(Arc::new(CalcitTypeAnnotation::EnumValue(def.clone())));
+          return Ok(Arc::new(CalcitTypeAnnotation::enum_type(def.clone())));
         }
         let mut inferred_args = Vec::with_capacity(def.generics().len());
         for g in def.generics() {

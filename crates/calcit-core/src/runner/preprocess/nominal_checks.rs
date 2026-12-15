@@ -1187,7 +1187,7 @@ pub(super) fn lift_struct_literal_options(args: &CalcitList, scope_types: &Scope
   if !items.len().is_multiple_of(2) || items.iter().any(|item| matches!(item, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
     return None;
   }
-  let struct_type = CalcitTypeAnnotation::StructValue(value.struct_ref.clone());
+  let struct_type = CalcitTypeAnnotation::struct_type(value.struct_ref.clone());
   let mut lifted = false;
   let mut next = vec![prototype.to_owned()];
   for pair in items.as_chunks::<2>().0 {
@@ -1268,7 +1268,7 @@ pub(super) fn check_struct_construction_fields(
   }
   let field_types = (0..value.struct_ref.fields.len())
     .filter_map(|index| {
-      type_inference::resolve_struct_field_type_by_index(&CalcitTypeAnnotation::StructValue(value.struct_ref.clone()), index)
+      type_inference::resolve_struct_field_type_by_index(&CalcitTypeAnnotation::struct_type(value.struct_ref.clone()), index)
     })
     .collect::<Vec<_>>();
   let actual_types = items
@@ -1286,7 +1286,7 @@ pub(super) fn check_struct_construction_fields(
       continue;
     };
     let Some(expected) =
-      type_inference::resolve_struct_field_type_by_index(&CalcitTypeAnnotation::StructValue(value.struct_ref.clone()), index)
+      type_inference::resolve_struct_field_type_by_index(&CalcitTypeAnnotation::struct_type(value.struct_ref.clone()), index)
     else {
       continue;
     };

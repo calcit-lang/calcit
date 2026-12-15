@@ -1196,7 +1196,7 @@ pub(super) fn check_collection_update_call(
   }
 
   let is_struct = is_direct_struct_receiver(receiver_type.as_ref()) || receiver_type.open_family_name() == Some("AnyStruct");
-  let is_enum = matches!(receiver_type.as_ref(), T::EnumValue(_) | T::Enum(..)) || receiver_type.resolve_to_enum().is_some();
+  let is_enum = matches!(receiver_type.as_ref(), T::Enum(..)) || receiver_type.resolve_to_enum().is_some();
 
   if !is_list && !is_map && !is_struct && !is_enum {
     let actual_str = diagnostic_type_string(receiver_type.as_ref());
@@ -1310,7 +1310,7 @@ mod tests {
       (Arc::new(CalcitTypeAnnotation::List(number.clone())), number),
       (Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)),
       (
-        Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS))),
+        Arc::new(CalcitTypeAnnotation::enum_type(result_enum(calcit::CORE_NS))),
         crate::calcit::DYNAMIC_TYPE.clone(),
       ),
     ] {
@@ -1808,7 +1808,7 @@ mod tests {
     assert!(pairs_map_element_error(&crate::calcit::type_annotation::NEVER_TYPE).is_none());
 
     assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Number)).is_some());
-    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS)))).is_some());
+    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::enum_type(result_enum(calcit::CORE_NS)))).is_some());
     assert!(
       pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(
         CalcitTypeAnnotation::Tag
@@ -1940,7 +1940,7 @@ mod tests {
       (
         "dissoc",
         vec![
-          local("enum-val", Arc::new(CalcitTypeAnnotation::EnumValue(result_enum(calcit::CORE_NS)))),
+          local("enum-val", Arc::new(CalcitTypeAnnotation::enum_type(result_enum(calcit::CORE_NS)))),
           Calcit::Number(0.0),
         ],
         "E_FN_ARG_TYPE_MISMATCH",

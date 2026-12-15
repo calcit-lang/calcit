@@ -2207,10 +2207,8 @@ fn preprocess_list_call_at(
                 ty,
                 CalcitTypeAnnotation::Struct(_, _)
                   | CalcitTypeAnnotation::StructDef(_)
-                  | CalcitTypeAnnotation::StructValue(_)
                   | CalcitTypeAnnotation::Enum(_, _)
                   | CalcitTypeAnnotation::EnumDef(_)
-                  | CalcitTypeAnnotation::EnumValue(_)
                   | CalcitTypeAnnotation::TypeRef(_, _)
               )
             };

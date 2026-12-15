@@ -96,14 +96,14 @@ fn resolve_target_type_from_shape_graph(graph: &DataShapeGraph, fallback: &Arc<C
   match graph.nodes.get(graph.root) {
     Some(DataShapeNode::Struct { nominal, type_args, .. }) => {
       if type_args.is_empty() {
-        Arc::new(CalcitTypeAnnotation::StructValue(nominal.clone()))
+        Arc::new(CalcitTypeAnnotation::struct_type(nominal.clone()))
       } else {
         Arc::new(CalcitTypeAnnotation::Struct(nominal.clone(), Arc::new(type_args.to_vec())))
       }
     }
     Some(DataShapeNode::Enum { nominal, type_args, .. }) => {
       if type_args.is_empty() {
-        Arc::new(CalcitTypeAnnotation::EnumValue(nominal.clone()))
+        Arc::new(CalcitTypeAnnotation::enum_type(nominal.clone()))
       } else {
         Arc::new(CalcitTypeAnnotation::Enum(nominal.clone(), Arc::new(type_args.to_vec())))
       }
@@ -289,7 +289,7 @@ fn infer_encoded_node_type(
         .any(|(_, payloads)| payloads.iter().any(|p| shape_node_transforms_value(graph, *p, &mut HashSet::new())));
       if type_args.is_empty() {
         if !any_transformed {
-          Some(Arc::new(CalcitTypeAnnotation::EnumValue(nominal.clone())))
+          Some(Arc::new(CalcitTypeAnnotation::enum_type(nominal.clone())))
         } else {
           graph_is_closed.then(encoded_wire_value_type)
         }

@@ -3054,13 +3054,13 @@ impl<'a> FnCodegen<'a> {
         CalcitTypeAnnotation::Tag => Some(4),
         CalcitTypeAnnotation::String => Some(5),
         CalcitTypeAnnotation::Ref(_, _) => Some(6),
-        CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) => Some(7),
+        CalcitTypeAnnotation::Enum(_, _) => Some(7),
         CalcitTypeAnnotation::Buffer => Some(8),
         CalcitTypeAnnotation::BufList => Some(9),
         CalcitTypeAnnotation::List(_) => Some(10),
         CalcitTypeAnnotation::Set(_) => Some(11),
         CalcitTypeAnnotation::Map(_, _) => Some(12),
-        CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) => Some(13),
+        CalcitTypeAnnotation::Struct(_, _) => Some(13),
         CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Some(14),
         _ => None,
       }
@@ -4832,9 +4832,7 @@ impl<'a> FnCodegen<'a> {
     };
 
     let s_def_opt = match s_eff.as_ref() {
-      CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::TypeRef(_, _) => {
-        s_eff.resolve_to_struct()
-      }
+      CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::TypeRef(_, _) => s_eff.resolve_to_struct(),
       _ => None,
     };
     let s_layout_opt = s_def_opt

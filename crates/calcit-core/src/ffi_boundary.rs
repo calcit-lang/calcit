@@ -167,8 +167,6 @@ impl CalcitTypeAnnotation {
       | Self::List(_)
       | Self::Tuple(_)
       | Self::Map(_, _)
-      | Self::StructValue(_)
-      | Self::EnumValue(_)
       | Self::DynFn
       | Self::Method
       | Self::Fn(_)

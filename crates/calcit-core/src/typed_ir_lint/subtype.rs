@@ -142,7 +142,8 @@ impl<'a> CoreLintEnv<'a> {
     if is_any_enum_type(expected) && (is_any_enum_type(actual) || self.resolve_enum(actual, current_ns).is_some()) {
       return true;
     }
-    if let CalcitTypeAnnotation::EnumValue(expected_def) = expected
+    if let CalcitTypeAnnotation::Enum(expected_def, expected_args) = expected
+      && expected_args.is_empty()
       && is_anonymous_enum_def(expected_def)
       && !expected_def.variants().is_empty()
       && let Some((actual_def, actual_args)) = self.resolve_enum(actual, current_ns)
@@ -169,7 +170,7 @@ impl<'a> CoreLintEnv<'a> {
       return true;
     }
 
-    // Nominal Struct comparison (covers `StructValue`, `Struct`, and `TypeRef`).
+    // Nominal Struct comparison (covers `Struct` and `TypeRef`).
     if let (Some((s1, a1)), Some((s2, a2))) = (self.resolve_struct(actual, current_ns), self.resolve_struct(expected, current_ns)) {
       if !same_struct_identity(&s1, &s2) {
         return false;
@@ -184,7 +185,7 @@ impl<'a> CoreLintEnv<'a> {
           .all(|(x, y)| self.is_subtype_with_assumptions(x, y, current_ns, assumed_unions));
     }
 
-    // Nominal Enum comparison (covers `EnumValue`, `Enum`, and `TypeRef`).
+    // Nominal Enum comparison (covers `Enum` and `TypeRef`).
     if let (Some((e1, a1)), Some((e2, a2))) = (self.resolve_enum(actual, current_ns), self.resolve_enum(expected, current_ns)) {
       if !same_enum_identity(&e1, &e2) {
         return false;
@@ -607,7 +608,7 @@ impl<'a> CoreLintEnv<'a> {
       .resolve_enum(&u_right, current_ns)
       .is_some_and(|(e, _)| is_anonymous_enum_def(&e));
     if left_is_adhoc_enum && right_is_adhoc_enum {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+      return Some(Arc::new(CalcitTypeAnnotation::enum_type(
         crate::calcit::internal_anonymous_enum_def(),
       )));
     }

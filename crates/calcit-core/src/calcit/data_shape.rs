@@ -125,9 +125,7 @@ fn needs_deep_field_check(target: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Ref(_, _)
       | CalcitTypeAnnotation::TypeRef(..)
       | CalcitTypeAnnotation::Struct(..)
-      | CalcitTypeAnnotation::StructValue(_)
       | CalcitTypeAnnotation::Enum(..)
-      | CalcitTypeAnnotation::EnumValue(_)
       | CalcitTypeAnnotation::TypeSlot(_)
   )
 }
@@ -747,14 +745,6 @@ impl GraphBuilder {
           .or_else(|| infer_nominal_path(default_ns, nominal.name.ref_str()));
         self.build_struct(nominal.clone(), args, path, default_ns)
       }
-      CalcitTypeAnnotation::StructValue(nominal) => {
-        let path = nominal
-          .definition_ref
-          .as_deref()
-          .and_then(split_nominal_path)
-          .or_else(|| infer_nominal_path(default_ns, nominal.name.ref_str()));
-        self.build_struct(nominal.clone(), &[], path, default_ns)
-      }
       CalcitTypeAnnotation::Enum(nominal, args) => {
         let path = nominal
           .definition_ref()
@@ -762,14 +752,6 @@ impl GraphBuilder {
           .and_then(split_nominal_path)
           .or_else(|| infer_nominal_path(default_ns, nominal.name().ref_str()));
         self.build_enum(nominal.clone(), args, path, default_ns)
-      }
-      CalcitTypeAnnotation::EnumValue(nominal) => {
-        let path = nominal
-          .definition_ref()
-          .map(AsRef::as_ref)
-          .and_then(split_nominal_path)
-          .or_else(|| infer_nominal_path(default_ns, nominal.name().ref_str()));
-        self.build_enum(nominal.clone(), &[], path, default_ns)
       }
       CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) => Err(unsupported_type(
         "type-definition values are not closed application data; use the corresponding Struct or Enum instance type",

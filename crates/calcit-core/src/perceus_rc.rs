@@ -93,8 +93,6 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Tuple(_)
     | CalcitTypeAnnotation::Map(_, _)
     | CalcitTypeAnnotation::Set(_)
-    | CalcitTypeAnnotation::StructValue(_)
-    | CalcitTypeAnnotation::EnumValue(_)
     | CalcitTypeAnnotation::DynFn
     | CalcitTypeAnnotation::Fn(_)
     | CalcitTypeAnnotation::Macro(_)
@@ -322,14 +320,8 @@ fn ref_payload_cycle_violation_inner(
     CalcitTypeAnnotation::Struct(struct_def, args) => {
       check_struct_def_ref_safe(struct_def, args, program_ctx, visited_nominals, visiting_aliases)
     }
-    CalcitTypeAnnotation::StructValue(struct_def) => {
-      check_struct_def_ref_safe(struct_def, &[], program_ctx, visited_nominals, visiting_aliases)
-    }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
       check_enum_def_ref_safe(enum_def, args, program_ctx, visited_nominals, visiting_aliases)
-    }
-    CalcitTypeAnnotation::EnumValue(enum_def) => {
-      check_enum_def_ref_safe(enum_def, &[], program_ctx, visited_nominals, visiting_aliases)
     }
 
     CalcitTypeAnnotation::TypeRef(name, args) => {
@@ -6335,7 +6327,7 @@ mod tests {
     let mut bad_holder_def =
       CalcitStructDef::from_fields(EdnTag::new("Holder"), vec![EdnTag::new("cb")]).with_definition_ref("demo.bad", "Holder");
     bad_holder_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::DynFn)]);
-    let bad_holder_ty = CalcitTypeAnnotation::StructValue(Arc::new(bad_holder_def));
+    let bad_holder_ty = CalcitTypeAnnotation::struct_type(Arc::new(bad_holder_def));
     assert!(
       ref_payload_cycle_violation(&bad_holder_ty, None).is_some(),
       "Struct containing a closure must be rejected inside Ref<T>"

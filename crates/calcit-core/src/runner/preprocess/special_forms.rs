@@ -478,9 +478,7 @@ pub fn preprocess_core_let(
           CalcitTypeAnnotation::StructDef(_)
             | CalcitTypeAnnotation::EnumDef(_)
             | CalcitTypeAnnotation::Struct(..)
-            | CalcitTypeAnnotation::StructValue(_)
             | CalcitTypeAnnotation::Enum(..)
-            | CalcitTypeAnnotation::EnumValue(_)
             | CalcitTypeAnnotation::TypeRef(..)
         ) || !type_inference::expr_has_complete_impls(&form, &inferred_type, &body_types);
         body_types.insert(sym.to_owned(), inferred_type);

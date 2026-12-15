@@ -658,7 +658,11 @@ pub(super) fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<Cal
         Arc::new(merge_type_arg_slices(a_args, b_args)),
       ))
     }
-    (CalcitTypeAnnotation::TypeRef(..), CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::EnumValue(_)) => rhs.clone(),
+    (CalcitTypeAnnotation::TypeRef(..), CalcitTypeAnnotation::Struct(_, b_args) | CalcitTypeAnnotation::Enum(_, b_args))
+      if b_args.is_empty() =>
+    {
+      rhs.clone()
+    }
     (CalcitTypeAnnotation::TypeRef(_, a_args), CalcitTypeAnnotation::Struct(def, b_args)) => Arc::new(CalcitTypeAnnotation::Struct(
       def.clone(),
       Arc::new(merge_type_arg_slices(a_args, b_args)),
@@ -729,7 +733,7 @@ pub(crate) fn effective_ownership(raw: RcOwnershipClass, eff_ty: &CalcitTypeAnno
 pub(super) fn is_result_type_annotation(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
     CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.trim_start_matches('\''), "calcit.core/Result" | "Result"),
-    CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumValue(def) => {
+    CalcitTypeAnnotation::Enum(def, _) => {
       matches!(def.name().ref_str(), "calcit.core/Result" | "Result")
     }
     _ => false,
@@ -757,7 +761,7 @@ pub(crate) fn resolve_enum_variant_payload_type(
     };
   }
   let def = enum_def.cloned().or_else(|| match scrut_ty {
-    CalcitTypeAnnotation::Enum(d, _) | CalcitTypeAnnotation::EnumValue(d) => Some(d.clone()),
+    CalcitTypeAnnotation::Enum(d, _) => Some(d.clone()),
     _ => None,
   })?;
   let variant = variant_index
@@ -1828,18 +1832,18 @@ impl TypeRegistry {
     }
     let qualified = format!("{ns}/{type_short}");
     if let Some(s) = self.named_structs.get(&qualified) {
-      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
     }
     if let Some(e) = self.named_enums.get(&qualified) {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
     }
     if let Some((target_ns, target_def)) = calcit_core::program::resolve_type_name_in_ns(ns, type_short) {
       let imported_q = format!("{target_ns}/{target_def}");
       if let Some(s) = self.named_structs.get(&imported_q) {
-        return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+        return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
       }
       if let Some(e) = self.named_enums.get(&imported_q) {
-        return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+        return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
       }
       let cand = CalcitTypeAnnotation::TypeRef(Arc::from(imported_q.as_str()), Arc::new(Vec::new()));
       if let Some(exp) = unwrap_schema_alias(&cand) {
@@ -1847,10 +1851,10 @@ impl TypeRegistry {
       }
     }
     if let Some(s) = self.named_structs.get(type_short) {
-      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
     }
     if let Some(e) = self.named_enums.get(type_short) {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
     }
     let cand = CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new()));
     unwrap_schema_alias(&cand)
@@ -2330,11 +2334,11 @@ impl TypeRegistry {
         self.collect_type(def.schema.as_ref());
         match &def.kind {
           PerceusDefKind::StructDef(s) => {
-            let dummy_ty = CalcitTypeAnnotation::StructValue(s.clone());
+            let dummy_ty = CalcitTypeAnnotation::struct_type(s.clone());
             self.register_struct_spec(Some(s), &dummy_ty, None);
           }
           PerceusDefKind::EnumDef(e) => {
-            let dummy_ty = CalcitTypeAnnotation::EnumValue(e.clone());
+            let dummy_ty = CalcitTypeAnnotation::enum_type(e.clone());
             self.register_enum_spec(Some(e), &dummy_ty, None);
           }
           PerceusDefKind::Function(f) => {

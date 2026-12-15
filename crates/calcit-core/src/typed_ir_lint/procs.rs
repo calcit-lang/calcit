@@ -568,7 +568,7 @@ pub(super) fn verify_proc_call(
       return None;
     }
     CalcitProc::NativeEnum => {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+      return Some(Arc::new(CalcitTypeAnnotation::enum_type(
         crate::calcit::internal_anonymous_enum_def(),
       )));
     }
@@ -978,7 +978,7 @@ pub(super) fn verify_proc_call(
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
         arg_types: vec![acc_hint_ty.clone(), elem_ty.clone()],
-        return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+        return_type: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
         fn_kind: crate::calcit::SchemaKind::Fn,
         rest_type: None,
         features: Arc::new(HashSet::new()),
@@ -1192,7 +1192,6 @@ pub(super) fn compute_dissoc_in_lint_type_inner(
         | CalcitTypeAnnotation::CirruQuote
         | CalcitTypeAnnotation::Fn(_)
         | CalcitTypeAnnotation::Struct(..)
-        | CalcitTypeAnnotation::StructValue(_)
     ) || env.resolve_struct(t, current_ns).is_some()
   };
 
@@ -1278,7 +1277,6 @@ pub(super) fn compute_dissoc_in_lint_type_inner(
       | CalcitTypeAnnotation::Set(_)
       | CalcitTypeAnnotation::Ref(_, _)
       | CalcitTypeAnnotation::Struct(..)
-      | CalcitTypeAnnotation::StructValue(_)
       | CalcitTypeAnnotation::Never => false,
       CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::UnionDef(_)) => {
         let Calcit::UnionDef(u) = c.as_ref() else {

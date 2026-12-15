@@ -505,18 +505,18 @@ fn resolve_impl_receiver_type_in_ns(
   }
   let qualified = format!("{ns}/{type_short}");
   if let Some(s) = named_structs.get(&qualified) {
-    return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+    return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
   }
   if let Some(e) = named_enums.get(&qualified) {
-    return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+    return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
   }
   if let Some((target_ns, target_def)) = calcit_core::program::resolve_type_name_in_ns(ns, type_short) {
     let imported_q = format!("{target_ns}/{target_def}");
     if let Some(s) = named_structs.get(&imported_q) {
-      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
     }
     if let Some(e) = named_enums.get(&imported_q) {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+      return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
     }
     let imported_cand = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(imported_q.as_str()), Arc::new(Vec::new())));
     let imported_exp = expand_perceus_type_aliases_in_ns(&imported_cand, &target_ns);
@@ -985,10 +985,10 @@ where
           collect_type_annotation_syms(a, out);
         }
       }
-      CalcitTypeAnnotation::StructValue(s) | CalcitTypeAnnotation::StructDef(s) => {
+      CalcitTypeAnnotation::StructDef(s) => {
         out.insert(s.name.to_string());
       }
-      CalcitTypeAnnotation::EnumValue(e) | CalcitTypeAnnotation::EnumDef(e) => {
+      CalcitTypeAnnotation::EnumDef(e) => {
         out.insert(e.name().to_string());
       }
       CalcitTypeAnnotation::Trait(tr) | CalcitTypeAnnotation::DynTrait(tr) => {

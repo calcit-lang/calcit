@@ -583,8 +583,8 @@ pub(super) fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit 
       let args: Vec<Calcit> = xs.iter().map(|x| branch_join_member_to_calcit(x)).collect();
       app("Tuple", &args)
     }
-    CalcitTypeAnnotation::StructValue(s) => Calcit::StructDef(s.clone()),
-    CalcitTypeAnnotation::EnumValue(e) => Calcit::EnumDef(e.clone()),
+    CalcitTypeAnnotation::Struct(s, args) if args.is_empty() => Calcit::StructDef(s.clone()),
+    CalcitTypeAnnotation::Enum(e, args) if args.is_empty() => Calcit::EnumDef(e.clone()),
     CalcitTypeAnnotation::StructDef(_) => quoted("StructDef"),
     CalcitTypeAnnotation::EnumDef(_) => quoted("EnumDef"),
     CalcitTypeAnnotation::Trait(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),

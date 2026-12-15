@@ -123,7 +123,6 @@ fn is_core_js_ffi_opaque_type(ty: &CalcitTypeAnnotation) -> bool {
   let is_opaque_def = |def_ref: Option<&str>| matches!(def_ref, Some("calcit.core/JsCallable" | "calcit.core/JsValue"));
   match ty {
     CalcitTypeAnnotation::Struct(s, args) if args.is_empty() => is_opaque_def(s.definition_ref.as_deref()),
-    CalcitTypeAnnotation::StructValue(s) => is_opaque_def(s.definition_ref.as_deref()),
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
       let trimmed = name.trim_start_matches('\'');
       matches!(trimmed, "calcit.core/JsCallable" | "calcit.core/JsValue")
@@ -235,18 +234,10 @@ fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
       Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
       None => CalcitTypeAnnotation::Struct(definition.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
     },
-    CalcitTypeAnnotation::StructValue(definition) => definition.definition_ref.as_ref().map_or_else(
-      || ty.as_ref().clone(),
-      |owner| CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
-    ),
     CalcitTypeAnnotation::Enum(definition, args) => match definition.definition_ref() {
       Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
       None => CalcitTypeAnnotation::Enum(definition.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
     },
-    CalcitTypeAnnotation::EnumValue(definition) => definition.definition_ref().map_or_else(
-      || ty.as_ref().clone(),
-      |owner| CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
-    ),
     CalcitTypeAnnotation::Trait(trait_def) => match &trait_def.definition_ref {
       Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
       None => CalcitTypeAnnotation::Trait(trait_def.clone()),

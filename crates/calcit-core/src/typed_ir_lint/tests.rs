@@ -304,7 +304,7 @@ fn catches_mismatched_if_branch_types_and_non_bool_condition() {
 #[test]
 fn catches_mismatched_match_arms_non_exhaustive_patterns_and_bad_binding_types() {
   let shape_def = make_shape_enum_def();
-  let shape_ty = Arc::new(CalcitTypeAnnotation::EnumValue(shape_def.clone()));
+  let shape_ty = Arc::new(CalcitTypeAnnotation::enum_type(shape_def.clone()));
 
   // Non-exhaustive (missing `:rect`), wrong payload binding type (`String` for `:circle Number`),
   // plus a second arm with mismatched return type (`String` vs `Number`).
@@ -528,8 +528,8 @@ fn catches_wrong_call_direct_arg_types_and_arity() {
 fn catches_invalid_struct_and_enum_construction_and_updates() {
   let point_def = make_point_struct_def();
   let shape_def = make_shape_enum_def();
-  let point_ty = Arc::new(CalcitTypeAnnotation::StructValue(point_def.clone()));
-  let shape_ty = Arc::new(CalcitTypeAnnotation::EnumValue(shape_def.clone()));
+  let point_ty = Arc::new(CalcitTypeAnnotation::struct_type(point_def.clone()));
+  let shape_ty = Arc::new(CalcitTypeAnnotation::enum_type(shape_def.clone()));
 
   // Bad StructConstruct: `:x` gets `String` instead of `Number`, and `:y` is missing!
   let bad_struct = TypedExpr {
@@ -675,7 +675,7 @@ fn catches_unbound_local_dynamic_leakage_opaque_and_non_option_any_downcast() {
 #[test]
 fn catches_invalid_dyn_box_unimplemented_trait_and_non_object_safe_trait() {
   let point_def = make_point_struct_def();
-  let point_ty = Arc::new(CalcitTypeAnnotation::StructValue(point_def.clone()));
+  let point_ty = Arc::new(CalcitTypeAnnotation::struct_type(point_def.clone()));
 
   // Binary `Self` in second parameter violates object safety.
   let binary_trait = Arc::new(CalcitTrait {
@@ -900,8 +900,8 @@ fn rejects_distinct_nominal_if_branches_and_bad_enum_assoc_update_and_forged_nth
   user_def.definition_ref = Some(Arc::from("test.lint/User"));
   user_def.name = EdnTag::from("User");
   let user_def = Arc::new(user_def);
-  let point_ty = Arc::new(CalcitTypeAnnotation::StructValue(point_def.clone()));
-  let user_ty = Arc::new(CalcitTypeAnnotation::StructValue(user_def.clone()));
+  let point_ty = Arc::new(CalcitTypeAnnotation::struct_type(point_def.clone()));
+  let user_ty = Arc::new(CalcitTypeAnnotation::struct_type(user_def.clone()));
 
   let mismatch_struct_if = TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))),
@@ -933,7 +933,7 @@ fn rejects_distinct_nominal_if_branches_and_bad_enum_assoc_update_and_forged_nth
     Arc::new(vec![str_ty(), str_ty()]),
   ));
   let mismatch_enum_if = TypedExpr {
-    ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
     kind: TypedExprKind::If {
       cond: Box::new(bool_lit(false)),
       then_branch: Box::new(TypedExpr {
@@ -1021,7 +1021,7 @@ fn rejects_distinct_nominal_if_branches_and_bad_enum_assoc_update_and_forged_nth
     "test.lint",
     "bad-enum-if",
     vec![],
-    Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
     vec![mismatch_enum_if],
   );
   let errs2 = verify_typed_program(&program2).expect_err("must reject Option vs Result if branches");
@@ -1885,7 +1885,7 @@ fn coderabbit_pr3289_soundness_regressions() {
   let mut scope: LocalScope = HashMap::new();
   let js_nullish_str = Arc::new(CalcitTypeAnnotation::Nullable(str_ty(), crate::calcit::NullableOrigin::JsHost));
   let tvar_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let point_ty = Arc::new(CalcitTypeAnnotation::StructValue(make_point_struct_def()));
+  let point_ty = Arc::new(CalcitTypeAnnotation::struct_type(make_point_struct_def()));
   scope.insert((Arc::from("s"), 1), js_nullish_str.clone());
   scope.insert((Arc::from("t"), 2), tvar_t.clone());
   scope.insert((Arc::from("p"), 3), point_ty.clone());
@@ -2104,7 +2104,7 @@ fn coderabbit_pr3289_soundness_regressions() {
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),
       arg_types: vec![p0, p1],
-      return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+      return_type: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
       fn_kind: SchemaKind::Fn,
       rest_type: None,
       features: Arc::new(HashSet::new()),
@@ -2157,7 +2157,7 @@ fn coderabbit_pr3289_soundness_regressions() {
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),
       arg_types: vec![num_ty(), num_ty()],
-      return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+      return_type: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
       fn_kind: SchemaKind::Fn,
       rest_type: None,
       features: Arc::new(HashSet::new()),
@@ -2176,9 +2176,9 @@ fn coderabbit_pr3289_soundness_regressions() {
         },
       ],
       rest_param: None,
-      return_ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+      return_ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
       body: vec![TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+        ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
         kind: TypedExprKind::CallProc {
           proc: CalcitProc::NativeEnum,
           args: vec![
@@ -2608,7 +2608,7 @@ fn coderabbit_pr3289_soundness_regressions() {
     generics: Arc::new(vec![Arc::from("T")]),
     where_bounds: Arc::new(vec![]),
     arg_types: vec![nullable_t.clone(), num_ty()],
-    return_type: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    return_type: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
     fn_kind: SchemaKind::Fn,
     rest_type: None,
     features: Arc::new(HashSet::new()),
@@ -2629,9 +2629,9 @@ fn coderabbit_pr3289_soundness_regressions() {
         },
       ],
       rest_param: None,
-      return_ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+      return_ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
       body: vec![TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+        ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
         kind: TypedExprKind::CallProc {
           proc: CalcitProc::NativeEnum,
           args: vec![
@@ -3060,7 +3060,7 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
   let (then_tv_decode, _) = narrow_scopes_for_if(&ctx, &enum_q_cond, &scope_tv);
   assert_eq!(
     then_tv_decode.get(&(Arc::from("v"), 0)),
-    Some(&Arc::new(CalcitTypeAnnotation::EnumValue(
+    Some(&Arc::new(CalcitTypeAnnotation::enum_type(
       crate::calcit::internal_anonymous_enum_def()
     ))),
     "enum? on TypeVar must narrow to anonymous enum inside allow_decode_dyn"
@@ -3084,13 +3084,13 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
   // 4. `match` on open enum with concrete mismatch (`Number` vs `String`) inside `allow_decode_dyn` must fail.
   let scope_enum = LocalScope::from([(
     (Arc::from("e"), 0),
-    Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
   )]);
   let bad_match_expr = TypedExpr {
     ty: dyn_ty,
     kind: TypedExprKind::Match {
       scrutinee: Box::new(TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+        ty: Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
         kind: TypedExprKind::Local {
           sym: Arc::from("e"),
           idx: 0,

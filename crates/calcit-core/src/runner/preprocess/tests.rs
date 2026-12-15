@@ -1329,7 +1329,7 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
     impls: vec![],
   });
   let struct_args = CalcitList::from(&[
-    generic_relation_test_local("task", Arc::new(CalcitTypeAnnotation::StructValue(struct_def))),
+    generic_relation_test_local("task", Arc::new(CalcitTypeAnnotation::struct_type(struct_def))),
     Calcit::Tag(EdnTag::new("done?")),
   ] as &[Calcit]);
   let struct_error = try_expand_typed_optional_access_call(
@@ -2849,7 +2849,7 @@ fn static_method_contract_reports_ambiguity_and_missing_evidence() {
   });
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Demo"), vec![]);
   nominal.impls = vec![low_impl, high_impl];
-  let receiver = CalcitTypeAnnotation::StructValue(Arc::new(nominal));
+  let receiver = CalcitTypeAnnotation::struct_type(Arc::new(nominal));
   let duplicate = static_method_contract(&receiver, ".shared");
   assert_eq!(duplicate.status, "ambiguous");
   assert!(duplicate.detail.unwrap().contains("HighImpl"));
@@ -3181,7 +3181,7 @@ fn strict_nominal_dispatch_rejects_duplicate_impls_of_one_trait() {
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
   nominal.impls = vec![make_impl("FirstShow"), make_impl("SecondShow")];
-  let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
+  let receiver_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(receiver_type));
 
@@ -3272,7 +3272,7 @@ fn wasm_static_trait_resolution_rejects_duplicate_nominal_implementations() {
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
   nominal.impls = vec![make_impl("FirstShow"), make_impl("SecondShow")];
-  let receiver_type = CalcitTypeAnnotation::StructValue(Arc::new(nominal));
+  let receiver_type = CalcitTypeAnnotation::struct_type(Arc::new(nominal));
 
   let error = resolve_static_trait_callable(&Calcit::Trait(show), "render", &receiver_type, "tests.trait-origin")
     .expect_err("WASM must not choose between duplicate implementations");
@@ -3302,7 +3302,7 @@ fn wasm_runtime_method_resolution_rejects_ambiguous_nominal_traits() {
   });
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
   nominal.impls = vec![show_impl, debug_impl];
-  let receiver_type = CalcitTypeAnnotation::StructValue(Arc::new(nominal));
+  let receiver_type = CalcitTypeAnnotation::struct_type(Arc::new(nominal));
 
   let error = resolve_runtime_method_callable(&receiver_type, true, "render", "tests.trait-origin")
     .expect_err("ambiguous nominal method resolution must fail rather than pick the first trait");
@@ -3329,7 +3329,7 @@ fn strict_nominal_dispatch_rejects_originless_legacy_method_bag() {
     values: Arc::new(vec![Calcit::Nil]),
     associated_types: Arc::new(vec![]),
   })];
-  let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
+  let receiver_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(receiver_type));
 
@@ -3407,7 +3407,7 @@ fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
   nominal.impls = vec![make_impl("LeftShow", left.clone()), make_impl("RightShow", right.clone())];
-  let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
+  let receiver_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(receiver_type.clone()));
   let args = CalcitList::from(&[receiver][..]);
@@ -5391,7 +5391,7 @@ fn validates_struct_field_access() {
   use cirru_edn::EdnTag;
 
   // Create a test struct type with fields: name, age
-  let test_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let test_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("age"), EdnTag::from("name")],
   ))));
@@ -5600,7 +5600,7 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
   )
   .expect("namespace-local Snapshot symbols must resolve back to their concrete defstruct layout");
 
-  let shadowed_scope = ScopeTypes::from([(Arc::from("Person"), Arc::new(CalcitTypeAnnotation::StructValue(person.clone())))]);
+  let shadowed_scope = ScopeTypes::from([(Arc::from("Person"), Arc::new(CalcitTypeAnnotation::struct_type(person.clone())))]);
   let shadowed_error =
     reject_raw_primitive_in_strict_source(&head, &snapshot_args, &shadowed_scope, snapshot_ns, &CallStackList::default(), None)
       .expect_err("a lexical binding must not borrow evidence from a shadowed global defstruct");
@@ -6043,7 +6043,7 @@ fn reusable_defimpl_may_use_explicit_raw_struct_access() {
 
 #[test]
 fn common_get_does_not_emit_a_migration_warning() {
-  let struct_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let struct_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("name")],
   ))));
@@ -6221,7 +6221,7 @@ fn postfix_nominal_struct_access_uses_direct_field_lookup() {
   let mut scope_types = ScopeTypes::new();
   scope_types.insert(
     Arc::from("person"),
-    Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+    Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
       EdnTag::from("Person"),
       vec![EdnTag::from("name")],
     )))),
@@ -6764,7 +6764,7 @@ fn preserves_struct_postfix_method_calls() {
   let mut scope_types: ScopeTypes = ScopeTypes::new();
   scope_types.insert(
     Arc::from("kitty"),
-    Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(cat_struct))),
+    Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(cat_struct))),
   );
 
   let warnings = RefCell::new(vec![]);
@@ -6820,7 +6820,7 @@ fn typed_postfix_method_lowers_to_its_internal_callable_head() {
   let scope_defs = HashSet::from([Arc::from("kitty")]);
   let mut scope_types = ScopeTypes::from([(
     Arc::from("kitty"),
-    Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(cat_struct))),
+    Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(cat_struct))),
   )]);
   let warnings = RefCell::new(vec![]);
 
@@ -6903,7 +6903,7 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
   program::write_runtime_ready(&impl_ns, "CatDisplayImpl", Calcit::Impl(display_impl.clone())).expect("install evaluated impl fixture");
   let mut cat_struct = CalcitStructDef::from_fields(EdnTag::from("CatProfile"), vec![EdnTag::from("name")]);
   cat_struct.impls = vec![display_impl.clone()];
-  let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(cat_struct)));
+  let receiver_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(cat_struct)));
   let receiver = Calcit::Local(CalcitLocal {
     idx: CalcitLocal::track_sym(&Arc::from("kitty")),
     sym: Arc::from("kitty"),
@@ -7207,7 +7207,7 @@ fn captured_impl_closure_stays_on_runtime_dispatch() {
     values: Arc::new(vec![method.clone()]),
     associated_types: Arc::new(vec![]),
   };
-  let receiver_type = CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(EdnTag::new("CapturedBox"), vec![])));
+  let receiver_type = CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(EdnTag::new("CapturedBox"), vec![])));
 
   assert!(
     pick_callable_from_method_entry(
@@ -7417,7 +7417,7 @@ fn warns_on_invalid_struct_field() {
   let _compat = StrictTypesGuard::new(false);
 
   // Create a test struct type with fields: name, age
-  let test_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let test_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("age"), EdnTag::from("name")],
   ))));
@@ -7501,7 +7501,7 @@ fn rewrites_method_call_when_class_and_method_are_known() {
   };
   scope_types.insert(
     Arc::from("user"),
-    Arc::new(CalcitTypeAnnotation::StructValue(class_struct.struct_ref)),
+    Arc::new(CalcitTypeAnnotation::struct_type(class_struct.struct_ref)),
   );
 
   let warnings = RefCell::new(vec![]);
@@ -7528,7 +7528,7 @@ fn validates_method_field_access() {
   use cirru_edn::EdnTag;
 
   // Create a test struct type with fields: name, age
-  let test_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let test_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("age"), EdnTag::from("name")],
   ))));
@@ -7767,7 +7767,7 @@ fn warns_on_invalid_method_field_access() {
   use cirru_edn::EdnTag;
 
   // Create a test struct type with fields: name, age
-  let test_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let test_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("age"), EdnTag::from("name")],
   ))));
@@ -7811,7 +7811,7 @@ fn rejects_method_on_struct_without_field() {
   use cirru_edn::EdnTag;
 
   // Create a test struct type with limited methods
-  let test_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let test_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
     vec![EdnTag::from("age"), EdnTag::from("name")],
   ))));
@@ -7851,7 +7851,7 @@ fn rejects_method_on_struct_without_field() {
 
 #[test]
 fn string_method_receiver_hint_names_inferred_type_and_function_form() {
-  let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let receiver_type = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("MapLike"),
     vec![],
   ))));
@@ -8692,7 +8692,7 @@ fn checks_struct_method_arg_types() {
   let mut scope_types: ScopeTypes = ScopeTypes::new();
   scope_types.insert(
     Arc::from("user"),
-    Arc::new(CalcitTypeAnnotation::StructValue(class_struct.struct_ref)),
+    Arc::new(CalcitTypeAnnotation::struct_type(class_struct.struct_ref)),
   );
 
   let warnings = RefCell::new(vec![]);

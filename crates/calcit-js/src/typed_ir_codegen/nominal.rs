@@ -139,12 +139,10 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
       format!("[11, {}, {}]", js_string(tag), type_cmp_key_js(inner, depth + 1))
     }
     T::Custom(c) => format!("[12, {}]", js_string(&c.lisp_str())),
-    T::StructValue(s) => format!("[13, {}, []]", struct_cmp_key_js(s, None, None, depth + 1)),
     T::Struct(s, args) => {
       let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
       format!("[13, {}, [{}]]", struct_cmp_key_js(s, None, None, depth + 1), items.join(", "))
     }
-    T::EnumValue(e) => format!("[14, {}, []]", enum_cmp_key_js(e, None, None, depth + 1)),
     T::Enum(e, args) => {
       let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
       format!("[14, {}, [{}]]", enum_cmp_key_js(e, None, None, depth + 1), items.join(", "))

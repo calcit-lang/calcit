@@ -23,7 +23,7 @@ impl CalcitTypeAnnotation {
       Calcit::List(_) => Self::List(DYNAMIC_TYPE.clone()),
       Calcit::Map(_) => Self::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone()),
       Calcit::Set(_) => Self::Set(DYNAMIC_TYPE.clone()),
-      Calcit::Struct(struct_value) => Self::StructValue(struct_value.struct_ref.clone()),
+      Calcit::Struct(struct_value) => Self::struct_type(struct_value.struct_ref.clone()),
       Calcit::EnumDef(enum_def) => Self::EnumDef(enum_def.to_owned()),
       Calcit::StructDef(struct_def) => Self::StructDef(struct_def.to_owned()),
       Calcit::Enum(enum_value) => {
@@ -41,7 +41,7 @@ impl CalcitTypeAnnotation {
           }
         }
         match &enum_value.sum_type {
-          Some(enum_def) => Self::EnumValue(enum_def.clone()),
+          Some(enum_def) => Self::enum_type(enum_def.clone()),
           None => Self::Dynamic,
         }
       }
@@ -318,18 +318,10 @@ impl CalcitTypeAnnotation {
         Some(owner) => Self::TypeRef(owner.clone(), arguments(args)),
         None => Self::Struct(definition.clone(), arguments(args)),
       },
-      Self::StructValue(definition) => definition.definition_ref.as_ref().map_or_else(
-        || annotation.as_ref().clone(),
-        |owner| Self::TypeRef(owner.clone(), Arc::new(vec![])),
-      ),
       Self::Enum(definition, args) => match definition.definition_ref() {
         Some(owner) => Self::TypeRef(owner.clone(), arguments(args)),
         None => Self::Enum(definition.clone(), arguments(args)),
       },
-      Self::EnumValue(definition) => definition.definition_ref().map_or_else(
-        || annotation.as_ref().clone(),
-        |owner| Self::TypeRef(owner.clone(), Arc::new(vec![])),
-      ),
       Self::TypeRef(name, args) => Self::TypeRef(name.clone(), arguments(args)),
       Self::AssocType(base, assoc) => Self::AssocType(mapped(base), assoc.clone()),
       Self::List(inner) => Self::List(mapped(inner)),
@@ -485,13 +477,9 @@ impl CalcitTypeAnnotation {
           Edn::List(EdnListView(items))
         }
       }
-      // Unapplied nominal values and traits use their names as symbols.
+      // Unapplied nominal definitions and traits use their names as symbols.
       Self::StructDef(_) => Edn::Symbol(Arc::from("StructDef")),
       Self::EnumDef(_) => Edn::Symbol(Arc::from("EnumDef")),
-      Self::StructValue(struct_def) => Edn::Symbol(Arc::from(
-        struct_def.definition_ref.as_deref().unwrap_or_else(|| struct_def.name.ref_str()),
-      )),
-      Self::EnumValue(enum_def) => Edn::Symbol(Arc::from(enum_def.name().ref_str())),
       Self::Trait(trait_def) => Edn::Symbol(Arc::from(trait_def.name.ref_str())),
       Self::DynTrait(trait_def) => Edn::enum_value(
         "Dyn",
@@ -529,7 +517,6 @@ impl CalcitTypeAnnotation {
 
   pub fn as_enum(&self) -> Option<&CalcitEnumDef> {
     match self {
-      Self::EnumValue(enum_def) => Some(enum_def),
       Self::Enum(enum_def, _) => Some(enum_def),
       Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_enum(),
       _ => None,
@@ -538,13 +525,7 @@ impl CalcitTypeAnnotation {
 
   pub fn as_struct(&self) -> Option<&CalcitStructDef> {
     match self {
-      Self::StructValue(struct_def) => Some(struct_def),
       Self::Struct(struct_def, _) => Some(struct_def),
-      Self::Custom(value) => match value.as_ref() {
-        Calcit::Struct(struct_value) => Some(struct_value.struct_ref.as_ref()),
-        Calcit::StructDef(struct_def) => Some(struct_def),
-        _ => None,
-      },
       Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_struct(),
       _ => None,
     }
@@ -659,8 +640,6 @@ impl CalcitTypeAnnotation {
       }
       Self::StructDef(struct_def) => format!("struct-def {}", struct_def.name),
       Self::EnumDef(enum_def) => format!("enum-def {}", enum_def.name()),
-      Self::StructValue(struct_def) => format!("struct {}", struct_def.name),
-      Self::EnumValue(enum_def) => format!("enum {}", enum_def.name()),
       Self::DynTrait(trait_def) => format!("dyn {}", trait_def.name),
       Self::Dynamic => "dynamic".to_string(),
       Self::TypeSlot(name) => format!("type-slot({name})"),
@@ -686,8 +665,6 @@ impl CalcitTypeAnnotation {
       Self::BufList => 39,
       Self::Method => 40,
       Self::CirruQuote => 12,
-      Self::StructValue(_) => 13,
-      Self::EnumValue(_) => 14,
       Self::Fn(_) => 16,
       Self::Set(_) => 17,
       Self::Variadic(_) => 18,

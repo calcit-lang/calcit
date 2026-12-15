@@ -670,10 +670,8 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::BufList
     | CalcitTypeAnnotation::CirruQuote
     | CalcitTypeAnnotation::Ref(_, _)
-    | CalcitTypeAnnotation::StructValue(_)
     | CalcitTypeAnnotation::Struct(_, _)
     | CalcitTypeAnnotation::StructDef(_)
-    | CalcitTypeAnnotation::EnumValue(_)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::Fn(_)
@@ -1442,7 +1440,7 @@ pub(super) fn constant_truthy_type_label(value_type: &CalcitTypeAnnotation) -> O
     CalcitTypeAnnotation::Tuple(_) => Some("Tuple"),
     CalcitTypeAnnotation::Map(..) => Some("Map"),
     CalcitTypeAnnotation::Set(_) => Some("Set"),
-    CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::Struct(..) => Some("Struct"),
+    CalcitTypeAnnotation::Struct(..) => Some("Struct"),
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Some("Fn"),
     _ => None,
   }

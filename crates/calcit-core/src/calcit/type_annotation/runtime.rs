@@ -125,14 +125,6 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       Calcit::EnumDef(enum_def) => enum_def.name() == expected_enum.name(),
       _ => false,
     },
-    CalcitTypeAnnotation::StructValue(expected_struct) => match value {
-      Calcit::Struct(r) => r.struct_ref.name == expected_struct.name,
-      _ => false,
-    },
-    CalcitTypeAnnotation::EnumValue(expected_enum) => match value {
-      Calcit::Enum(t) => t.sum_type.as_ref().is_some_and(|st| st.name() == expected_enum.name()),
-      _ => false,
-    },
     CalcitTypeAnnotation::Trait(expected_trait) => match value {
       Calcit::Struct(r) => r
         .struct_ref
@@ -161,7 +153,6 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
     },
     CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
       Calcit::Tag(tag) => match tag.ref_str() {
-        "nil" => matches!(value, Calcit::Nil),
         "record" | "struct" => matches!(value, Calcit::Struct(_)),
         "tuple" | "enum" => matches!(value, Calcit::Enum(_)),
         "struct-def" => matches!(value, Calcit::StructDef(_)),
@@ -349,7 +340,7 @@ pub fn infer_runtime_value_type(value: &Calcit) -> Arc<CalcitTypeAnnotation> {
       .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::DynFn)),
     Calcit::Struct(struct_value) => {
       if struct_value.struct_ref.generics.is_empty() {
-        Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref.clone()))
+        Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref.clone()))
       } else {
         Arc::new(CalcitTypeAnnotation::Struct(
           struct_value.struct_ref.clone(),
@@ -362,7 +353,7 @@ pub fn infer_runtime_value_type(value: &Calcit) -> Arc<CalcitTypeAnnotation> {
     }
     Calcit::StructDef(struct_def) => Arc::new(CalcitTypeAnnotation::StructDef(struct_def.to_owned())),
     Calcit::Enum(enum_value) => match &enum_value.sum_type {
-      Some(enum_def) if enum_def.generics().is_empty() => Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone())),
+      Some(enum_def) if enum_def.generics().is_empty() => Arc::new(CalcitTypeAnnotation::enum_type(enum_def.clone())),
       Some(enum_def) => Arc::new(CalcitTypeAnnotation::Enum(
         enum_def.clone(),
         Arc::new(infer_runtime_enum_applied_args(enum_def.as_ref(), enum_value)),

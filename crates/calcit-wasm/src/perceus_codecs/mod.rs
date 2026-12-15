@@ -196,9 +196,7 @@ fn is_nominal_named(ty: &CalcitTypeAnnotation, short_name: &str) -> bool {
   };
   match ty {
     CalcitTypeAnnotation::TypeRef(name, _) => is_core_identity(name),
-    CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumValue(def) => {
-      is_core_identity(def.definition_ref().map_or_else(|| def.name().ref_str(), AsRef::as_ref))
-    }
+    CalcitTypeAnnotation::Enum(def, _) => is_core_identity(def.definition_ref().map_or_else(|| def.name().ref_str(), AsRef::as_ref)),
     _ => false,
   }
 }

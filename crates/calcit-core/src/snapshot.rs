@@ -1324,10 +1324,8 @@ pub fn schema_annotation_to_edn(schema: &CalcitTypeAnnotation) -> Edn {
           .unwrap_or_else(|| Edn::Symbol(Arc::from("Dynamic"))),
         _ => Edn::Symbol(Arc::from("Dynamic")),
       },
-      CalcitTypeAnnotation::StructValue(_) => Edn::Symbol(Arc::from("Struct")),
       CalcitTypeAnnotation::Struct(..) => Edn::Symbol(Arc::from("Struct")),
       CalcitTypeAnnotation::Enum(..) => Edn::Symbol(Arc::from("Enum")),
-      CalcitTypeAnnotation::EnumValue(_) => Edn::Symbol(Arc::from("Enum")),
       CalcitTypeAnnotation::Trait(_) => Edn::Symbol(Arc::from("Trait")),
       other => other.to_type_edn(),
     }

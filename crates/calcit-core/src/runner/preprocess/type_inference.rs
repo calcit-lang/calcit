@@ -209,12 +209,8 @@ fn intersect_impls(left: &[Arc<CalcitImpl>], right: &[Arc<CalcitImpl>]) -> Vec<A
 
 pub(crate) fn annotation_impls(ty: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitImpl>>> {
   match ty {
-    CalcitTypeAnnotation::StructDef(definition)
-    | CalcitTypeAnnotation::Struct(definition, _)
-    | CalcitTypeAnnotation::StructValue(definition) => Some(definition.impls.clone()),
-    CalcitTypeAnnotation::EnumDef(definition)
-    | CalcitTypeAnnotation::Enum(definition, _)
-    | CalcitTypeAnnotation::EnumValue(definition) => Some(definition.impls().to_vec()),
+    CalcitTypeAnnotation::StructDef(definition) | CalcitTypeAnnotation::Struct(definition, _) => Some(definition.impls.clone()),
+    CalcitTypeAnnotation::EnumDef(definition) | CalcitTypeAnnotation::Enum(definition, _) => Some(definition.impls().to_vec()),
     CalcitTypeAnnotation::TypeRef(name, _) => {
       let reference = name.trim_start_matches('\'').trim_start_matches(':');
       if let Some((ns, def)) = reference.rsplit_once('/')
@@ -250,11 +246,6 @@ fn with_replaced_impls(ty: &Arc<CalcitTypeAnnotation>, impls: Vec<Arc<CalcitImpl
       updated.impls = impls;
       Arc::new(CalcitTypeAnnotation::Struct(Arc::new(updated), args.clone()))
     }
-    CalcitTypeAnnotation::StructValue(definition) => {
-      let mut updated = definition.as_ref().clone();
-      updated.impls = impls;
-      Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(updated)))
-    }
     CalcitTypeAnnotation::EnumDef(definition) => {
       let mut updated = definition.as_ref().clone();
       updated.set_impls(impls);
@@ -264,11 +255,6 @@ fn with_replaced_impls(ty: &Arc<CalcitTypeAnnotation>, impls: Vec<Arc<CalcitImpl
       let mut updated = definition.as_ref().clone();
       updated.set_impls(impls);
       Arc::new(CalcitTypeAnnotation::Enum(Arc::new(updated), args.clone()))
-    }
-    CalcitTypeAnnotation::EnumValue(definition) => {
-      let mut updated = definition.as_ref().clone();
-      updated.set_impls(impls);
-      Arc::new(CalcitTypeAnnotation::EnumValue(Arc::new(updated)))
     }
     CalcitTypeAnnotation::TypeRef(_, args) => {
       if let Some(mut updated) = ty.resolve_to_struct() {
@@ -1642,7 +1628,7 @@ fn infer_guaranteed_nominal_impl_return(expr: &Calcit) -> Option<Arc<CalcitTypeA
   }
 
   infer_type_from_expr(expr, &ScopeTypes::new()).filter(|annotation| match annotation.as_ref() {
-    CalcitTypeAnnotation::Struct(struct_def, _) | CalcitTypeAnnotation::StructValue(struct_def) => !struct_def.impls.is_empty(),
+    CalcitTypeAnnotation::Struct(struct_def, _) => !struct_def.impls.is_empty(),
     _ => false,
   })
 }
@@ -1695,8 +1681,7 @@ fn enrich_declared_struct_return_with_impls(
   declared: &Arc<CalcitTypeAnnotation>,
   inferred: &Arc<CalcitTypeAnnotation>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let (CalcitTypeAnnotation::Struct(inferred_struct, _) | CalcitTypeAnnotation::StructValue(inferred_struct)) = inferred.as_ref()
-  else {
+  let CalcitTypeAnnotation::Struct(inferred_struct, _) = inferred.as_ref() else {
     return None;
   };
   if inferred_struct.impls.is_empty() {
@@ -1718,7 +1703,6 @@ fn enrich_declared_struct_return_with_impls(
     CalcitTypeAnnotation::TypeRef(_, args) | CalcitTypeAnnotation::Struct(_, args) => {
       Some(Arc::new(CalcitTypeAnnotation::Struct(Arc::new(declared_struct), args.clone())))
     }
-    CalcitTypeAnnotation::StructValue(_) => Some(Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(declared_struct)))),
     _ => None,
   }
 }
@@ -1948,8 +1932,7 @@ pub(super) fn fully_typed_literal_lookup_path(
       CalcitTypeAnnotation::String
       | CalcitTypeAnnotation::List(_)
       | CalcitTypeAnnotation::Tuple(_)
-      | CalcitTypeAnnotation::Enum(..)
-      | CalcitTypeAnnotation::EnumValue(_) => Some(Arc::new(CalcitTypeAnnotation::Number)),
+      | CalcitTypeAnnotation::Enum(..) => Some(Arc::new(CalcitTypeAnnotation::Number)),
       other if other.resolve_to_enum().is_some() => Some(Arc::new(CalcitTypeAnnotation::Number)),
       _ => None,
     };
@@ -1997,8 +1980,8 @@ fn infer_lookup_payload_type_from_type(
     CalcitTypeAnnotation::List(element_type) => Some(element_type.clone()),
     CalcitTypeAnnotation::Map(_, value_type) => Some(value_type.clone()),
     CalcitTypeAnnotation::String => Some(tag_annotation("string")),
-    CalcitTypeAnnotation::EnumValue(_) => Some(calcit::DYNAMIC_TYPE.clone()),
-    CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::TypeRef(_, _) => {
+    CalcitTypeAnnotation::Enum(_, _) => Some(calcit::DYNAMIC_TYPE.clone()),
+    CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::TypeRef(_, _) => {
       if let Some(field_name) = key_arg.and_then(extract_field_name)
         && let Some(field_type) = resolve_struct_field_type(base_type, field_name)
       {
@@ -2228,7 +2211,7 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
       scope_types,
     )))),
     Calcit::Enum(enum_value) => match &enum_value.sum_type {
-      Some(enum_def) => Some(Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone()))),
+      Some(enum_def) => Some(Arc::new(CalcitTypeAnnotation::enum_type(enum_def.clone()))),
       None => Some(calcit::DYNAMIC_TYPE.clone()),
     },
     Calcit::Struct(struct_value) => Some(infer_struct_value_annotation(struct_value, scope_types)),
@@ -3255,8 +3238,8 @@ pub(super) fn nominal_def_ref_of(annotation: &CalcitTypeAnnotation) -> Option<St
   match expanded.as_ref() {
     CalcitTypeAnnotation::StructDef(def) => def.definition_ref.as_deref().map(str::to_owned),
     CalcitTypeAnnotation::EnumDef(def) => def.definition_ref().map(|r| r.as_ref().to_owned()),
-    CalcitTypeAnnotation::Struct(def, _) | CalcitTypeAnnotation::StructValue(def) => def.definition_ref.as_deref().map(str::to_owned),
-    CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumValue(def) => def.definition_ref().map(|r| r.as_ref().to_owned()),
+    CalcitTypeAnnotation::Struct(def, _) => def.definition_ref.as_deref().map(str::to_owned),
+    CalcitTypeAnnotation::Enum(def, _) => def.definition_ref().map(|r| r.as_ref().to_owned()),
     CalcitTypeAnnotation::TypeRef(_, _) => {
       if let Some((def, path)) = expanded.resolve_to_struct_with_ref() {
         def
@@ -3408,7 +3391,7 @@ pub(crate) fn resolve_type_and_impl_completeness(expr: &Calcit, scope_types: &Sc
           return (proc_signature_return_type(&CalcitProc::NativeStructFromMap), false);
         };
         return (
-          Some(Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref))),
+          Some(Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref))),
           proto_complete,
         );
       }
@@ -3521,7 +3504,7 @@ fn resolve_named_nominal_completeness(
   match resolve_program_value_for_preprocess(ns, def, def_id) {
     Some(Calcit::StructDef(struct_def)) => (Some(Arc::new(CalcitTypeAnnotation::StructDef(struct_def))), true),
     Some(Calcit::EnumDef(enum_def)) => (Some(Arc::new(CalcitTypeAnnotation::EnumDef(enum_def))), true),
-    Some(Calcit::Struct(struct_value)) => (Some(Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref))), true),
+    Some(Calcit::Struct(struct_value)) => (Some(Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref))), true),
     Some(_) => (ty, !definition_has_pending_impl_compilation(ns, def)),
     None => (ty, false),
   }
@@ -3640,12 +3623,8 @@ pub(crate) fn check_impl_attachment_coherence(args: &CalcitList, scope_types: &S
   let base_impls_complete = resolved_complete
     && (!matches!(base.as_ref(), CalcitTypeAnnotation::TypeRef(_, _)) || is_statically_coherent_nominal_ready(base.as_ref()));
   let mut impls: Vec<Arc<CalcitImpl>> = match base.as_ref() {
-    CalcitTypeAnnotation::StructDef(definition)
-    | CalcitTypeAnnotation::Struct(definition, _)
-    | CalcitTypeAnnotation::StructValue(definition) => definition.impls.to_vec(),
-    CalcitTypeAnnotation::EnumDef(definition)
-    | CalcitTypeAnnotation::Enum(definition, _)
-    | CalcitTypeAnnotation::EnumValue(definition) => definition.impls().to_vec(),
+    CalcitTypeAnnotation::StructDef(definition) | CalcitTypeAnnotation::Struct(definition, _) => definition.impls.to_vec(),
+    CalcitTypeAnnotation::EnumDef(definition) | CalcitTypeAnnotation::Enum(definition, _) => definition.impls().to_vec(),
     CalcitTypeAnnotation::TypeRef(name, _) => {
       let reference = name.trim_start_matches('\'').trim_start_matches(':');
       if let Some((ns, def)) = reference.rsplit_once('/')
@@ -3893,24 +3872,12 @@ fn attach_impls_to_type(
       attached.impls.extend(impl_values);
       Some(Arc::new(CalcitTypeAnnotation::Struct(Arc::new(attached), args.clone())))
     }
-    CalcitTypeAnnotation::StructValue(struct_def) => {
-      let mut attached = struct_def.as_ref().to_owned();
-      attached.impls.extend(impl_values);
-      Some(Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(attached))))
-    }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
       let mut attached = enum_def.as_ref().to_owned();
       let mut impls = attached.impls().to_vec();
       impls.extend(impl_values);
       attached.set_impls(impls);
       Some(Arc::new(CalcitTypeAnnotation::Enum(Arc::new(attached), args.clone())))
-    }
-    CalcitTypeAnnotation::EnumValue(enum_def) => {
-      let mut attached = enum_def.as_ref().to_owned();
-      let mut impls = attached.impls().to_vec();
-      impls.extend(impl_values);
-      attached.set_impls(impls);
-      Some(Arc::new(CalcitTypeAnnotation::EnumValue(Arc::new(attached))))
     }
     CalcitTypeAnnotation::TypeRef(_, args) => {
       // The expression's source distinguishes a definition value from an
@@ -4370,7 +4337,7 @@ fn infer_proc_call_return_type(proc: &CalcitProc, xs: &CalcitList, scope_types: 
   if matches!(proc, CalcitProc::NativeStructFromMap)
     && let Some(struct_value) = xs.get(1).and_then(|definition| resolve_struct_value(definition, scope_types))
   {
-    return Some(Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref)));
+    return Some(Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref)));
   }
   if matches!(proc, CalcitProc::NativeLooseStruct) {
     return Some(tag_annotation("struct"));
@@ -4442,7 +4409,7 @@ fn infer_directory_result(xs: &CalcitList, scope: &ScopeTypes) -> Option<Arc<Cal
   }
   let text = Arc::new(T::String);
   let mut bindings = HashMap::new();
-  let prototype = T::StructValue(path.clone());
+  let prototype = T::struct_type(path.clone());
   let field = resolve_struct_field_type_by_index(&prototype, 0)?;
   if !text.prove_with_bindings(field.as_ref(), &mut bindings).is_proven() {
     return None;
@@ -5200,7 +5167,7 @@ fn infer_enum_annotation_with_proto(
   let tag_arg = xs.get(2);
 
   if enum_proto.generics().is_empty() {
-    return Some(Arc::new(CalcitTypeAnnotation::EnumValue(Arc::new(enum_proto))));
+    return Some(Arc::new(CalcitTypeAnnotation::enum_type(Arc::new(enum_proto))));
   }
 
   let applied_args = infer_enum_applied_args(&enum_proto, tag_arg, xs.iter().skip(3), scope_types).unwrap_or_else(|| {
@@ -5342,7 +5309,7 @@ fn infer_struct_value_literal_type_with_proto(
     return None;
   }
   if struct_value.struct_ref.generics.is_empty() {
-    return Some(Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref)));
+    return Some(Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref)));
   }
 
   let field_values = collect_struct_literal_values(xs, &struct_value)?;
@@ -5427,7 +5394,7 @@ fn infer_struct_applied_args<'a>(
     return vec![];
   }
 
-  let prototype = CalcitTypeAnnotation::StructValue(Arc::new(struct_def.clone()));
+  let prototype = CalcitTypeAnnotation::struct_type(Arc::new(struct_def.clone()));
   let fields = values
     .enumerate()
     .filter_map(|(index, value)| {
@@ -5471,7 +5438,7 @@ fn infer_struct_applied_args<'a>(
 
 pub(super) fn infer_struct_value_annotation(struct_value: &CalcitStructValue, scope_types: &ScopeTypes) -> Arc<CalcitTypeAnnotation> {
   if struct_value.struct_ref.generics.is_empty() {
-    Arc::new(CalcitTypeAnnotation::StructValue(struct_value.struct_ref.clone()))
+    Arc::new(CalcitTypeAnnotation::struct_type(struct_value.struct_ref.clone()))
   } else {
     let applied_args = infer_struct_applied_args(struct_value.struct_ref.as_ref(), struct_value.values.iter(), scope_types);
     Arc::new(CalcitTypeAnnotation::Struct(
@@ -7293,7 +7260,7 @@ mod tests {
     let mut struct_def = CalcitStructDef::from_fields(EdnTag::from("User"), vec![EdnTag::from("name")]);
     struct_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]);
     let struct_def = Arc::new(struct_def);
-    let user_type = Arc::new(CalcitTypeAnnotation::StructValue(struct_def.clone()));
+    let user_type = Arc::new(CalcitTypeAnnotation::struct_type(struct_def.clone()));
     let user = local("user", user_type.clone());
     let updater = Calcit::Local(CalcitLocal {
       idx: CalcitLocal::track_sym(&Arc::from("updater")),
@@ -7781,7 +7748,7 @@ mod tests {
     });
     let struct_chain = build_chain(30, widget.clone());
     let (struct_ty, struct_complete) = resolve_type_and_impl_completeness(&struct_chain, &ScopeTypes::new());
-    assert!(matches!(struct_ty.as_deref(), Some(CalcitTypeAnnotation::StructValue(def)) if def.name == widget_def.name));
+    assert!(matches!(struct_ty.as_deref(), Some(CalcitTypeAnnotation::Struct(def, _)) if def.name == widget_def.name));
     assert!(struct_complete);
 
     let mut mixed_chain = widget;
@@ -7810,7 +7777,7 @@ mod tests {
       ]));
     }
     let (mixed_ty, mixed_complete) = resolve_type_and_impl_completeness(&mixed_chain, &ScopeTypes::new());
-    assert!(matches!(mixed_ty.as_deref(), Some(CalcitTypeAnnotation::StructValue(def)) if def.name == widget_def.name));
+    assert!(matches!(mixed_ty.as_deref(), Some(CalcitTypeAnnotation::Struct(def, _)) if def.name == widget_def.name));
     assert!(mixed_complete);
   }
 
@@ -8002,7 +7969,7 @@ mod tests {
 
     assert!(is_statically_coherent_nominal_type(&coherent_ty));
 
-    let coherent_val = Arc::new(CalcitTypeAnnotation::StructValue(coherent_arc));
+    let coherent_val = Arc::new(CalcitTypeAnnotation::struct_type(coherent_arc));
     assert!(is_statically_coherent_nominal_type(&coherent_val));
 
     let mut scope = ScopeTypes::new();
@@ -8039,7 +8006,7 @@ mod tests {
     let mut struct_raw = CalcitStructDef::from_fields(EdnTag::new("Pair"), vec![EdnTag::new("left"), EdnTag::new("right")]);
     struct_raw.field_types = Arc::new(vec![tag_annotation("number"), tag_annotation("string")]);
     let struct_def = Arc::new(struct_raw);
-    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::StructValue(struct_def)));
+    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::struct_type(struct_def)));
 
     let fn_sig = CalcitTypeAnnotation::from_function_parts(vec![tag_annotation("tag")], tag_annotation("bool"));
     scope.insert(Arc::from("f"), Arc::new(fn_sig));

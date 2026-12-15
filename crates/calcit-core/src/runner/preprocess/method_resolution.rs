@@ -74,8 +74,8 @@ pub(super) fn try_specialize_polymorphic_call(
     };
     let kind = kind.ref_str();
     let actual_kind = match receiver_type.as_ref() {
-      T::EnumValue(_) | T::Enum(_, _) => Some("enum"),
-      T::StructValue(_) | T::Struct(_, _) => Some("struct"),
+      T::Enum(_, _) => Some("enum"),
+      T::Struct(_, _) => Some("struct"),
       T::StructDef(_) => Some("struct-def"),
       T::EnumDef(_) => Some("enum-def"),
       T::Fn(_) => Some("fn"),
@@ -127,8 +127,8 @@ pub(super) fn try_specialize_polymorphic_call(
     ("count", T::Set(_)) => NativeSetCount,
     ("count", T::String) => NativeStrCount,
     ("count", T::Buffer) => NativeBufferCount,
-    ("count", T::EnumValue(_)) => NativeEnumCount,
-    ("count", T::StructValue(_)) => NativeStructCount,
+    ("count", T::Enum(_, _)) => NativeEnumCount,
+    ("count", T::Struct(_, _)) => NativeStructCount,
     // empty?
     ("empty?", T::List(_)) => NativeListEmpty,
     ("empty?", T::Map(_, _)) => NativeMapEmpty,
@@ -137,7 +137,7 @@ pub(super) fn try_specialize_polymorphic_call(
     // contains?
     ("contains?", T::Map(_, _)) => NativeMapContains,
     ("contains?", T::Set(_)) => NativeSetIncludes,
-    ("contains?", T::StructValue(def))
+    ("contains?", T::Struct(def, _))
       if !def.impls.iter().any(|imp| imp.get("contains?").is_some())
         && type_inference::expr_has_complete_impls(receiver, &receiver_type, scope_types) =>
     {
@@ -149,11 +149,11 @@ pub(super) fn try_specialize_polymorphic_call(
     ("assoc", T::List(_)) => NativeListAssoc,
     ("assoc", T::Tuple(slots)) if T::homogeneous_tuple_item(slots).is_some() => NativeListAssoc,
     ("assoc", T::Map(_, _)) => NativeMapAssoc,
-    ("assoc", T::EnumValue(_)) => NativeEnumAssoc,
-    ("assoc", T::StructValue(_)) => NativeStructAssoc,
+    ("assoc", T::Enum(_, _)) => NativeEnumAssoc,
+    ("assoc", T::Struct(_, _)) => NativeStructAssoc,
     // A nominal Struct reference is the same value family; lower it so the
     // field write is checked here instead of reaching the generic assoc.
-    ("assoc", T::Struct(_, _) | T::TypeRef(_, _)) if receiver_type.resolve_to_struct().is_some() => NativeStructAssoc,
+    ("assoc", T::TypeRef(_, _)) if receiver_type.resolve_to_struct().is_some() => NativeStructAssoc,
     // dissoc: a Map receiver with at least one key keeps its Map<K,V> contract,
     // and a List receiver keeps List<T> when its single index is a proven Number.
     // The zero-key, arity and non-Number index errors stay in the generic def.
@@ -605,8 +605,8 @@ pub(super) fn nominal_callable_scope_name(receiver_type: &CalcitTypeAnnotation, 
       Some((_, name)) => name.to_owned(),
       None => path.to_string(),
     },
-    CalcitTypeAnnotation::Struct(definition, _) | CalcitTypeAnnotation::StructValue(definition) => definition.name.ref_str().to_owned(),
-    CalcitTypeAnnotation::Enum(definition, _) | CalcitTypeAnnotation::EnumValue(definition) => definition.name().ref_str().to_owned(),
+    CalcitTypeAnnotation::Struct(definition, _) => definition.name.ref_str().to_owned(),
+    CalcitTypeAnnotation::Enum(definition, _) => definition.name().ref_str().to_owned(),
     CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => return nominal_callable_scope_name(inner.as_ref(), target_ns),
     _ => return None,
   };

@@ -32,15 +32,6 @@ impl Hash for CalcitTypeAnnotation {
         k.hash(state);
         v.hash(state);
       }
-      Self::StructValue(struct_def) => {
-        "record".hash(state);
-        struct_def.name.hash(state);
-        struct_def.fields.hash(state);
-      }
-      Self::EnumValue(enum_def) => {
-        "enum-value".hash(state);
-        enum_def.name().hash(state);
-      }
       Self::DynFn => "dynfn".hash(state),
       Self::Method => "method".hash(state),
       Self::Fn(signature) => {
@@ -181,8 +172,6 @@ impl Ord for CalcitTypeAnnotation {
       (Self::List(a), Self::List(b)) => a.cmp(b),
       (Self::Tuple(a), Self::Tuple(b)) => a.cmp(b),
       (Self::Map(ak, av), Self::Map(bk, bv)) => ak.cmp(bk).then_with(|| av.cmp(bv)),
-      (Self::StructValue(a), Self::StructValue(b)) => super::compare::compare_calcit_struct_values(a, b),
-      (Self::EnumValue(a), Self::EnumValue(b)) => super::compare::compare_calcit_enum_values(a, b),
       (Self::Fn(a), Self::Fn(b)) => a.cmp(b),
       (Self::Macro(a), Self::Macro(b)) => a.cmp(b),
       (Self::Syntax(a), Self::Syntax(b)) => a.cmp(b),
