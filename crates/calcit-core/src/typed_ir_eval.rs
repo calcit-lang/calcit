@@ -382,9 +382,9 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
     .join("\n  - ")
 }
 
-/// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
-/// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
-pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
+/// Snapshot the reachable compiled program, lower it to [`TypedProgram`], and
+/// prune to the static closure reachable from `(init_ns, init_def)`.
+fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedProgram, CalcitErr> {
   let compiled = {
     // Speculative sibling compilation inside `clone_reachable_compiled_program_snapshot`
     // must not leave unchecked non-bundled sibling defs in `PROGRAM_COMPILED_DATA_STATE`,
@@ -457,8 +457,16 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
       for (def_name, def) in std::mem::take(&mut module.defs) {
         if reachable.contains(&(ns.clone(), def_name.clone())) {
           kept.insert(def_name, def);
-        } else if is_core_synthetic_test && is_bundled_core_ns(ns.as_ref()) {
-          typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(def.schema);
+        } else {
+          let fallback_ty = match &def.kind {
+            TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
+            TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
+            TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+            _ => def.schema,
+          };
+          if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(fallback_ty);
+          }
         }
       }
       module.defs = kept;
@@ -489,6 +497,263 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
       entry_def.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated_sig)));
     }
   }
+
+  Ok(typed_program)
+}
+
+/// Check whether any nominal struct field or enum variant payload in `program` contains `Dynamic`.
+pub fn program_has_dynamic_type_defs(program: &TypedProgram) -> bool {
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      match &def.kind {
+        TypedDefKind::StructDef(s) if s.field_types.iter().any(|ft| crate::typed_ir_lint::contains_dynamic_type(ft)) => {
+          return true;
+        }
+        TypedDefKind::EnumDef(e)
+          if e
+            .variants()
+            .iter()
+            .any(|v| v.payload_types().iter().any(|pt| crate::typed_ir_lint::contains_dynamic_type(pt))) =>
+        {
+          return true;
+        }
+        _ => {}
+      }
+    }
+  }
+  false
+}
+
+fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram, visited: &mut HashSet<String>) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeSlot(slot) => {
+      let clean = slot.trim_start_matches('*').trim_start_matches(':');
+      let Some(bound) = program.external_schemas.get(&(Arc::from("#type-slot"), Arc::from(clean))) else {
+        return true;
+      };
+      if let CalcitTypeAnnotation::TypeRef(ref_name, _) = bound.as_ref() {
+        let resolved_in_program = ref_name.rsplit_once('/').is_some_and(|(ns, def)| {
+          program.modules.get(ns).is_some_and(|m| m.defs.contains_key(def))
+            || program.external_schemas.contains_key(&(Arc::from(ns), Arc::from(def)))
+            || program
+              .external_schemas
+              .contains_key(&(Arc::from("#deftype"), Arc::from(ref_name.as_ref())))
+            || program
+              .external_schemas
+              .contains_key(&(Arc::from("#union-members"), Arc::from(ref_name.as_ref())))
+        });
+        if !resolved_in_program {
+          return true;
+        }
+      }
+      false
+    }
+    CalcitTypeAnnotation::TypeRef(ref_name, items) => {
+      if items.iter().any(|item| type_has_unresolved_slot(item, program, visited)) {
+        return true;
+      }
+      if !visited.insert(ref_name.to_string()) {
+        return false;
+      }
+      if let Some(alias_ty) = program.external_schemas.get(&(Arc::from("#deftype"), Arc::from(ref_name.as_ref())))
+        && type_has_unresolved_slot(alias_ty, program, visited)
+      {
+        return true;
+      }
+      if let Some(union_ty) = program
+        .external_schemas
+        .get(&(Arc::from("#union-members"), Arc::from(ref_name.as_ref())))
+        && type_has_unresolved_slot(union_ty, program, visited)
+      {
+        return true;
+      }
+      if let Some((ns, def)) = ref_name.rsplit_once('/')
+        && let Some(ext_ty) = program.external_schemas.get(&(Arc::from(ns), Arc::from(def)))
+        && type_has_unresolved_slot(ext_ty, program, visited)
+      {
+        return true;
+      }
+      false
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_unresolved_slot(inner, program, visited),
+    CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_slot(k, program, visited) || type_has_unresolved_slot(v, program, visited),
+    CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
+      items.iter().any(|item| type_has_unresolved_slot(item, program, visited))
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.arg_types.iter().any(|a| type_has_unresolved_slot(a, program, visited))
+        || sig
+          .rest_type
+          .as_deref()
+          .is_some_and(|r| type_has_unresolved_slot(r, program, visited))
+        || type_has_unresolved_slot(&sig.return_type, program, visited)
+        || sig.cases.iter().any(|c| {
+          c.arg_types.iter().any(|a| type_has_unresolved_slot(a, program, visited))
+            || c
+              .rest_type
+              .as_deref()
+              .is_some_and(|r| type_has_unresolved_slot(r, program, visited))
+            || type_has_unresolved_slot(&c.return_type, program, visited)
+        })
+    }
+    _ => false,
+  }
+}
+
+/// Check whether `program`'s reachable definitions transitively reference any `TypeSlot`
+/// not bound to a resolved type in `program` (e.g. a lexically scoped `with-type-slot`
+/// override not yet lowered into `TypedProgram`). Unrelated external schemas outside the
+/// reachable closure are ignored.
+pub fn program_has_unresolved_type_slot(program: &TypedProgram) -> bool {
+  let mut visited = HashSet::new();
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if type_has_unresolved_slot(&def.schema, program, &mut visited) {
+        return true;
+      }
+      match &def.kind {
+        TypedDefKind::Function(func) => {
+          if func.params.iter().any(|p| type_has_unresolved_slot(&p.ty, program, &mut visited))
+            || func
+              .rest_param
+              .as_ref()
+              .is_some_and(|rp| type_has_unresolved_slot(&rp.ty, program, &mut visited))
+            || type_has_unresolved_slot(&func.return_ty, program, &mut visited)
+          {
+            return true;
+          }
+        }
+        TypedDefKind::StructDef(s) => {
+          if s.field_types.iter().any(|ft| type_has_unresolved_slot(ft, program, &mut visited)) {
+            return true;
+          }
+        }
+        TypedDefKind::EnumDef(e) => {
+          if e.variants().iter().any(|v| {
+            v.payload_types()
+              .iter()
+              .any(|pt| type_has_unresolved_slot(pt, program, &mut visited))
+          }) {
+            return true;
+          }
+        }
+        TypedDefKind::TraitDef(t) => {
+          if t.method_types.iter().any(|mt| type_has_unresolved_slot(mt, program, &mut visited)) {
+            return true;
+          }
+        }
+        TypedDefKind::GlobalRef { value_ty, .. } => {
+          if type_has_unresolved_slot(value_ty, program, &mut visited) {
+            return true;
+          }
+        }
+        TypedDefKind::Const(_) | TypedDefKind::ImplDef(_) => {}
+      }
+    }
+  }
+  false
+}
+
+fn type_has_open_family_bound(ty: &CalcitTypeAnnotation) -> bool {
+  if ty.open_family_name().is_some() {
+    return true;
+  }
+  match ty {
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_open_family_bound(inner),
+    CalcitTypeAnnotation::Map(k, v) => type_has_open_family_bound(k) || type_has_open_family_bound(v),
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => items.iter().any(|item| type_has_open_family_bound(item)),
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.where_bounds.iter().any(|wb| {
+        wb.traits
+          .iter()
+          .any(|t| matches!(t.name.ref_str(), "AnyStruct" | "AnyEnum" | "AnyFn"))
+      }) || sig.arg_types.iter().any(|a| type_has_open_family_bound(a))
+        || sig.rest_type.as_deref().is_some_and(type_has_open_family_bound)
+        || type_has_open_family_bound(&sig.return_type)
+        || sig.cases.iter().any(|c| {
+          c.where_bounds.iter().any(|wb| {
+            wb.traits
+              .iter()
+              .any(|t| matches!(t.name.ref_str(), "AnyStruct" | "AnyEnum" | "AnyFn"))
+          }) || c.arg_types.iter().any(|a| type_has_open_family_bound(a))
+            || c.rest_type.as_deref().is_some_and(type_has_open_family_bound)
+            || type_has_open_family_bound(&c.return_type)
+        })
+    }
+    _ => false,
+  }
+}
+
+/// Check whether `program` uses open-family types or bounds (`AnyStruct`, `AnyEnum`, `AnyFn`)
+/// outside closed Static Core.
+pub fn program_has_open_family_type(program: &TypedProgram) -> bool {
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if type_has_open_family_bound(&def.schema) {
+        return true;
+      }
+      if let TypedDefKind::Function(func) = &def.kind
+        && (func.params.iter().any(|p| type_has_open_family_bound(&p.ty)) || type_has_open_family_bound(&func.return_ty))
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Lower `(init_ns, init_def)` and run [`optimize_typed_program`] + [`lint_typed_program`]
+/// when its reachable closure is Static-Core-eligible (`audit.is_clean_static_core()`).
+///
+/// Returns `Ok(true)` when the entry was verified by Core Lint, `Ok(false)` when the entry
+/// intentionally uses open/dynamic/host constructs outside Static Core (preserving legacy
+/// open-dynamic `--check-only` behavior), and `Err(...)` when a Static-Core-eligible entry
+/// fails Core Lint.
+pub fn verify_static_core_entry_if_eligible(init_ns: &str, init_def: &str) -> Result<bool, CalcitErr> {
+  let Ok(mut typed_program) = lower_and_prune_entry_program(init_ns, init_def) else {
+    return Ok(false);
+  };
+  let audit = audit_static_core_ir(&typed_program);
+  if !audit.is_clean_static_core()
+    || program_has_dynamic_type_defs(&typed_program)
+    || program_has_unresolved_type_slot(&typed_program)
+    || program_has_open_family_type(&typed_program)
+  {
+    return Ok(false);
+  }
+  let _ = optimize_typed_program(&mut typed_program);
+  let (_lint_report, lint_errors) = lint_typed_program(&typed_program);
+  if !lint_errors.is_empty() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "Core Lint rejected `{init_ns}/{init_def}` with {} error(s):\n  - {}",
+        lint_errors.len(),
+        format_core_lint_errors(&lint_errors)
+      ),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      &CallStackList::default(),
+      None,
+    ));
+  }
+  Ok(true)
+}
+
+/// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
+/// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
+pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
+  let mut typed_program = lower_and_prune_entry_program(init_ns, init_def)?;
 
   // Audit Static Core IR before optimization so dead-branch elimination cannot
   // silently hide Dynamic leakage, Opaque nodes, or JsHostBoundary constructs.

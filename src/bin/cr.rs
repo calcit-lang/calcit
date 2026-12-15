@@ -598,6 +598,12 @@ fn run_cli() -> Result<(), String> {
       analysis_cache::load_snapshot_for_incremental_analysis(&cli_args.input, cli_args.entry.as_deref())?;
     input_cache.ensure_complete()?;
     apply_strict_feature_policy_defaults(&mut snapshot)?;
+    let selected_entry = snapshot.active_entry()?.clone();
+    let is_js_entry = selected_entry.mode == snapshot::SnapshotRunMode::Js
+      || matches!(
+        selected_entry.target,
+        Some(snapshot::SnapshotTarget::Browser | snapshot::SnapshotTarget::Node)
+      );
     let entries = analysis_program_entries(&snapshot, cli_args.init_fn.as_deref(), cli_args.reload_fn.as_deref())?;
     reject_legacy_quoted_declarations(&snapshot, &project_namespaces)?;
     // The cold check reports the same snapshot-level diagnostics as a plain
@@ -613,7 +619,12 @@ fn run_cli() -> Result<(), String> {
         &CallStackList::default(),
       )
       .map_err(|failure| failure.msg)?;
-      run_check_only(&entries)
+      if is_js_entry {
+        configure_js_namespace_sources_for_incremental_check(&snapshot, &project_namespaces, &cli_args.input, &selected_entry.modules)?;
+        run_js_check_only_if_eligible(&entries)
+      } else {
+        run_check_only(&entries)
+      }
     })?;
     if stats.preprocessing_cached {
       // A warm cache skips compiling, but the snapshot-level diagnostics
@@ -1030,6 +1041,7 @@ fn run_cli() -> Result<(), String> {
   apply_strict_feature_policy_defaults(&mut snapshot)?;
   let selected_entry = snapshot.active_entry()?.clone();
   let configured_run_mode = selected_entry.mode;
+  let selected_entry_target = selected_entry.target;
   let watch_js = should_emit_js(&cli_args.subcommand, configured_run_mode)
     && match &cli_args.subcommand {
       Some(CalcitCommand::EmitJs(options)) => options.watch,
@@ -1144,8 +1156,15 @@ fn run_cli() -> Result<(), String> {
       )
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
       run_js_check_only(&entries).inspect(|_| print_open_family_summary())
-    } else if calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+    } else if cli_args.static_core || calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
       run_strict_typed_ir_check_only(&entries).inspect(|_| print_open_family_summary())
+    } else if use_configured_js_mode
+      || matches!(
+        selected_entry_target,
+        Some(snapshot::SnapshotTarget::Browser | snapshot::SnapshotTarget::Node)
+      )
+    {
+      run_js_check_only_if_eligible(&entries).inspect(|_| print_open_family_summary())
     } else {
       // Only the plain check-only report carries the open-type summary.
       run_check_only(&entries).inspect(|_| print_open_family_summary())
@@ -2212,13 +2231,28 @@ fn ensure_host_running(operation: &str) -> Result<(), String> {
   }
 }
 
-/// Check-only mode: preprocess init_fn and reload_fn to validate code without execution
+/// Check-only mode: preprocess init_fn and reload_fn to validate code without execution,
+/// and run Typed Core IR + Core Lint verification when the entry closure is Static-Core-eligible.
 fn run_check_only(entries: &ProgramEntries) -> Result<(), String> {
   run_check_only_with_output(entries, true)
 }
 
 fn run_check_only_with_output(entries: &ProgramEntries, emit_output: bool) -> Result<(), String> {
-  check_entries(entries, emit_output, true)
+  let started_time = check_entries_before_banner(entries, emit_output, true)?;
+  verify_static_core_entries_if_eligible(entries)?;
+  if emit_output {
+    print_check_passed_banner(started_time);
+  }
+  Ok(())
+}
+
+fn verify_static_core_entries_if_eligible(entries: &ProgramEntries) -> Result<(), String> {
+  calcit::typed_ir_eval::verify_static_core_entry_if_eligible(&entries.init_ns, &entries.init_def).map_err(|err| err.headline())?;
+  if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
+    calcit::typed_ir_eval::verify_static_core_entry_if_eligible(&entries.reload_ns, &entries.reload_def)
+      .map_err(|err| err.headline())?;
+  }
+  Ok(())
 }
 
 /// Eval snippets and the public-definition preflight keep ordinary checking;
@@ -2621,6 +2655,128 @@ fn run_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
   validate_typed_js_check_only(entries)?;
   print_check_passed_banner(started_time);
   Ok(())
+}
+
+/// Install JS FFI namespace-source owners for `--check-only --incremental` cold runs so
+/// `:js {:file ...}` bindings resolve relative to their project or dependency root even when
+/// invoked outside that directory.
+fn configure_js_namespace_sources_for_incremental_check(
+  snapshot: &snapshot::Snapshot,
+  project_namespaces: &HashSet<String>,
+  snapshot_file: &str,
+  module_paths: &[String],
+) -> Result<(), String> {
+  let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
+  let module_folder = calcit::project_module_folder(base_dir);
+  let mut js_namespace_sources: HashMap<String, calcit::JsNamespaceSource> = HashMap::new();
+  for module_path in module_paths {
+    let loaded = calcit::load_module_with_sources(module_path, base_dir, &module_folder)?;
+    for (namespace, source) in loaded.namespace_sources {
+      if let Some(previous) = js_namespace_sources.insert(namespace.clone(), source.clone())
+        && previous != source
+      {
+        return Err(format!(
+          "namespace `{namespace}` has conflicting JS FFI source owners: {previous:?} and {source:?}"
+        ));
+      }
+    }
+  }
+  for namespace in project_namespaces {
+    if !snapshot.files.get(namespace).is_some_and(|file| {
+      file.defs.values().any(|entry| {
+        entry
+          .ffi
+          .as_ref()
+          .is_some_and(|ffi| calcit::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
+      })
+    }) {
+      continue;
+    }
+    js_namespace_sources.insert(
+      namespace.clone(),
+      calcit::JsNamespaceSource {
+        module: snapshot.package.clone(),
+        version: calcit::module_manifest_version(base_dir)?.unwrap_or_else(|| snapshot.version.clone()),
+        root: if base_dir.as_os_str().is_empty() {
+          PathBuf::from(".")
+        } else {
+          base_dir.to_path_buf()
+        },
+      },
+    );
+  }
+  codegen::emit_js::configure_js_namespace_sources(js_namespace_sources)
+}
+
+/// Target-aware `--check-only` for JS-configured entries (`:mode :js` or `:target :browser`/`:node`):
+/// runs Typed Core JS + Core Lint verification whenever the reachable closure is free of
+/// intentional open/dynamic constructs, catching CoreLint and JS codegen errors directly in
+/// `--check-only` without breaking legacy open-dynamic snapshots.
+fn run_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<(), String> {
+  let started_time = check_entries_before_banner(entries, true, true)?;
+  validate_typed_js_check_only_if_eligible(entries)?;
+  print_check_passed_banner(started_time);
+  Ok(())
+}
+
+fn validate_typed_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<(), String> {
+  let Ok(compiled) = program::clone_reachable_compiled_program_snapshot() else {
+    return Ok(());
+  };
+  let Ok(typed_program) = calcit::typed_ir::lower_compiled_program(&compiled, None) else {
+    return Ok(());
+  };
+  let mut entry_roots: Vec<(&str, &str)> = vec![(&entries.init_ns, &entries.init_def)];
+  if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
+    entry_roots.push((&entries.reload_ns, &entries.reload_def));
+  }
+  let reachable = calcit::typed_ir::collect_reachable_typed_defs(&typed_program, &entry_roots);
+  if reachable.is_empty() {
+    return Ok(());
+  }
+  let mut reachable_modules = BTreeMap::new();
+  for (ns, module) in &typed_program.modules {
+    let mut kept = BTreeMap::new();
+    for (def_name, def) in &module.defs {
+      if reachable.contains(&(ns.clone(), def_name.clone())) {
+        kept.insert(def_name.clone(), def.clone());
+      }
+    }
+    if !kept.is_empty() {
+      reachable_modules.insert(
+        ns.clone(),
+        calcit::typed_ir::TypedModule {
+          namespace: ns.clone(),
+          defs: kept,
+        },
+      );
+    }
+  }
+  let reachable_program = calcit::typed_ir::TypedProgram {
+    modules: reachable_modules,
+    external_schemas: typed_program.external_schemas.clone(),
+  };
+  let js_audit = calcit::typed_ir::audit_typed_js_target_ir(&reachable_program);
+  if !js_audit.is_clean_static_core()
+    || calcit::typed_ir_eval::program_has_dynamic_type_defs(&reachable_program)
+    || calcit::typed_ir_eval::program_has_unresolved_type_slot(&reachable_program)
+    || calcit::typed_ir_eval::program_has_open_family_type(&reachable_program)
+  {
+    return Ok(());
+  }
+  let emit_options = codegen::typed_ir_codegen::TypedJsEmitOptions {
+    reload_fn: Some(entries.reload_fn.to_string()),
+    ..codegen::typed_ir_codegen::TypedJsEmitOptions::default()
+  };
+  codegen::typed_ir_codegen::check_typed_js_emission(&typed_program, &entries.init_ns, &entries.init_def, &emit_options).map_err(
+    |errors| {
+      format!(
+        "JavaScript target check failed ({} error(s)):\n  - {}",
+        errors.len(),
+        errors.join("\n  - ")
+      )
+    },
+  )
 }
 
 fn check_entries_before_banner(entries: &ProgramEntries, emit_output: bool, prove: bool) -> Result<Instant, String> {

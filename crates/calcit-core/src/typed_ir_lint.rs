@@ -2325,7 +2325,25 @@ impl<'a> CoreLintEnv<'a> {
     }
 
     if f1.generics.is_empty() && !f2.generics.is_empty() {
-      return false;
+      // `A <: ∀T. B` iff `A <: B[T := #skolem]` for fresh skolem variables not free in `A`.
+      // Allocate globally unique skolem IDs so nested higher-rank comparisons never collide.
+      static NEXT_SKOLEM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+      let mut sub2 = HashMap::new();
+      for g2 in f2.generics.iter() {
+        let skolem_id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#skolem_{skolem_id}"))));
+        let b2 = canonical_type_var_name(g2);
+        sub2.insert(g2.clone(), skolem.clone());
+        sub2.insert(Arc::from(b2), skolem.clone());
+        sub2.insert(Arc::from(format!("'{b2}")), skolem);
+      }
+      let mut r2 = f2.clone();
+      r2.generics = Arc::new(vec![]);
+      r2.where_bounds = Arc::new(vec![]);
+      r2.arg_types = f2.arg_types.iter().map(|a| a.substitute_type_vars(&sub2)).collect();
+      r2.rest_type = f2.rest_type.as_ref().map(|r| r.substitute_type_vars(&sub2));
+      r2.return_type = f2.return_type.substitute_type_vars(&sub2);
+      return self.fn_is_subtype(f1, &r2, current_ns, assumed_unions);
     }
 
     // Arity follows the callable's runtime arity, so a function with optional trailing
@@ -2803,37 +2821,16 @@ fn type_ref_names_match(a: &str, b: &str) -> bool {
 }
 
 fn builtin_trait_names_for_struct() -> &'static [&'static str] {
-  &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"]
+  CalcitTypeAnnotation::BUILTIN_STRUCT_TRAIT_NAMES
 }
 
 fn builtin_trait_names_for_enum() -> &'static [&'static str] {
-  &[
-    "Debug",
-    "Eq",
-    "Hash",
-    "Countable",
-    "Contains",
-    "ContainsIndex",
-    "Sequence",
-    "Lookup",
-  ]
+  CalcitTypeAnnotation::BUILTIN_ENUM_TRAIT_NAMES
 }
 
 fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str] {
   match ty {
-    CalcitTypeAnnotation::List(_) => &[
-      "Debug",
-      "Eq",
-      "Hash",
-      "Add",
-      "Len",
-      "Mappable",
-      "Countable",
-      "Sliceable",
-      "Emptyable",
-      "Sequence",
-      "Lookup",
-    ],
+    CalcitTypeAnnotation::List(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-list-impls"),
     CalcitTypeAnnotation::Tuple(slots) => {
       if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() {
         &["Debug", "Eq", "Hash", "Countable", "Len", "Mappable", "Sequence", "Lookup"]
@@ -2841,32 +2838,23 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
         &["Debug", "Eq", "Hash", "Countable", "Len"]
       }
     }
-    CalcitTypeAnnotation::Map(_, _) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
-    CalcitTypeAnnotation::Set(_) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
-    CalcitTypeAnnotation::String => &[
-      "Debug",
-      "Eq",
-      "Hash",
-      "Add",
-      "Len",
-      "Countable",
-      "Compare",
-      "Sliceable",
-      "ToString",
-      "Emptyable",
-      "Sequence",
-      "Lookup",
-    ],
+    CalcitTypeAnnotation::Map(_, _) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-map-impls"),
+    CalcitTypeAnnotation::Set(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-set-impls"),
+    CalcitTypeAnnotation::String => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-string-impls"),
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => {
-      &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"]
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-number-impls")
     }
     CalcitTypeAnnotation::Bool | CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Symbol => {
-      &["Debug", "Eq", "Hash", "Compare", "ToString"]
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-text-scalar-impls")
     }
-    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil => &["Debug", "Eq", "Hash", "Compare"],
-    CalcitTypeAnnotation::Buffer => &["Debug", "Eq", "Hash", "Len", "Countable"],
+    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil => {
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-scalar-impls")
+    }
+    CalcitTypeAnnotation::Buffer => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-buffer-impls"),
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => &["Debug", "Eq", "Hash"],
-    CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => &["Debug"],
+    CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => {
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-ref-impls")
+    }
     CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::Trait(_) => {
       &["Debug", "Eq", "Hash", "Compare"]
     }
@@ -3271,12 +3259,25 @@ fn verify_def(
     TypedDefKind::ImplDef(impl_def) => {
       for (method_tag, method_expr) in &impl_def.methods {
         let method_owner = format!("{owner}.{}", method_tag.ref_str());
+        let mut type_var_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
+        if let Some(origin_trait) = &impl_def.origin
+          && let Some(trait_method_ty) = lookup_trait_method_type(origin_trait, method_tag.ref_str())
+          && let Some(trait_fn) = env.resolve_to_fn(&trait_method_ty, ns)
+        {
+          for wb in trait_fn.where_bounds.iter() {
+            let canon = canonical_type_var_name(&wb.name);
+            type_var_bounds
+              .entry(Arc::from(canon))
+              .or_default()
+              .extend(wb.traits.iter().cloned());
+          }
+        }
         let ctx = FnVerifyCtx {
           env,
           ns,
           owner: &method_owner,
           recur_target: None,
-          type_var_bounds: HashMap::new(),
+          type_var_bounds,
           js_target_mode,
           allow_decode_dyn: false,
         };
