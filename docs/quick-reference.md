@@ -37,11 +37,14 @@ calcit --emit-path dist/js --entry browser calcit.cirru js
 calcit wasi calcit.cirru --emit-path target/cli
 calcit wasi calcit.cirru --entry http --world http --emit-path target/http
 
-# 代码查询、结构化编辑与内置文档
+# 代码查询、结构化编辑与离线内嵌文档（随 calcit 二进制同版本内嵌）
 calcit query defs app.main
 calcit query type app.main/main!
 calcit tree show app.main/main!
+calcit docs scopes
+calcit docs list
 calcit docs search "Option"
+calcit docs read core-language.md
 calcit docs format-md docs/core-language.md
 calcit docs check-md docs/core-language.md
 ```
@@ -74,9 +77,9 @@ let
 
 | 分类 | 典型写法 | 说明 |
 | --- | --- | --- |
-| **基础与宽度标量** | `Bool`、`Number`、`Int32`、`UInt16`、`Float64`、`String`、`Tag`、`Buffer`、`Unit` | 精确宽度类型通过 `number->uint16` 等受检函数构造 |
-| **名义与复合类型** | `User`、`Option String`、`Result Data Err`、`List T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote` |
-| **函数、泛型与约束** | `Fn (List T) (Fn T (-> U)) (-> (List U)) (:generics T U) (:where (T ToString))` | 支持泛型类型变量与静态 Trait 约束 |
+| **基础与宽度标量** | `Bool`、`Number`、`Int32`、`UInt16`、`Float64`、`String`、`Tag`、`Buffer`、`Unit` | 精确宽度类型通过 `number->uint16` 等受检函数构造；用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_TYPE_FORBIDDEN`）与普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`） |
+| **名义与复合类型** | `User`、`Option String`、`Result Data Err`、`List T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote`；禁止裸 `::` / 动态 `%{}` / `?{}`（`E_LEGACY_DYNAMIC_STYLE`） |
+| **函数、泛型与约束** | `Fn (List T) (Fn T (-> U)) (-> (List U)) (:generics T U) (:where (T ToString))` | 支持泛型类型变量与静态 Trait 约束；用户侧变长 `& args`（`W_DEPRECATED_USER_VARIADIC`）已弃用，优先 `List<T>` 或尾部 `Option<T>` |
 | **异构接口与擦除** | `(Dyn ToString)`、`Any` | `dyn:box` 装箱对象安全 Trait；`any:box` / `any:downcast` 擦除还原封闭单态值 |
 | **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放边界；`(:open :cache)` 已于 `0.63.0` 移除 |
 
@@ -122,7 +125,7 @@ let
 | 容器 | 构造 | 读取与判定 | 纯函数更新 / 转换 |
 | --- | --- | --- | --- |
 | **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`.fold`、`zip-with` |
-| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`get-in m path`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`pairs-map`、`keys` |
+| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.64.0` 弃用） |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
 | **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
 | **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`（Native/JS 允许闭包/`Any`/`(Dyn Trait)`；WASM/WASI 与 `--static-core` 要求无环 `RefSafe`） |
@@ -167,5 +170,5 @@ let
 | 目标边界 | 关键声明与原语 | 详细章节 |
 | --- | --- | --- |
 | **JS 宿主互操作** | `defexternal`、`js-cast` / `try-js-cast`、`try-js`、`JsObject`、`JsNullish<T>`、`js-await`、`:ffi :js`（`:refer` 精确匹配 JS 导出名） | [JS Interop](features/js-interop.md) · [双端指南](targets-js-wasi.md) |
-| **WASI HTTP / WIT 组件** | `defwasm-import`、`defwasm-export`、`HttpRequest`/`HttpResponse`、`ReadableByteStream` | [WASI HTTP](installation/wasi-http.md) · [WASM 支持](installation/wasm-support.md) |
+| **WASI HTTP / WIT 组件** | `defwasm-import`、`defwasm-export`、WIT `resource` 句柄（`own<T>`/`borrow<T>`）、`HttpRequest`/`HttpResponse`、`ReadableByteStream` | [WASI HTTP](installation/wasi-http.md) · [WASM Component 边界](installation/wasm-component-boundary.md) |
 | **Native Rust C ABI** | `&call-dylib-edn`、`&call-dylib-edn-fn`、`ffi:task`、`ffi:response` | [Rust FFI 绑定](installation/ffi-bindings.md) |

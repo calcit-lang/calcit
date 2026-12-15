@@ -15,7 +15,7 @@ aliases:
 
 Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用名义枚举 `Result<T, E>`（或 `Option<T>`）表达并在类型中传递，不可恢复的程序缺陷与契约违反使用 `raise` / `unreachable!` / `todo!` / `assert` 立即终止（在 WASM/WASI 中 trap）**。
 
-在 WASI server 与 WASM 目标上，业务代码中的 `try` 异常处理已经退役，编译期会以 `E_WASM_UNSUPPORTED_TRY` 明确拒绝；`try` 仅保留给 native 与 JavaScript 目标上的宿主兼容边界或测试断言辅助（如 `calcit.test/throws?`）。
+在 WASI server 与 WASM 目标以及 `--static-core` 模式下，业务代码中的 `try` 异常处理已经退役，编译期分别以 `E_WASM_UNSUPPORTED_TRY` / `E_STATIC_CORE_BOUNDARY` 明确拒绝；自 `0.64.0` 起，默认模式（非 `calcit.core`、`calcit.test` 与 definition `:tests` 表达式）中遇到 `try` 也会输出非阻断迁移提示 `W_DEPRECATED_TRY`，引导按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
 
 ## 速览
 
@@ -129,7 +129,7 @@ core 中与服务端和边界解码相关的 API 已直接提供 `Result` / `Opt
 | 受检 Struct 边界解包 / 更新 | `try-struct->map`、`try-struct-assoc` | `Option (Map Tag Dynamic)` / `Result S String` |
 | JS 宿主异常捕获（`:features :js-ffi`） | `try-js` | `Result T String` |
 | Cirru 源码 / 列表解析（native / JS） | `try-parse-cirru`、`try-parse-cirru-list` | `Result<..., String>` |
-| 深层容器路径读取 | `get-in value path` | `Result Dynamic PathError` |
+| 深层容器路径读取（已于 `0.64.0` 弃用，优先 `defstruct` / `.get` + `match`） | `get-in value path` | `Result Dynamic PathError`（`W_DEPRECATED_CORE_CALL`） |
 | 集合索引 / 环境变量 | `get`、`first`、`last`、`nth`、`get-env` | `Option T` |
 | 文件与目录读取 | `FsPath .read-text`、`.read-dir`、`.write-text!`、`read-stdin-text` | `Result<..., String>` |
 
@@ -161,9 +161,10 @@ defn shape-area (shape)
 
 ## `try` 在 WASI/WASM 的退役边界与兼容规则
 
-- **WASI server / WASM 退役**：`try` 在 `calcit wasm` 与 `calcit wasi` 中已退役，编译可达的 `try` 表达式会立即失败并报告 `E_WASM_UNSUPPORTED_TRY`，提示将可恢复分支改写为 `Result :ok` / `Result :err` 与 `match`，并将真正不可恢复的不变量失败保留给 `raise` trap。
+- **WASI server / WASM 与 `--static-core` 退役**：`try` 在 `calcit wasm`、`calcit wasi` 与 `--static-core` 中已退役，编译可达的 `try` 表达式会立即失败并报告 `E_WASM_UNSUPPORTED_TRY` 或 `E_STATIC_CORE_BOUNDARY`，提示将可恢复分支改写为 `Result :ok` / `Result :err` + `let?` / `match`，并将真正不可恢复的不变量失败保留给 `raise` trap（测试侧用 `:expect-trap` 验证）。
+- **默认模式迁移提示（`W_DEPRECATED_TRY`）**：自 `0.64.0` 起，在普通用户命名空间（`calcit.core`、`calcit.test` 及 definition `:tests` 之外）书写 `try` 会输出非阻断提示 `W_DEPRECATED_TRY`：业务可恢复错误改用 `Result<T, E>` + `let?` / `match`，JS 宿主异常改用 `try-js`（配合 `:features :js-ffi`），预期运行时 trap 测试改用 definition `:tests` 的 `:expect-trap`。
 - **核心库零隐藏 `try`**：`calcit.core` 自身已移除 `try`（包括 `try-parse-*` 与 `try-read-dir` / `.walk-dir`）。这消除了这些函数对异常捕获的隐式依赖；动态 Cirru 解析和递归目录读取仍受 WASM/WASI 能力限制。WASI 的 `try-read-dir` 支持非递归读取，递归请求返回含 `E_WASM_CAPABILITY` 的 `Result :err`；直接使用 `.walk-dir` 在编译时报告此限制。`calcit.test/throws?` 与 `is-throws` 保留为 native/JS 的断言异常捕获辅助。
-- **native / JS 宿主兼容边界**：在 native 与生成 JavaScript 中，`try body handler` 仍可作为调用遗留会 `raise` 的第三方/宿主 API 时的最外层转换边界，把捕获的错误归一化为 `String` 后立刻转为 `Result :err`：
+- **native / JS 宿主兼容边界**：在 native 与生成 JavaScript 中，`try body handler` 暂留为调用遗留会 `raise` 的第三方/宿主 API 时的最外层过渡边界（触发 `W_DEPRECATED_TRY`），把捕获的错误归一化为 `String` 后立刻转为 `Result :err`：
 
 ```cirru
 let

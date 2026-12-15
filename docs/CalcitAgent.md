@@ -309,17 +309,14 @@ CLI 入口按任务收敛：entry 语义验证使用 `--check-only`，只读事�
 ### 项目升级入口
 
 升级 Calcit 项目只按一份顺序执行：升级手册的“当前升级闭环”。本节随 CLI 内嵌，可用 `calcit docs agents 项目升级入口` 读取；
-完整步骤在 guidebook 中：
+完整步骤直接从内嵌文档读取：
 
 ```bash
 calcit --version
-git -C ~/.config/calcit/calcit describe --tags
 calcit docs read upgrade.md '当前升级闭环'
 ```
 
-`docs read` 读取的是 `~/.config/calcit/docs` 指向的独立 checkout，安装新 CLI 不会更新它。先让该 checkout 位于与
-目标 `calcit --version` 相同的 release tag（例如 `git -C ~/.config/calcit/calcit checkout <version>`），再把其中的命令当作
-当前合同；版本不一致或没有 guidebook 时，阅读对应 release tag 下的 `docs/run/upgrade.md`，API 事实以 `query def/type` 为准。
+自 `0.64.0` 起，`calcit docs list` / `search` / `read` / `sections` / `scopes` 直接读取编译进 `calcit` 二进制的同版本内嵌 `docs/**/*.md` 语料，无需联网或额外同步 `~/.config/calcit/docs` checkout；同路径下内嵌文档优先于过时的本地克隆，而 `~/.config/calcit/docs` 中的额外自定义页与项目模块文档（`--module <name>`）仍会保留。API 事实继续以 `query def/type` 为准。
 
 该顺序把每个动作归为三类，Agent 按类别决定能否自行执行：
 
@@ -536,11 +533,11 @@ defstruct Profile (:name String) (:bio (quote (Option String)))
 Profile :name |Ada
 ```
 
-构造 Struct 的字面量（直接构造器、`%{}`、按期望类型改写成 Struct 的 `{}` / `?{}`）里，给 `Option<T>` 字段的值类型已知是 `T` 时会自动包成 `Option :some value`，所以 `Profile :name |Ada :bio |hi` 与 `Profile :name |Ada :bio (Option :some |hi)` 等价。只有构造处这样做：`assoc`、函数参数和返回值不会把 `T` 隐式变成 `Option<T>`。
+构造 Struct 的字面量（直接构造器、已知具名 Struct 的 `%{}`、按期望类型改写成 Struct 的 `{}`）里，给 `Option<T>` 字段的值类型已知是 `T` 时会自动包成 `Option :some value`，所以 `Profile :name |Ada :bio |hi` 与 `Profile :name |Ada :bio (Option :some |hi)` 等价。只有构造处这样做：`assoc`、函数参数和返回值不会把 `T` 隐式变成 `Option<T>`。
 
 `Some x` / `None` 是 `Option :some x` / `Option :none` 的简写，类型推断相同；新代码优先写短形式，`calcit edit format` 会把长写法改写成短写法。`match` 分支仍写 `(:some x)` / `(:none)`。
 
-这项语法糖只处理**结尾连续的** `Option` 参数：位于必填参数之前的 `Option` 仍然必须显式传 `(Option :none)` 或 `(Option :some value)`，带 rest 参数的函数也不会自动补值。`?` 参数只用于兼容已有的非类型化 API，其缺省值是 `nil`；默认严格诊断会以 `E_LEGACY_OPTIONAL_PARAM` 拒绝它。`%{}?` 及其底层写法 `&%{}?` 已退役，会触发 `E_PARTIAL_STRUCT_NIL_FILL`；修改旧接口时应迁移到 `Option` 和完整 `%{}` 构造。在 FFI 或非类型化边界之外，缺失值使用 `Option`，失败使用 `Result`，无有效返回值使用 `Unit`。`Nil` 与 `Unit` 是不同类型：声明返回 `Unit` 的函数应返回 `&unit` 或以 Unit effect 结束；默认严格诊断以 `E_NIL_FOR_UNIT` 拒绝返回位置的 `nil` / `;nil`。
+这项语法糖只处理**结尾连续的** `Option` 参数：位于必填参数之前的 `Option` 仍然必须显式传 `(Option :none)` 或 `(Option :some value)`，带 rest 参数的函数也不会自动补值。`?` 参数只用于兼容已有的非类型化 API，其缺省值是 `nil`；默认严格诊断会以 `E_LEGACY_OPTIONAL_PARAM` 拒绝它。`%{}?` 及其底层写法 `&%{}?` 已退役，会触发 `E_PARTIAL_STRUCT_NIL_FILL`；修改旧接口时应迁移到 `Option` 和直接构造器 `Struct :field value`。自 `0.64.0` 起，用户命名空间中禁止 `Nil` / `:nil` 类型注解（`E_NIL_TYPE_FORBIDDEN`）、普通表达式中的裸 `nil` 字面量（`E_NIL_LITERAL_FORBIDDEN`，仅在 `:features :js-ffi`、`(:open :host)`、`(:open :reflect)` 与 `quote nil` 中保留）及普通代码中的 `nil->option`（`E_LEGACY_NIL_USAGE`，仅在 `:js-ffi` / `(:open :host|:decode|:reflect)` 中保留）。缺失值统一使用 `Option<T>`（`Some` / `None`），失败使用 `Result<T, E>`，无有效返回值使用 `Unit`（`&unit`），JS 可空边界使用 `JsNullish<T>` 与 `js-nullish->option`。`Nil` 与 `Unit` 是不同类型：声明返回 `Unit` 的函数应返回 `&unit` 或以 Unit effect 结束；默认严格诊断以 `E_NIL_FOR_UNIT` 拒绝返回位置的 `nil` / `;nil`。
 
 函数作为回调时，也必须接受回调契约承诺的全部参数数量和类型。内置函数的可选参数沿用其运行时范围，例如 `trim` 可接受一或两个 String，所以可以直接用于 `map strings trim`；这不会把第二个 String 改成可空类型。`format-cirru-edn` 的可选 Bool 同理。需要精确范围时查询 `calcit query def calcit.core/trim` 的 Runtime Proc arity；不能仅由参数类型列表推断哪些内置参数可省略。
 
@@ -593,7 +590,7 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 - **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.read-text` / `.read-dir` / `.walk-dir` / `.write-text!` 返回 `Result<..., String>`（native/JS 支持；WASI command 支持 preopen 读写与 `.read-dir`，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`（WASI 0.3 command 暂不支持时钟）。
 - **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（native/JS 已验证，WASM 缺少运行时 intern，禁止用于 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
 - **集合与成员操作**：List 追加用 `.append`、拼接用 `.concat`、累加用 `.fold`、分隔用 `.intersperse`；Map 更新用 `.assoc`/`.dissoc`、去重值用 `.distinct-values`；Set 更新用 `.include`/`.exclude`；成员查询按接收者区分 List/String/Enum `.contains-index?`、Map `.contains-key?`/`.contains-value?`、List/Set/String `.includes?`、Struct `.contains-field? :field`。
-- **封闭解析、Struct 边界与 0.62/0.63 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`），已知形状用 `try-parse-cirru-edn-as` / `try-decode-map-as`（`json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除）；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`hint-fn` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。
+- **封闭解析、Struct 边界与 0.62–0.64 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`），已知形状用 `try-parse-cirru-edn-as` / `try-decode-map-as`（`json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除）；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`hint-fn` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。自 `0.64.0` 起：用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_TYPE_FORBIDDEN`）、普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`）、普通 `nil->option`（`E_LEGACY_NIL_USAGE`）以及裸 `::` / 动态 `%{}` / `?{}`（`E_LEGACY_DYNAMIC_STYLE`）；`foldr-shortcut` 回调收敛为 `ControlFlow<U>`；`assoc-in`/`update-in`/`get-in`/`dissoc-in`/`pairs-map`（`W_DEPRECATED_CORE_CALL`）、用户侧变长参数 `& args`（`W_DEPRECATED_USER_VARIADIC`，改用 `List<T>` 或尾部 `Option<T>`）、动态 `apply`（`W_DEPRECATED_DYNAMIC_APPLY`）及默认模式遗留 `try`（`W_DEPRECATED_TRY`）均已弃用。
 
 以下正反例可以直接由 `docs check-md` 执行：
 
@@ -611,7 +608,7 @@ let
   assert= true $ (parse-float |bad).err?
 ```
 
-`get-in` 返回 `Result<T, PathError>`：路径缺失或遍历到 nil 为 `PathError :missing`，中间值形状错误为 `PathError :shape message`。开放输入的 payload 通常仍是 Dynamic；完整类型的嵌套 Map 配合非空字面量路径时，可以保留叶子类型并编译为类型化访问链。不要再用 `:some` / `:none` 匹配查询结果，也不要用统一默认值吞掉原本需要报错的形状错误。该合同已包含在 `0.31.0-alpha.1`，`0.30.1` 维护线不变；见[路径查询迁移](run/upgrade.md#get-in-result)。
+`get-in` / `assoc-in` / `update-in` / `dissoc-in` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）：新代码固定字段数据优先使用名义 `defstruct` + `(:field value)` / `.with`，嵌套 `Map` 优先使用显式 `.get` / `match` 链与 `.assoc` / `.dissoc`。维护既有代码时，需注意 `get-in` 返回 `Result<T, PathError>`（路径缺失为 `PathError :missing`，中间值形状错误为 `PathError :shape message`），不要按旧 `:some`/`:none` 匹配；见[升级手册](run/upgrade.md)。
 
 `update-in` 的 updater 仍接收 `Option<Leaf>`，不随查询结果改成 Result；字面量空路径保留整个接收者的类型，回调输出可不同型。动态路径、动态接收者和混合容器仍走开放边界，回调接收 `Option<Dynamic>`，具体使用 payload 前必须 decode/narrow，不能用回调返回类型证明输入。接收者、路径段和 updater 仍按源码顺序各求值一次。路径进入 Struct 时使用类型化的 `(:field value)` 或 `value.:field`，字段可缺失时声明 `Option<T>`。已证明的 Number 叶子可以如下处理缺失：
 
@@ -713,8 +710,7 @@ JavaScript 生成使用已有的 `--emit-path`，允许目标目录的父层尚�
 `inline` 来源会显示独立的 JavaScript 代码块；`file` 来源只显示元数据与相对源文件路径。
 查询不执行 JS，schema 也不是对 JS 实现的类型证明。文件实现应编辑所属模块根目录下的
 相对 `.js`/`.mjs` 文件，并显式重新构建；不要改生成的 `.mjs` 或依赖 snippet 相对 import。
-完整声明、`:modules`、发布和排错流程见 `calcit docs read js-interop.md --full`。该命令读取本机配置的
-Calcit 文档目录；若读不到新章节，先更新文档 checkout，不要把旧文档或旧版 CLI 输出当作当前功能证据。
+完整声明、`:modules`、发布和排错流程见 `calcit docs read js-interop.md --full`。自 `0.64.0` 起该命令离线直读编译进当前 CLI 二进制的同版本内嵌文档（无需同步外部文档 checkout）；如本机 CLI 版本落后，应升级 CLI 而非把旧版输出当作当前功能证据。
 
 需要集中审阅可收窄的 schema 与数据形状时，使用
 `calcit calcit.cirru analyze weak-types --schema-evidence --format edn`。它复用 `synthesize-schema-v1` 的编译器与
@@ -724,7 +720,7 @@ Option/Result、默认值或 FFI trust。`--summary-only` 仅用于看候选数�
 
 小步连续检查可在 `--check-only` 与 `analyze weak-types`（含 `--only coverage`、`--only dynamic-method`）加上 `--incremental`，复用 `.calcit/` 中未变化的入口闭环缓存；缓存仅保留诊断/成功标记，不能替代最终无缓存全量门禁，内部缓存字段与失效条件见 [静态分析指南](features/static-analysis.md)。
 
-`:: :tag ...` 是匿名 Enum 字面量；当已有 Enum 定义在头部时，直接使用 `Enum :tag ...`，类型分析会检查变体和 payload，并在预处理阶段降为命名构造。只有需要显式携带运行时 enum prototype、跨模块动态构造或兼容旧代码时才使用 `%:: Enum :tag ...`。不要为了绕过类型检查而主动选择 `%::`。
+自 `0.64.0` 起，用户命名空间禁止直接写裸 `:: :tag ...`、动态 `%{}` 与 `?{}`（报 `E_LEGACY_DYNAMIC_STYLE`）；具名 Enum 构造统一使用顶层 `defenum` 直接构造器 `Enum :tag ...`（如 `Some x`、`Result :ok v`、`ControlFlow :break acc`），类型分析会检查变体和 payload 并在预处理阶段降为命名构造。只有需要显式携带运行时 enum prototype、跨模块动态构造或兼容旧代码时才使用 `%:: Enum :tag ...`。不要为了绕过类型检查而主动选择 `%::`。
 
 | 现象                   | 恢复动作                                                                 |
 | ---------------------- | ------------------------------------------------------------------------ |

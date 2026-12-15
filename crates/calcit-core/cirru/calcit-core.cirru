@@ -125,7 +125,7 @@
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ &= (assert-type :k Dynamic) (assert-type :k Dynamic)
-            quote $ &= (:: :entry 1) (:: :entry 1)
+            quote $ assert= true $ &= (Some 1) (Some 1)
           :schema $ quote $ Fn A B (-> Bool) (:generics A B)
           :tags $ #{} :builtin
           :tests $ []
@@ -5462,10 +5462,13 @@
           :examples $ []
           :schema $ quote Trait
         'ControlFlow $ %{} 'CodeEntry
-          :doc "|Step result returned by fold-while reducers: :continue carries the next accumulator, :break stops the fold and returns its value."
+          :doc "|Step result returned by fold-while and foldr-shortcut reducers: :continue carries the next accumulator, :break stops the fold and returns its value."
           :code $ quote $ def ControlFlow
             defenum ControlFlow (:generics A) (:continue A) (:break A)
-          :examples $ []
+          :examples $ [] $ quote
+            assert= 3 $ fold-while ([] 1 2 3) 0 $ fn (acc x)
+              if (>= acc 3) (ControlFlow :break acc)
+                ControlFlow :continue $ + acc x
           :schema $ quote EnumDef
           :tags $ #{} :data
         'Countable $ %{} 'CodeEntry (:doc "|Core trait: Countable")
@@ -10151,9 +10154,8 @@
           :code $ quote $ defn enum-def? (x)
             &= (&type-of x) :enum-def
           :examples $ []
-            quote $ assert= true $ enum-def?
-              defenum Result (:ok) (:err String)
-            quote $ assert= false $ enum-def? (:: :ok 1)
+            quote $ assert= true $ enum-def? Option
+            quote $ assert= false $ enum-def? (Result :ok 1)
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard EnumDef)
           :tags $ #{} :dynamic
         'enum-definition $ %{} 'CodeEntry (:doc "|Return Option<EnumDef> for an enum value.")
@@ -10211,7 +10213,7 @@
           :doc "|Predicate that checks enum values. Passing an EnumDef reports a migration error. Prefer nominal `match` on `defenum`/`defunion` in application code."
           :code $ quote &runtime-implementation
           :examples $ []
-            quote $ assert= true $ enum? (:: :ok 1)
+            quote $ assert= true $ enum? (Result :ok 1)
             quote $ assert= false $ enum?
               {} $ :ok 1
           :schema $ quote $ Fn T (-> Bool) (:generics T)
@@ -13879,7 +13881,7 @@
             :code $ quote $ assert= 4 (negate -4)
             :tags $ #{} :core :unit
         'nil->option $ %{} 'CodeEntry
-          :doc "|Convert a possibly-nil value into nominal Option<T>: nil becomes `Option :none`, anything else `Option :some value`."
+          :doc "|Convert a possibly-nil value into nominal Option<T>: nil becomes `Option :none`, anything else `Option :some value`. Restricted to `:features :js-ffi`, `(:open :host)`, `(:open :decode)`, or `(:open :reflect)` boundaries in user code; ordinary Calcit code should construct `Some` / `None` directly or use `js-nullish->option` at JS FFI boundaries."
           :code $ quote $ defn nil->option (s)
             if (nil? s) None $ Some s
           :examples $ []
@@ -17126,8 +17128,8 @@
               update
                 {} $ :count 1
                 , :count inc
-            quote $ assert= (:: 0 2 2)
-              update (:: 0 1 2) 1 inc
+            quote $ assert= ([] 0 2 2)
+              update ([] 0 1 2) 1 inc
             quote $ assert=
               {} $ :count 1
               update
