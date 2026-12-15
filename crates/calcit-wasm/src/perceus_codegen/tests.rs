@@ -1,0 +1,2678 @@
+use super::*;
+use calcit_core::call_stack::CallStackList;
+use calcit_core::perceus_rc::{lower_perceus_program, verify_perceus_program};
+use calcit_core::program;
+use calcit_core::runner::preprocess;
+use calcit_core::typed_ir::lower_compiled_program;
+use wasmtime::{Engine, Instance, Module as WasmModule, Store};
+
+struct RunMetrics {
+  result: f64,
+  live_allocs: i32,
+  total_allocs: i32,
+  reuse_hits: i32,
+  initial_heap_ptr: i32,
+  heap_ptr: i32,
+}
+
+fn compile_snapshot_to_perceus(snapshot_text: &str, ns: &str, defs: &[&str]) -> PerceusProgram {
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in defs {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == ns)
+    .cloned()
+    .collect();
+  assert!(
+    project_warnings.is_empty(),
+    "unexpected preprocess warnings in {ns}: {project_warnings:?}"
+  );
+
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+  let perceus = lower_perceus_program(&typed);
+  verify_perceus_program(&perceus).expect("Perceus IR verification must succeed");
+  perceus
+}
+
+fn run_wasm_main_f64(wasm_bytes: &[u8]) -> RunMetrics {
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, wasm_bytes).expect("compile wasm module in wasmtime");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm module");
+
+  let initial_heap_ptr = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("get __perceus_heap_ptr")
+    .call(&mut store, ())
+    .expect("call __perceus_heap_ptr");
+
+  let main_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "main")
+    .expect("get exported main () -> f64");
+  let result = main_fn.call(&mut store, ()).expect("execute main");
+
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("call __perceus_live_allocs");
+  let total_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_total_allocs")
+    .expect("get __perceus_total_allocs")
+    .call(&mut store, ())
+    .expect("call __perceus_total_allocs");
+  let reuse_hits = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_reuse_hits")
+    .expect("get __perceus_reuse_hits")
+    .call(&mut store, ())
+    .expect("call __perceus_reuse_hits");
+  let heap_ptr = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("get __perceus_heap_ptr")
+    .call(&mut store, ())
+    .expect("call __perceus_heap_ptr");
+
+  RunMetrics {
+    result,
+    live_allocs,
+    total_allocs,
+    reuse_hits,
+    initial_heap_ptr,
+    heap_ptr,
+  }
+}
+
+#[test]
+fn scalar_arithmetic_and_recur_loop_zero_allocs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-scalar)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.scalar/main!) (:mode :native) (:reload-fn 'demo.scalar/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.scalar
+    %{} 'FileEntry
+      :defs $ {}
+        'sum-to $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-to (n acc)
+            if (&<= n 0) acc
+              recur (&- n 1) (&+ acc n)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            sum-to 1000 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.scalar
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.scalar", &["sum-to", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.scalar".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit scalar wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 500_500.0);
+  assert_eq!(metrics.total_allocs, 0);
+  assert_eq!(metrics.live_allocs, 0);
+  assert_eq!(metrics.reuse_hits, 0);
+}
+
+#[test]
+fn struct_update_recur_loop_100k_proves_o1_inplace_reuse_and_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-struct-loop)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.loop/main!) (:mode :native) (:reload-fn 'demo.loop/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.loop
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'step-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-point (n p)
+            if (&<= n 0) p
+              recur (&- n 1) (&struct:assoc p :x (&+ (:x p) 1))
+          :examples $ []
+          :schema $ quote $ Fn Number Point (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Point :x 0 :y 1
+                final-p $ step-point 100000 p
+              :x final-p
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.loop
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.loop", &["Point", "step-point", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.loop".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit struct loop wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 100_000.0);
+  assert!(
+    metrics.reuse_hits >= 99_999,
+    "expected >= 99999 in-place reuse hits, got {}",
+    metrics.reuse_hits
+  );
+  assert!(
+    metrics.total_allocs <= 2,
+    "expected O(1) total allocations (<= 2), got {}",
+    metrics.total_allocs
+  );
+  assert_eq!(metrics.live_allocs, 0, "expected zero leaked allocations after drop");
+}
+
+#[test]
+fn shared_aliased_struct_update_allocates_fresh_copy_and_drops_cleanly() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-shared)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.shared/main!) (:mode :native) (:reload-fn 'demo.shared/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.shared
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'bump-x $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-x (p dx)
+            &struct:assoc p :x (&+ (:x p) dx)
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p1 $ Point :x 10 :y 5
+                p2 $ bump-x p1 32
+                p3 $ &struct:assoc p1 :y 100
+              &+ (&+ (:x p1) (:x p2)) (&+ (:y p1) (:y p3))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.shared
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.shared", &["Point", "bump-x", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.shared".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit shared struct wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // p1 = (10, 5), p2 = (42, 5), p3 = (10, 100) => (10 + 42) + (5 + 100) = 157
+  assert_eq!(metrics.result, 157.0);
+  assert_eq!(metrics.total_allocs, 3, "p1, p2 (rc>1 copy in bump-x), and p3 must each allocate");
+  assert_eq!(metrics.reuse_hits, 0, "aliased p1 must never be mutated in place");
+  assert_eq!(metrics.live_allocs, 0, "all three structs must be freed with zero leaks");
+}
+
+#[test]
+fn nominal_enum_match_destructuring_and_last_use_reuse_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-enum)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.enum/main!) (:mode :native) (:reload-fn 'demo.enum/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.enum
+    %{} 'FileEntry
+      :defs $ {}
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape (:circle Number) (:rect Number Number)
+          :examples $ []
+          :schema nil
+        'evolve $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn evolve (n s)
+            if (&<= n 0) s
+              let
+                  next-s $ match s
+                    (:circle r) (Shape :rect r (&+ r 1))
+                    (:rect w h) (Shape :circle (&+ w h))
+                recur (&- n 1) next-s
+          :examples $ []
+          :schema $ quote $ Fn Number Shape (-> Shape)
+        'area-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn area-score (s)
+            match s
+              (:circle r) (&* r 10)
+              (:rect w h) (&+ w h)
+          :examples $ []
+          :schema $ quote $ Fn Shape (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s0 $ Shape :circle 1
+                s1 $ evolve 10 s0
+              area-score s1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.enum
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.enum", &["Shape", "evolve", "area-score", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.enum".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit enum wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // Trace:
+  // n=10: circle(1) -> rect(1, 2)
+  // n=9:  rect(1, 2) -> circle(3)
+  // n=8:  circle(3) -> rect(3, 4)
+  // n=7:  rect(3, 4) -> circle(7)
+  // n=6:  circle(7) -> rect(7, 8)
+  // n=5:  rect(7, 8) -> circle(15)
+  // n=4:  circle(15) -> rect(15, 16)
+  // n=3:  rect(15, 16) -> circle(31)
+  // n=2:  circle(31) -> rect(31, 32)
+  // n=1:  rect(31, 32) -> circle(63)
+  // area-score(circle(63)) = 630
+  assert_eq!(metrics.result, 630.0);
+  assert_eq!(metrics.total_allocs, 1, "single Shape cell reused across all 10 enum transitions");
+  assert_eq!(
+    metrics.reuse_hits, 10,
+    "every match-arm enum reconstruction should hit in-place reuse"
+  );
+  assert_eq!(metrics.live_allocs, 0, "expected zero leaked enum allocations");
+}
+
+#[test]
+fn nested_heap_struct_recursive_drop_and_freelist_reclamation() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-nested)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.nested/main!) (:mode :native) (:reload-fn 'demo.nested/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.nested
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Segment $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Segment (:a Point) (:b Point)
+          :examples $ []
+          :schema nil
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p1 $ Point :x 2 :y 3
+                p2 $ Point :x 10 :y 20
+                seg $ Segment :a p1 :b p2
+                seg2 $ &struct:assoc seg :a (Point :x 5 :y 6)
+              &+ (:x (:a seg2)) (:y (:b seg2))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nested
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.nested", &["Point", "Segment", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.nested".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit nested struct wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // seg2.a.x (5) + seg2.b.y (20) = 25
+  assert_eq!(metrics.result, 25.0);
+  assert_eq!(metrics.reuse_hits, 1, "seg should be reused in place while dropping old child p1");
+  assert_eq!(metrics.live_allocs, 0, "recursive drop must reclaim Segment and both child Points");
+}
+
+#[test]
+fn unsupported_expr_returns_structured_error() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-unsupported)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.unsup/main!) (:mode :native) (:reload-fn 'demo.unsup/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.unsup
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            if (&= (&get-os) :macos) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.unsup
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.unsup", &["main!"]);
+  let err =
+    emit_perceus_program_to_wasm(&perceus, &PerceusWasmOptions::default()).expect_err("expected structured error for unsupported proc");
+  assert!(
+    err.context.contains("demo.unsup/main!"),
+    "error context should name the failing function: {err}"
+  );
+}
+
+#[test]
+fn freelist_reclamation_keeps_heap_ptr_bounded_over_10k_fresh_allocs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-freelist)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.freelist/main!) (:mode :native) (:reload-fn 'demo.freelist/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.freelist
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'alloc-and-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn alloc-and-sum (n acc)
+            if (&<= n 0) acc
+              let
+                  p $ Point :x n :y 1
+                recur (&- n 1) (&+ acc (:x p))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            alloc-and-sum 10000 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.freelist
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.freelist", &["Point", "alloc-and-sum", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.freelist".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit freelist wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 50_005_000.0);
+  assert_eq!(metrics.total_allocs, 10_000);
+  assert_eq!(metrics.live_allocs, 0);
+  // Only a single 24-byte cell should ever be bump-allocated; the other 9,999
+  // allocations recycle that exact cell via the size-class free list!
+  assert_eq!(
+    metrics.heap_ptr,
+    metrics.initial_heap_ptr + 24,
+    "free-list recycling must keep bump heap_ptr at exactly 1 cell (24 bytes)"
+  );
+}
+
+#[test]
+fn enum_with_heap_payload_drops_children_on_reuse_and_final_drop() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-enum-heap)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.enumheap/main!) (:mode :native) (:reload-fn 'demo.enumheap/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.enumheap
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'MaybePoint $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum MaybePoint (:none) (:some Point)
+          :examples $ []
+          :schema nil
+        'replace-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn replace-point (m)
+            match m
+              (:some p) (MaybePoint :some (Point :x (&+ (:x p) 10) :y (:y p)))
+              (:none) (MaybePoint :none)
+          :examples $ []
+          :schema $ quote $ Fn MaybePoint (-> MaybePoint)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m1 $ MaybePoint :some (Point :x 5 :y 7)
+                m2 $ replace-point m1
+              match m2
+                (:some p) (&+ (:x p) (:y p))
+                (:none) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.enumheap
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.enumheap", &["Point", "MaybePoint", "replace-point", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.enumheap".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit enum heap payload wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // (5 + 10) + 7 = 22
+  assert_eq!(metrics.result, 22.0);
+  assert_eq!(metrics.reuse_hits, 1, "MaybePoint cell should be reused in place");
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "both Point payloads and MaybePoint must be freed with zero leaks"
+  );
+}
+
+#[test]
+fn utf8_string_concat_equals_count_empty_and_freelist_loop_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-strings)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.str/main!) (:mode :native) (:reload-fn 'demo.str/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.str
+    %{} 'FileEntry
+      :defs $ {}
+        'concat-check-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn concat-check-loop (n hits)
+            if (&<= n 0) hits
+              let
+                  s1 $ &str:concat |item- |ok
+                  s2 $ &str:concat |item $ &str:concat |- |ok
+                  matched $ if (= s1 s2) 1 0
+                recur (&- n 1) (&+ hits matched)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                loop-hits $ concat-check-loop 2000 0
+                unicode $ &str:concat "|A😀" "|𠮷"
+                u-chars $ count unicode
+                empty-ok $ if (empty? |) 10 0
+                non-empty-ok $ if (empty? |x) 0 20
+              &+ loop-hits (&+ u-chars (&+ empty-ok non-empty-ok))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.str
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.str", &["concat-check-loop", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.str".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit string Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 2000 loop matches + 3 Unicode scalar chars ("A😀𠮷") + 10 + 20 = 2033
+  assert_eq!(metrics.result, 2033.0);
+  assert!(metrics.total_allocs > 10_000, "expected dynamic string allocations in loop");
+  assert!(
+    metrics.heap_ptr < metrics.initial_heap_ptr + 512,
+    "free-list recycling must keep string bump heap_ptr bounded (< {} bytes), got {}",
+    metrics.initial_heap_ptr + 512,
+    metrics.heap_ptr
+  );
+  assert_eq!(metrics.live_allocs, 0, "all dynamic and literal strings must be freed");
+}
+
+#[test]
+fn list_of_points_and_strings_count_nth_option_and_recursive_drop_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-lists)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.list/main!) (:mode :native) (:reload-fn 'demo.list/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.list
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'score-point-opt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn score-point-opt (opt)
+            match opt
+              (:some p) (&+ (:x p) (:y p))
+              (:none) -1
+          :examples $ []
+          :schema $ quote $ Fn (Option Point) (-> Number)
+        'score-str-opt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn score-str-opt (opt)
+            match opt
+              (:some s) (if (= s "|β🚀") (count s) 0)
+              (:none) 5
+          :examples $ []
+          :schema $ quote $ Fn (Option String) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                pts $ [] (Point :x 3 :y 4) (Point :x 10 :y 20)
+                words $ [] |alpha "|β🚀" |gamma
+                empty-pts $ assert-type ([]) (List Point)
+                c1 $ count pts
+                c2 $ &list:count words
+                e-score $ if (empty? empty-pts) (if (empty? words) 0 100) 0
+                p-hit $ score-point-opt (nth pts 1)
+                p-miss $ score-point-opt (nth pts 9)
+                s-hit $ score-str-opt (nth words 1)
+                s-miss $ score-str-opt (nth words 5)
+                raw-p0 $ :x (&list:nth pts 0)
+              &+ (&+ c1 c2) (&+ e-score (&+ (&+ p-hit p-miss) (&+ (&+ s-hit s-miss) raw-p0)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.list
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.list", &["Point", "score-point-opt", "score-str-opt", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.list".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit list Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // c1 (2) + c2 (3) + e-score (100) + p-hit (30) + p-miss (-1) + s-hit (2) + s-miss (5) + raw-p0 (3) = 144
+  assert_eq!(metrics.result, 144.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "List<Point>, List<String>, Option wrappers, and all nested heap children must drop to 0"
+  );
+}
+
+#[test]
+fn list_prepend_append_inplace_reuse_and_shared_aliasing_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-list-reuse)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.listreuse/main!) (:mode :native) (:reload-fn 'demo.listreuse/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.listreuse
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'build-words $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-words (n xs)
+            if (&<= n 0) xs
+              let
+                  xs1 $ append xs (&str:concat |w |!)
+                  xs2 $ prepend xs1 |head
+                recur (&- n 1) xs2
+          :examples $ []
+          :schema $ quote $ Fn Number (List String) (-> (List String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                words $ build-words 20 ([] |seed)
+                w-len $ count words
+                base $ [] (Point :x 1 :y 2)
+                left $ prepend base (Point :x 10 :y 20)
+                right $ append base (Point :x 30 :y 40)
+                shared-sum $ &+ (:x (&list:nth base 0)) (&+ (:x (&list:nth left 0)) (:x (&list:nth right 1)))
+              &+ w-len shared-sum
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.listreuse
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.listreuse", &["Point", "build-words", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.listreuse".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit list reuse Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // w-len = 1 + 20 * 2 = 41; shared-sum = 1 + 10 + 30 = 41; total = 82
+  assert_eq!(metrics.result, 82.0);
+  assert!(
+    metrics.reuse_hits >= 30,
+    "uniquely owned List<String> growth should hit rc==1 in-place append/prepend reuse, got {}",
+    metrics.reuse_hits
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "all grown and shared List<String>/List<Point> buffers and elements must drop to 0"
+  );
+}
+
+#[test]
+fn result_and_option_let_question_pipelines_drop_ok_and_err_payloads_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-result-pipeline)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.result/main!) (:mode :native) (:reload-fn 'demo.result/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.result
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'parse-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-point (v)
+            if (&< v 0)
+              Result :err |negative-coord
+              Result :ok (Point :x v :y (&* v 2))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Result Point String))
+        'shift-checked $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn shift-checked (p limit)
+            if (&> (:x p) limit)
+              Result :err (&str:concat |exceeded- |limit)
+              Result :ok (&struct:assoc p :x (&+ (:x p) 5))
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> (Result Point String))
+        'run-pipeline $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-pipeline (v limit)
+            let?
+                p1 $ parse-point v
+                p2 $ shift-checked p1 limit
+              Result :ok (&struct:assoc p2 :y (&+ (:y p2) 1))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> (Result Point String))
+        'eval-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eval-result (res)
+            match res
+              (:ok p) (&+ (:x p) (:y p))
+              (:err msg)
+                if (= msg |negative-coord) -10
+                  if (= msg |exceeded-limit) (&- 0 (count msg)) -999
+          :examples $ []
+          :schema $ quote $ Fn (Result Point String) (-> Number)
+        'opt-chain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-chain (flag)
+            let-some?
+                a $ if flag (Some 12) None
+                label $ if flag (Some |ok!) None
+              Some (&+ a (count label))
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> (Option Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r-ok $ eval-result (run-pipeline 10 50)
+                r-err1 $ eval-result (run-pipeline -4 50)
+                r-err2 $ eval-result (run-pipeline 80 50)
+                o1 $ match (opt-chain true)
+                  (:some n) n
+                  (:none) 0
+                o2 $ match (opt-chain false)
+                  (:some n) n
+                  (:none) 7
+              &+ (&+ r-ok (&+ r-err1 r-err2)) (&+ o1 o2)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.result
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.result",
+    &[
+      "Point",
+      "parse-point",
+      "shift-checked",
+      "run-pipeline",
+      "eval-result",
+      "opt-chain",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.result".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Result/Option pipeline Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // r-ok: (10 + 5) + (20 + 1) = 36
+  // r-err1: -10 ("negative-coord")
+  // r-err2: -14 (-count("exceeded-limit"))
+  // o1: 12 + 3 = 15
+  // o2: 7
+  // total = 36 - 10 - 14 + 15 + 7 = 34
+  assert_eq!(metrics.result, 34.0);
+  assert!(
+    metrics.reuse_hits > 0,
+    "expected in-place Struct/Enum cell reuse across Result/Point pipeline"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "both :ok Point payloads and :err String payloads must be dropped with zero leaks"
+  );
+}
+
+#[test]
+fn structural_equals_and_methods_on_nested_string_list_option_result_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-methods-eq)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.methods/main!) (:mode :native) (:reload-fn 'demo.methods/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.methods
+    %{} 'FileEntry
+      :defs $ {}
+        'User $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct User (:name String) (:score Number)
+          :examples $ []
+          :schema nil
+        'fallible-user $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fallible-user (ok?)
+            if ok?
+              Result :ok $ User :name (&str:concat |ada |-ok) :score 5
+              Result :err (&str:concat |bad |-user)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> (Result User String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                u1 $ User :name (&str:concat |ada |-1) :score 10
+                u2 $ &struct:assoc u1 :name (&str:concat |ada |-2)
+                u-eq $ if (= u2 (User :name |ada-2 :score 10)) 1 0
+                xs $ [] |a |b |c
+                tail-xs $ rest xs
+                tail-ok $ if (= tail-xs ([] |b |c)) 2 0
+                first-ok $ if (= (.unwrap-or (&list:first tail-xs) |none) |b) 4 0
+                last-ok $ if (= (.unwrap-or (&list:last tail-xs) |none) |c) 8 0
+                opt-eq $ if (= (Some |hi) (Some (&str:concat |h |i))) 16 0
+                opt-ne $ if (= (Some |hi) (assert-type None (Option String))) 0 32
+                num-opt $ .unwrap (if false None (Some 64))
+                str-opt-ok $ if (= (.unwrap (if false None (Some (&str:concat |z |!)))) |z!) 128 0
+                dyn-xs $ if false ([]) ([] (&str:concat |a |1) (&str:concat |b |2))
+                dyn-nth-ok $ if (= (.unwrap-or (nth dyn-xs 1) |none) |b2) 256 0
+                dyn-rest-ok $ if (= (rest dyn-xs) ([] |b2)) 512 0
+                res-err-eq $ if
+                  =
+                    let? ((u (fallible-user false))) (Result :ok u)
+                    let? ((u (fallible-user false))) (Result :ok u)
+                  , 1024 0
+              &+
+                &+ (&+ u-eq tail-ok) (&+ first-ok last-ok)
+                &+
+                  &+ (&+ opt-eq opt-ne) (&+ num-opt str-opt-ok)
+                  &+ (&+ dyn-nth-ok dyn-rest-ok) res-err-eq
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.methods
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.methods", &["User", "fallible-user", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.methods".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit structural equals & methods Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 = 2047
+  assert_eq!(metrics.result, 2047.0);
+  assert!(metrics.reuse_hits >= 1, "expected User struct in-place reuse");
+  assert_eq!(metrics.live_allocs, 0, "expected zero leaked heap allocations");
+}
+
+#[test]
+fn capturing_closures_nested_envs_and_higher_order_list_ops_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-closures)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.closures/main!) (:mode :native) (:reload-fn 'demo.closures/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.closures
+    %{} 'FileEntry
+      :defs $ {}
+        'User $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct User (:name String) (:score Number)
+          :examples $ []
+          :schema nil
+        'bonus-for $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bonus-for (n) (&* n 2)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'apply-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-fn (f x) (f x)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number (-> Number)) Number (-> Number)
+        'make-nested-scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-nested-scorer (prefix base-user tags)
+            fn (scale)
+              hint-fn $ Fn Number (-> (Fn User (-> Number)))
+              fn (u)
+                hint-fn $ Fn User (-> Number)
+                let
+                    full $ &str:concat prefix (:name u)
+                  &+
+                    &* scale (&+ (:score u) (:score base-user))
+                    &+ (&str:count full) (count tags)
+          :examples $ []
+          :schema $ quote $ Fn String User (List String) (-> (Fn Number (-> (Fn User (-> Number)))))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                prefix $ &str:concat |vip |-
+                base-user $ User :name (&str:concat |ro |ot) :score 10
+                tags $ [] (&str:concat |t |1) (&str:concat |t |2)
+                outer $ make-nested-scorer prefix base-user tags
+                scorer2 $ outer 2
+                _unused-inner $ outer 5
+                c1 $ scorer2 (User :name |ada :score 5)
+                c2 $ scorer2 (User :name |bo :score 3)
+                users $ []
+                  User :name |ada :score 10
+                  User :name |bob :score 3
+                  User :name |cy :score 8
+                suffix $ &str:concat |- |ok
+                mapped $ map users $ fn (u)
+                  hint-fn $ Fn User (-> User)
+                  &struct:assoc
+                    &struct:assoc u :name (&str:concat (:name u) suffix)
+                    , :score (&+ (:score u) (count suffix))
+                min-score 10
+                filtered $ filter mapped $ fn (u)
+                  hint-fn $ Fn User (-> Bool)
+                  &>= (:score u) min-score
+                reduced $ reduce filtered 0 $ fn (acc u)
+                  hint-fn $ Fn Number User (-> Number)
+                  &+ acc (&+ (:score u) (&str:count (:name u)))
+                top-val $ apply-fn bonus-for 6
+              &+ (&+ c1 c2) (&+ reduced top-val)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.closures
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.closures",
+    &["User", "bonus-for", "apply-fn", "make-nested-scorer", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.closures".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit capturing closures + map/filter/reduce Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // c1 = 2*(5+10) + (7+2) = 39
+  // c2 = 2*(3+10) + (6+2) = 34
+  // reduced = (13+6) + (11+5) = 35
+  // top-val = 12
+  // total = 39 + 34 + 35 + 12 = 120
+  assert_eq!(metrics.result, 120.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "all closure capture environments (called, shared, and uncalled) must drop to zero leaks"
+  );
+}
+
+#[test]
+fn map_string_user_rc1_inplace_updates_and_shared_persistence_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-map)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.map/main!) (:mode :native) (:reload-fn 'demo.map/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.map
+    %{} 'FileEntry
+      :defs $ {}
+        'User $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct User (:name String) (:score Number)
+          :examples $ []
+          :schema nil
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                k-ada $ &str:concat |ad |a
+                k-bob $ &str:concat |bo |b
+                k-cy $ &str:concat |c |y
+                m-init $ {}
+                  k-ada $ User :name |Ada :score 10
+                  k-bob $ User :name |Bob :score 20
+                u0 $ &{}
+                u1 $ assoc u0 |a (User :name |A1 :score 1)
+                u2 $ .assoc (.assoc u1 |b (User :name |B1 :score 2)) |c (User :name |C1 :score 3)
+                u3 $ assoc u2 |b (User :name |B2 :score 22)
+                u4 $ .dissoc u3 |a
+                m-shared-1 $ .assoc (assoc m-init |ada (User :name |Ada-New :score 99)) k-cy (User :name |Cy :score 30)
+                m-shared-2 $ dissoc m-init |bob
+                orig-ada $ match (.get m-init (&str:concat |ad |a))
+                  (:some u) (:score u)
+                  (:none) -100
+                orig-has-bob $ if (contains? m-init |bob) 5 0
+                new-ada $ match (get m-shared-1 |ada)
+                  (:some u) (:score u)
+                  (:none) -100
+                new-cy $ match (&map:get m-shared-1 |cy)
+                  (:some u) (:score u)
+                  (:none) -100
+                s2-no-bob $ if (.contains-key? m-shared-2 |bob) -100 7
+                s2-len $ .len m-shared-2
+                u4-reordered $ {}
+                  |c $ User :name (&str:concat |C |1) :score 3
+                  |b $ User :name (&str:concat |B |2) :score 22
+                eq-ok $ if (= u4 u4-reordered) 11 0
+                empty-ok $ if (and (empty? (&{})) (not (.empty? u4))) 13 0
+                tm $ {} (:x 40) (:y 2)
+                tag-val $ .unwrap-or (get tm :x) 0
+              &+
+                &+
+                  &+ (count u4) orig-ada
+                  &+ orig-has-bob (&+ new-ada new-cy)
+                &+
+                  &+ (&+ s2-no-bob s2-len) (&+ eq-ok empty-ok)
+                  , tag-val
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.map
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.map", &["User", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.map".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Map<String, User> Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 2 + 10 + 5 + 99 + 30 + 7 + 1 + 11 + 13 + 40 = 218
+  assert_eq!(metrics.result, 218.0);
+  assert!(
+    metrics.reuse_hits >= 4,
+    "expected rc == 1 Map insert/overwrite/dissoc reuse hits, got {}",
+    metrics.reuse_hits
+  );
+  assert_eq!(metrics.live_allocs, 0, "all Map keys and User values must drop with zero leaks");
+}
+
+#[test]
+fn set_string_rc1_inplace_updates_sharing_and_order_independent_equals_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-set)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.set/main!) (:mode :native) (:reload-fn 'demo.set/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.set
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s-lit $ #{} (&str:concat |al |pha) (&str:concat |be |ta) (&str:concat |al |pha)
+                s0 $ #{}
+                s1 $ include s0 (&str:concat |k |1)
+                s2 $ .include (.include (.include s1 (&str:concat |k |2)) (&str:concat |k |3)) (&str:concat |k |2)
+                s3 $ exclude s2 (&str:concat |k |1)
+                s-add $ include s-lit |gamma
+                s-rem $ .exclude s-lit |alpha
+                orig-ok $ if (and (contains? s-lit (&str:concat |al |pha)) (not (includes? s-lit |gamma))) 10 0
+                rem-ok $ if (and (.includes? s-rem |beta) (not (contains? s-rem |alpha))) 20 0
+                s3-rev $ #{} (&str:concat |k |3) (&str:concat |k |2)
+                eq-ok $ if (= s3 s3-rev) 30 0
+                ne-ok $ if (= s3 s-lit) 0 40
+                empty-ok $ if (and (empty? (#{})) (not (.empty? s3))) 50 0
+              &+
+                &+ (&+ (count s-lit) (.len s3)) (&+ (count s-add) (.len s-rem))
+                &+ (&+ orig-ok rem-ok) (&+ eq-ok (&+ ne-ok empty-ok))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.set
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.set", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.set".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Set<String> Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 2 + 2 + 3 + 1 + 10 + 20 + 30 + 40 + 50 = 158
+  assert_eq!(metrics.result, 158.0);
+  assert!(
+    metrics.reuse_hits >= 2,
+    "expected rc == 1 Set include/exclude reuse hits, got {}",
+    metrics.reuse_hits
+  );
+  assert_eq!(metrics.live_allocs, 0, "all Set<String> elements must drop with zero leaks");
+}
+
+#[test]
+fn deftype_aliases_over_heap_map_set_list_and_scalars_drop_with_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-deftype-aliases)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.aliases/main!) (:mode :native) (:reload-fn 'demo.aliases/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.aliases
+    %{} 'FileEntry
+      :defs $ {}
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Score Number
+          :examples $ []
+          :schema nil
+        'User $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct User (:name String) (:score Score)
+          :examples $ []
+          :schema nil
+        'UserMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype UserMap (Map String User)
+          :examples $ []
+          :schema nil
+        'TagSet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype TagSet (Set String)
+          :examples $ []
+          :schema nil
+        'UserList $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype UserList (List User)
+          :examples $ []
+          :schema nil
+        'summarize $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn summarize (users tags roster)
+            let
+                ada-score $ match (.get users |ada)
+                  (:some u) (:score u)
+                  (:none) 0
+                has-core $ if (.includes? tags |core) 5 0
+                roster-sum $ reduce roster 0 $ fn (acc u)
+                  hint-fn $ Fn Number User (-> Number)
+                  &+ acc (:score u)
+              &+ (&+ ada-score has-core) roster-sum
+          :examples $ []
+          :schema $ quote $ Fn UserMap TagSet UserList (-> Score)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m $ {} ((&str:concat |ad |a) (User :name |Ada :score 20))
+                s $ #{} (&str:concat |co |re) (&str:concat |wa |sm)
+                xs $ [] (User :name |Bo :score 17)
+              summarize m s xs
+          :examples $ []
+          :schema $ quote $ Fn (-> Score)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.aliases
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.aliases",
+    &["Score", "User", "UserMap", "TagSet", "UserList", "summarize", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.aliases".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit deftype alias Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 20 + 5 + 17 = 42
+  assert_eq!(metrics.result, 42.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "heap Map/Set/List behind deftype aliases must register drop descriptors and leave zero live_allocs"
+  );
+}
+
+#[test]
+fn any_box_downcast_aliases_heap_payloads_and_structural_equality_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-any)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.any/main!) (:mode :native) (:reload-fn 'demo.any/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.any
+    %{} 'FileEntry
+      :defs $ {}
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Score Number
+          :examples $ []
+          :schema nil
+        'Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:label String) (:qty Score)
+          :examples $ []
+          :schema nil
+        'box-as-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-as-score (s)
+            any:box s
+          :examples $ []
+          :schema $ quote $ Fn Score (-> Any)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                b-num $ box-as-score 25
+                b-str $ any:box (&str:concat |hel |lo)
+                b-item $ any:box (Item :label (&str:concat |ca |rd) :qty 12)
+                b-item-2 $ any:box (Item :label |card :qty 12)
+                b-item-diff $ any:box (Item :label |other :qty 12)
+                hit-num $ match (any:downcast b-num Number)
+                  (:some n) n
+                  (:none) -100
+                miss-num $ match (any:downcast b-str Number)
+                  (:some n) n
+                  (:none) 5
+                hit-str $ match (any:downcast b-str String)
+                  (:some s) (&str:count s)
+                  (:none) -100
+                miss-item $ match (any:downcast b-item String)
+                  (:some s) (&str:count s)
+                  (:none) 3
+                hit-item $ match (any:downcast b-item Item)
+                  (:some it) (&+ (:qty it) (&str:count (:label it)))
+                  (:none) -100
+                eq-same $ if (&= b-item b-item-2) 7 0
+                eq-diff $ if (not (&= b-item-2 b-item-diff)) 2 0
+                eq-cross $ if (not (&= b-num b-str)) 1 0
+              &+ hit-num
+                &+ miss-num
+                  &+ hit-str
+                    &+ miss-item
+                      &+ hit-item
+                        &+ eq-same (&+ eq-diff eq-cross)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.any
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.any", &["Score", "Item", "box-as-score", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.any".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit AnyBox/AnyDowncast Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 25 + 5 + 5 + 3 + (12 + 4) + 7 + 2 + 1 = 64
+  assert_eq!(metrics.result, 64.0);
+  assert_eq!(metrics.live_allocs, 0, "Any boxes and heap payloads must drop to 0 live_allocs");
+}
+
+#[test]
+fn dyn_trait_vtable_trampolines_and_heterogeneous_list_dispatch_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-dyn)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dyn/main!) (:mode :native) (:reload-fn 'demo.dyn/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.dyn
+    %{} 'FileEntry
+      :defs $ {}
+        'Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Scorer
+            .score $ Fn Self Number (-> Number)
+            .tag-len $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Card $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Card (:title String) (:pts Number) (:impls Scorer)
+          :examples $ []
+          :schema nil
+        'Card:Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Card Scorer
+            .score $ fn (self scale)
+              hint-fn $ Fn Card Number (-> Number)
+              &* (:pts self) scale
+            .tag-len $ fn (self)
+              hint-fn $ Fn Card (-> Number)
+              &str:count (:title self)
+          :examples $ []
+          :schema nil
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Badge (:gold String) (:flat Number) (:impls Scorer)
+          :examples $ []
+          :schema nil
+        'Badge:Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Badge Scorer
+            .score $ fn (self scale)
+              hint-fn $ Fn Badge Number (-> Number)
+              match self
+                (:gold label) (&+ (&str:count label) scale)
+                (:flat v) (&+ v scale)
+            .tag-len $ fn (self)
+              hint-fn $ Fn Badge (-> Number)
+              match self
+                (:gold label) (&str:count label)
+                (:flat _) 1
+          :examples $ []
+          :schema nil
+        'sum-scorers $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-scorers (items)
+            foldl items 0 $ fn (acc item)
+              hint-fn $ Fn Number (Dyn Scorer) (-> Number)
+              &+ acc (&+ (.score item 2) (&trait-call Scorer :tag-len item))
+          :examples $ []
+          :schema $ quote $ Fn (List (Dyn Scorer)) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                c $ Card :title (&str:concat |ac |e) :pts 10
+                b1 $ Badge :gold (&str:concat |st |ar)
+                b2 $ Badge :flat 7
+                d1 $ dyn:box c Scorer
+                d1-copy $ dyn:box (Card :title |ace :pts 10) Scorer
+                eq-ok $ if (&= d1 d1-copy) 5 0
+                items $ [] d1 (dyn:box b1 Scorer) (dyn:box b2 Scorer)
+              &+ (sum-scorers items) eq-ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dyn
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.dyn",
+    &["Scorer", "Card", "Card:Scorer", "Badge", "Badge:Scorer", "sum-scorers", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.dyn".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit DynTrait Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // d1: 10*2 + 3 = 23; b1: (4+2) + 4 = 10; b2: (7+2) + 1 = 10; eq-ok: 5 => 48
+  assert_eq!(metrics.result, 48.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "heterogeneous List<dyn Trait> and heap inner structs/enums must drop to 0 live_allocs"
+  );
+}
+
+#[test]
+fn wasi_start_println_eprintln_and_str_execute_with_zero_leaks() {
+  use std::sync::Mutex;
+  use wasmtime::{Caller, Linker};
+
+  let _guard = program::lock_program_test_state();
+  {
+    use calcit_core::builtins::{self, RegisteredProcDescriptor};
+    use calcit_core::calcit::{Calcit, CalcitErr, DYNAMIC_TYPE, ProcTypeSignature};
+
+    fn noop_log(_xs: Vec<Calcit>, _call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+      Ok(Calcit::Unit)
+    }
+
+    let log_sig = ProcTypeSignature {
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::Variadic(DYNAMIC_TYPE.clone()))],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+    };
+    for name in ["echo", "println", "eprintln"] {
+      if !builtins::is_registered_proc(name) {
+        builtins::register_import_proc_with_descriptor(
+          name,
+          noop_log,
+          RegisteredProcDescriptor {
+            type_signature: Some(log_sig.clone()),
+            ..Default::default()
+          },
+        );
+      }
+    }
+  }
+  let snapshot = r#"{} (:package |wasm-perceus-wasi-stdio)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.wasi/main!) (:mode :native) (:reload-fn 'demo.wasi/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.wasi
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                msg $ str |sum= (&+ 20 22) |- true |- :ok
+              do
+                println msg 7
+                eprintln |warn-line false
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wasi
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.wasi", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.wasi".to_owned(), "main!".to_owned())),
+      wasi: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit WASI Perceus wasm");
+
+  let stdout_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+  let stderr_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+  let out_cap = stdout_buf.clone();
+  let err_cap = stderr_buf.clone();
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile WASI Perceus wasm");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      move |mut caller: Caller<'_, ()>, fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_ptr: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).expect("memory");
+        let mut total = 0u32;
+        for i in 0..(iovs_len as usize) {
+          let base = (iovs_ptr as usize) + i * 8;
+          let data = mem.data(&caller);
+          let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+          let slice = data[ptr..ptr + len].to_vec();
+          if fd == 1 {
+            out_cap.lock().unwrap().extend_from_slice(&slice);
+          } else if fd == 2 {
+            err_cap.lock().unwrap().extend_from_slice(&slice);
+          }
+          total += len as u32;
+        }
+        mem.data_mut(&mut caller)[nwritten_ptr as usize..(nwritten_ptr as usize) + 4].copy_from_slice(&total.to_le_bytes());
+        0
+      },
+    )
+    .expect("bind fd_write");
+
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASI Perceus module");
+  instance
+    .get_typed_func::<(), ()>(&mut store, "_start")
+    .expect("exported _start")
+    .call(&mut store, ())
+    .expect("call _start");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("read live_allocs");
+
+  assert_eq!(String::from_utf8_lossy(&stdout_buf.lock().unwrap()), "sum=42-true-:ok 7\n");
+  assert_eq!(String::from_utf8_lossy(&stderr_buf.lock().unwrap()), "warn-line false\n");
+  assert_eq!(live_allocs, 0, "WASI _start stdio run must leave zero live_allocs");
+}
+
+#[test]
+fn list_heap_dissoc_inplace_and_shared_plus_fractional_index_trap() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-list-dissoc-rc)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dissoc/main!) (:mode :native) (:reload-fn 'demo.dissoc/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.dissoc
+    %{} 'FileEntry
+      :defs $ {}
+        'bad-frac! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-frac! ()
+            let
+                xs $ [] (&str:concat |a |1) (&str:concat |b |2)
+                ys $ &list:dissoc xs 0.5
+              &list:count ys
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :export $ quote $ defwasm-export bad_frac
+        'bad-neg! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-neg! ()
+            let
+                xs $ [] (&str:concat |a |1) (&str:concat |b |2)
+                ys $ &list:assoc xs -1 (&str:concat |z |9)
+              &list:count ys
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :export $ quote $ defwasm-export bad_neg
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                unique-xs $ [] (&str:concat |al |pha) (&str:concat |be |ta) (&str:concat |ga |mma)
+                after-unique $ &list:dissoc unique-xs 1
+                shared-xs $ [] (&str:concat |on |e) (&str:concat |tw |o) (&str:concat |th |ree)
+                after-shared $ &list:dissoc shared-xs 0
+                u0 $ &str:count (&list:nth after-unique 0)
+                u1 $ &str:count (&list:nth after-unique 1)
+                s0 $ &str:count (&list:nth after-shared 0)
+                orig0 $ &str:count (&list:nth shared-xs 0)
+              &+ u0 (&+ u1 (&+ s0 orig0))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dissoc
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.dissoc", &["bad-frac!", "bad-neg!", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.dissoc".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit list dissoc Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // alpha (5) + gamma (5) + two (3) + one (3) = 16
+  assert_eq!(metrics.result, 16.0);
+  assert!(
+    metrics.reuse_hits >= 1,
+    "expected in-place reuse hit on rc == 1 List<String> dissoc"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "unique and shared List<String> dissoc must leave 0 live_allocs"
+  );
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  for export in ["demo.dissoc/bad-frac!", "demo.dissoc/bad-neg!"] {
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm");
+    let f = instance.get_typed_func::<(), f64>(&mut store, export).expect("get bad index fn");
+    assert!(f.call(&mut store, ()).is_err(), "expected `{export}` to trap on invalid index");
+  }
+}
+
+#[test]
+fn trait_impl_lambda_supertrait_dyn_dispatch_and_merge_lambda_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-supertrait-lambda)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.super/main!) (:mode :native) (:reload-fn 'demo.super/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.super
+    %{} 'FileEntry
+      :defs $ {}
+        'BaseScore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait BaseScore
+            .base-pts $ Fn Self (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'RichScore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait RichScore (requires BaseScore)
+            .scaled-pts $ Fn Self Number (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'OtherTrait $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait OtherTrait
+            .base-pts $ Fn Self (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'Token $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Token (:label String) (:weight Number) (:impls BaseScore OtherTrait RichScore)
+          :examples $ []
+          :schema nil
+        'Token:BaseScore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Token BaseScore
+            .base-pts $ fn (self)
+              hint-fn $ Fn Token (-> Number)
+              &+ (:weight self) (&str:count (:label self))
+          :examples $ []
+          :schema nil
+        'Token:OtherTrait $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Token OtherTrait
+            .base-pts $ fn (self)
+              hint-fn $ Fn Token (-> Number)
+              , 9999
+          :examples $ []
+          :schema nil
+        'Token:RichScore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Token RichScore
+            .scaled-pts $ fn (self factor)
+              hint-fn $ Fn Token Number (-> Number)
+              let
+                  tag-str $ :label self
+                  compute $ fn (k)
+                    hint-fn $ Fn Number (-> Number)
+                    &+ (&* (:weight self) k) (&str:count tag-str)
+                compute factor
+          :examples $ []
+          :schema nil
+        'eval-rich $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eval-rich (d)
+            &+ (.base-pts d) (.scaled-pts d 3)
+          :examples $ []
+          :schema $ quote $ Fn (Dyn RichScore) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                tok $ Token :label (&str:concat |ru |by) :weight 10
+                boxed $ dyn:box tok RichScore
+                m $ &merge
+                  &{} :f (fn (x) (hint-fn $ Fn Number (-> Number)) (&+ x 5))
+                  &{} :g (fn (x) (hint-fn $ Fn Number (-> Number)) (&* x 2))
+                from-map $ match (&map:get m :g)
+                  (:some g) (g 6)
+                  (:none) -100
+              &+ (eval-rich boxed) from-map
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.super
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.super",
+    &[
+      "BaseScore",
+      "RichScore",
+      "OtherTrait",
+      "Token",
+      "Token:BaseScore",
+      "Token:OtherTrait",
+      "Token:RichScore",
+      "eval-rich",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.super".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit supertrait + impl lambda + merge lambda wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // base-pts (from BaseScore, NOT OtherTrait's 9999): 10 + 4 = 14
+  // scaled-pts (via capturing closure inside defimpl): 10*3 + 4 = 34
+  // map merge closure g(6): 12 => 14 + 34 + 12 = 60
+  assert_eq!(metrics.result, 60.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "capturing lambda in trait impl, inherited dyn Trait dispatch, and &merge closures must leave 0 live_allocs"
+  );
+}
+
+#[test]
+fn recursive_list_of_any_equality_and_callable_any_downcast_distinction() {
+  let reg = TypeRegistry::default();
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  let plain_fn = CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: num.clone(),
+    fn_kind: calcit_core::calcit::SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::new()),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(vec![]),
+  }));
+  let variadic_fn = CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: num.clone(),
+    fn_kind: calcit_core::calcit::SchemaKind::Fn,
+    rest_type: Some(num.clone()),
+    features: Arc::new(HashSet::new()),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(vec![]),
+  }));
+  let io_fn = CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: num,
+    fn_kind: calcit_core::calcit::SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::from([EdnTag::new("io")])),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(vec![]),
+  }));
+  let k_plain = reg.monomorphized_type_key(&plain_fn, 0).expect("plain fn key");
+  let k_var = reg.monomorphized_type_key(&variadic_fn, 0).expect("variadic fn key");
+  let k_io = reg.monomorphized_type_key(&io_fn, 0).expect("io fn key");
+  assert_ne!(k_plain, k_var, "Fn (-> Number) and Fn (& Number) (-> Number) must not collide");
+  assert_ne!(k_plain, k_io, "effectful Fn (:features :io) must not collide with pure Fn");
+
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-recursive-any-eq)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.anyrec/main!) (:mode :native) (:reload-fn 'demo.anyrec/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.anyrec
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                xs1 $ assert-type ([] (any:box 7) (any:box (&str:concat |ok |!))) (List Any)
+                xs2 $ assert-type ([] (any:box 7) (any:box |ok!)) (List Any)
+                xs3 $ assert-type ([] (any:box 8) (any:box |ok!)) (List Any)
+                outer1 $ any:box xs1
+                outer2 $ any:box xs2
+                outer3 $ any:box xs3
+                f-box $ any:box (fn () (hint-fn $ Fn (-> Number)) 21)
+                fn-miss $ match (any:downcast f-box (Fn (& Number) (-> Number)))
+                  (:some _) -100
+                  (:none) 10
+                fn-hit $ match (any:downcast f-box (Fn (-> Number)))
+                  (:some f) (f)
+                  (:none) -100
+                eq1 $ if (&= outer1 outer2) 5 0
+                eq2 $ if (not (&= outer2 outer3)) 6 0
+              &+ fn-miss (&+ fn-hit (&+ eq1 eq2))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.anyrec
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.anyrec", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.anyrec".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit recursive List<Any> equality Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 10 + 21 + 5 + 6 = 42
+  assert_eq!(metrics.result, 42.0);
+  assert_eq!(metrics.live_allocs, 0, "recursive Any<List<Any>> equality must leave 0 live_allocs");
+}
+
+#[test]
+fn str_replace_linear_unicode_trim_f64_scientific_and_general_pow_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = "{}\n  :package |wasm-perceus-str-math\n  :entries $ {} $ :default\n    {} (:description |) (:init-fn 'demo.sm/main!) (:mode :native) (:reload-fn 'demo.sm/main!)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files $ {} $ 'demo.sm\n    %{} 'FileEntry\n      :defs $ {}\n        'main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn main! ()\n            let\n                replaced $ &str:replace |a--b--c--d |-- |+\n                untouched $ &str:replace (&str:concat |he |llo) |zzz |!\n                trimmed $ trim \"|\u{3000}\u{00A0}\u{2003}core\u{202F}\u{3000}\\n\"\n                big-s $ &str 100000000000000000000.0\n                tiny-s $ &str 0.0000000001\n                root4 $ pow 16 0.25\n                cube-rt $ round (pow 27 (/ 1 3))\n                huge-pow $ pow 2 100000000000000000000.0\n                s-ok $ if (and (&= replaced |a+b+c+d) (and (&= untouched |hello) (&= trimmed |core))) 10 0\n                fmt-ok $ if (and (&= big-s |100000000000000000000) (&= tiny-s |0.0000000001)) 20 0\n                inf-ok $ if (&= (&str huge-pow) |inf) 7 0\n              &+ root4 (&+ cube-rt (&+ s-ok (&+ fmt-ok inf-ok)))\n          :examples $ []\n          :schema $ quote $ Fn (-> Number)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns demo.sm\n";
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.sm", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.sm".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit str/math Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 2 + 3 + 10 + 20 + 7 = 42
+  assert_eq!(metrics.result, 42.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "replace, Unicode trim, &str, and pow must leave 0 live_allocs"
+  );
+}
+
+#[test]
+fn alloc_reuse_runtime_guard_rejects_undersized_cell_without_memory_corruption() {
+  let _guard = program::lock_program_test_state();
+  // Compile SmallMsg (16B) and BigMsg (40B), then rewrite `upgrade` in Perceus IR to
+  // force `DropReuse(SmallMsg) -> ReuseAlloc(BigMsg)` so `$alloc_reuse`'s runtime
+  // byte-capacity guard (`16 != 40` -> `$free(reuse_ptr)` + `$alloc(40)`) is exercised directly!
+  let snapshot = r#"{} (:package |wasm-perceus-reuse-guard)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.guard/main!) (:mode :native) (:reload-fn 'demo.guard/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.guard
+    %{} 'FileEntry
+      :defs $ {}
+        'SmallMsg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum SmallMsg (:ping)
+          :examples $ []
+          :schema nil
+        'BigMsg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BigMsg (:triple Number Number Number)
+          :examples $ []
+          :schema nil
+        'upgrade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export upgrade (s)
+            BigMsg :triple 10 20 12
+          :examples $ []
+          :schema $ quote $ Fn SmallMsg (-> BigMsg)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s $ SmallMsg :ping
+                sentinel $ SmallMsg :ping
+                b $ upgrade s
+                sentinel-ok $ match sentinel
+                  (:ping) 0
+              match b
+                (:triple x y z) (&+ sentinel-ok (&+ x (&+ y z)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.guard
+"#;
+  let mut perceus = compile_snapshot_to_perceus(snapshot, "demo.guard", &["SmallMsg", "BigMsg", "upgrade", "main!"]);
+  {
+    let upg_def = perceus
+      .modules
+      .get_mut("demo.guard")
+      .and_then(|m| m.defs.get_mut("upgrade"))
+      .expect("upgrade def");
+    let PerceusDefKind::Function(upg_fn) = &mut upg_def.kind else {
+      panic!("expected Function");
+    };
+    let s_param = upg_fn.params[0].clone();
+    // Replace `Drop(s, EnumConstruct(BigMsg::triple(...)))` with `DropReuse(s, tok0, ReuseAlloc(tok0, BigMsg::triple(...)))`.
+    let orig = upg_fn.body.pop().expect("upgrade body");
+    let PerceusExprKind::Drop { body: inner, .. } = orig.kind else {
+      panic!("expected entry Drop on unused `s`, got {:?}", orig.kind);
+    };
+    let big_ty = inner.ty.clone();
+    let PerceusExprKind::EnumConstruct {
+      enum_def,
+      variant,
+      variant_index,
+      payloads,
+    } = inner.kind
+    else {
+      panic!("expected EnumConstruct");
+    };
+    let tok = ReuseToken(0);
+    let forced_reuse = PerceusExpr {
+      ty: big_ty.clone(),
+      ownership: RcOwnershipClass::HeapManaged,
+      borrowed: false,
+      kind: PerceusExprKind::DropReuse {
+        local: s_param.local(),
+        ty: s_param.ty,
+        token: tok,
+        body: Box::new(PerceusExpr {
+          ty: big_ty.clone(),
+          ownership: RcOwnershipClass::HeapManaged,
+          borrowed: false,
+          kind: PerceusExprKind::ReuseAlloc {
+            token: tok,
+            layout: ReuseLayout::Enum {
+              enum_def: enum_def.clone(),
+              variant: variant.clone(),
+              variant_index,
+              ty: big_ty,
+            },
+            kind: ReuseAllocKind::EnumConstruct {
+              enum_def,
+              variant,
+              variant_index,
+              payloads,
+            },
+          },
+        }),
+      },
+    };
+    upg_fn.body.push(forced_reuse);
+  }
+  verify_perceus_program(&perceus).expect("forced DropReuse -> ReuseAlloc program must still pass Perceus ownership verifier");
+
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.guard".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit forced reuse guard wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 42.0,
+    "sentinel adjacent to 16B cell must remain uncorrupted when BigMsg allocates 40B"
+  );
+  assert_eq!(metrics.reuse_hits, 0, "mismatched 16B -> 40B reuse must NOT record a reuse hit");
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "mismatched 16B shell must be freed cleanly without leaking live_allocs"
+  );
+}
+
+#[test]
+fn defref_and_local_ref_reset_swap_deref_execute_with_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |perceus-ref-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ref/main!) (:mode :native) (:reload-fn 'demo.ref/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ref
+    %{} 'FileEntry
+      :defs $ {}
+        'Boxed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Boxed (:label String) (:count Number)
+          :examples $ []
+          :schema $ quote StructDef
+        '*counter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *counter 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*label $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *label |seed
+          :examples $ []
+          :schema $ quote $ Ref String
+        '*box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *box (Boxed :label |init :count 1)
+          :examples $ []
+          :schema $ quote $ Ref demo.ref/Boxed
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ reset! *counter (&+ @*counter 5)
+                _ $ swap! *counter $ fn (n)
+                  hint-fn $ Fn Number (-> Number)
+                  &+ n 7
+                old-s @*label
+                _ $ reset! *label (&str:concat |step- (to-string 2))
+                _ $ swap! *label $ fn (s)
+                  hint-fn $ Fn String (-> String)
+                  &str:concat s |-ok
+                _ $ swap! *box $ fn (b)
+                  hint-fn $ Fn Boxed (-> Boxed)
+                  Boxed :label (&str:concat (:label b) |!) :count (&+ (:count b) 3)
+                local-num $ ref 100
+                _ $ reset! local-num (&+ (.deref local-num) 23)
+                local-str $ ref (&str:concat |lo |cal)
+                _ $ swap! local-str $ fn (s)
+                  hint-fn $ Fn String (-> String)
+                  &str:concat s |-done
+                combined $ &str:concat old-s (&str:concat |: (&str:concat @*label (&str:concat |: @local-str)))
+              &+ @*counter
+                &+ (:count @*box)
+                  &+ (deref local-num) (&str:count combined)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ref
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_text, "demo.ref", &["Boxed", "*counter", "*label", "*box", "main!"]);
+  verify_perceus_program(&perceus).expect("defref + local ref program must pass Perceus verifier");
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.ref".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit defref + local ref wasm");
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main export");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let drop_globals_fn = instance
+    .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")
+    .expect("__perceus_drop_globals");
+
+  // Initial heap defrefs: *label ("seed" = 1) + *box (Boxed + "init" = 2) => 3 live root allocs.
+  let baseline = live_fn.call(&mut store, ()).expect("baseline live_allocs");
+  assert_eq!(baseline, 3, "initial heap defrefs should hold exactly 3 allocations");
+
+  // *counter = 10 + 5 + 7 = 22
+  // *box.count = 1 + 3 = 4
+  // local-num = 100 + 23 = 123
+  // combined = "seed:step-2-ok:local-done" (len = 4 + 1 + 9 + 1 + 10 = 25)
+  // total = 22 + 4 + 123 + 25 = 174
+  let result = main_fn.call(&mut store, ()).expect("call main");
+  assert_eq!(result, 174.0);
+  assert_eq!(
+    live_fn.call(&mut store, ()).expect("post-main live_allocs"),
+    baseline,
+    "all temporary and local Ref<T> allocations must be freed at return"
+  );
+
+  drop_globals_fn.call(&mut store, ()).expect("drop global refs");
+  assert_eq!(
+    live_fn.call(&mut store, ()).expect("post-drop-globals live_allocs"),
+    0,
+    "dropping module defref roots must bring live_allocs to 0"
+  );
+}
+
+#[test]
+fn borrow_inference_aliasing_scc_recur_closure_trampoline_and_zero_leak_stress() {
+  let snapshot = r#"
+{} (:about |) (:package |demo.borrow) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.borrow/main!) (:mode :native) (:reload-fn 'demo.borrow/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.borrow
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'sneaky $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky (borrowed-p owned-p)
+            let
+                updated $ &struct:assoc owned-p :x 999
+              &+ (&* (:x borrowed-p) 1000) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'sneaky-rev $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky-rev (owned-p borrowed-p)
+            let
+                updated $ &struct:assoc owned-p :x 999
+              &+ (&* (:x borrowed-p) 1000) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'read-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-pair (a b)
+            &+ (:x a) (:y b)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'str-len-borrowed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn str-len-borrowed (s)
+            &str:count s
+          :examples $ []
+          :schema $ quote $ Fn String (-> Number)
+        'apply-str-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-str-fn (f s)
+            f s
+          :examples $ []
+          :schema $ quote $ Fn (Fn String (-> Number)) String (-> Number)
+        'swap-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-read (n a b acc)
+            if (&<= n 0) acc
+              recur (&- n 1) b a (&+ acc (&+ (&str:count a) (&str:utf8-byte-count b)))
+          :examples $ []
+          :schema $ quote $ Fn Number String String Number (-> Number)
+        'repeat-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn repeat-str (n acc suffix)
+            if (&<= n 0) (&str:count acc)
+              recur (&- n 1) (&str:concat acc suffix) suffix
+          :examples $ []
+          :schema $ quote $ Fn Number String String (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p1 $ Point :x 10 :y 20
+                r1 $ sneaky p1 p1
+                p2 $ Point :x 11 :y 22
+                r2 $ sneaky-rev p2 p2
+                r3 $ read-pair (Point :x 3 :y 4) (Point :x 5 :y 6)
+                r4 $ apply-str-fn str-len-borrowed |hello-trampoline
+                r5 $ swap-read 1000 |ab |xyz 0
+                r6 $ repeat-str 200 | |xy
+              &+ r1 (&+ r2 (&+ r3 (&+ r4 (&+ r5 r6))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.borrow
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.borrow",
+    &[
+      "Point",
+      "sneaky",
+      "sneaky-rev",
+      "read-pair",
+      "str-len-borrowed",
+      "apply-str-fn",
+      "swap-read",
+      "repeat-str",
+      "main!",
+    ],
+  );
+  assert!(
+    perceus.stats.borrowed_params >= 7,
+    "expected >= 7 inferred borrowed params, got {}",
+    perceus.stats.borrowed_params
+  );
+
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.borrow".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit borrow wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  // r1 = 10*1000 + 999 = 10999 (proves borrowed-p was NOT overwritten by DropReuse on owned-p!)
+  // r2 = 11*1000 + 999 = 11999
+  // r3 = 3 + 6 = 9
+  // r4 = 16 ("hello-trampoline")
+  // r5 = 1000 * (2 + 3) = 5000
+  // r6 = 200 * 2 = 400
+  // total = 10999 + 11999 + 9 + 16 + 5000 + 400 = 28423
+  assert_eq!(metrics.result, 28423.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks across borrowed aliasing, trampolines, and recur loops"
+  );
+}
+
+#[test]
+fn container_rc1_inplace_list_assoc_and_loop_foldl_reuse_zero_leaks() {
+  let snapshot = r#"
+{} (:about |) (:package |demo.inplace) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.inplace/main!) (:mode :native) (:reload-fn 'demo.inplace/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.inplace
+    %{} 'FileEntry
+      :defs $ {}
+        'assoc-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-loop (n xs)
+            if (&<= n 0) xs
+              recur (&- n 1) (&list:assoc xs 1 (&str:concat |v |x))
+          :examples $ []
+          :schema $ quote $ Fn Number (List String) (-> (List String))
+        'append-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn append-loop (n xs)
+            if (&<= n 0) xs
+              recur (&- n 1) (append xs n)
+          :examples $ []
+          :schema $ quote $ Fn Number (List Number) (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                unique-xs $ assoc-loop 500 ([] |a |b |c)
+                shared-base $ [] |orig0 |orig1
+                shared-next $ &list:assoc shared-base 1 |mutated
+                built $ append-loop 100 ([] 0)
+                folded $ foldl ([] 1 2 3 4 5) ([] 0)
+                  fn (acc x) (append acc x)
+                ok-shared $ if (&= (nth shared-base 1) (Option :some |orig1)) 1 0
+                ok-next $ if (&= (nth shared-next 1) (Option :some |mutated)) 1 0
+              &+ (&list:count unique-xs)
+                &+ (&list:count built)
+                  &+ (&list:count folded) (&+ ok-shared ok-next)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.inplace
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.inplace", &["assoc-loop", "append-loop", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.inplace".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit inplace wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  // unique-xs len = 3, built len = 101, folded len = 6, ok-shared = 1, ok-next = 1 => 112
+  assert_eq!(metrics.result, 112.0);
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across rc==1 &list:assoc, append, and foldl");
+  assert!(
+    metrics.reuse_hits >= 550,
+    "expected >= 550 rc==1 container in-place reuse hits (500 assoc + append/foldl), got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn try_struct_assoc_and_try_with_zero_leaks() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot = r#"
+{} (:about |) (:package |demo.trystruct) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.trystruct/main!) (:mode :native) (:reload-fn 'demo.trystruct/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.trystruct
+    %{} 'FileEntry
+      :defs $ {}
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:age Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Person :name (&str:concat |Ad |a) :age 20
+                ok-age $ match (try-struct-assoc p :age 21)
+                  (:ok next) (:age next)
+                  (:err _) -1
+                ok-name $ match (try-struct-assoc p (&str:concat |na |me) (&str:concat |Gra |ce))
+                  (:ok next) (if (&= (:name next) |Grace) 1 0)
+                  (:err _) 0
+                err-missing $ if (.err? (try-struct-assoc p :unknown 1)) 1 0
+                err-type $ if (.err? (try-struct-assoc p :age (&str:concat |wr |ong))) 1 0
+                err-key $ if (.err? (try-struct-assoc p 0 |bad)) 1 0
+                err-recv $ if (.err? (try-struct-assoc 42 :age 1)) 1 0
+                ok-multi $ match (&struct:try-with p :name (&str:concat |Li |n) :age 30)
+                  (:ok next) (if (and (&= (:name next) |Lin) (&= (:age next) 30)) 1 0)
+                  (:err _) 0
+                err-multi $ if (.err? (&struct:try-with p :name (&str:concat |Li |n) :age |bad)) 1 0
+              &+ ok-age (&+ ok-name (&+ err-missing (&+ err-type (&+ err-key (&+ err-recv (&+ ok-multi err-multi))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trystruct
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.trystruct", &["Person", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.trystruct".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit try-struct-assoc wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  // 21 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 28
+  assert_eq!(metrics.result, 28.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero RC leaks across try-struct-assoc / &struct:try-with ok and err paths"
+  );
+}
+
+#[test]
+fn builtin_core_templates_load_from_calcit_core_snapshot() {
+  for (name, expected_fields) in [
+    ("FsPath", vec!["value"]),
+    ("HttpHeader", vec!["name", "value"]),
+    ("HttpRequest", vec!["body", "headers", "method", "path"]),
+    ("HttpResponse", vec!["body", "headers", "status"]),
+  ] {
+    let qualified = format!("calcit.core/{name}");
+    let from_short = StructTemplate::builtin_core_struct(name).expect("short struct template");
+    let from_qual = StructTemplate::builtin_core_struct(&qualified).expect("qualified struct template");
+    assert_eq!(from_short.base_key, qualified);
+    assert_eq!(from_qual.base_key, qualified);
+    let field_names: Vec<&str> = from_qual.fields.iter().map(|f| f.tag.ref_str()).collect();
+    assert_eq!(field_names, expected_fields, "struct {name} fields drifted");
+  }
+
+  for (name, expected_variants) in [
+    ("Option", vec!["none", "some"]),
+    ("Result", vec!["err", "ok"]),
+    ("JsonValue", vec!["array", "bool", "null", "number", "object", "string"]),
+    (
+      "EdnValue",
+      vec!["bool", "list", "map", "nil", "number", "set", "string", "symbol", "tag"],
+    ),
+    (
+      "HttpMethod",
+      vec![
+        "connect", "delete", "get", "head", "options", "other", "patch", "post", "put", "trace",
+      ],
+    ),
+    ("HttpBody", vec!["bytes", "empty", "text"]),
+  ] {
+    let qualified = format!("calcit.core/{name}");
+    let from_short = EnumTemplate::builtin_core_enum(name).expect("short enum template");
+    let from_qual = EnumTemplate::builtin_core_enum(&qualified).expect("qualified enum template");
+    assert_eq!(from_short.base_key, qualified);
+    assert_eq!(from_qual.base_key, qualified);
+    let variant_names: Vec<&str> = from_qual.variants.iter().map(|v| v.tag.ref_str()).collect();
+    assert_eq!(variant_names, expected_variants, "enum {name} variants drifted");
+  }
+}
+
+#[test]
+fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
+  // Non-intrinsic type/macro defs must not be listed in `is_perceus_core_intrinsic`.
+  for stale in ["Option", "Result", "do"] {
+    assert!(!is_perceus_core_intrinsic(stale), "`{stale}` should not be a core intrinsic");
+  }
+  // Previously drifted handlers across core, codec, and WASI lowering must all be recognized.
+  for handled in [
+    "nil->option",
+    "apply",
+    "&call-spread",
+    "number->uint64",
+    "try-struct-assoc",
+    "count",
+    "option:map",
+    "result:or-else",
+    "json:stringify",
+    "edn:parse",
+    "fs-path:write-text!",
+    "fs-path:write-bytes!",
+  ] {
+    assert!(
+      is_perceus_core_intrinsic(handled),
+      "`{handled}` must be recognized as a core intrinsic"
+    );
+  }
+}
+
+#[test]
+fn core_eta_expansion_eligibility_derives_from_signature_metadata() {
+  use calcit_core::calcit::{CalcitFnTypeAnnotation, SchemaKind};
+
+  let fixed_sig = CalcitFnTypeAnnotation {
+    generics: Arc::new(Vec::new()),
+    where_bounds: Arc::new(Vec::new()),
+    arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+    return_type: Arc::new(CalcitTypeAnnotation::Number),
+    fn_kind: SchemaKind::Fn,
+    rest_type: None,
+    features: Default::default(),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(Vec::new()),
+  };
+  let empty_non_fixed: HashSet<Arc<str>> = HashSet::new();
+
+  assert!(is_core_def_eta_expandable("inc", &fixed_sig, &empty_non_fixed));
+  assert!(!is_core_def_eta_expandable("$eta$inc$Number_Number", &fixed_sig, &empty_non_fixed));
+
+  let mut macro_sig = fixed_sig.clone();
+  macro_sig.fn_kind = SchemaKind::Macro;
+  assert!(!is_core_def_eta_expandable("inc", &macro_sig, &empty_non_fixed));
+
+  let mut variadic_sig = fixed_sig.clone();
+  variadic_sig.rest_type = Some(Arc::new(CalcitTypeAnnotation::Number));
+  assert!(!is_core_def_eta_expandable("inc", &variadic_sig, &empty_non_fixed));
+
+  let mut overloaded_sig = fixed_sig.clone();
+  overloaded_sig.cases = Arc::new(vec![Arc::new(fixed_sig.clone())]);
+  assert!(!is_core_def_eta_expandable("inc", &overloaded_sig, &empty_non_fixed));
+
+  let mut non_fixed_defs: HashSet<Arc<str>> = HashSet::new();
+  non_fixed_defs.insert(Arc::from("custom-variadic"));
+  assert!(!is_core_def_eta_expandable("custom-variadic", &fixed_sig, &non_fixed_defs));
+}
+
+#[test]
+fn native_numeric_lowering_emits_i32_i64_f32_instructions_and_preserves_i64_precision() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot = r#"
+{} (:about |) (:package |demo.numnative) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.numnative/main!) (:mode :native) (:reload-fn 'demo.numnative/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.numnative
+    %{} 'FileEntry
+      :defs $ {}
+        'sum-i32-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-i32-loop (n acc)
+            if (&< n 1)
+              , acc
+              recur (assert-type (&- n 1) Int32) (assert-type (&+ acc n) Int32)
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> Int32)
+        'ops-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-i32 (a b)
+            let
+                prod $ assert-type (&* a b) Int32
+                quot $ assert-type (&/ prod b) Int32
+                r $ assert-type (&number:rem a b) Int32
+              assert-type (&+ quot r) Int32
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> Int32)
+        'ops-u32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-u32 (a b)
+            let
+                ok $ if (&< b a) (assert-type 1 UInt32) (assert-type 0 UInt32)
+                q $ assert-type (&/ a b) UInt32
+                r $ assert-type (&number:rem a b) UInt32
+              assert-type (&+ ok (&+ q r)) UInt32
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt32 (-> UInt32)
+        'i64-high-precision $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn i64-high-precision (base delta)
+            let
+                sq $ assert-type (&* base base) Int64
+                hi1 $ assert-type (&+ sq delta) Int64
+                hi2 $ assert-type (&+ sq (assert-type (&+ delta 1) Int64)) Int64
+                is-diff $ if (&= hi1 hi2) (assert-type 0 Int64) (assert-type 1 Int64)
+                ordered $ if (&< hi1 hi2) (assert-type 1 Int64) (assert-type 0 Int64)
+                half $ assert-type (&/ hi1 (assert-type 2 Int64)) Int64
+                half-base $ assert-type (&/ sq (assert-type 2 Int64)) Int64
+                half-diff $ assert-type (&- half half-base) Int64
+                rem-v $ assert-type (&number:rem hi1 (assert-type 10 Int64)) Int64
+                exact-delta $ assert-type (&- hi1 sq) Int64
+              assert-type (&+ exact-delta (&+ half-diff (&+ rem-v (&+ is-diff ordered)))) Int64
+          :examples $ []
+          :schema $ quote $ Fn Int64 Int64 (-> Int64)
+        'i64-past-2p53-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn i64-past-2p53-loop (steps cur start)
+            if (&< steps 1)
+              assert-type (&- cur start) Int64
+              recur (assert-type (&- steps 1) Int64) (assert-type (&+ cur 1) Int64) start
+          :examples $ []
+          :schema $ quote $ Fn Int64 Int64 Int64 (-> Int64)
+        'ops-u64 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-u64 (a b)
+            let
+                ok $ if (&< b a) (assert-type 1 UInt64) (assert-type 0 UInt64)
+                q $ assert-type (&/ a b) UInt64
+                r $ assert-type (&number:rem a b) UInt64
+              assert-type (&+ ok (&+ q r)) UInt64
+          :examples $ []
+          :schema $ quote $ Fn UInt64 UInt64 (-> UInt64)
+        'ops-f32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ops-f32 (a b)
+            let
+                s $ assert-type (&+ a b) Float32
+                d $ assert-type (&- a b) Float32
+                p $ assert-type (&* s d) Float32
+                q $ assert-type (&/ p b) Float32
+                lt $ if (&< b a) (assert-type 1.0 Float32) (assert-type 0.0 Float32)
+              assert-type (&+ q lt) Float32
+          :examples $ []
+          :schema $ quote $ Fn Float32 Float32 (-> Float32)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r1 $ sum-i32-loop (assert-type 10 Int32) (assert-type 0 Int32)
+                r2 $ ops-i32 (assert-type 40 Int32) (assert-type 12 Int32)
+                r3 $ ops-u32 (assert-type 3000000001 UInt32) (assert-type 1000000000 UInt32)
+                r4 $ i64-high-precision (assert-type 1000000000 Int64) (assert-type 42 Int64)
+                r5 $ i64-past-2p53-loop (assert-type 10 Int64) (assert-type 9007199254740990 Int64) (assert-type 9007199254740990 Int64)
+                r6 $ ops-u64 (assert-type 5000000000007 UInt64) (assert-type 1000000000000 UInt64)
+                r7 $ ops-f32 (assert-type 1.5 Float32) (assert-type 0.5 Float32)
+              &+ r1 (&+ r2 (&+ r3 (&+ r4 (&+ r5 (&+ r6 r7)))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.numnative
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.numnative",
+    &[
+      "sum-i32-loop",
+      "ops-i32",
+      "ops-u32",
+      "i64-high-precision",
+      "i64-past-2p53-loop",
+      "ops-u64",
+      "ops-f32",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.numnative".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit native numeric wasm");
+
+  // Inspect emitted WASM bytecode using wasmparser to verify native i32/i64/f32 instructions.
+  let mut seen: HashSet<&'static str> = HashSet::new();
+  let mut func_bodies_seen = 0usize;
+  let mut total_funcs = 0usize;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("valid wasm payload") {
+      wasmparser::Payload::FunctionSection(reader) => {
+        total_funcs = reader.count() as usize;
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        // User functions are emitted at the end of the code section; inspect user functions only.
+        let is_user_fn = func_bodies_seen + 8 >= total_funcs;
+        func_bodies_seen += 1;
+        if !is_user_fn {
+          continue;
+        }
+        let mut ops = body.get_operators_reader().expect("ops reader");
+        while !ops.eof() {
+          match ops.read().expect("valid wasm op") {
+            wasmparser::Operator::I32Add => {
+              seen.insert("i32.add");
+            }
+            wasmparser::Operator::I32Sub => {
+              seen.insert("i32.sub");
+            }
+            wasmparser::Operator::I32Mul => {
+              seen.insert("i32.mul");
+            }
+            wasmparser::Operator::I32DivS => {
+              seen.insert("i32.div_s");
+            }
+            wasmparser::Operator::I32DivU => {
+              seen.insert("i32.div_u");
+            }
+            wasmparser::Operator::I32RemS => {
+              seen.insert("i32.rem_s");
+            }
+            wasmparser::Operator::I32RemU => {
+              seen.insert("i32.rem_u");
+            }
+            wasmparser::Operator::I32LtS => {
+              seen.insert("i32.lt_s");
+            }
+            wasmparser::Operator::I32LtU => {
+              seen.insert("i32.lt_u");
+            }
+            wasmparser::Operator::I64Add => {
+              seen.insert("i64.add");
+            }
+            wasmparser::Operator::I64Sub => {
+              seen.insert("i64.sub");
+            }
+            wasmparser::Operator::I64Mul => {
+              seen.insert("i64.mul");
+            }
+            wasmparser::Operator::I64DivS => {
+              seen.insert("i64.div_s");
+            }
+            wasmparser::Operator::I64DivU => {
+              seen.insert("i64.div_u");
+            }
+            wasmparser::Operator::I64RemS => {
+              seen.insert("i64.rem_s");
+            }
+            wasmparser::Operator::I64RemU => {
+              seen.insert("i64.rem_u");
+            }
+            wasmparser::Operator::I64LtS => {
+              seen.insert("i64.lt_s");
+            }
+            wasmparser::Operator::I64LtU => {
+              seen.insert("i64.lt_u");
+            }
+            wasmparser::Operator::I64Eq => {
+              seen.insert("i64.eq");
+            }
+            wasmparser::Operator::F32Add => {
+              seen.insert("f32.add");
+            }
+            wasmparser::Operator::F32Sub => {
+              seen.insert("f32.sub");
+            }
+            wasmparser::Operator::F32Mul => {
+              seen.insert("f32.mul");
+            }
+            wasmparser::Operator::F32Div => {
+              seen.insert("f32.div");
+            }
+            wasmparser::Operator::F32Lt => {
+              seen.insert("f32.lt");
+            }
+            _ => {}
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  for expected in [
+    "i32.add",
+    "i32.sub",
+    "i32.mul",
+    "i32.div_s",
+    "i32.div_u",
+    "i32.rem_s",
+    "i32.rem_u",
+    "i32.lt_s",
+    "i32.lt_u",
+    "i64.add",
+    "i64.sub",
+    "i64.mul",
+    "i64.div_s",
+    "i64.div_u",
+    "i64.rem_s",
+    "i64.rem_u",
+    "i64.lt_s",
+    "i64.lt_u",
+    "i64.eq",
+    "f32.add",
+    "f32.sub",
+    "f32.mul",
+    "f32.div",
+    "f32.lt",
+  ] {
+    assert!(
+      seen.contains(expected),
+      "expected native WASM instruction `{expected}` in user functions; saw: {seen:?}"
+    );
+  }
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // r1 = 55
+  // r2 = 40 + 4 = 44
+  // r3 = 1 + 3 + 1 = 5
+  // r4 = 42 + 21 + 2 + 1 + 1 = 67 (10^18 + 42 exact in i64!)
+  // r5 = 10 (loop crosses 2^53 = 9007199254740992 without losing precision!)
+  // r6 = 1 + 5 + 7 = 13
+  // r7 = ((2.0 * 1.0) / 0.5) + 1.0 = 5.0
+  // total = 55 + 44 + 5 + 67 + 10 + 13 + 5 = 199.0
+  assert_eq!(metrics.result, 199.0);
+  assert_eq!(metrics.live_allocs, 0, "zero leaks");
+  assert_eq!(metrics.total_allocs, 0, "zero heap allocations for native scalar numeric paths");
+}
