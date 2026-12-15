@@ -4514,7 +4514,7 @@ fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::RangeInclus
     "&seq-str-nth" => ("$strNth", EXACT_2),
     "&seq-str-last" => ("$strLast", EXACT_1),
     "first" => ("$first", EXACT_1),
-    "last" => ("$listLast", EXACT_1),
+    "last" => ("$last", EXACT_1),
     "rest" => ("$rest", EXACT_1),
     "reverse" => ("$listReverse", EXACT_1),
     "take" => ("$listTake", EXACT_2),
@@ -7751,7 +7751,17 @@ function $isEmpty(v) {
 function $first(v) {
   if (Array.isArray(v)) return $listFirst(v);
   if (typeof v === "string") return $strFirst(v);
+  if ($isEnum(v)) return $nth(v, 0);
+  if ($isStruct(v)) return $callMethod(v, "first");
   throw new Error(`first unsupported on value: ${$toStr(v)}`);
+}
+
+function $last(v) {
+  if (Array.isArray(v)) return $listLast(v);
+  if (typeof v === "string") return $strLast(v);
+  if ($isEnum(v)) return $nth(v, v.fields.length);
+  if ($isStruct(v)) return $callMethod(v, "last");
+  throw new Error(`last unsupported on value: ${$toStr(v)}`);
 }
 
 function $rest(v) {
@@ -7807,6 +7817,7 @@ function $enumAssoc(e, idx, val) {
 }
 
 function $nth(v, idx) {
+  if ($isStruct(v)) return $callMethod(v, "nth", idx);
   if (!Number.isInteger(idx) || idx < 0) return $none;
   if (Array.isArray(v)) return idx < v.length ? $some(v[idx]) : $none;
   if (typeof v === "string") return $strNth(v, idx);
