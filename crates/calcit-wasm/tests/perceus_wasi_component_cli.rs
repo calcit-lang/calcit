@@ -1178,17 +1178,21 @@ fn perceus_variadic_and_enum_float_regressions() {
             &call-spread var-three-sum @*ord-cell & (do (swap! *ord-cell inc) ([] 7 8 9))
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
+        'LoopState $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum LoopState (:go) (:more) (:done)
+          :examples $ []
+          :schema $ quote EnumDef
         'anon-match-never-loop $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn anon-match-never-loop (limit)
             loop
-                tag $ :: :go
+                tag $ LoopState :go
                 acc 0
               if (= acc limit)
                 , acc
                 match tag
-                  (:go) (recur (:: :more) (&+ acc 1))
-                  (:more) (recur (:: :done) (&+ acc 2))
-                  (:done) (recur (:: :go) acc)
+                  (:go) (recur (LoopState :more) (&+ acc 1))
+                  (:more) (recur (LoopState :done) (&+ acc 2))
+                  (:done) (recur (LoopState :go) acc)
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'trap-fixed-surplus $ %{} 'CodeEntry (:doc |)

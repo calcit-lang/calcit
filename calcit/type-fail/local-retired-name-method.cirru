@@ -22,19 +22,19 @@
         'LocalPathImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl LocalPath Writer
             .write-text $ fn (self content)
-              hint-fn $ Fn LocalPath String (-> String)
+              hint-fn $ Fn LocalPath String $ -> String
               , content
           :examples $ []
           :schema $ quote Impl
         'Writer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait Writer
-            .write-text $ Fn Self String (-> String)
+            .write-text $ Fn Self String $ -> String
           :examples $ []
           :schema $ quote Trait
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
-                p $ %{} LocalPath $ :path |/tmp/file
+                p $ LocalPath :path |/tmp/file
                 a $ .write-text p |prefix
                 b $ p .write-text |postfix
               , &unit

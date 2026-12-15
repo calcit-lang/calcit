@@ -10,6 +10,14 @@
   :files $ {} $ 'app.main
     %{} 'FileEntry
       :defs $ {}
+        'AltEnum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum AltEnum (:pair Dynamic Dynamic) (:some Dynamic) (:initial Number) (:next Number) (:v Dynamic) (:numbers Number Number) (:flags Bool Bool) (:arg Number) (:start Number) (:raw Number) (:none) (:args Number Number) (:choices Bool Bool) (:words String String) (:leaf Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'AltSome $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum AltSome (:some Number)
+          :examples $ []
+          :schema $ quote EnumDef
         'Change $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum Change (:assoc Dynamic Dynamic) (:replace Dynamic)
           :examples $ []
@@ -97,16 +105,15 @@
                 assert= :pair $ &enum:nth a 0
                 assert= :some $ &enum:nth (Some 1) 0
                 assert= :none $ &enum:nth None 0
-                assert= false $ &enum:nth (:: false 1) 0
         'advance $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn advance (acc n)
             assert= ([] n) (&enum:params acc)
-            :: :next $ &+ n 1
+            AltEnum :next $ &+ n 1
           :examples $ []
           :schema $ quote $ Fn Dynamic Number (-> Dynamic) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |named-fold)
             :code $ quote $ do
-              foldl ([] 0 1) (:: :initial 0) advance
+              foldl ([] 0 1) (AltEnum :initial 0) advance
               , &unit
         'advance-number $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn advance-number (v)
@@ -208,7 +215,7 @@
                 p $ Pair :pair true false
                 q $ &enum:assoc p 1 |text
                 r $ &enum:assoc q 1 |again
-                anon $ &enum:assoc (:: :pair true false) 1 |text
+                anon $ &enum:assoc (AltEnum :pair true false) 1 |text
                 value $ payload q 1
               assert= true $ same-definition? p q
               assert= true $ same-definition? q r
@@ -221,7 +228,7 @@
           :schema $ quote $ Fn (-> Unit) (:open :reflect)
         'choose $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn choose (named?)
-            if named? (Some 1) (:: :some 1)
+            if named? (Some 1) (AltSome :some 1)
           :examples $ []
           :schema $ quote $ Fn Bool (-> Dynamic) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |same-shape-different-definitions)
@@ -476,7 +483,7 @@
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)
-              parameters $ :: :pair 1 2
+              parameters $ AltEnum :pair 1 2
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
@@ -692,11 +699,11 @@
                 xs $ [] 1 x :tag
                 cat $ &list:concat ([] 1 2) ([] x)
                 m $ &{} :k 42 nil x
-                m2 $ &map:assoc m :extra $ :: :v x
+                m2 $ &map:assoc m :extra $ AltEnum :v x
                 s1 $ #{} :a :b
                 s2 $ &include
-                  #{} $ :: :v 1
-                  :: :v x
+                  #{} $ AltEnum :v 1
+                  AltEnum :v x
                 id-ok $ identical? (&list:nth xs 0)
                   &list:nth ([] 1 2) 0
                 k-ok $ match (&map:get m :k)
@@ -707,12 +714,12 @@
                   (:none) false
                 extra-ok $ match (&map:get m2 :extra)
                   (:some ev)
-                    &= ev $ :: :v x
+                    &= ev $ AltEnum :v x
                   (:none) false
               and id-ok k-ok nil-ok extra-ok
                 &= (&list:nth cat 2) x
                 .includes? s1 :a
-                .includes? s2 $ :: :v x
+                .includes? s2 $ AltEnum :v x
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |boxed-cross-tier)
@@ -728,29 +735,29 @@
             %{} 'TestEntry (:name |closed-payload-crosses-call)
               :code $ quote $ do
                 assert= ([] 0 2)
-                  parameters $ :: :numbers 0 2
+                  parameters $ AltEnum :numbers 0 2
                 assert= ([] false true)
-                  parameters $ :: :flags false true
+                  parameters $ AltEnum :flags false true
             %{} 'TestEntry (:name |fold-preserves-number-fields)
               :code $ quote $ do
-                foldl ([] true false) (:: :initial 0)
+                foldl ([] true false) (AltEnum :initial 0)
                   fn (acc first?)
                     assert=
                       if first? ([] 0) ([] 1)
                       &enum:params acc
-                    :: :next 1
+                    AltEnum :next 1
                 , &unit
             %{} 'TestEntry (:name |immediate-call-layout)
               :code $ quote $ do
                 assert= ([] 3)
                   (fn (e) (&enum:params e))
-                    :: :arg 3
+                    AltEnum :arg 3
                 assert= false $
                   fn (e step?)
                     if step?
-                      recur (:: :next 1) false
+                      recur (AltEnum :next 1) false
                       &= ([] 0) (&enum:params e)
-                  :: :start 0
+                  AltEnum :start 0
                   , true
             %{} 'TestEntry (:name |projects-compact-booleans)
               :code $ quote $ assert= ([] true false)
@@ -770,7 +777,7 @@
                   , 0
                 assert= 19137 $ +
                   &list:nth
-                    parameters $ :: :raw 19136
+                    parameters $ AltEnum :raw 19136
                     , 0
                   , 1
                 assert= |ok $ &list:nth
@@ -783,19 +790,19 @@
           :tests $ [] $ %{} 'TestEntry (:name |anonymous-parameters)
             :code $ quote $ do
               assert= ([])
-                &enum:params $ :: :none
+                &enum:params $ AltEnum :none
               assert= ([] 0 2)
-                &enum:params $ :: :args 0 2
+                &enum:params $ AltEnum :args 0 2
               assert= ([] false true)
-                &enum:params $ :: :choices false true
+                &enum:params $ AltEnum :choices false true
               assert= ([] |first |next)
-                &enum:params $ :: :words |first |next
+                &enum:params $ AltEnum :words |first |next
         'probe-nested-paths $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn probe-nested-paths ()
             let
                 tree $ {}
                   :meta $ {} (:nil nil) (:false false) (:zero 0) (:empty |)
-                  :items $ [] (:: :leaf 10)
+                  :items $ [] (AltEnum :leaf 10)
                     {} (:flag true) (:count 2)
                   :pair $ Change :assoc :age 11
                 open-empty $ []
@@ -865,15 +872,14 @@
           :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :decode)
         'rebound-head-kind $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn rebound-head-kind (e step?)
-            if step?
-              recur (:: false 1) false
+            if step? (recur false false)
               if (enum? e)
                 &type-of $ &enum:nth e 0
                 , :other
           :examples $ []
           :schema $ quote $ Fn Dynamic Bool (-> Tag) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |named-loop-keeps-rebound-type)
-            :code $ quote $ assert= ([] :tag :bool)
+            :code $ quote $ assert= ([] :tag :other)
               []
                 rebound-head-kind (Pair :pair true false) false
                 rebound-head-kind (Pair :pair true false) true
@@ -909,7 +915,7 @@
           :tests $ []
             %{} 'TestEntry (:name |distinct-origins)
               :code $ quote $ assert= false
-                same-definition? (Some 1) (:: :some 1)
+                same-definition? (Some 1) (AltSome :some 1)
             %{} 'TestEntry (:name |builtin-producers)
               :code $ quote $ do
                 assert= true $ same-definition?
@@ -970,8 +976,7 @@
                 [] $ Change :replace |text
         'swap-head $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn swap-head (e advance?)
-            if advance?
-              recur (:: false 1) false
+            if advance? (recur false false)
               if (enum? e)
                 tag? $ &enum:nth e 0
                 , false
@@ -981,7 +986,7 @@
             %{} 'TestEntry (:name |nominal-to-boolean-head)
               :code $ quote $ assert= false (returns-tag-after-swap?)
             %{} 'TestEntry (:name |reflects-rebound-head-inside-loop)
-              :code $ quote $ assert= :bool
+              :code $ quote $ assert= :other
                 rebound-head-kind (Pair :pair true false) true
         'switch-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn switch-list (ops again?)
@@ -1061,14 +1066,14 @@
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?
-              recur (:: :next 1) false
+              recur (AltEnum :next 1) false
               &= ([] 0) (&enum:params e)
           :examples $ []
           :schema $ quote $ Fn Dynamic Bool (-> Bool) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |same-loop-payload)
             :code $ quote $ assert= ([] true false)
               []
-                zero-after-step? (:: :start 0) false
-                zero-after-step? (:: :start 0) true
+                zero-after-step? (AltEnum :start 0) false
+                zero-after-step? (AltEnum :start 0) true
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)

@@ -385,11 +385,14 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
 /// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
 /// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
 pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
-  // Keep `PROGRAM_COMPILED_DATA_STATE` untouched when snapshotting sibling defs
-  // for TypedIR lowering so speculative fills cannot poison later test roots.
   let compiled = {
-    let _snapshot_checkpoint = program::checkpoint_compiled_program();
-    program::clone_reachable_compiled_program_snapshot().map_err(|msg| {
+    // Speculative sibling compilation inside `clone_reachable_compiled_program_snapshot`
+    // must not leave unchecked non-bundled sibling defs in `PROGRAM_COMPILED_DATA_STATE`,
+    // while keeping the bundled `calcit.core` compiled cache warm across tests.
+    let prior_non_bundled = program::snapshot_non_bundled_compiled_keys();
+    let snapshot_result = program::clone_reachable_compiled_program_snapshot();
+    program::prune_new_non_bundled_compiled_keys(&prior_non_bundled);
+    snapshot_result.map_err(|msg| {
       CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Unexpected,
         format!("failed to snapshot compiled program for Native Typed Core IR: {msg}"),

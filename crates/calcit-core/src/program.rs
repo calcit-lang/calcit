@@ -1764,6 +1764,36 @@ pub fn checkpoint_compiled_program() -> CompiledProgramCheckpoint {
   CompiledProgramCheckpoint(Some(clone_existing_compiled_program()))
 }
 
+/// Snapshot the set of already-compiled non-bundled `(ns, def)` keys so
+/// speculative snapshot filling can remove any newly compiled non-bundled
+/// siblings without touching or cloning the bundled `calcit.core` cache.
+pub fn snapshot_non_bundled_compiled_keys() -> HashSet<(Arc<str>, Arc<str>)> {
+  let state = PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data");
+  let mut keys = HashSet::new();
+  for (ns, file) in state.iter() {
+    if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
+      continue;
+    }
+    for def in file.defs.keys() {
+      keys.insert((ns.clone(), def.clone()));
+    }
+  }
+  keys
+}
+
+/// Remove any non-bundled `(ns, def)` entries from `PROGRAM_COMPILED_DATA_STATE`
+/// that were not present in `prior_keys`.
+pub fn prune_new_non_bundled_compiled_keys(prior_keys: &HashSet<(Arc<str>, Arc<str>)>) {
+  let mut state = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
+  for (ns, file) in state.iter_mut() {
+    if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
+      continue;
+    }
+    file.defs.retain(|def, _| prior_keys.contains(&(ns.clone(), def.clone())));
+  }
+  state.retain(|ns, file| crate::calcit::is_bundled_core_ns(ns.as_ref()) || !file.defs.is_empty());
+}
+
 /// Install one explicitly named source namespace for an isolated compiler test.
 #[cfg(test)]
 pub(crate) fn install_internal_source_namespace(ns: Arc<str>, file: ProgramFileData) -> Result<(), String> {

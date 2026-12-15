@@ -32,8 +32,7 @@
           :examples $ []
           :schema $ quote $ Ref Number
         '*wasm-coherent-point $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defref *wasm-coherent-point
-            %{} MeasuredPoint $ :value 19
+          :code $ quote $ defref *wasm-coherent-point (MeasuredPoint :value 19)
           :examples $ []
           :schema $ quote $ Ref MeasuredPoint
         '*wasm-ref-box $ %{} 'CodeEntry (:doc |)
@@ -90,8 +89,11 @@
           :code $ quote $ defstruct NominalPayload (:label String) (:point Point)
           :examples $ []
           :schema $ quote StructDef
-        'Point $ %{} 'CodeEntry
-          :doc "|Struct definition for WASM test"
+        'PairA $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum PairA (:a Number Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Point $ %{} 'CodeEntry (:doc "|Struct definition for WASM test")
           :code $ quote $ defstruct Point (:x Number) (:y Number)
           :examples $ []
           :schema $ quote StructDef
@@ -117,6 +119,10 @@
             .stage-score $ Fn Self $ -> Number
           :examples $ []
           :schema $ quote Trait
+        'TestEnum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TestEnum (:pair Number Number) (:ok Number) (:err Number) (:a Number Number) (:sub Number Number) (:add Number Number) (:unknown Number) (:Pair Number Number)
+          :examples $ []
+          :schema $ quote EnumDef
         'add-two $ %{} 'CodeEntry (:doc "|Simple addition")
           :code $ quote $ defwasm-export add-two (a b) (&+ a b)
           :examples $ []
@@ -247,8 +253,9 @@
                   if (= index 1) (raise |recur-key-error) (- index 1)
               contains? value 0
           :examples $ []
-          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:features :io)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains
+            :features :io
         'recur-enum-receiver-failure? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn recur-enum-receiver-failure? (value index)
             if (> index 0)
@@ -258,8 +265,9 @@
                 do (println |recur-key) (- index 1)
               contains? value 0
           :examples $ []
-          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:features :io)
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains
+            :features :io
         'recursive-bool-number-kind $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn recursive-bool-number-kind (remaining value extra)
             if (<= remaining 0)
@@ -579,15 +587,12 @@
             :tags $ #{} :core :trait :wasm
         'test-coherent-point-containers $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-coherent-point-containers (x)
-            reset! *wasm-coherent-point $ %{} MeasuredPoint $ :value (+ x 9)
+            reset! *wasm-coherent-point $ MeasuredPoint :value $ + x 9
             let
-                points $ [] $ %{} MeasuredPoint
-                  :value $ + x 1
-                opt-point $ Some $ %{} MeasuredPoint
-                  :value $ + x 2
-                holder $ MeasuredHolder :point $ %{} MeasuredPoint
-                  :value $ + x 3
-                param-score $ coherent:point-param-score $ %{} MeasuredPoint (:value x)
+                points $ [] $ MeasuredPoint :value (+ x 1)
+                opt-point $ Some $ MeasuredPoint :value (+ x 2)
+                holder $ MeasuredHolder :point $ MeasuredPoint :value (+ x 3)
+                param-score $ coherent:point-param-score $ MeasuredPoint :value x
                 list-score $ .score $ &list:nth points 0
                 opt-score $ match opt-point
                   (:some item) (.score item)
@@ -669,7 +674,7 @@
           :code $ quote $ defwasm-export test-custom-trait-score (x)
             if
               &=
-                point:score-through-helper $ %{} MeasuredPoint $ :value x
+                point:score-through-helper $ MeasuredPoint :value x
                 , x
               , 1 0
           :examples $ []
@@ -763,14 +768,14 @@
         'test-enum-assoc $ %{} 'CodeEntry (:doc "|Enum assoc updates payload by index")
           :code $ quote $ defwasm-export test-enum-assoc ()
             &let
-              t $ &enum:assoc (:: :pair 10 20) 1 9
+              t $ &enum:assoc (TestEnum :pair 10 20) 1 9
               &+ (&enum:nth t 1) (&enum:nth t 2)
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'test-enum-count $ %{} 'CodeEntry (:doc "|Enum count returns payload count")
           :code $ quote $ defwasm-export test-enum-count ()
             &let
-              t $ :: :pair 10 20
+              t $ TestEnum :pair 10 20
               &enum:count t
           :examples $ []
           :schema $ quote $ Fn (-> Number)
@@ -940,7 +945,7 @@
                       Some $ Some 1
                     if (&= None None)
                       if
-                        &= (:: :ok 1) (:: :ok 1)
+                        &= (TestEnum :ok 1) (TestEnum :ok 1)
                         , 1 0
                       , 0
                     , 0
@@ -954,7 +959,7 @@
             if
               &= (Some 1) (Some 2)
               , 0 $ if
-                &= (:: :ok 1) (:: :err 1)
+                &= (TestEnum :ok 1) (TestEnum :err 1)
                 , 0 $ if
                   &= None $ Some 1
                   , 0 1
@@ -964,7 +969,7 @@
           :doc "|Enum create + nth access: idx 1 and 2 are payloads"
           :code $ quote $ defwasm-export test-enum-sum ()
             &let
-              t $ :: :pair 10 20
+              t $ TestEnum :pair 10 20
               &+ (&enum:nth t 1) (&enum:nth t 2)
           :examples $ []
           :schema $ quote $ Fn (-> Number)
@@ -993,10 +998,14 @@
         'test-enum-update-nth $ %{} 'CodeEntry
           :doc "|update an enum slot by index; an index past the payloads traps"
           :code $ quote $ defwasm-export test-enum-update-nth (i)
-            &enum:nth
-              update (:: :a 1 2) i $ fn (x)
-                &+ (decode-map-as x 'Number) 10
-              , i
+            let
+                base $ PairA :a 1 2
+                updated $ &enum:assoc base i $ &+
+                  if (&= i 1) 1 $ if (&= i 2) 2 0
+                  , 10
+              match updated $
+                :a p1 p2
+                if (&= i 1) p1 $ if (&= i 2) p2 $ raise |oob
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'test-filter-map-kv $ %{} 'CodeEntry
@@ -1488,7 +1497,7 @@
         'test-match-sub $ %{} 'CodeEntry (:doc "|Match on second variant")
           :code $ quote $ defwasm-export test-match-sub (x y)
             &let
-              t $ :: :sub x y
+              t $ TestEnum :sub x y
               match t
                 (:add a b) (&+ a b)
                 (:sub a b) (&- a b)
@@ -1498,7 +1507,7 @@
         'test-match-tag $ %{} 'CodeEntry (:doc "|Match on enum tag")
           :code $ quote $ defwasm-export test-match-tag (x y)
             &let
-              t $ :: :add x y
+              t $ TestEnum :add x y
               match t
                 (:add a b) (&+ a b)
                 (:sub a b) (&- a b)
@@ -1508,7 +1517,7 @@
         'test-match-wildcard $ %{} 'CodeEntry (:doc "|Match falls to wildcard")
           :code $ quote $ defwasm-export test-match-wildcard ()
             &let
-              t $ :: :unknown 99
+              t $ TestEnum :unknown 99
               match t
                 (:add a b) (&+ a b)
                 _ -1
@@ -1599,7 +1608,7 @@
           :code $ quote $ defwasm-export test-qualified-symbol-helper (x)
             if
               &=
-                point:score $ %{} MeasuredPoint $ :value x
+                point:score $ MeasuredPoint :value x
                 , x
               , 1 0
           :examples $ []
@@ -2329,7 +2338,7 @@
           :code $ quote $ defwasm-export test-type-of-enum ()
             if
               &=
-                &type-of $ :: :Pair 1 2
+                &type-of $ TestEnum :Pair 1 2
                 , :enum
               , 1 0
           :examples $ []

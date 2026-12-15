@@ -4608,11 +4608,11 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 assert= (Some |c) (l-alias |abc)
                 assert= (Some |b) (n-alias |abc 1)
                 assert= None (g-alias |abc 5)
-                assert= (Some :tag) (f-alias (:: :tag 8))
-                assert= (Some 8) (l-alias (:: :tag 8))
-                assert= (Some 8) (n-alias (:: :tag 8) 1)
-                assert= (Some 8) (g-alias (:: :tag 8) 1)
-                assert= None (g-alias (:: :tag 8) 5)
+                assert= (Some :some) (f-alias (Some 8))
+                assert= (Some 8) (l-alias (Some 8))
+                assert= (Some 8) (n-alias (Some 8) 1)
+                assert= (Some 8) (g-alias (Some 8) 1)
+                assert= None (g-alias (Some 8) 5)
                 assert= 7 (n-alias tup 0)
                 assert= 7 (nth & $ [] tup 0)
                 assert= (Some 4) (first & $ [] ([] 4))
@@ -4991,7 +4991,7 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                   p3 $ update p2 :missing (fn (v) (raise |unexpected))
                   b $ Box :item 7
                   b1 $ assoc b 1 20
-                  b2 $ update (:: :item 20) 1 (fn (v) (+ (decode-map-as v Number) 2))
+                  b2 $ update (Box :item 20) 1 (fn (v) (+ (decode-map-as v Number) 2))
                   calls $ ref 0
                   order-assoc $ assoc
                     do (assert= 0 @calls) (swap! calls inc) ([] 1 2)
@@ -5030,7 +5030,7 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                 assert= |hi! (:label p2)
                 assert= p2 p3
                 assert= (Box :item 20) b1
-                assert= (:: :item 22) b2
+                assert= (Box :item 22) b2
                 assert= ([] 9 2) order-assoc
                 assert= ({} (:k 6)) order-update
                 assert= ({} (:c 3)) order-dissoc
@@ -6432,7 +6432,7 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
           :schema $ quote $ Fn (-> Unit)
         'open-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn open-anon-enum ()
-            let ((_e $ :: :ok 1))
+            let ((_t $ &type-of 1))
               , &unit
           :schema $ quote $ Fn (-> Unit) (:open :reflect)
         'ok-nominal $ %{} 'CodeEntry (:doc |) (:examples $ [])

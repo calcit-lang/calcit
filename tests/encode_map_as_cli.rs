@@ -30,7 +30,7 @@ fn eval(snippet: &str) -> (bool, String) {
 
 #[test]
 fn encoded_struct_drops_absent_options_and_decodes_back() {
-  let snippet = "let\n    r $ %{} RuntimeMapResponse (:code 200) (:message $ Option :none) (:body nil) (:meta $ Option :some $ %{} RuntimeMapMeta (:kind :x))\n    m $ encode-map-as r RuntimeMapResponse\n  assert= r $ decode-map-as m RuntimeMapResponse\n  , m\n";
+  let snippet = "let\n    r $ RuntimeMapResponse :code 200 :message (Option :none) :body nil :meta (Option :some $ RuntimeMapMeta :kind :x)\n    m $ encode-map-as r RuntimeMapResponse\n  assert= r $ decode-map-as m RuntimeMapResponse\n  , m\n";
   let (ok, text) = eval(snippet);
   assert!(ok, "{text}");
   assert!(text.contains("(:meta ({} (:kind :x)))"), "{text}");

@@ -8991,7 +8991,7 @@ fn verify_proc_call(
       }
       return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))));
     }
-    CalcitProc::NativeListFoldlShortcut | CalcitProc::FoldrShortcut => {
+    CalcitProc::NativeListFoldlShortcut => {
       if arg_tys.len() != 4 {
         push_err(
           errors,
@@ -13196,7 +13196,7 @@ mod tests {
       "join_types must keep a/Point and b/Point distinct"
     );
 
-    // 6b. `foldr-shortcut` must reject each incompatible reducer param independently AND unproven shortcut payload types.
+    // 6b. `&list:foldl-shortcut` must reject each incompatible reducer param independently AND unproven shortcut payload types.
     let mut dummy_report = CoreLintReport::default();
     for (p0, p1, expected_substr) in [(str_ty(), num_ty(), "parameter #0"), (num_ty(), str_ty(), "parameter #1")] {
       let bad_reducer_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
@@ -13215,7 +13215,7 @@ mod tests {
       let bad_fold_expr = TypedExpr {
         ty: num_ty(),
         kind: TypedExprKind::CallProc {
-          proc: CalcitProc::FoldrShortcut,
+          proc: CalcitProc::NativeListFoldlShortcut,
           args: vec![
             TypedExpr {
               ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
@@ -13303,7 +13303,7 @@ mod tests {
     let wrong_payload_fold = TypedExpr {
       ty: num_ty(),
       kind: TypedExprKind::CallProc {
-        proc: CalcitProc::FoldrShortcut,
+        proc: CalcitProc::NativeListFoldlShortcut,
         args: vec![
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),

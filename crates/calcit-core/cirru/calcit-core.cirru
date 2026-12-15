@@ -2978,10 +2978,9 @@
         '&list:find-last $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:find-last (xs f)
             foldr-shortcut xs None None $ fn (_acc x)
-              hint-fn $ Fn (Option T) T $ -> Dynamic
               if (f x)
-                :: true $ Some x
-                :: false None
+                ControlFlow :break $ Some x
+                ControlFlow :continue None
           :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
@@ -3005,8 +3004,8 @@
                 index $ foldr-shortcut xs
                   dec $ .len xs
                   , -1 $ fn (idx x)
-                    if (f x) (:: true idx)
-                      :: false $ &- idx 1
+                    if (f x) (ControlFlow :break idx)
+                      ControlFlow :continue $ &- idx 1
               if (< index 0) None $ Some index
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -3146,7 +3145,7 @@
               :tags $ #{} :core :shortcut-fold-proof :unit
             %{} 'TestEntry (:name |shortcut-right-order)
               :code $ quote $ let
-                  result $ foldr-shortcut ([] 1 2 3) 0 99 $ fn (acc item) (:: true item)
+                  result $ foldr-shortcut ([] 1 2 3) 0 99 $ fn (acc item) (ControlFlow :break item)
                 assert-type result Number
                 assert= 3 result
               :tags $ #{} :core :shortcut-fold-proof :unit
@@ -10246,9 +10245,7 @@
                       , false
                   enum-arity $ fn (value)
                     hint-fn $ Fn V (-> Number) (:generics V) (:open :decode)
-                    if (enum? value)
-                      &enum:count value
-                      , 0
+                    if (enum? value) (&enum:count value) 0
                   describe-enum $ fn (value)
                     hint-fn $ Fn V (-> Tag) (:generics V) (:open :decode)
                     if (enum? value)
@@ -10257,16 +10254,16 @@
                         (:none) :none-variant
                         _ :other-enum
                       , :not-enum
-                assert= true $ is-option? (Some 42)
+                assert= true $ is-option? $ Some 42
                 assert= true $ is-option? None
-                assert= false $ is-option? (Result :ok 1)
+                assert= false $ is-option? $ Result :ok 1
                 assert= false $ is-option? 42
-                assert= 2 $ enum-arity (Some 42)
+                assert= 2 $ enum-arity $ Some 42
                 assert= 1 $ enum-arity None
                 assert= 0 $ enum-arity |text
-                assert= :some-variant $ describe-enum (Some 42)
+                assert= :some-variant $ describe-enum $ Some 42
                 assert= :none-variant $ describe-enum None
-                assert= :other-enum $ describe-enum (Result :ok 1)
+                assert= :other-enum $ describe-enum $ Result :ok 1
                 assert= :not-enum $ describe-enum 42
               :tags $ #{} :core :unit
         'eval $ %{} 'CodeEntry
@@ -11056,27 +11053,48 @@
                 assert= 0 $ step 4
               :tags $ #{} :tail-return-proof :unit
         'foldr-shortcut $ %{} 'CodeEntry
-          :doc "|Internal right fold with early termination. Syntax: (foldr-shortcut list initial default reducer). The reducer receives accumulator and element, then returns an anonymous enum `:: Bool accumulator`; true returns its accumulator immediately, false continues, and exhaustion returns default."
-          :code $ quote &runtime-implementation
-          :examples $ []
+          :doc "|Right fold with early termination. Syntax: (foldr-shortcut list initial default reducer). The reducer receives accumulator and element and returns ControlFlow: :continue passes the next accumulator on, :break returns its value immediately, and exhaustion returns default."
+          :code $ quote $ defn foldr-shortcut (xs initial default-value reducer)
+            loop
+                idx $ &- (&list:count xs) 1
+                acc initial
+              if (&< idx 0) default-value $ match
+                reducer acc $ &list:nth xs idx
+                (:continue next)
+                  recur (&- idx 1) next
+                (:break value) value
+          :examples $ [] $ quote
+            assert= 5 $ foldr-shortcut ([] 1 2 3) 0 99 $ fn (acc x)
+              let
+                  next $ + acc x
+                if (&= x 2) (ControlFlow :break next) (ControlFlow :continue next)
           :schema $ quote $ Fn (List T) U U
-            Fn U T (-> Dynamic) (:features :pass)
-            -> Dynamic
+            Fn U T
+              -> $ ControlFlow U
+              :features :pass
+            -> U
             :generics T U
-            :open :intrinsic
-          :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |returns-shortcut-accumulator)
               :code $ quote $ assert= 5
                 foldr-shortcut ([] 1 2 3) 0 99 $ fn (acc x)
                   let
                       next $ + acc x
-                    :: (&= x 2) next
+                    if (&= x 2) (ControlFlow :break next) (ControlFlow :continue next)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |returns-default-without-shortcut)
               :code $ quote $ assert= 99
                 foldr-shortcut ([] 1 2 3) 0 99 $ fn (acc x)
-                  :: false $ + acc x
+                  ControlFlow :continue $ + acc x
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |keeps-accumulator-type)
+              :code $ quote $ let
+                  result $ foldr-shortcut ([] |1 |2) |n |fallback $ fn (acc x)
+                    if (&= x |1)
+                      ControlFlow :break $ &str:concat acc x
+                      ControlFlow :continue $ &str:concat acc x
+                assert-type result String
+                assert= |n21 result
               :tags $ #{} :core :unit
         'format-cirru $ %{} 'CodeEntry
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
@@ -14143,18 +14161,18 @@
                     prod $ assert-type (* a b) Float32
                     quot $ assert-type (/ a b) Float32
                     acc-fn $ fn (n acc)
-                      if (<= n 0)
-                        , acc
-                        recur (assert-type (- n 1) Int32) (assert-type (+ acc 0.5) Float32)
+                      if (<= n 0) acc $ recur
+                        assert-type (- n 1) Int32
+                        assert-type (+ acc 0.5) Float32
                   assert= 2.0 sum
                   assert= 1.0 diff
                   assert= 0.75 prod
                   assert= 3.0 quot
-                  assert= true (< b a)
-                  assert= true (> a b)
-                  assert= true (<= b a)
-                  assert= true (>= a b)
-                  assert= true (= sum (assert-type 2.0 Float32))
+                  assert= true $ < b a
+                  assert= true $ > a b
+                  assert= true $ <= b a
+                  assert= true $ >= a b
+                  assert= true $ = sum $ assert-type 2.0 Float32
                   assert= 5.0 $ acc-fn (assert-type 10 Int32) (assert-type 0.0 Float32)
               :tags $ #{} :core :unit
         'number->float64 $ %{} 'CodeEntry
@@ -14213,26 +14231,26 @@
                     neg $ assert-type -7 Int32
                     max-i32 $ assert-type 2147483647 Int32
                     sum-loop $ fn (i acc)
-                      if (<= i 0)
-                        , acc
-                        recur (assert-type (- i 1) Int32) (assert-type (+ acc i) Int32)
-                  assert= 52 (assert-type (+ a b) Int32)
-                  assert= 28 (assert-type (- a b) Int32)
-                  assert= 480 (assert-type (* a b) Int32)
-                  assert= 4 (&number:rem a b)
-                  assert= 7 (assert-type (abs neg) Int32)
-                  assert= 8 (bit-and a b)
-                  assert= 44 (bit-or a b)
-                  assert= 36 (bit-xor a b)
-                  assert= 160 (bit-shl a (assert-type 2 Int32))
-                  assert= 10 (bit-shr a (assert-type 2 Int32))
-                  assert= -41 (bit-not a)
-                  assert= true (< neg b)
-                  assert= true (> a b)
-                  assert= true (<= b a)
-                  assert= true (>= a b)
-                  assert= true (= a (assert-type 40 Int32))
-                  assert= 2147483648 (+ max-i32 (assert-type 1 Int32))
+                      if (<= i 0) acc $ recur
+                        assert-type (- i 1) Int32
+                        assert-type (+ acc i) Int32
+                  assert= 52 $ assert-type (+ a b) Int32
+                  assert= 28 $ assert-type (- a b) Int32
+                  assert= 480 $ assert-type (* a b) Int32
+                  assert= 4 $ &number:rem a b
+                  assert= 7 $ assert-type (abs neg) Int32
+                  assert= 8 $ bit-and a b
+                  assert= 44 $ bit-or a b
+                  assert= 36 $ bit-xor a b
+                  assert= 160 $ bit-shl a $ assert-type 2 Int32
+                  assert= 10 $ bit-shr a $ assert-type 2 Int32
+                  assert= -41 $ bit-not a
+                  assert= true $ < neg b
+                  assert= true $ > a b
+                  assert= true $ <= b a
+                  assert= true $ >= a b
+                  assert= true $ = a $ assert-type 40 Int32
+                  assert= 2147483648 $ + max-i32 $ assert-type 1 Int32
                   assert= 55 $ sum-loop (assert-type 10 Int32) (assert-type 0 Int32)
               :tags $ #{} :core :unit
         'number->int64 $ %{} 'CodeEntry
@@ -14259,19 +14277,19 @@
                     b $ assert-type 42 Int64
                     neg $ assert-type -1000000000000 Int64
                     sum-loop $ fn (i acc)
-                      if (<= i 0)
-                        , acc
-                        recur (assert-type (- i 1) Int64) (assert-type (+ acc i) Int64)
-                  assert= 1000000000042 (assert-type (+ a b) Int64)
-                  assert= 999999999958 (assert-type (- a b) Int64)
-                  assert= 42000000000000 (assert-type (* a b) Int64)
-                  assert= 22 (&number:rem a b)
-                  assert= 1000000000000 (assert-type (abs neg) Int64)
-                  assert= true (< neg a)
-                  assert= true (> a b)
-                  assert= true (<= b a)
-                  assert= true (>= a b)
-                  assert= true (= a (assert-type 1000000000000 Int64))
+                      if (<= i 0) acc $ recur
+                        assert-type (- i 1) Int64
+                        assert-type (+ acc i) Int64
+                  assert= 1000000000042 $ assert-type (+ a b) Int64
+                  assert= 999999999958 $ assert-type (- a b) Int64
+                  assert= 42000000000000 $ assert-type (* a b) Int64
+                  assert= 22 $ &number:rem a b
+                  assert= 1000000000000 $ assert-type (abs neg) Int64
+                  assert= true $ < neg a
+                  assert= true $ > a b
+                  assert= true $ <= b a
+                  assert= true $ >= a b
+                  assert= true $ = a $ assert-type 1000000000000 Int64
                   assert= 5050 $ sum-loop (assert-type 100 Int64) (assert-type 0 Int64)
               :tags $ #{} :core :unit
         'number->int8 $ %{} 'CodeEntry
@@ -14334,19 +14352,21 @@
                     hi $ assert-type 3000000000 UInt32
                     lo $ assert-type 1000000000 UInt32
                     sum-loop $ fn (i acc)
-                      if (= i 0)
-                        , acc
-                        recur (assert-type (- i 1) UInt32) (assert-type (+ acc i) UInt32)
-                  assert= 4000000000 (assert-type (+ hi lo) UInt32)
-                  assert= 2000000000 (assert-type (- hi lo) UInt32)
-                  assert= 3000000000 (assert-type (* lo (assert-type 3 UInt32)) UInt32)
-                  assert= 0 (&number:rem hi lo)
-                  assert= 1 (&number:rem (assert-type 3000000001 UInt32) lo)
-                  assert= true (< lo hi)
-                  assert= true (> hi lo)
-                  assert= true (<= lo hi)
-                  assert= true (>= hi lo)
-                  assert= true (= hi (assert-type 3000000000 UInt32))
+                      if (= i 0) acc $ recur
+                        assert-type (- i 1) UInt32
+                        assert-type (+ acc i) UInt32
+                  assert= 4000000000 $ assert-type (+ hi lo) UInt32
+                  assert= 2000000000 $ assert-type (- hi lo) UInt32
+                  assert= 3000000000 $ assert-type
+                    * lo $ assert-type 3 UInt32
+                    , UInt32
+                  assert= 0 $ &number:rem hi lo
+                  assert= 1 $ &number:rem (assert-type 3000000001 UInt32) lo
+                  assert= true $ < lo hi
+                  assert= true $ > hi lo
+                  assert= true $ <= lo hi
+                  assert= true $ >= hi lo
+                  assert= true $ = hi $ assert-type 3000000000 UInt32
                   assert= 55 $ sum-loop (assert-type 10 UInt32) (assert-type 0 UInt32)
               :tags $ #{} :core :unit
         'number->uint64 $ %{} 'CodeEntry
@@ -14372,17 +14392,17 @@
                     a $ assert-type 5000000000000 UInt64
                     b $ assert-type 1000000000000 UInt64
                     sum-loop $ fn (i acc)
-                      if (= i 0)
-                        , acc
-                        recur (assert-type (- i 1) UInt64) (assert-type (+ acc i) UInt64)
-                  assert= 6000000000000 (assert-type (+ a b) UInt64)
-                  assert= 4000000000000 (assert-type (- a b) UInt64)
-                  assert= 7 (&number:rem (assert-type 5000000000007 UInt64) b)
-                  assert= true (< b a)
-                  assert= true (> a b)
-                  assert= true (<= b a)
-                  assert= true (>= a b)
-                  assert= true (= a (assert-type 5000000000000 UInt64))
+                      if (= i 0) acc $ recur
+                        assert-type (- i 1) UInt64
+                        assert-type (+ acc i) UInt64
+                  assert= 6000000000000 $ assert-type (+ a b) UInt64
+                  assert= 4000000000000 $ assert-type (- a b) UInt64
+                  assert= 7 $ &number:rem (assert-type 5000000000007 UInt64) b
+                  assert= true $ < b a
+                  assert= true $ > a b
+                  assert= true $ <= b a
+                  assert= true $ >= a b
+                  assert= true $ = a $ assert-type 5000000000000 UInt64
                   assert= 55 $ sum-loop (assert-type 10 UInt64) (assert-type 0 UInt64)
               :tags $ #{} :core :unit
         'number->uint8 $ %{} 'CodeEntry

@@ -7848,7 +7848,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
     ("concat", []) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
     ("concat", [first, ..]) => Some(first.ty.clone()),
     ("slice", [xs, ..]) => Some(xs.ty.clone()),
-    ("foldr-shortcut" | "&list:foldl-shortcut", [_, init, default_val, reducer]) => {
+    ("&list:foldl-shortcut", [_, init, default_val, reducer]) => {
       let acc = infer_homogeneous_type([&init.ty, &default_val.ty].into_iter());
       if is_dynamic_expr_type(&acc) || !shortcut_reducer_payload_compatible(reducer, &acc) {
         None
@@ -8509,7 +8509,7 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       None => DYNAMIC_TYPE.clone(),
     },
     NativeMapFoldKv => args.get(1).map(|init| init.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
-    NativeListFoldlShortcut | FoldrShortcut => infer_homogeneous_type([args.get(1), args.get(2)].into_iter().flatten().map(|a| &a.ty)),
+    NativeListFoldlShortcut => infer_homogeneous_type([args.get(1), args.get(2)].into_iter().flatten().map(|a| &a.ty)),
     NativeInclude | NativeExclude => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
       Some(ty) => match ty.as_ref() {
         CalcitTypeAnnotation::Set(elem) if elem.contains_never() => {
@@ -10801,7 +10801,7 @@ fn specialize_proc_hof_callbacks(
         specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), k, v], Some(&acc), scope, compiled);
       }
     }
-    NativeListFoldlShortcut | FoldrShortcut if args.len() == 4 => {
+    NativeListFoldlShortcut if args.len() == 4 => {
       let acc = infer_homogeneous_type([&args[1].ty, &args[2].ty].into_iter());
       match CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
         CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {
@@ -11009,7 +11009,7 @@ fn specialize_import_hof_callbacks(
           specialize_callback_list_arg(raw_args[1], &mut args[1], std::slice::from_ref(elem), scope, compiled);
         }
       }
-      ("foldr-shortcut" | "&list:foldl-shortcut", 4) => {
+      ("&list:foldl-shortcut", 4) => {
         let acc = infer_homogeneous_type([&args[1].ty, &args[2].ty].into_iter());
         match first_expanded.as_ref() {
           CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {

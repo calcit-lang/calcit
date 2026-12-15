@@ -4137,7 +4137,7 @@ fn infer_proc_call_return_type(proc: &CalcitProc, xs: &CalcitList, scope_types: 
   {
     return Some(Arc::new(CalcitTypeAnnotation::Ref(initial_type, calcit::FnOpenReasonNote(None))));
   }
-  if matches!(proc, CalcitProc::FoldrShortcut | CalcitProc::NativeListFoldlShortcut)
+  if matches!(proc, CalcitProc::NativeListFoldlShortcut)
     && let Some(return_type) = infer_shortcut_fold_return(xs, scope_types)
   {
     return Some(return_type);

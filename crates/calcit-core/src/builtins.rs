@@ -530,7 +530,6 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     Range => lists::range(args),
     Sort => lists::sort(args, call_stack),
     Foldl => lists::foldl(args, call_stack),
-    FoldrShortcut => lists::foldr_shortcut(args, call_stack),
     NativeListReverse => lists::reverse(args),
     NativeListSlice => lists::slice(args),
     NativeListAssocBefore => lists::assoc_before(args),

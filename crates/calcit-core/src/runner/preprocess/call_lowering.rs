@@ -1718,7 +1718,6 @@ fn preprocess_list_call_at(
                 proc @ (CalcitProc::Foldl
                 | CalcitProc::NativeMapFoldKv
                 | CalcitProc::NativeListFoldl
-                | CalcitProc::FoldrShortcut
                 | CalcitProc::NativeListFoldlShortcut),
               ) = &head_form
               && ys.len()
@@ -1778,7 +1777,6 @@ fn preprocess_list_call_at(
                     | CalcitProc::Foldl
                     | CalcitProc::NativeMapFoldKv
                     | CalcitProc::NativeListFoldl
-                    | CalcitProc::FoldrShortcut
                     | CalcitProc::NativeListFoldlShortcut
                 )
               );

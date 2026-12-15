@@ -1153,12 +1153,6 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
             .scale-score $ Fn Self Number (-> Self)
           :examples $ []
           :schema nil
-        'Number:Scalable $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Number:Scalable
-            &impl::new Scalable $ :: :scale-score
-              fn (self factor) (&* self factor)
-          :examples $ []
-          :schema $ quote Impl
         'Manifest $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Manifest (:name String) (:enabled Bool) (:revision Number) (:impls Scalable)
           :examples $ []

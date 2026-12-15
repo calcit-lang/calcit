@@ -1395,7 +1395,7 @@ fn named_constructor_fix_migrates_qualified_quasiquote_templates() {
   for (target, code, overwrite) in [
     (
       "app.main/main!",
-      "quote $ defn main! ()\n  assert= |Ada $ :name $ make-person |Ada\n  assert= (Choice :none) (make-choice)\n  let ((proto Person))\n    assert= |Cy $ :name $ make-dynamic proto |Cy\n  , &unit",
+      "quote $ defn main! ()\n  assert= |Ada $ :name $ make-person |Ada\n  assert= (Choice :none) (make-choice)\n  , &unit",
       true,
     ),
     ("app.main/Person", "quote $ defstruct Person (:name 'String) (:age 'Number)", false),
@@ -1437,11 +1437,13 @@ fn named_constructor_fix_migrates_qualified_quasiquote_templates() {
     assert_success(&run_calcit(&snapshot, &args), "create template constructor fixture");
   }
   let before_run = run_calcit(&snapshot, &[]);
+  let before_stderr = String::from_utf8_lossy(&before_run.stderr);
   assert!(
-    !before_run.status.success() && String::from_utf8_lossy(&before_run.stderr).contains("E_REMOVED_CORE_FUNCTION"),
-    "original template `%::` must fail with E_REMOVED_CORE_FUNCTION before fix:\nstdout:\n{}\nstderr:\n{}",
+    !before_run.status.success()
+      && (before_stderr.contains("E_REMOVED_CORE_FUNCTION") || before_stderr.contains("E_LEGACY_DYNAMIC_STYLE")),
+    "original template must fail before fix:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&before_run.stdout),
-    String::from_utf8_lossy(&before_run.stderr)
+    before_stderr
   );
   let preview = |rule: &str| {
     let output = run_calcit(&snapshot, &["fix", "--ns", "app.main", "--rule", rule, "--format", "json"]);

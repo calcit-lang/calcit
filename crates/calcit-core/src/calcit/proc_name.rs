@@ -350,8 +350,6 @@ pub enum CalcitProc {
   Sort,
   #[strum(serialize = "foldl")]
   Foldl,
-  #[strum(serialize = "foldr-shortcut")]
-  FoldrShortcut,
   #[strum(serialize = "&list:reverse")]
   NativeListReverse,
   #[strum(serialize = "&list:concat")]

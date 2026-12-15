@@ -71,6 +71,10 @@
           :code $ quote $ deftrait NumTrait (.inc AnyFn) (.show AnyFn)
           :examples $ []
           :schema $ quote Trait
+        'TestEnum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TestEnum (:a Tag) (:a2 Tag Tag) (:a3 Tag Tag Tag) (:n2 Number Number) (:n3 Number Number Number) (:none) (:t Number) (:t2 Number Number) (:p Number Number Number)
+          :examples $ []
+          :schema $ quote EnumDef
         'ValueBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum ValueBox (:value Number) (:impls DerefTrait)
           :examples $ []
@@ -120,7 +124,7 @@
             test-enum/main!
             test-union/main!
             test-traits/main!
-            assert= 2 $ cross-module-counter-next $ %{} test-traits.external/Counter (:value 1)
+            assert= 2 $ cross-module-counter-next $ test-traits.external/Counter :value 1
             test-doc-smoke/main!
             test-def-meta/main!
             test-buffer
@@ -140,49 +144,47 @@
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-anonymous-enum $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ fn () (log-title "|Testing tuple")
-            assert= :enum $ &type-of $ :: :a :b
+          :code $ quote $ fn () (log-title "|Testing enum")
+            assert= :enum $ &type-of $ TestEnum :a :b
             assert= (Some :a)
-              nth (:: :a :b) 0
+              nth (TestEnum :a :b) 0
             assert= (Some :b)
-              nth (:: :a :b) 1
+              nth (TestEnum :a :b) 1
             assert= (Some :c)
-              nth (:: :a :b :c) 2
-            assert= 2 $ &enum:count $ :: :a :b
-            assert= 3 $ &enum:count $ :: :a :b :c
-            assert= 4 $ &enum:count $ :: :a :b :c :d
+              nth (TestEnum :a2 :b :c) 2
+            assert= 2 $ &enum:count $ TestEnum :a :b
+            assert= 3 $ &enum:count $ TestEnum :a2 :b :c
+            assert= 4 $ &enum:count $ TestEnum :a3 :b :c :d
             assert= (Some :a)
-              get (:: :a :b) 0
+              get (TestEnum :a :b) 0
             assert= (Some :b)
-              get (:: :a :b) 1
+              get (TestEnum :a :b) 1
             assert= (Some :c)
-              get (:: :a :b :c) 2
-            assert= true $ contains? (:: :a :b :c) 2
-            assert= (:: 1 0)
-              update (:: 0 0) 0 inc
-            assert= (:: 0 1)
-              update (:: 0 0) 1 inc
-            assert= (:: 1 0 0)
-              update (:: 0 0 0) 0 inc
-            assert= (:: 0 1 0)
-              update (:: 0 0 0) 1 inc
-            assert= (:: 0 0 1)
-              update (:: 0 0 0) 2 inc
-            assert= 1 $ &enum:count $ :: :none
+              get (TestEnum :a2 :b :c) 2
+            assert= true $ contains? (TestEnum :a2 :b :c) 2
+            assert= (TestEnum :n2 1 0)
+              update (TestEnum :n2 0 0) 1 inc
+            assert= (TestEnum :n2 0 1)
+              update (TestEnum :n2 0 0) 2 inc
+            assert= (TestEnum :n3 1 0 0)
+              update (TestEnum :n3 0 0 0) 1 inc
+            assert= (TestEnum :n3 0 1 0)
+              update (TestEnum :n3 0 0 0) 2 inc
+            assert= (TestEnum :n3 0 0 1)
+              update (TestEnum :n3 0 0 0) 3 inc
+            assert= 1 $ &enum:count $ TestEnum :none
             assert-detect enum? $ .unwrap $ &try-parse-cirru-edn Result "|:: :none"
-            assert= false $ &= (:: :t 1) (:: :t 2)
-            assert= false $ &= (:: :t 1) (:: :t 1 2)
+            assert= false $ &= (TestEnum :t 1) (TestEnum :t 2)
+            assert= false $ &= (TestEnum :t 1) (TestEnum :t2 1 2)
             let
-                a $ :: :a 1
                 b $ Demo :a 1
               assert= true $ any? (&enum:impls b)
                 fn (impl)
                   includes? (str impl) |DemoGetTrait
               assert=
-                &enum:params $ :: :a 1 2 3
+                &enum:params $ TestEnum :p 1 2 3
                 [] 1 2 3
               assert= "|(%:: 'Demo :a 1)" $ str b
-            assert= "|(%:: _ :a :b :c)" $ str $ :: :a :b :c
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'test-arguments $ %{} 'CodeEntry (:doc |)

@@ -68,6 +68,13 @@
           :code $ quote $ defunion CssValue String Number Tag
           :examples $ []
           :schema $ quote UnionDef
+        'DefaultEmptyContainers $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct DefaultEmptyContainers
+            :items (List String) ([])
+            :table (Map Tag Number) ({})
+            :marks (Set Tag) (#{})
+          :examples $ []
+          :schema $ quote StructDef
         'DefaultFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct DefaultFields (:host String) (:port Number 8080) (:label String |guest) (:mode Tag :read) (:secure? Bool false)
             :tags (List String) ([])
@@ -82,19 +89,13 @@
               assert= 1 $ :port $ DefaultFields :host |a :port 1
               assert= (DefaultOnly :size 12) (DefaultOnly)
             :tags $ #{} :struct-defaults :unit
-        'DefaultEmptyContainers $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct DefaultEmptyContainers
-            :items (List String) ([])
-            :table (Map Tag Number) ({})
-            :marks (Set Tag) (#{})
-          :examples $ []
-          :schema $ quote StructDef
         'DefaultOnly $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct DefaultOnly (:size Number 12)
             :hint $ Option String
           :examples $ []
           :schema $ quote StructDef
-          :tests $ [] $ %{} 'TestEntry (:name |top-level-definition-fills-empty-container-defaults)
+          :tests $ [] $ %{} 'TestEntry
+            :name |top-level-definition-fills-empty-container-defaults
             :code $ quote $ let
                 value $ DefaultEmptyContainers
               assert= ([]) (:items value)
@@ -250,16 +251,12 @@
                 assert= None $ option-fields-count $ {} (:label |a)
                 assert= (Some 5)
                   option-fields-count $ {} $ :count (Some 5)
-                assert= (Some 6)
-                  option-fields-count $ ?{} :count 6
                 assert= (Some 3)
                   :count $ OptionFields :count n
                 assert= (Some |b)
                   :label $ OptionFields :label |b
                 assert= (Some 4)
-                  :count $ let
-                      Shape OptionFields
-                    %{} Shape (:count 4) (:label None)
+                  :count $ OptionFields :count 4 :label None
               :tags $ #{} :option-fields :unit
             %{} 'TestEntry (:name |some-none-shorthand-equals-long-form)
               :code $ quote $ let
@@ -312,13 +309,12 @@
           :code $ quote $ defstruct TagShorthandEvent (:type Tag) (:path String)
           :examples $ []
           :schema $ quote StructDef
-          :tests $ []
-            %{} 'TestEntry (:name |struct-receiver)
-              :code $ quote $ let
-                  ev $ TagShorthandEvent :type :create :path |p
-                assert= :create ev.:type
-                assert= |p ev.:path
-                assert= (:type ev) ev.:type
+          :tests $ [] $ %{} 'TestEntry (:name |struct-receiver)
+            :code $ quote $ let
+                ev $ TagShorthandEvent :type :create :path |p
+              assert= :create ev.:type
+              assert= |p ev.:path
+              assert= (:type ev) ev.:type
         'TypedStyle $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct TypedStyle
             :style $ Option $ Map StyleKey CssValue
@@ -552,7 +548,8 @@
                 default-fields-from-literal $ {} $ :host |a
               assert=
                 DefaultFields :host |b :port 1 :proxy $ Some |p
-                default-fields-from-literal $ ?{} :host |b :port 1 :proxy $ Some |p
+                default-fields-from-literal $ {} (:host |b) (:port 1)
+                  :proxy $ Some |p
               assert= |guest $ :label $ default-fields-from-literal
                 {} $ :host |c
             :tags $ #{} :struct-defaults :unit
@@ -718,7 +715,7 @@
               assert= None $ :label $ option-fields-from-literal
                 {} $ :count $ Some 1
               assert= None $ :count $ option-fields-from-literal
-                ?{} :label $ Some |saved
+                {} $ :label $ Some |saved
               assert= (OptionFields)
                 option-fields-from-literal $ {}
             :tags $ #{} :option-fields :unit
@@ -977,51 +974,15 @@
         'test-struct-complete-construction $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-struct-complete-construction ()
             let
-                Shape Point2D
                 complete $ Point2D :y 2 :x 1
-                alias $ %{} Shape (:x 1) (:y 2)
-                dynamic $ fn (prototype)
-                  hint-fn $ Fn StructDef $ -> Dynamic
-                  %{} prototype (:x 1) (:y 2)
-              assert= complete alias
-              assert= complete $ dynamic Point2D
+                ordered $ Point2D :x 1 :y 2
+              assert= complete ordered
               , 1
           :examples $ []
           :schema $ quote $ Fn (-> Number)
-          :tests $ []
-            %{} 'TestEntry (:name |complete-alias-dynamic)
-              :code $ quote $ assert= 1 (test-struct-complete-construction)
-              :tags $ #{} :struct-shape :unit
-            %{} 'TestEntry (:name |string-field-names)
-              :code $ quote $ let
-                  Shape Point2D
-                assert= (Point2D :x 1 :y 2)
-                  %{} Shape (|x 1) (|y 2)
-              :tags $ #{} :struct-field-names :unit
-            %{} 'TestEntry (:name |symbol-field-names)
-              :code $ quote $ let
-                  Shape Point2D
-                assert= (Point2D :x 1 :y 2)
-                  %{} Shape ('x 1) ('y 2)
-              :tags $ #{} :struct-field-names :unit
-            %{} 'TestEntry (:name |runtime-field-names)
-              :code $ quote $ let
-                  Shape Point2D
-                  x-name |x
-                  y-name |y
-                assert= (Point2D :x 1 :y 2)
-                  %{} Shape (x-name 1) (y-name 2)
-              :tags $ #{} :struct-field-names :unit
-            %{} 'TestEntry (:name |runtime-duplicate-field-names)
-              :code $ quote $ let
-                  Shape Point2D
-                  field-name |x
-                assert= :rejected $ try
-                  do
-                    %{} Shape (field-name 1) (field-name 2)
-                    , :accepted
-                  fn (error) :rejected
-              :tags $ #{} :struct-field-names :unit
+          :tests $ [] $ %{} 'TestEntry (:name |complete-alias-dynamic)
+            :code $ quote $ assert= 1 (test-struct-complete-construction)
+            :tags $ #{} :struct-shape :unit
         'test-struct-with $ %{} 'CodeEntry (:doc "|test struct-with")
           :code $ quote $ fn () (log-title "|Testing struct-with")
             let

@@ -177,7 +177,7 @@ impl CalcitProc {
         Raises("a bound or step is not finite, the step is zero or points away from the bound, or the result is too large")
       }
       Sort | NativeListSort => Raises("the comparator raises or returns a non-number"),
-      Foldl | FoldrShortcut | NativeListFoldl | NativeListFoldlShortcut => Raises(CALLBACK),
+      Foldl | NativeListFoldl | NativeListFoldlShortcut => Raises(CALLBACK),
       NativeListSlice | NativeListAssocBefore | NativeListAssocAfter | NativeListNth | NativeListAssoc | NativeListDissoc => {
         Raises(INDEX)
       }

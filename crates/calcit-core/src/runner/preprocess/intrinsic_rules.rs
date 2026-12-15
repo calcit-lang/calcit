@@ -64,10 +64,6 @@ const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
     "&list:foldl-shortcut",
     &["List/Set/Map, initial Acc, default Acc, shortcut reducer -> inferred Acc"],
   ),
-  (
-    "foldr-shortcut",
-    &["List T, initial U, default U, shortcut reducer -> inferred shortcut Acc U"],
-  ),
   ("&{}", &["key/value pairs -> inferred nominal Map K V from key and value types"]),
   (
     "&map:assoc",
