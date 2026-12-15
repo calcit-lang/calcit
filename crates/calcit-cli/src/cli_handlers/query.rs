@@ -1894,15 +1894,15 @@ mod type_query_tests {
     assert_eq!(nodes.parameters[1][0], "::");
     assert_eq!(nodes.parameters[1][1], "'Fn");
     assert_eq!(nodes.returns, serde_json::json!("'U"));
-    let open = runner::preprocess::static_method_contract(receiver.as_ref(), ".each");
+    let each = runner::preprocess::static_method_contract(receiver.as_ref(), ".each");
+    assert_eq!(each.status, "proven");
+    assert_eq!(each.arg_types.as_ref().unwrap()[0].describe(), "fn(number) -> 'R (:features :pass)");
+    assert_eq!(each.return_type.as_ref().unwrap().describe(), "unit");
+    assert!(each.rest_type.is_none());
+    assert!(method_call_types(&each).is_some());
+
+    let open = runner::preprocess::static_method_contract(receiver.as_ref(), ".map-pair");
     assert_eq!(open.status, "open");
-    assert_eq!(
-      open.arg_types.as_ref().unwrap()[0].describe(),
-      "fn(number) -> dynamic (:features :pass)"
-    );
-    assert_eq!(open.return_type.as_ref().unwrap().describe(), "unit");
-    assert!(open.rest_type.is_none());
-    assert_eq!(open.definition.as_deref(), Some("calcit.core/each"));
     assert!(
       method_call_types(&open).is_none(),
       "unproven calls must not fabricate syntax evidence"

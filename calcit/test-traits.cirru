@@ -44,6 +44,38 @@
             .lookup $ Fn Self Self::Key $ -> (Option Self::Value)
           :examples $ []
           :schema $ quote Trait
+        'NumberBag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct NumberBag (:first Number) (:second Number) (:impls Iterable)
+          :examples $ []
+          :schema $ quote StructDef
+        'NumberBagIterable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl NumberBag Iterable
+            :types $ Item Number
+            .any? $ fn (self pred)
+              hint-fn $ Fn NumberBag
+                Fn Number (-> Bool) (:features :pass)
+                -> Bool
+              or
+                pred $ :first self
+                pred $ :second self
+            .every? $ fn (self pred)
+              hint-fn $ Fn NumberBag
+                Fn Number (-> Bool) (:features :pass)
+                -> Bool
+              and
+                pred $ :first self
+                pred $ :second self
+            .each $ fn (self f)
+              hint-fn $ Fn NumberBag
+                Fn Number (-> R) (:features :pass)
+                -> Unit
+                :generics R
+              do
+                f $ :first self
+                f $ :second self
+                , &unit
+          :examples $ []
+          :schema $ quote Impl
         'NumberPair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NumberPair (:a Number) (:b Number) (:impls Sequence Lookup)
           :examples $ []
@@ -119,6 +151,31 @@
               :text self
           :examples $ []
           :schema $ quote Impl
+        'assoc-core-iterable-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-iterable-suite ()
+            let
+                bag $ NumberBag :first 4 :second 8
+                nums $ [] 2 4 6
+                tags $ #{} :a :b
+                scores $ {} (:alice 90) (:bob 75)
+              assert= true $ iter-has-match? bag $ fn (n) (> n 5)
+              assert= false $ iter-has-match? bag $ fn (n) (> n 10)
+              assert= true $ iter-all-match? bag $ fn (n) (> n 0)
+              assert= false $ iter-all-match? bag $ fn (n) (> n 5)
+              assert= true $ iter-has-match? nums $ fn (n) (> n 5)
+              assert= true $ iter-all-match? nums $ fn (n) (> n 0)
+              assert= true $ iter-has-match? tags $ fn (t) (= t :b)
+              assert= false $ iter-all-match? tags $ fn (t) (= t :a)
+              assert= true $ iter-has-match? scores $ fn (entry)
+                let[] (k v) entry $ > v 80
+              assert= true $ iter-all-match? scores $ fn (entry)
+                let[] (k v) entry $ > v 50
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |core-iterable-custom-struct-and-builtins)
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-iterable-suite)
+            :tags $ #{} :struct-origin-portable :unit
         'assoc-core-sequence-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-sequence-suite ()
             let
@@ -200,6 +257,22 @@
             -> $ Option T::Value
             :generics T
             :where $ T KeyValue
+        'iter-all-match? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn iter-all-match? (coll pred) (every? coll pred)
+          :examples $ []
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+            :where $ T Iterable
+        'iter-has-match? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn iter-has-match? (coll pred) (any? coll pred)
+          :examples $ []
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> Bool
+            :generics T
+            :where $ T Iterable
         'seq-first-item $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn seq-first-item (s) (first s)
           :examples $ []

@@ -4513,6 +4513,9 @@ fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::RangeInclus
     "&seq-list-nth" => ("$nth", EXACT_2),
     "&seq-str-nth" => ("$strNth", EXACT_2),
     "&seq-str-last" => ("$strLast", EXACT_1),
+    "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?" => ("$any", EXACT_2),
+    "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?" => ("$every", EXACT_2),
+    "&iter-list-each" | "&iter-set-each" | "&iter-map-each" => ("$each", EXACT_2),
     "first" => ("$first", EXACT_1),
     "last" => ("$last", EXACT_1),
     "rest" => ("$rest", EXACT_1),
@@ -6575,6 +6578,9 @@ function $callMethod(receiver, method, ...args) {
       case "to-set": return receiver;
       case "map": return $setMap(receiver, args[0]);
       case "filter": return $setFilter(receiver, args[0]);
+      case "any?": return $any(receiver, args[0]);
+      case "every?": return $every(receiver, args[0]);
+      case "each": return $each(receiver, args[0]);
       case "destruct": return $setDestruct(receiver);
       case "eq?": return $eq(receiver, args[0]);
     }
@@ -6605,6 +6611,9 @@ function $callMethod(receiver, method, ...args) {
       case "map-list": return $mapMapList(receiver, args[0]);
       case "map-list-kv": return $mapMapListKv(receiver, args[0]);
       case "filter": return $mapFilter(receiver, args[0]);
+      case "any?": return $any(receiver, args[0]);
+      case "every?": return $every(receiver, args[0]);
+      case "each": return $each(receiver, args[0]);
       case "filter-map-kv": return $filterMapKv(receiver, args[0]);
       case "foldl-kv": return $mapFoldKv(receiver, args[0], args[1]);
       case "destruct": return $mapDestruct(receiver);
@@ -8248,11 +8257,13 @@ function $zipWith(xs, ys, f) {
 }
 
 function $any(xs, f) {
+  if ($isStruct(xs) || $isEnum(xs)) return $callMethod(xs, "any?", f);
   for (const item of xs) if (f(item)) return true;
   return false;
 }
 
 function $every(xs, f) {
+  if ($isStruct(xs) || $isEnum(xs)) return $callMethod(xs, "every?", f);
   for (const item of xs) if (!f(item)) return false;
   return true;
 }
@@ -8757,6 +8768,7 @@ function $mapDiffTriple(a, b) {
 }
 
 function $each(coll, f) {
+  if ($isStruct(coll) || $isEnum(coll)) return $callMethod(coll, "each", f);
   for (const item of coll) f(item);
   return undefined;
 }

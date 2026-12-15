@@ -6366,7 +6366,7 @@ fn infer_builtin_receiver_method_return_type(
     (
       _,
       "empty?" | "blank?" | "includes?" | "contains?" | "contains-key?" | "contains-value?" | "contains-index?" | "contains-field?"
-      | "starts-with?" | "ends-with?" | "some?" | "none?" | "ok?" | "err?",
+      | "starts-with?" | "ends-with?" | "some?" | "none?" | "ok?" | "err?" | "any?" | "every?",
     ) => Some(Arc::new(CalcitTypeAnnotation::Bool)),
     (_, "to-string" | "trim" | "escape" | "pad-left" | "pad-right") => Some(Arc::new(CalcitTypeAnnotation::String)),
     (CalcitTypeAnnotation::String, "replace" | "rest" | "slice" | "strip-prefix" | "strip-suffix") => {
@@ -6445,7 +6445,9 @@ fn infer_builtin_receiver_method_return_type(
         init.ty.clone()
       }
     }),
-    (CalcitTypeAnnotation::List(_), "each") => Some(Arc::new(CalcitTypeAnnotation::Unit)),
+    (CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Set(_) | CalcitTypeAnnotation::Map(_, _), "each") => {
+      Some(Arc::new(CalcitTypeAnnotation::Unit))
+    }
     (CalcitTypeAnnotation::Set(_), "include" | "exclude" | "union" | "difference" | "intersection" | "filter" | "to-set") => {
       Some(receiver_ty.clone())
     }
@@ -11987,7 +11989,7 @@ fn specialize_method_hof_callbacks(
       let acc = converge_fold_empty_seed(&mut seed_slice[0], &cb_slice[0], std::slice::from_ref(&elem));
       specialize_callback_expr_arg(raw_args[1], &mut args[1], &[acc.clone(), elem], Some(&acc), scope, compiled);
     }
-    (CalcitTypeAnnotation::Map(k, v), "map-list" | "filter", 1) => {
+    (CalcitTypeAnnotation::Map(k, v), "map-list" | "filter" | "any?" | "every?" | "each", 1) => {
       let pair = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])));
       specialize_callback_expr_arg(raw_args[0], &mut args[0], &[pair], None, scope, compiled);
     }

@@ -2411,7 +2411,7 @@ fn each_method_keeps_the_element_callback_relation() {
           ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
           ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
         ),
-      "E_ERASED_GENERIC_RELATION",
+      "E_CALL_ARGUMENT_UNPROVEN",
     ),
   ] {
     assert_ne!(source, fixture, "{label}: fixture edit should apply");
@@ -3432,6 +3432,14 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
       "E_CALL_ARGUMENT_MISMATCH",
     ),
     (
+      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
+    (
       "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_UNKNOWN_METHOD",
     ),
@@ -3506,14 +3514,12 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     "includes? |abc |b",
     "let ((filtered (filter (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= (SelfFilterBox :items ([] 2 3)) filtered)",
     "let ((pred filter) (filtered (pred (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= ([] 2 3) (:items filtered))",
-    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
     "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
     "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
-    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
     "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
     "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
     "includes? (IncludesBox :value :real) :real",
-    "let ((open-any (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (any? xs (fn (_x) true))))) (and (open-any ([] 1)) (try (do (open-any 42) false) (fn (_e) true)))",
+    "let ((open-includes (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (includes? xs 1)))) (and (open-includes ([] 1)) (try (do (open-includes 42) false) (fn (_e) true)))",
   ] {
     let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
     assert_success(

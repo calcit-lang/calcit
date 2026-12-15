@@ -2833,7 +2833,17 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
     CalcitTypeAnnotation::List(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-list-impls"),
     CalcitTypeAnnotation::Tuple(slots) => {
       if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() {
-        &["Debug", "Eq", "Hash", "Countable", "Len", "Mappable", "Sequence", "Lookup"]
+        &[
+          "Debug",
+          "Eq",
+          "Hash",
+          "Countable",
+          "Len",
+          "Mappable",
+          "Sequence",
+          "Lookup",
+          "Iterable",
+        ]
       } else {
         &["Debug", "Eq", "Hash", "Countable", "Len"]
       }

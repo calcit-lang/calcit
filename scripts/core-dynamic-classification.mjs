@@ -146,10 +146,6 @@ const compilerSpecializedPositions = new Map([
     "检查器从已知的 enum 和路径 struct 定义推断目录结果。构造器不透明时保留开放结果，公开 FsPath 方法仍返回具体的 Result。",
   ],
   [
-    "any?|schema.args.0",
-    "The public facade accepts several runtime collection families; known List, Set, and Map receivers specialize the predicate input, with focused callback mismatch regressions preserving member or heterogeneous pair evidence.",
-  ],
-  [
     "assoc-in|schema.args.0",
     "完整类型的字面量 Map 路径直接 lowering；已证明的 Map 前缀可在开放 payload 上保留结果类型，但未知遍历仍走公开 walker。",
   ],
@@ -204,18 +200,6 @@ const compilerSpecializedPositions = new Map([
   [
     "&map:assoc|schema.rest",
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
-  ],
-  [
-    "each|schema.args.0",
-    "Known List and Set receivers specialize callbacks to the member type, while Map callbacks receive the honest heterogeneous runtime pair; focused mismatch regressions cover all three families.",
-  ],
-  [
-    "each|schema.args.1.args.0",
-    "已知 List、Set 或 Map 接收者按成员或条目类型特化回调入参；开放接收者保留 Dynamic，避免从未证明的接收者推导出任意具体回调入参类型。",
-  ],
-  [
-    "every?|schema.args.0",
-    "Known List and Set receivers specialize Bool predicates to the member type, while Map predicates receive the honest heterogeneous runtime pair; focused mismatch regressions cover these contracts.",
   ],
   [
     "filter|schema.args.0",

@@ -2985,14 +2985,50 @@ pub(super) fn preprocess_known_function_call(
         .flatten(),
       arg_idx,
     )
-    .map(|expected| {
+    .and_then(|expected| {
       let expected = if contextual_generic_typing_enabled() {
         expected.substitute_type_vars(&preprocessing_type_bindings)
       } else {
-        expected
+        // Without contextual generic typing, `preprocessing_type_bindings` is not populated.
+        // If a callback parameter uses a callee-owned associated-type projection (e.g. `T::Item`),
+        // project it from the already-processed receiver when concrete (excluding syntax lists),
+        // and otherwise drop the offer so an uninstantiated `T::Item` never leaks into a lambda.
+        let has_uninstantiated_assoc = |candidate: &CalcitTypeAnnotation| {
+          candidate.resolve_to_fn().is_some_and(|signature| {
+            signature.arg_types.iter().chain(signature.rest_type.iter()).any(|input| {
+              input.any_component(|node| {
+                matches!(node, CalcitTypeAnnotation::AssocType(base, _)
+                if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(name)
+                  if info.generics.iter().any(|g| {
+                    crate::calcit::type_annotation::source_type_variable(g)
+                      == crate::calcit::type_annotation::source_type_variable(name)
+                  })))
+              })
+            })
+          })
+        };
+        if has_uninstantiated_assoc(expected.as_ref()) {
+          let projected = if arg_idx > 0
+            && let Some(first_arg) = processed_args.first().and_then(Option::as_ref)
+            && let Some(CalcitTypeAnnotation::TypeVar(param0)) = info.arg_types.first().map(Arc::as_ref)
+            && let Some(actual0) = resolve_type_value(first_arg, scope_types)
+            && !matches!(actual0.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_))
+            && !matches!(actual0.as_ref(), CalcitTypeAnnotation::List(item) if checked_call_contract::is_syntax_member(item))
+          {
+            let mut one_binding = HashMap::new();
+            one_binding.insert(param0.clone(), actual0);
+            let candidate = expected.substitute_type_vars(&one_binding);
+            (!has_uninstantiated_assoc(candidate.as_ref())).then_some(candidate)
+          } else {
+            None
+          };
+          projected?
+        } else {
+          expected
+        }
       };
       // Nominal names in the callee schema resolve in its declaration namespace, not the caller's (#2027).
-      resolve_namespace_type_refs_for_body(expected, &info.def_ns)
+      Some(resolve_namespace_type_refs_for_body(expected, &info.def_ns))
     });
     let mut callback_output_binders = if let Some((case, _)) = refreshed_case.as_ref() {
       case.generics.as_ref().clone()

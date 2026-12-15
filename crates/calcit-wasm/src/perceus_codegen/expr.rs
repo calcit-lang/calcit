@@ -542,6 +542,18 @@ impl<'a> FnCodegen<'a> {
               self.expect_arity("&seq-str-last", args, 1)?;
               self.emit_str_last(eff_ty.as_ref(), &args[0])
             }
+            "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_collection_every_or_any(&args[0], &args[1], false)
+            }
+            "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_collection_every_or_any(&args[0], &args[1], true)
+            }
+            "&iter-list-each" | "&iter-set-each" | "&iter-map-each" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_list_each(&args[0], &args[1])
+            }
             _ => Err(PerceusCodegenError::new(
               self.owner,
               format!("direct call target `{callee_ns}/{callee_def}` not found in PerceusProgram"),
