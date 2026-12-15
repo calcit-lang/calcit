@@ -9,7 +9,7 @@ mod effect_features;
 mod explicit_open;
 mod intrinsic_rules;
 mod js_ffi;
-mod macro_purity;
+pub(crate) mod macro_purity;
 mod object_safety;
 pub use object_safety::check_trait_object_safe;
 mod call_lowering;
@@ -4692,6 +4692,7 @@ fn evaluate_macro_expansion(
     macro_name,
     macro_id,
     info.signature.as_ref(),
+    info.body.as_ref(),
     &current_values,
     ctx.call_location.as_ref(),
     ctx.file_ns,
@@ -4848,6 +4849,12 @@ fn process_macro_source(
     .unwrap_or_else(|| info.clone());
   let info = definition.as_ref();
   let macro_name = format!("{}/{}", info.def_ns, info.name);
+  let is_user_macro = !calcit::is_bundled_core_ns(info.def_ns.as_ref());
+  let macro_call_site = ctx
+    .call_location
+    .clone()
+    .or_else(|| derive_list_call_expr_location(source))
+    .or_else(|| preferred_source_call_location(None, ctx.call_stack));
   if retained.is_none() {
     runner::macro_metrics::record_expansion(&macro_name, info.signature.as_ref());
   }
@@ -4858,7 +4865,15 @@ fn process_macro_source(
     args,
     ctx.scope_types,
     ctx.call_stack,
-    ctx.call_location.clone(),
+    macro_call_site.clone(),
+  )?;
+  validate_macro_args_arity(
+    info.def_ns.as_ref(),
+    info.name.as_ref(),
+    info.args.as_ref(),
+    args,
+    ctx.call_stack,
+    macro_call_site.clone(),
   )?;
 
   reject_legacy_trait_method_tag_syntax(info, args, ctx.file_ns, def_name, ctx.call_stack)?;
@@ -4993,9 +5008,13 @@ fn process_macro_source(
         file_ns: ctx.file_ns,
         check_warnings: ctx.check_warnings,
         call_stack: &next_stack,
-        call_location: ctx.call_location.clone(),
+        call_location: macro_call_site.clone(),
       },
-    )?
+    )
+    .map_err(|mut error| {
+      attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), is_user_macro);
+      error
+    })?
   };
   replay_scope.retain_expansion(&expansion.code, &expansion.recur_inputs);
   let local_cache_commit = replay_scope.retain_cache_commit(
@@ -5074,12 +5093,6 @@ fn process_macro_source(
   } else {
     None
   };
-  let is_user_macro = !calcit::is_bundled_core_ns(info.def_ns.as_ref());
-  let macro_call_site = ctx
-    .call_location
-    .clone()
-    .or_else(|| derive_list_call_expr_location(source))
-    .or_else(|| preferred_source_call_location(None, ctx.call_stack));
   let warnings_start = ctx.check_warnings.borrow().len();
   let processed_result = phase.process(
     &expansion.code,
@@ -5121,8 +5134,12 @@ fn process_macro_source(
     ctx.scope_types,
     expansion.type_bindings,
     &next_stack,
-    ctx.call_location,
-  )?;
+    macro_call_site.clone(),
+  )
+  .map_err(|mut error| {
+    attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), is_user_macro);
+    error
+  })?;
   if matches!(phase, MacroSourcePhase::Check)
     && let Some((token, gensym_end)) = replay_scope.take_cache_commit().or(local_cache_commit)
   {

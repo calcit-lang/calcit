@@ -271,6 +271,126 @@ pub(super) fn check_defmacro_body(
   Ok(())
 }
 
+/// Classification of whether a `defmacro` body is deterministic and eligible
+/// for cross-call-site pure-macro expansion caching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MacroCacheability {
+  Pure,
+  Bypass(&'static str),
+}
+
+fn classify_cacheability_node(node: &Calcit) -> Option<&'static str> {
+  match node {
+    Calcit::Syntax(CalcitSyntax::Gensym, _) => return Some("uses-gensym"),
+    Calcit::Syntax(CalcitSyntax::Eval, _) => return Some("impure-body"),
+    Calcit::Proc(CalcitProc::NativeResetGenSymIndex | CalcitProc::GenerateId) => return Some("uses-gensym"),
+    Calcit::Proc(
+      CalcitProc::ReadDir
+      | CalcitProc::GetArgs
+      | CalcitProc::NativeGetOs
+      | CalcitProc::NativeGetCalcitBackend
+      | CalcitProc::NativeGetCalcitRunningMode
+      | CalcitProc::Ref
+      | CalcitProc::AtomDeref
+      | CalcitProc::NativeBufListNew
+      | CalcitProc::NativeBufListPush
+      | CalcitProc::NativeBufListConcat
+      | CalcitProc::RegisterCalcitBuiltinImpls,
+    ) => return Some("impure-body"),
+    Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS => match import.def.as_ref() {
+      "gensym" | "&gensym" | "with-gensyms" | "reset-gensym-index!" | "&reset-gensym-index!" | "generate-id!" => {
+        return Some("uses-gensym");
+      }
+      "println" | "eprintln" | "echo" => return Some("uses-log"),
+      "read-dir" | "get-args" | "&get-os" | "&get-calcit-backend" | "&get-calcit-running-mode" | "ref" | "deref" | "eval" => {
+        return Some("impure-body");
+      }
+      _ => {}
+    },
+    Calcit::Registered(alias) if matches!(alias.as_ref(), "echo" | "println" | "eprintln") => {
+      return Some("uses-log");
+    }
+    _ => {}
+  }
+  match classify_node(node) {
+    Some(PurityFinding::ReadFile(_)) => Some("uses-read-file"),
+    Some(PurityFinding::Impure(_)) => Some("impure-body"),
+    None => None,
+  }
+}
+
+fn scan_cacheability_exec(expr: &Calcit) -> Option<&'static str> {
+  match expr {
+    Calcit::List(items) => {
+      if items.is_empty() {
+        return None;
+      }
+      match items.first() {
+        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::HintFn, _)) => return None,
+        Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _)) => {
+          for item in items.iter().skip(1) {
+            if let Some(reason) = scan_cacheability_quasiquote(item) {
+              return Some(reason);
+            }
+          }
+          return None;
+        }
+        _ => {}
+      }
+      for item in items.iter() {
+        if let Some(reason) = classify_cacheability_node(item).or_else(|| scan_cacheability_exec(item)) {
+          return Some(reason);
+        }
+      }
+      None
+    }
+    Calcit::Recur(items) => {
+      for item in items.iter() {
+        if let Some(reason) = scan_cacheability_exec(item) {
+          return Some(reason);
+        }
+      }
+      None
+    }
+    other => classify_cacheability_node(other),
+  }
+}
+
+fn scan_cacheability_quasiquote(expr: &Calcit) -> Option<&'static str> {
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  if items.is_empty() {
+    return None;
+  }
+  if items.first().is_some_and(is_unquote_head) {
+    for item in items.iter().skip(1) {
+      if let Some(reason) = scan_cacheability_exec(item) {
+        return Some(reason);
+      }
+    }
+    None
+  } else {
+    for item in items.iter() {
+      if let Some(reason) = scan_cacheability_quasiquote(item) {
+        return Some(reason);
+      }
+    }
+    None
+  }
+}
+
+/// Inspect a preprocessed `defmacro` body to decide whether its compile-time
+/// evaluation is pure and deterministic enough for cross-call-site caching.
+pub(crate) fn classify_macro_body_cacheability(body: &[Calcit]) -> MacroCacheability {
+  for form in body {
+    if let Some(reason) = scan_cacheability_exec(form) {
+      return MacroCacheability::Bypass(reason);
+    }
+  }
+  MacroCacheability::Pure
+}
+
 /// Collect `W_MACRO_IMPURE_READ_FILE` advisories for a preprocessed top-level
 /// `defmacro` definition (also invoked when a cached definition is re-checked).
 pub(super) fn collect_defmacro_read_file_advisories(ns: &str, def: &str, resolved: &Calcit) -> Vec<LocatedWarning> {
