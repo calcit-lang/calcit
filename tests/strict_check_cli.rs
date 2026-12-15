@@ -3375,56 +3375,52 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("any? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("every? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("each 42 (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter 42 (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? 42 :x", "E_UNKNOWN_METHOD"),
+    ("filter 42 (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? 42 :x", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("every? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("each |text (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter |text (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("filter |text (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? |text 1", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("every? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("each &unit (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter &unit (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? &unit :x", "E_UNKNOWN_METHOD"),
+    ("filter &unit (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? &unit :x", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? (Person0 :name |Ada) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("every? (Some 1) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("each (Some 1) (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter (Person0 :name |Ada) (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? (Person0 :name |Ada) :Ada", "E_UNKNOWN_METHOD"),
-    ("filter (Some 1) (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? (Some 1) 1", "E_UNKNOWN_METHOD"),
+    ("filter (Person0 :name |Ada) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? (Person0 :name |Ada) :Ada", "E_FN_ARG_TYPE_MISMATCH"),
+    ("filter (Some 1) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? (Some 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? (dyn:box ([] 1) Debug) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter (dyn:box 42 Debug) (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? (dyn:box 42 Debug) :x", "E_UNKNOWN_METHOD"),
+    ("filter (dyn:box 42 Debug) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? (dyn:box 42 Debug) :x", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_CALL_ARGUMENT_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
-      "E_UNKNOWN_METHOD",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
-      "E_UNKNOWN_METHOD",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("let ((pred any?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
     ("let ((pred every?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
     ("let ((pred each)) (pred 42 (fn (x) &unit))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("let ((pred filter)) (pred 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
-    ("let ((pred includes?)) (pred 42 :x)", "E_UNKNOWN_METHOD"),
+    ("let ((pred filter)) (pred 42 (fn (x) true))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("let ((pred includes?)) (pred 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? & ([] 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter & ([] 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
-    ("includes? & ([] 42 :x)", "E_UNKNOWN_METHOD"),
+    ("filter & ([] 42 (fn (x) true))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("includes? & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
     ("every? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "each & ([] ([] 1 2) (fn (s) (hint-fn (Fn String (-> Number))) 1))",
-      "E_FN_ARG_TYPE_MISMATCH",
-    ),
-    (
-      "filter (FilterBox :items ([] 1 2)) (fn (_n) (hint-fn (Fn Number (-> Bool) (:features :io))) true)",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
@@ -3441,11 +3437,27 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
-      "E_UNKNOWN_METHOD",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (includes? x :k)))) true",
-      "E_UNKNOWN_METHOD",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
@@ -3453,11 +3465,11 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
-      "E_UNKNOWN_METHOD",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (includes? x :k)))) true",
-      "E_UNKNOWN_METHOD",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("filter (FilterBox :items ([] 1 2)) inc", "E_FN_ARG_TYPE_MISMATCH"),
     (
@@ -3465,11 +3477,7 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("includes? (IncludesBox :value :real) 42", "E_FN_ARG_TYPE_MISMATCH"),
-    (
-      "includes? (dyn:box (IncludesBox :value :real) CustomIncludes) 42",
-      "E_FN_ARG_TYPE_MISMATCH",
-    ),
-    ("includes? (IncludesProbe :item 1) 0", "E_FN_RETURN_TYPE_MISMATCH"),
+    ("includes? (IncludesProbe :item 1) 0", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? ([] 1 2) inc", "E_FN_ARG_TYPE_MISMATCH"),
     ("every? (&{} :a 1) inc", "E_FN_ARG_TYPE_MISMATCH"),
     ("each ([] |a |b) inc", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3507,19 +3515,14 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
   }
 
-  // Positive contracts and explicit (:open :reflect) boundaries remain accepted.
+  // Positive contracts remain accepted.
   for expr in [
     "any? ([]) (fn (_x) true)",
     "every? ([]) (fn (_x) false)",
     "includes? |abc |b",
     "let ((filtered (filter (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= (SelfFilterBox :items ([] 2 3)) filtered)",
     "let ((pred filter) (filtered (pred (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= ([] 2 3) (:items filtered))",
-    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
-    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
-    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
-    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
     "includes? (IncludesBox :value :real) :real",
-    "let ((open-includes (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (includes? xs 1)))) (and (open-includes ([] 1)) (try (do (open-includes 42) false) (fn (_e) true)))",
   ] {
     let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
     assert_success(

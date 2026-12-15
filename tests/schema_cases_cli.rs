@@ -164,12 +164,12 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
     "query def --summary should render ## Cases:\n{user_peek_stdout}"
   );
 
-  let core_schema = run_calcit(&dir, &["calcit.cirru", "query", "schema", "calcit.core/filter"]);
+  let core_schema = run_calcit(&dir, &["calcit.cirru", "query", "schema", "calcit.core/map"]);
   assert!(core_schema.status.success(), "{}", format_output(&core_schema));
   let core_schema_stdout = String::from_utf8_lossy(&core_schema.stdout);
   assert!(
     core_schema_stdout.contains("## Cases") && !core_schema_stdout.contains("## Checker rules"),
-    "migrated core filter should render ## Cases without duplicated ## Checker rules:\n{core_schema_stdout}"
+    "migrated core map should render ## Cases without duplicated ## Checker rules:\n{core_schema_stdout}"
   );
 
   // 4. JS codegen succeeds

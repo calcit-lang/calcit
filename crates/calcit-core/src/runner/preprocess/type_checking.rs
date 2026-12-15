@@ -452,39 +452,12 @@ pub(crate) struct CallTypeCheckInfo<'a> {
 
 /// Contracts for functions that invoke a callback, not functions that merely
 /// accept a callable as stored data (for example a Struct field in `assoc`).
-fn custom_collection_method_expected_types(
-  fn_info: &CalcitFn,
-  args: &CalcitList,
-  scope_types: &ScopeTypes,
-  expected_types: &[Arc<CalcitTypeAnnotation>],
-) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
-  if fn_info.def_ns.as_ref() != calcit::CORE_NS || !matches!(fn_info.name.as_ref(), "includes?" | "filter") {
-    return None;
-  }
-  if expected_types.len() < 2 || args.len() != 2 {
-    return None;
-  }
-  let receiver = args.first()?;
-  let receiver_type = resolve_type_value(receiver, scope_types)?;
-  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
-  let arg_type = super::public_collection_method_arg_type(receiver, &expanded_receiver, fn_info.name.as_ref(), scope_types)?;
-  let mut specialized = expected_types.to_vec();
-  specialized[1] = arg_type;
-  Some(specialized)
-}
-
 pub(super) fn specialize_core_callback_expected_types(
   fn_info: &CalcitFn,
   args: &CalcitList,
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
-  if fn_info.def_ns.as_ref() == calcit::CORE_NS
-    && fn_info.name.as_ref() == "filter"
-    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
-  {
-    return Some(specialized);
-  }
   let specialized = specialize_core_callback_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }
@@ -496,7 +469,6 @@ pub(super) fn core_callback_refresh_arity(fn_info: &CalcitFn) -> Option<usize> {
     return None;
   }
   match fn_info.name.as_ref() {
-    "filter" => Some(2),
     "fold" | "foldl" | "reduce" => Some(3),
     _ => None,
   }
@@ -549,11 +521,6 @@ pub(super) fn specialize_core_expected_types(
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
-  if fn_info.def_ns.as_ref() == calcit::CORE_NS
-    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
-  {
-    return Some(specialized);
-  }
   let specialized = specialize_core_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }
@@ -3706,53 +3673,6 @@ mod tests {
     let map_specialized =
       specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types).expect("map get should specialize");
     assert_eq!(map_specialized[1], string);
-  }
-
-  #[test]
-  fn specialize_collection_callbacks_use_member_and_pair_types() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-
-    let fn_info = make_core_fn(
-      "filter",
-      vec![crate::calcit::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::DynFn)],
-    );
-    for receiver in [
-      CalcitTypeAnnotation::List(number.clone()),
-      CalcitTypeAnnotation::Set(number.clone()),
-    ] {
-      let args = CalcitList::from(&[
-        make_local("items", Arc::new(receiver)),
-        make_local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
-      ]);
-      let specialized = specialize_core_expected_types(&fn_info, &args, &ScopeTypes::new(), &fn_info.arg_types)
-        .expect("list and set predicates should specialize");
-      let CalcitTypeAnnotation::Fn(predicate) = specialized[1].as_ref() else {
-        panic!("collection predicate should be a function");
-      };
-      assert!(matches!(predicate.arg_types.as_slice(), [arg] if arg == &number));
-      assert!(matches!(predicate.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-    }
-
-    let map_args = CalcitList::from(&[
-      make_local(
-        "entries",
-        Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), number)),
-      ),
-      make_local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
-    ]);
-    let map_specialized = specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("map predicate should specialize");
-    let CalcitTypeAnnotation::Fn(map_predicate) = map_specialized[1].as_ref() else {
-      panic!("map filter predicate should be a function");
-    };
-    // Map entries reach the predicate as `Tuple K V` (#2561).
-    assert!(matches!(
-      map_predicate.arg_types.as_slice(),
-      [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::Tuple(slots)
-        if matches!(slots.as_slice(), [key, value]
-          if matches!(key.as_ref(), CalcitTypeAnnotation::Tag) && matches!(value.as_ref(), CalcitTypeAnnotation::Number)))
-    ));
-    assert!(matches!(map_predicate.return_type.as_ref(), CalcitTypeAnnotation::Bool));
   }
 
   #[test]

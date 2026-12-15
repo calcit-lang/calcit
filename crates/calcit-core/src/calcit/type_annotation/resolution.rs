@@ -1174,15 +1174,25 @@ impl CalcitTypeAnnotation {
       // Isolated unit tests without a loaded core snapshot still resolve core
       // associated types consistently with `builtin_core_trait_names`.
       let builtin = match (symbol, assoc.ref_str()) {
-        ("&core-list-impls", "Item" | "Value") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+        ("&core-list-impls", "Item" | "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+        ("&core-list-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(
+          Arc::from("T"),
+        ))))),
         ("&core-list-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
-        ("&core-string-impls", "Item" | "Value") => Some(Arc::new(CalcitTypeAnnotation::String)),
+        ("&core-string-impls", "Item" | "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::String)),
         ("&core-string-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
         ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
         ("&core-enum-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
-        ("&core-set-impls", "Item") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+        ("&core-set-impls", "Item" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+        ("&core-set-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
+          Arc::from("T"),
+        ))))),
         ("&core-map-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K")))),
-        ("&core-map-impls", "Value") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")))),
+        ("&core-map-impls", "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")))),
+        ("&core-map-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::Map(
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
+        ))),
         ("&core-map-impls", "Item") => Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
           Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
           Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
@@ -1268,13 +1278,17 @@ impl CalcitTypeAnnotation {
       }
       Self::List(elem) => {
         let generics = [Arc::from("T")];
-        if let Some(impls) = resolved_base.collect_static_impls()
-          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem))
-        {
-          return found;
-        }
-        if let Some(found) = lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem)) {
-          return found;
+        let found = resolved_base
+          .collect_static_impls()
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem)))
+          .or_else(|| lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem)));
+        if let Some(found) = found {
+          // Empty collections (`List<Never>`) accept any searched `Member` and return `false`.
+          return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
+            crate::calcit::DYNAMIC_TYPE.clone()
+          } else {
+            found
+          };
         }
       }
       Self::Tuple(slots) => {
@@ -1287,25 +1301,31 @@ impl CalcitTypeAnnotation {
       }
       Self::Set(elem) => {
         let generics = [Arc::from("T")];
-        if let Some(impls) = resolved_base.collect_static_impls()
-          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem))
-        {
-          return found;
-        }
-        if let Some(found) = lookup_in_core_impl_list("&core-set-impls", &assoc, &generics, std::slice::from_ref(elem)) {
-          return found;
+        let found = resolved_base
+          .collect_static_impls()
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem)))
+          .or_else(|| lookup_in_core_impl_list("&core-set-impls", &assoc, &generics, std::slice::from_ref(elem)));
+        if let Some(found) = found {
+          return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
+            crate::calcit::DYNAMIC_TYPE.clone()
+          } else {
+            found
+          };
         }
       }
       Self::Map(k, v) => {
         let generics = [Arc::from("K"), Arc::from("V")];
         let args = [k.clone(), v.clone()];
-        if let Some(impls) = resolved_base.collect_static_impls()
-          && let Some(found) = lookup_in_impls(&impls, &assoc, &generics, &args)
-        {
-          return found;
-        }
-        if let Some(found) = lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args) {
-          return found;
+        let found = resolved_base
+          .collect_static_impls()
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, &args))
+          .or_else(|| lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args));
+        if let Some(found) = found {
+          return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
+            crate::calcit::DYNAMIC_TYPE.clone()
+          } else {
+            found
+          };
         }
       }
       _ => {

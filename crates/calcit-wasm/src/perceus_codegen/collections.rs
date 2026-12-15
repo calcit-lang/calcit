@@ -847,8 +847,12 @@ impl<'a> FnCodegen<'a> {
     let fn_eff = self.effective_type(fn_expr);
     let fn_sig = fn_eff.resolve_to_fn();
 
+    let is_set = extract_set_elem_type(xs_eff.as_ref()).is_some()
+      || (extract_list_elem_type(xs_eff.as_ref()).is_none() && extract_set_elem_type(expr_ty).is_some());
     let raw_elem = extract_list_elem_type(xs_eff.as_ref())
+      .or_else(|| extract_set_elem_type(xs_eff.as_ref()))
       .or_else(|| extract_list_elem_type(expr_ty))
+      .or_else(|| extract_set_elem_type(expr_ty))
       .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
     let elem_ty = if let Some(sig) = &fn_sig
       && let Some(p0) = sig.arg_types.first()
@@ -859,7 +863,13 @@ impl<'a> FnCodegen<'a> {
     };
     let elem_val_ty = wasm_val_type(elem_ty.as_ref());
     let elem_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed();
-    let desc_id = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+    let desc_id = if is_set {
+      if elem_is_heap { DESC_SET_HEAP } else { DESC_SET_SCALAR }
+    } else if elem_is_heap {
+      DESC_LIST_HEAP
+    } else {
+      DESC_LIST_SCALAR
+    };
 
     self.emit_expr(xs_expr)?;
     let xs_tmp = self.alloc_local(ValType::I32);
@@ -1095,6 +1105,191 @@ impl<'a> FnCodegen<'a> {
     }
     self.emit(Instruction::End);
     self.block_depth -= 1;
+    Ok(())
+  }
+
+  pub(super) fn emit_map_filter(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    map_expr: &PerceusExpr,
+    fn_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let map_eff = self.effective_type(map_expr);
+    let fn_eff = self.effective_type(fn_expr);
+    let fn_sig = fn_eff.resolve_to_fn();
+    let (k_ty, v_ty) = extract_map_kv_types(map_eff.as_ref())
+      .or_else(|| extract_map_kv_types(expr_ty))
+      .unwrap_or_else(|| (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never)));
+    let pair_ty = fn_sig
+      .as_ref()
+      .and_then(|s| s.arg_types.first().cloned())
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k_ty.clone(), v_ty.clone()]))));
+    let k_vt = wasm_val_type(k_ty.as_ref());
+    let v_vt = wasm_val_type(v_ty.as_ref());
+    let k_heap = classify_ownership(k_ty.as_ref()).is_heap_managed() && k_vt == ValType::I32;
+    let v_heap = classify_ownership(v_ty.as_ref()).is_heap_managed() && v_vt == ValType::I32;
+    let map_desc = map_desc_id(k_heap, v_heap);
+
+    self.emit_expr(map_expr)?;
+    let map_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(map_tmp));
+
+    self.emit_expr(fn_expr)?;
+    let fn_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(fn_tmp));
+
+    let len_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(map_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len_tmp));
+
+    let dst_tmp = self.emit_alloc_map_of_len(len_tmp, map_desc);
+    let sig_idx = self.intern_sig(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+
+    let i_tmp = self.alloc_local(ValType::I32);
+    let out_len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(out_len));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      let entry = self.alloc_local(ValType::I32);
+      let k_tmp = self.alloc_local(k_vt);
+      let v_tmp = self.alloc_local(v_vt);
+      self.emit(Instruction::LocalGet(map_tmp));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(4));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(entry));
+
+      self.emit(Instruction::LocalGet(entry));
+      self.emit_load_slot(16, k_vt);
+      self.emit(Instruction::LocalSet(k_tmp));
+      self.emit(Instruction::LocalGet(entry));
+      self.emit_load_slot(24, v_vt);
+      self.emit(Instruction::LocalSet(v_tmp));
+
+      if k_heap {
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+      if v_heap {
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+
+      let pair_as_list = extract_list_elem_type(pair_ty.as_ref()).is_some();
+      let pair_ptr = if !pair_as_list && let Ok(s_layout) = self.resolve_struct_layout(None, pair_ty.as_ref(), None) {
+        let p = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(s_layout.total_bytes));
+        self.emit(Instruction::Call(FN_ALLOC));
+        self.emit(Instruction::LocalTee(p));
+        self.emit(Instruction::I32Const(s_layout.kind_and_size));
+        self.emit(Instruction::I32Store(mem_i32(4)));
+        if s_layout.base_key == "calcit.core/Tuple" {
+          self.emit(Instruction::LocalGet(p));
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+          self.emit(Instruction::LocalGet(p));
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Store(mem_i32(12)));
+        }
+        self.emit(Instruction::LocalGet(p));
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit_store_slot(s_layout.field_offset(0), k_vt);
+        self.emit(Instruction::LocalGet(p));
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit_store_slot(s_layout.field_offset(1), v_vt);
+        p
+      } else {
+        let two = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::LocalSet(two));
+        let p_desc = if k_heap || v_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+        let p = self.emit_alloc_list_of_len(two, p_desc);
+        self.emit(Instruction::LocalGet(p));
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit_store_slot(16, k_vt);
+        self.emit(Instruction::LocalGet(p));
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit_store_slot(24, v_vt);
+        p
+      };
+
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::Call(FN_RC_DUP));
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::LocalGet(pair_ptr));
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::CallIndirect {
+        type_index: sig_idx,
+        table_index: 0,
+      });
+
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        if k_heap {
+          self.emit(Instruction::LocalGet(k_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        if v_heap {
+          self.emit(Instruction::LocalGet(v_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        let dst_entry = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(dst_tmp));
+        self.emit(Instruction::LocalGet(out_len));
+        self.emit(Instruction::I32Const(4));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(dst_entry));
+
+        self.emit(Instruction::LocalGet(dst_entry));
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit_store_slot(16, k_vt);
+        self.emit(Instruction::LocalGet(dst_entry));
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit_store_slot(24, v_vt);
+
+        self.emit(Instruction::LocalGet(out_len));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(out_len));
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(i_tmp));
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    self.emit(Instruction::LocalGet(dst_tmp));
+    self.emit(Instruction::LocalGet(out_len));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+
+    self.emit(Instruction::LocalGet(fn_tmp));
+    self.emit(Instruction::Call(FN_RC_DROP));
+    self.emit(Instruction::LocalGet(map_tmp));
+    self.emit(Instruction::Call(FN_RC_DROP));
+    self.emit(Instruction::LocalGet(dst_tmp));
     Ok(())
   }
 

@@ -76,6 +76,30 @@
                 , &unit
           :examples $ []
           :schema $ quote Impl
+        'NumberBasket $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct NumberBasket
+            :items $ List Number
+            :impls Filterable Searchable
+          :examples $ []
+          :schema $ quote StructDef
+        'NumberBasketFilterable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl NumberBasket Filterable
+            :types (Item Number) (Output NumberBasket)
+            .filter $ fn (self pred)
+              hint-fn $ Fn NumberBasket
+                Fn Number (-> Bool) (:features :pass)
+                -> NumberBasket
+              NumberBasket :items $ &list:filter (:items self) pred
+          :examples $ []
+          :schema $ quote Impl
+        'NumberBasketSearchable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl NumberBasket Searchable
+            :types $ Member Number
+            .includes? $ fn (self target)
+              hint-fn $ Fn NumberBasket Number $ -> Bool
+              &list:includes? (:items self) target
+          :examples $ []
+          :schema $ quote Impl
         'NumberPair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NumberPair (:a Number) (:b Number) (:impls Sequence Lookup)
           :examples $ []
@@ -151,6 +175,40 @@
               :text self
           :examples $ []
           :schema $ quote Impl
+        'assoc-core-filter-search-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-filter-search-suite ()
+            let
+                basket $ NumberBasket :items $ [] 1 2 3 4
+                filtered $ filter-keep basket $ fn (n) (> n 2)
+                nums $ [] 1 2 3 4
+                tags $ #{} :a :b :c
+                scores $ {} (:alice 90) (:bob 60)
+              assert= ([] 3 4) (:items filtered)
+              assert= ([] 2 4)
+                filter-keep nums $ fn (n)
+                  = 0 $ .rem n 2
+              assert= (#{} :b)
+                filter-keep tags $ fn (t) (= t :b)
+              assert=
+                {} $ :alice 90
+                filter-keep scores $ fn (entry)
+                  let[] (k v) entry $ > v 80
+              assert= true $ search-has? basket 3
+              assert= false $ search-has? basket 9
+              assert= true $ search-has? nums 2
+              assert= false $ search-has? nums 9
+              assert= true $ search-has? tags :b
+              assert= true $ search-has? scores 90
+              assert= false $ search-has? scores 50
+              assert= true $ search-has? |calcit-lang |lang
+              assert= false $ search-has? |calcit-lang |xyz
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry
+            :name |core-filterable-searchable-custom-struct-and-builtins
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-filter-search-suite)
+            :tags $ #{} :struct-origin-portable :unit
         'assoc-core-iterable-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-iterable-suite ()
             let
@@ -257,6 +315,14 @@
             -> $ Option T::Value
             :generics T
             :where $ T KeyValue
+        'filter-keep $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn filter-keep (coll pred) (filter coll pred)
+          :examples $ []
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> T::Output
+            :generics T
+            :where $ T Filterable
         'iter-all-match? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn iter-all-match? (coll pred) (every? coll pred)
           :examples $ []
@@ -273,6 +339,11 @@
             -> Bool
             :generics T
             :where $ T Iterable
+        'search-has? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn search-has? (coll target) (includes? coll target)
+          :examples $ []
+          :schema $ quote $ Fn T T::Member (-> Bool) (:generics T)
+            :where $ T Searchable
         'seq-first-item $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn seq-first-item (s) (first s)
           :examples $ []
@@ -903,13 +974,15 @@
           :examples $ []
           :schema $ quote Impl
         'IncludesBox $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct IncludesBox (:value Tag) (:impls CustomIncludes)
+          :code $ quote $ defstruct IncludesBox (:value Tag) (:impls Searchable)
           :examples $ []
           :schema $ quote StructDef
         'IncludesBoxImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl IncludesBox CustomIncludes
-            .includes? $ fn (self key)
-              &= key $ :value self
+          :code $ quote $ defimpl IncludesBox Searchable
+            :types $ Member Tag
+            .includes? $ fn (self target)
+              hint-fn $ Fn IncludesBox Tag $ -> Bool
+              = (:value self) target
           :examples $ []
           :schema $ quote Impl
         'IncludesProbe $ %{} 'CodeEntry (:doc |)
@@ -1116,13 +1189,17 @@
         'SelfFilterBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct SelfFilterBox
             :items $ List Number
-            :impls SelfFilter
+            :impls Filterable
           :examples $ []
           :schema $ quote StructDef
         'SelfFilterBoxImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl SelfFilterBox SelfFilter
+          :code $ quote $ defimpl SelfFilterBox Filterable
+            :types (Item Number) (Output SelfFilterBox)
             .filter $ fn (self pred)
-              SelfFilterBox :items $ filter (:items self) pred
+              hint-fn $ Fn SelfFilterBox
+                Fn Number (-> Bool) (:features :pass)
+                -> SelfFilterBox
+              SelfFilterBox :items $ &list:filter (:items self) pred
           :examples $ []
           :schema $ quote Impl
         'SelfInferredEnum $ %{} 'CodeEntry (:doc |)
@@ -1664,24 +1741,21 @@
             %{} 'TestEntry (:name |custom-filter-and-includes-contracts)
               :code $ quote $ let
                   box $ FilterBox :items $ [] 1 2 3 4
-                  filtered $ filter box $ fn (n) (> n 2)
+                  filtered $ .filter box $ fn (n) (> n 2)
                   boxed-filter $ dyn:box box CustomFilter
                   self-box $ SelfFilterBox :items $ [] 1 2 3 4
                   self-filtered $ filter self-box $ fn (n) (> n 2)
                   ibox $ IncludesBox :value :real
-                  boxed-includes $ dyn:box ibox CustomIncludes
                 assert-type filtered $ List Number
                 assert= ([] 3 4) filtered
                 assert= ([] 3 4)
-                  filter boxed-filter $ fn (n) (> n 2)
+                  .filter boxed-filter $ fn (n) (> n 2)
                 assert-type self-filtered SelfFilterBox
                 assert=
                   SelfFilterBox :items $ [] 3 4
                   , self-filtered
                 assert= true $ includes? ibox :real
                 assert= false $ includes? ibox :other
-                assert= true $ includes? boxed-includes :real
-                assert= false $ includes? boxed-includes :other
               :tags $ #{} :trait :traversal-receiver :unit
             %{} 'TestEntry
               :name |traversal-preserves-contracts-counts-and-effects
@@ -1692,7 +1766,6 @@
                     reset! calls $ &+ (deref calls) 1
                     , ok
                   homog $ assert-type ([] 2 4) (Tuple Number Number)
-                  hetero $ assert-type ([] 2 |x) (Tuple Number String)
                 assert= false $ any? ([])
                   fn (_x) (bump! true)
                 assert= true $ every? ([])
@@ -1728,26 +1801,12 @@
                   fn (pair)
                     let[] (_k v) pair $ > v 1
                 assert= ([] 2 4)
-                  filter homog $ fn (x) (> x 0)
+                  filter ([] 2 4)
+                    fn (x) (> x 0)
                 assert= true $ every? homog $ fn (x) (> x 0)
-                assert= true $ includes? hetero |x
+                assert= true $ includes? homog 2
                 assert= true $ includes? |abc |b
                 assert= false $ includes? |abc |z
-              :tags $ #{} :trait :traversal-receiver :unit
-            %{} 'TestEntry (:name |traversal-open-reflect-boundary)
-              :code $ quote $ let
-                  open-filter $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)
-                    filter value $ fn (_x) true
-                  open-includes $ fn (value key)
-                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
-                    includes? value key
-                assert= ([] 1 2)
-                  open-filter $ [] 1 2
-                assert= true $ open-includes ([] 1 2) 2
-                assert= true $ throws? $ open-filter 42
-                assert= true $ throws? $ open-includes 42 :x
-                assert= true $ throws? $ open-includes (IncludesProbe :item 1) 0
               :tags $ #{} :trait :traversal-receiver :unit
             %{} 'TestEntry (:name |traversal-alias-and-literal-spread)
               :code $ quote $ let

@@ -1095,12 +1095,19 @@
                 :: :any? internal/&iter-list-any?
                 :: :every? internal/&iter-list-every?
                 :: :each internal/&iter-list-each
+              &impl::new Filterable
+                :: :&associated-types $ [] ([] :Item 'T)
+                  [] :Output $ quote $ List T
+                :: :filter &list:filter
+              &impl::new Searchable
+                :: :&associated-types $ [] $ [] :Member 'T
+                :: :includes? &list:includes?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1117,12 +1124,20 @@
                 :: :any? internal/&iter-map-any?
                 :: :every? internal/&iter-map-every?
                 :: :each internal/&iter-map-each
+              &impl::new Filterable
+                :: :&associated-types $ []
+                  [] :Item $ quote $ Tuple K V
+                  [] :Output $ quote $ Map K V
+                :: :filter &map:filter
+              &impl::new Searchable
+                :: :&associated-types $ [] $ [] :Member 'V
+                :: :includes? &map:includes?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter &map:filter) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1191,12 +1206,19 @@
                 :: :any? internal/&iter-set-any?
                 :: :every? internal/&iter-set-every?
                 :: :each internal/&iter-set-each
+              &impl::new Filterable
+                :: :&associated-types $ [] ([] :Item 'T)
+                  [] :Output $ quote $ Set T
+                :: :filter &set:filter
+              &impl::new Searchable
+                :: :&associated-types $ [] $ [] :Member 'T
+                :: :includes? &set:includes?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-set-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-set-methods
-            &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :filter &set:filter) (:: :include include) (:: :includes? &set:includes?) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union)
+            &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :include include) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1214,12 +1236,15 @@
               &impl::new Lookup
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'String)
                 :: :get internal/&seq-str-nth
+              &impl::new Searchable
+                :: :&associated-types $ [] $ [] :Member 'String
+                :: :includes? &str:includes?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-string-methods
-            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes)
+            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -5862,6 +5887,37 @@
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :native-ffi :trait-impl
+        'Filterable $ %{} 'CodeEntry
+          :doc "|可按谓词过滤的集合能力（关联类型 Item 与 Output）。支持 .filter；内建实现覆盖 List<T>（Item = T、Output = List T）、Set<T>（Item = T、Output = Set T）、Map<K, V>（Item = Tuple K V、Output = Map K V）以及同质 Tuple（Output = List T）。"
+          :code $ quote $ deftrait Filterable (:types Item Output)
+            .filter $ Fn Self
+              Fn Self::Item (-> Bool) (:features :pass)
+              -> Self::Output
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-filterable-bounds-list-set-map)
+            :code $ quote $ let
+                keep-matching $ fn (coll pred)
+                  hint-fn $ Fn T
+                    Fn T::Item (-> Bool) (:features :pass)
+                    -> T::Output
+                    :generics T
+                    :where $ T Filterable
+                  filter coll pred
+                nums $ [] 1 2 3 4
+                tags $ #{} :a :b :c
+                scores $ {} (:alice 90) (:bob 60)
+              assert= ([] 2 4)
+                keep-matching nums $ fn (n)
+                  = 0 $ .rem n 2
+              assert= (#{} :b)
+                keep-matching tags $ fn (t) (= t :b)
+              assert=
+                {} $ :alice 90
+                keep-matching scores $ fn (entry)
+                  let[] (k v) entry $ > v 80
+            :tags $ #{} :core :unit
         'FsPath $ %{} 'CodeEntry
           :doc "|Nominal UTF-8 host filesystem path. Construct with fs:path; file effects are exposed on FsPath rather than String."
           :code $ quote $ def FsPath
@@ -6592,6 +6648,31 @@
           :examples $ []
           :schema $ quote Struct
           :tags $ #{} :data :internal
+        'Searchable $ %{} 'CodeEntry
+          :doc "|可按值/子串检索包含关系的能力（关联类型 Member）。支持 .includes?；内建实现覆盖 List<T>（Member = T）、Set<T>（Member = T）、Map<K, V>（Member = V）与 String（Member = String）。"
+          :code $ quote $ deftrait Searchable (:types Member)
+            .includes? $ Fn Self Self::Member $ -> Bool
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-searchable-bounds-list-set-map-string)
+            :code $ quote $ let
+                has-value? $ fn (coll target)
+                  hint-fn $ Fn T T::Member (-> Bool) (:generics T)
+                    :where $ T Searchable
+                  includes? coll target
+              assert= true $ has-value? ([] 10 20 30) 20
+              assert= false $ has-value? ([] 10 20 30) 99
+              assert= true $ has-value? (#{} :a :b) :b
+              assert= true $ has-value?
+                {} (:alice 90) (:bob 60)
+                , 90
+              assert= false $ has-value?
+                {} (:alice 90) (:bob 60)
+                , 50
+              assert= true $ has-value? |hello-world |world
+              assert= false $ has-value? |hello-world |xyz
+            :tags $ #{} :core :unit
         'Sequence $ %{} 'CodeEntry
           :doc "|有序序列访问能力（关联类型 Item）。支持 .first、.last 与按 Number 索引的 .nth，均返回 Option<Self::Item>。内建实现覆盖 List、String 与 Enum。"
           :code $ quote $ deftrait Sequence (:types Item)
@@ -10809,20 +10890,11 @@
               filter ([] |a |bb |ccc)
                 defn %long? (s)
                   &> (&str:count s) 1
-          :schema $ quote $ Fn Dynamic Fn (-> Dynamic) (:open :intrinsic)
-            :cases
-              Fn (List T)
-                Fn T (-> Bool) (:features :pass)
-                -> $ List T
-                :generics T
-              Fn (Set T)
-                Fn T (-> Bool) (:features :pass)
-                -> $ Set T
-                :generics T
-              Fn (Map K V)
-                Fn (Tuple K V) (-> Bool) (:features :pass)
-                -> $ Map K V
-                :generics K V
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            -> T::Output
+            :generics T
+            :where $ T Filterable
           :tests $ []
             %{} 'TestEntry (:name |filters-map-pairs)
               :code $ quote $ assert= (&{} :c 3 :d 4)
@@ -12714,13 +12786,8 @@
                   result $ .includes? x k
                   if (bool? result) result $ raise "|includes? expected a Bool from the receiver .includes? method"
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> Bool) (:open :intrinsic)
-            :cases
-              Fn (List T) T (-> Bool) (:generics T)
-                :where $ T Eq
-              Fn (Set T) T (-> Bool) (:generics T)
-              Fn (Map K V) V (-> Bool) (:generics K V)
-              Fn String String $ -> Bool
+          :schema $ quote $ Fn T T::Member (-> Bool) (:generics T)
+            :where $ T Searchable
           :tests $ []
             %{} 'TestEntry (:name |finds-map-value)
               :code $ quote $ assert= false
@@ -12728,9 +12795,11 @@
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |checks-open-map-values-and-set-members)
               :code $ quote $ assert= ([] true true false false)
-                map
-                  [] (&{} :a :x) (#{} :x) (&{} :x :a) (#{} :y)
-                  fn (x) (includes? x :x)
+                []
+                  includes? (&{} :a :x) :x
+                  includes? (#{} :x) :x
+                  includes? (&{} :x :a) :x
+                  includes? (#{} :y) :x
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |matches-and-rejects-string-substrings)
               :code $ quote $ do

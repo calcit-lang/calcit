@@ -7956,9 +7956,9 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
     }
     ("dissoc-in", [coll, path]) => infer_dissoc_in_return_type(&coll.ty, path),
     (
-      "filter" | "reverse" | "merge" | "include" | "exclude" | "union" | "difference" | "intersection" | "intersperse" | "interpose"
-      | "take" | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "assoc-in" | "update-in"
-      | "select-keys" | "unselect-keys" | "conj" | "&list:sort-by" | "&map:filter-kv" | "&list:filter-pair" | "interleave",
+      "reverse" | "merge" | "include" | "exclude" | "union" | "difference" | "intersection" | "intersperse" | "interpose" | "take"
+      | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "assoc-in" | "update-in" | "select-keys"
+      | "unselect-keys" | "conj" | "&list:sort-by" | "&map:filter-kv" | "&list:filter-pair" | "interleave",
       [coll, ..],
     ) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&coll.ty);

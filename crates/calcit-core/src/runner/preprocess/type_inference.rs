@@ -1307,20 +1307,6 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     {
       return Some(contract.return_type);
     }
-    if def == "filter"
-      && args.len() == 2
-      && let Some(receiver) = args.first()
-      && let Some(receiver_type) = resolve_type_value(receiver, scope_types)
-      && let Some(return_type) = super::public_collection_method_return_type(
-        receiver,
-        &CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type),
-        "filter",
-        scope_types,
-      )
-      && contract_return_captures_only_inputs(&return_type, args.iter(), scope_types)
-    {
-      return Some(return_type);
-    }
   }
   if ns == calcit::CORE_NS
     && def == "apply"
@@ -6997,19 +6983,7 @@ mod tests {
     let get_call = CalcitList::from(&[symbol("get"), local("counts", map_type.clone()), Calcit::Str(Arc::from("a"))] as &[Calcit]);
     assert_eq!(
       infer_return_type_from_compiled_callable(calcit::CORE_NS, "get", &get_call, &ScopeTypes::new()),
-      Some(core_type_ref("Option", vec![number.clone()]))
-    );
-
-    let predicate_type = Arc::new(CalcitTypeAnnotation::from_function_parts(
-      vec![number.clone()],
-      Arc::new(CalcitTypeAnnotation::Bool),
-    ));
-    let set_type = Arc::new(CalcitTypeAnnotation::Set(number));
-    let filter_call =
-      CalcitList::from(&[symbol("filter"), local("ids", set_type.clone()), local("positive?", predicate_type)] as &[Calcit]);
-    assert_eq!(
-      infer_return_type_from_compiled_callable(calcit::CORE_NS, "filter", &filter_call, &ScopeTypes::new()),
-      Some(set_type)
+      Some(core_type_ref("Option", vec![number]))
     );
 
     let updater_type = Arc::new(CalcitTypeAnnotation::from_function_parts(

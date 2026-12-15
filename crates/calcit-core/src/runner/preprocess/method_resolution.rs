@@ -1049,7 +1049,8 @@ pub(super) fn retired_trait_reachable_method_migration(receiver: &CalcitTypeAnno
       CalcitTypeAnnotation::String | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Set(_),
       "count",
     )
-    | (CalcitTypeAnnotation::List(_), "add" | "nth") => retired_method_migration(receiver, method_name),
+    | (CalcitTypeAnnotation::List(_), "add" | "nth")
+    | (CalcitTypeAnnotation::Map(_, _), "includes?") => retired_method_migration(receiver, method_name),
     _ => None,
   }
 }
@@ -2932,8 +2933,7 @@ pub(super) fn public_predicate_dispatch(
 ) -> Option<PredicateDispatch> {
   use CalcitTypeAnnotation as T;
   if receiver.open_family_name() == Some("AnyStruct")
-    || matches!(receiver, T::List(_) | T::Tuple(_) | T::Map(..) | T::Set(_))
-    || (name != "filter" && matches!(receiver, T::String))
+    || matches!(receiver, T::List(_) | T::Tuple(_) | T::Map(..) | T::Set(_) | T::String)
   {
     return None;
   }
@@ -3019,9 +3019,8 @@ pub(super) fn checked_predicate_method<'a>(
   location: Option<NodeLocation>,
 ) -> Result<Option<PredicateTarget<'a>>, CalcitErr> {
   let strict = strict_types_enabled();
-  // `empty?`, `contains?`, and `includes?` enforce a Bool result; `filter`
-  // returns the filtered collection produced by `.filter`.
-  let requires_bool_return = name != "filter";
+  // `empty?` and `contains?` enforce a Bool result.
+  let requires_bool_return = true;
   let missing = || {
     CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
@@ -3128,58 +3127,6 @@ pub(super) fn checked_predicate_method<'a>(
     ));
   }
   Ok(selected)
-}
-
-fn public_attached_method_contract(
-  value: &Calcit,
-  receiver: &CalcitTypeAnnotation,
-  method_name: &str,
-  scope: &ScopeTypes,
-) -> Option<StaticMethodContract> {
-  use CalcitTypeAnnotation as T;
-  match receiver {
-    T::DynTrait(trait_def) => {
-      let resolved = super::object_safety::resolve_dyn_trait_definition(trait_def, calcit::CORE_NS, Some(scope))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| trait_def.clone());
-      let contract = static_method_contract_with_impls(receiver, method_name, Some(std::slice::from_ref(&resolved)), None, Some(scope));
-      contract.generics.is_empty().then_some(contract)
-    }
-    _ if receiver.open_family_name().is_some() || matches!(receiver, T::Nullable(..)) => None,
-    _ => {
-      let (_, attached) = nominal_impl_tables(receiver)?;
-      if !type_inference::expr_has_complete_impls(value, receiver, scope) {
-        return None;
-      }
-      if attached.iter().any(|imp| imp.get(method_name).is_some()) {
-        let contract = static_method_contract_with_impls(receiver, method_name, None, Some(&attached), Some(scope));
-        contract.generics.is_empty().then_some(contract)
-      } else {
-        None
-      }
-    }
-  }
-}
-
-pub(super) fn public_collection_method_arg_type(
-  value: &Calcit,
-  receiver: &CalcitTypeAnnotation,
-  method_name: &str,
-  scope: &ScopeTypes,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let contract = public_attached_method_contract(value, receiver, method_name, scope)?;
-  contract.arg_types?.into_iter().next().or(contract.rest_type)
-}
-
-pub(super) fn public_collection_method_return_type(
-  value: &Calcit,
-  receiver: &CalcitTypeAnnotation,
-  method_name: &str,
-  scope: &ScopeTypes,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let contract = public_attached_method_contract(value, receiver, method_name, scope)?;
-  contract.return_type
 }
 
 pub(super) fn public_contains_key_type(
