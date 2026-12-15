@@ -1644,13 +1644,10 @@ function $hasAttachedMethod(receiver, method) {
   return false;
 }
 
-function $get(coll, k) {
+function $getPhysical(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
   if (typeof coll === "string") return $strNth(coll, k);
-  if (($isStruct(coll) || $isEnum(coll)) && $hasAttachedMethod(coll, "get")) {
-    return $callMethod(coll, "get", k);
-  }
   if ($isEnum(coll)) return $nth(coll, k);
   if ($isStruct(coll)) {
     if (!$structContains(coll, k)) return $none;
@@ -1660,6 +1657,16 @@ function $get(coll, k) {
     return $some(coll[key]);
   }
   return $none;
+}
+
+function $get(coll, k) {
+  if (coll instanceof Map) return $mapGet(coll, k);
+  if (Array.isArray(coll)) return $nth(coll, k);
+  if (typeof coll === "string") return $strNth(coll, k);
+  if (($isStruct(coll) || $isEnum(coll)) && $hasAttachedMethod(coll, "get")) {
+    return $callMethod(coll, "get", k);
+  }
+  return $getPhysical(coll, k);
 }
 
 function $assoc(coll, ...args) {
@@ -2358,7 +2365,7 @@ function $getIn(coll, path) {
       throw new Error("get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type");
     }
     if (cur instanceof Map || Array.isArray(cur) || typeof cur === "string" || $isEnum(cur)) {
-      const opt = $get(cur, k);
+      const opt = $getPhysical(cur, k);
       if (opt.tag === "none") return missingErr();
       cur = opt.fields[0];
     } else {
@@ -2433,7 +2440,7 @@ function $dissocIn(coll, path) {
   }
   const [head, ...rest] = path;
   if (rest.length === 0) return $dissoc(coll, head);
-  const childOpt = $get(coll, head);
+  const childOpt = $getPhysical(coll, head);
   if (childOpt.tag === "none") return coll;
   const child = childOpt.fields[0];
   if (child === null || child === undefined) return coll;
@@ -2448,7 +2455,7 @@ function $updateIn(coll, path, f) {
     throw new Error("update-in does not work on nil; pass {} as the root map");
   }
   const [head, ...rest] = path;
-  const current = $get(coll, head);
+  const current = $getPhysical(coll, head);
   const updated = rest.length === 0
     ? f(current)
     : $updateIn(current.tag === "some" ? current.fields[0] : new Map(), rest, f);

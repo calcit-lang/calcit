@@ -304,6 +304,86 @@ pub(super) fn verify_direct_call(
           && (arg_tys[0].has_attached_trait_impl(&crate::calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
             || matches!(arg_tys[0].as_ref(), CalcitTypeAnnotation::TypeVar(_))) =>
       {
+        let updatable_trait = crate::calcit::CalcitTrait::new_reference("calcit.core/Updatable");
+        if !ctx
+          .env
+          .type_implements_trait(&arg_tys[0], &updatable_trait, ctx.ns, &ctx.type_var_bounds)
+        {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "`update` receiver `{}` does not implement `Updatable`",
+              arg_tys[0].to_brief_string()
+            ),
+          );
+          return None;
+        }
+        let key_ty = CalcitTypeAnnotation::project_associated_type_for_trait(
+          arg_tys[0].clone(),
+          cirru_edn::EdnTag::new("Key"),
+          Some("calcit.core/Updatable"),
+        );
+        let val_ty = CalcitTypeAnnotation::project_associated_type_for_trait(
+          arg_tys[0].clone(),
+          cirru_edn::EdnTag::new("Value"),
+          Some("calcit.core/Updatable"),
+        );
+        if !ctx.env.is_subtype(&arg_tys[1], &key_ty, ctx.ns) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "`update` expects `Updatable::Key` (`{}`), got `{}`",
+              key_ty.to_brief_string(),
+              arg_tys[1].to_brief_string()
+            ),
+          );
+        }
+        let Some(cb_sig) = ctx.env.resolve_to_fn(&arg_tys[2], ctx.ns) else {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!("`update` expects unary callback `Fn`, got `{}`", arg_tys[2].to_brief_string()),
+          );
+          return None;
+        };
+        if cb_sig.arg_types.len() != 1 || cb_sig.rest_type.is_some() {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::ArityMismatch,
+            format!("`update` callback expects 1 parameter, got {}", cb_sig.arg_types.len()),
+          );
+          return None;
+        }
+        if !ctx.env.is_subtype(&val_ty, &cb_sig.arg_types[0], ctx.ns) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "`update` callback parameter expects `{}`, cannot accept `Updatable::Value` (`{}`)",
+              cb_sig.arg_types[0].to_brief_string(),
+              val_ty.to_brief_string()
+            ),
+          );
+        }
+        if !ctx.env.is_subtype(&cb_sig.return_type, &val_ty, ctx.ns) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "`update` callback returns `{}`, expected `Updatable::Value` (`{}`)",
+              cb_sig.return_type.to_brief_string(),
+              val_ty.to_brief_string()
+            ),
+          );
+        }
         return Some(arg_tys[0].clone());
       }
       "update" if arg_tys.len() == 3 && (is_any_struct_type(&arg_tys[0]) || ctx.env.resolve_struct(&arg_tys[0], ctx.ns).is_some()) => {

@@ -130,6 +130,24 @@ fn is_core_tuple_nth_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &S
     })
 }
 
+fn is_direct_plain_struct_update_args(args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+  args
+    .first()
+    .and_then(|arg| resolve_type_value(arg, scope_types))
+    .map(super::checked_call_contract::resolve_bound_type_slot_chain)
+    .is_some_and(|ty| {
+      is_direct_struct_receiver(ty.as_ref())
+        && !ty.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
+    })
+    && resolve_checked_call_contract(calcit::CORE_NS, "update", args, scope_types).is_some()
+}
+
+fn is_core_direct_struct_update_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+  fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && fn_info.name.as_ref() == "update"
+    && is_direct_plain_struct_update_args(args, scope_types)
+}
+
 pub(super) fn check_fn_where_bounds(
   head_form: &Calcit,
   fn_info: &CalcitFn,
@@ -141,7 +159,9 @@ pub(super) fn check_fn_where_bounds(
 ) {
   // Tuple `nth` is a special indexed-slot form lowered directly to `&list:nth`
   // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
-  if is_core_tuple_nth_call(fn_info, args, scope_types) {
+  // Direct plain-Struct `update` is checked via its field-dependent contract in
+  // `checked_call_contract.rs` rather than a generic `Updatable` impl.
+  if is_core_tuple_nth_call(fn_info, args, scope_types) || is_core_direct_struct_update_call(fn_info, args, scope_types) {
     return;
   }
   let declared = program::lookup_def_schema(&fn_info.def_ns, &fn_info.name);
@@ -313,6 +333,16 @@ fn check_generic_trait_bounds_with_proof_and_declared(
         matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
       })
   {
+    return;
+  }
+  // Direct plain-Struct `update` is checked via its field-dependent contract in
+  // `checked_call_contract.rs` rather than a generic `Updatable` impl.
+  let is_core_update_head = match ctx.head_form {
+    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "update",
+    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "update",
+    _ => false,
+  };
+  if is_core_update_head && is_direct_plain_struct_update_args(ctx.args, ctx.scope_types) {
     return;
   }
   let has_variadic = ctx
@@ -957,7 +987,10 @@ where
     .map(|arg| resolve_type_value(arg, ctx.scope_types))
     .collect::<Vec<_>>();
   let actual_context = actual_types.iter().flatten().cloned().collect::<Vec<_>>();
-  let mut proof = ctx.scope_types.call_type_proof(ctx.generics, ctx.expected_types, &actual_context);
+  let mut proof = ctx
+    .scope_types
+    .call_type_proof(ctx.generics, ctx.expected_types, &actual_context)
+    .with_where_bounds(ctx.where_bounds);
   if !ctx.generics.is_empty() {
     super::type_inference::prepare_generic_call_inputs(
       &mut proof,
@@ -1010,7 +1043,7 @@ where
     // Handle variadic argument type
     if let CalcitTypeAnnotation::Variadic(inner_type) = expected_type.as_ref() {
       for (rest_idx, rest_arg) in ctx.args.iter().skip(idx).enumerate() {
-        let expected_rest_type = inner_type.substitute_type_vars(&bindings);
+        let expected_rest_type = inner_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         if let Some(actual_type) = actual_types.get(idx + rest_idx).and_then(Option::as_ref) {
           let mut candidate = bindings.clone();
           // Keep the generic until matching so closed bottom bindings can refine.
@@ -1024,7 +1057,7 @@ where
             if compatible {
               bindings = candidate;
             }
-            let bound_rest_type = inner_type.substitute_type_vars(&bindings);
+            let bound_rest_type = inner_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
             if has_known_member_mismatch(rest_arg, &bound_rest_type, ctx.scope_types) {
               has_arg_mismatch = true;
               ctx.emit_warning(idx + rest_idx + 1, bound_rest_type.as_ref(), actual_type.as_ref(), &make_warning);
@@ -1087,9 +1120,16 @@ where
         !input_proof.is_mismatch()
       } else if expected_type.contains_type_var() || actual_type.contains_type_var() {
         let mut candidate = bindings.clone();
+        let expected_for_compat = if !ctx.where_bounds.is_empty()
+          && expected_type.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _)))
+        {
+          expected_type.substitute_type_vars_with_where_bounds(&candidate, ctx.where_bounds)
+        } else {
+          expected_type.clone()
+        };
         let matches = actual_type
           .as_ref()
-          .compatible_with_bindings(expected_type.as_ref(), &mut candidate);
+          .compatible_with_bindings(expected_for_compat.as_ref(), &mut candidate);
         if matches {
           bindings = candidate;
         }
@@ -1105,10 +1145,10 @@ where
           && expression_is_proven_for(arg, expected_type, ctx.scope_types, false))
       {
         has_arg_mismatch = true;
-        let diagnostic_expected = expected_type.substitute_type_vars(&bindings);
+        let diagnostic_expected = expected_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         ctx.emit_warning(idx + 1, diagnostic_expected.as_ref(), actual_type.as_ref(), &make_warning);
       } else {
-        let bound_expected = expected_type.substitute_type_vars(&bindings);
+        let bound_expected = expected_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         if has_known_member_mismatch(arg, &bound_expected, ctx.scope_types) {
           has_arg_mismatch = true;
           ctx.emit_warning(idx + 1, bound_expected.as_ref(), actual_type.as_ref(), &make_warning);
@@ -2243,6 +2283,7 @@ pub(crate) fn check_user_fn_arg_types(
       &fn_info.generics
     },
     where_bounds: if is_core_tuple_nth_call(fn_info, args, scope_types)
+      || is_core_direct_struct_update_call(fn_info, args, scope_types)
       || (effective_rest_type.is_none() && args.len() > effective_fixed_types.len())
     {
       &[]

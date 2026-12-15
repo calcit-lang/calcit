@@ -310,7 +310,7 @@ const scenarios = [
       assert.equal(joinString?.return_type, "string");
       const get = result.data.methods.find((method) => method.name === ".get");
       assert.equal(get?.status, "proven");
-      assert.equal(get?.definition, "calcit.core/get");
+      assert.equal(get?.definition, "calcit.internal/&seq-list-nth");
       assert.deepEqual(get?.parameter_types, ["number"]);
       assert.equal(get?.return_type, "type calcit.core/Option<number>");
       assert.deepEqual(get.call_types, {
@@ -319,12 +319,11 @@ const scenarios = [
         returns: ["::", "'calcit.core/Option", "'Number"],
       });
       const each = result.data.methods.find((method) => method.name === ".each");
-      assert.equal(each?.status, "open");
-      assert.deepEqual(each.parameter_types, ["fn(number) -> dynamic (:features :pass)"]);
+      assert.equal(each?.status, "proven");
+      assert.deepEqual(each.parameter_types, ["fn(number) -> 'R (:features :pass)"]);
       assert.equal(each.return_type, "unit");
       assert.equal(each.rest_type, null);
-      assert.equal(each.definition, "calcit.core/each");
-      assert.ok(!Object.hasOwn(each, "call_types"), "open methods must not claim proven call types");
+      assert.equal(each.definition, "calcit.internal/&iter-list-each");
     },
   },
   {
@@ -504,7 +503,7 @@ const scenarios = [
       assert.deepEqual(result.diagnostics, []);
       assert.equal(result.data.inferred_type, "List T");
       const method = result.data.static_methods.find(item => item.name === ".get");
-      assert.deepEqual(method.generics, ["T"]);
+      assert.deepEqual(method.generics, []);
       assert.deepEqual(method.call_types.returns, ["::", "'calcit.core/Option", "'T"]);
       assert.doesNotMatch(JSON.stringify(result), /#lexical:|#call-type:/);
     },
@@ -813,12 +812,15 @@ const scenarios = [
         throw new Error("strict workflow lost its plan or safe preset identity");
       }
       const expected = [
+        ["E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/dynamic-struct-field"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/fixable"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-enum"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-enum-overlap"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-nested"],
         ["E_CALL_ARGUMENT_MISMATCH", "fix-command.main/option-struct-field"],
+        ["E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/runtime-struct-field"],
         ["E_CALL_ARGUMENT_MISMATCH", "fix-command.main/union-struct-field"],
+        ["E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/unknown-struct-field"],
       ];
       if (result.diagnostics?.length !== expected.length ||
           expected.some(([code, definition]) => !result.diagnostics.some(item => item.code === code && item.definition === definition))) {

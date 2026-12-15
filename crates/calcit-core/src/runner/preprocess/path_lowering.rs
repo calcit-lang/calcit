@@ -624,6 +624,10 @@ pub(super) fn expand_typed_lookup_path_call(
   call_stack: &CallStackList,
 ) -> Result<Option<Calcit>, CalcitErr> {
   let expanded_base = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(base_type.to_owned()));
+  // `get-in` traverses physical enum/collection slots rather than custom `Lookup.get`.
+  if expanded_base.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Lookup")) {
+    return Ok(None);
+  }
   if let Some(path_items) = extract_literal_list_items(path_arg) {
     if matches!(expanded_base.as_ref(), CalcitTypeAnnotation::Nil) {
       let base_binding = generated_path_symbol("typed_path_base", file_ns, call_stack)?;

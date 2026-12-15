@@ -1052,8 +1052,9 @@ pub(crate) fn resolve_generic_return_type<'a>(
   call_args: impl Iterator<Item = &'a Calcit>,
   scope_types: &ScopeTypes,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  resolve_generic_return_type_parts(
+  resolve_generic_return_type_parts_with_where_bounds(
     fn_info.generics.as_ref(),
+    fn_info.where_bounds.as_ref(),
     &fn_info.arg_types,
     fn_info.rest_type.as_ref(),
     &fn_info.return_type,
@@ -1128,6 +1129,18 @@ fn resolve_generic_return_type_parts<'a>(
   call_args: impl Iterator<Item = &'a Calcit>,
   scope_types: &ScopeTypes,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
+  resolve_generic_return_type_parts_with_where_bounds(generics, &[], arg_types, rest_type, return_type, call_args, scope_types)
+}
+
+fn resolve_generic_return_type_parts_with_where_bounds<'a>(
+  generics: &[Arc<str>],
+  where_bounds: &[crate::calcit::CalcitGenericBound],
+  arg_types: &[Arc<CalcitTypeAnnotation>],
+  rest_type: Option<&Arc<CalcitTypeAnnotation>>,
+  return_type: &Arc<CalcitTypeAnnotation>,
+  call_args: impl Iterator<Item = &'a Calcit>,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
   // Only attempt resolution when there are generics and the return type contains TypeVars
   if generics.is_empty() || !return_type.contains_type_var() {
     return None;
@@ -1141,7 +1154,9 @@ fn resolve_generic_return_type_parts<'a>(
   let mut expected_types = arg_types.to_vec();
   expected_types.extend(rest_type.cloned());
   expected_types.push(return_type.clone());
-  let mut call_proof = scope_types.call_type_proof(generics, &expected_types, &actual_types);
+  let mut call_proof = scope_types
+    .call_type_proof(generics, &expected_types, &actual_types)
+    .with_where_bounds(where_bounds);
   let mut resolved_args = Vec::with_capacity(call_args.len());
   let mut deferred_empty_args = Vec::new();
 
@@ -1415,8 +1430,9 @@ pub(crate) fn infer_return_type_from_compiled_callable(
         _ => implementation,
       };
       let returned = resolve_namespace_type_refs_for_body(implementation.return_type.clone(), ns);
-      let resolved = resolve_generic_return_type_parts(
+      let resolved = resolve_generic_return_type_parts_with_where_bounds(
         signature.generics.as_ref(),
+        signature.where_bounds.as_ref(),
         &signature.arg_types,
         signature.rest_type.as_ref(),
         &returned,
@@ -1431,8 +1447,9 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   }
   if let CalcitTypeAnnotation::Fn(info) = declared_schema.as_ref() {
     let active = selected_case.as_deref().unwrap_or(info);
-    let declared_return = resolve_generic_return_type_parts(
+    let declared_return = resolve_generic_return_type_parts_with_where_bounds(
       active.generics.as_ref(),
+      active.where_bounds.as_ref(),
       &active.arg_types,
       active.rest_type.as_ref(),
       &active.return_type,
@@ -1485,8 +1502,9 @@ pub(crate) fn infer_return_type_from_compiled_callable(
           let CalcitTypeAnnotation::Fn(info) = qualified.as_ref() else {
             unreachable!("a qualified function annotation remains a function annotation")
           };
-          let returned = resolve_generic_return_type_parts(
+          let returned = resolve_generic_return_type_parts_with_where_bounds(
             info.generics.as_ref(),
+            info.where_bounds.as_ref(),
             &info.arg_types,
             info.rest_type.as_ref(),
             &info.return_type,
@@ -1502,8 +1520,9 @@ pub(crate) fn infer_return_type_from_compiled_callable(
         let CalcitTypeAnnotation::Fn(signature) = qualified.as_ref() else {
           unreachable!("a qualified function annotation remains a function annotation")
         };
-        if let Some(resolved) = resolve_generic_return_type_parts(
+        if let Some(resolved) = resolve_generic_return_type_parts_with_where_bounds(
           signature.generics.as_ref(),
+          signature.where_bounds.as_ref(),
           &signature.arg_types,
           signature.rest_type.as_ref(),
           &signature.return_type,
@@ -1748,7 +1767,9 @@ fn infer_core_apply_return_type(call_expr: &CalcitList, scope_types: &ScopeTypes
   for generic in signature.generics.iter() {
     bindings.entry(generic.clone()).or_insert_with(|| calcit::DYNAMIC_TYPE.clone());
   }
-  let resolved = signature.return_type.substitute_type_vars(&bindings);
+  let resolved = signature
+    .return_type
+    .substitute_type_vars_with_where_bounds(&bindings, &signature.where_bounds);
   (!resolved.contains_type_var()).then(|| invocation_return_type(signature.as_ref(), resolved, false))
 }
 
@@ -2315,7 +2336,9 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
             .collect::<Option<Vec<_>>>()?;
           let mut expected_types = contract.arg_types.clone();
           expected_types.push(contract.return_type.clone());
-          let mut call_proof = scope_types.call_type_proof(&contract.generics, &expected_types, &actual_types);
+          let mut call_proof = scope_types
+            .call_type_proof(&contract.generics, &expected_types, &actual_types)
+            .with_where_bounds(&contract.where_bounds);
           prepare_generic_call_inputs(
             &mut call_proof,
             &contract.generics,

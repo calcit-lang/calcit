@@ -563,7 +563,9 @@ pub(super) fn find_unproven_generic_argument(
     .collect::<Vec<_>>();
   let actual_types = args.iter().map(|arg| resolve_type_value(arg, scope_types)).collect::<Vec<_>>();
   let actual_context = actual_types.iter().flatten().cloned().collect::<Vec<_>>();
-  let mut call_proof = scope_types.call_type_proof(&signature.generics, &expected_types, &actual_context);
+  let mut call_proof = scope_types
+    .call_type_proof(&signature.generics, &expected_types, &actual_context)
+    .with_where_bounds(&signature.where_bounds);
   let resolved_inputs = argument_contracts
     .iter()
     .filter_map(|(index, argument, expected)| {

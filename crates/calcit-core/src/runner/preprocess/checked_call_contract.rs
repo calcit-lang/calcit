@@ -149,7 +149,9 @@ fn instantiate_callback_result_type(
   if signature.generics.is_empty() {
     return Some(result);
   }
-  let mut proof = scope_types.call_type_proof(&signature.generics, &signature.arg_types, inputs);
+  let mut proof = scope_types
+    .call_type_proof(&signature.generics, &signature.arg_types, inputs)
+    .with_where_bounds(&signature.where_bounds);
   proof.prepare_inputs(inputs.iter().enumerate().filter_map(|(index, input)| {
     signature
       .arg_types
@@ -728,16 +730,39 @@ fn resolve_checked_call_contract_inner(
     }
     // A known Struct field gives the updater its declared type, so the
     // callback is checked as `Field -> Field` like a Map value (#2647).
+    // Plain structs do not implement `Updatable` generically (because a generic
+    // `Dynamic -> Dynamic` contract would allow unsound writes to typed fields),
+    // so direct `update` on plain structs is checked here against the declared
+    // field type. Missing fields only accept callbacks returning `Never` (e.g.
+    // `(fn (_) (raise ...))`), rejecting ordinary mismatched updates.
     // Custom structs with an explicit `Updatable` impl use their own trait associated types.
     ("update", receiver)
       if super::type_checking::is_direct_struct_receiver(receiver)
         && !receiver.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable")) =>
     {
-      let field = match args.get(1)? {
-        Calcit::Tag(tag) => tag.ref_str(),
-        _ => return None,
+      let key_arg = args.get(1)?;
+      let Calcit::Tag(tag) = key_arg else {
+        return Some(CheckedCallContract {
+          expected_types: Some(vec![
+            receiver_type.clone(),
+            Arc::new(T::Tag),
+            fn_type(vec![calcit::DYNAMIC_TYPE.clone()], calcit::DYNAMIC_TYPE.clone()),
+          ]),
+          return_type: receiver_type,
+          lowering: None,
+        });
       };
-      let field_type = super::type_inference::resolve_struct_field_type(receiver, field)?;
+      let Some(field_type) = super::type_inference::resolve_struct_field_type(receiver, tag.ref_str()) else {
+        return Some(CheckedCallContract {
+          expected_types: Some(vec![
+            receiver_type.clone(),
+            Arc::new(T::Tag),
+            fn_type(vec![Arc::new(T::Never)], Arc::new(T::Never)),
+          ]),
+          return_type: receiver_type,
+          lowering: None,
+        });
+      };
       // A field typed by the Struct's own parameter stays on the existing
       // check; a callback must not get to choose that parameter.
       if field_type.contains_type_var() {
@@ -1549,6 +1574,142 @@ mod tests {
     assert!(
       resolve_checked_call_contract(calcit::CORE_NS, "update", &update_args, &ScopeTypes::new()).is_none(),
       "`update` on List/Map now resolves through the `Updatable` associated-type schema instead of a hardcoded contract"
+    );
+  }
+
+  #[test]
+  fn trait_scoped_assoc_projection_disambiguates_lookup_and_updatable_in_both_orders() {
+    use crate::calcit::type_annotation::CallTypeProof;
+    use crate::calcit::{CalcitGenericBound, CalcitImpl, CalcitStructDef, CalcitTrait};
+    use cirru_edn::EdnTag;
+
+    let mut lookup_trait = CalcitTrait::new_reference("calcit.core/Lookup");
+    lookup_trait.associated_types = Arc::new(vec![EdnTag::new("Key"), EdnTag::new("Value")]);
+    let lookup_trait = Arc::new(lookup_trait);
+
+    let mut updatable_trait = CalcitTrait::new_reference("calcit.core/Updatable");
+    updatable_trait.associated_types = Arc::new(vec![EdnTag::new("Key"), EdnTag::new("Value")]);
+    let updatable_trait = Arc::new(updatable_trait);
+
+    let lookup_impl = Arc::new(CalcitImpl {
+      name: EdnTag::new("DualLookup"),
+      origin: Some(lookup_trait),
+      fields: Arc::new(vec![]),
+      values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![
+        (EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::String)),
+        (EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::Number)),
+      ]),
+    });
+    let updatable_impl = Arc::new(CalcitImpl {
+      name: EdnTag::new("DualUpdatable"),
+      origin: Some(updatable_trait.clone()),
+      fields: Arc::new(vec![]),
+      values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![
+        (EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::Tag)),
+        (EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::String)),
+      ]),
+    });
+
+    for (order_name, impls) in [
+      ("Lookup-then-Updatable", vec![lookup_impl.clone(), updatable_impl.clone()]),
+      ("Updatable-then-Lookup", vec![updatable_impl, lookup_impl]),
+    ] {
+      let struct_def = Arc::new(CalcitStructDef {
+        name: EdnTag::new("DualBox"),
+        fields: Arc::new(vec![]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![]),
+        field_defaults: Arc::new(vec![]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        definition_ref: None,
+        impls,
+      });
+      let receiver = Arc::new(CalcitTypeAnnotation::Struct(struct_def, Arc::new(vec![])));
+
+      assert_eq!(
+        CalcitTypeAnnotation::project_associated_type_for_trait(receiver.clone(), EdnTag::new("Key"), Some("calcit.core/Lookup")),
+        Arc::new(CalcitTypeAnnotation::String),
+        "{order_name}: Lookup::Key must be String"
+      );
+      assert_eq!(
+        CalcitTypeAnnotation::project_associated_type_for_trait(receiver.clone(), EdnTag::new("Value"), Some("calcit.core/Lookup")),
+        Arc::new(CalcitTypeAnnotation::Number),
+        "{order_name}: Lookup::Value must be Number"
+      );
+      assert_eq!(
+        CalcitTypeAnnotation::project_associated_type_for_trait(receiver.clone(), EdnTag::new("Key"), Some("calcit.core/Updatable")),
+        Arc::new(CalcitTypeAnnotation::Tag),
+        "{order_name}: Updatable::Key must be Tag"
+      );
+      assert_eq!(
+        CalcitTypeAnnotation::project_associated_type_for_trait(receiver.clone(), EdnTag::new("Value"), Some("calcit.core/Updatable")),
+        Arc::new(CalcitTypeAnnotation::String),
+        "{order_name}: Updatable::Value must be String"
+      );
+
+      // Verify CallTypeProof with Updatable where-bound accepts Tag + (String -> String) and rejects (Number -> Number).
+      let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+      let t_key = Arc::new(CalcitTypeAnnotation::AssocType(t_var.clone(), EdnTag::new("Key")));
+      let t_val = Arc::new(CalcitTypeAnnotation::AssocType(t_var.clone(), EdnTag::new("Value")));
+      let cb_expected = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![t_val.clone()], t_val));
+      let updatable_bounds = vec![CalcitGenericBound {
+        name: Arc::from("T"),
+        traits: Arc::new(vec![updatable_trait.clone()]),
+      }];
+      let valid_cb = Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::String)],
+        Arc::new(CalcitTypeAnnotation::String),
+      ));
+      let invalid_cb = Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Number)],
+        Arc::new(CalcitTypeAnnotation::Number),
+      ));
+
+      let expected_all = vec![t_var.clone(), t_key.clone(), cb_expected.clone()];
+      let actual_ok = vec![receiver.clone(), Arc::new(CalcitTypeAnnotation::Tag), valid_cb.clone()];
+      let mut proof_ok = CallTypeProof::new(&[Arc::from("T")], &expected_all, &actual_ok).with_where_bounds(&updatable_bounds);
+      assert!(proof_ok.prove(&receiver, &t_var).is_proven(), "{order_name}: receiver");
+      assert!(
+        proof_ok.prove(&CalcitTypeAnnotation::Tag, &t_key).is_proven(),
+        "{order_name}: Updatable::Key should accept Tag"
+      );
+      assert!(
+        proof_ok.prove(&valid_cb, &cb_expected).is_proven(),
+        "{order_name}: Updatable callback should accept String -> String"
+      );
+
+      let actual_bad = vec![receiver.clone(), Arc::new(CalcitTypeAnnotation::Tag), invalid_cb.clone()];
+      let mut proof_bad = CallTypeProof::new(&[Arc::from("T")], &expected_all, &actual_bad).with_where_bounds(&updatable_bounds);
+      assert!(proof_bad.prove(&receiver, &t_var).is_proven());
+      assert!(
+        proof_bad.prove(&invalid_cb, &cb_expected).is_mismatch(),
+        "{order_name}: Updatable callback must reject Number -> Number (Lookup::Value)"
+      );
+    }
+
+    // Plain Struct without attached Updatable must NOT satisfy Updatable generically.
+    let plain_struct = Arc::new(CalcitStructDef {
+      name: EdnTag::new("PlainPoint"),
+      fields: Arc::new(vec![EdnTag::new("x")]),
+      declaration_fields: Some(Arc::new(vec![EdnTag::new("x")])),
+      field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+      field_defaults: Arc::new(vec![None]),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      definition_ref: None,
+      impls: vec![],
+    });
+    let plain_ty = Arc::new(CalcitTypeAnnotation::Struct(plain_struct, Arc::new(vec![])));
+    assert!(
+      !CalcitTypeAnnotation::BUILTIN_STRUCT_TRAIT_NAMES.contains(&"Updatable"),
+      "plain Struct must not declare Updatable as a builtin generic trait"
+    );
+    assert!(
+      !plain_ty.has_attached_trait_impl(&updatable_trait),
+      "plain Struct must not report an attached Updatable impl"
     );
   }
 

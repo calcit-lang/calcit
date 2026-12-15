@@ -318,6 +318,18 @@
           :tests $ [] $ %{} 'TestEntry (:name |core-sequence-custom-struct-and-builtins)
             :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-sequence-suite)
             :tags $ #{} :unit
+        'assoc-enum-get-in-physical $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-enum-get-in-physical ()
+            hint-fn $ Fn (-> Number) (:open :decode)
+            let
+                box $ TaggedBox :text |hi
+              assert= (Some 42) (get box 0)
+              assert= (Result :ok :text)
+                get-in box $ [] 0
+              , 1
+          :examples $ []
+          :tests $ [] $ %{} 'TestEntry (:name |enum-get-in-uses-physical-slot)
+            :code $ quote $ assert= 1 (assoc-enum-get-in-physical)
         'assoc-generic-box-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-generic-box-suite ()
             let

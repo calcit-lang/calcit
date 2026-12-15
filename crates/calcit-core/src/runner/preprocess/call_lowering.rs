@@ -2987,7 +2987,7 @@ pub(super) fn preprocess_known_function_call(
     )
     .and_then(|expected| {
       let expected = if contextual_generic_typing_enabled() {
-        expected.substitute_type_vars(&preprocessing_type_bindings)
+        expected.substitute_type_vars_with_where_bounds(&preprocessing_type_bindings, &info.where_bounds)
       } else {
         // Without contextual generic typing, `preprocessing_type_bindings` is not populated.
         // If a callback parameter uses a callee-owned associated-type projection (e.g. `T::Item`),
@@ -3017,7 +3017,7 @@ pub(super) fn preprocess_known_function_call(
           {
             let mut one_binding = HashMap::new();
             one_binding.insert(param0.clone(), actual0);
-            let candidate = expected.substitute_type_vars(&one_binding);
+            let candidate = expected.substitute_type_vars_with_where_bounds(&one_binding, &info.where_bounds);
             (!has_uninstantiated_assoc(candidate.as_ref()) && !has_open_callback_input(&candidate)).then_some(candidate)
           } else {
             None
@@ -3105,7 +3105,10 @@ pub(super) fn preprocess_known_function_call(
         .map(|contract| &contract.return_type)
         .or_else(|| refreshed_case.as_ref().map(|(case, _)| &case.return_type))
         .unwrap_or(&info.return_type);
-      let pattern = resolve_namespace_type_refs_for_body(pattern.substitute_type_vars(&preprocessing_type_bindings), &info.def_ns);
+      let pattern = resolve_namespace_type_refs_for_body(
+        pattern.substitute_type_vars_with_where_bounds(&preprocessing_type_bindings, &info.where_bounds),
+        &info.def_ns,
+      );
       contextual_offered_result_bindings(offered_result.as_ref(), &pattern)
     };
     let offered_slot = offered_value_slot(offered_bindings.as_ref(), expected_type.as_ref());
@@ -3128,7 +3131,12 @@ pub(super) fn preprocess_known_function_call(
         (!has_spread && arg_idx >= info.arg_types.len() && contextual_generic_typing_enabled())
           .then(|| info.rest_type.as_ref())
           .flatten()
-          .map(|rest| resolve_namespace_type_refs_for_body(rest.substitute_type_vars(&preprocessing_type_bindings), &info.def_ns))
+          .map(|rest| {
+            resolve_namespace_type_refs_for_body(
+              rest.substitute_type_vars_with_where_bounds(&preprocessing_type_bindings, &info.where_bounds),
+              &info.def_ns,
+            )
+          })
       })
       && !expected.contains_type_var()
       && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)

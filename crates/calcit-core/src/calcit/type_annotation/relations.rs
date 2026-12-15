@@ -119,6 +119,7 @@ pub(crate) struct CallTypeProof {
   /// wider than some contributor, such as `Scalar` from `Number` and `Scalar`.
   pub(super) widened_inputs: HashSet<Arc<str>>,
   pub(super) caller_capabilities: Option<Arc<TypeBindings>>,
+  pub(super) renamed_where_bounds: Vec<CalcitGenericBound>,
 }
 
 /// Whether `Dynamic` (or an untyped callable) appears anywhere in the type.
@@ -275,11 +276,35 @@ impl CallTypeProof {
       unresolved_inputs: HashSet::new(),
       widened_inputs: HashSet::new(),
       caller_capabilities: None,
+      renamed_where_bounds: Vec::new(),
     }
   }
 
   pub(crate) fn with_caller_capabilities(mut self, capabilities: Option<Arc<TypeBindings>>) -> Self {
     self.caller_capabilities = capabilities;
+    self
+  }
+
+  pub(crate) fn with_where_bounds(mut self, bounds: &[CalcitGenericBound]) -> Self {
+    if !bounds.is_empty() {
+      self.renamed_where_bounds = bounds
+        .iter()
+        .map(|bound| {
+          let renamed_name = self
+            .renaming
+            .get(&bound.name)
+            .and_then(|ty| match ty.as_ref() {
+              CalcitTypeAnnotation::TypeVar(fresh) => Some(fresh.clone()),
+              _ => None,
+            })
+            .unwrap_or_else(|| bound.name.clone());
+          CalcitGenericBound {
+            name: renamed_name,
+            traits: bound.traits.clone(),
+          }
+        })
+        .collect();
+    }
     self
   }
 
@@ -475,6 +500,13 @@ impl CallTypeProof {
       CalcitTypeAnnotation::Fn(Arc::new(signature.with_lexical_binders())).substitute_free_type_vars(&self.renaming)
     } else {
       expected.substitute_free_type_vars(&self.renaming)
+    };
+    let expected = if !self.renamed_where_bounds.is_empty()
+      && expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _)))
+    {
+      expected.substitute_type_vars_with_where_bounds(&self.bindings, &self.renamed_where_bounds)
+    } else {
+      expected
     };
     if matches!(actual, CalcitTypeAnnotation::TypeVar(name)
       if self.caller_capabilities.as_deref().is_some_and(|items| items.contains_key(name)))
@@ -689,7 +721,9 @@ impl CallTypeProof {
         .collect();
       &available
     };
-    let resolved = expected.substitute_type_vars(&self.renaming).substitute_type_vars(bindings);
+    let resolved = expected
+      .substitute_type_vars(&self.renaming)
+      .substitute_type_vars_with_where_bounds(bindings, &self.renamed_where_bounds);
     if self.fresh_names.iter().any(|name| resolved.contains_type_var_named(name)) {
       None
     } else {
@@ -708,7 +742,9 @@ impl CallTypeProof {
         bindings.entry(name.clone()).or_insert_with(|| DYNAMIC_TYPE.clone());
       }
     }
-    expected.substitute_type_vars(&self.renaming).substitute_type_vars(&bindings)
+    expected
+      .substitute_type_vars(&self.renaming)
+      .substitute_type_vars_with_where_bounds(&bindings, &self.renamed_where_bounds)
   }
 }
 

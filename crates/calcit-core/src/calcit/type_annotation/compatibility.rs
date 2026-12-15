@@ -182,7 +182,7 @@ impl CalcitTypeAnnotation {
   /// Shared builtin core trait names for nominal structs (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).
   pub(crate) const BUILTIN_STRUCT_TRAIT_NAMES: &'static [&'static str] =
-    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField", "Updatable"];
+    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
 
   /// Shared builtin core trait names for nominal enums (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).

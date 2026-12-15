@@ -2306,7 +2306,9 @@ pub(super) fn expected_method_argument_types(
       })
       .collect::<HashMap<_, _>>();
     return Some(MethodArgumentContext {
-      return_type: fn_annotation.return_type.substitute_type_vars(&bindings),
+      return_type: fn_annotation
+        .return_type
+        .substitute_type_vars_with_where_bounds(&bindings, &fn_annotation.where_bounds),
       receiver_specialized: false,
       callee_owned_generics: fn_annotation
         .generics
@@ -2318,16 +2320,19 @@ pub(super) fn expected_method_argument_types(
         .arg_types
         .iter()
         .skip(1)
-        .map(|arg| arg.substitute_type_vars(&bindings))
+        .map(|arg| arg.substitute_type_vars_with_where_bounds(&bindings, &fn_annotation.where_bounds))
         .collect(),
     });
   }
   let generics_source = selected_case.as_deref().map_or(&fn_annotation.generics, |case| &case.generics);
+  let where_bounds_source = selected_case
+    .as_deref()
+    .map_or(&fn_annotation.where_bounds, |case| &case.where_bounds);
   let return_template = selected_case
     .as_deref()
     .map_or(&fn_annotation.return_type, |case| &case.return_type);
   Some(MethodArgumentContext {
-    return_type: return_template.substitute_type_vars(&bindings),
+    return_type: return_template.substitute_type_vars_with_where_bounds(&bindings, where_bounds_source),
     receiver_specialized: specialized_types.is_some(),
     callee_owned_generics: generics_source
       .iter()
@@ -2339,7 +2344,7 @@ pub(super) fn expected_method_argument_types(
       .unwrap_or(&fn_annotation.arg_types)
       .iter()
       .skip(1)
-      .map(|arg| arg.substitute_type_vars(&bindings))
+      .map(|arg| arg.substitute_type_vars_with_where_bounds(&bindings, where_bounds_source))
       .collect(),
   })
 }

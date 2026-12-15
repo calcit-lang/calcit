@@ -1263,14 +1263,6 @@
         '&core-struct-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for struct values.")
           :code $ quote $ def &core-struct-impls
             [] &core-struct-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Countable internal/&core-countable-struct-impl) (&impl::new Contains internal/&core-contains-struct-impl) (&impl::new ContainsField internal/&core-contains-field-struct-impl)
-              &impl::new Updatable
-                :: :&associated-types $ [] ([] :Key 'Tag) ([] :Value 'Dynamic)
-                :: :update $ fn (x k f)
-                  if (&struct:contains? x k)
-                    let
-                        field $ decode-map-as k 'Tag
-                      &struct:assoc x field $ f $ &struct:get x field
-                    , x
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1280,6 +1272,12 @@
               :: :empty? $ defn &struct:empty?-impl (x)
                 hint-fn $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
+              :: :update $ fn (x k f)
+                if (&struct:contains? x k)
+                  let
+                      field $ decode-map-as k 'Tag
+                    &struct:assoc x field $ f $ &struct:get x field
+                  , x
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -6818,7 +6816,7 @@
               assert= :dyn-trait $ &type-of $ &list:nth xs 0
             :tags $ #{} :core :unit
         'Updatable $ %{} 'CodeEntry
-          :doc "|按键或索引原地变换值的能力（关联类型 Key 与 Value）。.update 接收 Self::Key 与 (Fn Self::Value (-> Self::Value)) 并返回 Self。内建实现覆盖 Map、List、Enum 与 Struct。"
+          :doc "|按键或索引更新集合并返回新值的能力（关联类型 Key 与 Value，不修改原值）。.update 接收 Self::Key 与 (Fn Self::Value (-> Self::Value)) 并返回 Self。内建实现覆盖 Map、List、同质 Tuple 与 Enum。"
           :code $ quote $ deftrait Updatable (:types Key Value)
             .update $ Fn Self Self::Key
               Fn Self::Value (-> Self::Value) (:features :pass)
