@@ -259,7 +259,7 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
   :files $ {}
     |demo.main $ %{} :FileEntry
       :defs $ {}
-        |measure-value $ %{} :CodeEntry (:doc "|Measures List/String/Map/Number/Nil/Tag via predicates and type-of") (:examples $ [])
+        |measure-value $ %{} :CodeEntry (:doc "|Measures List/String/Map/Number/Bool/Tag via predicates and type-of") (:examples $ [])
           :code $ quote
             defn measure-value (x)
               cond
@@ -267,7 +267,7 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
                 (string? x) (&str:count x)
                 (map? x) (&map:count x)
                 (number? x) (&+ x 1)
-                (nil? x) 0
+                (bool? x) 0
                 (&= (&type-of x) :tag) 7
                 true 99
           :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
@@ -276,7 +276,7 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
               Fn String (-> Number)
               Fn (Map K V) (-> Number) (:generics K V)
               Fn Number (-> Number)
-              Fn Nil (-> Number)
+              Fn Bool (-> Number)
               Fn Tag (-> Number)
         |unwrap-or-negate $ %{} :CodeEntry (:doc "|Uses if + not predicate narrowing") (:examples $ [])
           :code $ quote
@@ -295,7 +295,7 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
               assert= 5 $ measure-value |hello
               assert= 2 $ measure-value ({} (:a 1) (:b 2))
               assert= 42 $ measure-value 41
-              assert= 0 $ measure-value nil
+              assert= 0 $ measure-value false
               assert= 7 $ measure-value :ok
               assert= 15 $ unwrap-or-negate 5
               assert= 4 $ unwrap-or-negate |test

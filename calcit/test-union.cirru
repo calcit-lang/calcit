@@ -390,7 +390,7 @@
             %{} 'TestEntry (:name |option-member-matches-separately)
               :code $ quote $ do
                 assert= ([] |present |plain |absent |absent)
-                  describe-maybe |a (Some |plain) None $ nil->option nil
+                  describe-maybe |a (Some |plain) None None
                 assert= ([] "|point 1")
                   describe-maybe $ Some $ Point :x 1 :y 2
               :tags $ #{} :union :unit

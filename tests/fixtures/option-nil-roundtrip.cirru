@@ -25,7 +25,7 @@
         %{} 'CodeEntry (:doc |)
           :code $ quote $ defn unwrap-value (value) (.unwrap-or value nil)
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic) (:open :host)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.other
     'app.roundtrip $ %{} 'FileEntry
@@ -41,15 +41,23 @@
               (:some item) item
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic) (:open :host)
           :tests $ []
             %{} 'TestEntry (:name |keeps-absence)
-              :code $ quote $ assert= nil
-                match-value $ Option :none
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    match-value $ Option :none
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-present-nil)
-              :code $ quote $ assert= nil
-                match-value $ Option :some nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    match-value $ Option :some nil
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-false)
               :code $ quote $ assert= false
@@ -73,7 +81,7 @@
               (:some item) item
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn Other (-> Dynamic)
+          :schema $ quote $ Fn Other (-> Dynamic) (:open :host)
         'quoted-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn quoted-value ()
             quote $ .unwrap-or
@@ -87,15 +95,19 @@
                 v $ .unwrap-or (get data :name) nil
               if (nil? v) |fallback v
           :examples $ []
-          :schema $ quote $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :decode)
+          :schema $ quote $ Fn (Map Tag Dynamic) (-> Dynamic) (:features :js-ffi) (:open :decode)
           :tests $ []
             %{} 'TestEntry (:name |missing-fallback)
               :code $ quote $ assert= |fallback
                 read-field $ {}
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |nil-fallback)
-              :code $ quote $ assert= |fallback
-                read-field $ {} $ :name nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= |fallback
+                    read-field $ {} $ :name nil
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |false-is-not-absence)
               :code $ quote $ assert= false
@@ -111,27 +123,44 @@
             Ref $ Option Dynamic
             -> Dynamic
             :features :state
+            :open :host
           :tests $ []
             %{} 'TestEntry (:name |reader-absence)
-              :code $ quote $ assert= nil
-                reader-value $ ref $ Option :none
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    reader-value $ ref $ Option :none
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |reader-present-nil)
-              :code $ quote $ assert= nil
-                reader-value $ ref $ Option :some nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    reader-value $ ref $ Option :some nil
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
         'threaded-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn threaded-value (value) (value .unwrap-or nil)
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic) (:open :host)
           :tests $ []
             %{} 'TestEntry (:name |keeps-absence)
-              :code $ quote $ assert= nil
-                threaded-value $ Option :none
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    threaded-value $ Option :none
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-present-nil)
-              :code $ quote $ assert= nil
-                threaded-value $ Option :some nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    threaded-value $ Option :some nil
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-false)
               :code $ quote $ assert= false
@@ -152,15 +181,23 @@
         'unwrap-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn unwrap-value (value) (.unwrap-or value nil)
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn (Option Dynamic) (-> Dynamic) (:open :host)
           :tests $ []
             %{} 'TestEntry (:name |keeps-absence)
-              :code $ quote $ assert= nil
-                unwrap-value $ Option :none
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    unwrap-value $ Option :none
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-present-nil)
-              :code $ quote $ assert= nil
-                unwrap-value $ Option :some nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil
+                    unwrap-value $ Option :some nil
+                  , &unit
               :tags $ #{} :option-nil-roundtrip :unit
             %{} 'TestEntry (:name |keeps-false)
               :code $ quote $ assert= false

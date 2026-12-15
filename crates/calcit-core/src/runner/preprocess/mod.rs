@@ -1896,6 +1896,23 @@ fn current_function_allows_runtime_type_predicates() -> bool {
     && CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)))
 }
 
+pub(super) fn current_function_allows_nil_literal() -> bool {
+  !static_core::static_core_mode()
+    && (js_ffi::current_function_has_js_ffi_feature()
+      || CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Reflect))))
+}
+
+pub(super) fn current_function_allows_nil_bridge() -> bool {
+  !static_core::static_core_mode()
+    && (js_ffi::current_function_has_js_ffi_feature()
+      || CURRENT_FN_OPEN_REASON.with(|cell| {
+        matches!(
+          *cell.borrow(),
+          Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Decode | calcit::FnOpenReason::Reflect)
+        )
+      }))
+}
+
 pub fn set_verbose_preprocess(enabled: bool) {
   VERBOSE_PREPROCESS.store(enabled, Ordering::SeqCst);
 }
@@ -4288,9 +4305,25 @@ fn preprocess_expr_unguarded(
         Ok(processed)
       }
     }
+    Calcit::Nil => {
+      if !is_core_or_replay_ns(file_ns) && should_emit_project_source_lint(file_ns) && !current_function_allows_nil_literal() {
+        let current_def = current_compiling_def_name(file_ns);
+        let location = find_preferred_macro_location(call_stack)
+          .or_else(|| Some(NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]))));
+        return Err(CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Type,
+          format!(
+            "bare `nil` literal is forbidden in `{file_ns}/{current_def}` (0.64.0); use `None` (`Option :none`) for absence, `&unit` (`Unit`) for no return value, or declare `:features :js-ffi` / `(:open :host)` at an explicit JS/host boundary"
+          ),
+          crate::snapshot::NIL_LITERAL_FORBIDDEN_ERROR,
+          call_stack,
+          location,
+        ));
+      }
+      Ok(expr.to_owned())
+    }
     Calcit::Number(..)
     | Calcit::Str(..)
-    | Calcit::Nil
     | Calcit::Unit
     | Calcit::Bool(..)
     | Calcit::Tag(..)
@@ -4788,6 +4821,13 @@ fn process_macro_source(
       special_forms::reject_retired_any_type_form(
         body,
         "deftype",
+        ctx.call_stack,
+        body.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
+      special_forms::reject_forbidden_nil_type_form(
+        body,
+        "deftype",
+        ctx.file_ns,
         ctx.call_stack,
         body.get_location().or_else(|| ctx.call_location.clone()),
       )?;

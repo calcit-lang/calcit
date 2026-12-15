@@ -572,6 +572,7 @@ pub(super) fn load_snapshot_data_for_format_inner(data: &Edn, path: &str) -> Res
   let pkg: Arc<str> = data.get_or_nil("package").try_into()?;
   legacy_optional_type_error(&collect_raw_legacy_optional_hits(&data.get_or_nil("files")), path)?;
   legacy_any_type_error(&collect_raw_legacy_any_hits(&data.get_or_nil("files")), path)?;
+  forbidden_nil_type_error(&collect_raw_forbidden_nil_type_hits(&data.get_or_nil("files")), path)?;
   let mut files = parse_files_for_format_with_context(&data.get_or_nil("files"), &mut migration)?;
 
   // Direct-quote macros receive a conservative strict contract while they are

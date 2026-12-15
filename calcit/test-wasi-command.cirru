@@ -121,7 +121,7 @@
             println $ format-cirru-edn $ [] |hello "|hello world"
             println $ format-cirru-edn $ [] ([] |a |b) ([] "|c d")
             println $ format-cirru-edn true
-            println $ format-cirru-edn nil
+            println $ format-cirru-edn false
             println $ format-cirru-edn $ assert-type 42 Int32
             println $ format-cirru-edn 1.25
             println $ format-cirru-edn -0.5
@@ -146,7 +146,7 @@
               format-cirru-edn $ [] |hello "|hello world"
               format-cirru-edn $ [] ([] |a |b) ([] "|c d")
               format-cirru-edn true
-              format-cirru-edn nil
+              format-cirru-edn false
               format-cirru-edn $ assert-type 42 Int32
               format-cirru-edn 1.25
               format-cirru-edn -0.5
@@ -162,7 +162,7 @@
                 str (char-from-code 10) "|[] |hello \"|hello world\"" $ char-from-code 10
                 str (char-from-code 10) "|[] ([] |a |b) ([] \"|c d\")" $ char-from-code 10
                 str (char-from-code 10) "|do true" $ char-from-code 10
-                str (char-from-code 10) "|do nil" $ char-from-code 10
+                str (char-from-code 10) "|do false" $ char-from-code 10
                 str (char-from-code 10) "|do 42" $ char-from-code 10
                 str (char-from-code 10) "|do 1.25" $ char-from-code 10
                 str (char-from-code 10) "|do -0.5" $ char-from-code 10
@@ -349,7 +349,7 @@
                 r1 $ try-parse-cirru-edn-as "|do |hello" $ quote String
                 r2 $ try-parse-cirru-edn-as "|do :ready" $ quote Tag
                 r3 $ try-parse-cirru-edn-as "|do true" $ quote Bool
-                r4 $ try-parse-cirru-edn-as "|do nil" $ quote Nil
+                r4 $ try-parse-cirru-edn-as "|do false" $ quote Bool
                 r5 $ try-parse-cirru-edn-as "|do 128" $ quote Int8
                 r6 $ try-parse-cirru-edn-as "|do 1.5" $ quote Int8
                 r7 $ try-parse-cirru-edn-as "|do |bad" $ quote Int32
@@ -515,7 +515,7 @@
             -> $ Result (Result EdnOutcome String) String
         'edn-parse-scalars $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn edn-parse-scalars ()
-            [] (try-parse-cirru-edn-as "|do 42" 'Int32) (try-parse-cirru-edn-as "|do |hello" 'String) (try-parse-cirru-edn-as "|do :ready" 'Tag) (try-parse-cirru-edn-as "|do true" 'Bool) (try-parse-cirru-edn-as "|do nil" 'Nil) (try-parse-cirru-edn-as "|do 128" 'Int8) (try-parse-cirru-edn-as "|do 1.5" 'Int8) (try-parse-cirru-edn-as "|do |bad" 'Int32) (try-parse-cirru-edn-as "|do :wasi-typed-edn-unknown" 'Tag) (try-parse-cirru-edn-as "|do nil" 'Unit)
+            [] (try-parse-cirru-edn-as "|do 42" 'Int32) (try-parse-cirru-edn-as "|do |hello" 'String) (try-parse-cirru-edn-as "|do :ready" 'Tag) (try-parse-cirru-edn-as "|do true" 'Bool) (try-parse-cirru-edn-as "|do false" 'Bool) (try-parse-cirru-edn-as "|do 128" 'Int8) (try-parse-cirru-edn-as "|do 1.5" 'Int8) (try-parse-cirru-edn-as "|do |bad" 'Int32) (try-parse-cirru-edn-as "|do :wasi-typed-edn-unknown" 'Tag) (try-parse-cirru-edn-as "|do nil" 'Unit)
               try-parse-cirru-edn-as (format-cirru-edn "|hello world") 'String
               try-parse-cirru-edn-as
                 format-cirru-edn $ str |line (char-from-code 10) |next
@@ -533,7 +533,7 @@
           :tests $ []
             %{} 'TestEntry (:name |parses-bounded-scalars)
               :code $ quote $ assert=
-                [] (Result :ok 42) (Result :ok |hello) (Result :ok :ready) (Result :ok true) (Result :ok nil) true true true true true
+                [] (Result :ok 42) (Result :ok |hello) (Result :ok :ready) (Result :ok true) (Result :ok false) true true true true true
                 let
                     results $ edn-parse-scalars
                   [] (&list:nth results 0) (&list:nth results 1) (&list:nth results 2) (&list:nth results 3) (&list:nth results 4)

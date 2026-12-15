@@ -39,10 +39,11 @@ pub use self::config_parsing::{
 pub use self::diagnostics::{
   BROAD_TYPE_ERROR, BroadTypeHit, DEPRECATED_CORE_CALL_WARNING, DEPRECATED_DYNAMIC_APPLY_WARNING, DEPRECATED_USER_VARIADIC_WARNING,
   LEGACY_DYNAMIC_STYLE_ERROR, LEGACY_NIL_USAGE_ERROR, LEGACY_OPTIONAL_TYPE_CODE, LEGACY_TYPE_SYNTAX_CODE, LEGACY_TYPE_SYNTAX_WARNING,
-  OPEN_FAMILY_WARNING, OPEN_WITHOUT_REASON_ERROR, OPTION_ERASED_ERROR, OPTION_NIL_CHECK_ERROR, OpenFamilyCount, OpenWithoutReasonHit,
-  RUNTIME_TYPE_PREDICATE_ERROR, RUNTIME_TYPE_PREDICATE_WARNING, SchemaSlotStep, check_code_type_syntax, check_quoted_compound_types,
-  check_removed_0_37_spellings, collect_broad_type_hits, collect_fn_rest_spelling_hits, collect_open_family_count,
-  collect_open_without_reason_hits, find_legacy_any_in_type, render_cirru_inline, schema_uses_intrinsic_reason,
+  NIL_LITERAL_FORBIDDEN_ERROR, NIL_TYPE_FORBIDDEN_ERROR, OPEN_FAMILY_WARNING, OPEN_WITHOUT_REASON_ERROR, OPTION_ERASED_ERROR,
+  OPTION_NIL_CHECK_ERROR, OpenFamilyCount, OpenWithoutReasonHit, RUNTIME_TYPE_PREDICATE_ERROR, RUNTIME_TYPE_PREDICATE_WARNING,
+  SchemaSlotStep, check_code_type_syntax, check_quoted_compound_types, check_removed_0_37_spellings, collect_broad_type_hits,
+  collect_fn_rest_spelling_hits, collect_open_family_count, collect_open_without_reason_hits, find_forbidden_nil_in_type,
+  find_legacy_any_in_type, render_cirru_inline, schema_uses_intrinsic_reason,
 };
 pub use self::loader_and_changes::{
   ChangesDict, DefinitionChange, FileChangeInfo, UNBOUND_TYPE_SLOT_ERROR, code_declares_defexternal, collect_type_slot_spelling_hits,
@@ -1116,6 +1117,26 @@ fn find_legacy_any_in_schema_edn(value: &Edn) -> Option<String> {
         None
       } else {
         find_legacy_any_in_schema_edn(val)
+      }
+    }),
+    _ => None,
+  }
+}
+
+fn find_forbidden_nil_in_schema_edn(value: &Edn) -> Option<String> {
+  match value {
+    Edn::Nil => None,
+    Edn::Tag(tag) if tag.ref_str() == "nil" => Some(":nil".to_owned()),
+    Edn::Symbol(sym) if matches!(sym.as_ref(), "Nil" | "nil") => Some(sym.to_string()),
+    Edn::Quote(code) => find_forbidden_nil_in_type(code).map(render_cirru_inline),
+    Edn::List(items) => items.0.iter().find_map(find_forbidden_nil_in_schema_edn),
+    Edn::Set(items) => items.0.iter().find_map(find_forbidden_nil_in_schema_edn),
+    Edn::Enum(enum_value) => enum_value.extra.iter().find_map(find_forbidden_nil_in_schema_edn),
+    Edn::Map(map) => map.0.iter().find_map(|(key, val)| {
+      if matches!(key, Edn::Tag(tag) if matches!(tag.ref_str(), "features" | "open" | "kind" | "rest" | "guard" | "optional")) {
+        None
+      } else {
+        find_forbidden_nil_in_schema_edn(val)
       }
     }),
     _ => None,

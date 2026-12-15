@@ -756,6 +756,13 @@ pub fn preprocess_hint_fn(
   let mut ys = vec![Calcit::Syntax(head.to_owned(), Arc::from(head_ns))];
   for a in args {
     reject_retired_any_type_form(a, "hint-fn", ctx.call_stack, a.get_location().or_else(|| ctx.call_location.clone()))?;
+    reject_forbidden_nil_type_form(
+      a,
+      "hint-fn",
+      ctx.file_ns,
+      ctx.call_stack,
+      a.get_location().or_else(|| ctx.call_location.clone()),
+    )?;
     ys.push(a.to_owned());
   }
 
@@ -809,6 +816,13 @@ pub(super) fn preprocess_assert_type_with_obligation(
   reject_retired_any_type_form(
     raw_type_form,
     "assert-type",
+    ctx.call_stack,
+    raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
+  )?;
+  reject_forbidden_nil_type_form(
+    raw_type_form,
+    "assert-type",
+    ctx.file_ns,
     ctx.call_stack,
     raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
   )?;
@@ -1172,6 +1186,58 @@ pub(super) fn reject_retired_any_type_form(
   ))
 }
 
+pub(super) fn reject_forbidden_nil_type_form(
+  form: &Calcit,
+  position: &str,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  if is_core_or_replay_ns(file_ns) {
+    return Ok(());
+  }
+  fn has_forbidden_nil_type(form: &Calcit) -> bool {
+    match form {
+      Calcit::Nil => true,
+      Calcit::Tag(tag) => tag.ref_str() == "nil",
+      Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), "Nil" | ":nil" | "'Nil" | "'nil" | "nil"),
+      Calcit::CirruQuote(node) => crate::snapshot::find_forbidden_nil_in_type(node).is_some(),
+      Calcit::Map(map) => map.iter().any(|(key, val)| {
+        if matches!(key, Calcit::Tag(tag) if matches!(tag.ref_str(), "features" | "open" | "kind" | "rest" | "guard" | "optional")) {
+          false
+        } else {
+          has_forbidden_nil_type(val)
+        }
+      }),
+      Calcit::Enum(enum_value) => enum_value.extra.iter().any(has_forbidden_nil_type),
+      Calcit::List(items) => {
+        let skip_clause = matches!(items.first(), Some(Calcit::Tag(tag)) if matches!(tag.ref_str(), "features" | "open"))
+          || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), ":features" | ":open"));
+        if skip_clause {
+          return false;
+        }
+        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "nil") && items.get(1).is_some() {
+          return items.iter().skip(1).any(has_forbidden_nil_type);
+        }
+        items.iter().any(has_forbidden_nil_type)
+      }
+      _ => false,
+    }
+  }
+  if !has_forbidden_nil_type(form) {
+    return Ok(());
+  }
+  Err(CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Type,
+    format!(
+      "`{position}` uses forbidden `Nil` / `:nil` type annotation (0.64.0); use `Option<T>` for absence, `Unit` for no return value, or `JsNullish<T>` at JS FFI boundaries",
+    ),
+    crate::snapshot::NIL_TYPE_FORBIDDEN_ERROR,
+    call_stack,
+    location.or_else(|| form.get_location()),
+  ))
+}
+
 fn find_retired_anonymous_enum_in_calcit(form: &Calcit) -> Option<String> {
   match form {
     Calcit::Tag(tag) if matches!(tag.ref_str(), "enum" | "tuple") => Some(format!(":{}", tag.ref_str())),
@@ -1299,6 +1365,13 @@ pub fn preprocess_unsafe_coerce(
     ctx.call_stack,
     raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
   )?;
+  reject_forbidden_nil_type_form(
+    raw_type_form,
+    "unsafe-coerce",
+    ctx.file_ns,
+    ctx.call_stack,
+    raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
+  )?;
   let desugared_type = desugar_compact_type_form(raw_type_form, ctx)?;
   let coerced_type = resolve_local_type_refs_for_body(
     CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugared_type, &ctx.scope_types.generic_names()),
@@ -1355,6 +1428,13 @@ pub(super) fn desugar_struct_field_types(args: &CalcitList, ctx: &PreprocessCont
       reject_retired_any_type_form(
         &field_form,
         "defstruct field",
+        ctx.call_stack,
+        inner.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
+      reject_forbidden_nil_type_form(
+        &field_form,
+        "defstruct field",
+        ctx.file_ns,
         ctx.call_stack,
         inner.get_location().or_else(|| ctx.call_location.clone()),
       )?;
@@ -1420,6 +1500,13 @@ pub(in crate::runner) fn desugar_decoder_type_form(
   let located = |node: &Calcit| node.get_location().or_else(|| crate::calcit::type_expr::first_location(node));
   let form = args.get(1).expect("validated decoder type argument");
   reject_retired_any_type_form(form, head, ctx.call_stack, located(form).or_else(|| ctx.call_location.clone()))?;
+  reject_forbidden_nil_type_form(
+    form,
+    head,
+    ctx.file_ns,
+    ctx.call_stack,
+    located(form).or_else(|| ctx.call_location.clone()),
+  )?;
   if should_emit_project_source_lint(ctx.file_ns)
     && let Some(written) = decoder_type_form_to_cirru(form)
     && let Some(compact) = crate::snapshot::migrate_decoder_type_argument(&written)

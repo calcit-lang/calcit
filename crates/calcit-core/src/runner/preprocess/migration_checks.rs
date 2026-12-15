@@ -534,6 +534,17 @@ pub(super) fn legacy_migration_advisory_for_core_name(
   allow_runtime_predicate_warning: bool,
 ) -> Option<(&'static str, String)> {
   match name {
+    "nil->option" => {
+      if current_function_allows_nil_bridge() {
+        None
+      } else {
+        Some((
+          crate::snapshot::LEGACY_NIL_USAGE_ERROR,
+          "[Error] `nil->option` is forbidden in ordinary user code (0.64.0); construct `Option` with `Some` / `None` directly, use `js-nullish->option` inside `:features :js-ffi` boundaries, or declare `(:open :host)` / `(:open :decode)` on an intentional open boundary"
+            .to_owned(),
+        ))
+      }
+    }
     "nil?" | "non-nil?" => {
       if allow_runtime_predicate_warning {
         Some((

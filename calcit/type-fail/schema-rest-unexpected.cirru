@@ -21,7 +21,7 @@
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc "|Namespace for schema unexpected rest")

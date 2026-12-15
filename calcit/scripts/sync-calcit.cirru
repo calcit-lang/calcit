@@ -113,7 +113,7 @@
           :examples $ []
           :schema $ quote Dynamic
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote Dynamic
       :ns $ %{} 'NsEntry (:doc |)

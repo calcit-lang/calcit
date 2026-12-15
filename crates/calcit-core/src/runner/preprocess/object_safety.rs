@@ -354,6 +354,7 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_deftype(
     .get_location()
     .or_else(|| Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]))));
   super::special_forms::reject_retired_any_type_form(&alias.body, "deftype", call_stack, location.clone())?;
+  super::special_forms::reject_forbidden_nil_type_form(&alias.body, "deftype", ns, call_stack, location.clone())?;
   let generic_vars: Vec<Arc<CalcitTypeAnnotation>> = alias
     .generics
     .iter()
@@ -409,6 +410,13 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_deftrait(
     super::special_forms::reject_retired_any_type_form(
       inner_form,
       &format!("deftrait method `.{method_name}`"),
+      call_stack,
+      type_form.get_location().or_else(|| fallback_location.cloned()),
+    )?;
+    super::special_forms::reject_forbidden_nil_type_form(
+      inner_form,
+      &format!("deftrait method `.{method_name}`"),
+      file_ns,
       call_stack,
       type_form.get_location().or_else(|| fallback_location.cloned()),
     )?;
@@ -492,6 +500,13 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_defenum(args: &CalcitList, ct
       super::special_forms::reject_retired_any_type_form(
         unwrapped,
         "defenum payload",
+        ctx.call_stack,
+        payload.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
+      super::special_forms::reject_forbidden_nil_type_form(
+        unwrapped,
+        "defenum payload",
+        ctx.file_ns,
         ctx.call_stack,
         payload.get_location().or_else(|| ctx.call_location.clone()),
       )?;

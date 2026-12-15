@@ -179,9 +179,9 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-zero-false-nil-distinction)
             :code $ quote $ do
               assert= ([] false false) (dynamic-boundary-checks 0 false)
-              assert= ([] false false) (dynamic-boundary-checks 0 nil)
-              assert= ([] false true) (dynamic-boundary-checks false nil)
-              assert= ([] false true) (dynamic-boundary-checks nil 0)
+              assert= ([] false false) (dynamic-boundary-checks 0 &unit)
+              assert= ([] false true) (dynamic-boundary-checks false &unit)
+              assert= ([] false true) (dynamic-boundary-checks &unit 0)
               assert= ([] true false) (dynamic-boundary-checks 0 -0)
               assert= ([] true true) (dynamic-boundary-checks |s |s)
             :tags $ #{} :unit
@@ -235,9 +235,9 @@
                 [] true false true false true true |aa false false 10
                 closed-scalar-ops not-a-number not-a-number |a |a :ready true
               assert= ([] false false) (dynamic-boundary-checks 0 false)
-              assert= ([] false false) (dynamic-boundary-checks 0 nil)
-              assert= ([] false true) (dynamic-boundary-checks false nil)
-              assert= ([] false true) (dynamic-boundary-checks nil 0)
+              assert= ([] false false) (dynamic-boundary-checks 0 &unit)
+              assert= ([] false true) (dynamic-boundary-checks false &unit)
+              assert= ([] false true) (dynamic-boundary-checks &unit 0)
               assert=
                 [] 1 2 9 $ [] |first-y |second-x |third-fallback |fourth-lhs |fifth-rhs
                 eager-eval-order

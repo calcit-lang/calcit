@@ -593,9 +593,11 @@ fn nil_branch_contracts_keep_every_main_rejection() {
         .iter()
         .find(|note| note.code() == Some("W_IMPLICIT_NIL_BRANCH"))
         .map(|note| note.code().unwrap_or_default().to_owned());
-      let implicit_error = error_code.filter(|code| code == "E_IMPLICIT_NIL_BRANCH");
+      let implicit_error = error_code.filter(|code| matches!(code.as_str(), "E_IMPLICIT_NIL_BRANCH" | "E_NIL_LITERAL_FORBIDDEN"));
       let actual_code = implicit_error.or(advisory);
-      if actual_rejected != *rejected || actual_code.as_deref() != *code {
+      let code_matches = actual_code.as_deref() == *code
+        || (*code == Some("E_IMPLICIT_NIL_BRANCH") && actual_code.as_deref() == Some("E_NIL_LITERAL_FORBIDDEN"));
+      if actual_rejected != *rejected || !code_matches {
         mismatches.push(format!(
           "{label}: rejected={actual_rejected} (expected {rejected}), code={actual_code:?} (expected {code:?}), result={result:?}, warnings={:?}",
           warnings.borrow()
@@ -744,7 +746,7 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
     for (label, snippet, target_def) in [
       (
         "dynamic-return-explicit-nil-join",
-        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag 1 nil\n\ndefn main! () (probe true)",
+        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic) (:open :host)\n  if flag 1 nil\n\ndefn main! () (probe true)",
         "probe",
       ),
       (
@@ -801,17 +803,18 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
       let entries = prepare_snapshot_entries(snapshot);
 
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-maybe", &warnings, &CallStackList::default())
-        .expect("deftype MaybeNumber def should allow explicit nil join");
-      assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+      let maybe_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-maybe", &warnings, &CallStackList::default())
+        .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
+      assert_eq!(maybe_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{maybe_err:?}");
 
-      let schema_err =
+      let bad_maybe_err =
         runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-maybe-payload", &warnings, &CallStackList::default())
-          .expect_err("deftype MaybeNumber def must still fail schema proof on mismatched payload");
-      assert_eq!(schema_err.code.as_deref(), Some("E_SCHEMA_DEF_MISMATCH"), "{schema_err:?}");
+          .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
+      assert_eq!(bad_maybe_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{bad_maybe_err:?}");
 
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-dyn", &warnings, &CallStackList::default())
-        .expect("deftype DynAlias def should allow explicit nil join");
+      let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-dyn", &warnings, &CallStackList::default())
+        .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
+      assert_eq!(dyn_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{dyn_err:?}");
 
       let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-dyn", &warnings, &CallStackList::default())
         .expect_err("deftype DynAlias def must reject missing-else 2-arg if");
@@ -1590,7 +1593,7 @@ fn strict_type_fail_union_rules_report_stable_codes() {
       ("calcit/type-fail/union-dynamic-to-union.cirru", "E_CALL_ARGUMENT_UNPROVEN"),
       ("calcit/type-fail/union-member-dynamic.cirru", "E_UNION_MEMBER_INVALID"),
       ("calcit/type-fail/union-member-result.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-option-nil.cirru", "E_FN_ARG_TYPE_MISMATCH"),
+      ("calcit/type-fail/union-option-nil.cirru", "E_NIL_LITERAL_FORBIDDEN"),
       ("calcit/type-fail/union-js-nullish-other.cirru", "E_FN_ARG_TYPE_MISMATCH"),
       ("calcit/type-fail/union-self-member.cirru", "E_UNION_MEMBER_INVALID"),
       ("calcit/type-fail/union-member-dup-kind.cirru", "E_UNION_MEMBER_INVALID"),
@@ -1739,5 +1742,90 @@ fn broad_type_notes_name_the_type_checked_calls_pass() {
     assert_eq!(hint("partly-anonymous!"), None, "{notes:?}");
     // A spread the check cannot expand fills the slot with unknown values.
     assert_eq!(hint("spread-op!"), None, "{notes:?}");
+  });
+}
+
+#[test]
+fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+
+    // 1. `Nil` / `:nil` in user type positions must fail with E_NIL_TYPE_FORBIDDEN.
+    for (label, snippet) in [
+      ("assert-type Nil", "defn main! () (assert-type &unit Nil)"),
+      ("assert-type :nil", "defn main! () (assert-type &unit :nil)"),
+      ("hint-fn Nil return", "defn main! ()\n  hint-fn $ Fn (-> Nil)\n  , &unit"),
+      ("defstruct field Nil", "defstruct Box (:v Nil)\ndefn main! () (Box :v &unit)"),
+      ("defenum payload Nil", "defenum E (:a Nil)\ndefn main! () (E :a &unit)"),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let err = run_check_only(&entries).expect_err(&format!("{label} must reject Nil type"));
+      assert!(
+        err.contains(snapshot::NIL_TYPE_FORBIDDEN_ERROR),
+        "{label}: expected E_NIL_TYPE_FORBIDDEN, got: {err}"
+      );
+    }
+
+    // `deftype` and `defunion` with `Nil` are rejected when compiled directly (and on Snapshot load).
+    for (label, def_name, snippet) in [
+      ("deftype Nil", "MyNil", "deftype MyNil Nil\ndefn main! () &unit"),
+      ("defunion member Nil", "U", "defunion U Number Nil\ndefn main! () &unit"),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, def_name, &warnings, &CallStackList::default())
+        .expect_err(&format!("{label} must reject Nil type"));
+      assert_eq!(err.code.as_deref(), Some(snapshot::NIL_TYPE_FORBIDDEN_ERROR), "{label}: {err:?}");
+    }
+
+    // `:nil` as a data Tag literal or defenum variant name remains allowed.
+    let valid_tag_and_variant =
+      "defenum RecList (:nil) (:cons Number)\ndefn main! ()\n  hint-fn $ Fn (-> Tag)\n  let ((_r (RecList :nil))) :nil";
+    let entries = load_snippet_entries(valid_tag_and_variant);
+    run_check_only(&entries).expect(":nil tag and defenum variant name must remain valid");
+
+    // 2. Bare `nil` literals in user expressions must fail with E_NIL_LITERAL_FORBIDDEN.
+    for (label, snippet) in [
+      ("let binding nil", "defn main! ()\n  let ((x nil)) &unit"),
+      ("if branch nil", "defn main! ()\n  if true 1 nil"),
+      ("return nil", "defn main! () nil"),
+      ("list arg nil", "defn main! () ([] 1 nil)"),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let err = run_check_only(&entries).expect_err(&format!("{label} must reject bare nil literal"));
+      assert!(
+        err.contains(snapshot::NIL_LITERAL_FORBIDDEN_ERROR),
+        "{label}: expected E_NIL_LITERAL_FORBIDDEN, got: {err}"
+      );
+    }
+
+    // Bare `nil` remains allowed inside explicit `:features :js-ffi` and `(:open :host)` boundaries.
+    for (label, snippet) in [
+      (
+        "js-ffi boundary",
+        "defn make-nullish (flag)\n  hint-fn $ Fn Bool (-> (JsNullish Number)) (:features :js-ffi)\n  if flag 1 nil\ndefn main! ()\n  hint-fn $ Fn (-> Unit) (:features :js-ffi)\n  let ((_v (make-nullish false))) &unit",
+      ),
+      (
+        "open host boundary",
+        "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :host)\n  if true 1 nil",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      run_check_only(&entries).unwrap_or_else(|err| panic!("{label} should allow bare nil: {err}"));
+    }
+
+    // 3. `nil->option` in ordinary user code must fail with E_LEGACY_NIL_USAGE,
+    //    while explicit `:open :host` / `:open :decode` / `:features :js-ffi` boundaries remain allowed.
+    let ordinary_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  nil->option 1";
+    let entries = load_snippet_entries(ordinary_bridge);
+    let err = run_check_only(&entries).expect_err("ordinary nil->option must fail E_LEGACY_NIL_USAGE");
+    assert!(
+      err.contains(snapshot::LEGACY_NIL_USAGE_ERROR),
+      "expected E_LEGACY_NIL_USAGE, got: {err}"
+    );
+
+    let host_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)";
+    let entries = load_snippet_entries(host_bridge);
+    run_check_only(&entries).expect("nil->option inside (:open :host) should remain valid");
   });
 }

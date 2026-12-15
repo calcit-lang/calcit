@@ -31,7 +31,7 @@
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
       :ns $ %{} 'NsEntry (:doc "|Namespace for generic method receiver mismatch")

@@ -27,5 +27,5 @@
           :code $ quote $ defn generic-ctor () $ Mapper :pick $ fn (t) (:titel t)
           :schema $ quote $ Fn (-> (Mapper String))
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () (anonymous-ctor) (named-ctor) (generic-ctor) nil
-          :schema $ quote $ Fn (-> Nil)
+          :code $ quote $ defn main! () (anonymous-ctor) (named-ctor) (generic-ctor) &unit
+          :schema $ quote $ Fn (-> Unit)

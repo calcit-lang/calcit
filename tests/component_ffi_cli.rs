@@ -235,9 +235,9 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
             %{} 'TestEntry (:name |rejects-non-resource-string)
               :code $ quote
                 assert= true $ .err? $ decode-handle |not-a-handle
-            %{} 'TestEntry (:name |rejects-non-resource-nil)
+            %{} 'TestEntry (:name |rejects-non-resource-unit)
               :code $ quote
-                assert= true $ .err? $ decode-handle nil
+                assert= true $ .err? $ decode-handle &unit
         'compile-regex $ %{} 'CodeEntry (:doc "|Compile a pattern into a Regex")
           :ffi $ {} (:backend :native) (:symbol |compile_regex) (:invoke :sync) (:transport :edn-buffer-v1)
           :schema $ quote $ Fn String (-> (Result Regex String))
@@ -365,7 +365,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
       "eval",
       "--dep",
       snapshot_arg,
-      "encode-map-as nil regex.core/Regex",
+      "encode-map-as &unit regex.core/Regex",
     ])
     .output()
     .expect("run eval encode-map-as on Regex");

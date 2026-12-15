@@ -17,11 +17,11 @@
           :schema $ quote StructDef
         'main! $ %{} 'CodeEntry
           :doc "|Entry for type-slot record bind call-site arg type mismatch"
-          :code $ quote $ defn main! () (takes-user 1) nil
+          :code $ quote $ defn main! () (takes-user 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'takes-user $ %{} 'CodeEntry

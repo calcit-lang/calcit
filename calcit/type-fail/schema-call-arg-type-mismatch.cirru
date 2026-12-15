@@ -18,7 +18,7 @@
               assert-type text 'String
               ; should generate warning $ treated as error in --check-only
               plus1 text
-              , nil
+              , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'plus1 $ %{} 'CodeEntry
@@ -27,7 +27,7 @@
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
       :ns $ %{} 'NsEntry (:doc "|Namespace for schema call-site mismatch")

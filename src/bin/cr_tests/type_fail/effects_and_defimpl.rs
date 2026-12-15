@@ -876,7 +876,7 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
       ("runtime not unit", "not (as-bool &unit)", "not requires a Bool argument"),
     ] {
       let snippet = format!(
-        "defn main! ()\n  let\n      as-bool $ fn (v)\n        hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)\n        unsafe-coerce v Bool\n    {expr}"
+        "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :host)\n  let\n      as-bool $ fn (v)\n        hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)\n        unsafe-coerce v Bool\n    {expr}"
       );
       let entries = load_snippet_entries(&snippet);
       let warnings = RefCell::new(vec![]);

@@ -483,13 +483,13 @@ fn write_snapshot(path: &Path) {
           :examples $ []
           :schema $ quote $ Fn flags-wide.main/WideRecord (-> flags-wide.main/WideRecord)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns flags-wide.main
         :examples $ []

@@ -2980,9 +2980,14 @@ mod tests {
         Ok(()) => panic!("{label} unexpectedly passed under Static Core"),
         Err(err) => err,
       };
+      let expected_code = match def {
+        "bad-nil-lit" => crate::snapshot::NIL_LITERAL_FORBIDDEN_ERROR,
+        "bad-nil-type" => crate::snapshot::NIL_TYPE_FORBIDDEN_ERROR,
+        _ => STATIC_CORE_BOUNDARY_ERROR,
+      };
       assert_eq!(
         err.code.as_deref(),
-        Some(STATIC_CORE_BOUNDARY_ERROR),
+        Some(expected_code),
         "{label} returned wrong error code: {err:?}"
       );
     }

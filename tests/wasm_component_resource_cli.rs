@@ -342,13 +342,13 @@ fn write_resource_snapshot(path: &Path) {
           :examples $ []
           :schema $ quote $ Fn String String String (-> kv-client.main/Bucket)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns kv-client.main
         :examples $ []
@@ -570,13 +570,13 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
             let
                 b (bucket-new |cli-bucket)
                 _ (bucket-name b)
-              , nil
+              , &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns cmd-kv.main
         :examples $ []
@@ -625,11 +625,11 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
                 _ (Bucket)
               , nil
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns bad-construct.main
         :examples $ []
@@ -674,13 +674,13 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns bad-fields.main
         :examples $ []
@@ -724,13 +724,13 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
           :examples $ []
           :schema $ quote $ Fn bad-method.main/Bucket (-> String)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns bad-method.main
         :examples $ []

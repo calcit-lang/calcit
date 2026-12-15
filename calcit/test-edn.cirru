@@ -131,7 +131,6 @@
               assert= "|{} $ :code $ quote (+ 1 2 3)" $ trim $ format-cirru-edn
                 {} $ :code $ cirru-quote (+ 1 2 3)
               assert= "|[] 'a" $ trim $ format-cirru-edn ([] 'a)
-              assert= "|do nil" $ trim $ format-cirru-edn nil
               assert= "|do 's" $ trim $ format-cirru-edn 's
               assert=
                 trim $ format-cirru-edn $ {} (:a 1) (:b 2) (:Z 3) (:D 4)
@@ -373,38 +372,38 @@
                   Result :ok $ {} (:label None)
                     :count $ Some 3
                   try-decode-map-as
-                    {} (:label nil) (:count 3)
+                    .unwrap $ edn:parse "|{} (:label nil) (:count 3)"
                     Map Tag $ Option AttrScalar
                 assert= (Result :ok None)
-                  try-decode-map-as nil $ Option AttrScalar
-                assert=
-                  Result :ok $ Some nil
-                  try-decode-map-as nil $ Option Nil
+                  try-decode-map-as
+                    .unwrap $ edn:parse "|do nil"
+                    Option AttrScalar
                 assert= true $ result:err? $ try-decode-map-as
                   {} $ :label $ [] 1
                   Map Tag $ Option AttrScalar
                 , &unit
               :tags $ #{} :closed-wire :unit
             %{} 'TestEntry (:name |closed-wire-union-option-nil)
-              :code $ quote $ do
-                assert= (Result :ok None) (try-decode-map-as nil test-edn.main/OptOrString)
-                assert= (Result :ok None)
-                  try-decode-map-as
-                    .unwrap $ json:parse |null
-                    , test-edn.main/OptOrString
-                assert= (Result :ok None)
-                  try-decode-map-as
-                    .unwrap $ edn:parse "|do nil"
-                    , test-edn.main/OptOrString
-                assert=
-                  Result :ok $ {} (:a None) (:b |ok)
-                    :c $ Some 3
-                  try-decode-map-as
-                    {} (:a nil) (:b |ok)
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= (Result :ok None)
+                    try-decode-map-as
+                      .unwrap $ json:parse |null
+                      , test-edn.main/OptOrString
+                  assert= (Result :ok None)
+                    try-decode-map-as
+                      .unwrap $ edn:parse "|do nil"
+                      , test-edn.main/OptOrString
+                  assert=
+                    Result :ok $ {} (:a None) (:b |ok)
                       :c $ Some 3
-                    Map Tag test-edn.main/OptOrString
-                assert= true $ .err? $ try-decode-map-as 7 test-edn.main/OptOrString
-                , &unit
+                    try-decode-map-as
+                      {} (:a nil) (:b |ok)
+                        :c $ Some 3
+                      Map Tag test-edn.main/OptOrString
+                  assert= true $ .err? $ try-decode-map-as 7 test-edn.main/OptOrString
+                  , &unit
               :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")

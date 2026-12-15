@@ -151,28 +151,31 @@
                     [] $ Change :replace $ {}
                       :new $ [] 2
             %{} 'TestEntry (:name |consecutive-mixed-replacements)
-              :code $ quote $ do
-                assert= |hello $ apply-changes
-                  {} $ :a 1
-                  []
-                    Change :replace $ {} $ :b 2
-                    Change :replace 42
-                    Change :replace |hello
-                assert= 42 $ apply-changes
-                  {} $ :a 1
-                  [] (Change :replace |hello) (Change :replace 42)
-                assert= false $ apply-changes
-                  {} $ :a 1
-                  [] (Change :replace 42) (Change :replace false)
-                assert= 0 $ apply-changes
-                  {} $ :a 1
-                  [] (Change :replace false) (Change :replace 0)
-                assert= nil $ apply-changes
-                  {} $ :a 1
-                  [] (Change :replace 0) (Change :replace nil)
-                assert= true $ apply-changes
-                  {} $ :a 1
-                  [] (Change :replace nil) (Change :replace true)
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  assert= |hello $ apply-changes
+                    {} $ :a 1
+                    []
+                      Change :replace $ {} $ :b 2
+                      Change :replace 42
+                      Change :replace |hello
+                  assert= 42 $ apply-changes
+                    {} $ :a 1
+                    [] (Change :replace |hello) (Change :replace 42)
+                  assert= false $ apply-changes
+                    {} $ :a 1
+                    [] (Change :replace 42) (Change :replace false)
+                  assert= 0 $ apply-changes
+                    {} $ :a 1
+                    [] (Change :replace false) (Change :replace 0)
+                  assert= nil $ apply-changes
+                    {} $ :a 1
+                    [] (Change :replace 0) (Change :replace nil)
+                  assert= true $ apply-changes
+                    {} $ :a 1
+                    [] (Change :replace nil) (Change :replace true)
+                  , &unit
         'apply-many $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn apply-many (base texts)
             if (nil? base) base $ match (destruct-list texts)
@@ -182,33 +185,36 @@
           :schema $ quote $ Fn Dynamic (List String) (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry
             :name |replaces-and-preserves-scalars-across-empty-and-nonempty
-            :code $ quote $ do
-              assert= true $ is-text? $ apply-many 1 ([] |hi)
-              assert= |hi $ apply-many 1 $ [] |hi
-              assert= |there $ apply-many 1 $ [] |hi |there
-              assert= |hi $ apply-many 0 $ [] |hi
-              assert= |hi $ apply-many false $ [] |hi
-              assert= true $ identical? 1 $ apply-many 1 ([])
-              assert= true $ identical? 0 $ apply-many 0 ([])
-              assert= true $ identical? false $ apply-many false ([])
-              assert= false $ identical? false $ apply-many 0 ([])
-              assert= false $ identical? 0 $ apply-many false ([])
-              assert= true $ identical? nil $ apply-many nil ([])
-              assert= true $ identical? nil $ apply-many nil ([] |hi)
-              assert= true $ identical? nil $ apply-many nil (maybe-texts false)
-              assert= true $ identical? nil $ apply-many nil (maybe-texts true)
-              assert= true $ identical? 1 $ apply-many 1 (maybe-texts false)
-              assert= true $ identical? 0 $ apply-many 0 (maybe-texts false)
-              assert= true $ identical? false $ apply-many false (maybe-texts false)
-              assert= false $ identical? nil $ apply-many 0 (maybe-texts false)
-              assert= false $ identical? nil $ apply-many false (maybe-texts false)
-              assert= |there $ apply-many 0 $ maybe-texts true
-              assert= |there $ apply-many false $ maybe-texts true
-              assert= true $ identical? 0 $ apply-many (indexed-value 2) (maybe-texts false)
-              assert= true $ identical? false $ apply-many (indexed-value 3) (maybe-texts false)
-              assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts false)
-              assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts true)
-              assert= |there $ apply-many (indexed-value 2) (maybe-texts true)
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                assert= true $ is-text? $ apply-many 1 ([] |hi)
+                assert= |hi $ apply-many 1 $ [] |hi
+                assert= |there $ apply-many 1 $ [] |hi |there
+                assert= |hi $ apply-many 0 $ [] |hi
+                assert= |hi $ apply-many false $ [] |hi
+                assert= true $ identical? 1 $ apply-many 1 ([])
+                assert= true $ identical? 0 $ apply-many 0 ([])
+                assert= true $ identical? false $ apply-many false ([])
+                assert= false $ identical? false $ apply-many 0 ([])
+                assert= false $ identical? 0 $ apply-many false ([])
+                assert= true $ identical? nil $ apply-many nil ([])
+                assert= true $ identical? nil $ apply-many nil ([] |hi)
+                assert= true $ identical? nil $ apply-many nil (maybe-texts false)
+                assert= true $ identical? nil $ apply-many nil (maybe-texts true)
+                assert= true $ identical? 1 $ apply-many 1 (maybe-texts false)
+                assert= true $ identical? 0 $ apply-many 0 (maybe-texts false)
+                assert= true $ identical? false $ apply-many false (maybe-texts false)
+                assert= false $ identical? nil $ apply-many 0 (maybe-texts false)
+                assert= false $ identical? nil $ apply-many false (maybe-texts false)
+                assert= |there $ apply-many 0 $ maybe-texts true
+                assert= |there $ apply-many false $ maybe-texts true
+                assert= true $ identical? 0 $ apply-many (indexed-value 2) (maybe-texts false)
+                assert= true $ identical? false $ apply-many (indexed-value 3) (maybe-texts false)
+                assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts false)
+                assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts true)
+                assert= |there $ apply-many (indexed-value 2) (maybe-texts true)
+                , &unit
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -288,7 +294,7 @@
               (:some _ _)
                 &list:nth ([] nil |text) idx
           :examples $ []
-          :schema $ quote $ Fn (List Number) Number (-> Bool)
+          :schema $ quote $ Fn (List Number) Number (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |boxes-fast-path-none-arm)
             :code $ quote $ assert= ([] true true false)
               []
@@ -430,52 +436,63 @@
                   &= (indexed-value 3) 0
                   &= (indexed-value 3) false
             %{} 'TestEntry (:name |identical-reads-open-scalar-by-kind)
-              :code $ quote $ do
-                assert= true $ identical? (indexed-value 4) nil
-                assert= true $ identical? false $ indexed-value 3
-                assert= true $ identical? (indexed-value 2) -0
-                assert= false $ identical? (indexed-value 3) 0
-                assert= false $ identical? nil $ indexed-value 2
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  assert= true $ identical? (indexed-value 4) nil
+                  assert= true $ identical? false $ indexed-value 3
+                  assert= true $ identical? (indexed-value 2) -0
+                  assert= false $ identical? (indexed-value 3) 0
+                  assert= false $ identical? nil $ indexed-value 2
+                  , &unit
             %{} 'TestEntry (:name |open-map-update-preserves-values)
-              :code $ quote $ let
-                  old $ {} (nil nil) (:x 1)
-                  added $ &map:assoc old nil false
-                  zero $ &map:assoc added :x 0
-                  removed $ &map:dissoc zero :x
-                assert= true $ identical? false $ .unwrap (get removed nil)
-                assert= true $ identical? 0 $ .unwrap (get zero :x)
-                assert= false $ identical? false $ .unwrap (get zero :x)
-                assert= true $ &map:includes? old nil
-                assert= true $ &map:includes? added false
-                assert= false $ &map:includes? added 0
-                assert= true $ &map:includes? (assert-type old Dynamic) nil
-                assert= true $ includes? (assert-type added Dynamic) false
-                assert= false $ includes? (assert-type added Dynamic) 0
-                assert= false $ &map:includes? (assert-type added Dynamic) nil
-                assert= false $ includes?
-                  assert-type
-                    {} (:a 1) (:b 2)
-                    , Dynamic
-                  , false
-                assert= true $ &map:includes?
-                  {} (:a 0) (:b 2)
-                  indexed-value 2
-                assert= false $ &map:includes?
-                  {} (:a 0) (:b 2)
-                  indexed-value 3
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      old $ {} (nil nil) (:x 1)
+                      added $ &map:assoc old nil false
+                      zero $ &map:assoc added :x 0
+                      removed $ &map:dissoc zero :x
+                    assert= true $ identical? false $ .unwrap (get removed nil)
+                    assert= true $ identical? 0 $ .unwrap (get zero :x)
+                    assert= false $ identical? false $ .unwrap (get zero :x)
+                    assert= true $ &map:includes? old nil
+                    assert= true $ &map:includes? added false
+                    assert= false $ &map:includes? added 0
+                    assert= true $ &map:includes? (assert-type old Dynamic) nil
+                    assert= true $ includes? (assert-type added Dynamic) false
+                    assert= false $ includes? (assert-type added Dynamic) 0
+                    assert= false $ &map:includes? (assert-type added Dynamic) nil
+                    assert= false $ includes?
+                      assert-type
+                        {} (:a 1) (:b 2)
+                        , Dynamic
+                      , false
+                    assert= true $ &map:includes?
+                      {} (:a 0) (:b 2)
+                      indexed-value 2
+                    assert= false $ &map:includes?
+                      {} (:a 0) (:b 2)
+                      indexed-value 3
+                  , &unit
             %{} 'TestEntry (:name |merge-open-map-values-in-both-orders)
-              :code $ quote $ let
-                  old $ {} (nil nil) (:x 1)
-                  other $ {} $ :x 0
-                  right $ &merge old other
-                  left $ &merge other old
-                  many $ merge other old $ {} (:tail 3)
-                assert= true $ identical? 0 $ .unwrap (get right :x)
-                assert= true $ identical? nil $ .unwrap (get right nil)
-                assert= true $ identical? 1 $ .unwrap (get left :x)
-                assert= true $ identical? nil $ .unwrap (get left nil)
-                assert= true $ identical? 3 $ .unwrap (get many :tail)
-                assert= true $ identical? nil $ .unwrap (get many nil)
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      old $ {} (nil nil) (:x 1)
+                      other $ {} $ :x 0
+                      right $ &merge old other
+                      left $ &merge other old
+                      many $ merge other old $ {} (:tail 3)
+                    assert= true $ identical? 0 $ .unwrap (get right :x)
+                    assert= true $ identical? nil $ .unwrap (get right nil)
+                    assert= true $ identical? 1 $ .unwrap (get left :x)
+                    assert= true $ identical? nil $ .unwrap (get left nil)
+                    assert= true $ identical? 3 $ .unwrap (get many :tail)
+                    assert= true $ identical? nil $ .unwrap (get many nil)
+                  , &unit
         'is-text? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn is-text? (v) (string? v)
           :examples $ []
@@ -488,23 +505,27 @@
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |common-map-rows-preserve-key-kinds)
-            :code $ quote $ let
-                rows $ &list:nth
-                  &map:diff-triple
-                    {} (nil 1) (:x 1)
-                    {} (nil 2) (:x 1)
-                  , 2
-                a $
-                  fn (x)
-                    hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
-                    &type-of x
-                  &list:nth (&list:nth rows 0) 0
-                b $
-                  fn (x)
-                    hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
-                    &type-of x
-                  &list:nth (&list:nth rows 1) 0
-              assert= (#{} :nil :tag) (#{} a b)
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    rows $ &list:nth
+                      &map:diff-triple
+                        {} (nil 1) (:x 1)
+                        {} (nil 2) (:x 1)
+                      , 2
+                    a $
+                      fn (x)
+                        hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                        &type-of x
+                      &list:nth (&list:nth rows 0) 0
+                    b $
+                      fn (x)
+                        hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                        &type-of x
+                      &list:nth (&list:nth rows 1) 0
+                  assert= (#{} :nil :tag) (#{} a b)
+                , &unit
         'make-score $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-score (n) (Change :assoc :score n)
           :examples $ []
@@ -1016,31 +1037,37 @@
           :examples $ []
           :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar-and-boxed-distinction)
-            :code $ quote $ do
-              assert= ([] 20 20 10)
-                [] (walk 0 2) (walk false 2) (walk nil 2)
-              assert= ([] 20 20 10)
-                []
-                  walk (indexed-value 2) 2
-                  walk (indexed-value 3) 2
-                  walk (indexed-value 4) 2
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                assert= ([] 20 20 10)
+                  [] (walk 0 2) (walk false 2) (walk nil 2)
+                assert= ([] 20 20 10)
+                  []
+                    walk (indexed-value 2) 2
+                    walk (indexed-value 3) 2
+                    walk (indexed-value 4) 2
+                , &unit
         'walk-descend $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn walk-descend (x)
             if (nil? x) 10 $ if (list? x) (hop-descend x) 20
           :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |descends-closed-and-open-instances)
-            :code $ quote $ do
-              assert= ([] 20 20 10)
-                []
-                  walk-descend $ [] $ [] 0
-                  walk-descend $ [] $ [] false
-                  walk-descend $ [] $ [] nil
-              assert= ([] 20 20 10)
-                []
-                  walk-descend $ [] $ indexed-value 2
-                  walk-descend $ [] $ indexed-value 3
-                  walk-descend $ [] $ indexed-value 4
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                assert= ([] 20 20 10)
+                  []
+                    walk-descend $ [] $ [] 0
+                    walk-descend $ [] $ [] false
+                    walk-descend $ [] $ [] nil
+                assert= ([] 20 20 10)
+                  []
+                    walk-descend $ [] $ indexed-value 2
+                    walk-descend $ [] $ indexed-value 3
+                    walk-descend $ [] $ indexed-value 4
+                , &unit
         'walk-open $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn walk-open (x n)
             if (nil? x) 10 $ if (&<= n 0) 20 $ hop-open x (&- n 1)

@@ -92,7 +92,7 @@
               assert= 9 result
               , true
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |lazy-once-only)
             :code $ quote $ assert= true (app.migration/fallback-either)
             :tags $ #{} :absence-migration
@@ -108,7 +108,7 @@
           :code $ quote $ defn list-first ()
             nil? $ &list:first $ [] nil
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/list-first)
             :tags $ #{} :absence-migration
@@ -201,14 +201,18 @@
           :code $ quote $ defn map-nil ()
             nil? $ &map:get (&{} :k nil) :k
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ []
             %{} 'TestEntry (:name |legacy-value)
               :code $ quote $ assert= true (app.migration/map-nil)
               :tags $ #{} :absence-migration
             %{} 'TestEntry (:name |attached-source)
-              :code $ quote $ assert= true
-                nil? $ &map:get (&{} :k nil) :k
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= true
+                    nil? $ &map:get (&{} :k nil) :k
+                  , &unit
               :tags $ #{} :absence-migration
         'map-zero $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn map-zero ()
@@ -222,7 +226,7 @@
           :code $ quote $ defn nested-lookup ()
             nil? $ &get-in (&{} :k nil) ([] :k)
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/nested-lookup)
             :tags $ #{} :absence-migration
@@ -346,7 +350,7 @@
               [] $ &{} :k nil
               [] 0 :k
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/traversal-list-map)
             :tags $ #{} :absence-migration
@@ -364,7 +368,7 @@
           :code $ quote $ defn traversal-nil ()
             nil? $ &get-in nil $ [] :k :value
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/traversal-nil)
             :tags $ #{} :absence-migration

@@ -1566,7 +1566,7 @@ defwasm-export check-all-dyn-edge-cases ()
       nan-val $ &/ 0.0 0.0
       nan-eq $ &= (dyn:box nan-val ToString) (dyn:box nan-val ToString)
       num-hash-ok $ &= (&hash 16392) (&hash (assert-type 16392 Number))
-      disjoint-scalars $ and (not (&= (dyn:box false ToString) (dyn:box 0 ToString))) (not (&= (dyn:box true ToString) (dyn:box 1 ToString))) (not (&= (dyn:box nil Debug) (dyn:box 0 Debug)))
+      disjoint-scalars $ and (not (&= (dyn:box false ToString) (dyn:box 0 ToString))) (not (&= (dyn:box true ToString) (dyn:box 1 ToString))) (not (&= (dyn:box &unit Debug) (dyn:box 0 Debug)))
       refined-hash-eq $ &= (&hash (dyn:box 1 ToString)) (&hash (dyn:box (assert-type 1 Int32) ToString))
     if (and (&= spread-res 26) nan-eq num-hash-ok disjoint-scalars refined-hash-eq) 1 0
 
@@ -1896,7 +1896,7 @@ defn main! ()
 fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgrade() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      pad-a 1\n      pad-b 2\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  &type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
+      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      pad-a 1\n      pad-b 2\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? raw\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  &type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? raw\n      is-non-nil $ non-nil? raw\n      kind $ &type-of raw\n      lit-kind $ &type-of 1\n      is-struct $ &struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
     );
 
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -2044,7 +2044,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     // Diagnostic rechecks of a polymorphic let-bound lambda (`f` called with both `nil` and `1`)
     // must keep body-level W_RUNTIME_TYPE_PREDICATE without publishing E_LEGACY_NIL_USAGE.
     let poly_lambda_entries = load_snippet_entries(
-      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((f (fn (x) (non-nil? x))))\n    [] (f nil) (f 1)",
+      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((f (fn (x) (non-nil? x))))\n    [] (f (assert-type 1 Dynamic)) (f 1)",
     );
     run_check_only(&poly_lambda_entries).expect("polymorphic let lambda with non-nil? must pass check-only");
     let poly_advisories = runner::preprocess::take_advisories();
@@ -2139,7 +2139,7 @@ fn cases_body_verification_suppresses_branch_only_migration_advisories_and_prese
     //    and must not duplicate W_RUNTIME_TYPE_PREDICATE across every case specialization.
     let mut snapshot = snapshot::Snapshot::default();
     let mut file = snapshot::create_file_from_snippet(
-      "defn measure (x)\n  cond\n    (nil? x) 0\n    (tag? x) 7\n    true 1\ndefn main! ()\n  &+ (measure nil) (measure :ok)",
+      "defn measure (x)\n  cond\n    (nil? x) 0\n    (tag? x) 7\n    true 1\ndefn main! ()\n  hint-fn $ Fn (-> Number) (:open :host)\n  &+ (measure nil) (measure :ok)",
     )
     .expect("snippet parses");
     annotate_snippet_macros(&mut file);

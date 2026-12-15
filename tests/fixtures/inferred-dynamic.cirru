@@ -51,5 +51,5 @@
             bind-gen data
           :schema $ quote $ Fn Dynamic (-> Dynamic)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
-          :schema $ quote $ Fn (-> Nil)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)

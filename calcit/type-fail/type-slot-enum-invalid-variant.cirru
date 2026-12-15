@@ -26,11 +26,11 @@
           :doc "|Entry testing enum auto-rewrite via type-slot with invalid variant"
           :code $ quote $ defn main! ()
             takes-action $ :: :nonexistent |hello
-            , nil
+            , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'takes-action $ %{} 'CodeEntry (:doc "|Function expecting a type-slot-bound enum value")

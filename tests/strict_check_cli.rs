@@ -1592,13 +1592,13 @@ fn prepare_project() -> (TestDirectory, PathBuf) {
     false,
   );
   edit_definition(&snapshot, "dependent", "quote $ defn dependent () $ bad-a", false);
-  edit_definition(&snapshot, "reload!", "quote $ defn reload! () nil", true);
+  edit_definition(&snapshot, "reload!", "quote $ defn reload! () &unit", true);
   edit_definition(&snapshot, "main!", "quote $ defn main! () $ do (dependent) (bad-b) (cycle-a)", true);
 
   for name in ["bad-a", "bad-b", "cycle-a", "cycle-z", "dependent", "main!"] {
     edit_schema(&snapshot, name, "Number");
   }
-  edit_schema(&snapshot, "reload!", "Nil");
+  edit_schema(&snapshot, "reload!", "Unit");
   (directory, snapshot)
 }
 
@@ -1832,7 +1832,10 @@ fn decoder_derivation_failures_are_reported_as_root_failures() {
   for (name, body) in [
     ("bad-map", "quote $ defn bad-map (raw) $ decode-map-as raw $ app.main/Box T"),
     ("bad-text", "quote $ defn bad-text (raw) $ parse-cirru-edn-as raw $ app.main/Box T"),
-    ("bad-text-nil", "quote $ defn bad-text-nil (raw) $ parse-cirru-edn-as raw nil"),
+    (
+      "bad-text-nil",
+      "quote $ defn bad-text-nil (raw) $ parse-cirru-edn-as raw $ Fn Number (-> Number)",
+    ),
   ] {
     edit_definition(&snapshot, name, body, false);
     let (input, generics) = if name.starts_with("bad-text") {
@@ -2143,9 +2146,9 @@ fn prepare_all_defs_project(reversed: bool, with_unreferenced_bad: bool) -> (Tes
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
   edit_def_at(&snapshot, "app.main/main!", "quote $ defn main! () 1");
-  edit_def_at(&snapshot, "app.main/reload!", "quote $ defn reload! () nil");
+  edit_def_at(&snapshot, "app.main/reload!", "quote $ defn reload! () &unit");
   edit_schema_at(&snapshot, "app.main/main!", "Number");
-  edit_schema_at(&snapshot, "app.main/reload!", "Nil");
+  edit_schema_at(&snapshot, "app.main/reload!", "Unit");
 
   let build_zeta = |snapshot: &Path| {
     assert_success(&run_calcit(snapshot, &["edit", "add-ns", "app.zeta"]), "add zeta namespace");
@@ -2285,9 +2288,9 @@ fn all_defs_treats_calcit_prefixed_packages_as_project_code() {
       "import util-ok",
     );
     edit_def_at(&snapshot, "calcit.demo.main/main!", "quote $ defn main! () $ util-ok");
-    edit_def_at(&snapshot, "calcit.demo.main/reload!", "quote $ defn reload! () nil");
+    edit_def_at(&snapshot, "calcit.demo.main/reload!", "quote $ defn reload! () &unit");
     edit_schema_at(&snapshot, "calcit.demo.main/main!", "Number");
-    edit_schema_at(&snapshot, "calcit.demo.main/reload!", "Nil");
+    edit_schema_at(&snapshot, "calcit.demo.main/reload!", "Unit");
     if with_bad {
       edit_def_at(&snapshot, "calcit.demo.util/util-bad", "quote $ defn util-bad () $ inc |x");
       edit_schema_at(&snapshot, "calcit.demo.util/util-bad", "Number");
@@ -2426,7 +2429,7 @@ fn keep_going_and_all_defs_fail_on_an_option_erased_to_nil() {
   edit_def_at(
     &snapshot,
     "app.main/erase-field",
-    "quote $ defn erase-field (m) (hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)) (.unwrap-or (get m :a) nil)",
+    "quote $ defn erase-field (m) (hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :host)) (.unwrap-or (get m :a) nil)",
   );
   assert_success(
     &run_calcit(
@@ -2436,7 +2439,7 @@ fn keep_going_and_all_defs_fail_on_an_option_erased_to_nil() {
         "schema",
         "app.main/erase-field",
         "--code",
-        "quote $ Fn (Map Tag Dynamic) (-> Dynamic)",
+        "quote $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :host)",
       ],
     ),
     "edit erase-field schema",
@@ -3116,8 +3119,8 @@ fn bare_broad_types_fail_the_check_and_block_dependents() {
   );
   edit_definition(&snapshot, "broad", "quote $ defn broad (f) (f 1)", false);
   edit_definition(&snapshot, "user", "quote $ defn user () $ broad inc", false);
-  edit_definition(&snapshot, "main!", "quote $ defn main! () $ do (user) nil", true);
-  edit_definition(&snapshot, "reload!", "quote $ defn reload! () nil", true);
+  edit_definition(&snapshot, "main!", "quote $ defn main! () $ do (user) &unit", true);
+  edit_definition(&snapshot, "reload!", "quote $ defn reload! () &unit", true);
   let set_broad_schema = |schema: &str| {
     assert_success(
       &run_calcit(&snapshot, &["edit", "schema", "app.main/broad", "--code", schema]),
@@ -3126,8 +3129,8 @@ fn bare_broad_types_fail_the_check_and_block_dependents() {
   };
   set_broad_schema("quote $ Fn Fn (-> Dynamic)");
   edit_schema(&snapshot, "user", "Dynamic");
-  edit_schema(&snapshot, "main!", "Nil");
-  edit_schema(&snapshot, "reload!", "Nil");
+  edit_schema(&snapshot, "main!", "Unit");
+  edit_schema(&snapshot, "reload!", "Unit");
 
   // Fail-fast check and the run preflight both refuse the bare `Fn`.
   for args in [&["--check-only"][..], &[][..]] {
@@ -3254,8 +3257,8 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
     ("empty? & ([] 42)", "E_UNKNOWN_METHOD"),
     ("contains? & ([] 42 :x)", "E_UNKNOWN_METHOD"),
     ("contains? & ([] ([] 1) :bad)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("empty? nil", "E_UNKNOWN_METHOD"),
-    ("contains? nil 0", "E_UNKNOWN_METHOD"),
+    ("empty? &unit", "E_UNKNOWN_METHOD"),
+    ("contains? &unit 0", "E_UNKNOWN_METHOD"),
     ("contains? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
     ("contains? |text :bad", "E_FN_ARG_TYPE_MISMATCH"),
     ("contains? ({} (:key 1)) 1", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3379,11 +3382,11 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("each |text (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
     ("filter |text (fn (x) true)", "E_UNKNOWN_METHOD"),
     ("includes? |text 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("every? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("each nil (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("filter nil (fn (x) true)", "E_UNKNOWN_METHOD"),
-    ("includes? nil :x", "E_UNKNOWN_METHOD"),
+    ("any? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each &unit (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter &unit (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? &unit :x", "E_UNKNOWN_METHOD"),
     ("any? (Person0 :name |Ada) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("every? (Some 1) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
     ("each (Some 1) (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
@@ -4380,7 +4383,7 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
                   open-m $ pairs-map open-list
                   mixed-tuple $ assert-type ([] ([] :k 1) ([] |s true)) (Tuple (Tuple Tag Number) (Tuple String Bool))
                   mixed-m $ .pairs-map mixed-tuple
-                  dup-nil $ pairs-map $ [] ([] :a 1) ([] :a 2) ([] nil nil)
+                  dup-nil $ pairs-map $ [] ([] :a 1) ([] :a 2) ([] :b &unit)
                 assert-type from-fn $ Map Tag Number
                 assert-type from-method $ Map Tag Number
                 assert-type from-postfix $ Map Tag Number
@@ -4392,7 +4395,7 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
                 assert= ({}) empty-m
                 assert= ({} (:x 9)) open-m
                 assert= ({} (:k 1) (|s true)) mixed-m
-                assert= ({} (:a 2) (nil nil)) dup-nil
+                assert= ({} (:a 2) (:b &unit)) dup-nil
                 , &unit
           :schema $ quote $ Fn (-> Unit)
         |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
@@ -5180,9 +5183,9 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ("assoc (#{} 1) 1 2", "E_FN_ARG_TYPE_MISMATCH"),
     ("update (#{} 1) 1 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc (#{} 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("assoc nil :x 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update nil :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("dissoc nil :x", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc &unit :x 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update &unit :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc &unit :x", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc (any:box 1) :x 2", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc (Box :item 1) 0", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc (Point :x 1 :label |a) :x", "E_FN_ARG_TYPE_MISMATCH"),
@@ -5379,11 +5382,16 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
       .find(|row| row["id"] == def_name)
       .unwrap_or_else(|| panic!("missing failure row for {def_name}: {fail_report}"));
     assert_eq!(row["status"], "failed", "{def_name} should fail: {row}");
+    let expected_code = if def_name == "app.main/bad-nil" {
+      "E_NIL_LITERAL_FORBIDDEN"
+    } else {
+      "E_STATIC_CORE_BOUNDARY"
+    };
     assert!(
       diagnostics
         .iter()
-        .any(|d| d["definition"] == def_name && d["code"] == "E_STATIC_CORE_BOUNDARY"),
-      "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
+        .any(|d| d["definition"] == def_name && d["code"] == expected_code),
+      "{def_name} expected {expected_code} in {diagnostics:?}"
     );
   }
 
@@ -5550,11 +5558,16 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     "app.main/bad-fs-exists",
     "app.main/bad-buffer-pred",
   ] {
+    let expected_code = if def_name == "app.main/bad-nil" {
+      "E_NIL_LITERAL_FORBIDDEN"
+    } else {
+      "E_STATIC_CORE_BOUNDARY"
+    };
     assert!(
       diagnostics
         .iter()
-        .any(|d| d["definition"] == def_name && d["code"] == "E_STATIC_CORE_BOUNDARY"),
-      "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
+        .any(|d| d["definition"] == def_name && d["code"] == expected_code),
+      "{def_name} expected {expected_code} in {diagnostics:?}"
     );
   }
 

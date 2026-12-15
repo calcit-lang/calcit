@@ -52,7 +52,7 @@
               :tags $ #{} :enum-numeric-evidence :unit
             %{} 'TestEntry (:name |rejects-nil-index)
               :code $ quote $ assert= "|Enum .contains? expected a Number index"
-                try (unused-enum-index nil)
+                try (unused-enum-index &unit)
                   fn (message) message
               :tags $ #{} :enum-numeric-evidence :unit
       :ns $ %{} 'NsEntry (:doc |)

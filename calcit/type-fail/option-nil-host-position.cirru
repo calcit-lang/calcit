@@ -186,14 +186,14 @@
               (:some v) v
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Map Tag Number) (-> Unit)
+          :schema $ quote $ Fn (Map Tag Number) (-> Unit) (:features :js-ffi)
         'to-plain-param $ %{} 'CodeEntry (:doc "|An ordinary parameter is not a host position.")
           :code $ quote $ defn to-plain-param (m)
             take-plain-value $ match (get m :a)
               (:some v) v
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Map Tag Number) (-> Unit)
+          :schema $ quote $ Fn (Map Tag Number) (-> Unit) (:features :js-ffi)
         'wrapped-before-host $ %{} 'CodeEntry
           :doc "|An ordinary call between the erasure and the host consumes the nil first."
           :code $ quote $ defn wrapped-before-host (m)

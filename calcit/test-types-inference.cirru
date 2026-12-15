@@ -1132,9 +1132,13 @@
                 , &unit
               :tags $ #{} :generic-metadata-path :unit
             %{} 'TestEntry (:name |nil-path-payload-stays-absent)
-              :code $ quote $ assert=
-                Result :err $ PathError :missing
-                read-state-metadata $ {} $ :data nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert=
+                    Result :err $ PathError :missing
+                    read-state-metadata $ {} $ :data nil
+                  , &unit
               :tags $ #{} :generic-metadata-path :unit
             %{} 'TestEntry (:name |generic-payload-remains-precise)
               :code $ quote $ let
@@ -1451,15 +1455,23 @@
                 assert= &unit $ check None (Some |x) None
               :tags $ #{} :bottom :generic :unit
             %{} 'TestEntry (:name |nil-remains-a-concrete-generic)
-              :code $ quote $ assert= nil (same-type-second nil nil)
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= nil (same-type-second nil nil)
+                  , &unit
               :tags $ #{} :generic :unit
             %{} 'TestEntry (:name |variadic-nil-remains-homogeneous)
-              :code $ quote $ let
-                  check $ fn (left & right)
-                    hint-fn $ Fn T & T (-> Unit) (:generics T)
-                    , &unit
-                assert= true $ = nil nil nil
-                assert= &unit $ check nil nil nil
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  let
+                      check $ fn (left & right)
+                        hint-fn $ Fn T & T (-> Unit) (:generics T)
+                        , &unit
+                    assert= true $ = nil nil nil
+                    assert= &unit $ check nil nil nil
+                  , &unit
               :tags $ #{} :generic :unit
         'slice-with-contract $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn slice-with-contract (value start end) (slice value start end)
@@ -1905,7 +1917,7 @@
                 nested-miss $ get-in
                   {} $ :p $ {} (:name |n)
                   [] :p :age
-                nil-nested $ get-in nil $ [] :a
+                nil-nested $ get-in ({}) $ [] :a
               assert= (Result :ok 1) nested-hit
               assert=
                 Result :err $ PathError :missing
