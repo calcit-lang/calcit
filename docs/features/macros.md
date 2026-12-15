@@ -135,3 +135,5 @@ calcit eval 'println $ format-to-cirru $ macroexpand-all $ quote $ let ((a 1) (b
 
 - 宏仅在编译预处理期作为确定性 AST 改写器运行，不允许在宏执行体中进行文件写入、环境/时钟读取、全局状态变更或宿主 FFI 调用。
 - 仅用于包装固定值转换的简单逻辑请优先编写带类型签名的 `defn`，保留更直接的调用栈与错误信息。
+- `include-text` 与 `include-bytes` 的路径参数必须是静态字符串字面量，不支持动态变量或运行时表达式（报 `E_INCLUDE_PATH_INVALID`）。
+- `include-text` 与 `include-bytes` 不允许空路径、绝对路径或通过 `..` 与符号链接逃逸项目根目录（报 `E_INCLUDE_PATH_INVALID`）。

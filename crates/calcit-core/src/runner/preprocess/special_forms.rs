@@ -726,15 +726,22 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
   })?;
 
   let candidate = canonical_base.join(rel_path);
-  let canonical_target = std::fs::canonicalize(&candidate).map_err(|err| {
-    CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Syntax,
-      format!("`{form_name}` failed to locate `{rel_path}` under `{}`: {err}", base_dir.display()),
-      "E_INCLUDE_FILE_READ",
-      ctx.call_stack,
-      error_location.clone(),
-    )
-  })?;
+  let canonical_target = match std::fs::canonicalize(&candidate) {
+    Ok(target) => target,
+    Err(err) => {
+      // Record the pending normalized path (already lexically confined under
+      // `canonical_base`) so watch mode can subscribe to an existing ancestor
+      // directory and recover once the missing file is created.
+      program::record_included_file(candidate);
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Syntax,
+        format!("`{form_name}` failed to locate `{rel_path}` under `{}`: {err}", base_dir.display()),
+        "E_INCLUDE_FILE_READ",
+        ctx.call_stack,
+        error_location,
+      ));
+    }
+  };
 
   if !canonical_target.starts_with(&canonical_base) {
     return Err(CalcitErr::use_msg_stack_location_with_code(

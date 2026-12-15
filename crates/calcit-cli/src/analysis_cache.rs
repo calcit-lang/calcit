@@ -534,6 +534,7 @@ pub fn load_snapshot_for_incremental_analysis(
   };
 
   let base_dir = Path::new(&expected_input).parent().unwrap_or_else(|| Path::new("."));
+  program::configure_include_base_dir(Some(base_dir.to_path_buf()));
   let module_folder = calcit_core::project_module_folder(base_dir);
   let mut first_reason = global_reason.clone();
   let mut cacheable = true;
@@ -1086,53 +1087,60 @@ pub fn run_incremental_strict_check(
   let proof_audit = runner::preprocess::default_proof_enabled();
   let deny_migration_warnings = runner::preprocess::is_deny_migration_warnings_enabled();
 
-  let (status, preprocessing_cached, reason) = match closure_revision {
-    Ok(revision) => match cache.strict_check.as_ref() {
-      Some(cached)
-        if cached.closure_revision == revision
-          && cached.core_revision == core_revision
-          && cached.strict_types == strict_types
-          && cached.warn_dynamic_methods == warn_dynamic_methods
-          && cached.proof_audit == proof_audit
-          && cached.deny_migration_warnings == deny_migration_warnings =>
-      {
-        ("warm".to_owned(), true, None)
-      }
-      cached => {
+  let uses_compile_time_include = snapshot_contains_include_form(snapshot);
+  let (status, preprocessing_cached, reason) = if uses_compile_time_include {
+    check()?;
+    cache.strict_check = None;
+    ("cold".to_owned(), false, Some("include-files-present".to_owned()))
+  } else {
+    match closure_revision {
+      Ok(revision) => match cache.strict_check.as_ref() {
+        Some(cached)
+          if cached.closure_revision == revision
+            && cached.core_revision == core_revision
+            && cached.strict_types == strict_types
+            && cached.warn_dynamic_methods == warn_dynamic_methods
+            && cached.proof_audit == proof_audit
+            && cached.deny_migration_warnings == deny_migration_warnings =>
+        {
+          ("warm".to_owned(), true, None)
+        }
+        cached => {
+          check()?;
+          let reason = global_reason.or_else(|| {
+            cached
+              .map(|cached| {
+                if cached.core_revision != core_revision {
+                  "core-revision-changed".to_owned()
+                } else if cached.closure_revision != revision {
+                  "dependency-closure-changed".to_owned()
+                } else if cached.strict_types != strict_types
+                  || cached.warn_dynamic_methods != warn_dynamic_methods
+                  || cached.proof_audit != proof_audit
+                  || cached.deny_migration_warnings != deny_migration_warnings
+                {
+                  "preprocessing-policy-changed".to_owned()
+                } else {
+                  "preprocessing-not-cached".to_owned()
+                }
+              })
+              .or_else(|| Some("preprocessing-not-cached".to_owned()))
+          });
+          cache.strict_check = Some(CachedStrictCheck {
+            closure_revision: revision,
+            core_revision,
+            strict_types,
+            warn_dynamic_methods,
+            proof_audit,
+            deny_migration_warnings,
+          });
+          ("cold".to_owned(), false, reason)
+        }
+      },
+      Err(reason) => {
         check()?;
-        let reason = global_reason.or_else(|| {
-          cached
-            .map(|cached| {
-              if cached.core_revision != core_revision {
-                "core-revision-changed".to_owned()
-              } else if cached.closure_revision != revision {
-                "dependency-closure-changed".to_owned()
-              } else if cached.strict_types != strict_types
-                || cached.warn_dynamic_methods != warn_dynamic_methods
-                || cached.proof_audit != proof_audit
-                || cached.deny_migration_warnings != deny_migration_warnings
-              {
-                "preprocessing-policy-changed".to_owned()
-              } else {
-                "preprocessing-not-cached".to_owned()
-              }
-            })
-            .or_else(|| Some("preprocessing-not-cached".to_owned()))
-        });
-        cache.strict_check = Some(CachedStrictCheck {
-          closure_revision: revision,
-          core_revision,
-          strict_types,
-          warn_dynamic_methods,
-          proof_audit,
-          deny_migration_warnings,
-        });
-        ("cold".to_owned(), false, reason)
+        ("bypassed".to_owned(), false, Some(reason))
       }
-    },
-    Err(reason) => {
-      check()?;
-      ("bypassed".to_owned(), false, Some(reason))
     }
   };
 
@@ -1146,6 +1154,25 @@ pub fn run_incremental_strict_check(
     input,
     dependency_index,
   })
+}
+
+fn cirru_contains_include_form(node: &cirru_parser::Cirru) -> bool {
+  match node {
+    cirru_parser::Cirru::Leaf(_) => false,
+    cirru_parser::Cirru::List(items) => {
+      if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if matches!(head.as_ref(), "include-text" | "include-bytes")) {
+        return true;
+      }
+      items.iter().any(cirru_contains_include_form)
+    }
+  }
+}
+
+fn snapshot_contains_include_form(snapshot: &snapshot::Snapshot) -> bool {
+  snapshot
+    .files
+    .values()
+    .any(|file| file.defs.values().any(|entry| cirru_contains_include_form(&entry.code)))
 }
 
 pub fn collect_check_types(

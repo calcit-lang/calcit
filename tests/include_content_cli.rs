@@ -225,3 +225,51 @@ fn include_rejects_dynamic_path_missing_file_and_traversal_in_cli() {
     "expected E_INCLUDE_PATH_INVALID, got:\n{trav_err}"
   );
 }
+
+#[test]
+fn incremental_check_only_invalidates_when_included_file_is_removed() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let project_dir = root.path().join("subproject");
+  let snapshot = write_include_project(&project_dir, ".len $ include-text |assets/greeting.txt", None);
+  let snapshot_str = snapshot.to_str().expect("utf-8 snapshot path");
+
+  // Run from parent directory to verify include base dir is always resolved from snapshot path.
+  let first = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(root.path())
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", snapshot_str, "--check-only", "--incremental"])
+    .output()
+    .expect("run first incremental check");
+  assert!(
+    first.status.success(),
+    "first incremental check should succeed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&first.stdout),
+    String::from_utf8_lossy(&first.stderr),
+  );
+
+  // Delete the included asset; the second incremental check MUST fail with E_INCLUDE_FILE_READ, not hit a warm cache.
+  fs::remove_file(project_dir.join("assets/greeting.txt")).expect("remove included asset");
+  let second = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(root.path())
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none", snapshot_str, "--check-only", "--incremental"])
+    .output()
+    .expect("run second incremental check");
+  assert!(
+    !second.status.success(),
+    "second incremental check must fail after deleting included asset"
+  );
+  let combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&second.stdout),
+    String::from_utf8_lossy(&second.stderr)
+  );
+  assert!(
+    combined.contains("E_INCLUDE_FILE_READ"),
+    "expected E_INCLUDE_FILE_READ after deleting included asset, got:\n{combined}"
+  );
+}
