@@ -112,8 +112,11 @@ fn assert_migration_fixture_contract_diagnostics(report: &serde_json::Value, mig
   // The removed API receives a declared Enum, so its migration is proven;
   // only the unrelated contradicted field contracts remain for review.
   let mut expected = vec![
+    ("E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/dynamic-struct-field"),
     ("E_CALL_ARGUMENT_MISMATCH", "fix-command.main/option-struct-field"),
+    ("E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/runtime-struct-field"),
     ("E_CALL_ARGUMENT_MISMATCH", "fix-command.main/union-struct-field"),
+    ("E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/unknown-struct-field"),
   ];
   if !migrated {
     expected.push(("E_FN_RETURN_UNPROVEN", "fix-command.main/fixable"));

@@ -5212,10 +5212,10 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ("assoc ({} (:a 1)) |bad 2", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc ({} (:a 1)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc (Point :x 1 :label |a) 0 2", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update (Point :x 1 :label |a) 0 (fn (x) x)", "E_ERASED_GENERIC_RELATION"),
-    ("update (Point :x 1 :label |a) |x (fn (x) x)", "E_ERASED_GENERIC_RELATION"),
+    ("update (Point :x 1 :label |a) 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) |x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("update (Point :x 1 :label |a) :x (fn (x) |bad)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update (Box :item 1) :bad (fn (x) x)", "E_ERASED_GENERIC_RELATION"),
+    ("update (Box :item 1) :bad (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc ([] 5 9) :bad", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc ({} (:a 1) (:b 2)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
   ] {

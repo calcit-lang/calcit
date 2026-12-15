@@ -110,7 +110,12 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
         |lookup-entry $ %{} :CodeEntry (:doc "|Typed lookup with Map and List cases") (:examples $ [])
           :code $ quote
             defn lookup-entry (c k)
-              get c k
+              cond
+                  map? c
+                  &map:get c k
+                (list? c)
+                  if (number? k) (nth c k) None
+                true None
           :schema $ quote $ Fn Dynamic Dynamic (-> (Option Dynamic)) (:open :reflect)
             :cases
               Fn (Map K V) K (-> (Option V)) (:generics K V)
@@ -192,7 +197,12 @@ fn user_cases_schema_rejects_mismatched_case_args_and_falls_back_on_dynamic() {
         |lookup-entry $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn lookup-entry (c k)
-              get c k
+              cond
+                  map? c
+                  &map:get c k
+                (list? c)
+                  if (number? k) (nth c k) None
+                true None
           :schema $ quote $ Fn Dynamic Dynamic (-> (Option Dynamic)) (:open :reflect)
             :cases
               Fn (Map K V) K (-> (Option V)) (:generics K V)

@@ -649,12 +649,19 @@ pub(super) fn find_unproven_generic_argument(
       && (audit
         || matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic))
         || !generics.is_empty() && matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::UnknownCallable))))
-    .then(|| UnprovenGenericArgument {
-      index,
-      expected: expected.clone(),
-      actual: Some(actual),
-      generics,
-      contradictory: proof.is_mismatch(),
+    .then(|| {
+      let display_expected = if expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _))) {
+        call_proof.result(expected).unwrap_or_else(|| expected.clone())
+      } else {
+        expected.clone()
+      };
+      UnprovenGenericArgument {
+        index,
+        expected: display_expected,
+        actual: Some(actual),
+        generics,
+        contradictory: proof.is_mismatch(),
+      }
     })
   };
 

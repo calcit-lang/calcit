@@ -1312,6 +1312,32 @@ fn schema_synthesis_preserves_precise_ref_shape_and_partial_holes() {
     serde_json::json!(["::", "'Ref", "'Number"])
   );
 
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "fix-command.main/option-struct-slot",
+        "--code",
+        "quote $ defn option-struct-slot (person) (get person 0)",
+      ],
+    ),
+    "create option-struct-slot fixture",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "schema",
+        "fix-command.main/option-struct-slot",
+        "--code",
+        "quote $ Fn (calcit.core/Option fix-command.main/FixPerson) (-> Dynamic)",
+      ],
+    ),
+    "set option-struct-slot schema",
+  );
   let before = fs::read(&snapshot).expect("fixture bytes should read");
   let partial = run_fix(
     &snapshot,
@@ -1321,7 +1347,7 @@ fn schema_synthesis_preserves_precise_ref_shape_and_partial_holes() {
       "--ns",
       "fix-command.main",
       "--def",
-      "option-struct-field",
+      "option-struct-slot",
       "--apply",
       "--allow-no-vcs",
       "--format",
