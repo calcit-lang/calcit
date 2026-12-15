@@ -684,6 +684,14 @@ pub fn handle_syntax(
     AssertTraits => syntax::assert_traits(nodes, scope, file_ns, call_stack),
     DynBox => syntax::dyn_box(nodes, scope, file_ns, call_stack),
     Match => syntax::syntax_match(nodes, scope, file_ns, call_stack),
+    IncludeText => CalcitErr::err_str(
+      CalcitErrKind::Syntax,
+      "`include-text` is a compile-time special form and must be expanded during preprocessing",
+    ),
+    IncludeBytes => CalcitErr::err_str(
+      CalcitErrKind::Syntax,
+      "`include-bytes` is a compile-time special form and must be expanded during preprocessing",
+    ),
   }
 }
 

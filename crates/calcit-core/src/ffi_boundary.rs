@@ -115,7 +115,9 @@ impl CalcitSyntax {
       | Self::AnyDowncast
       | Self::AssertTraits
       | Self::DynBox
-      | Self::Match => None,
+      | Self::Match
+      | Self::IncludeText
+      | Self::IncludeBytes => None,
     }
   }
 

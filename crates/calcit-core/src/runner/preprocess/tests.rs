@@ -12399,3 +12399,130 @@ fn trait_associated_types_negative_compile_errors() {
     "expected E_FN_ARG_TYPE_MISMATCH for projected T::Key mismatch, got: {arg_warnings:?}"
   );
 }
+
+#[test]
+fn preprocess_include_text_and_bytes_resolve_and_track_files() {
+  let _guard = program::lock_program_test_state();
+  let dir = tempfile::tempdir().expect("create temp project dir");
+  let assets_dir = dir.path().join("assets");
+  std::fs::create_dir_all(&assets_dir).expect("create assets dir");
+  let text_file = assets_dir.join("greeting.txt");
+  let bin_file = assets_dir.join("magic.bin");
+  std::fs::write(&text_file, "hello compile-time\n你好").expect("write text asset");
+  std::fs::write(&bin_file, [0x00u8, 0xFF, 0x2A, 0x80]).expect("write binary asset");
+
+  program::configure_include_base_dir(Some(dir.path().to_path_buf()));
+  program::clear_included_files();
+
+  let scope_defs = HashSet::new();
+  let mut scope_types = ScopeTypes::new();
+  let warnings = RefCell::new(vec![]);
+  let call_stack = CallStackList::default();
+
+  let text_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str("assets/greeting.txt"),
+  ]);
+  let expanded_text = preprocess_expr(&text_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect("include-text should expand to static string");
+  assert_eq!(expanded_text, Calcit::new_str("hello compile-time\n你好"));
+
+  let bytes_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeBytes, Arc::from("app.main")),
+    Calcit::new_str("./assets/magic.bin"),
+  ]);
+  let expanded_bytes = preprocess_expr(&bytes_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect("include-bytes should expand to static buffer");
+  assert_eq!(expanded_bytes, Calcit::Buffer(Arc::from([0x00u8, 0xFF, 0x2A, 0x80].as_slice())));
+
+  let tracked = program::included_files();
+  let canonical_text = std::fs::canonicalize(&text_file).expect("canonicalize text file");
+  let canonical_bin = std::fs::canonicalize(&bin_file).expect("canonicalize bin file");
+  assert!(tracked.contains(&canonical_text), "expected tracked text file, got {tracked:?}");
+  assert!(tracked.contains(&canonical_bin), "expected tracked bin file, got {tracked:?}");
+  assert!(warnings.borrow().is_empty(), "unexpected warnings: {:?}", warnings.borrow());
+}
+
+#[test]
+fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
+  let _guard = program::lock_program_test_state();
+  let outer = tempfile::tempdir().expect("create outer temp dir");
+  let project_dir = outer.path().join("project");
+  std::fs::create_dir_all(&project_dir).expect("create project dir");
+  let outside_file = outer.path().join("secret.txt");
+  std::fs::write(&outside_file, "top-secret").expect("write outside secret");
+  let bad_utf8 = project_dir.join("raw.bin");
+  std::fs::write(&bad_utf8, [0xFFu8, 0xFE, 0xFD]).expect("write non-utf8 binary");
+
+  program::configure_include_base_dir(Some(project_dir.clone()));
+
+  let scope_defs = HashSet::new();
+  let mut scope_types = ScopeTypes::new();
+  let warnings = RefCell::new(vec![]);
+  let call_stack = CallStackList::default();
+
+  // 1. Dynamic path expression rejected
+  let dynamic_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    test_symbol("path-var"),
+  ]);
+  let err = preprocess_expr(&dynamic_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("dynamic path must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+
+  // 2. Wrong arity rejected
+  let arity_expr = Calcit::from(vec![Calcit::Syntax(CalcitSyntax::IncludeBytes, Arc::from("app.main"))]);
+  let err = preprocess_expr(&arity_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("zero-arg include-bytes must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+
+  // 3. Path traversal escaping project root rejected
+  let traversal_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str("../secret.txt"),
+  ]);
+  let err = preprocess_expr(&traversal_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("parent traversal must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+
+  // 4. Absolute path rejected
+  let abs_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str(outside_file.to_str().expect("utf-8 temp path")),
+  ]);
+  let err =
+    preprocess_expr(&abs_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack).expect_err("absolute path must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+
+  // 5. Symlink escaping project root rejected
+  #[cfg(unix)]
+  {
+    let symlink_path = project_dir.join("escape-link.txt");
+    std::os::unix::fs::symlink(&outside_file, &symlink_path).expect("create escape symlink");
+    let symlink_expr = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+      Calcit::new_str("escape-link.txt"),
+    ]);
+    let err = preprocess_expr(&symlink_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+      .expect_err("escaping symlink must fail");
+    assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+  }
+
+  // 6. Missing file rejected
+  let missing_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str("assets/does-not-exist.txt"),
+  ]);
+  let err = preprocess_expr(&missing_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("missing file must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_FILE_READ"));
+
+  // 7. Invalid UTF-8 rejected for include-text (but allowed for include-bytes)
+  let bad_utf8_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str("raw.bin"),
+  ]);
+  let err = preprocess_expr(&bad_utf8_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("invalid utf-8 must fail include-text");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_FILE_READ"));
+}

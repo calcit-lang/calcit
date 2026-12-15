@@ -612,6 +612,174 @@ pub fn preprocess_quote(
   Ok(Calcit::List(Arc::new(xs.into())))
 }
 
+/// Lexically validate a relative path for `include-text` / `include-bytes`,
+/// rejecting empty paths, NUL bytes, absolute/rooted paths, and `..` traversal
+/// that would escape the project root before touching the filesystem.
+fn validate_include_relative_path(raw: &str) -> Result<(), String> {
+  use std::path::{Component, Path};
+
+  if raw.is_empty() {
+    return Err("path cannot be empty".to_owned());
+  }
+  if raw.contains('\0') {
+    return Err("path cannot contain NUL bytes".to_owned());
+  }
+  let path = Path::new(raw);
+  if path.is_absolute() || raw.starts_with('/') || raw.starts_with('\\') {
+    return Err(format!(
+      "absolute path `{raw}` is forbidden; use a path relative to the project root"
+    ));
+  }
+  let mut depth: isize = 0;
+  for component in path.components() {
+    match component {
+      Component::Prefix(_) | Component::RootDir => {
+        return Err(format!(
+          "absolute path `{raw}` is forbidden; use a path relative to the project root"
+        ));
+      }
+      Component::CurDir => {}
+      Component::Normal(_) => {
+        depth += 1;
+      }
+      Component::ParentDir => {
+        depth -= 1;
+        if depth < 0 {
+          return Err(format!("path `{raw}` escapes the project root directory"));
+        }
+      }
+    }
+  }
+  if depth == 0 {
+    return Err(format!("path `{raw}` must name a file inside the project root"));
+  }
+  Ok(())
+}
+
+/// Preprocess `(include-text |relative/path)` or `(include-bytes |relative/path)`
+/// into a static `Calcit::Str` or `Calcit::Buffer` literal at compile time.
+pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &PreprocessContext) -> Result<Calcit, CalcitErr> {
+  let form_name = head.as_ref();
+  let error_location = ctx.call_location.clone().or_else(|| args.first().and_then(Calcit::get_location));
+
+  if args.len() != 1 {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!(
+        "`{form_name}` expects exactly 1 static string literal path argument, got {}",
+        args.len()
+      ),
+      "E_INCLUDE_PATH_INVALID",
+      ctx.call_stack,
+      error_location,
+    ));
+  }
+
+  let rel_path = match args.first() {
+    Some(Calcit::Str(s)) => s.as_ref(),
+    Some(other) => {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Syntax,
+        format!("`{form_name}` requires a static string literal path argument (dynamic expressions are not allowed), got `{other}`"),
+        "E_INCLUDE_PATH_INVALID",
+        ctx.call_stack,
+        other.get_location().or(error_location),
+      ));
+    }
+    None => unreachable!("checked args.len() == 1"),
+  };
+
+  if let Err(reason) = validate_include_relative_path(rel_path) {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!("`{form_name}` invalid path: {reason}"),
+      "E_INCLUDE_PATH_INVALID",
+      ctx.call_stack,
+      error_location,
+    ));
+  }
+
+  let base_dir = match program::active_include_base_dir() {
+    Some(dir) => dir,
+    None => std::env::current_dir().map_err(|err| {
+      CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Syntax,
+        format!("`{form_name}` failed to determine project root directory: {err}"),
+        "E_INCLUDE_FILE_READ",
+        ctx.call_stack,
+        error_location.clone(),
+      )
+    })?,
+  };
+
+  let canonical_base = std::fs::canonicalize(&base_dir).map_err(|err| {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!(
+        "`{form_name}` failed to resolve project root directory `{}`: {err}",
+        base_dir.display()
+      ),
+      "E_INCLUDE_FILE_READ",
+      ctx.call_stack,
+      error_location.clone(),
+    )
+  })?;
+
+  let candidate = canonical_base.join(rel_path);
+  let canonical_target = std::fs::canonicalize(&candidate).map_err(|err| {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!("`{form_name}` failed to locate `{rel_path}` under `{}`: {err}", base_dir.display()),
+      "E_INCLUDE_FILE_READ",
+      ctx.call_stack,
+      error_location.clone(),
+    )
+  })?;
+
+  if !canonical_target.starts_with(&canonical_base) {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Syntax,
+      format!(
+        "`{form_name}` resolved path `{rel_path}` escapes the project root directory `{}`",
+        base_dir.display()
+      ),
+      "E_INCLUDE_PATH_INVALID",
+      ctx.call_stack,
+      error_location,
+    ));
+  }
+
+  program::record_included_file(canonical_target.clone());
+
+  match head {
+    CalcitSyntax::IncludeText => {
+      let text = std::fs::read_to_string(&canonical_target).map_err(|err| {
+        CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Syntax,
+          format!("`{form_name}` failed to read UTF-8 text file `{rel_path}`: {err}"),
+          "E_INCLUDE_FILE_READ",
+          ctx.call_stack,
+          error_location,
+        )
+      })?;
+      Ok(Calcit::Str(Arc::from(text)))
+    }
+    CalcitSyntax::IncludeBytes => {
+      let bytes = std::fs::read(&canonical_target).map_err(|err| {
+        CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Syntax,
+          format!("`{form_name}` failed to read binary file `{rel_path}`: {err}"),
+          "E_INCLUDE_FILE_READ",
+          ctx.call_stack,
+          error_location,
+        )
+      })?;
+      Ok(Calcit::Buffer(Arc::from(bytes)))
+    }
+    _ => unreachable!("preprocess_include_file only handles IncludeText and IncludeBytes"),
+  }
+}
+
 pub fn preprocess_defref(
   head: &CalcitSyntax,
   head_ns: &str,

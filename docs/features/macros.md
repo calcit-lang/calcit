@@ -21,6 +21,7 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 - **准引用模板**：`quasiquote`、`~expr`（单节点插值）、`~@xs`（列表展开插值）
 - **卫生临时变量**：`gensym |tmp`、`with-gensyms (a b) ...`
 - **早返回组合宏**：`let?`（`Result<T, E>`）、`let-some?`（`Option<T>`）
+- **编译期资源内嵌**：`include-text |assets/hello.txt`（静态 `String`）、`include-bytes |assets/data.bin`（静态 `Buffer`）
 - **展开调试**：`macroexpand`（单步展开）、`macroexpand-all`（完全展开）
 
 ## 1. 严格布尔条件与短路求值
@@ -105,7 +106,24 @@ Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任�
 - **编译期文件读取迁移提示（`W_MACRO_IMPURE_READ_FILE`）**：在 `defmacro` 执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes` 目前不会阻断编译，而是输出非阻断迁移提示 `W_MACRO_IMPURE_READ_FILE`，引导迁移至编译期静态资源加载（`include-text` / `include-bytes`）。
 - **宏展开来源诊断**：当用户宏展开后的 AST 在静态检查或预处理阶段产生类型错误或语法错误时，诊断消息会自动附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`，方便直接定位触发问题的宏与调用点。
 
-## 5. CLI 展开调试
+## 5. 编译期内容内嵌（`include-text` 与 `include-bytes`）
+
+`include-text` 与 `include-bytes` 是编译期受控特殊形式（类似 Rust 的 `include_str!` / `include_bytes!`），在预处理阶段将项目根目录下的相对路径文件直接展开为静态字面量：
+
+- `(include-text |relative/path.txt)`：按 UTF-8 读取文件并展开为静态 `String` 字面量；文件非有效 UTF-8 或无法读取时报 `E_INCLUDE_FILE_READ`。
+- `(include-bytes |relative/path.bin)`：按原始字节读取文件并展开为静态 `Buffer` 字面量；文件不存在或无法读取时报 `E_INCLUDE_FILE_READ`。
+- **路径契约**：路径参数接收相对项目根目录的静态字符串字面量，在预处理期完成路径校验与文件读取（非法路径报 `E_INCLUDE_PATH_INVALID`）。
+- **全后端零运行期 IO**：两者在预处理期即展开为普通 `String` / `Buffer` 字面量，生成结果可直接运行在 **Native (`TypedProgram`)**、**Typed Core JS** 与 **Perceus WASM/WASI** 上，无需运行期文件系统权限或宿主导入；同时编译器会记录所有被内嵌的文件路径，watch 模式修改内嵌文件时自动失效缓存并重新编译。
+
+```cirru.no-check
+defn load-embedded-assets ()
+  let
+      greeting $ include-text |assets/greeting.txt
+      magic $ include-bytes |assets/magic.bin
+    + (.len greeting) (&buffer:count magic)
+```
+
+## 6. CLI 展开调试
 
 排查嵌套宏展开链时，用 `macroexpand` 或 `macroexpand-all` 配合 `format-to-cirru` 查看最终 AST：
 

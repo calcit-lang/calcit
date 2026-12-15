@@ -207,6 +207,8 @@ fn code_to_calcit_in(
       "any:downcast" => Ok(Calcit::Syntax(CalcitSyntax::AnyDowncast, Arc::clone(ns))),
       "assert-traits" => Ok(Calcit::Syntax(CalcitSyntax::AssertTraits, Arc::clone(ns))),
       "dyn:box" => Ok(Calcit::Syntax(CalcitSyntax::DynBox, Arc::clone(ns))),
+      "include-text" => Ok(Calcit::Syntax(CalcitSyntax::IncludeText, Arc::clone(ns))),
+      "include-bytes" => Ok(Calcit::Syntax(CalcitSyntax::IncludeBytes, Arc::clone(ns))),
       "" => Err(String::from("Empty string is invalid")),
       // anonymous enum constructor syntax
       "::" => Ok(Calcit::Proc(CalcitProc::NativeEnum)),

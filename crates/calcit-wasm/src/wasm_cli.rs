@@ -750,6 +750,7 @@ where
   drop(runner::preprocess::take_advisories());
   after_advisories_reset(&snapshot, &project_namespaces)?;
 
+  program::configure_include_base_dir(Some(base_dir.to_path_buf()));
   {
     let mut prgm = program::PROGRAM_CODE_DATA.write().expect("open program data");
     *prgm = program::extract_program_data(&snapshot)?;
