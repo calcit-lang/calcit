@@ -9,6 +9,7 @@ mod effect_features;
 mod explicit_open;
 mod intrinsic_rules;
 mod js_ffi;
+mod macro_purity;
 mod object_safety;
 pub use object_safety::check_trait_object_safe;
 mod call_lowering;
@@ -2575,6 +2576,9 @@ fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_c
   for advisory in effect_features::check_definition(ns, def, resolved_code) {
     push_advisory(advisory);
   }
+  for advisory in macro_purity::collect_defmacro_read_file_advisories(ns, def, resolved_code) {
+    push_advisory(advisory);
+  }
   for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }
@@ -4923,17 +4927,26 @@ fn process_macro_source(
     }
     let _post_preprocess_timer =
       runner::macro_metrics::PhaseTimer::start(&macro_name, runner::macro_metrics::MacroMetricPhase::PostPreprocess);
-    let processed = phase.process(
-      &lowered,
-      PreprocessContext {
-        scope_defs: ctx.scope_defs,
-        scope_types: ctx.scope_types,
-        file_ns: ctx.file_ns,
-        check_warnings: ctx.check_warnings,
-        call_stack: &next_stack,
-        call_location: ctx.call_location.clone(),
-      },
-    )?;
+    let processed = phase
+      .process(
+        &lowered,
+        PreprocessContext {
+          scope_defs: ctx.scope_defs,
+          scope_types: ctx.scope_types,
+          file_ns: ctx.file_ns,
+          check_warnings: ctx.check_warnings,
+          call_stack: &next_stack,
+          call_location: ctx.call_location.clone(),
+        },
+      )
+      .map_err(|mut error| {
+        if error.location.is_none()
+          && let Some(site) = ctx.call_location.clone().or_else(|| derive_list_call_expr_location(source))
+        {
+          error.location = Some(Arc::new(site));
+        }
+        error
+      })?;
     if matches!(phase, MacroSourcePhase::Check) {
       validate_macro_expansion_result(
         info.name.as_ref(),
@@ -5061,7 +5074,14 @@ fn process_macro_source(
   } else {
     None
   };
-  let processed = phase.process(
+  let is_user_macro = !calcit::is_bundled_core_ns(info.def_ns.as_ref());
+  let macro_call_site = ctx
+    .call_location
+    .clone()
+    .or_else(|| derive_list_call_expr_location(source))
+    .or_else(|| preferred_source_call_location(None, ctx.call_stack));
+  let warnings_start = ctx.check_warnings.borrow().len();
+  let processed_result = phase.process(
     &expansion.code,
     PreprocessContext {
       scope_defs: ctx.scope_defs,
@@ -5071,7 +5091,19 @@ fn process_macro_source(
       call_stack: &next_stack,
       call_location: ctx.call_location.clone(),
     },
-  )?;
+  );
+  if matches!(phase, MacroSourcePhase::Check) && is_user_macro {
+    for warning in ctx.check_warnings.borrow_mut().iter_mut().skip(warnings_start) {
+      attach_macro_provenance_to_warning(warning, &macro_name, macro_call_site.as_ref());
+    }
+  }
+  let processed = match processed_result {
+    Ok(processed) => processed,
+    Err(mut error) => {
+      attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), is_user_macro);
+      return Err(error);
+    }
+  };
   if let Some(before_type) = macro_expansion_before_type {
     post_lowering::record_rewrite_with_expected_type(
       post_lowering::RewriteOrigin::MacroExpansion,
@@ -5097,6 +5129,34 @@ fn process_macro_source(
     runner::macro_cache::store(token, &expansion.code, &expansion.recur_inputs, gensym_end);
   }
   Ok(processed)
+}
+
+fn format_macro_provenance_note(macro_name: &str, call_site: Option<&NodeLocation>) -> String {
+  match call_site {
+    Some(location) => format!(" (expanded from macro `{macro_name}` at {location})"),
+    None => format!(" (expanded from macro `{macro_name}`)"),
+  }
+}
+
+fn attach_macro_provenance_to_warning(warning: &mut LocatedWarning, macro_name: &str, call_site: Option<&NodeLocation>) {
+  let marker = format!("expanded from macro `{macro_name}`");
+  if !warning.message().contains(&marker) {
+    warning.append_message(&format_macro_provenance_note(macro_name, call_site));
+  }
+}
+
+fn attach_macro_provenance_to_error(error: &mut CalcitErr, macro_name: &str, call_site: Option<&NodeLocation>, is_user_macro: bool) {
+  if error.location.is_none()
+    && let Some(location) = call_site
+  {
+    error.location = Some(Arc::new(location.clone()));
+  }
+  if is_user_macro {
+    let marker = format!("expanded from macro `{macro_name}`");
+    if !error.msg.contains(&marker) {
+      error.msg.push_str(&format_macro_provenance_note(macro_name, call_site));
+    }
+  }
 }
 
 #[cfg(test)]

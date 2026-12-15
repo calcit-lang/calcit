@@ -2349,6 +2349,15 @@ pub fn preprocess_defn(
           })
           .unwrap_or_else(|| return_type_hint.clone())
       };
+      if matches!(head, CalcitSyntax::Defmacro) {
+        super::macro_purity::check_defmacro_body(
+          ctx.file_ns,
+          def_name.as_ref(),
+          &processed_body,
+          ctx.call_stack,
+          &definition_location,
+        )?;
+      }
       if !matches!(head, CalcitSyntax::DefWasmImport) {
         if let Some(returned_expr) = processed_body.last() {
           reject_strict_bare_enum_constructor_value(

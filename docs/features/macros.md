@@ -96,7 +96,16 @@ let
     pick-pair $ {} (:a 3) (:b 4)
 ```
 
-## 4. CLI 展开调试
+## 4. 宏纯净边界与展开来源诊断
+
+Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任意宿主脚本入口：
+
+- **禁止编译期副作用（`E_MACRO_IMPURE_EFFECT`）**：在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用宿主写入、环境/时钟/随机源、标准输入、进程退出、全局可变状态修改或 JS/Native FFI（`write-file`、`fs-path:write-text!`、`fs-path:write-bytes!`、`quit!`、`get-env`、`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`、`read-stdin-text`、`reset!`、`swap!`、`defref` 等）会在预处理期直接报 `E_MACRO_IMPURE_EFFECT`。
+- **区分运行期模板与编译期求值**：`quote` 与 `quasiquote` 中的模板代码用于生成运行期 AST，允许包含 `write-file` 等运行期调用；但 `quasiquote` 内部的 `~` / `~@` 反引用表达式会在宏展开期求值，仍受纯度检查约束。
+- **编译期文件读取迁移提示（`W_MACRO_IMPURE_READ_FILE`）**：在 `defmacro` 执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes` 目前不会阻断编译，而是输出非阻断迁移提示 `W_MACRO_IMPURE_READ_FILE`，引导迁移至编译期静态资源加载（`include-text` / `include-bytes`）。
+- **宏展开来源诊断**：当用户宏展开后的 AST 在静态检查或预处理阶段产生类型错误或语法错误时，诊断消息会自动附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`，方便直接定位触发问题的宏与调用点。
+
+## 5. CLI 展开调试
 
 排查嵌套宏展开链时，用 `macroexpand` 或 `macroexpand-all` 配合 `format-to-cirru` 查看最终 AST：
 
@@ -106,5 +115,5 @@ calcit eval 'println $ format-to-cirru $ macroexpand-all $ quote $ let ((a 1) (b
 
 ## 限制
 
-- 宏仅在编译预处理期运行，不应包含文件写入或网络请求等宿主副作用。
+- 宏仅在编译预处理期作为确定性 AST 改写器运行，不允许在宏执行体中进行文件写入、环境/时钟读取、全局状态变更或宿主 FFI 调用。
 - 仅用于包装固定值转换的简单逻辑请优先编写带类型签名的 `defn`，保留更直接的调用栈与错误信息。
