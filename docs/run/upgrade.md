@@ -53,6 +53,12 @@ related:
     - 已知 `defstruct` 上的 `%{} Struct (:field value)` 可运行 `calcit fix --rule named-struct-constructor-v1 --apply` 或改写为 `Struct :field value`；
     - 动态原型 `%{} proto (...)`、`%{} _` 与 `?{}` 改用顶层 `defstruct` 直接构造器或 `Map`。
 
+- **收紧 `defmacro` 编译期纯度边界与宏展开来源诊断（`E_MACRO_IMPURE_EFFECT` / `W_MACRO_IMPURE_READ_FILE`）**：
+  - 在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用宿主写入、环境/时钟/随机源、标准输入、进程退出、全局可变状态修改或 JS/Native FFI（`write-file`、`fs-path:write-text!`、`fs-path:write-bytes!`、`quit!`、`get-env`、`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`、`read-stdin-text`、`reset!`、`swap!`、`defref` 等，含 `quasiquote` 内 `~` / `~@` 反引用表达式）现在会在预处理期直接报 `E_MACRO_IMPURE_EFFECT`；`quote` / `quasiquote` 生成的运行期模板代码不受影响。
+  - 在 `defmacro` 编译期执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes` 会输出非阻断迁移提示 `W_MACRO_IMPURE_READ_FILE`，引导改用编译期 `include-text` / `include-bytes`。
+  - 用户宏展开后的代码在类型检查或预处理阶段报错时，诊断会自动附带 `expanded from macro \`<ns>/<macro>\` at <call-site>` 来源信息。
+  - **迁移方式**：将宏体中的副作用操作移入 `quasiquote` 生成的运行期代码，并将宏体内的静态文件读取迁移至 `include-text` / `include-bytes`。
+
 ### 弃用提示（计划 0.65.0 移除）
 
 - **弃用动态深路径门面 `assoc-in`、`update-in`、`get-in`、`dissoc-in` 与 `pairs-map`**（非阻断提示 `W_DEPRECATED_CORE_CALL`，同步标记 `:deprecated`，计划 `0.65.0` 移除）：
