@@ -195,6 +195,7 @@ impl CalcitTypeAnnotation {
     "ContainsIndex",
     "Sequence",
     "Lookup",
+    "Updatable",
   ];
 
   /// Shared builtin core trait names for heterogeneous tuples (used by both
@@ -215,6 +216,7 @@ impl CalcitTypeAnnotation {
     "Iterable",
     "Filterable",
     "Searchable",
+    "Updatable",
   ];
 
   /// Builtin core trait names for a tuple, widening to sequence/mapping traits
@@ -275,6 +277,7 @@ impl CalcitTypeAnnotation {
         "Iterable",
         "Filterable",
         "Searchable",
+        "Updatable",
       ],
       "&core-map-impls" => &[
         "Debug",
@@ -288,6 +291,7 @@ impl CalcitTypeAnnotation {
         "Iterable",
         "Filterable",
         "Searchable",
+        "Updatable",
       ],
       "&core-set-impls" => &[
         "Debug",
@@ -575,6 +579,13 @@ impl CalcitTypeAnnotation {
     if matches!(expected, Self::Never) {
       return false;
     }
+    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+      let actual_proj = self.substitute_type_vars(bindings);
+      let expected_proj = expected.substitute_type_vars(bindings);
+      if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
+        return actual_proj.compatible_with_bindings(expected_proj.as_ref(), bindings);
+      }
+    }
     if let Some(proof) = self.union_relation(expected, bindings, PlainRelationMode::Compatibility) {
       return !proof.is_mismatch();
     }
@@ -649,6 +660,13 @@ impl CalcitTypeAnnotation {
   }
 
   pub(super) fn compatible_one_with_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> bool {
+    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+      let actual_proj = self.substitute_type_vars(bindings);
+      let expected_proj = expected.substitute_type_vars(bindings);
+      if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
+        return actual_proj.compatible_one_with_bindings(expected_proj.as_ref(), bindings);
+      }
+    }
     if let Some(proof) = self.union_relation(expected, bindings, PlainRelationMode::Compatibility) {
       return !proof.is_mismatch();
     }
@@ -1209,6 +1227,13 @@ impl CalcitTypeAnnotation {
         bindings.insert(var.clone(), Arc::new(Self::Never));
       }
       return Proven;
+    }
+    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+      let actual_proj = self.substitute_type_vars(bindings);
+      let expected_proj = expected.substitute_type_vars(bindings);
+      if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
+        return actual_proj.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars);
+      }
     }
     if let Some(proof) = self.union_relation(expected, bindings, PlainRelationMode::Proof) {
       return proof;

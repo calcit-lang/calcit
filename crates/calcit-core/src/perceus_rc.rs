@@ -5754,7 +5754,7 @@ mod tests {
     %{} 'FileEntry
       :defs $ {}
         'NumTrait $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait NumTrait (.inc AnyFn) (.show AnyFn)
+          :code $ quote $ deftrait NumTrait (.inc (Fn Self (-> Self))) (.show AnyFn)
           :examples $ []
           :schema $ quote Trait
         'NumBox $ %{} 'CodeEntry (:doc |)

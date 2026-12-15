@@ -130,6 +130,24 @@ fn is_core_tuple_nth_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &S
     })
 }
 
+fn is_direct_plain_struct_update_args(args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+  args
+    .first()
+    .and_then(|arg| resolve_type_value(arg, scope_types))
+    .map(super::checked_call_contract::resolve_bound_type_slot_chain)
+    .is_some_and(|ty| {
+      is_direct_struct_receiver(ty.as_ref())
+        && !ty.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
+    })
+    && resolve_checked_call_contract(calcit::CORE_NS, "update", args, scope_types).is_some()
+}
+
+fn is_core_direct_struct_update_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+  fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && fn_info.name.as_ref() == "update"
+    && is_direct_plain_struct_update_args(args, scope_types)
+}
+
 pub(super) fn check_fn_where_bounds(
   head_form: &Calcit,
   fn_info: &CalcitFn,
@@ -141,7 +159,9 @@ pub(super) fn check_fn_where_bounds(
 ) {
   // Tuple `nth` is a special indexed-slot form lowered directly to `&list:nth`
   // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
-  if is_core_tuple_nth_call(fn_info, args, scope_types) {
+  // Direct plain-Struct `update` is checked via its field-dependent contract in
+  // `checked_call_contract.rs` rather than a generic `Updatable` impl.
+  if is_core_tuple_nth_call(fn_info, args, scope_types) || is_core_direct_struct_update_call(fn_info, args, scope_types) {
     return;
   }
   let declared = program::lookup_def_schema(&fn_info.def_ns, &fn_info.name);
@@ -313,6 +333,16 @@ fn check_generic_trait_bounds_with_proof_and_declared(
         matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
       })
   {
+    return;
+  }
+  // Direct plain-Struct `update` is checked via its field-dependent contract in
+  // `checked_call_contract.rs` rather than a generic `Updatable` impl.
+  let is_core_update_head = match ctx.head_form {
+    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "update",
+    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "update",
+    _ => false,
+  };
+  if is_core_update_head && is_direct_plain_struct_update_args(ctx.args, ctx.scope_types) {
     return;
   }
   let has_variadic = ctx
@@ -837,19 +867,15 @@ fn specialize_update_expected_types(
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
   let receiver = args.first()?;
   let mut specialized = expected_types.to_vec();
-  if matches!(receiver_type, CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::Enum(_, _))
-    || receiver_type.resolve_to_enum().is_some()
-  {
-    specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
-    return Some(specialized);
-  }
   let is_any_struct = receiver_type.open_family_name() == Some("AnyStruct");
-  if !is_direct_struct_receiver(receiver_type) && !is_any_struct {
+  let is_plain_struct = is_direct_struct_receiver(receiver_type)
+    && !receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"));
+  if !is_plain_struct && !is_any_struct {
     return None;
   }
-  // `calcit.core/update` requires a Tag field key on Struct receivers via `decode-map-as`.
+  // `calcit.core/update` requires a Tag field key on plain Struct receivers via `decode-map-as`.
   specialized[1] = Arc::new(CalcitTypeAnnotation::Tag);
-  if is_direct_struct_receiver(receiver_type)
+  if is_plain_struct
     && let Some(field_name) = match args.get(1) {
       Some(Calcit::Tag(tag)) => Some(tag.ref_str()),
       Some(Calcit::Str(text)) => Some(text.as_ref()),
@@ -961,7 +987,10 @@ where
     .map(|arg| resolve_type_value(arg, ctx.scope_types))
     .collect::<Vec<_>>();
   let actual_context = actual_types.iter().flatten().cloned().collect::<Vec<_>>();
-  let mut proof = ctx.scope_types.call_type_proof(ctx.generics, ctx.expected_types, &actual_context);
+  let mut proof = ctx
+    .scope_types
+    .call_type_proof(ctx.generics, ctx.expected_types, &actual_context)
+    .with_where_bounds(ctx.where_bounds);
   if !ctx.generics.is_empty() {
     super::type_inference::prepare_generic_call_inputs(
       &mut proof,
@@ -1014,7 +1043,7 @@ where
     // Handle variadic argument type
     if let CalcitTypeAnnotation::Variadic(inner_type) = expected_type.as_ref() {
       for (rest_idx, rest_arg) in ctx.args.iter().skip(idx).enumerate() {
-        let expected_rest_type = inner_type.substitute_type_vars(&bindings);
+        let expected_rest_type = inner_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         if let Some(actual_type) = actual_types.get(idx + rest_idx).and_then(Option::as_ref) {
           let mut candidate = bindings.clone();
           // Keep the generic until matching so closed bottom bindings can refine.
@@ -1028,7 +1057,7 @@ where
             if compatible {
               bindings = candidate;
             }
-            let bound_rest_type = inner_type.substitute_type_vars(&bindings);
+            let bound_rest_type = inner_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
             if has_known_member_mismatch(rest_arg, &bound_rest_type, ctx.scope_types) {
               has_arg_mismatch = true;
               ctx.emit_warning(idx + rest_idx + 1, bound_rest_type.as_ref(), actual_type.as_ref(), &make_warning);
@@ -1091,9 +1120,16 @@ where
         !input_proof.is_mismatch()
       } else if expected_type.contains_type_var() || actual_type.contains_type_var() {
         let mut candidate = bindings.clone();
+        let expected_for_compat = if !ctx.where_bounds.is_empty()
+          && expected_type.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _)))
+        {
+          expected_type.substitute_type_vars_with_where_bounds(&candidate, ctx.where_bounds)
+        } else {
+          expected_type.clone()
+        };
         let matches = actual_type
           .as_ref()
-          .compatible_with_bindings(expected_type.as_ref(), &mut candidate);
+          .compatible_with_bindings(expected_for_compat.as_ref(), &mut candidate);
         if matches {
           bindings = candidate;
         }
@@ -1109,10 +1145,10 @@ where
           && expression_is_proven_for(arg, expected_type, ctx.scope_types, false))
       {
         has_arg_mismatch = true;
-        let diagnostic_expected = expected_type.substitute_type_vars(&bindings);
+        let diagnostic_expected = expected_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         ctx.emit_warning(idx + 1, diagnostic_expected.as_ref(), actual_type.as_ref(), &make_warning);
       } else {
-        let bound_expected = expected_type.substitute_type_vars(&bindings);
+        let bound_expected = expected_type.substitute_type_vars_with_where_bounds(&bindings, ctx.where_bounds);
         if has_known_member_mismatch(arg, &bound_expected, ctx.scope_types) {
           has_arg_mismatch = true;
           ctx.emit_warning(idx + 1, bound_expected.as_ref(), actual_type.as_ref(), &make_warning);
@@ -2247,6 +2283,7 @@ pub(crate) fn check_user_fn_arg_types(
       &fn_info.generics
     },
     where_bounds: if is_core_tuple_nth_call(fn_info, args, scope_types)
+      || is_core_direct_struct_update_call(fn_info, args, scope_types)
       || (effective_rest_type.is_none() && args.len() > effective_fixed_types.len())
     {
       &[]
@@ -3589,90 +3626,6 @@ mod tests {
     };
     assert!(matches!(callback.arg_types.as_slice(), [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::Bool)));
     assert!(matches!(callback.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-  }
-
-  #[test]
-  fn specialize_update_uses_collection_key_and_value_types() {
-    let generic = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let fn_info = CalcitFn {
-      name: Arc::from("update"),
-      def_ns: Arc::from(calcit::CORE_NS),
-      def_ref: None,
-      usage: Default::default(),
-      scope: Arc::new(Default::default()),
-      args: Arc::new(crate::calcit::CalcitFnArgs::Args(vec![0, 1, 2])),
-      call_shape: crate::calcit::CalcitFnCallShape::fixed(3),
-      body: vec![],
-      generics: Arc::new(vec![Arc::from("T")]),
-      where_bounds: Arc::new(vec![]),
-      return_type: crate::calcit::DYNAMIC_TYPE.clone(),
-      arg_types: vec![
-        crate::calcit::DYNAMIC_TYPE.clone(),
-        crate::calcit::DYNAMIC_TYPE.clone(),
-        Arc::new(CalcitTypeAnnotation::from_function_parts(vec![generic.clone()], generic)),
-      ],
-      rest_type: None,
-    };
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let string = Arc::new(CalcitTypeAnnotation::String);
-    let callback = make_local(
-      "identity",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], number.clone())),
-    );
-
-    let list_args = CalcitList::from(&[
-      make_local("items", Arc::new(CalcitTypeAnnotation::List(string.clone()))),
-      Calcit::Number(0.0),
-      callback.clone(),
-    ]);
-    let list_specialized = specialize_core_expected_types(&fn_info, &list_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("list update should specialize");
-    assert!(matches!(list_specialized[1].as_ref(), CalcitTypeAnnotation::Number));
-    let CalcitTypeAnnotation::Fn(list_callback) = list_specialized[2].as_ref() else {
-      panic!("list updater should be a function");
-    };
-    assert!(matches!(list_callback.arg_types.as_slice(), [arg] if arg == &string));
-    assert_eq!(list_callback.return_type, string);
-
-    let map_args = CalcitList::from(&[
-      make_local("counts", Arc::new(CalcitTypeAnnotation::Map(string.clone(), number.clone()))),
-      Calcit::Str(Arc::from("a")),
-      callback,
-    ]);
-    let map_specialized = specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("map update should specialize");
-    assert_eq!(map_specialized[1], string);
-    let CalcitTypeAnnotation::Fn(map_callback) = map_specialized[2].as_ref() else {
-      panic!("map updater should be a function");
-    };
-    assert!(matches!(map_callback.arg_types.as_slice(), [arg] if arg == &number));
-    assert_eq!(map_callback.return_type, number);
-  }
-
-  #[test]
-  fn specialize_get_uses_collection_key_type() {
-    let fn_info = make_core_fn(
-      "get",
-      vec![crate::calcit::DYNAMIC_TYPE.clone(), crate::calcit::DYNAMIC_TYPE.clone()],
-    );
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let string = Arc::new(CalcitTypeAnnotation::String);
-
-    let list_args = CalcitList::from(&[
-      make_local("items", Arc::new(CalcitTypeAnnotation::List(string.clone()))),
-      Calcit::Tag(EdnTag::new("bad")),
-    ]);
-    let list_specialized =
-      specialize_core_expected_types(&fn_info, &list_args, &ScopeTypes::new(), &fn_info.arg_types).expect("list get should specialize");
-    assert_eq!(list_specialized[1], number);
-
-    let map_args = CalcitList::from(&[
-      make_local("counts", Arc::new(CalcitTypeAnnotation::Map(string.clone(), number))),
-      Calcit::Number(0.0),
-    ]);
-    let map_specialized =
-      specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types).expect("map get should specialize");
-    assert_eq!(map_specialized[1], string);
   }
 
   #[test]

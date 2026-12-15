@@ -4602,9 +4602,6 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                   n-alias nth
                   g-alias get
                   tup $ assert-type ([] 7 |ok) (Tuple Number String)
-                  open-list $ assert-type ([] 4) Dynamic
-                  open-num $ assert-type 42 Dynamic
-                  open-struct $ assert-type (Item :value 99) Dynamic
                 assert-type (f-alias ([] 4)) (Option Number)
                 assert-type (g-alias ({} (:a 1)) :a) (Option Number)
                 assert-type (n-alias tup 0) Number
@@ -4633,11 +4630,6 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 assert= (Some 1) (get & $ [] ({} (:a 1)) :a)
                 assert= None (get & $ [] ({} (:a 1)) :missing)
                 assert= (Some 1) (g-alias & $ [] ({} (:a 1)) :a)
-                assert= (Some 4) (g-alias open-list 0)
-                assert= (Some 4) (get & $ [] open-list 0)
-                assert= (Some 99) (g-alias open-struct :value)
-                assert= (Some 99) (get & $ [] open-struct :value)
-                assert= true (try (do (g-alias open-num 0) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|expected a map")))
                 reset! *eval-count 0
                 assert= (Some 4) (f-alias (next-list!))
                 assert= 1 @*eval-count
@@ -5048,7 +5040,6 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                 assert= ({} (:c 3)) order-dissoc
                 assert= 10 @calls
                 assert= true $ try (do (assoc dyn-num :x 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|assoc expected a List, Map, Struct or Enum"))
-                assert= true $ try (do (update dyn-num :x (fn (x) x)) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|Cannot update key on item"))
                 assert= true $ try (do (dissoc dyn-num :x) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc expected a List or Map"))
                 assert= true $ try (do (dissoc dyn-map) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a map expected at least one key"))
                 assert= true $ try (do (dissoc dyn-list 0 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
@@ -5172,10 +5163,10 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ("dissoc ([] 5 9) & ([] 0 1)", "E_FN_ARITY"),
     ("dissoc ({} (:a 1)) & ([])", "E_FN_ARITY"),
     ("assoc & ([] 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update & ([] 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update & ([] 42 :x (fn (x) x))", "E_ERASED_GENERIC_RELATION"),
     ("dissoc & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((f assoc)) (f 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("let ((f update)) (f 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f update)) (f 42 :x (fn (x) x))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("let ((f dissoc)) (f 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((f dissoc)) (f ([] 5 9) 0 1)", "E_FN_ARITY"),
     ("let ((f dissoc)) (f ({} (:a 1)))", "E_FN_ARITY"),
@@ -5187,13 +5178,13 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     (".dissoc ([] 5 9) 0 1", "E_PROC_ARITY"),
     (".dissoc ({} (:a 1))", "E_PROC_ARITY"),
     ("assoc |abc 0 |z", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update |abc 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update |abc 0 (fn (x) x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("dissoc |abc 0", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc (#{} 1) 1 2", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update (#{} 1) 1 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (#{} 1) 1 (fn (x) x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("dissoc (#{} 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc &unit :x 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("update &unit :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update &unit :x (fn (x) x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("dissoc &unit :x", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc (any:box 1) :x 2", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc (Box :item 1) 0", "E_FN_ARG_TYPE_MISMATCH"),
@@ -5204,14 +5195,17 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ),
     (
       "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (update t 0 (fn (x) x))",
-      "E_FN_ARG_TYPE_MISMATCH",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
       "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (dissoc t 0)",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("let ((b (dyn:box ([] 1) Debug))) (assoc b 0 2)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("let ((b (dyn:box ([] 1) Debug))) (update b 0 (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "let ((b (dyn:box ([] 1) Debug))) (update b 0 (fn (x) x))",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
     ("let ((b (dyn:box ([] 1) Debug))) (dissoc b 0)", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc ([] 1 2) :bad 3", "E_FN_ARG_TYPE_MISMATCH"),
     ("assoc ([] 1 2) 0 :bad", "E_FN_ARG_TYPE_MISMATCH"),

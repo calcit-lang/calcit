@@ -2406,12 +2406,25 @@ pub fn trait_call(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, C
     }
     return invoke_dyn_trait_callable(dyn_trait, &method_name, &xs[3..], call_stack);
   }
-  let impls = collect_impls_for_value(receiver, false, call_stack)?;
-
-  let mut matching_impls: Vec<&Arc<CalcitImpl>> = vec![];
-  for imp in iter_impls_in_precedence_order(receiver, &impls, false) {
-    if imp.implements_trait(&trait_def) {
-      matching_impls.push(imp);
+  let attached_impls: Option<&[Arc<CalcitImpl>]> = match receiver {
+    Calcit::Enum(enum_value) => Some(enum_value.impls()),
+    Calcit::Struct(struct_value) => Some(&struct_value.struct_ref.impls),
+    _ => None,
+  };
+  let mut matching_impls: Vec<Arc<CalcitImpl>> = vec![];
+  if let Some(attached) = attached_impls {
+    for imp in attached {
+      if imp.implements_trait(&trait_def) {
+        matching_impls.push(imp.clone());
+      }
+    }
+  }
+  if matching_impls.is_empty() {
+    let impls = collect_impls_for_value(receiver, false, call_stack)?;
+    for imp in iter_impls_in_precedence_order(receiver, &impls, false) {
+      if imp.implements_trait(&trait_def) {
+        matching_impls.push(imp.clone());
+      }
     }
   }
 
@@ -2435,6 +2448,20 @@ pub fn trait_call(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, C
 
   if let Some(impl_value) = matching_impls.first() {
     return invoke_impl_method(impl_value.as_ref(), receiver, &method_name, &method_args, call_stack);
+  }
+
+  // Direct plain-Struct `update` is statically checked via field-dependent
+  // `checked_call_contract.rs` without giving plain Struct a generic `Updatable`
+  // impl; dispatch to `&core-struct-methods`'s `:update` when no custom
+  // `Updatable` impl is attached.
+  if matches!(receiver, Calcit::Struct(_))
+    && method_name == "update"
+    && trait_def.definition_ref.as_deref() == Some("calcit.core/Updatable")
+  {
+    let impls = collect_impls_for_value(receiver, false, call_stack)?;
+    if let Some(struct_methods) = impls.iter().find(|imp| imp.name().ref_str() == "&core-struct-methods") {
+      return invoke_impl_method(struct_methods.as_ref(), receiver, &method_name, &method_args, call_stack);
+    }
   }
 
   if let Some(default_impl) = trait_def.get_default(&method_name) {

@@ -29,7 +29,9 @@
                 schema $ &get-def-schema |calcit.core/map
               assert= true $ includes? doc |map
               assert= :Fn $ &enum:nth schema 0
-              assert= true $ .some? $ get (&enum:nth schema 1) :args
+              assert= true $ .some? $ get
+                decode-map-as (&enum:nth schema 1) (Map Tag Dynamic)
+                , :args
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-local-def $ %{} 'CodeEntry (:doc "|lookup local definition metadata")
@@ -40,7 +42,9 @@
               assert= "|Sample definition for def metadata lookup tests" doc
               assert= :Fn $ &enum:nth schema 0
               assert= (Some 'Number)
-                get (&enum:nth schema 1) :return
+                get
+                  decode-map-as (&enum:nth schema 1) (Map Tag Dynamic)
+                  , :return
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-missing-doc $ %{} 'CodeEntry (:doc "|missing definition returns empty doc string")

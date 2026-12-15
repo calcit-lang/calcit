@@ -151,6 +151,30 @@
                 , None
           :examples $ []
           :schema $ quote Impl
+        'ScoreBoard $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ScoreBoard
+            :entries $ Map Tag Number
+            :impls Lookup Updatable
+          :examples $ []
+          :schema $ quote StructDef
+        'ScoreBoardLookup $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl ScoreBoard Lookup
+            :types (Key Tag) (Value Number)
+            .get $ fn (self k)
+              hint-fn $ Fn ScoreBoard Tag $ -> (Option Number)
+              &map:get (:entries self) k
+          :examples $ []
+          :schema $ quote Impl
+        'ScoreBoardUpdatable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl ScoreBoard Updatable
+            :types (Key Tag) (Value Number)
+            .update $ fn (self k f)
+              hint-fn $ Fn ScoreBoard Tag
+                Fn Number (-> Number) (:features :pass)
+                -> ScoreBoard
+              ScoreBoard :entries $ update (:entries self) k f
+          :examples $ []
+          :schema $ quote Impl
         'TaggedBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum TaggedBox (:text String) (:impls Lookup)
           :examples $ []
@@ -234,6 +258,31 @@
           :tests $ [] $ %{} 'TestEntry (:name |core-iterable-custom-struct-and-builtins)
             :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-iterable-suite)
             :tags $ #{} :struct-origin-portable :unit
+        'assoc-core-lookup-updatable-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-lookup-updatable-suite ()
+            let
+                board $ ScoreBoard :entries $ {} (:alice 10) (:bob 20)
+                nums $ [] 4 8 15
+                scores $ {} (:x 1) (:y 2)
+                board2 $ update-via-facade board :alice $ fn (n) (+ n 5)
+                nums2 $ update-via-facade nums 1 $ fn (n) (+ n 2)
+                scores2 $ update-via-facade scores :x inc
+              assert= (Some 10) (lookup-via-get board :alice)
+              assert= None $ lookup-via-get board :missing
+              assert= (Some 15) (lookup-via-get board2 :alice)
+              assert= (Some 8) (lookup-via-get nums 1)
+              assert= (Some 10) (lookup-via-get nums2 1)
+              assert= (Some 1) (lookup-via-get scores :x)
+              assert= (Some 2) (lookup-via-get scores2 :x)
+              assert= (Some |c) (lookup-via-get |calcit 0)
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry
+            :name |core-lookup-updatable-custom-struct-and-builtins
+            :code $ quote $ assert= 1
+              test-traits.assoc/assoc-core-lookup-updatable-suite
+            :tags $ #{} :struct-origin-portable :unit
         'assoc-core-sequence-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-sequence-suite ()
             let
@@ -269,6 +318,18 @@
           :tests $ [] $ %{} 'TestEntry (:name |core-sequence-custom-struct-and-builtins)
             :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-sequence-suite)
             :tags $ #{} :unit
+        'assoc-enum-get-in-physical $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-enum-get-in-physical ()
+            hint-fn $ Fn (-> Number) (:open :decode)
+            let
+                box $ TaggedBox :text |hi
+              assert= (Some 42) (get box 0)
+              assert= (Result :ok :text)
+                get-in box $ [] 0
+              , 1
+          :examples $ []
+          :tests $ [] $ %{} 'TestEntry (:name |enum-get-in-uses-physical-slot)
+            :code $ quote $ assert= 1 (assoc-enum-get-in-physical)
         'assoc-generic-box-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-generic-box-suite ()
             let
@@ -339,6 +400,13 @@
             -> Bool
             :generics T
             :where $ T Iterable
+        'lookup-via-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn lookup-via-get (coll k) (get coll k)
+          :examples $ []
+          :schema $ quote $ Fn T T::Key
+            -> $ Option T::Value
+            :generics T
+            :where $ T Lookup
         'search-has? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn search-has? (coll target) (includes? coll target)
           :examples $ []
@@ -356,6 +424,14 @@
           :examples $ []
           :schema $ quote $ Fn T (-> T::Item) (:generics T)
             :where $ T Container
+        'update-via-facade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-via-facade (coll k f) (update coll k f)
+          :examples $ []
+          :schema $ quote $ Fn T T::Key
+            Fn T::Value (-> T::Value) (:features :pass)
+            -> T
+            :generics T
+            :where $ T Updatable
         'wrap-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn wrap-first (c)
             Some $ .first-item c

@@ -58,7 +58,9 @@
           :schema $ quote Trait
         'Num $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl NumBox NumTrait
-            .inc $ fn (x) (update x 1 inc)
+            .inc $ fn (x)
+              update x 1 $ fn (v)
+                inc $ decode-map-as v 'Number
             .show $ fn (x)
               str $ &enum:nth x 1
           :examples $ []
@@ -68,7 +70,9 @@
           :examples $ []
           :schema $ quote EnumDef
         'NumTrait $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait NumTrait (.inc AnyFn) (.show AnyFn)
+          :code $ quote $ deftrait NumTrait
+            .inc $ Fn Self $ -> Self
+            .show AnyFn
           :examples $ []
           :schema $ quote Trait
         'TestEnum $ %{} 'CodeEntry (:doc |)
@@ -163,15 +167,20 @@
               get (TestEnum :a2 :b :c) 2
             assert= true $ contains? (TestEnum :a2 :b :c) 2
             assert= (TestEnum :n2 1 0)
-              update (TestEnum :n2 0 0) 1 inc
+              update (TestEnum :n2 0 0) 1 $ fn (v)
+                inc $ decode-map-as v 'Number
             assert= (TestEnum :n2 0 1)
-              update (TestEnum :n2 0 0) 2 inc
+              update (TestEnum :n2 0 0) 2 $ fn (v)
+                inc $ decode-map-as v 'Number
             assert= (TestEnum :n3 1 0 0)
-              update (TestEnum :n3 0 0 0) 1 inc
+              update (TestEnum :n3 0 0 0) 1 $ fn (v)
+                inc $ decode-map-as v 'Number
             assert= (TestEnum :n3 0 1 0)
-              update (TestEnum :n3 0 0 0) 2 inc
+              update (TestEnum :n3 0 0 0) 2 $ fn (v)
+                inc $ decode-map-as v 'Number
             assert= (TestEnum :n3 0 0 1)
-              update (TestEnum :n3 0 0 0) 3 inc
+              update (TestEnum :n3 0 0 0) 3 $ fn (v)
+                inc $ decode-map-as v 'Number
             assert= 1 $ &enum:count $ TestEnum :none
             assert-detect enum? $ .unwrap $ &try-parse-cirru-edn Result "|:: :none"
             assert= false $ &= (TestEnum :t 1) (TestEnum :t 2)
@@ -354,7 +363,9 @@
         'test-json $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing JSON")
             let
-                parsed $ .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,false,true],\"meta\":{\"flag\":false}}"
+                parsed $ decode-map-as
+                  .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,false,true],\"meta\":{\"flag\":false}}"
+                  Map Tag Dynamic
               assert= (Some |demo) (get parsed :name)
               assert=
                 Some $ [] 1 false true

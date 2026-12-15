@@ -202,18 +202,6 @@ const compilerSpecializedPositions = new Map([
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],
   [
-    "get|schema.args.1",
-    "The receiver specializes the lookup key to the Map key or indexed Number contract; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "get|schema.return.type-arg.0",
-    "The receiver specializes the Option payload to the Map value, List member, or String character contract; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "get|schema.args.0",
-    "Known Map, List, String, and Enum receivers drive key checking and Option payload inference; the facade receiver remains open because these families do not share an expressible associated lookup contract.",
-  ],
-  [
     "get-in|schema.args.0",
     "Fully typed receivers with known literal paths recover each lookup hop and the Result payload; dynamic paths remain an explicit open-data compatibility boundary and Struct traversal is rejected.",
   ],
@@ -228,26 +216,6 @@ const compilerSpecializedPositions = new Map([
   [
     "map|schema.return",
     "Known List, Set, and Map receivers select typed native implementations whose result follows the callback and receiver family; the public Mappable trait currently cannot express an associated output constructor.",
-  ],
-  [
-    "update|schema.args.1",
-    "The receiver specializes the update key or index and the updater callback contract; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "update|schema.return",
-    "Preprocessing preserves the concrete collection or Struct receiver as the update result; the representation-polymorphic facade receiver is reviewed alongside this specialization.",
-  ],
-  [
-    "update|schema.args.0",
-    "Known List, Map, and Struct receivers specialize the index or key and updater callback, and preserve the receiver as the result; the facade receiver covers incompatible runtime representations.",
-  ],
-  [
-    "update|schema.args.2.args.0",
-    "已知 List、Map 或 Struct 接收者按成员或字段类型约束 updater 输入；开放接收者保留 Dynamic，不能从未证明的槽恢复任意泛型。",
-  ],
-  [
-    "update|schema.args.2.return",
-    "已知接收者的 updater 返回必须满足相应成员或字段类型，并保留完整接收者类型；开放 fallback 的返回继续为 Dynamic。",
   ],
   [
     "update-in|schema.args.0",

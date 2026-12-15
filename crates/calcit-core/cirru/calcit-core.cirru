@@ -943,6 +943,12 @@
                       &< i $ &enum:count x
                     Some $ &enum:nth x i
                     , None
+              &impl::new Updatable
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
+                :: :update $ fn (x k f)
+                  let
+                      index $ decode-map-as k 'Number
+                    &enum:assoc x index $ f $ &enum:nth x index
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1102,6 +1108,9 @@
               &impl::new Searchable
                 :: :&associated-types $ [] $ [] :Member 'T
                 :: :includes? &list:includes?
+              &impl::new Updatable
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'T)
+                :: :update internal/&update-list
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1132,6 +1141,9 @@
               &impl::new Searchable
                 :: :&associated-types $ [] $ [] :Member 'V
                 :: :includes? &map:includes?
+              &impl::new Updatable
+                :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
+                :: :update internal/&update-map
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1260,6 +1272,12 @@
               :: :empty? $ defn &struct:empty?-impl (x)
                 hint-fn $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
+              :: :update $ fn (x k f)
+                if (&struct:contains? x k)
+                  let
+                      field $ decode-map-as k 'Tag
+                    &struct:assoc x field $ f $ &struct:get x field
+                  , x
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -6797,6 +6815,37 @@
               assert= "|(&dyn ToString)" $ &str $ &list:nth xs 0
               assert= :dyn-trait $ &type-of $ &list:nth xs 0
             :tags $ #{} :core :unit
+        'Updatable $ %{} 'CodeEntry
+          :doc "|按键或索引更新集合并返回新值的能力（关联类型 Key 与 Value，不修改原值）。.update 接收 Self::Key 与 (Fn Self::Value (-> Self::Value)) 并返回 Self。内建实现覆盖 Map、List、同质 Tuple 与 Enum。"
+          :code $ quote $ deftrait Updatable (:types Key Value)
+            .update $ Fn Self Self::Key
+              Fn Self::Value (-> Self::Value) (:features :pass)
+              -> Self
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-updatable-bounds-map-and-list)
+            :code $ quote $ let
+                bump $ fn (coll k f)
+                  hint-fn $ Fn T T::Key
+                    Fn T::Value (-> T::Value) (:features :pass)
+                    -> T
+                    :generics T
+                    :where $ T Updatable
+                  update coll k f
+                scores $ {} (:alice 10) (:bob 20)
+                nums $ [] 4 8 15
+                next-scores $ bump scores :alice inc
+                next-nums $ bump nums 1 $ fn (n) (+ n 2)
+              assert-type next-scores $ Map Tag Number
+              assert-type next-nums $ List Number
+              assert=
+                {} (:alice 11) (:bob 20)
+                , next-scores
+              assert= ([] 4 10 15) next-nums
+              assert= scores $ bump scores :missing inc
+              assert= nums $ bump nums 9 inc
+            :tags $ #{} :core :unit
         '[] $ %{} 'CodeEntry
           :doc "|internal function for creating lists\nSyntax: ([] & elements)\nParams: elements (any, variadic)\nReturns: list\nCreates new list from provided elements"
           :code $ quote &runtime-implementation
@@ -11715,29 +11764,8 @@
           :schema $ quote $ Fn (& String) (-> Symbol)
           :tags $ #{} :builtin :internal :macro :syntax
         'get $ %{} 'CodeEntry
-          :doc "|Optional lookup by key or index for open values, maps, and indexed collections. Returns Option<T>. A runtime Struct behind Dynamic supports tag/string/symbol field lookup and returns Option<Dynamic>; a statically known Struct must use (:field value) so the checker proves the field and its declared return type."
-          :code $ quote $ defn get (base k)
-            cond
-                map? base
-                &map:get base k
-              (&struct? base)
-                if
-                  and
-                    or (tag? k) (string? k) (symbol? k)
-                    &struct:contains? base k
-                  Some $ &struct:get base $ &turn-tag k
-                  , None
-              (list? base)
-                if (number? k) (internal/&seq-list-nth base k) None
-              (string? base)
-                if (number? k) (internal/&seq-str-nth base k) None
-              (enum? base)
-                if
-                  and (number? k) (&>= k 0)
-                    &< k $ &enum:count base
-                  Some $ &enum:nth base k
-                  , None
-              true $ raise $ str-spaced |get |expected |a |map |or |indexed |collection, |got: base
+          :doc "|Optional lookup by key or index via the Lookup trait (associated types Key and Value). Builtin implementations cover Map, List, String, and Enum; returns Option<T::Value>. Statically known Structs without a Lookup impl must use (:field value) so the checker proves the field and its declared return type."
+          :code $ quote $ defn get (base k) (.get base k)
           :examples $ []
             quote $ assert= (Some 2)
               get ([] 0 2 4) 1
@@ -11749,20 +11777,10 @@
             quote $ assert= None $ get
               {} $ :a 1
               , :missing
-            quote $ let
-                open-path $ assert-type (FsPath :value |demo) Dynamic
-              assert= (Some |demo) (get open-path :value)
-          :schema $ quote $ Fn Dynamic Dynamic
-            -> $ Option Dynamic
-            :open :intrinsic
-            :cases
-              Fn (Map K V) K
-                -> $ Option V
-                :generics K V
-              Fn (List T) Number
-                -> $ Option T
-                :generics T
-              Fn String Number $ -> $ Option String
+          :schema $ quote $ Fn T T::Key
+            -> $ Option T::Value
+            :generics T
+            :where $ T Lookup
           :tests $ []
             %{} 'TestEntry (:name |reads-list-indices-as-options)
               :code $ quote $ do
@@ -11798,18 +11816,6 @@
                   assert= (Some 1) (get m :a)
                   assert= None $ get m :missing
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |reads-runtime-struct-from-open-value)
-              :code $ quote $ let
-                  open-path $ assert-type (FsPath :value |demo) Dynamic
-                assert= (Some |demo) (get open-path :value)
-                assert= (Some |demo) (get open-path |value)
-                assert= (Some |demo) (get open-path 'value)
-                assert= None $ get open-path :missing
-                assert= None $ get open-path |missing
-                assert= None $ get open-path 0
-                assert= None $ get open-path true
-                assert= None $ get open-path nil
-              :tags $ #{} :checked-exit-proof :core :unit
             %{} 'TestEntry (:name |uses-strict-named-calls)
               :code $ quote $ let
                   xs $ [] 1 2 3 4
@@ -11921,8 +11927,30 @@
                 cond
                     &struct? base
                     raise "|get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type"
-                  (or (map? base) (list? base) (string? base) (enum? base))
-                    match (get base y0)
+                  (map? base)
+                    match (&map:get base y0)
+                      (:some value) (recur value ys)
+                      (:none)
+                        Result :err $ PathError :missing
+                  (list? base)
+                    match
+                      if (number? y0) (internal/&seq-list-nth base y0) None
+                      (:some value) (recur value ys)
+                      (:none)
+                        Result :err $ PathError :missing
+                  (string? base)
+                    match
+                      if (number? y0) (internal/&seq-str-nth base y0) None
+                      (:some value) (recur value ys)
+                      (:none)
+                        Result :err $ PathError :missing
+                  (enum? base)
+                    match
+                      if
+                        and (number? y0) (&>= y0 0)
+                          &< y0 $ &enum:count base
+                        Some $ &enum:nth base y0
+                        , None
                       (:some value) (recur value ys)
                       (:none)
                         Result :err $ PathError :missing
@@ -17369,34 +17397,7 @@
             :tags $ #{} :core :unit
         'update $ %{} 'CodeEntry
           :doc "|Applies a function to an existing collection slot. Map/List and known Struct-field calls retain receiver-specific callback types; an open receiver requires a callback accepting Dynamic. List/Enum indices are checked as Number, and an existing Struct field key as Tag. Missing Map/List/Struct slots leave the collection unchanged."
-          :code $ quote $ defn update (x k f)
-            &let (open-receiver x)
-              if (map? x)
-                match (&map:get x k)
-                  (:some value)
-                    .assoc x k $ f value
-                  (:none) x
-                if (list? x)
-                  let
-                      index $ decode-map-as k 'Number
-                    if (&list:contains? x index)
-                      .assoc x index $ f $ &list:nth x index
-                      , x
-                  if (enum? x)
-                    let
-                        index $ decode-map-as k 'Number
-                      &enum:assoc x index $ f $ &enum:nth x index
-                    if (&struct? x)
-                      let
-                          receiver x
-                        if (contains? receiver k)
-                          let
-                              field $ decode-map-as k 'Tag
-                            &let
-                              updated $ .assoc open-receiver field $ f (&struct:get receiver field)
-                              if (&struct? updated) updated $ raise "|assoc on a struct expected a struct result"
-                          , receiver
-                      raise $ &str:concat "|Cannot update key on item: " $ to-lispy-string x
+          :code $ quote $ defn update (x k f) (.update x k f)
           :examples $ []
             quote $ assert=
               {} $ :count 2
@@ -17410,10 +17411,11 @@
               update
                 {} $ :count 1
                 , :missing inc
-          :schema $ quote $ Fn Dynamic Dynamic
-            Fn Dynamic (-> Dynamic) (:features :pass)
-            -> Dynamic
-            :open :intrinsic
+          :schema $ quote $ Fn T T::Key
+            Fn T::Value (-> T::Value) (:features :pass)
+            -> T
+            :generics T
+            :where $ T Updatable
           :tests $ []
             %{} 'TestEntry (:name |updates-existing-map-and-list-slots)
               :code $ quote $ do
@@ -17427,13 +17429,15 @@
             %{} 'TestEntry (:name |preserves-struct-and-enum-slots)
               :code $ quote $ let
                   Point $ defstruct Point $ :n Number
+                  Entry $ defenum Entry $ :entry Number
                   p $ Point :n 1
                   changed $ update p :n inc
+                  e $ Entry :entry 1
                 assert= 2 $ :n changed
                 assert= 1 $ :n p
                 assert= p $ update p :missing $ fn (x) (raise |unexpected-callback)
-                assert= (:: :entry 2)
-                  update (:: :entry 1) 1 $ fn (value)
+                assert= (Entry :entry 2)
+                  update e 1 $ fn (value)
                     inc $ decode-map-as value 'Number
               :tags $ #{} :core :unit
             %{} 'TestEntry (:expect-trap |callback-error) (:name |skips-missing-map-key-and-propagates-errors)
@@ -17446,21 +17450,6 @@
                 update
                   {} $ :n 1
                   , :n $ fn (x) (raise |callback-error)
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-open-non-number-indices)
-              :code $ quote $ do
-                assert= |rejected $ try
-                  update
-                    .unwrap $ &try-parse-cirru-edn Result "|[] 1"
-                    .unwrap $ &try-parse-cirru-edn Result |:bad
-                    fn (x) x
-                  fn (message) |rejected
-                assert= |rejected $ try
-                  update
-                    .unwrap $ &try-parse-cirru-edn Result "|:: :entry 1"
-                    .unwrap $ &try-parse-cirru-edn Result |:bad
-                    fn (x) x
-                  fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |updates-list-by-index-and-skips-missing-slots)
               :code $ quote $ do
@@ -17510,6 +17499,21 @@
                   , result
                 assert= 4 @calls
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |rejects-open-non-number-indices)
+              :code $ quote $ do
+                assert= |rejected $ try
+                  .update
+                    .unwrap $ &try-parse-cirru-edn Result "|[] 1"
+                    .unwrap $ &try-parse-cirru-edn Result |:bad
+                    fn (x) x
+                  fn (message) |rejected
+                assert= |rejected $ try
+                  .update
+                    .unwrap $ &try-parse-cirru-edn Result "|:: :entry 1"
+                    .unwrap $ &try-parse-cirru-edn Result |:bad
+                    fn (x) x
+                  fn (message) |rejected
+              :tags $ #{} :core :unit
         'update-in $ %{} 'CodeEntry
           :doc "|[Deprecated] Walk a collection path and update its leaf. Prefer nominal defstruct with .with / try-struct-assoc, or a typed recursive updater using .assoc / .get on Map<K, V>. An open or unknown path supplies Option<Dynamic>; a proven nonempty homogeneous Map path requires Option<Leaf> input and Leaf output, retaining the Map type."
           :code $ quote $ defn update-in (data path f)
@@ -17521,7 +17525,20 @@
                 if (nil? data)
                   raise "|update-in does not work on nil; pass {} as the root map"
                   let
-                      current $ get data p0
+                      current $ cond
+                          map? data
+                          &map:get data p0
+                        (list? data)
+                          if (number? p0) (internal/&seq-list-nth data p0) None
+                        (string? data)
+                          if (number? p0) (internal/&seq-str-nth data p0) None
+                        (enum? data)
+                          if
+                            and (number? p0) (&>= p0 0)
+                              &< p0 $ &enum:count data
+                            Some $ &enum:nth data p0
+                            , None
+                        true $ raise $ str-spaced |get |expected |a |map |or |indexed |collection, |got: data
                     &let
                       updated $ if (empty? ps) (f current)
                         update-in
@@ -18358,6 +18375,31 @@
               (:none) (&str:slice xs start)
           :examples $ []
           :schema $ quote $ Fn String Number (Option Number) (-> String)
+          :tags $ #{} :internal
+        '&update-list $ %{} 'CodeEntry
+          :doc "|Built-in Updatable .update implementation for list."
+          :code $ quote $ defn &update-list (xs index f)
+            if (&list:contains? xs index)
+              &list:assoc xs index $ f $ &list:nth xs index
+              , xs
+          :examples $ []
+          :schema $ quote $ Fn (List T) Number
+            Fn T (-> T) (:features :pass)
+            -> $ List T
+            :generics T
+          :tags $ #{} :internal
+        '&update-map $ %{} 'CodeEntry
+          :doc "|Built-in Updatable .update implementation for map."
+          :code $ quote $ defn &update-map (m k f)
+            match (&map:get m k)
+              (:some value)
+                &map:assoc m k $ f value
+              (:none) m
+          :examples $ []
+          :schema $ quote $ Fn (Map K V) K
+            Fn V (-> V) (:features :pass)
+            -> $ Map K V
+            :generics K V
           :tags $ #{} :internal
         'normalize-trait-type $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn normalize-trait-type (t0)

@@ -1032,14 +1032,6 @@
               assert= 3 $ count p1
               assert= 21 $ :age $ .assoc p1 :age 21
               assert= 20 $ :age p1
-              let
-                  read-open $ fn (value)
-                    hint-fn $ Fn Dynamic $ ->
-                      List $ Option Dynamic
-                    [] (get value :age) (get value |name) (get value :missing) (get value 0)
-                assert=
-                  [] (Some 20) (Some |Chen) None None
-                  read-open p1
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi)
         'test-struct-complete-construction $ %{} 'CodeEntry (:doc |)

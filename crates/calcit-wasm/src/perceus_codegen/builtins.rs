@@ -1666,6 +1666,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".get", args, 1)?;
           self.emit_list_nth_optional(expr_ty, receiver, &args[0])
         }
+        "update" => {
+          self.expect_arity(".update", args, 2)?;
+          self.emit_core_update(expr_ty, receiver, &args[0], &args[1])
+        }
         "first" => {
           self.expect_arity(".first", args, 0)?;
           self.emit_list_edge_optional(expr_ty, receiver, false)
@@ -1883,6 +1887,10 @@ impl<'a> FnCodegen<'a> {
         "get" => {
           self.expect_arity(".get", args, 1)?;
           self.emit_map_get_optional(expr_ty, receiver, &args[0])
+        }
+        "update" => {
+          self.expect_arity(".update", args, 2)?;
+          self.emit_core_update(expr_ty, receiver, &args[0], &args[1])
         }
         "contains-key?" | "contains?" => {
           self.expect_arity(".contains-key?", args, 1)?;
@@ -2484,10 +2492,7 @@ impl<'a> FnCodegen<'a> {
         } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
           self.emit_str_nth_or_first(expr_ty, &args[0], Some(&args[1]))
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `get` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "get", &args[1..])
         }
       }
       CoreCallIntrinsic::Assoc => {

@@ -11,15 +11,6 @@
 /// Rules already declared as `:cases` data in `calcit-core.cirru` (#2736) are
 /// rendered directly from the schema and omitted here.
 const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
-  ("get", &["enum value, Number -> Option Dynamic"]),
-  (
-    "update",
-    &[
-      "List T, Number, (Fn T (-> T)) -> List T",
-      "Map K V, K, (Fn V (-> V)) -> Map K V",
-      "Struct S, field tag, (Fn F (-> F)) -> S, F being the field's type",
-    ],
-  ),
   (
     "assoc",
     &[
@@ -136,9 +127,10 @@ mod tests {
       );
     }
     // Tier-1 pure-data collection contracts are declared via `:cases` (#2736).
-    // (`first`/`last`/`nth` graduated to `Sequence`; `any?`/`every?`/`each` graduated to `Iterable`;
-    // `filter` graduated to `Filterable`; `includes?` graduated to `Searchable`.)
-    for name in ["get", "map", "dissoc", "pairs-map", "&list:sort-by"] {
+    // (`first`/`last`/`nth` graduated to `Sequence`; `get` graduated to `Lookup`;
+    // `any?`/`every?`/`each` graduated to `Iterable`; `filter` graduated to `Filterable`;
+    // `includes?` graduated to `Searchable`; `update` graduated to `Updatable`.)
+    for name in ["map", "dissoc", "pairs-map", "&list:sort-by"] {
       assert!(marked.contains(name), "calcit.core/{name} should be marked `(:open :intrinsic)`");
       assert!(with_cases.contains(name), "calcit.core/{name} should declare `:cases`");
     }

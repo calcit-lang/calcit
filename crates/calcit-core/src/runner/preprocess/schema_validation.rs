@@ -563,7 +563,9 @@ pub(super) fn find_unproven_generic_argument(
     .collect::<Vec<_>>();
   let actual_types = args.iter().map(|arg| resolve_type_value(arg, scope_types)).collect::<Vec<_>>();
   let actual_context = actual_types.iter().flatten().cloned().collect::<Vec<_>>();
-  let mut call_proof = scope_types.call_type_proof(&signature.generics, &expected_types, &actual_context);
+  let mut call_proof = scope_types
+    .call_type_proof(&signature.generics, &expected_types, &actual_context)
+    .with_where_bounds(&signature.where_bounds);
   let resolved_inputs = argument_contracts
     .iter()
     .filter_map(|(index, argument, expected)| {
@@ -649,12 +651,19 @@ pub(super) fn find_unproven_generic_argument(
       && (audit
         || matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic))
         || !generics.is_empty() && matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::UnknownCallable))))
-    .then(|| UnprovenGenericArgument {
-      index,
-      expected: expected.clone(),
-      actual: Some(actual),
-      generics,
-      contradictory: proof.is_mismatch(),
+    .then(|| {
+      let display_expected = if expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _))) {
+        call_proof.result(expected).unwrap_or_else(|| expected.clone())
+      } else {
+        expected.clone()
+      };
+      UnprovenGenericArgument {
+        index,
+        expected: display_expected,
+        actual: Some(actual),
+        generics,
+        contradictory: proof.is_mismatch(),
+      }
     })
   };
 
