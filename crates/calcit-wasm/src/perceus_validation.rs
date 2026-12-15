@@ -434,7 +434,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => {
       if *syn == CalcitSyntax::Try {
         Some(format!(
-          "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) or `Option` for recoverable errors and reserve `raise` for unrecoverable traps"
+          "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result<T, E>` (`Result :ok` / `Result :err` with `let?` / `match`) or `Option` for recoverable errors, reserve `raise` for unrecoverable traps, and use `:expect-trap` for trap tests"
         ))
       } else {
         Some(format!(

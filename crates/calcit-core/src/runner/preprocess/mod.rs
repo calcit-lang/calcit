@@ -2553,12 +2553,15 @@ fn ensure_annotation_slot_representatives(
   Ok(())
 }
 
-/// Effect-feature and `:dynamic` policy advisories for one project definition.
+/// Effect-feature, `:dynamic` policy, and deprecation advisories for one project definition.
 fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_code: &Calcit) {
   for advisory in effect_features::check_definition(ns, def, resolved_code) {
     push_advisory(advisory);
   }
   for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
+    push_advisory(advisory);
+  }
+  for advisory in static_core::check_deprecated_try_advisory(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }
 }

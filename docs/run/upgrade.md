@@ -24,6 +24,16 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 待发布（0.64.0）
+
+- **收紧遗留 `try` 语法与迁移提示（`W_DEPRECATED_TRY` / `E_STATIC_CORE_BOUNDARY` / `E_WASM_UNSUPPORTED_TRY`）**：
+  - `--static-core` 与 WASM/WASI 目标（`calcit wasm` / `calcit wasi`）继续在编译期直接拒绝 `try`，并在诊断中明确指引迁移至 `Result<T, E>` + `let?` / `match`（业务可恢复错误）与 `:expect-trap`（trap 测试）。
+  - 默认模式（非 `calcit.core`、`calcit.test` 及 definition `:tests` 表达式）中遇到 `try` 时新增非阻断迁移提示 `W_DEPRECATED_TRY`，提示按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
+- **无状态 `:feature-policy (:global-state :allow|:warn|:error)` 补齐未注解定义与顶层初始化检查**（#3229）：
+  - `:global-state :warn` / `:error`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）除顶层 `defref` 与带 `Fn` schema 的函数外，现同时覆盖未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式中的全局状态读写；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
+- **修复 Native `TypedProgram` 高阶回调回退中的 `DataShapeGraph` 编解码降低缺陷**：
+  - 修复将包含 `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` 或 `try-parse-cirru-edn-as` 的函数直接作为回调传入 `&list:sort-by` 等原生高阶原语时，回退 AST 降低未保留 `DataShapeGraph` 句柄导致运行期失败的问题。
+
 ## 0.63.0 正式版：Native 默认 `TypedProgram` 执行、Perceus WASM 原生数值 lowering 与遗留动态特性清理
 
 升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.63.0`（npm 正式渠道 `latest`）。本版本将 Static Core 程序的 Native 默认执行切换至 `TypedProgram` 求值路径，在 Perceus WASM 后端为固定宽度整数与单精度浮点提供原生数值指令 lowering，物理移除 `0.62.0` 已通过 `W_DEPRECATED_LEGACY_DYNAMIC` 预告的遗留动态特性与匿名枚举类型注解（并同步移除 `W_DEPRECATED_LEGACY_DYNAMIC` 过渡警告），同时完成类型系统/JS 后端修复与文档、标准库元数据全量刷新：
