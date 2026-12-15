@@ -24,7 +24,11 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 待发布（0.64.0）
+## 0.64.0-alpha.1
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.64.0-alpha.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.63.0`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），新增离线内嵌版本化文档与 WASM Component 受控 WIT `resource` 句柄支持，补充动态深路径门面与用户侧变长参数的弃用提示，同时加固 `:global-state` 策略、修复 Native `TypedProgram` 编解码回调回退并完成内嵌文档与标准库快照元数据对齐。
+
+### 破坏性变更与迁移
 
 - **禁止用户代码中的 `Nil` / `:nil` 类型注解**（Snapshot 加载与预处理直接报 `E_NIL_TYPE_FORBIDDEN`）：
   - 在非 `calcit.core` 命名空间的 `:schema`、`deftype`、`defstruct` 字段、`defenum` 负载、`defunion` 成员、`deftrait` 方法、`assert-type`、`unsafe-coerce`、`hint-fn`、函数内联返回类型与解码目标类型中不再允许书写 `Nil` 或 `:nil`；数据字面量 `:nil`（`Tag`）与 `defenum` 变体名不受影响。
@@ -36,7 +40,7 @@ related:
   - 在普通用户代码中不再允许直接调用 `nil->option`；仅在显式标注 `:features :js-ffi`、`(:open :host)`、`(:open :decode)` 或 `(:open :reflect)` 的边界函数内保留。
   - **迁移方式**：Calcit 内部缺失值直接构造 `Some` / `None`（`Option<T>`）；JS FFI 边界优先改用 `js-nullish->option`（配合 `:features :js-ffi`）。
 - **`foldr-shortcut` 回调契约收敛为具名 `ControlFlow<U>`**（不再接受 `:: Bool acc` 匿名枚举，标准库待迁移 Dynamic 位置清零）：
-  - `calcit.core/foldr-shortcut` 改为纯 Calcit 泛型定义，签名收敛为 `Fn (List T) U U (Fn U T (-> (ControlFlow U)) (:features :pass)) (-> U)`；`docs/core-dynamic-classification.md` 待迁移位置由此降至 **0**。
+  - `calcit.core/foldr-shortcut` 改为纯 Calcit 泛型定义，签名收敛为 `Fn (List T) U U (Fn U T (-> (ControlFlow U)) (:features :pass)) (-> U)`；`docs/core-dynamic-classification.md` 待迁移位置由此降至 **0**（`migrate: 0`）。
   - **迁移方式**：将 reducer 中的 `(:: true value)` 改为 `(ControlFlow :break value)`，将 `(:: false next)` 改为 `(ControlFlow :continue next)`；耗尽列表时仍返回第三个参数 `default-value`。
 - **用户代码禁止裸 `::`、动态 `%{}` 与 `?{}` 构造**（预处理直接报 `E_LEGACY_DYNAMIC_STYLE`）：
   - 在内置 `calcit.core` / `calcit.internal` 之外的用户命名空间中，禁止直接调用裸 `::`（匿名枚举构造）、非具名/动态原型 `%{}`（如 `%{} proto (:x 1)` 或 `%{} _`）以及 `?{}` 匿名结构体构造；Snapshot 存储格式中的 `%{} 'CodeEntry` 等 EDN 记录字面量不受影响。
@@ -44,13 +48,9 @@ related:
     - 裸 `::` 构造改用顶层 `defenum` 直接构造器（如 `Result :ok value`、`Some x`、`MyEnum :tag payload`）；
     - 已知 `defstruct` 上的 `%{} Struct (:field value)` 可运行 `calcit fix --rule named-struct-constructor-v1 --apply` 或改写为 `Struct :field value`；
     - 动态原型 `%{} proto (...)`、`%{} _` 与 `?{}` 改用顶层 `defstruct` 直接构造器或 `Map`。
-- **收紧遗留 `try` 语法与迁移提示（`W_DEPRECATED_TRY` / `E_STATIC_CORE_BOUNDARY` / `E_WASM_UNSUPPORTED_TRY`）**：
-  - `--static-core` 与 WASM/WASI 目标（`calcit wasm` / `calcit wasi`）继续在编译期直接拒绝 `try`，并在诊断中明确指引迁移至 `Result<T, E>` + `let?` / `match`（业务可恢复错误）与 `:expect-trap`（trap 测试）。
-  - 默认模式（非 `calcit.core`、`calcit.test` 及 definition `:tests` 表达式）中遇到 `try` 时新增非阻断迁移提示 `W_DEPRECATED_TRY`，提示按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
-- **无状态 `:feature-policy (:global-state :allow|:warn|:error)` 补齐未注解定义与顶层初始化检查**（#3229）：
-  - `:global-state :warn` / `:error`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）除顶层 `defref` 与带 `Fn` schema 的函数外，现同时覆盖未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式中的全局状态读写；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
-- **修复 Native `TypedProgram` 高阶回调回退中的 `DataShapeGraph` 编解码降低缺陷**：
-  - 修复将包含 `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` 或 `try-parse-cirru-edn-as` 的函数直接作为回调传入 `&list:sort-by` 等原生高阶原语时，回退 AST 降低未保留 `DataShapeGraph` 句柄导致运行期失败的问题。
+
+### 弃用提示（计划 0.65.0 移除）
+
 - **弃用动态深路径门面 `assoc-in`、`update-in`、`get-in`、`dissoc-in` 与 `pairs-map`**（非阻断提示 `W_DEPRECATED_CORE_CALL`，同步标记 `:deprecated`，计划 `0.65.0` 移除）：
   - 在用户代码调用上述 `calcit.core` 函数（包含 `.get-in` 与 `.pairs-map` 方法形式）时输出 `W_DEPRECATED_CORE_CALL`，`calcit analyze weak-types --only deprecated-call` 也会统一列出所有命中点。
   - **迁移方式**：
@@ -61,6 +61,22 @@ related:
   - 在 `calcit.core` / `calcit.internal` 之外的用户代码中，`defn` / `fn` 参数表包含 `& args` 会提示 `W_DEPRECATED_USER_VARIADIC`，调用 `calcit.core/apply` 会提示 `W_DEPRECATED_DYNAMIC_APPLY`。
   - **`defmacro` 变长 `& args` 不受影响**：宏展开所需的 `& args` 继续完全支持，`calcit.core` / `calcit.internal` 内部实现也不受影响。
   - **迁移方式**：将可变实参改为显式 `List<T>` 参数，或改用已统一支持的尾部 `Option<T>` 参数省略（直接调用函数并省略尾部可选参数）。
+- **收紧遗留 `try` 语法与迁移提示（`W_DEPRECATED_TRY` / `E_STATIC_CORE_BOUNDARY` / `E_WASM_UNSUPPORTED_TRY`）**：
+  - `--static-core` 与 WASM/WASI 目标（`calcit wasm` / `calcit wasi`）继续在编译期直接拒绝 `try`，并在诊断中明确指引迁移至 `Result<T, E>` + `let?` / `match`（业务可恢复错误）与 `:expect-trap`（trap 测试）。
+  - 默认模式（非 `calcit.core`、`calcit.test` 及 definition `:tests` 表达式）中遇到 `try` 时新增非阻断迁移提示 `W_DEPRECATED_TRY`，提示按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
+
+### 新增能力、运行时修复与文档对齐
+
+- **二进制内嵌离线版本化文档（`calcit docs`）**：
+  - 将版本化手册语料库直接编译进 `calcit` 二进制，通过 `calcit docs` 可在完全离线环境下浏览目录、阅读指南与全文检索，始终与当前二进制版本一致。
+- **WASM Component Canonical ABI 受控 WIT `resource` 句柄支持（`own<T>` / `borrow<T>`）**：
+  - 在 WASM Component 边界支持受控的 WIT `resource` 句柄类型 `own<T>` 与 `borrow<T>`，补齐 Component Canonical ABI 资源句柄传递与校验能力。
+- **无状态 `:feature-policy (:global-state :allow|:warn|:error)` 补齐未注解定义与顶层初始化检查**：
+  - `:global-state :warn` / `:error`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）除顶层 `defref` 与带 `Fn` schema 的函数外，现同时覆盖未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式中的全局状态读写；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
+- **修复 Native `TypedProgram` 高阶回调回退中的 `DataShapeGraph` 编解码降低缺陷**：
+  - 修复将包含 `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` 或 `try-parse-cirru-edn-as` 的函数直接作为回调传入 `&list:sort-by` 等原生高阶原语时，回退 AST 降低未保留 `DataShapeGraph` 句柄导致运行期失败的问题。
+- **对齐 `0.64.0` 内嵌文档与 `calcit-core` 快照元数据**：
+  - 同步刷新编译进二进制的 `calcit docs` 内嵌文档与 `crates/calcit-core/cirru/calcit-core.cirru` 中的 `:doc`、`:examples` 及查询元数据，确保与 `0.64.0-alpha.1` 的严格 `nil`、`ControlFlow` 及弃用契约一致。
 
 ## 0.63.0 正式版：Native 默认 `TypedProgram` 执行、Perceus WASM 原生数值 lowering 与遗留动态特性清理
 
