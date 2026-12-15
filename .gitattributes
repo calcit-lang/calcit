@@ -6,3 +6,5 @@ config/*-quality.cirru text linguist-generated=true
 docs/core-dynamic-classification.md linguist-generated=true
 lib -diff linguist-generated
 editing-history/* -diff linguist-generated
+crates/calcit-js/src/typed_ir_codegen/runtime_preamble.js text eol=lf
+
