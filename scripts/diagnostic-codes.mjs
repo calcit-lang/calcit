@@ -44,7 +44,7 @@ const allRustFiles = sourceRoots.flatMap((root) => rustFiles(root));
 function productionSource(text) {
   let out = "";
   let cursor = 0;
-  const modHeader = /^#\[cfg\(test\)\](?:\s*\n\s*#\[[^\]]*\])*\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/gm;
+  const modHeader = /^#\[cfg\(test\)\](?:[ \t]*\r?\n[ \t]*#\[[^\]]*\])*[ \t]*\r?\n[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+\w+[ \t]*\{/gm;
   let match;
   while ((match = modHeader.exec(text)) !== null) {
     out += text.slice(cursor, match.index);
