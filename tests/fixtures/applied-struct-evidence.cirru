@@ -4,7 +4,7 @@
   :package |app
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} $ :dynamic :allow
       :modules $ []
       :type-slots $ {}
   :files $ {}
@@ -157,7 +157,7 @@
           :examples $ []
           :schema $ quote StructDef
         'NilBox $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct NilBox (:none Nil)
+          :code $ quote $ defstruct NilBox (:none Unit)
             :host $ JsNullish Number
           :examples $ []
           :schema $ quote StructDef

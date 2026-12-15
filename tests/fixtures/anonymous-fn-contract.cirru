@@ -59,11 +59,11 @@
         'option-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn (value) value
           :examples $ []
-          :schema $ quote $ Fn (Option Nil)
-            -> $ Option Nil
+          :schema $ quote $ Fn (Option Unit)
+            -> $ Option Unit
           :tests $ [] $ %{} 'TestEntry (:name |preserves-none-and-some-nil)
             :code $ quote $ let
-                present $ Option :some nil
+                present $ Option :some &unit
                 absent $ Option :none
               assert= present $ option-value present
               assert= absent $ option-value absent

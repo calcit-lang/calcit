@@ -28,7 +28,7 @@
             :code $ quote $ do
               assert= 3 $ checked-core-alias-count "|A😀𠮷"
               assert= 0 $ checked-core-alias-count 1
-              assert= 0 $ checked-core-alias-count nil
+              assert= 0 $ checked-core-alias-count &unit
             :tags $ #{} :count-contract :predicate-origin :unit
         'checked-open-count $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-open-count (value)
@@ -49,7 +49,7 @@
             :code $ quote $ do
               assert= 3 $ checked-string-count "|A😀𠮷"
               assert= 0 $ checked-string-count 1
-              assert= 0 $ checked-string-count nil
+              assert= 0 $ checked-string-count &unit
             :tags $ #{} :count-contract :predicate-origin :unit
         'local-bound-counts $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn local-bound-counts ()

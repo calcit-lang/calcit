@@ -127,11 +127,11 @@
               :tags $ #{} :guard-continuation :unit
             %{} 'TestEntry (:name |preserves-none-and-some-nil)
               :code $ quote $ let
-                  present $ Option :some nil
+                  present $ Option :some &unit
                   absent $ Option :none
                   forward $ fn (value)
-                    hint-fn $ Fn (Option Nil)
-                      -> $ Option Nil
+                    hint-fn $ Fn (Option Unit)
+                      -> $ Option Unit
                     , value
                 assert= true $ identical? present $ call-value forward ([] present)
                 assert= true $ identical? absent $ call-value forward ([] absent)
@@ -178,7 +178,7 @@
           :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |immediate-loop-keeps-captured-list-evidence)
             :code $ quote $ assert= 2
-              count-checked-loop $ [] nil false
+              count-checked-loop $ [] &unit false
             :tags $ #{} :guard-continuation :unit
         'count-items $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn count-items (items) (.len items)
@@ -263,7 +263,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |option-construction-keeps-list-evidence)
             :code $ quote $ do
               assert= 0 $ read-checked $ []
-              assert= 2 $ read-checked $ [] nil false
+              assert= 2 $ read-checked $ [] &unit false
             :tags $ #{} :guard-continuation :unit
         'read-list-slot $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn read-list-slot (value index)
@@ -277,12 +277,12 @@
             :open :reflect
           :tests $ [] $ %{} 'TestEntry (:name |readonly-index-query-preserves-list-guard)
             :code $ quote $ do
-              assert= (Option :some nil)
-                read-list-slot ([] nil false) 0
+              assert= (Option :some &unit)
+                read-list-slot ([] &unit false) 0
               assert= (Option :some false)
-                read-list-slot ([] nil false) 1
+                read-list-slot ([] &unit false) 1
               assert= (Option :none)
-                read-list-slot ([] nil false) 2
+                read-list-slot ([] &unit false) 2
               assert= (Option :none)
                 read-list-slot ([]) 0
               assert= |expected-list $ try (read-list-slot 1 0)

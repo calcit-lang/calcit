@@ -36,7 +36,7 @@
                 selected $ nil->option $ if present nil nil
               Box :value selected
           :examples $ []
-          :schema $ quote $ Fn Bool (-> Box)
+          :schema $ quote $ Fn Bool (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert= (Box :value None) (choose-nil true)
@@ -65,7 +65,7 @@
                 selected $ nil->option $ if present value nil
               OptionBox :value selected
           :examples $ []
-          :schema $ quote $ Fn Bool (Option String) (-> OptionBox)
+          :schema $ quote $ Fn Bool (Option String) (-> OptionBox) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert= (OptionBox :value None)
@@ -88,7 +88,7 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String Dynamic) (-> Box)
+          :schema $ quote $ Fn (Map String Dynamic) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
@@ -111,7 +111,7 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Box)
+          :schema $ quote $ Fn (Option Dynamic) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
@@ -132,7 +132,7 @@
                   (:err reason) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Result Dynamic String) (-> Box)
+          :schema $ quote $ Fn (Result Dynamic String) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
@@ -150,7 +150,7 @@
                 alias selected
               Box :value alias
           :examples $ []
-          :schema $ quote $ Fn Bool (-> Box)
+          :schema $ quote $ Fn Bool (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert=
@@ -165,7 +165,7 @@
                 alias selected
               Box :value alias
           :examples $ []
-          :schema $ quote $ Fn Bool (-> Box)
+          :schema $ quote $ Fn Bool (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |both-branches)
             :code $ quote $ do
               assert=
@@ -179,7 +179,7 @@
               (:some value) value
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Map String Value) (-> Box)
+          :schema $ quote $ Fn (Map String Value) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
               assert= (Box :value None)
@@ -196,7 +196,7 @@
                   (:none) nil
               Box :value $ nil->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String Value) (-> Box)
+          :schema $ quote $ Fn (Map String Value) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
               assert= (Box :value None)
@@ -213,7 +213,7 @@
                   (:none) nil
               OpenBox :value selected
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> OpenBox)
+          :schema $ quote $ Fn (Option Dynamic) (-> OpenBox) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert= (Result :ok 42)
@@ -224,7 +224,7 @@
                 try-decode-map-as
                   :value $ retain-open $ Some |text
                   , 'String
-              assert= nil $ :value $ retain-open None
+              assert= true $ nil? $ :value $ retain-open None
             :tags $ #{} :open-match-payload
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.binding-proof
@@ -862,28 +862,28 @@
           :code $ quote $ defn checked-create (prototype key value)
             try
               %{} prototype $ key value
-              fn (_error) nil
+              fn (_error) :failed
           :examples $ []
           :schema $ quote $ Fn StructDef Dynamic Dynamic (-> Dynamic)
           :tests $ []
             %{} 'TestEntry (:name |scalar)
               :code $ quote $ do
                 assert= (Box :value 1) (checked-create Box :value 1)
-                assert= nil $ checked-create Box :value |wrong
+                assert= :failed $ checked-create Box :value |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |list)
               :code $ quote $ do
                 assert=
                   ListBox :items $ [] 1 2
                   checked-create ListBox :items $ [] 1 2
-                assert= nil $ checked-create ListBox :items $ [] |wrong
+                assert= :failed $ checked-create ListBox :items $ [] |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |map)
               :code $ quote $ do
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
                   checked-create MapBox :items $ {} $ :a ([] 1)
-                assert= nil $ checked-create MapBox :items $ {}
+                assert= :failed $ checked-create MapBox :items $ {}
                   :a $ [] |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |set)
@@ -891,35 +891,35 @@
                 assert=
                   SetBox :items $ #{} 1 2
                   checked-create SetBox :items $ #{} 1 2
-                assert= nil $ checked-create SetBox :items $ #{} |wrong
+                assert= :failed $ checked-create SetBox :items $ #{} |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |nominal)
               :code $ quote $ do
                 assert=
                   NominalBox :user $ app.field-owner/User :name |one
                   checked-create NominalBox :user $ app.field-owner/User :name |one
-                assert= nil $ checked-create NominalBox :user $ app.field-consumer/User :name |other
+                assert= :failed $ checked-create NominalBox :user $ app.field-consumer/User :name |other
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |alias)
               :code $ quote $ do
                 assert=
                   AliasBox :user $ app.field-owner/User :name |one
                   checked-create AliasBox :user $ app.field-owner/User :name |one
-                assert= nil $ checked-create AliasBox :user $ app.field-consumer/User :name |other
+                assert= :failed $ checked-create AliasBox :user $ app.field-consumer/User :name |other
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |applied)
               :code $ quote $ do
                 assert=
                   AppliedBox :item $ GenericBox :items $ [] 1
                   checked-create AppliedBox :item $ GenericBox :items $ [] 1
-                assert= nil $ checked-create AppliedBox :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-create AppliedBox :item $ GenericBox :items ([] |wrong)
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ do
                 assert=
                   OptionBox :item $ Some 1
                   checked-create OptionBox :item $ Some 1
-                assert= nil $ checked-create OptionBox :item $ Some |wrong
+                assert= :failed $ checked-create OptionBox :item $ Some |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |empty-and-open)
               :code $ quote $ do
@@ -927,8 +927,8 @@
                   ListBox :items $ []
                   checked-create ListBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-create OpenBox :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-create OpenBox :items $ [] 1 |two &unit
                 assert=
                   GenericBox :items $ [] 1
                   checked-create GenericBox :items $ [] 1
@@ -938,8 +938,8 @@
                 assert=
                   ListBox :items $ [] 1
                   checked-create ListBox |items $ [] 1
-                assert= nil $ checked-create ListBox :missing $ [] 1
-                assert= nil $ checked-create ListBox 42 $ [] 1
+                assert= :failed $ checked-create ListBox :missing $ [] 1
+                assert= :failed $ checked-create ListBox 42 $ [] 1
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |symbol-field-name)
               :code $ quote $ assert=
@@ -949,7 +949,7 @@
         'checked-empty $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-empty (prototype)
             try (%{} prototype)
-              fn (_error) nil
+              fn (_error) :failed
           :examples $ []
           :schema $ quote $ Fn StructDef (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |zero-field-and-missing)
@@ -962,61 +962,61 @@
                     hint-fn $ Fn (-> Bool) (:open :reflect)
                     &struct? $ checked-empty EmptyBox
                 check-empty!
-              assert= nil $ checked-empty PairBox
-              assert= nil $ checked-map EmptyBox $ {} (:extra nil)
+              assert= :failed $ checked-empty PairBox
+              assert= :failed $ checked-map EmptyBox $ {} (:extra &unit)
             :tags $ #{} :checked-struct-construction :unit
         'checked-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-map (prototype fields)
             try (&struct:from-map prototype fields)
-              fn (_error) nil
+              fn (_error) :failed
           :examples $ []
           :schema $ quote $ Fn StructDef (Map Dynamic Dynamic) (-> Dynamic)
           :tests $ []
             %{} 'TestEntry (:name |complete-and-immutable)
               :code $ quote $ let
-                  fields $ {} (:b |two) (:a nil)
-                assert= (PairBox :a nil :b |two) (checked-map PairBox fields)
+                  fields $ {} (:b |two) (:a &unit)
+                assert= (PairBox :a &unit :b |two) (checked-map PairBox fields)
                 assert=
-                  {} (:b |two) (:a nil)
+                  {} (:b |two) (:a &unit)
                   , fields
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |missing-and-extra)
               :code $ quote $ do
-                assert= nil $ checked-map PairBox $ {} (:a nil)
-                assert= nil $ checked-map PairBox $ {} (:a nil) (:b nil) (:extra nil)
-                assert= nil $ checked-map PairBox $ {} (:a nil) (:extra nil)
+                assert= :failed $ checked-map PairBox $ {} (:a &unit)
+                assert= :failed $ checked-map PairBox $ {} (:a &unit) (:b &unit) (:extra &unit)
+                assert= :failed $ checked-map PairBox $ {} (:a &unit) (:extra &unit)
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |normalized-duplicate)
               :code $ quote $ do
-                assert= nil $ checked-map PairBox $ {} (:a nil) (|a 2)
-                assert= nil $ checked-map PairBox $ {} (|a nil) (|b 2) (:a 3)
+                assert= :failed $ checked-map PairBox $ {} (:a &unit) (|a 2)
+                assert= :failed $ checked-map PairBox $ {} (|a &unit) (|b 2) (:a 3)
               :tags $ #{} :checked-struct-construction :unit
         'checked-map-field $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-map-field (prototype key value)
             try
               &struct:from-map prototype $ {} $ key value
-              fn (_error) nil
+              fn (_error) :failed
           :examples $ []
           :schema $ quote $ Fn StructDef Dynamic Dynamic (-> Dynamic)
           :tests $ []
             %{} 'TestEntry (:name |scalar)
               :code $ quote $ do
                 assert= (Box :value 1) (checked-map-field Box :value 1)
-                assert= nil $ checked-map-field Box :value |wrong
+                assert= :failed $ checked-map-field Box :value |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |list)
               :code $ quote $ do
                 assert=
                   ListBox :items $ [] 1 2
                   checked-map-field ListBox :items $ [] 1 2
-                assert= nil $ checked-map-field ListBox :items $ [] |wrong
+                assert= :failed $ checked-map-field ListBox :items $ [] |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |map)
               :code $ quote $ do
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
                   checked-map-field MapBox :items $ {} $ :a ([] 1)
-                assert= nil $ checked-map-field MapBox :items $ {}
+                assert= :failed $ checked-map-field MapBox :items $ {}
                   :a $ [] |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |set)
@@ -1024,35 +1024,35 @@
                 assert=
                   SetBox :items $ #{} 1 2
                   checked-map-field SetBox :items $ #{} 1 2
-                assert= nil $ checked-map-field SetBox :items $ #{} |wrong
+                assert= :failed $ checked-map-field SetBox :items $ #{} |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |nominal)
               :code $ quote $ do
                 assert=
                   NominalBox :user $ app.field-owner/User :name |one
                   checked-map-field NominalBox :user $ app.field-owner/User :name |one
-                assert= nil $ checked-map-field NominalBox :user $ app.field-consumer/User :name |other
+                assert= :failed $ checked-map-field NominalBox :user $ app.field-consumer/User :name |other
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |alias)
               :code $ quote $ do
                 assert=
                   AliasBox :user $ app.field-owner/User :name |one
                   checked-map-field AliasBox :user $ app.field-owner/User :name |one
-                assert= nil $ checked-map-field AliasBox :user $ app.field-consumer/User :name |other
+                assert= :failed $ checked-map-field AliasBox :user $ app.field-consumer/User :name |other
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |applied)
               :code $ quote $ do
                 assert=
                   AppliedBox :item $ GenericBox :items $ [] 1
                   checked-map-field AppliedBox :item $ GenericBox :items $ [] 1
-                assert= nil $ checked-map-field AppliedBox :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-map-field AppliedBox :item $ GenericBox :items ([] |wrong)
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |enum-payload)
               :code $ quote $ do
                 assert=
                   OptionBox :item $ Some 1
                   checked-map-field OptionBox :item $ Some 1
-                assert= nil $ checked-map-field OptionBox :item $ Some |wrong
+                assert= :failed $ checked-map-field OptionBox :item $ Some |wrong
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |empty-and-open)
               :code $ quote $ do
@@ -1060,8 +1060,8 @@
                   ListBox :items $ []
                   checked-map-field ListBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-map-field OpenBox :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-map-field OpenBox :items $ [] 1 |two &unit
                 assert=
                   GenericBox :items $ [] 1
                   checked-map-field GenericBox :items $ [] 1
@@ -1071,25 +1071,25 @@
                 assert=
                   ListBox :items $ [] 1
                   checked-map-field ListBox |items $ [] 1
-                assert= nil $ checked-map-field ListBox :missing $ [] 1
-                assert= nil $ checked-map-field ListBox 42 $ [] 1
+                assert= :failed $ checked-map-field ListBox :missing $ [] 1
+                assert= :failed $ checked-map-field ListBox 42 $ [] 1
               :tags $ #{} :checked-struct-construction :unit
             %{} 'TestEntry (:name |symbol-map-key-rejected)
-              :code $ quote $ assert= nil
+              :code $ quote $ assert= :failed
                 checked-map-field ListBox 'items $ [] 1
               :tags $ #{} :checked-struct-construction :unit
         'checked-pairs $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-pairs (prototype k1 v1 k2 v2)
             try
               %{} prototype (k1 v1) (k2 v2)
-              fn (_error) nil
+              fn (_error) :failed
           :examples $ []
           :schema $ quote $ Fn StructDef Dynamic Dynamic Dynamic Dynamic (-> Dynamic)
           :tests $ [] $ %{} 'TestEntry (:name |complete-order-and-duplicate)
             :code $ quote $ do
-              assert= (PairBox :a nil :b |two) (checked-pairs PairBox :b |two :a nil)
-              assert= nil $ checked-pairs PairBox :a nil |a 2
-              assert= nil $ checked-pairs PairBox :missing nil :b 2
+              assert= (PairBox :a &unit :b |two) (checked-pairs PairBox :b |two :a &unit)
+              assert= :failed $ checked-pairs PairBox :a &unit |a 2
+              assert= :failed $ checked-pairs PairBox :missing &unit :b 2
             :tags $ #{} :checked-struct-construction :unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.dynamic-construction
@@ -1184,8 +1184,8 @@
           :code $ quote $ defn checked-assoc (base key value)
             if (&struct? base)
               try (&struct:assoc base key value)
-                fn (_error) nil
-              , nil
+                fn (_error) :failed
+              , :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1193,14 +1193,14 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-assoc base :value 2)
-                assert= nil $ checked-assoc base :value |wrong
-                assert= nil $ checked-assoc base :missing 2
+                assert= :failed $ checked-assoc base :value |wrong
+                assert= :failed $ checked-assoc base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :struct-boundary :unit
             %{} 'TestEntry (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= nil $ checked-assoc base :items $ [] |wrong
+                assert= :failed $ checked-assoc base :items $ [] |wrong
                 assert=
                   ListBox :items $ [] 1
                   , base
@@ -1210,7 +1210,7 @@
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= nil $ checked-assoc base :user foreign
+                assert= :failed $ checked-assoc base :user foreign
                 assert= (NominalBox :user user) base
               :tags $ #{} :checked-struct-write :nominal-struct-boundary :unit
             %{} 'TestEntry (:name |valid-list)
@@ -1236,9 +1236,9 @@
                 assert=
                   MapBox :items $ {}
                   checked-assoc base :items $ {}
-                assert= nil $ checked-assoc base :items $ {}
+                assert= :failed $ checked-assoc base :items $ {}
                   |a $ [] 1
-                assert= nil $ checked-assoc base :items $ {}
+                assert= :failed $ checked-assoc base :items $ {}
                   :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
@@ -1250,7 +1250,7 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-assoc base :items $ #{} 2 3
-                assert= nil $ checked-assoc base :items $ #{} |wrong
+                assert= :failed $ checked-assoc base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1261,7 +1261,7 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-assoc base :user next)
-                assert= nil $ checked-assoc base :user $ app.field-consumer/User :name |wrong
+                assert= :failed $ checked-assoc base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1270,7 +1270,7 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-assoc base :item two)
-                assert= nil $ checked-assoc base :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-assoc base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1279,21 +1279,21 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-assoc base :item $ Some 2
-                assert= nil $ checked-assoc base :item $ Some |wrong
+                assert= :failed $ checked-assoc base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
                   base $ OpenBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-assoc base :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-assoc base :items $ [] 1 |two &unit
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |erased-generic-cannot-prove)
               :code $ quote $ let
                   base $ GenericBox :items $ [] 1
-                assert= nil $ checked-assoc base :items $ [] |wrong
-                assert= nil $ checked-assoc base :items $ [] 2
+                assert= :failed $ checked-assoc base :items $ [] |wrong
+                assert= :failed $ checked-assoc base :items $ [] 2
                 assert=
                   GenericBox :items $ [] 1
                   , base
@@ -1301,61 +1301,71 @@
             %{} 'TestEntry (:name |callable-signature-cannot-prove)
               :code $ quote $ let
                   base $ FunctionBox :apply number-id
-                assert= nil $ checked-assoc base :apply string-id
-                assert= nil $ checked-assoc base :apply number-id
+                assert= :failed $ checked-assoc base :apply string-id
+                assert= :failed $ checked-assoc base :apply number-id
                 assert= (FunctionBox :apply number-id) base
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |mutable-payload-is-not-evidence)
               :code $ quote $ let
                   base $ RefBox :cell $ ref 1
                   next $ ref 2
-                assert= nil $ checked-assoc base :cell next
+                assert= :failed $ checked-assoc base :cell next
                 assert= 1 $ deref $ :cell base
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |nested-mutable-payload-is-not-evidence)
               :code $ quote $ let
                   inner $ RefBox :cell $ ref 1
                   base $ NestedRefBox :item inner
-                assert= nil $ checked-assoc base :item inner
+                assert= :failed $ checked-assoc base :item inner
                 assert= base $ NestedRefBox :item inner
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |nullish-scalar-boundary)
               :code $ quote $ let
-                  base $ HostScalarBox :value nil
-                assert= nil $ checked-assoc base :value |wrong
-                assert= base $ checked-assoc base :value nil
-                assert= (HostScalarBox :value 2) (checked-assoc base :value 2)
-                assert= (HostScalarBox :value nil) base
+                  verify! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        base $ HostScalarBox :value nil
+                      assert= :failed $ checked-assoc base :value |wrong
+                      assert= base $ checked-assoc base :value nil
+                      assert= (HostScalarBox :value 2) (checked-assoc base :value 2)
+                      assert= (HostScalarBox :value nil) base
+                    , &unit
+                verify!
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-ref)
               :code $ quote $ let
                   base $ OpenRefBox :cell $ ref (open-value 1)
                   next $ ref $ open-value |next
                 assert= (OpenRefBox :cell next) (checked-assoc base :cell next)
-                assert= nil $ checked-assoc base :cell |not-ref
+                assert= :failed $ checked-assoc base :cell |not-ref
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-callable)
               :code $ quote $ let
                   base $ OpenCallableBox :apply number-id
                 assert= (OpenCallableBox :apply string-id) (checked-assoc base :apply string-id)
-                assert= nil $ checked-assoc base :apply |not-fn
+                assert= :failed $ checked-assoc base :apply |not-fn
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |nullable-absence-NullishFunctionBox)
               :code $ quote $ let
-                  payload number-id
-                  base $ NullishFunctionBox :value payload
-                assert= (NullishFunctionBox :value nil) (checked-assoc base :value nil)
-                assert= nil $ checked-assoc base :value payload
-                assert= nil $ checked-assoc base :value |wrong
-                assert= base $ NullishFunctionBox :value payload
+                  verify! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        payload number-id
+                        base $ NullishFunctionBox :value payload
+                      assert= (NullishFunctionBox :value nil) (checked-assoc base :value nil)
+                      assert= :failed $ checked-assoc base :value payload
+                      assert= :failed $ checked-assoc base :value |wrong
+                      assert= base $ NullishFunctionBox :value payload
+                    , &unit
+                verify!
               :tags $ #{} :checked-struct-write :nullable-write :unit
         'checked-assoc-at $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-assoc-at (base key value)
             if
               and (&struct? base) (tag? key)
               try (&struct:assoc-at base 0 key value)
-                fn (_error) nil
-              , nil
+                fn (_error) :failed
+              , :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1363,14 +1373,14 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-assoc-at base :value 2)
-                assert= nil $ checked-assoc-at base :value |wrong
-                assert= nil $ checked-assoc-at base :missing 2
+                assert= :failed $ checked-assoc-at base :value |wrong
+                assert= :failed $ checked-assoc-at base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= nil $ checked-assoc-at base :items $ [] |wrong
+                assert= :failed $ checked-assoc-at base :items $ [] |wrong
                 assert=
                   ListBox :items $ [] 1
                   , base
@@ -1380,7 +1390,7 @@
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= nil $ checked-assoc-at base :user foreign
+                assert= :failed $ checked-assoc-at base :user foreign
                 assert= (NominalBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |valid-list)
@@ -1406,9 +1416,9 @@
                 assert=
                   MapBox :items $ {}
                   checked-assoc-at base :items $ {}
-                assert= nil $ checked-assoc-at base :items $ {}
+                assert= :failed $ checked-assoc-at base :items $ {}
                   |a $ [] 1
-                assert= nil $ checked-assoc-at base :items $ {}
+                assert= :failed $ checked-assoc-at base :items $ {}
                   :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
@@ -1420,7 +1430,7 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-assoc-at base :items $ #{} 2 3
-                assert= nil $ checked-assoc-at base :items $ #{} |wrong
+                assert= :failed $ checked-assoc-at base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1431,7 +1441,7 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-assoc-at base :user next)
-                assert= nil $ checked-assoc-at base :user $ app.field-consumer/User :name |wrong
+                assert= :failed $ checked-assoc-at base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1440,7 +1450,7 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-assoc-at base :item two)
-                assert= nil $ checked-assoc-at base :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-assoc-at base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1449,22 +1459,22 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-assoc-at base :item $ Some 2
-                assert= nil $ checked-assoc-at base :item $ Some |wrong
+                assert= :failed $ checked-assoc-at base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
                   base $ OpenBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-assoc-at base :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-assoc-at base :items $ [] 1 |two &unit
               :tags $ #{} :checked-struct-write :unit
         'checked-with $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with (base key value)
             if (&struct? base)
               try (&struct:with base key value)
-                fn (_error) nil
-              , nil
+                fn (_error) :failed
+              , :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1472,14 +1482,14 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-with base :value 2)
-                assert= nil $ checked-with base :value |wrong
-                assert= nil $ checked-with base :missing 2
+                assert= :failed $ checked-with base :value |wrong
+                assert= :failed $ checked-with base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :struct-boundary :unit
             %{} 'TestEntry (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= nil $ checked-with base :items $ [] |wrong
+                assert= :failed $ checked-with base :items $ [] |wrong
                 assert=
                   ListBox :items $ [] 1
                   , base
@@ -1489,7 +1499,7 @@
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= nil $ checked-with base :user foreign
+                assert= :failed $ checked-with base :user foreign
                 assert= (NominalBox :user user) base
               :tags $ #{} :checked-struct-write :nominal-struct-boundary :unit
             %{} 'TestEntry (:name |valid-list)
@@ -1515,9 +1525,9 @@
                 assert=
                   MapBox :items $ {}
                   checked-with base :items $ {}
-                assert= nil $ checked-with base :items $ {}
+                assert= :failed $ checked-with base :items $ {}
                   |a $ [] 1
-                assert= nil $ checked-with base :items $ {}
+                assert= :failed $ checked-with base :items $ {}
                   :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
@@ -1529,7 +1539,7 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-with base :items $ #{} 2 3
-                assert= nil $ checked-with base :items $ #{} |wrong
+                assert= :failed $ checked-with base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1540,7 +1550,7 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-with base :user next)
-                assert= nil $ checked-with base :user $ app.field-consumer/User :name |wrong
+                assert= :failed $ checked-with base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1549,7 +1559,7 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-with base :item two)
-                assert= nil $ checked-with base :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-with base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1558,21 +1568,21 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-with base :item $ Some 2
-                assert= nil $ checked-with base :item $ Some |wrong
+                assert= :failed $ checked-with base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
                   base $ OpenBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-with base :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-with base :items $ [] 1 |two &unit
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |erased-generic-cannot-prove)
               :code $ quote $ let
                   base $ GenericBox :items $ [] 1
-                assert= nil $ checked-with base :items $ [] |wrong
-                assert= nil $ checked-with base :items $ [] 2
+                assert= :failed $ checked-with base :items $ [] |wrong
+                assert= :failed $ checked-with base :items $ [] 2
                 assert=
                   GenericBox :items $ [] 1
                   , base
@@ -1580,60 +1590,70 @@
             %{} 'TestEntry (:name |callable-signature-cannot-prove)
               :code $ quote $ let
                   base $ FunctionBox :apply number-id
-                assert= nil $ checked-with base :apply string-id
-                assert= nil $ checked-with base :apply number-id
+                assert= :failed $ checked-with base :apply string-id
+                assert= :failed $ checked-with base :apply number-id
                 assert= (FunctionBox :apply number-id) base
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |mutable-payload-is-not-evidence)
               :code $ quote $ let
                   base $ RefBox :cell $ ref 1
                   next $ ref 2
-                assert= nil $ checked-with base :cell next
+                assert= :failed $ checked-with base :cell next
                 assert= 1 $ deref $ :cell base
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |nested-mutable-payload-is-not-evidence)
               :code $ quote $ let
                   inner $ RefBox :cell $ ref 1
                   base $ NestedRefBox :item inner
-                assert= nil $ checked-with base :item inner
+                assert= :failed $ checked-with base :item inner
                 assert= base $ NestedRefBox :item inner
               :tags $ #{} :checked-struct-write :fail-closed-write :unit
             %{} 'TestEntry (:name |nullish-scalar-boundary)
               :code $ quote $ let
-                  base $ HostScalarBox :value nil
-                assert= nil $ checked-with base :value |wrong
-                assert= base $ checked-with base :value nil
-                assert= (HostScalarBox :value 2) (checked-with base :value 2)
-                assert= (HostScalarBox :value nil) base
+                  verify! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        base $ HostScalarBox :value nil
+                      assert= :failed $ checked-with base :value |wrong
+                      assert= base $ checked-with base :value nil
+                      assert= (HostScalarBox :value 2) (checked-with base :value 2)
+                      assert= (HostScalarBox :value nil) base
+                    , &unit
+                verify!
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-ref)
               :code $ quote $ let
                   base $ OpenRefBox :cell $ ref (open-value 1)
                   next $ ref $ open-value |next
                 assert= (OpenRefBox :cell next) (checked-with base :cell next)
-                assert= nil $ checked-with base :cell |not-ref
+                assert= :failed $ checked-with base :cell |not-ref
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-callable)
               :code $ quote $ let
                   base $ OpenCallableBox :apply number-id
                 assert= (OpenCallableBox :apply string-id) (checked-with base :apply string-id)
-                assert= nil $ checked-with base :apply |not-fn
+                assert= :failed $ checked-with base :apply |not-fn
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |nullable-absence-NullishFunctionBox)
               :code $ quote $ let
-                  payload number-id
-                  base $ NullishFunctionBox :value payload
-                assert= (NullishFunctionBox :value nil) (checked-with base :value nil)
-                assert= nil $ checked-with base :value payload
-                assert= nil $ checked-with base :value |wrong
-                assert= base $ NullishFunctionBox :value payload
+                  verify! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    let
+                        payload number-id
+                        base $ NullishFunctionBox :value payload
+                      assert= (NullishFunctionBox :value nil) (checked-with base :value nil)
+                      assert= :failed $ checked-with base :value payload
+                      assert= :failed $ checked-with base :value |wrong
+                      assert= base $ NullishFunctionBox :value payload
+                    , &unit
+                verify!
               :tags $ #{} :checked-struct-write :nullable-write :unit
         'checked-with-at $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with-at (base key value)
             if (&struct? base)
               try (&struct:with-at base 0 key value)
-                fn (_error) nil
-              , nil
+                fn (_error) :failed
+              , :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1641,14 +1661,14 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-with-at base :value 2)
-                assert= nil $ checked-with-at base :value |wrong
-                assert= nil $ checked-with-at base :missing 2
+                assert= :failed $ checked-with-at base :value |wrong
+                assert= :failed $ checked-with-at base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= nil $ checked-with-at base :items $ [] |wrong
+                assert= :failed $ checked-with-at base :items $ [] |wrong
                 assert=
                   ListBox :items $ [] 1
                   , base
@@ -1658,7 +1678,7 @@
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= nil $ checked-with-at base :user foreign
+                assert= :failed $ checked-with-at base :user foreign
                 assert= (NominalBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |valid-list)
@@ -1684,9 +1704,9 @@
                 assert=
                   MapBox :items $ {}
                   checked-with-at base :items $ {}
-                assert= nil $ checked-with-at base :items $ {}
+                assert= :failed $ checked-with-at base :items $ {}
                   |a $ [] 1
-                assert= nil $ checked-with-at base :items $ {}
+                assert= :failed $ checked-with-at base :items $ {}
                   :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
@@ -1698,7 +1718,7 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-with-at base :items $ #{} 2 3
-                assert= nil $ checked-with-at base :items $ #{} |wrong
+                assert= :failed $ checked-with-at base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1709,7 +1729,7 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-with-at base :user next)
-                assert= nil $ checked-with-at base :user $ app.field-consumer/User :name |wrong
+                assert= :failed $ checked-with-at base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1718,7 +1738,7 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-with-at base :item two)
-                assert= nil $ checked-with-at base :item $ GenericBox :items ([] |wrong)
+                assert= :failed $ checked-with-at base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1727,15 +1747,15 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-with-at base :item $ Some 2
-                assert= nil $ checked-with-at base :item $ Some |wrong
+                assert= :failed $ checked-with-at base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
               :code $ quote $ let
                   base $ OpenBox :items $ []
                 assert=
-                  OpenBox :items $ [] 1 |two nil
-                  checked-with-at base :items $ [] 1 |two nil
+                  OpenBox :items $ [] 1 |two &unit
+                  checked-with-at base :items $ [] 1 |two &unit
               :tags $ #{} :checked-struct-write :unit
         'number-id $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn number-id (value) value
@@ -2097,10 +2117,14 @@
             -> $ JsNullish String
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |recur-keeps-base-exits)
-            :code $ quote $ do
-              assert= |found $ recursive-nullish-exit 3
-              assert= |found $ recursive-nullish-exit 1
-              assert= nil $ recursive-nullish-exit 0
+            :code $ quote $ let
+                verify! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= |found $ recursive-nullish-exit 3
+                  assert= |found $ recursive-nullish-exit 1
+                  assert= true $ js-nullish? $ recursive-nullish-exit 0
+                  , &unit
+              verify!
             :tags $ #{} :recursive-nullable-exit
         'ref-invariant $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn ref-invariant ()
@@ -3220,10 +3244,14 @@
             -> $ Option T
             :generics T
           :tests $ [] $ %{} 'TestEntry (:name |preserves-present-nil)
-            :code $ quote $ let ()
-              assert= (Some nil)
-                list-first $ [] nil
-              assert= None $ list-first $ []
+            :code $ quote $ let
+                verify! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:open :host)
+                  assert= (Some nil)
+                    list-first $ [] nil
+                  assert= None $ list-first $ []
+                  , &unit
+              verify!
             :tags $ #{} :string-option-presence :unit
         'nth-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nth-text (text index) (nth text index)

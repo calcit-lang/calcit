@@ -12,14 +12,14 @@
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            option-value $ Option :some nil
+            option-value $ Option :some &unit
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'option-value $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ fn (value) nil
+          :code $ quote $ fn (value) &unit
           :examples $ []
-          :schema $ quote $ Fn (Option Nil)
-            -> $ Option Nil
+          :schema $ quote $ Fn (Option Unit)
+            -> $ Option Unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)
