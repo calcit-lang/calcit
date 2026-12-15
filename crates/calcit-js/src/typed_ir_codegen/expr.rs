@@ -1,0 +1,1142 @@
+//! Statement, match, expression, JS host boundary, lambda, literal, and boolean condition emission.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
+
+use calcit_core::calcit::CORE_NS;
+use calcit_core::typed_ir::{
+  TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedParam,
+  TypedStructFieldUpdate, TypedTypeValue,
+};
+
+use super::EmitContext;
+use super::defs::{body_has_recur, expr_has_await_js, expr_mutates_local, exprs_mutate_local, format_fn_params};
+use super::mangle::{
+  format_prop_access, is_valid_js_prop_ident, js_obj_literal_key, js_prop_key, js_string, mangle_ident, mangle_local,
+};
+use super::nominal::{
+  emit_calcit_impl_value, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js, enum_id, impl_cmp_key_js, is_primitive_js_key_type,
+  struct_id, trait_id,
+};
+use super::procs::{emit_calcit_test_call_direct, emit_call_proc, emit_core_call_direct, emit_core_global_ref};
+
+/// Emit a sequence of expressions in return (tail) position inside a function or IIFE.
+pub(super) fn emit_body_return(
+  body: &[TypedExpr],
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let pad = " ".repeat(indent);
+  if body.is_empty() {
+    let _ = writeln!(out, "{pad}return undefined;");
+    return;
+  }
+  for expr in &body[..body.len() - 1] {
+    emit_stmt_effect(expr, indent, ctx, out);
+  }
+  emit_stmt_return(&body[body.len() - 1], indent, bound, ctx, out);
+}
+
+/// Emit an expression evaluated only for its side effect.
+pub(super) fn emit_stmt_effect(expr: &TypedExpr, indent: usize, ctx: &mut EmitContext<'_>, out: &mut String) {
+  let pad = " ".repeat(indent);
+  match &expr.kind {
+    TypedExprKind::Do(items) => {
+      for item in items {
+        emit_stmt_effect(item, indent, ctx, out);
+      }
+    }
+    _ => {
+      let expr_js = emit_expr(expr, ctx);
+      let _ = writeln!(out, "{pad}{expr_js};");
+    }
+  }
+}
+
+/// Emit a single expression in return (tail) position, avoiding unnecessary IIFEs
+/// and propagating tail position into `let`, `if`, `match`, `do`, and `recur`.
+pub(super) fn emit_stmt_return(
+  expr: &TypedExpr,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let pad = " ".repeat(indent);
+  match &expr.kind {
+    TypedExprKind::Do(items) => {
+      emit_body_return(items, indent, bound, ctx, out);
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let init_js = emit_expr(init, ctx);
+      if binding.sym.as_ref() == "_" {
+        let _ = writeln!(out, "{pad}{init_js};");
+        emit_body_return(body, indent, bound, ctx, out);
+        return;
+      }
+      let raw_name = mangle_local(binding);
+      let collides_recur = ctx.recur_params.as_ref().is_some_and(|rp| rp.contains_ident(&raw_name));
+      let bind_name = if collides_recur { ctx.fresh_tmp(&raw_name) } else { raw_name };
+      let prev_rename = if collides_recur {
+        ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
+      } else {
+        ctx.local_renames.remove(&(binding.sym.clone(), binding.idx))
+      };
+      let is_mutated = exprs_mutate_local(body, binding);
+      let decl_kw = if is_mutated { "let" } else { "const" };
+      let top_level_collision = ctx
+        .program
+        .modules
+        .get(&ctx.current_ns)
+        .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == bind_name));
+      if bound.contains(&bind_name) || ctx.in_scope.contains(&bind_name) || top_level_collision {
+        // Evaluate `init` in the outer block before opening the shadowing block
+        // so referencing the outer binding in `init` never triggers a JS TDZ error.
+        let tmp = ctx.fresh_tmp("let");
+        let _ = writeln!(out, "{pad}const {tmp} = {init_js};");
+        let _ = writeln!(out, "{pad}{{");
+        let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {tmp};");
+        let prev_scope = ctx.in_scope.clone();
+        let mut inner_bound = bound.clone();
+        inner_bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name);
+        emit_body_return(body, indent + 2, &mut inner_bound, ctx, out);
+        ctx.in_scope = prev_scope;
+        let _ = writeln!(out, "{pad}}}");
+      } else {
+        let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {init_js};");
+        let prev_scope = ctx.in_scope.clone();
+        bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name);
+        emit_body_return(body, indent, bound, ctx, out);
+        ctx.in_scope = prev_scope;
+      }
+      if let Some(prev) = prev_rename {
+        ctx.local_renames.insert((binding.sym.clone(), binding.idx), prev);
+      } else {
+        ctx.local_renames.remove(&(binding.sym.clone(), binding.idx));
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      let cond_js = emit_checked_bool_cond(cond, ctx);
+      let _ = writeln!(out, "{pad}if ({cond_js}) {{");
+      let mut then_bound = bound.clone();
+      emit_stmt_return(then_branch, indent + 2, &mut then_bound, ctx, out);
+      let _ = writeln!(out, "{pad}}} else {{");
+      let mut else_bound = bound.clone();
+      emit_stmt_return(else_branch, indent + 2, &mut else_bound, ctx, out);
+      let _ = writeln!(out, "{pad}}}");
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      emit_match_stmt_return(scrutinee, arms, indent, bound, ctx, out);
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS
+      && callee_def.as_ref() == "&try-catch"
+      && args.len() == 2
+      && matches!(&args[0].kind, TypedExprKind::Lambda(f) if f.params.is_empty()) =>
+    {
+      let TypedExprKind::Lambda(f) = &args[0].kind else {
+        unreachable!();
+      };
+      let handler_js = emit_expr(&args[1], ctx);
+      let catch_err = ctx.fresh_tmp("err");
+      let _ = writeln!(out, "{pad}try {{");
+      let mut try_bound = bound.clone();
+      emit_body_return(&f.body, indent + 2, &mut try_bound, ctx, out);
+      let _ = writeln!(out, "{pad}}} catch ({catch_err}) {{");
+      let _ = writeln!(
+        out,
+        "{pad}  return ({handler_js})(typeof {catch_err}?.message === \"string\" ? {catch_err}.message : String({catch_err}));"
+      );
+      let _ = writeln!(out, "{pad}}}");
+    }
+    TypedExprKind::Recur(args) => {
+      let Some(target) = ctx.recur_params.clone() else {
+        ctx.push_error("`recur` encountered outside of a tail-recursive function body");
+        return;
+      };
+      let min_required = target
+        .fixed_params
+        .iter()
+        .rposition(|(_, is_opt)| !*is_opt)
+        .map_or(0, |idx| idx + 1);
+      let arity_ok = if target.rest_param.is_some() {
+        args.len() >= min_required
+      } else {
+        args.len() >= min_required && args.len() <= target.fixed_params.len()
+      };
+      if !arity_ok {
+        ctx.push_error(format!(
+          "`recur` arity mismatch: expected {} argument(s), got {}",
+          target.fixed_params.len(),
+          args.len()
+        ));
+        return;
+      }
+      let emitted_args: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      let mut lhs_names = Vec::with_capacity(target.fixed_params.len() + usize::from(target.rest_param.is_some()));
+      let mut rhs_exprs = Vec::with_capacity(lhs_names.capacity());
+      for (idx, (name, _)) in target.fixed_params.iter().enumerate() {
+        lhs_names.push(name.clone());
+        rhs_exprs.push(emitted_args.get(idx).cloned().unwrap_or_else(|| "$none".to_owned()));
+      }
+      if let Some(rest_name) = &target.rest_param {
+        lhs_names.push(rest_name.clone());
+        let tail_start = target.fixed_params.len().min(emitted_args.len());
+        rhs_exprs.push(format!("[{}]", emitted_args[tail_start..].join(", ")));
+      }
+      if lhs_names.is_empty() {
+        let _ = writeln!(out, "{pad}continue;");
+      } else if lhs_names.len() == 1 {
+        let _ = writeln!(out, "{pad}{} = {};", lhs_names[0], rhs_exprs[0]);
+        let _ = writeln!(out, "{pad}continue;");
+      } else {
+        let _ = writeln!(out, "{pad}[{}] = [{}];", lhs_names.join(", "), rhs_exprs.join(", "));
+        let _ = writeln!(out, "{pad}continue;");
+      }
+    }
+    _ => {
+      let expr_js = emit_expr(expr, ctx);
+      let _ = writeln!(out, "{pad}return {expr_js};");
+    }
+  }
+}
+
+pub(super) fn emit_match_stmt_return(
+  scrutinee: &TypedExpr,
+  arms: &[TypedMatchArm],
+  indent: usize,
+  outer_bound: &HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let pad = " ".repeat(indent);
+  if let TypedExprKind::CallDirect {
+    callee_ns,
+    callee_def,
+    args: destruct_args,
+  } = &scrutinee.kind
+    && callee_ns.as_ref() == CORE_NS
+    && callee_def.as_ref() == "destruct-list"
+    && destruct_args.len() == 1
+  {
+    let mut none_arm: Option<&TypedExpr> = None;
+    let mut some_arm: Option<(&[TypedParam], &TypedExpr)> = None;
+    let mut wildcard_arm: Option<&TypedExpr> = None;
+    for arm in arms {
+      match &arm.pattern {
+        TypedMatchPattern::Variant { tag, bindings, .. } if tag.ref_str() == "none" && bindings.is_empty() && none_arm.is_none() => {
+          none_arm = Some(&arm.body);
+        }
+        TypedMatchPattern::Variant { tag, bindings, .. } if tag.ref_str() == "some" && bindings.len() == 2 && some_arm.is_none() => {
+          some_arm = Some((bindings.as_slice(), &arm.body));
+        }
+        TypedMatchPattern::Wildcard => {
+          if wildcard_arm.is_none() {
+            wildcard_arm = Some(&arm.body);
+          }
+          break;
+        }
+        _ => {}
+      }
+    }
+    if let (Some(none_body), Some((some_bindings, some_body))) = (none_arm.or(wildcard_arm), some_arm)
+      && let TypedExprKind::Local { .. } = &destruct_args[0].kind
+    {
+      let list_ref = emit_expr(&destruct_args[0], ctx);
+      let head_ident = some_bindings.first().filter(|b| b.sym.as_ref() != "_").map(mangle_local);
+      let tail_ident = some_bindings.get(1).filter(|b| b.sym.as_ref() != "_").map(mangle_local);
+      let shadows_subject = head_ident.as_deref() == Some(list_ref.as_str()) || tail_ident.as_deref() == Some(list_ref.as_str());
+      let dup_binders = head_ident.is_some() && head_ident == tail_ident;
+      let collides_recur = ctx.recur_params.as_ref().is_some_and(|rt| {
+        head_ident.as_deref().is_some_and(|h| rt.contains_ident(h)) || tail_ident.as_deref().is_some_and(|t| rt.contains_ident(t))
+      });
+      if !shadows_subject && !dup_binders && !collides_recur {
+        let _ = writeln!(out, "{pad}if (({list_ref}).length === 0) {{");
+        let mut none_bound = outer_bound.clone();
+        emit_stmt_return(none_body, indent + 2, &mut none_bound, ctx, out);
+        let _ = writeln!(out, "{pad}}} else {{");
+        let prev_scope = ctx.in_scope.clone();
+        let mut some_bound = outer_bound.clone();
+        if let Some(head_name) = head_ident {
+          let decl_kw = if expr_mutates_local(some_body, &some_bindings[0]) {
+            "let"
+          } else {
+            "const"
+          };
+          let _ = writeln!(out, "{pad}  {decl_kw} {head_name} = ({list_ref})[0];");
+          some_bound.insert(head_name.clone());
+          ctx.in_scope.insert(head_name);
+        }
+        if let Some(tail_name) = tail_ident {
+          let decl_kw = if expr_mutates_local(some_body, &some_bindings[1]) {
+            "let"
+          } else {
+            "const"
+          };
+          let _ = writeln!(out, "{pad}  {decl_kw} {tail_name} = ({list_ref}).slice(1);");
+          some_bound.insert(tail_name.clone());
+          ctx.in_scope.insert(tail_name);
+        }
+        emit_stmt_return(some_body, indent + 2, &mut some_bound, ctx, out);
+        ctx.in_scope = prev_scope;
+        let _ = writeln!(out, "{pad}}}");
+        return;
+      }
+    }
+  }
+  let scrut_tmp = ctx.fresh_tmp("match");
+  let scrut_js = emit_expr(scrutinee, ctx);
+  let _ = writeln!(out, "{pad}const {scrut_tmp} = {scrut_js};");
+
+  let mut seen_tags = HashSet::new();
+  let mut distinct_variant_tags = true;
+  let mut variant_count = 0usize;
+  for arm in arms {
+    match &arm.pattern {
+      TypedMatchPattern::Variant { tag, .. } => {
+        variant_count += 1;
+        if !seen_tags.insert(tag.ref_str()) {
+          distinct_variant_tags = false;
+        }
+      }
+      TypedMatchPattern::Wildcard => break,
+    }
+  }
+
+  if distinct_variant_tags && variant_count > 0 {
+    let _ = writeln!(out, "{pad}switch ({scrut_tmp}.tag) {{");
+    let mut wildcard_body: Option<&TypedExpr> = None;
+    for arm in arms {
+      match &arm.pattern {
+        TypedMatchPattern::Variant { tag, bindings, .. } => {
+          let _ = writeln!(out, "{pad}  case {}: {{", js_string(tag.ref_str()));
+          let _ = writeln!(out, "{pad}    if ({scrut_tmp}.fields.length === {}) {{", bindings.len());
+          let prev_scope = ctx.in_scope.clone();
+          let prev_renames = ctx.local_renames.clone();
+          let mut arm_bound = outer_bound.clone();
+          let mut last_idx_for_ident: BTreeMap<String, usize> = BTreeMap::new();
+          for (idx, binding) in bindings.iter().enumerate() {
+            if binding.sym.as_ref() != "_" {
+              last_idx_for_ident.insert(mangle_local(binding), idx);
+            }
+          }
+          for (idx, binding) in bindings.iter().enumerate() {
+            if binding.sym.as_ref() == "_" {
+              continue;
+            }
+            let raw_name = mangle_local(binding);
+            if last_idx_for_ident.get(&raw_name) != Some(&idx) {
+              continue;
+            }
+            let collides_recur = ctx.recur_params.as_ref().is_some_and(|rp| rp.contains_ident(&raw_name));
+            let bind_name = if collides_recur {
+              let fresh = ctx.fresh_tmp(&raw_name);
+              ctx.local_renames.insert((binding.sym.clone(), binding.idx), fresh.clone());
+              fresh
+            } else {
+              ctx.local_renames.remove(&(binding.sym.clone(), binding.idx));
+              raw_name
+            };
+            let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
+            let _ = writeln!(out, "{pad}      {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
+            arm_bound.insert(bind_name.clone());
+            ctx.in_scope.insert(bind_name);
+          }
+          emit_stmt_return(&arm.body, indent + 6, &mut arm_bound, ctx, out);
+          ctx.in_scope = prev_scope;
+          ctx.local_renames = prev_renames;
+          let _ = writeln!(out, "{pad}    }}");
+          let _ = writeln!(out, "{pad}    break;");
+          let _ = writeln!(out, "{pad}  }}");
+        }
+        TypedMatchPattern::Wildcard => {
+          wildcard_body = Some(&arm.body);
+          break;
+        }
+      }
+    }
+    let _ = writeln!(out, "{pad}}}");
+    if let Some(body) = wildcard_body {
+      let _ = writeln!(out, "{pad}{{");
+      let mut arm_bound = outer_bound.clone();
+      emit_stmt_return(body, indent + 2, &mut arm_bound, ctx, out);
+      let _ = writeln!(out, "{pad}}}");
+    } else {
+      let _ = writeln!(out, "{pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);");
+    }
+    return;
+  }
+
+  let mut has_wildcard = false;
+  let mut first_arm = true;
+  for arm in arms {
+    match &arm.pattern {
+      TypedMatchPattern::Variant { tag, bindings, .. } => {
+        let kw = if first_arm { "if" } else { "else if" };
+        first_arm = false;
+        let _ = writeln!(
+          out,
+          "{pad}{kw} ({scrut_tmp}.tag === {} && {scrut_tmp}.fields.length === {}) {{",
+          js_string(tag.ref_str()),
+          bindings.len()
+        );
+        let prev_scope = ctx.in_scope.clone();
+        let prev_renames = ctx.local_renames.clone();
+        let mut arm_bound = outer_bound.clone();
+        let mut last_idx_for_ident: BTreeMap<String, usize> = BTreeMap::new();
+        for (idx, binding) in bindings.iter().enumerate() {
+          if binding.sym.as_ref() != "_" {
+            last_idx_for_ident.insert(mangle_local(binding), idx);
+          }
+        }
+        for (idx, binding) in bindings.iter().enumerate() {
+          if binding.sym.as_ref() == "_" {
+            continue;
+          }
+          let raw_name = mangle_local(binding);
+          if last_idx_for_ident.get(&raw_name) != Some(&idx) {
+            continue;
+          }
+          let collides_recur = ctx.recur_params.as_ref().is_some_and(|rp| rp.contains_ident(&raw_name));
+          let bind_name = if collides_recur {
+            let fresh = ctx.fresh_tmp(&raw_name);
+            ctx.local_renames.insert((binding.sym.clone(), binding.idx), fresh.clone());
+            fresh
+          } else {
+            ctx.local_renames.remove(&(binding.sym.clone(), binding.idx));
+            raw_name
+          };
+          let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
+          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
+          arm_bound.insert(bind_name.clone());
+          ctx.in_scope.insert(bind_name);
+        }
+        emit_stmt_return(&arm.body, indent + 2, &mut arm_bound, ctx, out);
+        ctx.in_scope = prev_scope;
+        ctx.local_renames = prev_renames;
+        let _ = writeln!(out, "{pad}}}");
+      }
+      TypedMatchPattern::Wildcard => {
+        has_wildcard = true;
+        if first_arm {
+          let _ = writeln!(out, "{pad}{{");
+        } else {
+          let _ = writeln!(out, "{pad}else {{");
+        }
+        let mut arm_bound = outer_bound.clone();
+        emit_stmt_return(&arm.body, indent + 2, &mut arm_bound, ctx, out);
+        let _ = writeln!(out, "{pad}}}");
+        break;
+      }
+    }
+  }
+
+  if !has_wildcard {
+    if first_arm {
+      let _ = writeln!(out, "{pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);");
+    } else {
+      let _ = writeln!(
+        out,
+        "{pad}else {{ throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`); }}"
+      );
+    }
+  }
+}
+
+/// Emit a [`TypedExpr`] in JavaScript expression position.
+pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
+  match &expr.kind {
+    TypedExprKind::Literal(lit) => emit_literal(lit),
+    TypedExprKind::Local { sym, idx } => ctx.resolve_local(sym, *idx),
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ctx.program.modules.get(ns).is_some_and(|m| m.defs.contains_key(def)) {
+        ctx.top_level_ident(ns, def)
+      } else if ns.as_ref() == CORE_NS {
+        emit_core_global_ref(def.as_ref(), ctx)
+      } else if ns.as_ref() == calcit_core::calcit::CALCIT_INTERNAL_NS {
+        if def.as_ref() == "&core-debug-value" {
+          "$toStr".to_owned()
+        } else {
+          ctx.push_error(format!(
+            "unsupported `calcit.internal/{def}` value reference in typed-ir JS codegen"
+          ));
+          "undefined".to_owned()
+        }
+      } else {
+        ctx.top_level_ident(ns, def)
+      }
+    }
+    TypedExprKind::Let { .. } | TypedExprKind::Match { .. } | TypedExprKind::Do(_) => {
+      let mut block = String::new();
+      let mut bound = HashSet::new();
+      let prev_recur = ctx.recur_params.take();
+      emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      ctx.recur_params = prev_recur;
+      if expr_has_await_js(expr) {
+        format!("(await (async () => {{\n{block}}})())")
+      } else {
+        format!("(() => {{\n{block}}})()")
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      let cond_js = emit_checked_bool_cond(cond, ctx);
+      let then_js = emit_expr(then_branch, ctx);
+      let else_js = emit_expr(else_branch, ctx);
+      format!("({cond_js} ? {then_js} : {else_js})")
+    }
+    TypedExprKind::Recur(_) => {
+      ctx.push_error("`recur` cannot appear in non-tail expression position");
+      "undefined".to_owned()
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if ctx.program.modules.get(callee_ns).is_some_and(|m| m.defs.contains_key(callee_def)) {
+        let callee_js = ctx.top_level_ident(callee_ns, callee_def);
+        let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+        format!("{callee_js}({})", args_js.join(", "))
+      } else if callee_ns.as_ref() == CORE_NS {
+        emit_core_call_direct(callee_def.as_ref(), args, ctx)
+      } else if callee_ns.as_ref() == "calcit.test" {
+        emit_calcit_test_call_direct(callee_def.as_ref(), args, ctx)
+      } else if callee_ns.as_ref() == calcit_core::calcit::CALCIT_INTERNAL_NS {
+        if callee_def.as_ref() == "&core-debug-value" && args.len() == 1 {
+          format!("$toStr({})", emit_expr(&args[0], ctx))
+        } else {
+          emit_core_call_direct(callee_def.as_ref(), args, ctx)
+        }
+      } else {
+        let callee_js = ctx.top_level_ident(callee_ns, callee_def);
+        let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+        format!("{callee_js}({})", args_js.join(", "))
+      }
+    }
+    TypedExprKind::CallProc { proc, args } => emit_call_proc(*proc, args, ctx),
+    TypedExprKind::CallDynamic { callee, args } => {
+      let callee_js = emit_expr(callee, ctx);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      format!("({callee_js})({})", args_js.join(", "))
+    }
+    TypedExprKind::CallMethod { receiver, method, args } => {
+      let recv_js = emit_expr(receiver, ctx);
+      let mut call_args = vec![recv_js, js_string(method)];
+      for arg in args {
+        call_args.push(emit_expr(arg, ctx));
+      }
+      format!("$callMethod({})", call_args.join(", "))
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      trait_ref,
+      method,
+      receiver,
+      args,
+    } => {
+      let trait_expr = match trait_def {
+        Some(t) => {
+          let id = trait_id(t, "", t.name.ref_str());
+          ctx.note_type_owner_module(&id);
+          js_string(&id)
+        }
+        None => format!("({}).name", emit_expr(trait_ref, ctx)),
+      };
+      let recv_js = emit_expr(receiver, ctx);
+      let mut call_args = vec![trait_expr, js_string(method.ref_str()), recv_js];
+      for arg in args {
+        call_args.push(emit_expr(arg, ctx));
+      }
+      format!("$traitCall({})", call_args.join(", "))
+    }
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      let id = struct_def
+        .as_ref()
+        .map(|s| struct_id(s, None, None))
+        .unwrap_or_else(|| "AnonymousStruct".to_owned());
+      ctx.note_type_owner_module(&id);
+      let mut entries = vec![format!("__struct: {}", js_string(&id))];
+      for (field_tag, val_expr) in fields {
+        let key = js_obj_literal_key(field_tag.ref_str());
+        let val = emit_expr(val_expr, ctx);
+        entries.push(format!("{key}: {val}"));
+      }
+      if let Some(s) = struct_def
+        && (s.definition_ref.is_none() || id.starts_with("calcit.core/"))
+      {
+        format!(
+          "$withStructDef({{ {} }}, {})",
+          entries.join(", "),
+          emit_struct_def_js(s, None, None, false)
+        )
+      } else {
+        format!("Object.freeze({{ {} }})", entries.join(", "))
+      }
+    }
+    TypedExprKind::StructFieldGet { target, field, .. } => {
+      let target_js = emit_expr(target, ctx);
+      format_prop_access(&target_js, field.ref_str())
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => emit_struct_field_update(target, updates, ctx),
+    TypedExprKind::EnumConstruct {
+      enum_def,
+      variant,
+      payloads,
+      ..
+    } => {
+      let id = enum_def
+        .as_ref()
+        .map(|e| enum_id(e, None, None))
+        .unwrap_or_else(|| "AnonymousEnum".to_owned());
+      if id == "calcit.core/Option" {
+        if variant.ref_str() == "none" && payloads.is_empty() {
+          return "$noneVal()".to_owned();
+        }
+        if variant.ref_str() == "some" && payloads.len() == 1 {
+          return format!("$some({})", emit_expr(&payloads[0], ctx));
+        }
+      }
+      ctx.note_type_owner_module(&id);
+      let payload_js: Vec<String> = payloads.iter().map(|p| emit_expr(p, ctx)).collect();
+      format!(
+        "Object.freeze({{ __enum: {}, tag: {}, fields: [{}] }})",
+        js_string(&id),
+        js_string(variant.ref_str()),
+        payload_js.join(", ")
+      )
+    }
+    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => {
+      let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
+      format!("[{}]", elems_js.join(", "))
+    }
+    TypedExprKind::TupleNth { tuple, index } => {
+      let tuple_js = emit_expr(tuple, ctx);
+      format!("({tuple_js})[{index}]")
+    }
+    TypedExprKind::MapLiteral { key_ty, entries, .. } => {
+      if entries.is_empty() {
+        "new Map()".to_owned()
+      } else if is_primitive_js_key_type(key_ty) {
+        let pairs: Vec<String> = entries
+          .iter()
+          .map(|(k, v)| format!("[{}, {}]", emit_expr(k, ctx), emit_expr(v, ctx)))
+          .collect();
+        format!("new Map([{}])", pairs.join(", "))
+      } else {
+        let mut flat = Vec::with_capacity(entries.len() * 2);
+        for (k, v) in entries {
+          flat.push(emit_expr(k, ctx));
+          flat.push(emit_expr(v, ctx));
+        }
+        format!("$mapAssoc(new Map(), {})", flat.join(", "))
+      }
+    }
+    TypedExprKind::SetLiteral { elem_ty, elements } => {
+      if elements.is_empty() {
+        "new Set()".to_owned()
+      } else if is_primitive_js_key_type(elem_ty) {
+        let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
+        format!("new Set([{}])", elems_js.join(", "))
+      } else {
+        let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
+        format!("$setInclude(new Set(), {})", elems_js.join(", "))
+      }
+    }
+    TypedExprKind::TypeValue(tv) => match tv {
+      TypedTypeValue::StructDef(s) => {
+        let id = struct_id(s, None, None);
+        ctx.note_type_owner_module(&id);
+        emit_struct_def_js(s, None, None, s.definition_ref.is_some())
+      }
+      TypedTypeValue::EnumDef(e) => {
+        let id = enum_id(e, None, None);
+        ctx.note_type_owner_module(&id);
+        emit_enum_def_js(e, None, None, e.definition_ref().is_some())
+      }
+      TypedTypeValue::Trait(t) => {
+        let id = trait_id(t, "", t.name.ref_str());
+        ctx.note_type_owner_module(&id);
+        emit_trait_def_js(t, "", t.name.ref_str())
+      }
+      TypedTypeValue::Impl(imp) => {
+        if imp.fields.len() != imp.values.len() {
+          ctx.push_error(format!(
+            "impl literal `{}` has {} field(s) but {} method value(s)",
+            imp.name,
+            imp.fields.len(),
+            imp.values.len()
+          ));
+          return "undefined".to_owned();
+        }
+        let mut sorted_pairs: Vec<(&str, &calcit_core::calcit::Calcit)> =
+          imp.fields.iter().zip(imp.values.iter()).map(|(f, v)| (f.ref_str(), v)).collect();
+        sorted_pairs.sort_by(|a, b| a.0.cmp(b.0));
+        let fields_js: Vec<String> = sorted_pairs.iter().map(|(f, _)| js_string(f)).collect();
+        let mut method_entries: Vec<String> = Vec::with_capacity(sorted_pairs.len());
+        for (f, v) in sorted_pairs {
+          let val_js = emit_calcit_impl_value(f, v, ctx);
+          method_entries.push(format!("{}: {val_js}", js_obj_literal_key(f)));
+        }
+        let origin_js = match &imp.origin {
+          Some(t) => emit_trait_def_js(t, "", t.name.ref_str()),
+          None => "null".to_owned(),
+        };
+        if method_entries.is_empty() {
+          format!(
+            "$makeImplDef({}, {origin_js}, [{}], {}, {{}})",
+            js_string(imp.name.ref_str()),
+            fields_js.join(", "),
+            impl_cmp_key_js(imp)
+          )
+        } else {
+          format!(
+            "$makeImplDef({}, {origin_js}, [{}], {}, {{ {} }})",
+            js_string(imp.name.ref_str()),
+            fields_js.join(", "),
+            impl_cmp_key_js(imp),
+            method_entries.join(", ")
+          )
+        }
+      }
+    },
+    TypedExprKind::DynBox { value, trait_def } => {
+      let val_js = emit_expr(value, ctx);
+      let id = trait_id(trait_def, "", trait_def.name.ref_str());
+      ctx.note_type_owner_module(&id);
+      format!("$dynBox({val_js}, {})", js_string(&id))
+    }
+    TypedExprKind::AnyBox {
+      value,
+      type_key,
+      type_hash,
+    } => {
+      let val_js = emit_expr(value, ctx);
+      format!("$anyBox({val_js}, {}, {})", js_string(type_key), js_string(&type_hash.to_string()))
+    }
+    TypedExprKind::AnyDowncast {
+      boxed,
+      type_key,
+      type_hash,
+      ..
+    } => {
+      let boxed_js = emit_expr(boxed, ctx);
+      format!(
+        "$anyDowncast({boxed_js}, {}, {})",
+        js_string(type_key),
+        js_string(&type_hash.to_string())
+      )
+    }
+    TypedExprKind::Lambda(typed_fn) => emit_lambda_expr(typed_fn, ctx),
+    TypedExprKind::ResetRef { target, value } => {
+      let target_js = emit_expr(target, ctx);
+      let value_js = emit_expr(value, ctx);
+      format!("$resetRef({target_js}, {value_js})")
+    }
+    TypedExprKind::JsHostBoundary(op) => emit_js_host_boundary(op, ctx),
+    TypedExprKind::Opaque(raw) => {
+      ctx.push_error(format!("cannot emit Opaque expression in typed-ir JS codegen: {raw}"));
+      "undefined".to_owned()
+    }
+  }
+}
+
+/// Qualify a JS global expression (`js/<name>`) via `globalThis.<name>` so local
+/// bindings (including same-block `const`/`let` TDZ declarations) and module
+/// definitions can never shadow or trigger Temporal Dead Zone errors.
+pub(super) fn qualify_js_global(code: &str) -> String {
+  let root = code.split(['.', '?', '[']).next().unwrap_or(code);
+  if root.is_empty() || root == "globalThis" || !is_valid_js_prop_ident(root) {
+    return code.to_owned();
+  }
+  format!("globalThis.{code}")
+}
+
+pub(super) fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> String {
+  match op {
+    TypedJsHostOp::Global { name } => qualify_js_global(name),
+    TypedJsHostOp::GlobalCall { name, args } => {
+      let callee = qualify_js_global(name);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      format!("{callee}({})", args_js.join(", "))
+    }
+    TypedJsHostOp::Typeof(inner) => format!("(typeof ({}))", emit_expr(inner, ctx)),
+    TypedJsHostOp::ModuleImport { specifier, binding, alias } => {
+      let local_ident = format!("$js_mod_{}", mangle_ident(alias));
+      let spec_str = js_string(specifier);
+      let import_line = match binding {
+        TypedJsImportedBinding::Default => format!("import {local_ident} from {spec_str};"),
+        TypedJsImportedBinding::Namespace => format!("import * as {local_ident} from {spec_str};"),
+        TypedJsImportedBinding::Named(named) => {
+          let export_name = js_prop_key(named);
+          format!("import {{ {export_name} as {local_ident} }} from {spec_str};")
+        }
+      };
+      ctx.js_module_imports.insert(import_line);
+      local_ident
+    }
+    TypedJsHostOp::New { ctor, args } => {
+      let ctor_js = emit_expr(ctor, ctx);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      format!("(new ({ctor_js})({}))", args_js.join(", "))
+    }
+    TypedJsHostOp::ObjectLiteral(pairs) => {
+      if pairs.is_empty() {
+        "({})".to_owned()
+      } else {
+        let mut flat = Vec::with_capacity(pairs.len() * 2);
+        for (k, v) in pairs {
+          flat.push(emit_expr(k, ctx));
+          flat.push(emit_expr(v, ctx));
+        }
+        format!("$jsObject({})", flat.join(", "))
+      }
+    }
+    TypedJsHostOp::ArrayLiteral(elems) => {
+      let elems_js: Vec<String> = elems.iter().map(|e| emit_expr(e, ctx)).collect();
+      format!("[{}]", elems_js.join(", "))
+    }
+    TypedJsHostOp::PropGet { target, prop, optional } => {
+      let target_js = emit_expr(target, ctx);
+      if *optional {
+        if is_valid_js_prop_ident(prop) {
+          format!("(({target_js})?.{prop} ?? null)")
+        } else {
+          format!("(({target_js})?.[{}] ?? null)", js_string(prop))
+        }
+      } else {
+        format_prop_access(&target_js, prop)
+      }
+    }
+    TypedJsHostOp::IndexGet {
+      target,
+      key,
+      nullish_coalesce,
+    } => {
+      let target_js = emit_expr(target, ctx);
+      let key_js = emit_expr(key, ctx);
+      format!("$jsIndexGet({target_js}, {key_js}, {nullish_coalesce})")
+    }
+    TypedJsHostOp::PropSet { target, prop, value } => {
+      let target_js = emit_expr(target, ctx);
+      let value_js = emit_expr(value, ctx);
+      format!("({} = ({value_js}))", format_prop_access(&target_js, prop))
+    }
+    TypedJsHostOp::IndexSet { target, key, value } => {
+      let target_js = emit_expr(target, ctx);
+      let key_js = emit_expr(key, ctx);
+      let value_js = emit_expr(value, ctx);
+      format!("$jsIndexSet({target_js}, {key_js}, {value_js})")
+    }
+    TypedJsHostOp::MethodCall {
+      receiver,
+      method,
+      args,
+      spread_indices,
+      optional,
+    } => {
+      let recv_js = emit_expr(receiver, ctx);
+      let args_js: Vec<String> = args
+        .iter()
+        .enumerate()
+        .map(|(idx, a)| {
+          let code = emit_expr(a, ctx);
+          if spread_indices.contains(&idx) {
+            format!("...({code})")
+          } else {
+            code
+          }
+        })
+        .collect();
+      let args_str = args_js.join(", ");
+      if *optional {
+        if is_valid_js_prop_ident(method) {
+          format!("(({recv_js})?.{method}?.({args_str}) ?? null)")
+        } else {
+          format!("(({recv_js})?.[{}]?.({args_str}) ?? null)", js_string(method))
+        }
+      } else if is_valid_js_prop_ident(method) {
+        format!("({recv_js}).{method}({args_str})")
+      } else {
+        format!("({recv_js})[{}]({args_str})", js_string(method))
+      }
+    }
+    TypedJsHostOp::JsCast {
+      value,
+      trait_label,
+      required_fields,
+      required_methods,
+      ..
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let fields_js: Vec<String> = required_fields.iter().map(|f| js_string(f)).collect();
+      let methods_js: Vec<String> = required_methods.iter().map(|m| js_string(m)).collect();
+      format!(
+        "$jsCast({val_js}, {}, [{}], [{}])",
+        js_string(trait_label),
+        fields_js.join(", "),
+        methods_js.join(", ")
+      )
+    }
+    TypedJsHostOp::TryJsCast {
+      value,
+      trait_label,
+      required_fields,
+      required_methods,
+      ..
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let fields_js: Vec<String> = required_fields.iter().map(|f| js_string(f)).collect();
+      let methods_js: Vec<String> = required_methods.iter().map(|m| js_string(m)).collect();
+      format!(
+        "$tryJsCast({val_js}, {}, [{}], [{}])",
+        js_string(trait_label),
+        fields_js.join(", "),
+        methods_js.join(", ")
+      )
+    }
+    TypedJsHostOp::JsCastFn {
+      value,
+      fn_sig,
+      sig_label,
+      is_try,
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let returns_unit = matches!(fn_sig.return_type.as_ref(), calcit_core::calcit::CalcitTypeAnnotation::Unit);
+      let is_async = fn_sig.is_async_invocation();
+      if *is_try {
+        format!("$tryJsCastFn({val_js}, {returns_unit}, {is_async})")
+      } else {
+        format!("$jsCastFn({val_js}, {}, {returns_unit}, {is_async})", js_string(sig_label))
+      }
+    }
+    TypedJsHostOp::TryJs { body, is_async } => {
+      let body_js = emit_expr(body, ctx);
+      if *is_async || expr_has_await_js(body) {
+        format!("(await $tryJsAsync(async () => ({body_js})))")
+      } else {
+        format!("$tryJs(() => ({body_js}))")
+      }
+    }
+    TypedJsHostOp::JsStrCheck(val) => format!("$jsStrCheck({})", emit_expr(val, ctx)),
+    TypedJsHostOp::UnsafeCoerce(val) => emit_expr(val, ctx),
+    TypedJsHostOp::JsStringNew(val) => format!(
+      "Object.freeze({{ __struct: \"calcit.core/JsString\", value: $jsStrCheck({}) }})",
+      emit_expr(val, ctx)
+    ),
+    TypedJsHostOp::JsStrToUpperCase { value, unwrap_js_string } => {
+      format!("$jsStrUpper({}, {unwrap_js_string})", emit_expr(value, ctx))
+    }
+    TypedJsHostOp::JsStrToLowerCase { value, unwrap_js_string } => {
+      format!("$jsStrLower({}, {unwrap_js_string})", emit_expr(value, ctx))
+    }
+    TypedJsHostOp::JsStrReplace {
+      value,
+      pattern,
+      replacement,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrReplace({}, {}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(pattern, ctx),
+      emit_expr(replacement, ctx)
+    ),
+    TypedJsHostOp::JsStrReplaceRegex {
+      value,
+      regex,
+      callback,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrReplaceRegex({}, {}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(regex, ctx),
+      emit_expr(callback, ctx)
+    ),
+    TypedJsHostOp::JsStrCharCodeAt {
+      value,
+      index,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrCharCodeAt({}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(index, ctx)
+    ),
+    TypedJsHostOp::JsCallableCheck(val) => format!("$jsCallableCheck({})", emit_expr(val, ctx)),
+    TypedJsHostOp::InstanceOf { ctor, value } => {
+      format!("(({}) instanceof ({}))", emit_expr(value, ctx), emit_expr(ctor, ctx))
+    }
+    TypedJsHostOp::NullishCheck { value, negate } => format!("$jsNullish({}, {negate})", emit_expr(value, ctx)),
+    TypedJsHostOp::NullishToOption(val) => format!("$jsNullishToOption({})", emit_expr(val, ctx)),
+    TypedJsHostOp::Await(val) => format!("(await ({}))", emit_expr(val, ctx)),
+    TypedJsHostOp::ForAwait { iterable, callback } => {
+      format!("(await $jsForAwait({}, {}))", emit_expr(iterable, ctx), emit_expr(callback, ctx))
+    }
+    TypedJsHostOp::Delete { target, key } => format!("$jsDelete({}, {})", emit_expr(target, ctx), emit_expr(key, ctx)),
+    TypedJsHostOp::Exists(inner) => match &inner.kind {
+      TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name }) => {
+        format!("(typeof {} !== \"undefined\")", qualify_js_global(name))
+      }
+      _ => format!("(typeof ({}) !== \"undefined\")", emit_expr(inner, ctx)),
+    },
+    TypedJsHostOp::SetVar { target, value } => format!("({} = ({}))", emit_expr(target, ctx), emit_expr(value, ctx)),
+    TypedJsHostOp::RawCode(raw) => format!("({raw})"),
+    TypedJsHostOp::TimeoutCall { ms, callback } => {
+      format!(
+        "((($ms, $cb) => (setTimeout($cb, $ms), undefined))({}, {}))",
+        emit_expr(ms, ctx),
+        emit_expr(callback, ctx)
+      )
+    }
+    TypedJsHostOp::ToJsData { value, options } => match options {
+      Some(opt) => format!("$toJsData({}, {})", emit_expr(value, ctx), emit_expr(opt, ctx)),
+      None => format!("$toJsData({})", emit_expr(value, ctx)),
+    },
+    TypedJsHostOp::ToCalcitData { value, no_keyword } => match no_keyword {
+      Some(nk) => format!("$toCalcitData({}, {})", emit_expr(value, ctx), emit_expr(nk, ctx)),
+      None => format!("$toCalcitData({})", emit_expr(value, ctx)),
+    },
+    TypedJsHostOp::ToCirruEdn(value) => format!("$toCirruEdnTree({})", emit_expr(value, ctx)),
+    TypedJsHostOp::ExtractCirruEdn { value, options } => match options {
+      Some(opt) => format!(
+        "(($x, _$opt) => $evalEdnNode($x))({}, {})",
+        emit_expr(value, ctx),
+        emit_expr(opt, ctx)
+      ),
+      None => format!("$evalEdnNode({})", emit_expr(value, ctx)),
+    },
+  }
+}
+
+pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStructFieldUpdate], ctx: &mut EmitContext<'_>) -> String {
+  let target_js = emit_expr(target, ctx);
+  let mut parts = Vec::with_capacity(updates.len());
+  for update in updates {
+    let key = js_obj_literal_key(update.field.ref_str());
+    let val = emit_expr(&update.value, ctx);
+    parts.push(format!("{key}: {val}"));
+  }
+  format!("$cloneStruct({target_js}, {{ {} }})", parts.join(", "))
+}
+
+pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) -> String {
+  let (params_str, param_names, recur_target) = format_fn_params(typed_fn);
+  let has_recur = body_has_recur(&typed_fn.body);
+  let prev_recur = ctx.recur_params.take();
+  if has_recur {
+    ctx.recur_params = Some(recur_target);
+  }
+
+  let mut body_out = String::new();
+  let prev_scope = ctx.in_scope.clone();
+  let mut bound: HashSet<String> = param_names.into_iter().collect();
+  ctx.in_scope.extend(bound.iter().cloned());
+  if has_recur {
+    body_out.push_str("  while (true) {\n");
+    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
+    body_out.push_str("  }\n");
+  } else {
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
+  }
+
+  ctx.in_scope = prev_scope;
+  ctx.recur_params = prev_recur;
+  let async_kw = if typed_fn.is_async { "async " } else { "" };
+  format!("({async_kw}({params_str}) => {{\n{body_out}}})")
+}
+
+pub(super) fn emit_literal(lit: &TypedLiteral) -> String {
+  match lit {
+    TypedLiteral::Unit => "undefined".to_owned(),
+    TypedLiteral::Nil => "null".to_owned(),
+    TypedLiteral::Bool(true) => "true".to_owned(),
+    TypedLiteral::Bool(false) => "false".to_owned(),
+    TypedLiteral::Number(n) => {
+      if n.is_nan() {
+        "NaN".to_owned()
+      } else if n.is_infinite() {
+        if n.is_sign_positive() {
+          "Infinity".to_owned()
+        } else {
+          "-Infinity".to_owned()
+        }
+      } else if n.fract() == 0.0 && n.abs() < 1e15 {
+        if *n == 0.0 && n.is_sign_negative() {
+          "-0".to_owned()
+        } else {
+          format!("{}", *n as i64)
+        }
+      } else {
+        format!("{n}")
+      }
+    }
+    TypedLiteral::Str(s) => js_string(s),
+    TypedLiteral::Tag(t) => format!("Symbol.for({})", js_string(&format!(":{}", t.ref_str()))),
+    TypedLiteral::Buffer(bytes) => {
+      let nums: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+      format!("new Uint8Array([{}])", nums.join(", "))
+    }
+  }
+}
+
+pub(super) fn emit_checked_bool_cond(cond: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
+  let raw = emit_expr(cond, ctx);
+  if expr_is_guaranteed_js_boolean(cond) {
+    raw
+  } else {
+    format!("$assertBool({raw})")
+  }
+}
+
+pub(super) fn expr_is_guaranteed_js_boolean(expr: &TypedExpr) -> bool {
+  use calcit_core::calcit::CalcitProc::*;
+  match &expr.kind {
+    TypedExprKind::Literal(TypedLiteral::Bool(_)) => true,
+    TypedExprKind::CallProc { proc, .. } => matches!(
+      proc,
+      Not
+        | Identical
+        | NativeEquals
+        | NativeLessThan
+        | NativeGreaterThan
+        | NilQuestion
+        | BoolQuestion
+        | NumberQuestion
+        | StringQuestion
+        | TagQuestion
+        | SymbolQuestion
+        | ListQuestion
+        | NativeListQ
+        | MapQuestion
+        | SetQuestion
+        | FnQuestion
+        | StructQuestion
+        | EnumQuestion
+        | NativeEnumDefHasVariant
+        | NativeStructMatches
+        | NativeListEmpty
+        | NativeListContains
+        | NativeListIncludes
+        | NativeMapEmpty
+        | NativeMapContains
+        | NativeMapIncludes
+        | NativeSetEmpty
+        | NativeSetIncludes
+        | NativeStrEmpty
+    ),
+    _ => false,
+  }
+}

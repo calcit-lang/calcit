@@ -1,0 +1,385 @@
+//! Nominal type IDs, structural comparison keys, and runtime struct/enum/trait/impl metadata emitters.
+
+use std::sync::Arc;
+
+use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitStructDef, CalcitTrait};
+use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
+
+use super::EmitContext;
+use super::expr::emit_literal;
+use super::mangle::js_string;
+use super::procs::{emit_call_proc, emit_core_global_ref};
+
+pub(super) fn is_primitive_js_key_type(ty: &calcit_core::calcit::CalcitTypeAnnotation) -> bool {
+  use calcit_core::calcit::CalcitTypeAnnotation as T;
+  matches!(
+    T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(),
+    T::Unit | T::Nil | T::Bool | T::Number | T::Numeric(_) | T::String | T::Tag | T::Never
+  )
+}
+
+pub(super) fn struct_id(s: &CalcitStructDef, fallback_ns: Option<&str>, fallback_name: Option<&str>) -> String {
+  if let Some(def_ref) = s.definition_ref.as_deref() {
+    def_ref.to_owned()
+  } else if let (Some(ns), Some(name)) = (fallback_ns, fallback_name) {
+    format!("{ns}/{name}")
+  } else {
+    s.name.ref_str().to_owned()
+  }
+}
+
+pub(super) fn enum_id(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name: Option<&str>) -> String {
+  if let Some(def_ref) = e.definition_ref() {
+    if def_ref.as_ref() == "calcit.core/AnonymousEnum" {
+      return "AnonymousEnum".to_owned();
+    }
+    def_ref.to_string()
+  } else if let (Some(ns), Some(name)) = (fallback_ns, fallback_name) {
+    format!("{ns}/{name}")
+  } else {
+    e.name().ref_str().to_owned()
+  }
+}
+
+pub(super) fn trait_id(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
+  if let Some(def_ref) = t.definition_ref.as_deref() {
+    def_ref.to_owned()
+  } else if !fallback_ns.is_empty() {
+    format!("{fallback_ns}/{fallback_name}")
+  } else {
+    t.name.ref_str().to_owned()
+  }
+}
+
+pub(super) fn trait_cmp_key_js(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
+  if let Some(rid) = t.runtime_id {
+    return format!("[1, 0, {rid}]");
+  }
+  let owner = t
+    .definition_ref
+    .as_deref()
+    .map(str::to_owned)
+    .or_else(|| (!fallback_ns.is_empty()).then(|| format!("{fallback_ns}/{fallback_name}")));
+  let owner_js = owner.as_deref().map_or_else(|| "null".to_owned(), js_string);
+  let methods: Vec<String> = t.methods.iter().map(|m| js_string(m.ref_str())).collect();
+  format!("[0, {owner_js}, {}, [{}]]", js_string(t.name.ref_str()), methods.join(", "))
+}
+
+pub(super) fn impl_cmp_key_js(imp: &calcit_core::calcit::CalcitImpl) -> String {
+  let origin_js = match &imp.origin {
+    Some(t) => trait_cmp_key_js(t, "", t.name.ref_str()),
+    None => "null".to_owned(),
+  };
+  let fields: Vec<String> = imp.fields.iter().map(|f| js_string(f.ref_str())).collect();
+  format!("[{}, {origin_js}, [{}]]", js_string(imp.name.ref_str()), fields.join(", "))
+}
+
+pub(super) fn default_val_cmp_key_js(v: &Option<calcit_core::calcit::Calcit>) -> String {
+  use calcit_core::calcit::Calcit;
+  match v {
+    None => "null".to_owned(),
+    Some(Calcit::Bool(b)) => format!("[1, {b}]"),
+    Some(Calcit::Number(n)) => format!("[2, {}]", emit_literal(&TypedLiteral::Number(*n))),
+    Some(Calcit::Str(s)) => format!("[3, {}]", js_string(s)),
+    Some(Calcit::Tag(t)) => format!("[4, {}]", js_string(t.ref_str())),
+    Some(Calcit::List(_)) => "[5]".to_owned(),
+    Some(Calcit::Map(_)) => "[6]".to_owned(),
+    Some(Calcit::Set(_)) => "[7]".to_owned(),
+    Some(other) => format!("[8, {}]", js_string(&other.lisp_str())),
+  }
+}
+
+pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, depth: usize) -> String {
+  use calcit_core::calcit::{CalcitTypeAnnotation as T, NullableOrigin, SchemaKind};
+  if depth > 12 {
+    return "[99]".to_owned();
+  }
+  match ty {
+    T::Dynamic => "[0]".to_owned(),
+    T::Nil => "[1, \"Nil\"]".to_owned(),
+    T::Unit => "[1, \"Unit\"]".to_owned(),
+    T::Bool => "[1, \"Bool\"]".to_owned(),
+    T::Number => "[1, \"Number\"]".to_owned(),
+    T::Numeric(k) => format!("[2, {}]", js_string(k.tag_name())),
+    T::String => "[1, \"String\"]".to_owned(),
+    T::Symbol => "[1, \"Symbol\"]".to_owned(),
+    T::Tag => "[1, \"Tag\"]".to_owned(),
+    T::Buffer => "[1, \"Buffer\"]".to_owned(),
+    T::BufList => "[1, \"BufList\"]".to_owned(),
+    T::CirruQuote => "[1, \"CirruQuote\"]".to_owned(),
+    T::Method => "[1, \"Method\"]".to_owned(),
+    T::FfiResource => "[1, \"FfiResource\"]".to_owned(),
+    T::Any => "[1, \"Any\"]".to_owned(),
+    T::JsObject => "[1, \"JsObject\"]".to_owned(),
+    T::Never => "[1, \"Never\"]".to_owned(),
+    T::DynFn => "[3]".to_owned(),
+    T::TypeVar(v) => format!("[4, {}]", js_string(v)),
+    T::AssocType(base, assoc) => {
+      let projected = T::project_associated_type(base.clone(), assoc.clone());
+      if projected.as_ref() != ty {
+        type_cmp_key_js(projected.as_ref(), depth + 1)
+      } else {
+        format!("[24, {}, {}]", type_cmp_key_js(base, depth + 1), js_string(assoc.ref_str()))
+      }
+    }
+    T::List(inner) => format!("[5, {}]", type_cmp_key_js(inner, depth + 1)),
+    T::Set(inner) => format!("[6, {}]", type_cmp_key_js(inner, depth + 1)),
+    T::Map(k, v) => format!("[7, {}, {}]", type_cmp_key_js(k, depth + 1), type_cmp_key_js(v, depth + 1)),
+    T::Tuple(slots) => {
+      let items: Vec<String> = slots.iter().map(|s| type_cmp_key_js(s, depth + 1)).collect();
+      format!("[8, [{}]]", items.join(", "))
+    }
+    T::Ref(inner, _) => format!("[9, {}]", type_cmp_key_js(inner, depth + 1)),
+    T::Variadic(inner) => format!("[10, {}]", type_cmp_key_js(inner, depth + 1)),
+    T::Nullable(inner, origin) => {
+      let tag = match origin {
+        NullableOrigin::JsHost => "js-host",
+        NullableOrigin::Inferred => "inferred",
+      };
+      format!("[11, {}, {}]", js_string(tag), type_cmp_key_js(inner, depth + 1))
+    }
+    T::Custom(c) => format!("[12, {}]", js_string(&c.lisp_str())),
+    T::StructValue(s) => format!("[13, {}, []]", struct_cmp_key_js(s, None, None, depth + 1)),
+    T::Struct(s, args) => {
+      let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
+      format!("[13, {}, [{}]]", struct_cmp_key_js(s, None, None, depth + 1), items.join(", "))
+    }
+    T::EnumValue(e) => format!("[14, {}, []]", enum_cmp_key_js(e, None, None, depth + 1)),
+    T::Enum(e, args) => {
+      let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
+      format!("[14, {}, [{}]]", enum_cmp_key_js(e, None, None, depth + 1), items.join(", "))
+    }
+    T::StructDef(s) => format!("[15, {}]", struct_cmp_key_js(s, None, None, depth + 1)),
+    T::EnumDef(e) => format!("[16, {}]", enum_cmp_key_js(e, None, None, depth + 1)),
+    T::Trait(t) => format!("[17, {}]", trait_cmp_key_js(t, "", t.name.ref_str())),
+    T::DynTrait(t) => format!("[18, {}]", trait_cmp_key_js(t, "", t.name.ref_str())),
+    T::TraitSet(ts) => {
+      let items: Vec<String> = ts.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
+      format!("[19, [{}]]", items.join(", "))
+    }
+    T::TypeRef(name, args) => {
+      let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
+      if let Some(s) = ty.resolve_to_struct() {
+        format!("[13, {}, [{}]]", struct_cmp_key_js(&s, None, None, depth + 1), items.join(", "))
+      } else if let Some(e) = ty.resolve_to_enum() {
+        format!("[14, {}, [{}]]", enum_cmp_key_js(&e, None, None, depth + 1), items.join(", "))
+      } else {
+        format!("[20, {}, [{}]]", js_string(name.trim_start_matches('\'')), items.join(", "))
+      }
+    }
+    T::TypeSlot(name) => format!("[21, {}]", js_string(name)),
+    T::Syntax(_) => format!("[23, {}]", js_string(&ty.to_brief_string())),
+    T::Macro(_) => format!("[24, {}]", js_string(&ty.to_brief_string())),
+    T::Fn(info) => {
+      let generics: Vec<String> = info.generics.iter().map(|g| js_string(g)).collect();
+      let bounds: Vec<String> = info
+        .where_bounds
+        .iter()
+        .map(|b| {
+          let traits: Vec<String> = b.traits.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
+          format!("[{}, [{}]]", js_string(&b.name), traits.join(", "))
+        })
+        .collect();
+      let args: Vec<String> = info.arg_types.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
+      let ret = type_cmp_key_js(&info.return_type, depth + 1);
+      let kind_str = if matches!(info.fn_kind, SchemaKind::Macro) {
+        "\"macro\""
+      } else {
+        "\"fn\""
+      };
+      let rest_js = info
+        .rest_type
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), |r| type_cmp_key_js(r, depth + 1));
+      let is_async = info.is_async_invocation();
+      let mut feats: Vec<String> = info.features.iter().map(|f| f.ref_str().to_owned()).collect();
+      feats.sort();
+      let feats_js: Vec<String> = feats.iter().map(|f| js_string(f)).collect();
+      let open_js = info.open_reason.0.map_or_else(|| "null".to_owned(), |r| js_string(r.as_str()));
+      format!(
+        "[22, [{}], [{}], [{}], {ret}, {kind_str}, {rest_js}, {is_async}, [{}], {open_js}]",
+        generics.join(", "),
+        bounds.join(", "),
+        args.join(", "),
+        feats_js.join(", ")
+      )
+    }
+  }
+}
+
+pub(super) fn struct_cmp_key_js(s: &CalcitStructDef, fallback_ns: Option<&str>, fallback_name: Option<&str>, depth: usize) -> String {
+  let owner = s
+    .definition_ref
+    .as_deref()
+    .map(str::to_owned)
+    .or_else(|| fallback_ns.zip(fallback_name).map(|(ns, name)| format!("{ns}/{name}")));
+  let owner_js = owner.as_deref().map_or_else(|| "null".to_owned(), js_string);
+  let fields: Vec<String> = s.fields.iter().map(|f| js_string(f.ref_str())).collect();
+  if depth > 4 {
+    return format!("[{owner_js}, {}, [{}]]", js_string(s.name.ref_str()), fields.join(", "));
+  }
+  let field_tys: Vec<String> = s.field_types.iter().map(|t| type_cmp_key_js(t, depth + 1)).collect();
+  let generics: Vec<String> = s.generics.iter().map(|g| js_string(g)).collect();
+  let bounds: Vec<String> = s
+    .where_bounds
+    .iter()
+    .map(|b| {
+      let traits: Vec<String> = b.traits.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
+      format!("[{}, [{}]]", js_string(&b.name), traits.join(", "))
+    })
+    .collect();
+  let defaults: Vec<String> = s.field_defaults.iter().map(default_val_cmp_key_js).collect();
+  let impls: Vec<String> = s.impls.iter().map(|i| impl_cmp_key_js(i)).collect();
+  format!(
+    "[{owner_js}, {}, [{}], [{}], [{}], [{}], [{}], [{}]]",
+    js_string(s.name.ref_str()),
+    fields.join(", "),
+    field_tys.join(", "),
+    generics.join(", "),
+    bounds.join(", "),
+    defaults.join(", "),
+    impls.join(", ")
+  )
+}
+
+pub(super) fn enum_cmp_key_js(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name: Option<&str>, depth: usize) -> String {
+  let owner = e
+    .definition_ref()
+    .map(ToString::to_string)
+    .or_else(|| fallback_ns.zip(fallback_name).map(|(ns, name)| format!("{ns}/{name}")));
+  let owner_js = owner.as_deref().map_or_else(|| "null".to_owned(), js_string);
+  if depth > 4 {
+    return format!("[{owner_js}, {}]", js_string(e.name().ref_str()));
+  }
+  let generics: Vec<String> = e.generics().iter().map(|g| js_string(g)).collect();
+  let bounds: Vec<String> = e
+    .where_bounds()
+    .iter()
+    .map(|b| {
+      let traits: Vec<String> = b.traits.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
+      format!("[{}, [{}]]", js_string(&b.name), traits.join(", "))
+    })
+    .collect();
+  let variants: Vec<String> = e
+    .variants()
+    .iter()
+    .map(|v| {
+      let payloads: Vec<String> = v.payload_types().iter().map(|t| type_cmp_key_js(t, depth + 1)).collect();
+      format!("[{}, [{}]]", js_string(v.tag.ref_str()), payloads.join(", "))
+    })
+    .collect();
+  let impls: Vec<String> = e.impls.iter().map(|i| impl_cmp_key_js(i)).collect();
+  format!(
+    "[{owner_js}, {}, [{}], [{}], [{}], [{}]]",
+    js_string(e.name().ref_str()),
+    generics.join(", "),
+    bounds.join(", "),
+    variants.join(", "),
+    impls.join(", ")
+  )
+}
+
+pub(super) fn emit_calcit_impl_value(field_name: &str, val: &calcit_core::calcit::Calcit, ctx: &mut EmitContext<'_>) -> String {
+  use calcit_core::calcit::Calcit;
+  match val {
+    Calcit::Nil => "null".to_owned(),
+    Calcit::Unit => "undefined".to_owned(),
+    Calcit::Bool(b) => b.to_string(),
+    Calcit::Number(n) => emit_literal(&TypedLiteral::Number(*n)),
+    Calcit::Str(s) => js_string(s),
+    Calcit::Tag(t) => format!("Symbol.for({})", js_string(&format!(":{}", t.ref_str()))),
+    Calcit::Symbol { sym, .. } => format!("$sym({})", js_string(sym)),
+    Calcit::Import(imp) => {
+      if ctx.program.modules.get(&imp.ns).is_some_and(|m| m.defs.contains_key(&imp.def)) {
+        ctx.top_level_ident(&imp.ns, &imp.def)
+      } else if imp.ns.as_ref() == CORE_NS {
+        emit_core_global_ref(imp.def.as_ref(), ctx)
+      } else {
+        ctx.top_level_ident(&imp.ns, &imp.def)
+      }
+    }
+    Calcit::Proc(proc) => {
+      if let Some(arity) = proc.arity()
+        && Some(arity.min) == arity.max
+      {
+        let mut params = Vec::with_capacity(arity.min);
+        let mut args = Vec::with_capacity(arity.min);
+        for i in 0..arity.min {
+          let sym: Arc<str> = Arc::from(format!("_p{i}"));
+          let idx = (60_900 + i) as u16;
+          params.push(format!("_p{i}"));
+          args.push(TypedExpr {
+            ty: calcit_core::calcit::DYNAMIC_TYPE.clone(),
+            kind: TypedExprKind::Local { sym, idx },
+            location: None,
+          });
+        }
+        let body_js = emit_call_proc(*proc, &args, ctx);
+        format!("(({}) => {body_js})", params.join(", "))
+      } else {
+        format!("((..._xs) => $applyProc({}, _xs))", js_string(proc.as_ref()))
+      }
+    }
+    other => {
+      ctx.push_error(format!(
+        "impl literal method `:{field_name}` carries unlowered value `{}` that cannot be emitted directly",
+        other.lisp_str()
+      ));
+      "undefined".to_owned()
+    }
+  }
+}
+
+pub(super) fn emit_trait_def_js(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
+  let id = trait_id(t, fallback_ns, fallback_name);
+  let has_owner = t.definition_ref.is_some() || !fallback_ns.is_empty();
+  let runtime_id = t.runtime_id.map_or_else(|| "null".to_owned(), |r| r.to_string());
+  let methods: Vec<String> = t.methods.iter().map(|m| js_string(m.ref_str())).collect();
+  let cmp_key = trait_cmp_key_js(t, fallback_ns, fallback_name);
+  format!(
+    "Object.freeze({{ __kind: \"trait-def\", name: {}, shortName: {}, hasOwner: {has_owner}, runtimeSource: 0, runtimeId: {runtime_id}, methods: [{}], cmpKey: {cmp_key} }})",
+    js_string(&id),
+    js_string(t.name.ref_str()),
+    methods.join(", ")
+  )
+}
+
+pub(super) fn emit_struct_def_js(
+  s: &CalcitStructDef,
+  fallback_ns: Option<&str>,
+  fallback_name: Option<&str>,
+  register: bool,
+) -> String {
+  let id = struct_id(s, fallback_ns, fallback_name);
+  let has_owner = s.definition_ref.is_some() || (fallback_ns.is_some() && fallback_name.is_some());
+  let fields: Vec<String> = s.fields.iter().map(|f| js_string(f.ref_str())).collect();
+  let cmp_key = struct_cmp_key_js(s, fallback_ns, fallback_name, 0);
+  let obj = format!(
+    "Object.freeze({{ __kind: \"struct-def\", name: {}, shortName: {}, hasOwner: {has_owner}, fields: [{}], cmpKey: {cmp_key} }})",
+    js_string(&id),
+    js_string(s.name.ref_str()),
+    fields.join(", ")
+  );
+  if register { format!("$regStructDef({obj})") } else { obj }
+}
+
+pub(super) fn emit_enum_def_js(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name: Option<&str>, register: bool) -> String {
+  let id = enum_id(e, fallback_ns, fallback_name);
+  let has_owner = e.definition_ref().is_some() || (fallback_ns.is_some() && fallback_name.is_some());
+  let variants: Vec<String> = e
+    .variants()
+    .iter()
+    .map(|v| {
+      let payloads: Vec<String> = v.payload_types().iter().map(|t| js_string(&t.to_brief_string())).collect();
+      format!("[{}, [{}]]", js_string(v.tag.ref_str()), payloads.join(", "))
+    })
+    .collect();
+  let cmp_key = enum_cmp_key_js(e, fallback_ns, fallback_name, 0);
+  let obj = format!(
+    "Object.freeze({{ __kind: \"enum-def\", name: {}, shortName: {}, hasOwner: {has_owner}, variants: [{}], cmpKey: {cmp_key} }})",
+    js_string(&id),
+    js_string(e.name().ref_str()),
+    variants.join(", ")
+  );
+  if register { format!("$regEnumDef({obj})") } else { obj }
+}
