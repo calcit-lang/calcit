@@ -179,28 +179,28 @@ impl CalcitTypeAnnotation {
       .is_ok_and(|traits| traits.iter().any(|reachable| Self::trait_references_match(reachable, expected)))
   }
 
-  /// Bootstrap metadata used only before a core impl list has been evaluated.
-  /// Runtime dispatch and evaluated static metadata both use the real impl
-  /// origins from calcit-core; this table prevents preprocessing order from
-  /// changing whether an otherwise identical core call emits a warning.
-  pub(super) fn builtin_core_trait_names(&self) -> &'static [&'static str] {
-    if matches!(self, Self::StructValue(_) | Self::Struct(_, _)) {
-      return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
-    }
-    if matches!(self, Self::EnumValue(_) | Self::Enum(_, _)) {
-      return &[
-        "Debug",
-        "Eq",
-        "Hash",
-        "Countable",
-        "Contains",
-        "ContainsIndex",
-        "Sequence",
-        "Lookup",
-      ];
-    }
-    match self.core_impl_list_symbol() {
-      Some("&core-list-impls") => &[
+  /// Shared builtin core trait names for nominal structs (used by both frontend
+  /// type checking and Core Lint so both layers agree on one table).
+  pub(crate) const BUILTIN_STRUCT_TRAIT_NAMES: &'static [&'static str] =
+    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
+
+  /// Shared builtin core trait names for nominal enums (used by both frontend
+  /// type checking and Core Lint so both layers agree on one table).
+  pub(crate) const BUILTIN_ENUM_TRAIT_NAMES: &'static [&'static str] = &[
+    "Debug",
+    "Eq",
+    "Hash",
+    "Countable",
+    "Contains",
+    "ContainsIndex",
+    "Sequence",
+    "Lookup",
+  ];
+
+  /// Shared builtin core trait names keyed by core impl-list symbol.
+  pub(crate) fn builtin_core_trait_names_for_impl_list(impl_list: &str) -> &'static [&'static str] {
+    match impl_list {
+      "&core-list-impls" => &[
         "Debug",
         "Eq",
         "Hash",
@@ -213,9 +213,9 @@ impl CalcitTypeAnnotation {
         "Sequence",
         "Lookup",
       ],
-      Some("&core-map-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
-      Some("&core-set-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
-      Some("&core-string-impls") => &[
+      "&core-map-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
+      "&core-set-impls" => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
+      "&core-string-impls" => &[
         "Debug",
         "Eq",
         "Hash",
@@ -229,18 +229,35 @@ impl CalcitTypeAnnotation {
         "Sequence",
         "Lookup",
       ],
-      Some("&core-number-impls") => &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"],
-      Some("&core-fn-impls") => &["Debug"],
-      Some("&core-any-box-impls") => &["Debug"],
-      Some("&core-ref-impls") => &["Debug"],
-      Some("&core-buffer-impls") => &["Debug", "Eq", "Hash", "Len", "Countable"],
-      Some("&core-buf-list-impls") => &["Debug"],
-      Some("&core-def-impls") => &["Debug", "Eq", "Hash"],
-      Some("&core-scalar-impls") => &["Debug", "Eq", "Hash", "Compare"],
-      Some("&core-cirru-quote-impls") => &["Debug", "Eq", "Hash"],
-      Some("&core-text-scalar-impls") => &["Debug", "Eq", "Hash", "Compare", "ToString"],
+      "&core-number-impls" => &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"],
+      "&core-fn-impls" => &["Debug"],
+      "&core-any-box-impls" => &["Debug"],
+      "&core-ref-impls" => &["Debug"],
+      "&core-buffer-impls" => &["Debug", "Eq", "Hash", "Len", "Countable"],
+      "&core-buf-list-impls" => &["Debug"],
+      "&core-def-impls" => &["Debug", "Eq", "Hash"],
+      "&core-scalar-impls" => &["Debug", "Eq", "Hash", "Compare"],
+      "&core-cirru-quote-impls" => &["Debug", "Eq", "Hash"],
+      "&core-text-scalar-impls" => &["Debug", "Eq", "Hash", "Compare", "ToString"],
       _ => &[],
     }
+  }
+
+  /// Bootstrap metadata used only before a core impl list has been evaluated.
+  /// Runtime dispatch and evaluated static metadata both use the real impl
+  /// origins from calcit-core; this table prevents preprocessing order from
+  /// changing whether an otherwise identical core call emits a warning.
+  pub(super) fn builtin_core_trait_names(&self) -> &'static [&'static str] {
+    if matches!(self, Self::StructValue(_) | Self::Struct(_, _)) {
+      return Self::BUILTIN_STRUCT_TRAIT_NAMES;
+    }
+    if matches!(self, Self::EnumValue(_) | Self::Enum(_, _)) {
+      return Self::BUILTIN_ENUM_TRAIT_NAMES;
+    }
+    self
+      .core_impl_list_symbol()
+      .map(Self::builtin_core_trait_names_for_impl_list)
+      .unwrap_or(&[])
   }
 
   pub(super) fn resolve_nominal_instance_type(&self) -> Option<Self> {

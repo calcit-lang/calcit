@@ -8094,3 +8094,164 @@ fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_
     );
   }
 }
+
+#[test]
+fn check_only_unifies_typed_ir_and_core_lint_with_js_and_static_core_targets() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  // 1. A `:mode :js` Static-Core snapshot calling a JS-unsupported proc (`&get-os`)
+  // passes frontend preprocessing, so previously `calcit --check-only` passed while
+  // `calcit js` failed. Now `calcit --check-only` catches it directly, matching `calcit js`.
+  fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((os (&get-os)))
+              do
+                &str:concat "|os=" (to-string os)
+                , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write js-unsupported snapshot");
+
+  let check_only = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    !check_only.status.success(),
+    "`calcit --check-only` on :mode :js must reject JS-unsupported proc instead of passing:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_only.stdout),
+    String::from_utf8_lossy(&check_only.stderr),
+  );
+  let check_stderr = String::from_utf8_lossy(&check_only.stderr);
+  assert!(
+    check_stderr.contains("JavaScript target check failed") && check_stderr.contains("&get-os"),
+    "expected JS target check error mentioning &get-os, got:\n{check_stderr}"
+  );
+
+  let js_check_only = run_calcit(&snapshot, &["js", "--check-only"]);
+  assert!(!js_check_only.status.success(), "`calcit js --check-only` must also reject &get-os");
+  let js_stderr = String::from_utf8_lossy(&js_check_only.stderr);
+  assert!(
+    js_stderr.contains("JavaScript target check failed") && js_stderr.contains("&get-os"),
+    "expected matching `calcit js --check-only` diagnostic, got:\n{js_stderr}"
+  );
+
+  // 2. A `:mode :js` Static-Core snapshot with a clean body passes both `--check-only` and `js --check-only`.
+  fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'add-coords $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-coords (p)
+            &+ (:x p) (:y p)
+          :examples $ []
+          :schema $ quote $ Fn Point (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((p (Point :x 3 :y 4)))
+              let ((_sum (add-coords p)))
+                , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write clean js static-core snapshot");
+
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "clean JS static-core --check-only");
+  assert_success(
+    &run_calcit(&snapshot, &["js", "--check-only"]),
+    "clean JS static-core js --check-only",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--static-core"]),
+    "clean portable static-core --check-only --static-core",
+  );
+
+  // 3. A native Static-Core snapshot with a `CoreLint`-detectable mismatch (e.g. a `defimpl`
+  // whose method arity diverges from its `deftrait` method) is caught directly by `--check-only`
+  // and `--check-only --static-core`, matching `--strict-typed-ir`.
+  fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Measure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Measure
+            .measure $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:v Number) (:impls Measure)
+          :examples $ []
+          :schema nil
+        'BoxMeasure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Box Measure
+            .measure $ fn (self extra)
+              hint-fn $ Fn Box Number (-> Number)
+              &+ (:v self) extra
+          :examples $ []
+          :schema nil
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((b (Box :v 1)))
+              let ((_v (:v b)) (_impl BoxMeasure))
+                , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write native core-lint mismatch snapshot");
+
+  let native_check = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    !native_check.status.success(),
+    "`calcit --check-only` on Static-Core native entry must catch CoreLint error:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&native_check.stdout),
+    String::from_utf8_lossy(&native_check.stderr),
+  );
+  let native_stderr = String::from_utf8_lossy(&native_check.stderr);
+  assert!(
+    native_stderr.contains("Core Lint") && native_stderr.contains("arity-mismatch"),
+    "expected Core Lint arity-mismatch error in native --check-only, got:\n{native_stderr}"
+  );
+
+  let static_core_check = run_calcit(&snapshot, &["--check-only", "--static-core"]);
+  assert!(
+    !static_core_check.status.success(),
+    "`calcit --check-only --static-core` must also reject the CoreLint error"
+  );
+}

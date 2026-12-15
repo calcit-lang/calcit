@@ -382,9 +382,9 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
     .join("\n  - ")
 }
 
-/// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
-/// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
-pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
+/// Snapshot the reachable compiled program, lower it to [`TypedProgram`], and
+/// prune to the static closure reachable from `(init_ns, init_def)`.
+fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedProgram, CalcitErr> {
   let compiled = {
     // Speculative sibling compilation inside `clone_reachable_compiled_program_snapshot`
     // must not leave unchecked non-bundled sibling defs in `PROGRAM_COMPILED_DATA_STATE`,
@@ -489,6 +489,142 @@ pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<Ve
       entry_def.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated_sig)));
     }
   }
+
+  Ok(typed_program)
+}
+
+/// Check whether any nominal struct field or enum variant payload in `program` contains `Dynamic`.
+pub fn program_has_dynamic_type_defs(program: &TypedProgram) -> bool {
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      match &def.kind {
+        TypedDefKind::StructDef(s) if s.field_types.iter().any(|ft| crate::typed_ir_lint::contains_dynamic_type(ft)) => {
+          return true;
+        }
+        TypedDefKind::EnumDef(e)
+          if e
+            .variants()
+            .iter()
+            .any(|v| v.payload_types().iter().any(|pt| crate::typed_ir_lint::contains_dynamic_type(pt))) =>
+        {
+          return true;
+        }
+        _ => {}
+      }
+    }
+  }
+  false
+}
+
+fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeSlot(slot) => {
+      let clean = slot.trim_start_matches('*').trim_start_matches(':');
+      let Some(bound) = program.external_schemas.get(&(Arc::from("#type-slot"), Arc::from(clean))) else {
+        return true;
+      };
+      if let CalcitTypeAnnotation::TypeRef(ref_name, _) = bound.as_ref() {
+        let resolved_in_program = ref_name.rsplit_once('/').is_some_and(|(ns, def)| {
+          program.modules.get(ns).is_some_and(|m| m.defs.contains_key(def))
+            || program.external_schemas.contains_key(&(Arc::from(ns), Arc::from(def)))
+            || program
+              .external_schemas
+              .contains_key(&(Arc::from("#deftype"), Arc::from(ref_name.as_ref())))
+            || program
+              .external_schemas
+              .contains_key(&(Arc::from("#union-members"), Arc::from(ref_name.as_ref())))
+        });
+        if !resolved_in_program {
+          return true;
+        }
+      }
+      false
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_unresolved_slot(inner, program),
+    CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_slot(k, program) || type_has_unresolved_slot(v, program),
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => items.iter().any(|item| type_has_unresolved_slot(item, program)),
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.arg_types.iter().any(|a| type_has_unresolved_slot(a, program))
+        || sig.rest_type.as_deref().is_some_and(|r| type_has_unresolved_slot(r, program))
+        || type_has_unresolved_slot(&sig.return_type, program)
+        || sig.cases.iter().any(|c| {
+          c.arg_types.iter().any(|a| type_has_unresolved_slot(a, program))
+            || c.rest_type.as_deref().is_some_and(|r| type_has_unresolved_slot(r, program))
+            || type_has_unresolved_slot(&c.return_type, program)
+        })
+    }
+    _ => false,
+  }
+}
+
+/// Check whether `program` references any `TypeSlot` not bound to a resolved type in
+/// `program` (e.g. a lexically scoped `with-type-slot` override not yet lowered into `TypedProgram`).
+pub fn program_has_unresolved_type_slot(program: &TypedProgram) -> bool {
+  for ((ext_ns, _), ext_ty) in &program.external_schemas {
+    if ext_ns.as_ref() != "#type-slot" && type_has_unresolved_slot(ext_ty, program) {
+      return true;
+    }
+  }
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if type_has_unresolved_slot(&def.schema, program) {
+        return true;
+      }
+      if let TypedDefKind::Function(func) = &def.kind
+        && (func.params.iter().any(|p| type_has_unresolved_slot(&p.ty, program)) || type_has_unresolved_slot(&func.return_ty, program))
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Lower `(init_ns, init_def)` and run [`optimize_typed_program`] + [`lint_typed_program`]
+/// when its reachable closure is Static-Core-eligible (`audit.is_clean_static_core()`).
+///
+/// Returns `Ok(true)` when the entry was verified by Core Lint, `Ok(false)` when the entry
+/// intentionally uses open/dynamic/host constructs outside Static Core (preserving legacy
+/// open-dynamic `--check-only` behavior), and `Err(...)` when a Static-Core-eligible entry
+/// fails Core Lint.
+pub fn verify_static_core_entry_if_eligible(init_ns: &str, init_def: &str) -> Result<bool, CalcitErr> {
+  let Ok(mut typed_program) = lower_and_prune_entry_program(init_ns, init_def) else {
+    return Ok(false);
+  };
+  let audit = audit_static_core_ir(&typed_program);
+  if !audit.is_clean_static_core() || program_has_dynamic_type_defs(&typed_program) || program_has_unresolved_type_slot(&typed_program)
+  {
+    return Ok(false);
+  }
+  let _ = optimize_typed_program(&mut typed_program);
+  let (_lint_report, lint_errors) = lint_typed_program(&typed_program);
+  if !lint_errors.is_empty() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "Core Lint rejected `{init_ns}/{init_def}` with {} error(s):\n  - {}",
+        lint_errors.len(),
+        format_core_lint_errors(&lint_errors)
+      ),
+      NATIVE_TYPED_IR_ERROR_CODE,
+      &CallStackList::default(),
+      None,
+    ));
+  }
+  Ok(true)
+}
+
+/// Lower the reachable compiled program for `(init_ns, init_def)` into [`TypedProgram`]
+/// and enforce both [`lint_typed_program`] and [`audit_static_core_ir`].
+pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
+  let mut typed_program = lower_and_prune_entry_program(init_ns, init_def)?;
 
   // Audit Static Core IR before optimization so dead-branch elimination cannot
   // silently hide Dynamic leakage, Opaque nodes, or JsHostBoundary constructs.

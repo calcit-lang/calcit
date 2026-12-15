@@ -8489,8 +8489,31 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeMapDissoc | NativeMerge => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+    NativeMapDissoc => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
       Some(ty) if matches!(ty.as_ref(), CalcitTypeAnnotation::Map(_, _)) || ty.resolve_to_struct().is_some() => args[0].ty.clone(),
+      _ => DYNAMIC_TYPE.clone(),
+    },
+    NativeMerge => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+      Some(ty) if matches!(ty.as_ref(), CalcitTypeAnnotation::Map(_, _)) => {
+        if let CalcitTypeAnnotation::Map(k, v) = ty.as_ref() {
+          let (mut key, mut val) = (k.clone(), v.clone());
+          for other in args.iter().skip(1) {
+            let expanded = CalcitTypeAnnotation::expand_schema_alias(&other.ty);
+            if let CalcitTypeAnnotation::Map(ok, ov) = expanded.as_ref() {
+              if key.is_compatible_with(ok) && !ok.is_compatible_with(&key) {
+                key = ok.clone();
+              }
+              if val.is_compatible_with(ov) && !ov.is_compatible_with(&val) {
+                val = ov.clone();
+              }
+            }
+          }
+          Arc::new(CalcitTypeAnnotation::Map(key, val))
+        } else {
+          args[0].ty.clone()
+        }
+      }
+      Some(ty) if ty.resolve_to_struct().is_some() => args[0].ty.clone(),
       _ => DYNAMIC_TYPE.clone(),
     },
     NativeMapKeys => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {

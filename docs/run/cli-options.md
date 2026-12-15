@@ -166,7 +166,7 @@ calcit --disable-stack
 
 `calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 按命名空间生成 ES Module `.mjs` 文件及 `main.mjs` 入口运行器，并对入口可达定义执行 Typed Core JS 静态核心与 `:js-ffi` 边界校验。
 
-与仅执行预处理、类型检查和证明审计的顶层 `calcit --check-only calcit.cirru` 不同，`calcit calcit.cirru js --check-only`（或 `calcit --check-only calcit.cirru js`）会额外执行 Typed Core IR 降级、可达定义 JS 目标边界检查与代码生成能力预演（包括拦截 JS 端不支持的底层原语），且不在磁盘创建或写入 `.mjs` 文件：
+`calcit --check-only calcit.cirru` 会按当前入口自动执行目标感知的统一校验：对于静态核心纯净的 `:mode :js` / `:target :browser` / `:target :node` 入口，直接运行与 `calcit js --check-only` 一致的 Typed Core IR 降级、`CoreLint` 与 JS 代码生成预演；对于静态核心纯净的 Native/通用入口，额外运行 `TypedProgram` 降级与 `CoreLint`；传入 `--static-core` 或 `--strict-typed-ir` 时强制执行完整 Static Core 审计与 `CoreLint`。`calcit calcit.cirru js --check-only`（或 `calcit --check-only calcit.cirru js`）则始终强制执行完整的 Typed Core JS 边界检查与代码生成预演（包括拦截 `Dynamic` 与 JS 端不支持的底层原语），且不在磁盘创建或写入 `.mjs` 文件：
 
 ```bash
 calcit calcit.cirru js --emit-path dist/
@@ -280,12 +280,12 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 | 命令 | 检查的定义 | 未被入口引用的定义 |
 | --- | --- | --- |
 | `calcit <snapshot>` / `js`（运行与 codegen） | 从 `:init-fn` 起按调用实际预处理（执行前完成入口证明预检） | 不检查 |
-| `--check-only` | `:init-fn` 与 `:reload-fn` 的静态可达闭包，遇到第一个阻断错误即停止 | 不检查 |
+| `--check-only` | `:init-fn` 与 `:reload-fn` 的静态可达闭包，遇到第一个阻断错误即停止；对静态核心纯净入口同时运行 `TypedProgram` + `CoreLint`（JS 入口同时执行 JS 目标预演） | 不检查 |
 | `--check-only --keep-going` | 同一可达闭包，按依赖顺序逐 definition 收集 | 不检查 |
 | `--check-only --all-defs` | 可达闭包，加上项目命名空间中的全部 definition；依赖库仍只检查被项目 definition 引用到的部分 | 检查 |
 | `calcit test` | 项目命名空间中带 `:tests` 的 definition，只预处理并执行被选中的测试 | 只覆盖有 `:tests` 的定义 |
 | `--check-only --ns <ns>` | 所选命名空间的全部 definition，默认需要 entry 声明 `:target`；加 `--static-core` 可跨端检查纯静态核心而无需 entry `:target`；`--deps` 才允许依赖命名空间 | 检查（仅所选命名空间） |
-| `--check-only --static-core` | 在当前检查范围（可达闭包、`--all-defs` 或 `--ns`）内强制执行 Static Portable Core 规则，拦截 JS/WASI/Native 宿主边界、未收口 `Dynamic` 与运行时反射 | 按所选范围检查 |
+| `--check-only --static-core` | 在当前检查范围（可达闭包、`--all-defs` 或 `--ns`）内强制执行 Static Portable Core 规则，拦截 JS/WASI/Native 宿主边界、未收口 `Dynamic` 与运行时反射；直接入口检查同时执行 `TypedProgram` Static Core 审计与 `CoreLint` | 按所选范围检查 |
 | `wasm` / `wasi`（含 `--check-only`） | 入口可达闭包，并预处理 `:init-fn` 所在命名空间的全部 definition | 仅入口所在命名空间 |
 
 随编译器内置的 `calcit.core`、`calcit.internal`、`calcit.test` 不属于项目范围；`calcit.std` 等以 `calcit.` 开头的包按项目或依赖代码处理，

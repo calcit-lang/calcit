@@ -2803,37 +2803,16 @@ fn type_ref_names_match(a: &str, b: &str) -> bool {
 }
 
 fn builtin_trait_names_for_struct() -> &'static [&'static str] {
-  &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"]
+  CalcitTypeAnnotation::BUILTIN_STRUCT_TRAIT_NAMES
 }
 
 fn builtin_trait_names_for_enum() -> &'static [&'static str] {
-  &[
-    "Debug",
-    "Eq",
-    "Hash",
-    "Countable",
-    "Contains",
-    "ContainsIndex",
-    "Sequence",
-    "Lookup",
-  ]
+  CalcitTypeAnnotation::BUILTIN_ENUM_TRAIT_NAMES
 }
 
 fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str] {
   match ty {
-    CalcitTypeAnnotation::List(_) => &[
-      "Debug",
-      "Eq",
-      "Hash",
-      "Add",
-      "Len",
-      "Mappable",
-      "Countable",
-      "Sliceable",
-      "Emptyable",
-      "Sequence",
-      "Lookup",
-    ],
+    CalcitTypeAnnotation::List(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-list-impls"),
     CalcitTypeAnnotation::Tuple(slots) => {
       if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() {
         &["Debug", "Eq", "Hash", "Countable", "Len", "Mappable", "Sequence", "Lookup"]
@@ -2841,32 +2820,23 @@ fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&'static str
         &["Debug", "Eq", "Hash", "Countable", "Len"]
       }
     }
-    CalcitTypeAnnotation::Map(_, _) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
-    CalcitTypeAnnotation::Set(_) => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
-    CalcitTypeAnnotation::String => &[
-      "Debug",
-      "Eq",
-      "Hash",
-      "Add",
-      "Len",
-      "Countable",
-      "Compare",
-      "Sliceable",
-      "ToString",
-      "Emptyable",
-      "Sequence",
-      "Lookup",
-    ],
+    CalcitTypeAnnotation::Map(_, _) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-map-impls"),
+    CalcitTypeAnnotation::Set(_) => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-set-impls"),
+    CalcitTypeAnnotation::String => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-string-impls"),
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => {
-      &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"]
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-number-impls")
     }
     CalcitTypeAnnotation::Bool | CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Symbol => {
-      &["Debug", "Eq", "Hash", "Compare", "ToString"]
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-text-scalar-impls")
     }
-    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil => &["Debug", "Eq", "Hash", "Compare"],
-    CalcitTypeAnnotation::Buffer => &["Debug", "Eq", "Hash", "Len", "Countable"],
+    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil => {
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-scalar-impls")
+    }
+    CalcitTypeAnnotation::Buffer => CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-buffer-impls"),
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => &["Debug", "Eq", "Hash"],
-    CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => &["Debug"],
+    CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => {
+      CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-ref-impls")
+    }
     CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::Trait(_) => {
       &["Debug", "Eq", "Hash", "Compare"]
     }
