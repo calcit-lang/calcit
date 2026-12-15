@@ -2550,15 +2550,34 @@ pub(super) fn reject_local_nominal_declarations_in_definition(
   Ok(())
 }
 
+fn find_try_syntax_in_quasiquote(expr: &Calcit) -> Option<Option<NodeLocation>> {
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  if items.is_empty() {
+    return None;
+  }
+  if matches!(
+    items.first(),
+    Some(Calcit::Syntax(
+      CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
+      _
+    ))
+  ) {
+    return items.iter().skip(1).find_map(find_try_syntax_in_expr);
+  }
+  items.iter().find_map(find_try_syntax_in_quasiquote)
+}
+
 fn find_try_syntax_in_expr(expr: &Calcit) -> Option<Option<NodeLocation>> {
   match expr {
     Calcit::Syntax(CalcitSyntax::Try, _) => Some(expr.get_location()),
     Calcit::List(items) if !items.is_empty() => {
-      if matches!(
-        items.first(),
-        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _))
-      ) {
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
         return None;
+      }
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _))) {
+        return items.iter().skip(1).find_map(find_try_syntax_in_quasiquote);
       }
       for item in items.iter() {
         if let Some(hit) = find_try_syntax_in_expr(item) {
@@ -3973,10 +3992,14 @@ mod tests {
     let snapshot = build_test_snapshot_with_ns(
       app_ns,
       "ns app.try-tighten-test",
-      &[(
-        "safe-div",
-        "defn safe-div (x)\n  hint-fn $ {} (:args $ [] Number) (:return Number)\n  try\n    do x\n    fn (e) 0",
-      )],
+      &[
+        (
+          "safe-div",
+          "defn safe-div (x)\n  hint-fn $ {} (:args $ [] Number) (:return Number)\n  try\n    do x\n    fn (e) 0",
+        ),
+        ("unquoted-try", "defn unquoted-try ()\n  quasiquote $ ~ $ try 1 (fn (e) 0)"),
+        ("quoted-try", "defn quoted-try ()\n  quasiquote $ try 1 (fn (e) 0)"),
+      ],
     );
     let core = load_core_snapshot().expect("load core snapshot");
     let mut data = program::extract_program_data(&core).expect("extract core program");
@@ -4006,6 +4029,23 @@ mod tests {
     assert!(check_deprecated_try_advisory(calcit::CORE_NS, "safe-div", &source, &resolved).is_empty());
     assert!(check_deprecated_try_advisory("calcit.test", "safe-div", &source, &resolved).is_empty());
     assert!(check_deprecated_try_advisory(app_ns, "&calcit:test:0", &source, &resolved).is_empty());
+
+    // Executable unquote inside `quasiquote` triggers W_DEPRECATED_TRY, while template data stays exempt.
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "unquoted-try", &warnings, &call_stack).expect("unquoted-try should compile");
+    let unquoted_source = program::lookup_def_code(app_ns, "unquoted-try").expect("unquoted-try source");
+    let unquoted_resolved = program::lookup_compiled_def(app_ns, "unquoted-try")
+      .expect("unquoted-try compiled")
+      .preprocessed_code;
+    let unquoted_advisories = check_deprecated_try_advisory(app_ns, "unquoted-try", &unquoted_source, &unquoted_resolved);
+    assert_eq!(unquoted_advisories.len(), 1);
+    assert_eq!(unquoted_advisories[0].code(), Some(DEPRECATED_TRY_WARNING));
+
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "quoted-try", &warnings, &call_stack).expect("quoted-try should compile");
+    let quoted_source = program::lookup_def_code(app_ns, "quoted-try").expect("quoted-try source");
+    let quoted_resolved = program::lookup_compiled_def(app_ns, "quoted-try")
+      .expect("quoted-try compiled")
+      .preprocessed_code;
+    assert!(check_deprecated_try_advisory(app_ns, "quoted-try", &quoted_source, &quoted_resolved).is_empty());
 
     // Static Core mode: rejects `try` at compile time with E_STATIC_CORE_BOUNDARY.
     let _static_core = StaticCoreModeGuard::enabled();

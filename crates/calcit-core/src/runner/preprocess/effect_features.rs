@@ -298,6 +298,9 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
   };
   let is_wasm_export = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::DefWasmExport, _)));
   let is_defn = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)));
+  if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defmacro, _))) {
+    return vec![];
+  }
   if !is_defn && !is_wasm_export {
     if global_state_policy == FeaturePolicy::Allow {
       return vec![];
@@ -2539,6 +2542,9 @@ mod tests {
           :code $ quote $ defn write-untyped () (reset! *counter 1)
         |snapshot-val $ %{} :CodeEntry (:doc |)
           :code $ quote $ def snapshot-val (deref *counter)
+        |id-macro $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Macro (-> (Expr Number))
+          :code $ quote $ defmacro id-macro () (generate-id!) 1
         |local-only $ %{} :CodeEntry (:doc |)
           :schema $ quote $ Fn (-> Number)
           :code $ quote $ defn local-only ()
@@ -2595,6 +2601,7 @@ mod tests {
       warning_codes(&compile_def_warnings("demo.stateless", "snapshot-val")),
       vec![GLOBAL_STATE_ERROR]
     );
+    assert!(compile_def_warnings("demo.stateless", "id-macro").is_empty());
     assert!(compile_def_warnings("demo.stateless", "local-only").is_empty());
 
     program::configure_entry_feature_policy(&HashMap::new());
