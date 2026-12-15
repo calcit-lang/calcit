@@ -329,6 +329,7 @@ pub struct ProgramTestStateGuard {
 impl Drop for ProgramTestStateGuard {
   fn drop(&mut self) {
     invalidate_field_write_shapes();
+    crate::runner::macro_cache::clear_entries();
     *PROGRAM_RUNTIME_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.runtime_data);
     *PROGRAM_COMPILED_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.compiled_data);
     {
@@ -429,6 +430,7 @@ pub fn write_runtime_lazy_value(ns: &str, def: &str, code: Arc<Calcit>, info: Ar
 
 fn clear_runtime_value(def_id: DefId) {
   invalidate_field_write_shapes();
+  crate::runner::macro_cache::clear_entries();
   let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("write runtime data");
   if let Some(slot) = runtime.get_mut(def_id.0 as usize) {
     *slot = RuntimeCell::Cold;
@@ -474,6 +476,7 @@ fn clear_runtime_ns(ns: &str) {
     return;
   }
   invalidate_field_write_shapes();
+  crate::runner::macro_cache::clear_entries();
   let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("write runtime data");
   for def_id in def_ids {
     if let Some(slot) = runtime.get_mut(def_id.0 as usize) {
@@ -1921,6 +1924,7 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
     PROGRAM_COMPILED_DATA_STATE.write().expect("invalidate slot consumers").clear();
   }
   invalidate_field_write_shapes();
+  crate::runner::macro_cache::clear_entries();
   for (ns, file_info) in added_files {
     for def in file_info.defs.keys() {
       let _ = register_program_def_id(&ns, def);
@@ -1991,6 +1995,7 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
 /// clear runtime and compiled caches after reloading
 pub fn clear_runtime_caches_for_reload(init_ns: Arc<str>, reload_ns: Arc<str>, reload_libs: bool) -> Result<(), String> {
   invalidate_field_write_shapes();
+  crate::runner::macro_cache::clear_entries();
   if reload_libs {
     let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("open runtime data");
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");
@@ -2026,6 +2031,7 @@ pub fn clear_runtime_caches_for_reload(init_ns: Arc<str>, reload_ns: Arc<str>, r
 
 pub fn clear_runtime_caches_for_changes(changes: &snapshot::ChangesDict, reload_libs: bool) -> Result<(), String> {
   invalidate_field_write_shapes();
+  crate::runner::macro_cache::clear_entries();
   if reload_libs {
     let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("open runtime data");
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");

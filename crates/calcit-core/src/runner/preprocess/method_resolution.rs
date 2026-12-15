@@ -1478,6 +1478,61 @@ fn normalize_pre_expansion_macro_expr_type(annotation: Arc<CalcitTypeAnnotation>
   }
 }
 
+fn macro_display_name(def_ns: &str, macro_name: &str) -> String {
+  if def_ns.is_empty() || def_ns == calcit::CORE_NS {
+    macro_name.to_owned()
+  } else {
+    format!("{def_ns}/{macro_name}")
+  }
+}
+
+/// Fail fast at the macro call site if raw argument count cannot bind `info.args`,
+/// even when a synthetic or wide `MacroSignature` allowed the call through.
+pub(super) fn validate_macro_args_arity(
+  def_ns: &str,
+  macro_name: &str,
+  param_labels: &[calcit::CalcitArgLabel],
+  args: &CalcitList,
+  call_stack: &CallStackList,
+  call_location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  let mut required = 0usize;
+  let mut has_rest = false;
+  for label in param_labels {
+    match label {
+      calcit::CalcitArgLabel::RestMark => {
+        has_rest = true;
+        break;
+      }
+      calcit::CalcitArgLabel::Idx(_) => required += 1,
+    }
+  }
+  if args.len() < required || (!has_rest && args.len() > required) {
+    let expected = if has_rest {
+      format!("at least {required}")
+    } else {
+      required.to_string()
+    };
+    let display_name = macro_display_name(def_ns, macro_name);
+    let mut error = CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!(
+        "macro input-syntax violation in `{display_name}`: expected {expected} argument(s), got {}",
+        args.len()
+      ),
+      "E_MACRO_INPUT_ARITY",
+      call_stack,
+      call_location,
+    );
+    error.hint = Some(
+      format!("Check the argument count of macro `{display_name}` against its `defmacro` parameter list and `Macro` signature.")
+        .into_boxed_str(),
+    );
+    return Err(error);
+  }
+  Ok(())
+}
+
 pub(super) fn validate_macro_call_inputs(
   def_ns: &str,
   macro_name: &str,
@@ -1488,6 +1543,7 @@ pub(super) fn validate_macro_call_inputs(
   call_location: Option<NodeLocation>,
 ) -> Result<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>, CalcitErr> {
   let mut bindings = HashMap::new();
+  let display_name = macro_display_name(def_ns, macro_name);
   let min = signature.required_inputs.len();
   let max = signature.required_inputs.len() + signature.optional_inputs.len();
   if args.len() < min || (signature.rest_input.is_none() && args.len() > max) {
@@ -1498,16 +1554,18 @@ pub(super) fn validate_macro_call_inputs(
     } else {
       format!("{min}..={max}")
     };
-    return Err(CalcitErr::use_msg_stack_location_with_code(
+    let mut error = CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Arity,
       format!(
-        "macro input-syntax violation in `{macro_name}`: expected {expected} argument(s), got {}",
+        "macro input-syntax violation in `{display_name}`: expected {expected} argument(s), got {}",
         args.len()
       ),
       "E_MACRO_INPUT_ARITY",
       call_stack,
       call_location,
-    ));
+    );
+    error.hint = Some(format!("Check the argument count of macro `{display_name}` against its `Macro` signature.").into_boxed_str());
+    return Err(error);
   }
   let tail_polymorphic_rest = is_tail_polymorphic_rest_input(signature);
   for (idx, arg) in args.iter().enumerate() {
@@ -1520,10 +1578,10 @@ pub(super) fn validate_macro_call_inputs(
       MacroSyntaxType::SyntaxList => matches!(arg, Calcit::List(_)),
     };
     if !shape_matches {
-      return Err(CalcitErr::use_msg_stack_location_with_code(
+      let mut error = CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Type,
         format!(
-          "macro input-syntax violation in `{macro_name}` at argument {}: expected {}, got {}",
+          "macro input-syntax violation in `{display_name}` at argument {}: expected {}, got {}",
           idx + 1,
           macro_syntax_contract_label(contract),
           brief_type_of_value(arg)
@@ -1531,7 +1589,16 @@ pub(super) fn validate_macro_call_inputs(
         "E_MACRO_INPUT_SYNTAX",
         call_stack,
         arg.get_location().or_else(|| call_location.clone()),
-      ));
+      );
+      error.hint = Some(
+        format!(
+          "Macro `{display_name}` requires {} at argument {} (declared in its `Macro` signature).",
+          macro_syntax_contract_label(contract),
+          idx + 1
+        )
+        .into_boxed_str(),
+      );
+      return Err(error);
     }
     if tail_polymorphic_rest && idx >= max && (idx + 1 < args.len() || args.iter().any(type_checking::may_rebind_local)) {
       continue;
@@ -1542,10 +1609,10 @@ pub(super) fn validate_macro_call_inputs(
       && !matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic)
       && !actual.as_ref().compatible_with_bindings(expected.as_ref(), &mut bindings)
     {
-      return Err(CalcitErr::use_msg_stack_location_with_code(
+      let mut error = CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Type,
         format!(
-          "macro input-syntax violation in `{macro_name}` at argument {}: expression expects semantic type `{}`, got `{}`",
+          "macro input-syntax violation in `{display_name}` at argument {}: expression expects semantic type `{}`, got `{}`",
           idx + 1,
           expected.to_brief_string(),
           actual.to_brief_string()
@@ -1553,7 +1620,16 @@ pub(super) fn validate_macro_call_inputs(
         "E_MACRO_INPUT_EXPR_TYPE",
         call_stack,
         arg.get_location().or_else(|| call_location.clone()),
-      ));
+      );
+      error.hint = Some(
+        format!(
+          "Pass an expression of type `{}` to argument {} of macro `{display_name}`.",
+          expected.to_brief_string(),
+          idx + 1
+        )
+        .into_boxed_str(),
+      );
+      return Err(error);
     }
   }
   Ok(bindings)
