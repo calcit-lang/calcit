@@ -1994,10 +1994,7 @@ fn infer_lookup_payload_type_from_type(
 
 /// Nominal `calcit.core/Option<T>`, the result type of absence-returning primitives (#1554).
 fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::TypeRef(
-    Arc::from("calcit.core/Option"),
-    Arc::new(vec![inner]),
-  ))
+  CalcitTypeAnnotation::core_option_type(inner)
 }
 
 fn wrap_optional_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {

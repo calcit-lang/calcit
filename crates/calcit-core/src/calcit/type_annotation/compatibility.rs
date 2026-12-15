@@ -197,6 +197,64 @@ impl CalcitTypeAnnotation {
     "Lookup",
   ];
 
+  /// Shared builtin core trait names for heterogeneous tuples (used by both
+  /// frontend type checking and Core Lint).
+  pub(crate) const BUILTIN_TUPLE_TRAIT_NAMES: &'static [&'static str] = &["Debug", "Eq", "Hash", "Countable", "Len"];
+
+  /// Shared builtin core trait names for homogeneous tuples (used by both
+  /// frontend type checking and Core Lint).
+  pub(crate) const BUILTIN_HOMOGENEOUS_TUPLE_TRAIT_NAMES: &'static [&'static str] = &[
+    "Debug",
+    "Eq",
+    "Hash",
+    "Countable",
+    "Len",
+    "Mappable",
+    "Sequence",
+    "Lookup",
+    "Iterable",
+  ];
+
+  /// Builtin core trait names for a tuple, widening to sequence/mapping traits
+  /// only when all slot types are homogeneous.
+  pub(crate) fn builtin_tuple_trait_names(items: &[Arc<Self>]) -> &'static [&'static str] {
+    if Self::homogeneous_tuple_item(items).is_some() {
+      Self::BUILTIN_HOMOGENEOUS_TUPLE_TRAIT_NAMES
+    } else {
+      Self::BUILTIN_TUPLE_TRAIT_NAMES
+    }
+  }
+
+  /// Whether a trait annotation refers to a `calcit.core/<Name>` trait (or an
+  /// unqualified placeholder without a `definition_ref`).
+  pub(crate) fn trait_is_core_ref(trait_def: &CalcitTrait) -> bool {
+    match trait_def.definition_ref.as_deref() {
+      Some(def_ref) => def_ref == format!("{CORE_NS}/{}", trait_def.name.ref_str()),
+      None => true,
+    }
+  }
+
+  /// Non-recursive leaf subtyping rules shared by surface elaboration and CoreLint:
+  /// numeric refinements, `Nil <: Nullable`, and metadata descriptor tags.
+  pub(crate) fn leaf_subtype_relation(&self, expected: &Self) -> Option<bool> {
+    match (self, expected) {
+      (Self::Numeric(w1), Self::Numeric(w2)) => Some(w1 == w2),
+      (Self::Numeric(_), Self::Number) => Some(true),
+      (Self::Nil, Self::Nullable(_, _)) => Some(true),
+      (Self::StructDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "struct-def") => Some(true),
+      (Self::EnumDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "enum-def") => Some(true),
+      (Self::Trait(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "trait") => Some(true),
+      (Self::Custom(c1), Self::Custom(c2))
+        if (matches!(c1.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin")
+          && Self::custom_keyword_matches(c2, "union-def"))
+          || (matches!(c1.as_ref(), Calcit::Impl(_)) && Self::custom_keyword_matches(c2, "impl")) =>
+      {
+        Some(true)
+      }
+      _ => None,
+    }
+  }
+
   /// Shared builtin core trait names keyed by core impl-list symbol.
   pub(crate) fn builtin_core_trait_names_for_impl_list(impl_list: &str) -> &'static [&'static str] {
     match impl_list {
@@ -384,12 +442,10 @@ impl CalcitTypeAnnotation {
     // that do not return a value of its own type: slicing or emptying would
     // claim the same tuple type for a different length. Mapping needs one
     // element type, which only a homogeneous tuple has.
-    if let Self::Tuple(items) = self {
-      match expected_trait.name.ref_str() {
-        "Debug" | "Eq" | "Hash" | "Countable" | "Len" => {}
-        "Mappable" | "Sequence" | "Lookup" | "Iterable" if Self::homogeneous_tuple_item(items).is_some() => {}
-        _ => return false,
-      }
+    if let Self::Tuple(items) = self
+      && !Self::builtin_tuple_trait_names(items).contains(&expected_trait.name.ref_str())
+    {
+      return false;
     }
     if let Some(instance) = self.resolve_nominal_instance_type() {
       return instance.satisfies_trait_bound(expected_trait);

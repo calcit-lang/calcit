@@ -4451,3 +4451,52 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     "impls for the same nominal trait definition_ref must match across --check-only passes"
   );
 }
+
+#[test]
+fn shared_subtyping_option_nullable_and_tuple_trait_helpers_agree() {
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let opt_num = CalcitTypeAnnotation::core_option_type(num.clone());
+  assert!(opt_num.is_option_type());
+  assert_eq!(opt_num.core_option_payload().map(Arc::as_ref), Some(&CalcitTypeAnnotation::Number));
+  assert_eq!(opt_num.option_payload().as_deref(), Some(&CalcitTypeAnnotation::Number));
+
+  // `lift_with_nil` avoids double-wrapping `Nullable` or `Nil`.
+  let nullable_num = CalcitTypeAnnotation::lift_with_nil(&num, NullableOrigin::Inferred);
+  assert_eq!(
+    nullable_num.as_ref(),
+    &CalcitTypeAnnotation::Nullable(num.clone(), NullableOrigin::Inferred)
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::lift_with_nil(&nullable_num, NullableOrigin::Inferred),
+    nullable_num
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::lift_with_nil(&Arc::new(CalcitTypeAnnotation::Nil), NullableOrigin::Inferred).as_ref(),
+    &CalcitTypeAnnotation::Nil
+  );
+
+  // Homogeneous vs heterogeneous tuple builtin trait tables.
+  assert!(CalcitTypeAnnotation::builtin_tuple_trait_names(&[num.clone(), num.clone()]).contains(&"Iterable"));
+  assert!(!CalcitTypeAnnotation::builtin_tuple_trait_names(&[num.clone(), str_ty.clone()]).contains(&"Iterable"));
+  assert!(CalcitTypeAnnotation::builtin_tuple_trait_names(&[num, str_ty]).contains(&"Len"));
+
+  // Symmetric TypeRef name matching and leaf subtyping.
+  assert!(CalcitTypeAnnotation::type_ref_names_match_symmetric("calcit.core/Option", "Option"));
+  assert!(CalcitTypeAnnotation::type_ref_names_match_symmetric("Option", "calcit.core/Option"));
+  assert!(!CalcitTypeAnnotation::type_ref_names_match_symmetric("app.a/Foo", "app.b/Foo"));
+  assert_eq!(CalcitTypeAnnotation::Nil.leaf_subtype_relation(nullable_num.as_ref()), Some(true));
+  assert_eq!(
+    CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Int32).leaf_subtype_relation(&CalcitTypeAnnotation::Number),
+    Some(true)
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Int32)
+      .leaf_subtype_relation(&CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+    Some(false)
+  );
+
+  // Recursive `contains_dynamic` covers containers and fn signatures.
+  assert!(!opt_num.contains_dynamic());
+  assert!(CalcitTypeAnnotation::core_option_type(DYNAMIC_TYPE.clone()).contains_dynamic());
+}
