@@ -807,7 +807,7 @@ fn nominal_reference_capability_proofs_preserve_origin_and_direction() {
   let contains_index = CalcitTrait::new_reference("calcit.core/ContainsIndex");
   assert!(instance.satisfies_trait_bound(&contains_field));
   assert!(!instance.satisfies_trait_bound(&contains_index));
-  let enum_instance = CalcitTypeAnnotation::EnumValue(generic_result_enum());
+  let enum_instance = CalcitTypeAnnotation::enum_type(generic_result_enum());
   assert!(enum_instance.satisfies_trait_bound(&contains_index));
   assert!(!enum_instance.satisfies_trait_bound(&contains_field));
 
@@ -1471,9 +1471,9 @@ fn struct_and_enum_definitions_do_not_match_instance_types() {
   let result = generic_result_enum();
 
   let person_def = CalcitTypeAnnotation::StructDef(person.clone());
-  let person_value = CalcitTypeAnnotation::StructValue(person.clone());
+  let person_value = CalcitTypeAnnotation::struct_type(person.clone());
   let result_def = CalcitTypeAnnotation::EnumDef(result.clone());
-  let result_value = CalcitTypeAnnotation::EnumValue(result.clone());
+  let result_value = CalcitTypeAnnotation::enum_type(result.clone());
 
   assert!(!person_def.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("Struct")));
   assert!(person_def.is_compatible_with(&CalcitTypeAnnotation::from_tag_name("StructDef")));
@@ -1561,7 +1561,7 @@ fn generic_map_type_ref_accepts_structs_structurally() {
   // as accepting a generic "map" (e.g. `to-pairs`/`keys`) should not warn
   // when called with a struct. See RFC 07-19-type-introspection-consistency.
   let person_struct = CalcitStructDef::from_fields(EdnTag::new("Person"), vec![EdnTag::new("name")]);
-  let struct_type = CalcitTypeAnnotation::StructValue(Arc::new(person_struct));
+  let struct_type = CalcitTypeAnnotation::struct_type(Arc::new(person_struct));
   let map_type = CalcitTypeAnnotation::TypeRef(Arc::from("map"), Arc::new(vec![]));
 
   let mut bindings = TypeBindings::new();
@@ -3236,7 +3236,7 @@ fn same_bound_slot_relation_preserves_resolved_evidence() {
 fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
   clear_type_slots();
   let slot_name: Arc<str> = Arc::from("dispatch");
-  let concrete_struct = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(
+  let concrete_struct = Arc::new(CalcitTypeAnnotation::struct_type(Arc::new(CalcitStructDef::from_fields(
     EdnTag::new("Point"),
     vec![EdnTag::new("x")],
   ))));
@@ -3481,12 +3481,10 @@ fn nominal_schema_serialization_preserves_source_owner() {
     where_bounds: Arc::new(vec![]),
     impls: vec![],
   });
-  for annotation in [
-    CalcitTypeAnnotation::StructValue(definition.clone()),
-    CalcitTypeAnnotation::Struct(definition.clone(), Arc::new(vec![])),
-  ] {
-    assert_eq!(generated_return(annotation), Edn::Symbol(Arc::from("app.models/Item")));
-  }
+  assert_eq!(
+    generated_return(CalcitTypeAnnotation::struct_type(definition.clone())),
+    Edn::Symbol(Arc::from("app.models/Item"))
+  );
   let mut generic = definition.as_ref().clone();
   generic.generics = Arc::new(vec![Arc::from("T")]);
   generic.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]);
@@ -3498,16 +3496,14 @@ fn nominal_schema_serialization_preserves_source_owner() {
   let mut local = definition.as_ref().clone();
   local.definition_ref = None;
   assert_eq!(
-    generated_return(CalcitTypeAnnotation::StructValue(Arc::new(local))),
+    generated_return(CalcitTypeAnnotation::struct_type(Arc::new(local))),
     Edn::Symbol(Arc::from("Item"))
   );
   let enumeration = Arc::new(generic_result_enum().as_ref().clone().with_definition_ref("app.models", "Result"));
-  for annotation in [
-    CalcitTypeAnnotation::EnumValue(enumeration.clone()),
-    CalcitTypeAnnotation::Enum(enumeration, Arc::new(vec![])),
-  ] {
-    assert_eq!(generated_return(annotation), Edn::Symbol(Arc::from("app.models/Result")));
-  }
+  assert_eq!(
+    generated_return(CalcitTypeAnnotation::enum_type(enumeration)),
+    Edn::Symbol(Arc::from("app.models/Result"))
+  );
 }
 
 #[test]
@@ -3573,12 +3569,7 @@ fn resolved_struct_schema_serialization_preserves_nominal_identity() {
     assert!(matches!(restored.as_ref(), CalcitTypeAnnotation::TypeRef(name, args)
       if name == &reference && matches!(args.as_slice(), [arg] if arg.as_ref() == payload.as_ref())));
 
-    for bare in [
-      CalcitTypeAnnotation::Struct(definition.clone(), Arc::new(vec![])),
-      CalcitTypeAnnotation::StructValue(definition),
-    ] {
-      assert_eq!(bare.to_type_edn(), Edn::Symbol(reference.clone()));
-    }
+    assert_eq!(CalcitTypeAnnotation::struct_type(definition).to_type_edn(), Edn::Symbol(reference));
     let resolved_callback = CalcitTypeAnnotation::from_function_parts(
       vec![Arc::new(CalcitTypeAnnotation::List(Arc::new(applied.clone())))],
       Arc::new(applied),
@@ -3592,7 +3583,7 @@ fn resolved_struct_schema_serialization_preserves_nominal_identity() {
   }
   let local = CalcitStructDef::from_fields(EdnTag::new("Draft"), vec![EdnTag::new("text")]);
   assert_eq!(
-    CalcitTypeAnnotation::StructValue(Arc::new(local)).to_type_edn(),
+    CalcitTypeAnnotation::struct_type(Arc::new(local)).to_type_edn(),
     Edn::Symbol(Arc::from("Draft")),
     "local declarations without source identity retain their existing spelling"
   );

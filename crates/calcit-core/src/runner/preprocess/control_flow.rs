@@ -258,9 +258,9 @@ pub(super) fn static_runtime_type_kind(ty: &CalcitTypeAnnotation) -> Option<&'st
     T::Buffer => Some("buffer"),
     T::BufList => Some("buf-list"),
     T::CirruQuote => Some("cirru-quote"),
-    T::Struct(_, _) | T::StructValue(_) => Some("struct"),
+    T::Struct(_, _) => Some("struct"),
     T::StructDef(_) => Some("struct-def"),
-    T::Enum(_, _) | T::EnumValue(_) => Some("enum"),
+    T::Enum(_, _) => Some("enum"),
     T::EnumDef(_) => Some("enum-def"),
     T::TypeRef(_, _) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
@@ -1271,10 +1271,9 @@ pub(super) fn process_match(
         _ => qualified,
       };
       match unfolded.as_ref() {
-        CalcitTypeAnnotation::EnumValue(enum_ref) if !calcit::is_internal_anonymous_enum_def(enum_ref) => {
-          Some((enum_ref.as_ref().to_owned(), Arc::new(vec![])))
+        CalcitTypeAnnotation::Enum(enum_ref, args) if !calcit::is_internal_anonymous_enum_def(enum_ref) => {
+          Some((enum_ref.as_ref().to_owned(), args.clone()))
         }
-        CalcitTypeAnnotation::Enum(enum_ref, args) => Some((enum_ref.as_ref().to_owned(), args.clone())),
         CalcitTypeAnnotation::TypeRef(_, args) => resolve_enum_type_for_match(unfolded.as_ref(), ctx.file_ns, ctx.scope_types)
           .or_else(|| resolve_enum_type_for_match(annotation.as_ref(), ctx.file_ns, ctx.scope_types))
           .map(|enum_ref| (enum_ref, args.clone())),

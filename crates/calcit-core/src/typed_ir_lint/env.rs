@@ -67,8 +67,8 @@ impl<'a> CoreLintEnv<'a> {
       }
       let full_key = format!("{ext_ns}/{ext_name}");
       match ext_ty.as_ref() {
-        CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => env.register_struct(Some(&full_key), s),
-        CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => env.register_enum(Some(&full_key), e),
+        CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::Struct(s, _) => env.register_struct(Some(&full_key), s),
+        CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::Enum(e, _) => env.register_enum(Some(&full_key), e),
         CalcitTypeAnnotation::Trait(t) => env.register_trait(Some(&full_key), t),
         _ => {}
       }
@@ -260,7 +260,7 @@ impl<'a> CoreLintEnv<'a> {
           self.harvest_type(a, ns);
         }
       }
-      CalcitTypeAnnotation::StructValue(s) | CalcitTypeAnnotation::StructDef(s) => {
+      CalcitTypeAnnotation::StructDef(s) => {
         if s.definition_ref.is_none() && !ns.is_empty() {
           self.structs.entry(format!("{ns}/{}", s.name)).or_insert_with(|| s.clone());
         }
@@ -275,7 +275,7 @@ impl<'a> CoreLintEnv<'a> {
           self.harvest_type(a, ns);
         }
       }
-      CalcitTypeAnnotation::EnumValue(e) | CalcitTypeAnnotation::EnumDef(e) => {
+      CalcitTypeAnnotation::EnumDef(e) => {
         if e.definition_ref().is_none() && !ns.is_empty() {
           self.enums.entry(format!("{ns}/{}", e.name())).or_insert_with(|| e.clone());
         }
@@ -660,9 +660,7 @@ impl<'a> CoreLintEnv<'a> {
           }
           acc
         }
-        CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => {
-          hash_str_pair(33, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str())
-        }
+        CalcitTypeAnnotation::StructDef(s) => hash_str_pair(33, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str()),
         CalcitTypeAnnotation::Enum(e, args) => {
           let mut acc = hash_str_pair(34, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str());
           for a in args.iter() {
@@ -670,9 +668,7 @@ impl<'a> CoreLintEnv<'a> {
           }
           acc
         }
-        CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
-          hash_str_pair(35, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str())
-        }
+        CalcitTypeAnnotation::EnumDef(e) => hash_str_pair(35, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str()),
         CalcitTypeAnnotation::Trait(t) => hash_str_pair(36, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
         CalcitTypeAnnotation::DynTrait(t) => hash_str_pair(43, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
         CalcitTypeAnnotation::TraitSet(ts) => {
@@ -891,12 +887,7 @@ impl<'a> CoreLintEnv<'a> {
           .collect::<Vec<_>>()
           .join(",")
       ),
-      CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => {
-        let kind = if matches!(unfolded.as_ref(), CalcitTypeAnnotation::StructDef(_)) {
-          "struct_def"
-        } else {
-          "struct_val"
-        };
+      CalcitTypeAnnotation::StructDef(s) => {
         let owner = s.definition_ref.as_deref().unwrap_or("<anon>");
         let fields = s
           .fields
@@ -911,7 +902,7 @@ impl<'a> CoreLintEnv<'a> {
           })
           .collect::<Vec<_>>()
           .join(",");
-        format!("{kind}<{owner}#{}[{}]>", s.name.ref_str(), fields)
+        format!("struct_def<{owner}#{}[{fields}]>", s.name.ref_str())
       }
       CalcitTypeAnnotation::Struct(s, args) => {
         let owner = s.definition_ref.as_deref().unwrap_or("<anon>");
@@ -935,13 +926,8 @@ impl<'a> CoreLintEnv<'a> {
           .join(",");
         format!("struct<{owner}#{}[{fields}]<{arg_keys}>>", s.name.ref_str())
       }
-      CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
+      CalcitTypeAnnotation::EnumDef(e) => {
         let owner = e.definition_ref().map_or("<anon>", |v| v.as_ref());
-        let kind = if matches!(unfolded.as_ref(), CalcitTypeAnnotation::EnumDef(_)) {
-          "enum_def"
-        } else {
-          "enum_val"
-        };
         let vars = e
           .variants()
           .iter()
@@ -956,7 +942,7 @@ impl<'a> CoreLintEnv<'a> {
           })
           .collect::<Vec<_>>()
           .join("|");
-        format!("{kind}<{owner}#{}{{{vars}}}>", e.name().ref_str())
+        format!("enum_def<{owner}#{}{{{vars}}}>", e.name().ref_str())
       }
       CalcitTypeAnnotation::Enum(e, args) => {
         let owner = e.definition_ref().map_or("<anon>", |v| v.as_ref());
@@ -1282,7 +1268,6 @@ impl<'a> CoreLintEnv<'a> {
   ) -> Option<(Arc<CalcitStructDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
     let unfolded = self.unfold_raw(ty, current_ns);
     match unfolded.as_ref() {
-      CalcitTypeAnnotation::StructValue(s) => Some((s.clone(), vec![])),
       CalcitTypeAnnotation::Struct(s, args) => Some((s.clone(), args.as_ref().clone())),
       CalcitTypeAnnotation::TypeRef(name, args) => {
         let s = self.lookup_struct_by_name(name, current_ns)?;
@@ -1299,7 +1284,6 @@ impl<'a> CoreLintEnv<'a> {
   ) -> Option<(Arc<CalcitEnumDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
     let unfolded = self.unfold_raw(ty, current_ns);
     match unfolded.as_ref() {
-      CalcitTypeAnnotation::EnumValue(e) => Some((e.clone(), vec![])),
       CalcitTypeAnnotation::Enum(e, args) => Some((e.clone(), args.as_ref().clone())),
       CalcitTypeAnnotation::TypeRef(name, args) => {
         let e = self.lookup_enum_by_name(name, current_ns)?;
@@ -1327,15 +1311,9 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::TypeRef(name, args) => {
         let norm_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| self.normalize_for_type_id(a, current_ns)).collect();
         if let Some(s) = self.lookup_struct_by_name(name, current_ns) {
-          if norm_args.is_empty() && s.generics.is_empty() {
-            return Arc::new(CalcitTypeAnnotation::StructValue(s));
-          }
           return Arc::new(CalcitTypeAnnotation::Struct(s, Arc::new(norm_args)));
         }
         if let Some(e) = self.lookup_enum_by_name(name, current_ns) {
-          if norm_args.is_empty() && e.generics().is_empty() {
-            return Arc::new(CalcitTypeAnnotation::EnumValue(e));
-          }
           return Arc::new(CalcitTypeAnnotation::Enum(e, Arc::new(norm_args)));
         }
         Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(norm_args)))

@@ -1038,7 +1038,7 @@ pub(super) fn build_fn_edn_formatter(
         f.instruction(&Instruction::I32Const(b')' as i32));
         f.instruction(&Instruction::Call(plan.fn_sb_push_u8));
         f.instruction(&Instruction::End);
-      } else if matches!(ty, CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
+      } else if matches!(ty, CalcitTypeAnnotation::Enum(d, args) if args.is_empty() && d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
       {
         // Format `DESC_ANON_ENUM` as `(%:: _ <head> <p0> ...)` matching native `str`.
         // Reallocate function with local scratch slots for loop + payload decoding.

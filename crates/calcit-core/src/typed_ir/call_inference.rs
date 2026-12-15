@@ -334,7 +334,6 @@ fn infer_dissoc_in_step_type_inner(
         | CalcitTypeAnnotation::CirruQuote
         | CalcitTypeAnnotation::Fn(_)
         | CalcitTypeAnnotation::Struct(..)
-        | CalcitTypeAnnotation::StructValue(_)
     ) || t.resolve_to_struct().is_some()
   };
 
@@ -1121,12 +1120,12 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeEnum => Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def())),
+    NativeEnum => Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
     NativeEnumNth => infer_enum_nth_return_type(args),
     NativeEnumAssoc => args
       .first()
       .map(|a| a.ty.clone())
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::EnumValue(crate::calcit::internal_anonymous_enum_def()))),
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def()))),
     NativeStructToMap => infer_struct_to_map_return_type(args),
     NativeStructTryToMap => core_option_type(Arc::new(CalcitTypeAnnotation::Map(
       Arc::new(CalcitTypeAnnotation::Tag),
@@ -1209,16 +1208,10 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let result_ty = CalcitTypeAnnotation::expand_schema_alias(result_proto);
   let path_ty = CalcitTypeAnnotation::expand_schema_alias(path_proto);
-  let (CalcitTypeAnnotation::EnumDef(result_def)
-  | CalcitTypeAnnotation::EnumValue(result_def)
-  | CalcitTypeAnnotation::Enum(result_def, _)) = result_ty.as_ref()
-  else {
+  let (CalcitTypeAnnotation::EnumDef(result_def) | CalcitTypeAnnotation::Enum(result_def, _)) = result_ty.as_ref() else {
     return None;
   };
-  let (CalcitTypeAnnotation::StructDef(path_def)
-  | CalcitTypeAnnotation::StructValue(path_def)
-  | CalcitTypeAnnotation::Struct(path_def, _)) = path_ty.as_ref()
-  else {
+  let (CalcitTypeAnnotation::StructDef(path_def) | CalcitTypeAnnotation::Struct(path_def, _)) = path_ty.as_ref() else {
     return None;
   };
   if path_def.fields.len() != 1 || !path_def.where_bounds.is_empty() || !result_def.where_bounds().is_empty() {
@@ -1232,9 +1225,6 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
       (CalcitTypeAnnotation::List(e_elem), CalcitTypeAnnotation::List(a_elem)) => {
         fs_read_dir_slot_accepts(e_elem.as_ref(), a_elem.as_ref())
       }
-      (CalcitTypeAnnotation::StructValue(e_def), CalcitTypeAnnotation::StructValue(a_def)) => {
-        Arc::ptr_eq(e_def, a_def) || e_def.name == a_def.name
-      }
       (CalcitTypeAnnotation::Struct(e_def, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
         (Arc::ptr_eq(e_def, a_def) || e_def.name == a_def.name)
           && e_args.len() == a_args.len()
@@ -1242,9 +1232,6 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
             .iter()
             .zip(a_args.iter())
             .all(|(e, a)| fs_read_dir_slot_accepts(e.as_ref(), a.as_ref()))
-      }
-      (CalcitTypeAnnotation::TypeRef(e_name, e_args), CalcitTypeAnnotation::StructValue(a_def)) if e_args.is_empty() => {
-        a_def.definition_ref.as_deref() == Some(e_name.as_ref()) || a_def.name.ref_str() == e_name.as_ref()
       }
       (CalcitTypeAnnotation::TypeRef(e_name, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
         (a_def.definition_ref.as_deref() == Some(e_name.as_ref()) || a_def.name.ref_str() == e_name.as_ref())
@@ -1271,7 +1258,7 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
     return None;
   }
   let path_instance = if path_def.generics.is_empty() {
-    Arc::new(CalcitTypeAnnotation::StructValue(path_def.clone()))
+    Arc::new(CalcitTypeAnnotation::struct_type(path_def.clone()))
   } else {
     let path_args = path_def
       .generics
@@ -1306,7 +1293,7 @@ pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
     }
   }
   if result_def.generics().is_empty() {
-    Some(Arc::new(CalcitTypeAnnotation::EnumValue(result_def.clone())))
+    Some(Arc::new(CalcitTypeAnnotation::enum_type(result_def.clone())))
   } else {
     let result_args = result_def
       .generics()
@@ -1533,15 +1520,15 @@ pub(super) fn extract_option_inner_type(ty: &CalcitTypeAnnotation) -> Option<Arc
       Some(args[0].clone())
     }
     CalcitTypeAnnotation::Enum(def, args)
-      if (def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/Option") || def.name().ref_str() == "Option")
-        && args.len() == 1 =>
-    {
-      Some(args[0].clone())
-    }
-    CalcitTypeAnnotation::EnumValue(def)
       if def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/Option") || def.name().ref_str() == "Option" =>
     {
-      Some(Arc::new(CalcitTypeAnnotation::Never))
+      if args.len() == 1 {
+        Some(args[0].clone())
+      } else if args.is_empty() {
+        Some(Arc::new(CalcitTypeAnnotation::Never))
+      } else {
+        None
+      }
     }
     _ => None,
   }
@@ -1555,16 +1542,16 @@ pub(super) fn extract_result_inner_types(ty: &CalcitTypeAnnotation) -> Option<(A
       Some((args[0].clone(), args[1].clone()))
     }
     CalcitTypeAnnotation::Enum(def, args)
-      if (def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/Result") || def.name().ref_str() == "Result")
-        && args.len() == 2 =>
-    {
-      Some((args[0].clone(), args[1].clone()))
-    }
-    CalcitTypeAnnotation::EnumValue(def)
       if def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/Result") || def.name().ref_str() == "Result" =>
     {
-      let never = Arc::new(CalcitTypeAnnotation::Never);
-      Some((never.clone(), never))
+      if args.len() == 2 {
+        Some((args[0].clone(), args[1].clone()))
+      } else if args.is_empty() {
+        let never = Arc::new(CalcitTypeAnnotation::Never);
+        Some((never.clone(), never))
+      } else {
+        None
+      }
     }
     _ => None,
   }

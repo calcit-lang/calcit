@@ -768,7 +768,7 @@ fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perceus
   }
   let is_core_result_proto = |ty: &CalcitTypeAnnotation| -> bool {
     match ty {
-      CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::EnumValue(def) | CalcitTypeAnnotation::Enum(def, _) => {
+      CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::Enum(def, _) => {
         def.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Result") || def.name().ref_str() == "Result"
       }
       CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/Result" | "Result"),
@@ -777,7 +777,7 @@ fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perceus
   };
   let is_core_fspath_proto = |ty: &CalcitTypeAnnotation| -> bool {
     match ty {
-      CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::StructValue(def) | CalcitTypeAnnotation::Struct(def, _) => {
+      CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::Struct(def, _) => {
         def.definition_ref.as_deref() == Some("calcit.core/FsPath") || def.name.ref_str() == "FsPath"
       }
       CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.as_ref(), "calcit.core/FsPath" | "FsPath"),

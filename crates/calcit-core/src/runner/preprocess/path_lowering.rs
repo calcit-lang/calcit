@@ -988,7 +988,7 @@ pub(super) fn generated_optional_first_access(receiver: Calcit, receiver_type: &
     )),
     // `&str:first` already returns nominal `Option<String>`.
     CalcitTypeAnnotation::String => Some(generated_call(vec![Calcit::Proc(CalcitProc::NativeStrFirst), receiver])),
-    value if matches!(value, CalcitTypeAnnotation::EnumValue(_)) || value.resolve_to_enum().is_some() => Some(generated_if(
+    value if value.resolve_to_enum().is_some() => Some(generated_if(
       generated_call(vec![
         Calcit::Proc(CalcitProc::NativeLessThan),
         Calcit::Number(0.0),
@@ -1015,9 +1015,7 @@ pub(super) fn generated_optional_last_access(
   let (count_proc, nth_proc) = match receiver_type {
     CalcitTypeAnnotation::List(_) => (CalcitProc::NativeListCount, CalcitProc::NativeListNth),
     CalcitTypeAnnotation::String => (CalcitProc::NativeStrCount, CalcitProc::NativeStrNth),
-    value if matches!(value, CalcitTypeAnnotation::EnumValue(_)) || value.resolve_to_enum().is_some() => {
-      (CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth)
-    }
+    value if value.resolve_to_enum().is_some() => (CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth),
     _ => return Ok(None),
   };
   let count = generated_path_symbol("typed_last_count", file_ns, call_stack)?;
@@ -1098,7 +1096,6 @@ pub(super) fn try_expand_typed_optional_access_call_at(
   let indexed_procs = match receiver_type.as_ref() {
     T::List(_) => Some((CalcitProc::NativeListCount, CalcitProc::NativeListNth)),
     T::String => Some((CalcitProc::NativeStrCount, CalcitProc::NativeStrNth)),
-    T::EnumValue(_) if !enum_overrides_trait => Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth)),
     value if value.resolve_to_enum().is_some() && !enum_overrides_trait => {
       Some((CalcitProc::NativeEnumCount, CalcitProc::NativeEnumNth))
     }

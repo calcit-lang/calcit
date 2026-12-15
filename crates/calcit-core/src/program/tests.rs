@@ -1025,7 +1025,7 @@ fn entry_slot_inference_rechecks_consumers_after_transitive_source_changes() {
   assert!(non_eprintln.is_empty(), "{non_eprintln:?}");
   assert!(matches!(
     calcit::resolve_type_slot("dispatch-op").as_deref(),
-    Some(CalcitTypeAnnotation::StructValue(_))
+    Some(CalcitTypeAnnotation::Struct(_, args)) if args.is_empty()
   ));
 
   let mut changes = snapshot::ChangesDict::default();

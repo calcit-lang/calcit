@@ -987,12 +987,8 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
       (Type::Enum(actual, actual_args), Type::Enum(expected, expected_args)) => {
         push_enum(&mut worklist, actual, expected) && push_slices(&mut worklist, actual_args, expected_args)
       }
-      (Type::StructValue(actual), Type::StructValue(expected)) | (Type::StructDef(actual), Type::StructDef(expected)) => {
-        push_struct(&mut worklist, actual, expected)
-      }
-      (Type::EnumValue(actual), Type::EnumValue(expected)) | (Type::EnumDef(actual), Type::EnumDef(expected)) => {
-        push_enum(&mut worklist, actual, expected)
-      }
+      (Type::StructDef(actual), Type::StructDef(expected)) => push_struct(&mut worklist, actual, expected),
+      (Type::EnumDef(actual), Type::EnumDef(expected)) => push_enum(&mut worklist, actual, expected),
       (Type::TypeRef(actual_name, actual_args), Type::TypeRef(expected_name, expected_args)) => {
         actual_name == expected_name && push_slices(&mut worklist, actual_args, expected_args)
       }
@@ -1434,10 +1430,6 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (_, Type::StructDef(_))
       | (Type::EnumDef(_), _)
       | (_, Type::EnumDef(_))
-      | (Type::StructValue(_), _)
-      | (_, Type::StructValue(_))
-      | (Type::EnumValue(_), _)
-      | (_, Type::EnumValue(_))
       | (Type::TypeRef(_, _), _)
       | (_, Type::TypeRef(_, _)) => return Ok(None),
       _ if is_plain_mismatch_node(actual) && is_plain_mismatch_node(expected) => return Ok(Some((Mismatch, stats))),

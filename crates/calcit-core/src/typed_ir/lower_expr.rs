@@ -508,7 +508,7 @@ fn lower_list_expr(
             && !init.ty.contains_type_var()
             && local_ty.as_ref().is_proven_for(init.ty.as_ref()))
           || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
-          || matches!(local_ty.as_ref(), CalcitTypeAnnotation::EnumValue(def) if crate::calcit::is_internal_anonymous_enum_def(def))
+          || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Enum(def, args) if args.is_empty() && crate::calcit::is_internal_anonymous_enum_def(def))
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))

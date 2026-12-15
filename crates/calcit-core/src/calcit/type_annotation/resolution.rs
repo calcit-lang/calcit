@@ -70,8 +70,6 @@ impl CalcitTypeAnnotation {
       }
       Self::StructDef(struct_def) => format!("struct-def {}", struct_def.name),
       Self::EnumDef(enum_def) => format!("enum-def {}", enum_def.name()),
-      Self::StructValue(struct_def) => format!("struct {}", struct_def.name),
-      Self::EnumValue(enum_def) => format!("enum {}", enum_def.name()),
       Self::Dynamic => "dynamic".to_string(),
       Self::Syntax(contract) => match contract.as_ref() {
         MacroSyntaxType::Syntax => "Syntax".to_string(),
@@ -543,7 +541,7 @@ impl CalcitTypeAnnotation {
   }
 
   /// Try to resolve this type annotation to a concrete `CalcitStructDef` definition.
-  /// Works for `Struct(def, _)`, `StructValue(def)`, and `TypeRef("ns/name", _)` that can be
+  /// Works for `Struct(def, _)` and `TypeRef("ns/name", _)` that can be
   /// looked up from the program registry.
   pub fn resolve_to_struct(&self) -> Option<CalcitStructDef> {
     self.resolve_to_struct_with_ref().map(|(s, _)| s)
@@ -555,7 +553,6 @@ impl CalcitTypeAnnotation {
   pub fn resolve_to_struct_with_ref(&self) -> Option<(CalcitStructDef, Option<(Arc<str>, Arc<str>)>)> {
     match self {
       Self::Struct(base, _) => Some((base.as_ref().clone(), split_nominal_definition_ref(base.definition_ref.as_deref()))),
-      Self::StructValue(base) => Some((base.as_ref().clone(), split_nominal_definition_ref(base.definition_ref.as_deref()))),
       Self::TypeRef(name, _) => {
         // TypeRef name may be "ns/def" or just "def" — try to split on '/'
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
@@ -573,7 +570,7 @@ impl CalcitTypeAnnotation {
   }
 
   /// Try to resolve this type annotation to a concrete `CalcitEnumDef` definition.
-  /// Works for `Enum(def, _)`, `EnumValue(def)`, and `TypeRef("ns/name", _)` that can be
+  /// Works for `Enum(def, _)` and `TypeRef("ns/name", _)` that can be
   /// looked up from the program registry.
   pub fn resolve_to_enum(&self) -> Option<CalcitEnumDef> {
     self.resolve_to_enum_with_ref().map(|(e, _)| e)
@@ -585,10 +582,6 @@ impl CalcitTypeAnnotation {
   pub fn resolve_to_enum_with_ref(&self) -> Option<(CalcitEnumDef, Option<(Arc<str>, Arc<str>)>)> {
     match self {
       Self::Enum(base, _) => Some((
-        base.as_ref().clone(),
-        split_nominal_definition_ref(base.definition_ref().map(AsRef::as_ref)),
-      )),
-      Self::EnumValue(base) => Some((
         base.as_ref().clone(),
         split_nominal_definition_ref(base.definition_ref().map(AsRef::as_ref)),
       )),
@@ -1338,20 +1331,6 @@ impl CalcitTypeAnnotation {
           return found;
         }
       }
-      Self::StructValue(struct_def) => {
-        if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, &[], required_trait) {
-          return found;
-        }
-        if let Some(found) = lookup_in_attached_source(
-          struct_def.definition_ref.as_deref(),
-          &assoc,
-          &struct_def.generics,
-          &[],
-          required_trait,
-        ) {
-          return found;
-        }
-      }
       Self::Enum(enum_def, args) => {
         if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), args, required_trait) {
           return found;
@@ -1361,23 +1340,6 @@ impl CalcitTypeAnnotation {
           &assoc,
           enum_def.generics(),
           args,
-          required_trait,
-        ) {
-          return found;
-        }
-        if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[], required_trait) {
-          return found;
-        }
-      }
-      Self::EnumValue(enum_def) => {
-        if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), &[], required_trait) {
-          return found;
-        }
-        if let Some(found) = lookup_in_attached_source(
-          enum_def.definition_ref().map(AsRef::as_ref),
-          &assoc,
-          enum_def.generics(),
-          &[],
           required_trait,
         ) {
           return found;

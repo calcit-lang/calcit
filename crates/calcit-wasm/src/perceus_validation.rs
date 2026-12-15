@@ -214,7 +214,7 @@ pub(crate) fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation
           .iter()
           .any(|field| annotation_contains_ffi_resource(field, visited))
     }
-    CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => struct_def
+    CalcitTypeAnnotation::StructDef(struct_def) => struct_def
       .field_types
       .iter()
       .any(|field| annotation_contains_ffi_resource(field, visited)),
@@ -227,7 +227,7 @@ pub(crate) fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation
             .any(|payload| annotation_contains_ffi_resource(payload, visited))
         })
     }
-    CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => enum_def.variants().iter().any(|variant| {
+    CalcitTypeAnnotation::EnumDef(enum_def) => enum_def.variants().iter().any(|variant| {
       variant
         .payload_types()
         .iter()

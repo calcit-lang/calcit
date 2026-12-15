@@ -122,8 +122,8 @@ pub(super) fn static_type_matches_tag(
     CalcitTypeAnnotation::Tag => "tag",
     CalcitTypeAnnotation::Symbol => "symbol",
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn",
-    CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) => "struct",
-    CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) => "enum",
+    CalcitTypeAnnotation::Struct(_, _) => "struct",
+    CalcitTypeAnnotation::Enum(_, _) => "enum",
     _ => return None,
   };
   Some(actual_tag == expected_tag)
@@ -774,7 +774,7 @@ pub(super) fn verify_expr_inner(
       check_where_bounds(ctx, &def.where_bounds, &generic_bindings, &format!("struct `{}`", def.name), errors);
 
       let synth = if def.generics.is_empty() {
-        Arc::new(CalcitTypeAnnotation::StructValue(def.clone()))
+        Arc::new(CalcitTypeAnnotation::struct_type(def.clone()))
       } else {
         let applied: Vec<Arc<CalcitTypeAnnotation>> = def
           .generics
@@ -985,7 +985,7 @@ pub(super) fn verify_expr_inner(
         return Some(if annotated_is_adhoc && !contains_dynamic_type(&expr.ty) {
           expr.ty.clone()
         } else {
-          Arc::new(CalcitTypeAnnotation::EnumValue(def.clone()))
+          Arc::new(CalcitTypeAnnotation::enum_type(def.clone()))
         });
       }
 
@@ -1069,7 +1069,7 @@ pub(super) fn verify_expr_inner(
       );
 
       let synth = if def.generics().is_empty() {
-        Arc::new(CalcitTypeAnnotation::EnumValue(def.clone()))
+        Arc::new(CalcitTypeAnnotation::enum_type(def.clone()))
       } else {
         let applied: Vec<Arc<CalcitTypeAnnotation>> = def
           .generics()

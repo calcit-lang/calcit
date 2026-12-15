@@ -2966,7 +2966,7 @@ fn preprocess_with_type_slot_block(
         Some(inferred)
           if matches!(
             inferred.as_ref(),
-            CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_)
+            CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::Struct(_, _)
           ) =>
         {
           inferred
@@ -3504,12 +3504,10 @@ fn resolve_local_type_refs_for_body(annotation: Arc<CalcitTypeAnnotation>, scope
       // A qualified declaration is not an alias for a same-named local type.
       let local_type = scope_types.type_reference(lookup_name);
       match local_type.map(AsRef::as_ref) {
-        Some(CalcitTypeAnnotation::StructDef(struct_def)) => Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), resolved_args)),
-        Some(CalcitTypeAnnotation::Struct(struct_def, _)) | Some(CalcitTypeAnnotation::StructValue(struct_def)) => {
+        Some(CalcitTypeAnnotation::StructDef(struct_def)) | Some(CalcitTypeAnnotation::Struct(struct_def, _)) => {
           Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), resolved_args))
         }
-        Some(CalcitTypeAnnotation::EnumDef(enum_def)) => Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), resolved_args)),
-        Some(CalcitTypeAnnotation::Enum(enum_def, _)) | Some(CalcitTypeAnnotation::EnumValue(enum_def)) => {
+        Some(CalcitTypeAnnotation::EnumDef(enum_def)) | Some(CalcitTypeAnnotation::Enum(enum_def, _)) => {
           Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), resolved_args))
         }
         Some(CalcitTypeAnnotation::Trait(trait_def)) if resolved_args.is_empty() => {
@@ -3553,14 +3551,12 @@ pub(super) fn resolve_type_form_in_scope(
   let local_nominal_type = match raw_form {
     Calcit::Symbol { sym, .. } if !sym.starts_with('\'') => {
       scope_types.type_reference(sym).and_then(|type_info| match type_info.as_ref() {
-        CalcitTypeAnnotation::StructDef(struct_def)
-        | CalcitTypeAnnotation::Struct(struct_def, _)
-        | CalcitTypeAnnotation::StructValue(struct_def) => {
-          Some(Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), Arc::new(vec![]))))
+        CalcitTypeAnnotation::StructDef(struct_def) | CalcitTypeAnnotation::Struct(struct_def, _) => {
+          Some(Arc::new(CalcitTypeAnnotation::struct_type(struct_def.clone())))
         }
-        CalcitTypeAnnotation::EnumDef(enum_def)
-        | CalcitTypeAnnotation::Enum(enum_def, _)
-        | CalcitTypeAnnotation::EnumValue(enum_def) => Some(Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), Arc::new(vec![])))),
+        CalcitTypeAnnotation::EnumDef(enum_def) | CalcitTypeAnnotation::Enum(enum_def, _) => {
+          Some(Arc::new(CalcitTypeAnnotation::enum_type(enum_def.clone())))
+        }
         _ => None,
       })
     }

@@ -805,7 +805,7 @@ fn collect_nominal_type_edges(ty: &CalcitTypeAnnotation, current_ns: &Arc<str>, 
         collect_nominal_type_edges(a, current_ns, out);
       }
     }
-    CalcitTypeAnnotation::StructValue(s) | CalcitTypeAnnotation::StructDef(s) => {
+    CalcitTypeAnnotation::StructDef(s) => {
       if let Some(def_ref) = s.definition_ref.as_deref()
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {
@@ -822,7 +822,7 @@ fn collect_nominal_type_edges(ty: &CalcitTypeAnnotation, current_ns: &Arc<str>, 
         collect_nominal_type_edges(a, current_ns, out);
       }
     }
-    CalcitTypeAnnotation::EnumValue(e) | CalcitTypeAnnotation::EnumDef(e) => {
+    CalcitTypeAnnotation::EnumDef(e) => {
       if let Some(def_ref) = e.definition_ref()
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {

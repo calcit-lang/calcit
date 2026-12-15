@@ -236,7 +236,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
         env
           .lookup_struct_by_name(&full, ns)
           .filter(|s| s.generics.is_empty())
-          .map(|s| Arc::new(CalcitTypeAnnotation::StructValue(s)))
+          .map(|s| Arc::new(CalcitTypeAnnotation::struct_type(s)))
       });
       if let Some(target_ty) = narrowed {
         set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
@@ -287,7 +287,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
             return Some(candidate_bound);
           }
           if e.generics().is_empty() {
-            Some(Arc::new(CalcitTypeAnnotation::EnumValue(e)))
+            Some(Arc::new(CalcitTypeAnnotation::enum_type(e)))
           } else if ctx.allow_decode_dyn {
             let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
             let dyn_args = vec![dyn_ty; e.generics().len()];
@@ -338,7 +338,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
     .or_else(|| {
       target
         .filter(|s| s.generics.is_empty())
-        .map(|s| Arc::new(CalcitTypeAnnotation::StructValue(s)))
+        .map(|s| Arc::new(CalcitTypeAnnotation::struct_type(s)))
     });
     if let Some(target_ty) = narrowed {
       set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
@@ -605,7 +605,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
               ))
               || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some())
             {
-              Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+              Some(Arc::new(CalcitTypeAnnotation::enum_type(
                 crate::calcit::internal_anonymous_enum_def(),
               )))
             } else {

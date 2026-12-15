@@ -682,22 +682,6 @@ fn convert_type(
       path,
       context,
     ),
-    CalcitTypeAnnotation::StructValue(struct_def) => nominal_type(
-      struct_def.name.ref_str(),
-      Some(LocalTypeDeclarationKind::Struct),
-      &[],
-      definition,
-      path,
-      context,
-    ),
-    CalcitTypeAnnotation::EnumValue(enum_def) => nominal_type(
-      enum_def.name().ref_str(),
-      Some(LocalTypeDeclarationKind::Enum),
-      &[],
-      definition,
-      path,
-      context,
-    ),
     CalcitTypeAnnotation::TypeVar(name) if context.type_parameters.contains(name.as_ref()) => Ok(FfiTypeIr::TypeParameter {
       name: name.trim_start_matches('\'').to_owned(),
     }),

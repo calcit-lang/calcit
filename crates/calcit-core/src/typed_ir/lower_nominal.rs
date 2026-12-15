@@ -50,7 +50,7 @@ pub(super) fn lower_struct_construct_expr(
   if !all_static {
     let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
     let ty = match &struct_def {
-      Some(def) if def.generics.is_empty() => Arc::new(CalcitTypeAnnotation::StructValue(def.clone())),
+      Some(def) if def.generics.is_empty() => Arc::new(CalcitTypeAnnotation::struct_type(def.clone())),
       _ => DYNAMIC_TYPE.clone(),
     };
     return TypedExpr {
@@ -563,10 +563,10 @@ pub(super) fn lower_any_downcast_expr(
       }
       match bound_ty.as_ref() {
         CalcitTypeAnnotation::StructDef(s) => {
-          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::struct_type(s.clone())));
         }
         CalcitTypeAnnotation::EnumDef(e) => {
-          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::enum_type(e.clone())));
         }
         _ => {}
       }
@@ -928,7 +928,6 @@ pub(super) fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<
           CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
             Some(args.as_slice())
           }
-          CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::StructValue(_) => Some(&[]),
           _ => None,
         };
         match &mut expr.kind {
@@ -1185,7 +1184,7 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
         } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
         } else if is_adhoc_anonymous_enum_type(current) && is_adhoc_anonymous_enum_type(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::EnumValue(
+          inferred = Some(Arc::new(CalcitTypeAnnotation::enum_type(
             crate::calcit::internal_anonymous_enum_def(),
           )));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(ty) {
@@ -1247,7 +1246,7 @@ fn is_closed_struct_family_member(ty: &Arc<CalcitTypeAnnotation>) -> bool {
 fn is_adhoc_anonymous_enum_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
   matches!(
     ty.as_ref(),
-    CalcitTypeAnnotation::EnumValue(def) if def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
+    CalcitTypeAnnotation::Enum(def, args) if args.is_empty() && def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
   )
 }
 
@@ -1281,9 +1280,7 @@ fn resolve_struct_def_from_expr(
         scope.get(&(local.sym.clone(), local.idx))?
       };
       match ty.as_ref() {
-        CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::StructValue(def) | CalcitTypeAnnotation::Struct(def, _) => {
-          Some(def.clone())
-        }
+        CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::Struct(def, _) => Some(def.clone()),
         _ => ty.resolve_to_struct().map(Arc::new),
       }
     }
@@ -1328,7 +1325,7 @@ fn resolve_enum_def_from_expr(
 
 pub(super) fn resolve_enum_def_from_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitEnumDef>> {
   match ty {
-    CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::EnumValue(def) | CalcitTypeAnnotation::Enum(def, _) => Some(def.clone()),
+    CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::Enum(def, _) => Some(def.clone()),
     _ => ty.resolve_to_enum().map(Arc::new),
   }
 }
@@ -1448,7 +1445,7 @@ pub(super) fn infer_struct_construct_type(
   fields: &[(EdnTag, TypedExpr)],
 ) -> Arc<CalcitTypeAnnotation> {
   if struct_def.generics.is_empty() {
-    return Arc::new(CalcitTypeAnnotation::StructValue(struct_def.clone()));
+    return Arc::new(CalcitTypeAnnotation::struct_type(struct_def.clone()));
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   for (field_tag, expr) in fields {
@@ -1472,7 +1469,7 @@ pub(super) fn infer_enum_construct_type(
   payloads: &[TypedExpr],
 ) -> Arc<CalcitTypeAnnotation> {
   if enum_def.generics().is_empty() {
-    return Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone()));
+    return Arc::new(CalcitTypeAnnotation::enum_type(enum_def.clone()));
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   let mut present_generics: HashSet<Arc<str>> = HashSet::new();
@@ -1592,15 +1589,15 @@ pub(super) fn collect_type_var_bindings(
       }
     }
     CalcitTypeAnnotation::Enum(_, t_args) | CalcitTypeAnnotation::TypeRef(_, t_args) => match actual.as_ref() {
-      CalcitTypeAnnotation::Enum(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) => {
-        for (t, a) in t_args.iter().zip(a_args.iter()) {
-          collect_type_var_bindings(t, a, bindings);
-        }
-      }
-      CalcitTypeAnnotation::EnumValue(_) => {
+      CalcitTypeAnnotation::Enum(_, a_args) if a_args.is_empty() => {
         let never = Arc::new(CalcitTypeAnnotation::Never);
         for t in t_args.iter() {
           collect_type_var_bindings(t, &never, bindings);
+        }
+      }
+      CalcitTypeAnnotation::Enum(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) => {
+        for (t, a) in t_args.iter().zip(a_args.iter()) {
+          collect_type_var_bindings(t, a, bindings);
         }
       }
       _ => {}

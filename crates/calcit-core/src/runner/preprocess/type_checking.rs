@@ -834,9 +834,6 @@ fn specialize_assoc_expected_types(
         specialized[2] = value_type.clone();
       }
     }
-    CalcitTypeAnnotation::EnumValue(_) => {
-      specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
-    }
     value if value.resolve_to_enum().is_some() => {
       specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
     }
@@ -855,7 +852,7 @@ fn specialize_assoc_expected_types(
 }
 
 pub(super) fn is_direct_struct_receiver(value: &CalcitTypeAnnotation) -> bool {
-  matches!(value, CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_))
+  matches!(value, CalcitTypeAnnotation::Struct(_, _))
     || (matches!(value, CalcitTypeAnnotation::TypeRef(_, _)) && value.resolve_to_struct().is_some())
 }
 
@@ -3595,7 +3592,7 @@ mod tests {
       where_bounds: Arc::new(vec![]),
       return_type: crate::calcit::DYNAMIC_TYPE.clone(),
       arg_types: vec![
-        Arc::new(CalcitTypeAnnotation::StructValue(task_struct.clone())),
+        Arc::new(CalcitTypeAnnotation::struct_type(task_struct.clone())),
         crate::calcit::DYNAMIC_TYPE.clone(),
         Arc::new(CalcitTypeAnnotation::from_function_parts(
           vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
@@ -3606,7 +3603,7 @@ mod tests {
     };
 
     let args = CalcitList::from(&[
-      make_local("task", Arc::new(CalcitTypeAnnotation::StructValue(task_struct))),
+      make_local("task", Arc::new(CalcitTypeAnnotation::struct_type(task_struct))),
       Calcit::Tag(EdnTag::new("done?")),
       make_local(
         "not",
@@ -3961,7 +3958,7 @@ mod tests {
       impls: vec![],
     });
     let struct_args = CalcitList::from(&[
-      make_local("task", Arc::new(CalcitTypeAnnotation::StructValue(task_struct.clone()))),
+      make_local("task", Arc::new(CalcitTypeAnnotation::struct_type(task_struct.clone()))),
       Calcit::Tag(EdnTag::new("done?")),
       Calcit::Number(0.0),
     ]);
@@ -3973,7 +3970,7 @@ mod tests {
       make_local(
         "maybe-task",
         Arc::new(CalcitTypeAnnotation::Nullable(
-          Arc::new(CalcitTypeAnnotation::StructValue(task_struct)),
+          Arc::new(CalcitTypeAnnotation::struct_type(task_struct)),
           NullableOrigin::Inferred,
         )),
       ),
@@ -3993,7 +3990,7 @@ mod tests {
       .expect("build Result enum"),
     );
     let enum_args = CalcitList::from(&[
-      make_local("result", Arc::new(CalcitTypeAnnotation::EnumValue(result_enum_def))),
+      make_local("result", Arc::new(CalcitTypeAnnotation::enum_type(result_enum_def))),
       Calcit::Tag(EdnTag::new("bad")),
       Calcit::Number(0.0),
     ]);

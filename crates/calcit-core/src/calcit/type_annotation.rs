@@ -545,6 +545,7 @@ thread_local! {
 
 pub static DYNAMIC_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> = LazyLock::new(|| Arc::new(CalcitTypeAnnotation::Dynamic));
 pub static NEVER_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> = LazyLock::new(|| Arc::new(CalcitTypeAnnotation::Never));
+pub static EMPTY_TYPE_ARGS: LazyLock<Arc<Vec<Arc<CalcitTypeAnnotation>>>> = LazyLock::new(|| Arc::new(Vec::new()));
 
 pub type TypeBindings = HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>;
 
@@ -727,10 +728,6 @@ pub enum CalcitTypeAnnotation {
   Tuple(Arc<Vec<Arc<CalcitTypeAnnotation>>>),
   /// Map type with key and value type annotations
   Map(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>),
-  /// A struct value's inferred type, identified by its struct definition.
-  StructValue(Arc<CalcitStructDef>),
-  /// An enum value's inferred type, identified by its enum definition.
-  EnumValue(Arc<CalcitEnumDef>),
   /// function type without a known signature
   DynFn,
   /// A receiver-dependent method selector, without a standalone function signature.
@@ -1274,14 +1271,7 @@ impl CalcitTypeAnnotation {
         Ok(())
       }
       Self::AssocType(base, _) => base.validate_applied_type_args(),
-      Self::StructValue(_)
-      | Self::EnumValue(_)
-      | Self::StructDef(_)
-      | Self::EnumDef(_)
-      | Self::Trait(_)
-      | Self::DynTrait(_)
-      | Self::TraitSet(_)
-      | Self::Custom(_) => Ok(()),
+      Self::StructDef(_) | Self::EnumDef(_) | Self::Trait(_) | Self::DynTrait(_) | Self::TraitSet(_) | Self::Custom(_) => Ok(()),
       Self::Bool
       | Self::Never
       | Self::Number
@@ -1447,9 +1437,19 @@ impl CalcitTypeAnnotation {
     self.open_family_name() == Some("AnyStruct") || matches!(self, Self::Custom(inner) if Self::custom_keyword_matches(inner, "struct"))
   }
 
+  /// Construct an unapplied nominal struct value type (`Struct(def, [])`).
+  pub fn struct_type(def: Arc<CalcitStructDef>) -> Self {
+    Self::Struct(def, EMPTY_TYPE_ARGS.clone())
+  }
+
+  /// Construct an unapplied nominal enum value type (`Enum(def, [])`).
+  pub fn enum_type(def: Arc<CalcitEnumDef>) -> Self {
+    Self::Enum(def, EMPTY_TYPE_ARGS.clone())
+  }
+
   /// Whether this annotation denotes the open `AnyEnum` family header.
   pub fn is_any_enum_family(&self) -> bool {
-    matches!(self, Self::EnumValue(def) if Self::is_anonymous_enum_def(def) && def.variants().is_empty())
+    matches!(self, Self::Enum(def, args) if args.is_empty() && Self::is_anonymous_enum_def(def) && def.variants().is_empty())
   }
 
   /// Whether this annotation denotes the open `AnyFn` / `DynFn` family header.

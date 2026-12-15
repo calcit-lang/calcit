@@ -1747,7 +1747,7 @@ mod type_query_tests {
       where_bounds: Arc::new(vec![]),
       impls: vec![legacy_impl],
     });
-    let any_struct_ty = CalcitTypeAnnotation::StructValue(demo_struct);
+    let any_struct_ty = CalcitTypeAnnotation::struct_type(demo_struct);
     let contracts = runner::preprocess::static_method_contracts(&any_struct_ty).expect("struct methods should resolve");
     let status_of = |name: &str| {
       contracts

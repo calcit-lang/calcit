@@ -847,13 +847,13 @@ fn coderabbit_pr3290_lowering_regressions() {
     apply_fn.body[0].ty
   );
 
-  // 3. `encode-map-as` on enum with `List<Point>` payload must not retain stale `EnumValue(Wrapper)`.
+  // 3. `encode-map-as` on enum with `List<Point>` payload must not retain stale `Enum(Wrapper, [])`.
   let TypedDefKind::Function(enc_fn) = &module.defs["encode-wrapper"].kind else {
     panic!("expected Function for encode-wrapper");
   };
   assert!(
-    !matches!(enc_fn.body[0].ty.as_ref(), CalcitTypeAnnotation::EnumValue(_)),
-    "transformed enum payload List<Point> must not retain nominal EnumValue(Wrapper): {:?}",
+    !matches!(enc_fn.body[0].ty.as_ref(), CalcitTypeAnnotation::Enum(_, _)),
+    "transformed enum payload List<Point> must not retain nominal Enum(Wrapper): {:?}",
     enc_fn.body[0].ty
   );
 

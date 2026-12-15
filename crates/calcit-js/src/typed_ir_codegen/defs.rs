@@ -342,8 +342,8 @@ pub(super) fn infer_impl_target_type_id(program: &TypedProgram, def: &TypedDef, 
       use calcit_core::calcit::CalcitTypeAnnotation as T;
       let expanded = T::expand_schema_alias(&self_param.ty);
       match expanded.as_ref() {
-        T::StructValue(s) | T::Struct(s, _) => return Some(struct_id(s, Some(&def.ns), None)),
-        T::EnumValue(e) | T::Enum(e, _) => return Some(enum_id(e, Some(&def.ns), None)),
+        T::Struct(s, _) => return Some(struct_id(s, Some(&def.ns), None)),
+        T::Enum(e, _) => return Some(enum_id(e, Some(&def.ns), None)),
         T::TypeRef(name, _) => {
           let stripped = name.trim_start_matches('\'');
           if stripped.contains('/') {
@@ -392,7 +392,7 @@ pub(super) fn is_core_option_param_type(ty: &Arc<calcit_core::calcit::CalcitType
   use calcit_core::calcit::CalcitTypeAnnotation as T;
   let expanded = T::expand_schema_alias(ty);
   match expanded.as_ref() {
-    T::Enum(e, _) | T::EnumValue(e) => {
+    T::Enum(e, _) => {
       e.name().ref_str() == "Option"
         && e
           .definition_ref()

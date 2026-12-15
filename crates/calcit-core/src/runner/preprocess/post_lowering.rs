@@ -1185,7 +1185,7 @@ mod tests {
     point_raw.field_types = Arc::new(vec![number()]);
     let point = Arc::new(point_raw);
     let mut scope = ScopeTypes::new();
-    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::StructValue(point)));
+    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::struct_type(point)));
     let valid_nth = Calcit::from(vec![
       Calcit::Proc(CalcitProc::NativeStructNth),
       local("p", scope.get("p").unwrap().clone()),

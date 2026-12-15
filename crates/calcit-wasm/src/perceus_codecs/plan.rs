@@ -265,7 +265,7 @@ fn register_edn_formatter_for_type(
   let norm = unwrap_schema_alias(ty.as_ref()).unwrap_or_else(|| ty.clone());
   registry.collect_type(norm.as_ref());
   if matches!(norm.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-    || matches!(norm.as_ref(), CalcitTypeAnnotation::EnumValue(d) if d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
+    || matches!(norm.as_ref(), CalcitTypeAnnotation::Enum(d, args) if args.is_empty() && d.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum"))
   {
     plan.uses_edn_number_format = true;
   }

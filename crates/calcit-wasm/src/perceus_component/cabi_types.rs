@@ -425,9 +425,6 @@ fn resolve_cabi_type_at_depth(
     CalcitTypeAnnotation::Struct(struct_def, args) => {
       resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), args.as_slice(), registry, resource_owned, depth)
     }
-    CalcitTypeAnnotation::StructValue(struct_def) => {
-      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), &[], registry, resource_owned, depth)
-    }
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
       let stripped = raw_name.trim_start_matches('\'');
       if matches!(stripped, "Option" | "calcit.core/Option") && args.len() == 1 {

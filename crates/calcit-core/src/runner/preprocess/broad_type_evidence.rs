@@ -180,13 +180,9 @@ fn concrete_candidate(family: &str, actual: &CalcitTypeAnnotation) -> Option<Str
   };
   match (family, actual) {
     ("Enum", CalcitTypeAnnotation::Enum(_, args)) => named(actual.resolve_to_enum_with_ref()?.1, args),
-    ("Enum", CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::TypeRef(_, _)) => {
-      named(actual.resolve_to_enum_with_ref()?.1, type_ref_args(actual))
-    }
+    ("Enum", CalcitTypeAnnotation::TypeRef(_, _)) => named(actual.resolve_to_enum_with_ref()?.1, type_ref_args(actual)),
     ("Struct", CalcitTypeAnnotation::Struct(_, args)) => named(actual.resolve_to_struct_with_ref()?.1, args),
-    ("Struct", CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::TypeRef(_, _)) => {
-      named(actual.resolve_to_struct_with_ref()?.1, type_ref_args(actual))
-    }
+    ("Struct", CalcitTypeAnnotation::TypeRef(_, _)) => named(actual.resolve_to_struct_with_ref()?.1, type_ref_args(actual)),
     _ => None,
   }
 }

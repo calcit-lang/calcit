@@ -360,7 +360,7 @@ fn scan_type_boundary<T>(
       }
       ControlFlow::Continue(())
     }
-    CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => {
+    CalcitTypeAnnotation::StructDef(struct_def) => {
       if let Some(def_ref) = struct_def.definition_ref.as_deref()
         && let Some(layer) = classify_type_ref_name(def_ref)
       {
@@ -382,7 +382,7 @@ fn scan_type_boundary<T>(
       }
       ControlFlow::Continue(())
     }
-    CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => {
+    CalcitTypeAnnotation::EnumDef(enum_def) => {
       for variant in enum_def.variants().iter() {
         for payload in variant.payload_types().iter() {
           scan_type_boundary(payload.as_ref(), visited, on_hit)?;

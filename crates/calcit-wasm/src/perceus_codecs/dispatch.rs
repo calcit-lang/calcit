@@ -823,9 +823,7 @@ pub(super) fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Map(_, _)
       | CalcitTypeAnnotation::Tuple(_)
       | CalcitTypeAnnotation::Struct(_, _)
-      | CalcitTypeAnnotation::StructValue(_)
       | CalcitTypeAnnotation::Enum(_, _)
-      | CalcitTypeAnnotation::EnumValue(_)
       | CalcitTypeAnnotation::TypeRef(_, _)
       | CalcitTypeAnnotation::Nullable(_, _)
       | CalcitTypeAnnotation::Any

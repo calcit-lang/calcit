@@ -46,7 +46,7 @@ fn core_js_string_type(compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnn
     def_id: None,
   };
   match lookup_import_type(&import, compiled).as_ref() {
-    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::StructValue(def.clone())),
+    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::struct_type(def.clone())),
     _ => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsString"), Arc::new(vec![]))),
   }
 }
@@ -59,7 +59,7 @@ fn core_js_callable_type(compiled: &program::CompiledProgram) -> Arc<CalcitTypeA
     def_id: None,
   };
   match lookup_import_type(&import, compiled).as_ref() {
-    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::StructValue(def.clone())),
+    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::struct_type(def.clone())),
     _ => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsCallable"), Arc::new(vec![]))),
   }
 }

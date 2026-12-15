@@ -1235,8 +1235,8 @@ fn resolve_synthetic_impl_receiver_from_meta(
   let ns_file = compiled.get(ns)?;
   if let Some(def_entry) = ns_file.defs.get(type_cand) {
     match &def_entry.preprocessed_code {
-      Calcit::StructDef(s) if s.generics.is_empty() => return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone()))),
-      Calcit::EnumDef(e) if e.generics().is_empty() => return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone()))),
+      Calcit::StructDef(s) if s.generics.is_empty() => return Some(Arc::new(CalcitTypeAnnotation::struct_type(s.clone()))),
+      Calcit::EnumDef(e) if e.generics().is_empty() => return Some(Arc::new(CalcitTypeAnnotation::enum_type(e.clone()))),
       Calcit::List(xs)
         if matches!(
           xs.first(),
@@ -1587,7 +1587,7 @@ pub(super) fn resolve_named_struct_def(
     return Some(def);
   }
   match schema {
-    CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::StructValue(def) | CalcitTypeAnnotation::Struct(def, _) => {
+    CalcitTypeAnnotation::StructDef(def) | CalcitTypeAnnotation::Struct(def, _) => {
       return Some(def.clone());
     }
     _ => {}
@@ -1723,7 +1723,7 @@ pub(super) fn resolve_named_enum_def(
     return Some(def);
   }
   match schema {
-    CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::EnumValue(def) | CalcitTypeAnnotation::Enum(def, _) => {
+    CalcitTypeAnnotation::EnumDef(def) | CalcitTypeAnnotation::Enum(def, _) => {
       return Some(def.clone());
     }
     _ => {}

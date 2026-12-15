@@ -41,12 +41,10 @@ fn normalize_inferred_schema(annotation: &CalcitTypeAnnotation) -> std::sync::Ar
       std::sync::Arc::from(definition.name.ref_str()),
       std::sync::Arc::new(args.iter().map(|arg| normalize_inferred_schema(arg)).collect()),
     ),
-    Type::StructValue(definition) => Type::TypeRef(std::sync::Arc::from(definition.name.ref_str()), std::sync::Arc::new(vec![])),
     Type::Enum(definition, args) => Type::TypeRef(
       std::sync::Arc::from(definition.name().ref_str()),
       std::sync::Arc::new(args.iter().map(|arg| normalize_inferred_schema(arg)).collect()),
     ),
-    Type::EnumValue(definition) => Type::TypeRef(std::sync::Arc::from(definition.name().ref_str()), std::sync::Arc::new(vec![])),
     other => other.clone(),
   };
   std::sync::Arc::new(normalized)
