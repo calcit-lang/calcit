@@ -2708,6 +2708,7 @@ fn validate_typed_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<
   if !js_audit.is_clean_static_core()
     || calcit::typed_ir_eval::program_has_dynamic_type_defs(&reachable_program)
     || calcit::typed_ir_eval::program_has_unresolved_type_slot(&reachable_program)
+    || calcit::typed_ir_eval::program_has_open_family_type(&reachable_program)
   {
     return Ok(());
   }

@@ -2325,7 +2325,22 @@ impl<'a> CoreLintEnv<'a> {
     }
 
     if f1.generics.is_empty() && !f2.generics.is_empty() {
-      return false;
+      // `A <: ∀T. B` iff `A <: B[T := #skolem]` for fresh skolem variables not free in `A`.
+      let mut sub2 = HashMap::new();
+      for (idx, g2) in f2.generics.iter().enumerate() {
+        let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#skolem_{idx}"))));
+        let b2 = canonical_type_var_name(g2);
+        sub2.insert(g2.clone(), skolem.clone());
+        sub2.insert(Arc::from(b2), skolem.clone());
+        sub2.insert(Arc::from(format!("'{b2}")), skolem);
+      }
+      let mut r2 = f2.clone();
+      r2.generics = Arc::new(vec![]);
+      r2.where_bounds = Arc::new(vec![]);
+      r2.arg_types = f2.arg_types.iter().map(|a| a.substitute_type_vars(&sub2)).collect();
+      r2.rest_type = f2.rest_type.as_ref().map(|r| r.substitute_type_vars(&sub2));
+      r2.return_type = f2.return_type.substitute_type_vars(&sub2);
+      return self.fn_is_subtype(f1, &r2, current_ns, assumed_unions);
     }
 
     // Arity follows the callable's runtime arity, so a function with optional trailing
@@ -3241,12 +3256,25 @@ fn verify_def(
     TypedDefKind::ImplDef(impl_def) => {
       for (method_tag, method_expr) in &impl_def.methods {
         let method_owner = format!("{owner}.{}", method_tag.ref_str());
+        let mut type_var_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
+        if let Some(origin_trait) = &impl_def.origin
+          && let Some(trait_method_ty) = lookup_trait_method_type(origin_trait, method_tag.ref_str())
+          && let Some(trait_fn) = env.resolve_to_fn(&trait_method_ty, ns)
+        {
+          for wb in trait_fn.where_bounds.iter() {
+            let canon = canonical_type_var_name(&wb.name);
+            type_var_bounds
+              .entry(Arc::from(canon))
+              .or_default()
+              .extend(wb.traits.iter().cloned());
+          }
+        }
         let ctx = FnVerifyCtx {
           env,
           ns,
           owner: &method_owner,
           recur_target: None,
-          type_var_bounds: HashMap::new(),
+          type_var_bounds,
           js_target_mode,
           allow_decode_dyn: false,
         };

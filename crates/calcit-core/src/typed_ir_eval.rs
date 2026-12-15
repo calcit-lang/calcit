@@ -457,8 +457,16 @@ fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedP
       for (def_name, def) in std::mem::take(&mut module.defs) {
         if reachable.contains(&(ns.clone(), def_name.clone())) {
           kept.insert(def_name, def);
-        } else if is_core_synthetic_test && is_bundled_core_ns(ns.as_ref()) {
-          typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(def.schema);
+        } else {
+          let fallback_ty = match &def.kind {
+            TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
+            TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
+            TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+            _ => def.schema,
+          };
+          if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(fallback_ty);
+          }
         }
       }
       module.defs = kept;
@@ -587,6 +595,61 @@ pub fn program_has_unresolved_type_slot(program: &TypedProgram) -> bool {
   false
 }
 
+fn type_has_open_family_bound(ty: &CalcitTypeAnnotation) -> bool {
+  if ty.open_family_name().is_some() {
+    return true;
+  }
+  match ty {
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => type_has_open_family_bound(inner),
+    CalcitTypeAnnotation::Map(k, v) => type_has_open_family_bound(k) || type_has_open_family_bound(v),
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => items.iter().any(|item| type_has_open_family_bound(item)),
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.where_bounds.iter().any(|wb| {
+        wb.traits
+          .iter()
+          .any(|t| matches!(t.name.ref_str(), "AnyStruct" | "AnyEnum" | "AnyFn"))
+      }) || sig.arg_types.iter().any(|a| type_has_open_family_bound(a))
+        || sig.rest_type.as_deref().is_some_and(type_has_open_family_bound)
+        || type_has_open_family_bound(&sig.return_type)
+        || sig.cases.iter().any(|c| {
+          c.where_bounds.iter().any(|wb| {
+            wb.traits
+              .iter()
+              .any(|t| matches!(t.name.ref_str(), "AnyStruct" | "AnyEnum" | "AnyFn"))
+          }) || c.arg_types.iter().any(|a| type_has_open_family_bound(a))
+            || c.rest_type.as_deref().is_some_and(type_has_open_family_bound)
+            || type_has_open_family_bound(&c.return_type)
+        })
+    }
+    _ => false,
+  }
+}
+
+/// Check whether `program` uses open-family types or bounds (`AnyStruct`, `AnyEnum`, `AnyFn`)
+/// outside closed Static Core.
+pub fn program_has_open_family_type(program: &TypedProgram) -> bool {
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if type_has_open_family_bound(&def.schema) {
+        return true;
+      }
+      if let TypedDefKind::Function(func) = &def.kind
+        && (func.params.iter().any(|p| type_has_open_family_bound(&p.ty)) || type_has_open_family_bound(&func.return_ty))
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
 /// Lower `(init_ns, init_def)` and run [`optimize_typed_program`] + [`lint_typed_program`]
 /// when its reachable closure is Static-Core-eligible (`audit.is_clean_static_core()`).
 ///
@@ -599,7 +662,10 @@ pub fn verify_static_core_entry_if_eligible(init_ns: &str, init_def: &str) -> Re
     return Ok(false);
   };
   let audit = audit_static_core_ir(&typed_program);
-  if !audit.is_clean_static_core() || program_has_dynamic_type_defs(&typed_program) || program_has_unresolved_type_slot(&typed_program)
+  if !audit.is_clean_static_core()
+    || program_has_dynamic_type_defs(&typed_program)
+    || program_has_unresolved_type_slot(&typed_program)
+    || program_has_open_family_type(&typed_program)
   {
     return Ok(false);
   }
