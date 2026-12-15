@@ -95,7 +95,18 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
   :schema $ quote $ Fn String (-> String)
 ```
 
-编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突。
+编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突；若同一导出符号（含 `cabi_post_*`、回调或保留的 `memory`/`cabi_realloc`）发生冲突，编译期会以 `E_WASM_EXPORT_COLLISION` 拒绝。
+
+命名接口导出同样完整支持 record、variant、`Option`/`Result`、`List`、`Tuple`、`Char`、`flags`、WIT `resource`（`own<T>`/`borrow<T>`）以及超过 16 个展平参数的 `param_ptr` 溢出。封装完成后可直接在 wasmCloud `wadm.yaml` 中按 `namespace`/`package`/`interfaces` 路由（例如 NATS messaging provider 链接到导出 `wasmcloud:messaging/handler@0.2.0` 的组件）：
+
+```yaml
+- type: link
+  properties:
+    target: messaging-handler
+    namespace: wasmcloud
+    package: messaging
+    interfaces: [handler]
+```
 
 ```bash
 out=$(mktemp -d)

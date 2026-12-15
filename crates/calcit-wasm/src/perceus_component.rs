@@ -1232,6 +1232,8 @@ pub(crate) fn prepare_component_for_program(
 
   if options.wasi && options.world == WasiWorld::Realtime {
     validate_perceus_realtime_component(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
+  } else if plan.is_component {
+    validate_component_export_symbols(&plan.export_adapters)?;
   }
 
   // Intern static strings & nominal layouts needed by WASI / HTTP runtime helpers.
@@ -2739,6 +2741,53 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
       ),
     )),
   }
+}
+
+fn validate_component_export_symbols(export_adapters: &[CabiExportAdapter]) -> Result<(), PerceusCodegenError> {
+  let mut claimed_symbols: HashMap<&str, &str> = HashMap::new();
+  for adapter in export_adapters {
+    if matches!(adapter.emitted_symbol.as_str(), "memory" | "cabi_realloc") {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASM_EXPORT_COLLISION: `{}` exports reserved Component ABI symbol `{}`",
+          adapter.owner, adapter.emitted_symbol
+        ),
+      ));
+    }
+    if let Some(prev_owner) = claimed_symbols.insert(adapter.emitted_symbol.as_str(), adapter.owner.as_str()) {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASM_EXPORT_COLLISION: Component export symbol `{}` collides between `{prev_owner}` and `{}`",
+          adapter.emitted_symbol, adapter.owner
+        ),
+      ));
+    }
+    if let Some(post_sym) = adapter.post_return_symbol.as_deref()
+      && let Some(prev_owner) = claimed_symbols.insert(post_sym, adapter.owner.as_str())
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASM_EXPORT_COLLISION: Component post-return symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
+          adapter.owner
+        ),
+      ));
+    }
+    if let Some(sc) = adapter.stream_consumer.as_ref()
+      && let Some(prev_owner) = claimed_symbols.insert(sc.callback_symbol.as_str(), adapter.owner.as_str())
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASM_EXPORT_COLLISION: Component callback symbol `{}` collides between `{prev_owner}` and `{}`",
+          sc.callback_symbol, adapter.owner
+        ),
+      ));
+    }
+  }
+  Ok(())
 }
 
 fn validate_perceus_realtime_component(
