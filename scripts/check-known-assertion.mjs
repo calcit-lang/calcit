@@ -1302,7 +1302,7 @@ try {
         ["edit", "def", "app.main/read-guarded", "--input-format", "cirru", "--code",
           "quote $ defn read-guarded (value) (struct-match value (GuardedRecord current current) (_ other (raise |Wrong-struct)))"],
         ["edit", "schema", "app.main/read-guarded", "--input-format", "cirru", "--code",
-          "quote $ Fn Dynamic (-> app.main/GuardedRecord)"],
+          "quote $ Fn Dynamic (-> app.main/GuardedRecord) (:open :reflect)"],
         ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code",
           "quote $ defn main! () (let ((original (GuardedRecord :value 7))) (assert= true (identical? original (read-guarded original))) (assert= 7 (:value (read-guarded original))))"],
         ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
@@ -1475,7 +1475,7 @@ try {
         await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
         const operations = JSON.stringify([
           ["edit", "add-ns", "app.open-ref-proof"],
-          ["edit", "def", "app.open-ref-proof/*wire", "--input-format", "cirru", "--code", "quote $ defref *wire nil"],
+          ["edit", "def", "app.open-ref-proof/*wire", "--input-format", "cirru", "--code", "quote $ defref *wire &unit"],
           ["edit", "schema", "app.open-ref-proof/*wire", "--input-format", "cirru", "--code", "quote $ Ref Dynamic"],
           ["edit", "def", "app.open-ref-proof/on-change", "--input-format", "cirru", "--code",
             "quote $ defn on-change (r f) (let ((v (deref r))) (f v v))"],
@@ -2279,14 +2279,14 @@ try {
         ["choose-alias", ["value"], ["'Number"], ["let", [["alias", "value"]], ["if", "alias", "1", "2"]], /E_CONSTANT_TRUTHY_CONDITION/, []],
         ["choose-function", [], [], ["if", "a-first-function", "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, []],
         ["choose-nullable-bool", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "true", "nil"]]],
-          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
+          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["choose-nullable-text", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "|", "nil"]]],
-          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
+          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["open", ["value"], ["'Dynamic"], ["if", "value", "1", "2"], /E_WASM_BOUNDARY_DYNAMIC/, []],
         ["nullable-number", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "0", "nil"]]],
-          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
+          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["nullable-function", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "a-first-function", "nil"]]],
-          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
+          ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["unsafe-direct", [], [], ["if", ["unsafe-coerce", "0", "'Bool"], "1", "2"], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-alias", [], [], ["let", [["flag", ["unsafe-coerce", "0", "'Bool"]]], ["if", "flag", "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-producer", [], [], ["let", [["as-bool", ["fn", [],
@@ -2761,7 +2761,7 @@ try {
         run("edit", "def", target, "--overwrite", "--input-format", "json-ast", "--code",
           JSON.stringify(["defn", "collection-rejected", parameters, JSON.parse(run("cirru", "parse", "-e", body))]));
         run("edit", "schema", target, "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ ${argumentTypes}) (:return 'Dynamic)${argumentTypes.includes("'Any") ? " (:open :reflect)" : ""}`);
+          `quote $ :: 'Fn $ {} (:args $ ${argumentTypes}) (:return 'Dynamic) (:open :host)`);
         const before = await readFile(snapshot);
         for (const mode of [["--check-only"], ["js"]]) {
           const output = join(project, `collection-${label}-${mode[0] === "js" ? "js" : "native"}`);
@@ -2782,7 +2782,7 @@ try {
         run("edit", "def", target, "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defn collection-rejected (${parameters.join(" ")}) $ assert-type ({} (:live ${member}) (:absent nil)) $ :: 'Map 'Tag $ :: 'JsNullish 'Number`);
         run("edit", "schema", target, "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ ${argumentTypes}) (:return 'Dynamic)${argumentTypes.includes("'Any") ? " (:open :reflect)" : ""}`);
+          `quote $ :: 'Fn $ {} (:args $ ${argumentTypes}) (:return 'Dynamic) (:open :host)`);
         const before = await readFile(snapshot);
         const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1", "--ns", "test-struct.main",
           "--def", "collection-rejected", "--format", "edn"], options);
@@ -2911,7 +2911,7 @@ try {
         run("edit", "schema", target, "--input-format", "json-ast", "--code",
           JSON.stringify(["::", "'Fn", ["{}", [":args", ["[]", "'Bool", ...JSON.parse(run("cirru", "parse", "-e", argumentTypes)).slice(1)]],
             [":return", resultType.startsWith("::") ? JSON.parse(run("cirru", "parse", "-e", resultType)) : resultType],
-            ...(`${argumentTypes} ${resultType}`.includes("'Any") ? [[":open", ":reflect"]] : [])]]));
+            [":open", `${argumentTypes} ${resultType}`.includes("'Any") ? ":reflect" : ":host"]]]));
         const original = await readFile(snapshot);
         const audit = spawnSync(binary, [snapshot, "fix", "--rule", "concrete-return-proof-v1", "--ns", "test-struct.main",
           "--def", "contextual-rejected", "--format", "edn"], options);
@@ -3326,7 +3326,7 @@ try {
       const openRefJs = spawnSync(binary, [snapshot, "--emit-path", refOutput, "js"], options);
       assert.equal(openRefJs.status, 1, "Typed Core IR JS rejects open Ref Dynamic alias test");
       assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
-      setBody([["try-decode-map-as", "nil", ["::", "'Ref", "'Number"]]]);
+      setBody([["try-decode-map-as", "&unit", ["::", "'Ref", "'Number"]]]);
       // Perceus WASM supports static typed validation of `try-decode-map-as` into `Ref<T>`.
       const refPerceusOutput = join(project, "ref-decode-perceus-wasm");
       const refPerceus = spawnSync(binary, [snapshot, "wasm", "--emit-path", refPerceusOutput], options);
@@ -3334,9 +3334,9 @@ try {
       assert.equal(refPerceus.status, 0, `${refPerceus.stdout}\n${refPerceus.stderr}`);
       // Decoding produces a new cell; proof must never narrow the original alias.
       run("edit", "def", "calcit.assert-evidence/alias-proof", "--input-format", "json-ast", "--code",
-        JSON.stringify(["defn", "alias-proof", ["raw"], ["let", [["alias", "raw"]], ["match", ["try-decode-map-as", "raw", ["::", "'Ref", "'Number"]], [[":ok", "decoded"], ["assert-type", "alias", ["::", "'Ref", "'Number"]]], [[":err", "_"], "nil"]]]]));
+        JSON.stringify(["defn", "alias-proof", ["raw"], ["let", [["alias", "raw"]], ["match", ["try-decode-map-as", "raw", ["::", "'Ref", "'Number"]], [[":ok", "decoded"], ["assert-type", "alias", ["::", "'Ref", "'Number"]]], [[":err", "_"], "&unit"]]]]));
       run("edit", "schema", "calcit.assert-evidence/alias-proof", "--input-format", "cirru", "--code",
-        "quote $ Fn (Ref Dynamic) (-> Nil)");
+        "quote $ Fn (Ref Dynamic) (-> Unit) (:open :reflect)");
       const aliasOriginal = await readFile(snapshot);
       const aliasProof = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1", "--ns", "calcit.assert-evidence", "--def", "alias-proof", "--format", "edn"], options);
       if (aliasProof.error) throw aliasProof.error;
@@ -3441,7 +3441,7 @@ try {
         [":args", ["[]", "'T", "'K"]], [":return", "'Bool"]]];
       const enumKeyCases = [
         ["zero", "0", true], ["negative-zero", "-0", true], ["fraction", "1.5", true],
-        ["nil", "nil", false], ["false", "false", false], ["true", "true", false],
+        ["unit", "&unit", false], ["false", "false", false], ["true", "true", false],
         ["string", "|0", false], ["tag", ":zero", false],
       ];
       const enumKeyOperations = [
@@ -3665,7 +3665,7 @@ try {
         // Annotation expressions are Nil, including through bindings and helpers.
         "let ((consume (fn (callback) (hint-fn ({} (:args ([] (:: 'Fn ({} (:args ([] 'Number)) (:return 'Number))))) (:return 'Number))) (callback 1)))) (consume (hint-fn ({} (:args ([] 'Number)) (:return 'Number))))",
         "let ((consume (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) &unit)) (callback (hint-fn ({} (:args ([] 'Number)) (:return 'Number))))) (consume callback)",
-        "let ((consume (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) &unit)) (make-metadata (fn () (hint-fn ({} (:args ([])) (:return 'Nil)))))) (consume (make-metadata))",
+        "let ((consume (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) &unit)) (make-metadata (fn () (hint-fn ({} (:args ([])) (:return 'Unit))) &unit))) (consume (make-metadata))",
       ];
       // Open values need their own proof before a concrete parameter or payload (#1767).
       const numberOnly = "(number-only (fn (value) (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) (&+ value 1)))";
@@ -3772,9 +3772,9 @@ try {
         ["BroadNodeHolder", "defstruct BroadNodeHolder (:cell $ :: 'calcit.assert-evidence/RecursiveCell 'AnyStruct) (:tree $ :: 'Option 'AnyStruct)", "'StructDef"],
         ["SpecificNodeHolder", "defstruct SpecificNodeHolder (:cell $ :: 'calcit.assert-evidence/RecursiveCell 'calcit.assert-evidence/RecursiveElement) (:tree $ :: 'Option 'calcit.assert-evidence/RecursiveElement)", "'StructDef"],
         ["make-broad-element", "defn make-broad-element () $ RecursiveElement :children $ []", ":: 'Fn $ {} (:args $ []) (:return 'AnyStruct) (:open :reflect)"],
-        ["make-empty-tree", "defn make-empty-tree () $ Option :none", ":: 'Fn $ {} (:args $ []) (:return $ :: 'Option 'Dynamic)"],
-        ["make-open-tree", "defn make-open-tree () $ Option :some 1", ":: 'Fn $ {} (:args $ []) (:return $ :: 'Option 'Dynamic)"],
-        ["make-open-number", "defn make-open-number () 1", ":: 'Fn $ {} (:args $ []) (:return 'Dynamic)"],
+        ["make-empty-tree", "defn make-empty-tree () $ Option :none", ":: 'Fn $ {} (:args $ []) (:return $ :: 'Option 'Dynamic) (:open :reflect)"],
+        ["make-open-tree", "defn make-open-tree () $ Option :some 1", ":: 'Fn $ {} (:args $ []) (:return $ :: 'Option 'Dynamic) (:open :reflect)"],
+        ["make-open-number", "defn make-open-number () 1", ":: 'Fn $ {} (:args $ []) (:return 'Dynamic) (:open :reflect)"],
         ["CallbackHolder", "defstruct CallbackHolder (:handler $ :: 'Fn $ {} (:args $ [] 'Number) (:return 'Number))", "'StructDef"],
         ["NullishCallbackHolder", "defstruct NullishCallbackHolder (:handler $ :: 'JsNullish $ :: 'Fn $ {} (:args $ [] 'Number) (:return 'Number))", "'StructDef"],
         ["imported-component", "defn imported-component (flag) $ RecursiveComponent :tree $ if flag (wrappers/empty-tree) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveComponent)"],
@@ -3850,7 +3850,6 @@ try {
     broad $ BroadNodeHolder :cell (RecursiveCell :value leaf) :tree $ Option :some leaf
     callback $ CallbackHolder :handler $ fn (value) $ inc value
     literal-callback $ CallbackHolder :handler $ fn (value) $ inc value
-    nullish-callback $ NullishCallbackHolder :handler nil
     parent $ RecursiveElement :children
       []
         RecursivePair :key |string-key :node $ RecursiveNode :component present
@@ -3918,7 +3917,14 @@ try {
     check-broad-struct!
   assert= 5 $ (:handler callback) 4
   assert= 5 $ (:handler literal-callback) 4
-  assert= nil $ :handler nullish-callback
+  let
+      check-nullish-callback! $ fn ()
+        hint-fn $ Fn (-> Unit) (:features :js-ffi)
+        let
+            nullish-callback $ NullishCallbackHolder :handler nil
+          assert= true $ js-nullish? $ :handler nullish-callback
+        , &unit
+    check-nullish-callback!
   assert= |string-key $ :key $ &list:nth (:children parent) 0
   assert= :tag-key $ :key $ &list:nth (:children parent) 1
   assert= 2 $ :key $ &list:nth (:children parent) 2`);
@@ -4356,7 +4362,7 @@ try {
         run("edit", "def", "app.binding-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defn rejected (present value) (let ((selected (${expression}))) (${consumer}) &unit)`);
         run("edit", "schema", "app.binding-proof/rejected", "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args ([] 'Bool ${type})) (:return 'Unit)`);
+          `quote $ :: 'Fn $ {} (:args ([] 'Bool ${type})) (:return 'Unit) (:open :host)`);
         const original = await readFile(snapshot);
         for (const mode of [["--check-only"], ["js"]]) {
           const output = join(project, `binding-${name}-${mode[0] === "js" ? "js" : "native"}`);
@@ -4671,7 +4677,7 @@ try {
         }
       }
       for (const [name, body, schema] of [
-        ["nil", ["count", "nil"], "quote $ Fn (-> Number)"],
+        ["unit", ["count", "&unit"], "quote $ Fn (-> Number)"],
         ["number", ["count", "1"], "quote $ Fn (-> Number)"],
         ["function", ["count", ["fn", [], "1"]], "quote $ Fn (-> Number)"],
         ["dynamic", ["count", "value"], "quote $ Fn Dynamic (-> Number)"],
