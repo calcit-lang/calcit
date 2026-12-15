@@ -1,0 +1,1360 @@
+//! Linear-memory Perceus RC WebAssembly codegen backend (#3234, #3264).
+//!
+//! Compiles a verified [`calcit_core::perceus_rc::PerceusProgram`] directly to a
+//! standalone WebAssembly binary module (`.wasm`) using `wasm-encoder`, with:
+//!
+//! - Unboxed scalars (`f64` for `Number`/`Numeric`, `i32` for `Bool`/`Tag`/`Unit`/`Nil`).
+//! - 8-byte aligned linear-memory heap objects with header `[rc: i32, kind_and_size: i32, payload...]`,
+//!   covering UTF-8 `String`s, persistent/in-place `List<T>`, `Set<T>`, and `Map<K, V>` buffers,
+//!   first-class lexical closures (`funcref` table + `call_indirect` trampolines with per-closure
+//!   capture drop descriptors), and monomorphized nominal `Struct`/`Enum` values (`Option<T>`,
+//!   `Result<T, E>`, and user-defined ADTs).
+//! - Size-class segregated free-list + bump allocator (`$alloc`, `$free`).
+//! - Exact Perceus reference counting (`$rc_dup`, `$rc_drop`, `$rc_drop_children`),
+//!   in-place reuse (`$rc_drop_reuse`, `$alloc_reuse`, and `rc == 1` collection capacity reuse),
+//!   higher-order `map`/`filter`/`reduce` (`foldl`) loops, and tail-loop `Recur` lowering.
+//! - Exported allocation counters (`__perceus_live_allocs`, `__perceus_total_allocs`,
+//!   `__perceus_reuse_hits`) for deterministic zero-leak and O(1) reuse verification.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, LazyLock};
+
+use calcit_core::calcit::{
+  CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait,
+  CalcitTypeAnnotation, resolve_type_slot, type_annotation::resolve_type_def_from_code,
+};
+use calcit_core::perceus_rc::{
+  PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,
+  RcOwnershipClass, ReuseAllocKind, ReuseLayout, ReuseToken, classify_ownership as raw_classify_ownership, lower_perceus_program,
+  verify_perceus_program,
+};
+use calcit_core::typed_ir::{
+  TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedParam,
+  TypedProgram, TypedTypeValue,
+};
+use cirru_edn::{Edn, EdnTag};
+use wasm_encoder::{
+  BlockType, CodeSection, ConstExpr, DataSection, ElementMode, ElementSection, ElementSegment, Elements, EntityType, ExportKind,
+  ExportSection, Function, FunctionSection, GlobalSection, GlobalType, Ieee32, Ieee64, ImportSection, Instruction, MemArg,
+  MemorySection, MemoryType, Module, RefType, StartSection, TableSection, TableType, TypeSection, ValType,
+};
+
+mod builtins;
+mod collections;
+mod expr;
+mod numeric;
+mod prepare;
+mod rc_runtime;
+mod types_layout;
+
+#[cfg(test)]
+mod tests;
+
+use collections::SetBinOp;
+use numeric::{NativeCmpOp, NativeNumericKind};
+use prepare::*;
+use rc_runtime::*;
+use types_layout::*;
+pub(crate) use types_layout::{
+  DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING,
+  EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT,
+  FN_MAP_PREPARE_OVERWRITE, FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, HEAP_BASE,
+  LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo, classify_ownership,
+  compute_header_size_tag, effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types,
+  extract_set_elem_type, map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type,
+  unwrap_schema_alias, wasm_val_type,
+};
+
+// ---------------------------------------------------------------------------
+// Public API & Error Types
+// ---------------------------------------------------------------------------
+
+/// Structured error returned when a [`PerceusProgram`] contains an unsupported
+/// construct or fails codegen invariants.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PerceusCodegenError {
+  pub context: String,
+  pub message: String,
+}
+
+impl PerceusCodegenError {
+  pub fn new(context: impl Into<String>, message: impl Into<String>) -> Self {
+    Self {
+      context: context.into(),
+      message: message.into(),
+    }
+  }
+}
+
+impl fmt::Display for PerceusCodegenError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "perceus-wasm codegen error in {}: {}", self.context, self.message)
+  }
+}
+
+impl std::error::Error for PerceusCodegenError {}
+
+/// Configuration options for [`emit_perceus_program_to_wasm`].
+#[derive(Clone, Debug, Default)]
+pub struct PerceusWasmOptions {
+  /// Optional entry function `(namespace, def_name)` to also export as `"main"`
+  /// (and invoke from `"_start"` / `wasi:cli/run` / `wasi:http/incoming-handler` when `wasi` is enabled).
+  pub entry: Option<(String, String)>,
+  /// Initial linear memory size in 64 KiB pages (defaults to 16 pages = 1 MiB).
+  pub initial_memory_pages: Option<u64>,
+  /// Emit a WASI command/HTTP module (`Preview 1` when `boundary == Native`, Component Model when `boundary == Component`).
+  pub wasi: bool,
+  /// Target ABI boundary (`Native` or `Component`).
+  pub boundary: crate::WasmBoundary,
+  /// Target WASI world (`Command` or `Http`).
+  pub world: crate::WasiWorld,
+  /// When true on `boundary == Component`, emit the pre-packaging core WASM module instead of wrapping as a Component.
+  pub emit_core: bool,
+  /// Snapshot-owned namespaces belonging to the active entry package (used for `--world realtime` scoping).
+  pub entry_package_namespaces: Option<HashSet<String>>,
+}
+
+/// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
+/// verification, then compile it into a standalone linear-memory WebAssembly module.
+pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
+  let mut scoped = scope_realtime_foreign_exports_and_imports(program, options);
+  fold_static_enum_matches_in_typed_program(&mut scoped);
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut scoped);
+  if options.wasi && options.world == crate::WasiWorld::Http {
+    prune_unreachable_http_functions(&mut scoped, options);
+  }
+  let prepared = prepare_typed_program_for_perceus(&scoped)?;
+  let perceus = lower_perceus_program(&prepared);
+  if let Err(errors) = verify_perceus_program(&perceus) {
+    let summary = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+    return Err(PerceusCodegenError::new("perceus-verify", summary));
+  }
+  emit_perceus_program_to_wasm(&perceus, options)
+}
+
+pub(crate) fn intern_wasm_sig(
+  type_sec: &mut TypeSection,
+  sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+  params: Vec<ValType>,
+  results: Vec<ValType>,
+) -> u32 {
+  let key = (params.clone(), results.clone());
+  if let Some(&idx) = sig_cache.get(&key) {
+    return idx;
+  }
+  let idx = type_sec.len();
+  type_sec.ty().function(params, results);
+  sig_cache.insert(key, idx);
+  idx
+}
+
+thread_local! {
+  static ACTIVE_MODULE_NAMESPACES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ActiveModuleNamespacesGuard;
+
+impl ActiveModuleNamespacesGuard {
+  fn install(program: &PerceusProgram) -> Self {
+    let namespaces: Vec<String> = program.modules.keys().map(ToString::to_string).collect();
+    ACTIVE_MODULE_NAMESPACES.with(|slot| {
+      *slot.borrow_mut() = namespaces;
+    });
+    Self
+  }
+}
+
+impl Drop for ActiveModuleNamespacesGuard {
+  fn drop(&mut self) {
+    ACTIVE_MODULE_NAMESPACES.with(|slot| slot.borrow_mut().clear());
+  }
+}
+
+/// Compile a verified [`PerceusProgram`] into a valid WebAssembly binary module.
+pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
+  let _ns_guard = ActiveModuleNamespacesGuard::install(program);
+  let mut registry = TypeRegistry::default();
+  registry.collect_program(program);
+  let mut codec_plan = crate::perceus_codecs::prepare_codecs_for_program(program, &mut registry)?;
+  let mut comp_plan = crate::perceus_component::prepare_component_for_program(program, options, &mut registry)?;
+
+  // Collect all compilable top-level functions in deterministic order.
+  let mut fn_entries: Vec<(String, String, &PerceusFn)> = Vec::new();
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      if let PerceusDefKind::Function(perceus_fn) = &def.kind {
+        if perceus_fn.rest_param.is_some() {
+          return Err(PerceusCodegenError::new(
+            format!("{ns}/{def_name}"),
+            "variadic rest parameters are not yet supported by the Perceus RC prototype backend",
+          ));
+        }
+        fn_entries.push((ns.to_string(), def_name.to_string(), perceus_fn));
+      }
+    }
+  }
+
+  let mut type_sec = TypeSection::new();
+  let mut import_sec = ImportSection::new();
+  let mut func_sec = FunctionSection::new();
+  let mut code_sec = CodeSection::new();
+  let mut export_sec = ExportSection::new();
+  let mut sig_cache: HashMap<(Vec<ValType>, Vec<ValType>), u32> = HashMap::new();
+
+  let native_wasi = options.wasi && options.boundary == crate::WasmBoundary::Native;
+  let mut next_import_idx: u32 = 0;
+  let mut io_log_line_idx: Option<u32> = None;
+  let mut raw_wasm_imports: HashMap<(String, String), u32> = HashMap::new();
+  if options.boundary == crate::WasmBoundary::Component {
+    next_import_idx = comp_plan.register_host_imports(&mut type_sec, &mut sig_cache, &mut import_sec);
+  } else {
+    if native_wasi {
+      let fd_write_sig = intern_wasm_sig(
+        &mut type_sec,
+        &mut sig_cache,
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      import_sec.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(fd_write_sig));
+      next_import_idx += 1;
+      if comp_plan.uses_preview1_quit {
+        let proc_exit_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![]);
+        import_sec.import("wasi_snapshot_preview1", "proc_exit", EntityType::Function(proc_exit_sig));
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_clock {
+        let clock_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I64, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "clock_time_get", EntityType::Function(clock_sig));
+        comp_plan.preview1_clock_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_random {
+        let rand_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "random_get", EntityType::Function(rand_sig));
+        comp_plan.preview1_random_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_poll {
+        let poll_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "poll_oneoff", EntityType::Function(poll_sig));
+        comp_plan.preview1_poll_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_args {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "args_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "args_get", EntityType::Function(sig2));
+        comp_plan.preview1_args_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_env {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "environ_sizes_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_sizes_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        import_sec.import("wasi_snapshot_preview1", "environ_get", EntityType::Function(sig2));
+        comp_plan.preview1_environ_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+      if comp_plan.uses_preview1_fs_read || comp_plan.uses_preview1_fs_write || comp_plan.uses_preview1_fs_read_dir {
+        let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_get", EntityType::Function(sig2));
+        comp_plan.preview1_prestat_get_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let sig3 = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "fd_prestat_dir_name", EntityType::Function(sig3));
+        comp_plan.preview1_prestat_dir_name_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        let path_open_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::I32,
+            ValType::I32,
+          ],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "path_open", EntityType::Function(path_open_sig));
+        comp_plan.preview1_path_open_idx = Some(next_import_idx);
+        next_import_idx += 1;
+        if comp_plan.uses_preview1_fs_read {
+          import_sec.import("wasi_snapshot_preview1", "fd_filestat_get", EntityType::Function(sig2));
+          comp_plan.preview1_fd_filestat_get_idx = Some(next_import_idx);
+          next_import_idx += 1;
+          let read_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_read", EntityType::Function(read_sig));
+          comp_plan.preview1_fd_read_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        if comp_plan.uses_preview1_fs_read_dir {
+          let readdir_sig = intern_wasm_sig(
+            &mut type_sec,
+            &mut sig_cache,
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64, ValType::I32],
+            vec![ValType::I32],
+          );
+          import_sec.import("wasi_snapshot_preview1", "fd_readdir", EntityType::Function(readdir_sig));
+          comp_plan.preview1_fd_readdir_idx = Some(next_import_idx);
+          next_import_idx += 1;
+        }
+        let close_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![ValType::I32]);
+        import_sec.import("wasi_snapshot_preview1", "fd_close", EntityType::Function(close_sig));
+        comp_plan.preview1_fd_close_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
+    } else if registry.uses_stdio_line {
+      let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      import_sec.import("io", "log_line", EntityType::Function(log_sig));
+      io_log_line_idx = Some(next_import_idx);
+      next_import_idx += 1;
+    }
+
+    for (ns, def_name, perceus_fn) in &fn_entries {
+      if let TypedExportKind::WasmImport { module, symbol } = &perceus_fn.export_kind {
+        let param_types: Vec<ValType> = perceus_fn.params.iter().map(|p| wasm_val_type(p.ty.as_ref())).collect();
+        let ret_type = wasm_val_type(perceus_fn.return_ty.as_ref());
+        let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types, vec![ret_type]);
+        import_sec.import(module, symbol, EntityType::Function(sig_idx));
+        raw_wasm_imports.insert((ns.clone(), def_name.clone()), next_import_idx);
+        next_import_idx += 1;
+      }
+    }
+  }
+  let import_offset: u32 = next_import_idx;
+
+  // Runtime function indices (fixed 0-based slots 0..29, shifted by `import_offset` in WASM):
+  // 0..25: core Perceus allocator, RC, string/list/map/set/pow/wasi/any helpers
+  // 26: $dispatch_eq_borrow(a: i32, b: i32) -> i32
+  // 27: $dispatch_hash_borrow(ptr: i32) -> i32
+  // 28: $sin_f64(x: f64) -> f64
+  // 29: $cos_f64(x: f64) -> f64
+  let rt_sigs = [
+    (vec![ValType::I32], vec![ValType::I32]),                                           // $alloc
+    (vec![ValType::I32], vec![]),                                                       // $free
+    (vec![ValType::I32], vec![]),                                                       // $rc_dup
+    (vec![ValType::I32], vec![]),                                                       // $rc_drop_children
+    (vec![ValType::I32], vec![]),                                                       // $rc_drop
+    (vec![ValType::I32], vec![ValType::I32]),                                           // $rc_drop_reuse
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $alloc_reuse
+    (vec![], vec![ValType::I32]),                                                       // $__perceus_live_allocs
+    (vec![], vec![ValType::I32]),                                                       // $__perceus_total_allocs
+    (vec![], vec![ValType::I32]),                                                       // $__perceus_reuse_hits
+    (vec![], vec![ValType::I32]),                                                       // $__perceus_heap_ptr
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_from_rodata
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_concat
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_eq_borrow
+    (vec![ValType::I32], vec![ValType::F64]),                                           // $str_char_count
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $list_prepare_append
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $list_prepare_prepend
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $map_prepare_insert
+    (vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]), // $map_prepare_overwrite
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $map_remove_at
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $set_remove_at
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_char_to_byte
+    (vec![ValType::F64], vec![ValType::I32]),                                           // $f64_to_str
+    (vec![ValType::F64, ValType::F64], vec![ValType::F64]),                             // $pow_f64
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),                           // $wasi_write_all
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $any_eq_borrow
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $dispatch_eq_borrow
+    (vec![ValType::I32], vec![ValType::I32]),                                           // $dispatch_hash_borrow
+    (vec![ValType::F64], vec![ValType::F64]),                                           // $sin_f64
+    (vec![ValType::F64], vec![ValType::F64]),                                           // $cos_f64
+    (vec![], vec![]),                                                                   // $list_bounds_trap
+  ];
+  for (params, results) in rt_sigs {
+    let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, results);
+    func_sec.function(sig_idx);
+  }
+
+  let user_fn_base = import_offset + RUNTIME_FN_COUNT;
+  let mut user_fn_map: HashMap<(String, String), UserFnInfo> = HashMap::new();
+  for (offset, (ns, def_name, perceus_fn)) in fn_entries.iter().enumerate() {
+    let func_idx = user_fn_base + offset as u32;
+    let param_types: Vec<ValType> = perceus_fn.params.iter().map(|p| wasm_val_type(p.ty.as_ref())).collect();
+    let borrowed_heap_params: Vec<bool> = perceus_fn
+      .params
+      .iter()
+      .map(|p| p.ownership.is_heap_managed() && p.param_ownership.is_borrowed())
+      .collect();
+    let ret_type = wasm_val_type(perceus_fn.return_ty.as_ref());
+    let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types.clone(), vec![ret_type]);
+    func_sec.function(sig_idx);
+    user_fn_map.insert(
+      (ns.clone(), def_name.clone()),
+      UserFnInfo {
+        func_idx,
+        param_types,
+        borrowed_heap_params,
+        ret_type,
+      },
+    );
+  }
+
+  let impl_fn_base = user_fn_base + (fn_entries.len() as u32);
+  let mut impl_fn_infos: Vec<UserFnInfo> = Vec::with_capacity(registry.impl_method_fns.len());
+  for (offset, impl_entry) in registry.impl_method_fns.iter().enumerate() {
+    if impl_entry.func.rest_param.is_some() {
+      return Err(PerceusCodegenError::new(
+        &impl_entry.owner,
+        "variadic rest parameters on trait impl methods are not yet supported by the Perceus RC backend",
+      ));
+    }
+    let func_idx = impl_fn_base + (offset as u32);
+    let sig_idx = intern_wasm_sig(
+      &mut type_sec,
+      &mut sig_cache,
+      impl_entry.param_types.clone(),
+      vec![impl_entry.ret_type],
+    );
+    func_sec.function(sig_idx);
+    impl_fn_infos.push(UserFnInfo {
+      func_idx,
+      param_types: impl_entry.param_types.clone(),
+      borrowed_heap_params: vec![false; impl_entry.param_types.len()],
+      ret_type: impl_entry.ret_type,
+    });
+  }
+
+  let lambda_func_base = impl_fn_base + (registry.impl_method_fns.len() as u32);
+  let mut elem_funcs: Vec<u32> = vec![0; registry.next_table_idx as usize];
+  for (offset, lambda_entry) in registry.lambdas.iter().enumerate() {
+    if lambda_entry.func.rest_param.is_some() {
+      return Err(PerceusCodegenError::new(
+        &lambda_entry.owner,
+        "variadic rest parameters on closures are not yet supported by the Perceus RC prototype backend",
+      ));
+    }
+    let wasm_func_idx = lambda_func_base + (offset as u32);
+    let mut params = Vec::with_capacity(1 + lambda_entry.func.params.len());
+    params.push(ValType::I32); // env_ptr
+    for p in &lambda_entry.func.params {
+      params.push(wasm_val_type(p.ty.as_ref()));
+    }
+    let ret_ty = wasm_val_type(lambda_entry.ret_eff_ty.as_ref());
+    let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, vec![ret_ty]);
+    func_sec.function(sig_idx);
+    elem_funcs[lambda_entry.table_idx as usize] = wasm_func_idx;
+  }
+
+  let wrapper_func_base = lambda_func_base + (registry.lambdas.len() as u32);
+  for (offset, wrapper) in registry.global_fn_wrappers.iter().enumerate() {
+    let info = user_fn_map
+      .get(&(wrapper.target_ns.clone(), wrapper.target_def.clone()))
+      .ok_or_else(|| {
+        PerceusCodegenError::new(
+          format!("{}/{}", wrapper.target_ns, wrapper.target_def),
+          "missing target function for closure wrapper trampoline",
+        )
+      })?;
+    let wasm_func_idx = wrapper_func_base + (offset as u32);
+    let mut params = Vec::with_capacity(1 + info.param_types.len());
+    params.push(ValType::I32); // env_ptr
+    params.extend_from_slice(&info.param_types);
+    let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, vec![info.ret_type]);
+    func_sec.function(sig_idx);
+    elem_funcs[wrapper.table_idx as usize] = wasm_func_idx;
+  }
+
+  let trampoline_func_base = wrapper_func_base + (registry.global_fn_wrappers.len() as u32);
+  for (offset, tramp) in registry.dyn_trampolines.iter().enumerate() {
+    if tramp.method_sig.rest_type.is_some() {
+      return Err(PerceusCodegenError::new(
+        format!("{}::{}", tramp.trait_key, tramp.method_name),
+        "variadic trait methods are not object-safe in Perceus RC WASM",
+      ));
+    }
+    let wasm_func_idx = trampoline_func_base + (offset as u32);
+    let mut params = Vec::with_capacity(tramp.method_sig.arg_types.len().max(1));
+    params.push(ValType::I32); // dyn_ptr
+    for arg_ty in tramp.method_sig.arg_types.iter().skip(1) {
+      params.push(wasm_val_type(arg_ty.as_ref()));
+    }
+    let ret_ty = wasm_val_type(tramp.method_sig.return_type.as_ref());
+    let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, vec![ret_ty]);
+    func_sec.function(sig_idx);
+    elem_funcs[tramp.table_idx as usize] = wasm_func_idx;
+  }
+
+  let global_ref_fns_info: Option<(u32, u32)> = if !registry.global_refs.is_empty() {
+    let base_idx = trampoline_func_base + (registry.dyn_trampolines.len() as u32);
+    let unit_sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![], vec![]);
+    func_sec.function(unit_sig_idx); // $__perceus_init_globals
+    func_sec.function(unit_sig_idx); // $__perceus_drop_globals
+    Some((base_idx, base_idx + 1))
+  } else {
+    None
+  };
+  let post_global_ref_base =
+    trampoline_func_base + (registry.dyn_trampolines.len() as u32) + if global_ref_fns_info.is_some() { 2 } else { 0 };
+  let mut next_extra_func_idx = post_global_ref_base;
+  next_extra_func_idx = codec_plan.register_functions(
+    &mut type_sec,
+    &mut sig_cache,
+    &mut func_sec,
+    next_extra_func_idx,
+    GLOBAL_NUMBER_STACK,
+  )?;
+  let rodata_base = HEAP_BASE.max((codec_plan.number_runtime_end() + 7) & !7);
+  for (address, _) in registry.string_pool.values_mut() {
+    *address += rodata_base - HEAP_BASE;
+  }
+  registry.global_ref_base = rodata_base + (((registry.rodata.len() as i32) + 7) & !7);
+  let comp_global_base = 6 + u32::from(!codec_plan.number_format_data.is_empty());
+  comp_plan.assign_globals(comp_global_base);
+  next_extra_func_idx = comp_plan.register_functions(
+    &mut type_sec,
+    &mut sig_cache,
+    &mut func_sec,
+    next_extra_func_idx,
+    &user_fn_map,
+    &fn_entries,
+    options,
+  )?;
+
+  let wasi_start_info: Option<(u32, u32, bool)> = if native_wasi {
+    let (entry_ns, entry_def) = options.entry.as_ref().ok_or_else(|| {
+      PerceusCodegenError::new(
+        "_start",
+        "WASI Perceus command target requires an `entry` function (`(namespace, def_name)`)",
+      )
+    })?;
+    let info = user_fn_map
+      .get(&(entry_ns.clone(), entry_def.clone()))
+      .ok_or_else(|| PerceusCodegenError::new(format!("{entry_ns}/{entry_def}"), "WASI entry function not found in PerceusProgram"))?;
+    if !info.param_types.is_empty() {
+      return Err(PerceusCodegenError::new(
+        format!("{entry_ns}/{entry_def}"),
+        format!(
+          "E_WASM_TARGET: WASI command entry `{entry_ns}/{entry_def}` must take 0 arguments, got {}",
+          info.param_types.len()
+        ),
+      ));
+    }
+    let entry_ret_is_heap = fn_entries
+      .iter()
+      .find(|(n, d, _)| n == entry_ns && d == entry_def)
+      .is_some_and(|(_, _, pf)| classify_ownership(pf.return_ty.as_ref()).is_heap_managed());
+    let start_func_idx = next_extra_func_idx;
+    let start_sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![], vec![]);
+    func_sec.function(start_sig_idx);
+    Some((start_func_idx, info.func_idx, entry_ret_is_heap))
+  } else {
+    None
+  };
+
+  let compile_env = CompileEnv {
+    registry: &registry,
+    user_fns: &user_fn_map,
+    impl_fns: &impl_fn_infos,
+    import_offset,
+    wasi: options.wasi,
+    boundary: options.boundary,
+    world: options.world,
+    codecs: &codec_plan,
+    component: &comp_plan,
+    io_log_line_idx,
+    init_globals_func_idx: global_ref_fns_info.map(|(init_idx, _)| init_idx),
+  };
+
+  // Emit runtime function bodies (0..29).
+  emit_rt_fn(&mut code_sec, build_rt_alloc(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_free(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_rc_dup(), import_offset);
+  code_sec.function(&build_rt_rc_drop_children(&registry, &comp_plan.resource_drop_hooks, import_offset));
+  emit_rt_fn(&mut code_sec, build_rt_rc_drop(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_rc_drop_reuse(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_alloc_reuse(), import_offset);
+  code_sec.function(&build_rt_getter(GLOBAL_LIVE_ALLOCS));
+  code_sec.function(&build_rt_getter(GLOBAL_TOTAL_ALLOCS));
+  code_sec.function(&build_rt_getter(GLOBAL_REUSE_HITS));
+  code_sec.function(&build_rt_getter(GLOBAL_HEAP_PTR));
+  emit_rt_fn(&mut code_sec, build_rt_str_from_rodata(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_str_concat(), import_offset);
+  code_sec.function(&build_rt_str_eq_borrow());
+  emit_rt_fn(&mut code_sec, build_rt_str_char_count(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_list_prepare_push(false), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_list_prepare_push(true), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_map_prepare_insert(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_map_prepare_overwrite(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_map_remove_at(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_set_remove_at(), import_offset);
+  code_sec.function(&build_rt_str_char_to_byte());
+  emit_rt_fn(&mut code_sec, build_rt_f64_to_str(codec_plan.number_format_idx), import_offset);
+  code_sec.function(&build_rt_pow_f64());
+  code_sec.function(&build_rt_wasi_write_all(native_wasi));
+  let any_eq_fn = build_rt_any_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
+  code_sec.function(&any_eq_fn);
+  let dispatch_eq_fn = build_rt_dispatch_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
+  code_sec.function(&dispatch_eq_fn);
+  let dispatch_hash_fn = build_rt_dispatch_hash_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
+  code_sec.function(&dispatch_hash_fn);
+  code_sec.function(&build_rt_trig_f64(false));
+  code_sec.function(&build_rt_trig_f64(true));
+  {
+    let mut trap_fn = Function::new([]);
+    trap_fn.instruction(&Instruction::Unreachable);
+    trap_fn.instruction(&Instruction::End);
+    code_sec.function(&trap_fn);
+  }
+
+  // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
+  for (ns, def_name, perceus_fn) in &fn_entries {
+    if options.boundary == crate::WasmBoundary::Component && matches!(perceus_fn.export_kind, TypedExportKind::WasmImport { .. }) {
+      let owner = format!("{ns}/{def_name}");
+      let wasm_fn = comp_plan.build_wasm_import_wrapper_fn(&owner, perceus_fn, &compile_env, &mut type_sec, &mut sig_cache)?;
+      code_sec.function(&wasm_fn);
+    } else if let Some(&raw_import_idx) = raw_wasm_imports.get(&(ns.clone(), def_name.clone())) {
+      let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
+      let mut wf = Function::new([(1, ret_ty)]);
+      for i in 0..perceus_fn.params.len() {
+        wf.instruction(&Instruction::LocalGet(i as u32));
+      }
+      wf.instruction(&Instruction::Call(raw_import_idx));
+      let ret_local = perceus_fn.params.len() as u32;
+      wf.instruction(&Instruction::LocalSet(ret_local));
+      for (i, p) in perceus_fn.params.iter().enumerate() {
+        if classify_ownership(p.ty.as_ref()).is_heap_managed() && wasm_val_type(p.ty.as_ref()) == ValType::I32 {
+          wf.instruction(&Instruction::LocalGet(i as u32));
+          wf.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
+        }
+      }
+      wf.instruction(&Instruction::LocalGet(ret_local));
+      wf.instruction(&Instruction::End);
+      code_sec.function(&wf);
+    } else {
+      let owner = format!("{ns}/{def_name}");
+      let wasm_fn = compile_perceus_fn(&owner, perceus_fn, &compile_env, &mut type_sec, &mut sig_cache)?;
+      code_sec.function(&wasm_fn);
+    }
+  }
+
+  // Emit trait impl method bodies.
+  for impl_entry in &registry.impl_method_fns {
+    let wasm_fn = compile_perceus_fn(&impl_entry.owner, &impl_entry.func, &compile_env, &mut type_sec, &mut sig_cache)?;
+    code_sec.function(&wasm_fn);
+  }
+
+  // Emit closure trampoline + body functions.
+  for lambda_entry in &registry.lambdas {
+    let wasm_fn = compile_lambda_fn(lambda_entry, &compile_env, &mut type_sec, &mut sig_cache)?;
+    code_sec.function(&wasm_fn);
+  }
+
+  // Emit top-level function value wrapper trampolines.
+  for wrapper in &registry.global_fn_wrappers {
+    let info = &user_fn_map[&(wrapper.target_ns.clone(), wrapper.target_def.clone())];
+    emit_rt_fn(&mut code_sec, build_global_fn_wrapper(info), import_offset);
+  }
+
+  // Emit `dyn Trait` vtable dispatch trampolines.
+  for tramp in &registry.dyn_trampolines {
+    let wasm_fn = build_dyn_vtable_trampoline(tramp, &compile_env, &mut type_sec, &mut sig_cache)?;
+    code_sec.function(&wasm_fn);
+  }
+
+  if global_ref_fns_info.is_some() {
+    let init_fn = build_global_refs_init_fn(&compile_env, &mut type_sec, &mut sig_cache)?;
+    code_sec.function(&init_fn);
+    let drop_fn = build_global_refs_drop_fn(&registry, import_offset);
+    code_sec.function(&drop_fn);
+  }
+
+  codec_plan.emit_functions(&compile_env, &mut type_sec, &mut sig_cache, &mut code_sec)?;
+  comp_plan.emit_functions(&compile_env, &mut type_sec, &mut sig_cache, &mut code_sec, options)?;
+
+  if let Some((_, entry_func_idx, entry_ret_is_heap)) = wasi_start_info {
+    let mut start_fn = Function::new([]);
+    if let Some((init_idx, _)) = global_ref_fns_info {
+      start_fn.instruction(&Instruction::Call(init_idx));
+    }
+    start_fn.instruction(&Instruction::Call(entry_func_idx));
+    if entry_ret_is_heap {
+      start_fn.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
+    } else {
+      start_fn.instruction(&Instruction::Drop);
+    }
+    start_fn.instruction(&Instruction::End);
+    code_sec.function(&start_fn);
+  }
+
+  // Static rodata lives after the used runtime regions, before the global reference cells,
+  // followed by 16-byte static module `defref` cells up to `heap_start`.
+  let heap_start = registry.global_ref_base + (registry.global_refs.len() as i32) * MIN_ALLOC_BYTES;
+  let required_pages = (((heap_start as u64) + 65535) >> 16).max(1);
+
+  // Memory section.
+  let mut mem_sec = MemorySection::new();
+  mem_sec.memory(MemoryType {
+    minimum: options.initial_memory_pages.unwrap_or(16).max(required_pages),
+    maximum: None,
+    memory64: false,
+    shared: false,
+    page_size_log2: None,
+  });
+
+  // Global section: $heap_ptr, $live_allocs, $total_allocs, $reuse_hits, $large_free_finger, $refs_inited.
+  let mut global_sec = GlobalSection::new();
+  global_sec.global(
+    GlobalType {
+      val_type: ValType::I32,
+      mutable: true,
+      shared: false,
+    },
+    &ConstExpr::i32_const(heap_start),
+  );
+  for _ in 0..5 {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(0),
+    );
+  }
+
+  if !codec_plan.number_format_data.is_empty() {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(crate::number_format::NUMBER_STACK_TOP),
+    );
+  }
+  for _ in 0..comp_plan.extra_i32_globals_count() {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(0),
+    );
+  }
+
+  // Export section.
+  let mut exported_names: HashSet<String> = HashSet::new();
+  export_sec.export("memory", ExportKind::Memory, 0);
+  exported_names.insert("memory".to_owned());
+
+  let rt_exports = [
+    ("__perceus_live_allocs", import_offset + FN_LIVE_ALLOCS),
+    ("__perceus_total_allocs", import_offset + FN_TOTAL_ALLOCS),
+    ("__perceus_reuse_hits", import_offset + FN_REUSE_HITS),
+    ("__perceus_heap_ptr", import_offset + FN_HEAP_PTR),
+    ("__perceus_rc_drop", import_offset + FN_RC_DROP),
+    ("__perceus_str_new", import_offset + FN_STR_FROM_RODATA),
+  ];
+  for (name, idx) in rt_exports {
+    export_sec.export(name, ExportKind::Func, idx);
+    exported_names.insert(name.to_owned());
+  }
+
+  if let Some((init_idx, drop_idx)) = global_ref_fns_info {
+    if exported_names.insert("__perceus_init_globals".to_owned()) {
+      export_sec.export("__perceus_init_globals", ExportKind::Func, init_idx);
+    }
+    if exported_names.insert("__perceus_drop_globals".to_owned()) {
+      export_sec.export("__perceus_drop_globals", ExportKind::Func, drop_idx);
+    }
+  }
+
+  if options.boundary == crate::WasmBoundary::Component {
+    comp_plan.emit_exports(&mut export_sec, &mut exported_names);
+  }
+
+  if let Some((start_func_idx, _, _)) = wasi_start_info
+    && exported_names.insert("_start".to_owned())
+  {
+    export_sec.export("_start", ExportKind::Func, start_func_idx);
+  }
+
+  for (ns, def_name, perceus_fn) in &fn_entries {
+    let info = &user_fn_map[&(ns.clone(), def_name.clone())];
+    let qualified = format!("{ns}/{def_name}");
+    if exported_names.insert(qualified.clone()) {
+      export_sec.export(&qualified, ExportKind::Func, info.func_idx);
+    }
+    if options.boundary != crate::WasmBoundary::Component
+      && let TypedExportKind::WasmExport { symbol, .. } = &perceus_fn.export_kind
+      && exported_names.insert(symbol.clone())
+    {
+      export_sec.export(symbol, ExportKind::Func, info.func_idx);
+    }
+    if let Some((entry_ns, entry_def)) = &options.entry
+      && entry_ns == ns
+      && entry_def == def_name
+      && exported_names.insert("main".to_owned())
+    {
+      export_sec.export("main", ExportKind::Func, info.func_idx);
+    }
+  }
+
+  // Assemble the WebAssembly module (sections strictly in WASM binary spec order).
+  let mut module = Module::new();
+  module.section(&type_sec);
+  if import_offset > 0 {
+    module.section(&import_sec);
+  }
+  module.section(&func_sec);
+  if !elem_funcs.is_empty() {
+    let mut table_sec = TableSection::new();
+    table_sec.table(TableType {
+      element_type: RefType::FUNCREF,
+      table64: false,
+      minimum: elem_funcs.len() as u64,
+      maximum: Some(elem_funcs.len() as u64),
+      shared: false,
+    });
+    module.section(&table_sec);
+  }
+  module.section(&mem_sec);
+  module.section(&global_sec);
+  module.section(&export_sec);
+  if !options.wasi
+    && options.boundary == crate::WasmBoundary::Native
+    && let Some((init_idx, _)) = global_ref_fns_info
+  {
+    module.section(&StartSection { function_index: init_idx });
+  }
+  if !elem_funcs.is_empty() {
+    let mut elem_sec = ElementSection::new();
+    let zero_offset = ConstExpr::i32_const(0);
+    elem_sec.segment(ElementSegment {
+      mode: ElementMode::Active {
+        table: None,
+        offset: &zero_offset,
+      },
+      elements: Elements::Functions(Cow::Borrowed(&elem_funcs)),
+    });
+    module.section(&elem_sec);
+  }
+  module.section(&code_sec);
+  if !registry.rodata.is_empty() || !codec_plan.number_format_data.is_empty() {
+    let mut data_sec = DataSection::new();
+    if !codec_plan.number_format_data.is_empty() {
+      data_sec.active(
+        0,
+        &ConstExpr::i32_const(crate::number_format::NUMBER_TABLE_BASE),
+        codec_plan.number_format_data.iter().copied(),
+      );
+    }
+    if !registry.rodata.is_empty() {
+      data_sec.active(0, &ConstExpr::i32_const(rodata_base), registry.rodata.iter().copied());
+    }
+    module.section(&data_sec);
+  }
+
+  // Name the list-bounds trap helper so Wasmtime backtraces report `&list:nth: index out of bounds`
+  // even when stdio is not imported.
+  {
+    let mut fn_names = wasm_encoder::NameMap::new();
+    fn_names.append(import_offset + FN_LIST_BOUNDS_TRAP, "&list:nth: index out of bounds");
+    let mut names = wasm_encoder::NameSection::new();
+    names.functions(&fn_names);
+    module.section(&names);
+  }
+
+  let bytes = module.finish();
+
+  // Validate emitted WebAssembly bytes so we never return an invalid module.
+  wasmparser::Validator::new()
+    .validate_all(&bytes)
+    .map_err(|err| PerceusCodegenError::new("module", format!("emitted invalid WebAssembly: {err}")))?;
+
+  if options.boundary == crate::WasmBoundary::Component && !options.emit_core {
+    return crate::perceus_component::package_perceus_component(bytes, options, &comp_plan);
+  }
+
+  Ok(bytes)
+}
+
+pub(crate) struct CompileEnv<'a> {
+  pub(crate) registry: &'a TypeRegistry,
+  pub(crate) user_fns: &'a HashMap<(String, String), UserFnInfo>,
+  impl_fns: &'a [UserFnInfo],
+  pub(crate) import_offset: u32,
+  pub(crate) wasi: bool,
+  pub(crate) boundary: crate::WasmBoundary,
+  #[allow(dead_code)]
+  pub(crate) world: crate::WasiWorld,
+  pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
+  pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
+  io_log_line_idx: Option<u32>,
+  pub(crate) init_globals_func_idx: Option<u32>,
+}
+
+impl<'a> CompileEnv<'a> {
+  fn resolve_impl_target(&self, target: &ImplMethodTarget) -> Option<&'a UserFnInfo> {
+    match target {
+      ImplMethodTarget::ImplFn(idx) => self.impl_fns.get(*idx),
+      ImplMethodTarget::UserFn(ns, def) => self.user_fns.get(&(ns.clone(), def.clone())),
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct ReuseSlot {
+  reuse_ptr_local: u32,
+  src_local: u32,
+}
+
+pub(crate) type PerceusWasmCtx<'a> = FnCodegen<'a>;
+
+pub(crate) struct FnCodegen<'a> {
+  pub(crate) owner: &'a str,
+  pub(crate) registry: &'a TypeRegistry,
+  user_fns: &'a HashMap<(String, String), UserFnInfo>,
+  impl_fns: &'a [UserFnInfo],
+  pub(crate) import_offset: u32,
+  pub(crate) wasi: bool,
+  pub(crate) boundary: crate::WasmBoundary,
+  #[allow(dead_code)]
+  pub(crate) world: crate::WasiWorld,
+  pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
+  pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
+  io_log_line_idx: Option<u32>,
+  init_globals_func_idx: Option<u32>,
+  type_sec: &'a mut TypeSection,
+  sig_cache: &'a mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+  param_base: u32,
+  wasm_param_count: u32,
+  param_count: u32,
+  param_types: Vec<ValType>,
+  extra_locals: Vec<ValType>,
+  local_scopes: HashMap<PerceusLocal, Vec<u32>>,
+  local_eff_types: LocalEffTypeMap,
+  native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>>,
+  recur_native_params: Vec<Option<(u32, NativeNumericKind)>>,
+  reuse_slots: HashMap<ReuseToken, ReuseSlot>,
+  instrs: Vec<Instruction<'static>>,
+  pub(crate) block_depth: u32,
+  recur_loop_depth: Option<u32>,
+}
+
+impl<'a> FnCodegen<'a> {
+  pub(crate) fn new(
+    owner: &'a str,
+    perceus_fn: &PerceusFn,
+    has_env_param: bool,
+    env: &CompileEnv<'a>,
+    type_sec: &'a mut TypeSection,
+    sig_cache: &'a mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+  ) -> Self {
+    let param_base = u32::from(has_env_param);
+    let mut local_scopes: HashMap<PerceusLocal, Vec<u32>> = HashMap::new();
+    let mut local_eff_types: LocalEffTypeMap = HashMap::new();
+    let mut native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>> = HashMap::new();
+    let mut param_types = Vec::with_capacity(perceus_fn.params.len());
+    for (i, param) in perceus_fn.params.iter().enumerate() {
+      param_types.push(wasm_val_type(param.ty.as_ref()));
+      let key = param.local();
+      local_scopes.entry(key.clone()).or_default().push(param_base + (i as u32));
+      local_eff_types.entry(key.clone()).or_default().push(param.ty.clone());
+      native_local_scopes.entry(key).or_default().push(None);
+    }
+    let param_count = perceus_fn.params.len() as u32;
+    let recur_native_params = vec![None; perceus_fn.params.len()];
+    Self {
+      owner,
+      registry: env.registry,
+      user_fns: env.user_fns,
+      impl_fns: env.impl_fns,
+      import_offset: env.import_offset,
+      wasi: env.wasi,
+      boundary: env.boundary,
+      world: env.world,
+      codecs: env.codecs,
+      component: env.component,
+      io_log_line_idx: env.io_log_line_idx,
+      init_globals_func_idx: env.init_globals_func_idx,
+      type_sec,
+      sig_cache,
+      param_base,
+      wasm_param_count: param_base + param_count,
+      param_count,
+      param_types,
+      extra_locals: Vec::new(),
+      local_scopes,
+      local_eff_types,
+      native_local_scopes,
+      recur_native_params,
+      reuse_slots: HashMap::new(),
+      instrs: Vec::new(),
+      block_depth: 0,
+      recur_loop_depth: None,
+    }
+  }
+
+  pub(crate) fn intern_sig(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+    intern_wasm_sig(self.type_sec, self.sig_cache, params, results)
+  }
+
+  pub(crate) fn alloc_local(&mut self, ty: ValType) -> u32 {
+    let idx = self.wasm_param_count + self.extra_locals.len() as u32;
+    self.extra_locals.push(ty);
+    idx
+  }
+
+  fn bind_local_typed(&mut self, local: PerceusLocal, ty: ValType, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
+    let idx = self.alloc_local(ty);
+    self.local_scopes.entry(local.clone()).or_default().push(idx);
+    self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.native_local_scopes.entry(local).or_default().push(None);
+    idx
+  }
+
+  fn bind_native_local(&mut self, local: PerceusLocal, kind: NativeNumericKind, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
+    let idx = self.alloc_local(kind.val_type());
+    self.local_scopes.entry(local.clone()).or_default().push(idx);
+    self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.native_local_scopes.entry(local).or_default().push(Some((idx, kind)));
+    idx
+  }
+
+  fn unbind_local(&mut self, local: &PerceusLocal) {
+    if let Some(stack) = self.local_scopes.get_mut(local) {
+      stack.pop();
+    }
+    if let Some(stack) = self.local_eff_types.get_mut(local) {
+      stack.pop();
+    }
+    if let Some(stack) = self.native_local_scopes.get_mut(local) {
+      stack.pop();
+    }
+  }
+
+  fn lookup_native_local(&self, local: &PerceusLocal) -> Option<(u32, NativeNumericKind)> {
+    self
+      .native_local_scopes
+      .get(local)
+      .and_then(|stack| stack.last().copied())
+      .flatten()
+  }
+
+  fn init_recur_native_params(&mut self, params: &[PerceusParam]) {
+    for (i, param) in params.iter().enumerate() {
+      let eff = unwrap_schema_alias(param.ty.as_ref()).unwrap_or_else(|| param.ty.clone());
+      let Some(kind) = NativeNumericKind::from_type(eff.as_ref()) else {
+        continue;
+      };
+      let native_idx = self.alloc_local(kind.val_type());
+      self.emit(Instruction::LocalGet(self.param_base + (i as u32)));
+      self.emit_f64_to_native(kind);
+      self.emit(Instruction::LocalSet(native_idx));
+      self.recur_native_params[i] = Some((native_idx, kind));
+      if let Some(stack) = self.native_local_scopes.get_mut(&param.local())
+        && let Some(slot) = stack.last_mut()
+      {
+        *slot = Some((native_idx, kind));
+      }
+    }
+  }
+
+  pub(crate) fn effective_type(&mut self, expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
+    let eff = resolve_effective_expr_type(expr, &mut self.local_eff_types);
+    unwrap_schema_alias(eff.as_ref()).unwrap_or(eff)
+  }
+
+  fn local_wasm_type(&self, wasm_idx: u32) -> ValType {
+    if wasm_idx < self.param_base {
+      ValType::I32
+    } else if wasm_idx < self.wasm_param_count {
+      self.param_types[(wasm_idx - self.param_base) as usize]
+    } else {
+      self.extra_locals[(wasm_idx - self.wasm_param_count) as usize]
+    }
+  }
+
+  fn lookup_local(&self, local: &PerceusLocal) -> Result<u32, PerceusCodegenError> {
+    self
+      .local_scopes
+      .get(local)
+      .and_then(|stack| stack.last().copied())
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unbound local `{}` (idx {})", local.sym, local.idx)))
+  }
+
+  pub(crate) fn emit(&mut self, instr: Instruction<'static>) {
+    let mapped = match instr {
+      Instruction::Call(idx) if idx < RUNTIME_FN_COUNT => Instruction::Call(idx + self.import_offset),
+      other => other,
+    };
+    self.instrs.push(mapped);
+  }
+
+  pub(crate) fn emit_raw(&mut self, instr: Instruction<'static>) {
+    self.instrs.push(instr);
+  }
+
+  fn emit_sequence(&mut self, exprs: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    if exprs.is_empty() {
+      self.emit(Instruction::I32Const(0));
+      return Ok(());
+    }
+    let last = exprs.len() - 1;
+    for expr in &exprs[..last] {
+      let expr_eff = self.effective_type(expr);
+      let is_heap =
+        effective_ownership(expr.ownership, expr_eff.as_ref()).is_heap_managed() && wasm_val_type(expr_eff.as_ref()) == ValType::I32;
+      self.emit_expr(expr)?;
+      if is_heap {
+        self.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        self.emit(Instruction::Drop);
+      }
+    }
+    self.emit_expr(&exprs[last])
+  }
+
+  pub(crate) fn resolve_struct_layout(
+    &self,
+    struct_def: Option<&Arc<CalcitStructDef>>,
+    ty: &CalcitTypeAnnotation,
+    overrides: Option<StructFieldOverrides<'_>>,
+  ) -> Result<&'a StructLayout, PerceusCodegenError> {
+    self
+      .registry
+      .lookup_struct_spec(struct_def, ty, overrides)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot resolve nominal struct layout for type {ty:?}")))
+  }
+
+  pub(crate) fn resolve_enum_layout(
+    &self,
+    enum_def: Option<&Arc<CalcitEnumDef>>,
+    ty: &CalcitTypeAnnotation,
+    variant_override: Option<EnumVariantOverride<'_>>,
+  ) -> Result<&'a EnumLayout, PerceusCodegenError> {
+    self
+      .registry
+      .lookup_enum_spec(enum_def, ty, variant_override)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot resolve nominal enum layout for type {ty:?}")))
+  }
+
+  fn finish(self) -> Function {
+    let mut locals_rle: Vec<(u32, ValType)> = Vec::new();
+    for ty in self.extra_locals {
+      if let Some((count, last_ty)) = locals_rle.last_mut()
+        && *last_ty == ty
+      {
+        *count += 1;
+      } else {
+        locals_rle.push((1, ty));
+      }
+    }
+    let mut func = Function::new(locals_rle);
+    for instr in self.instrs {
+      func.instruction(&instr);
+    }
+    func.instruction(&Instruction::End);
+    func
+  }
+}
+
+fn compile_perceus_fn(
+  owner: &str,
+  perceus_fn: &PerceusFn,
+  env: &CompileEnv<'_>,
+  type_sec: &mut TypeSection,
+  sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+) -> Result<Function, PerceusCodegenError> {
+  let mut cg = FnCodegen::new(owner, perceus_fn, false, env, type_sec, sig_cache);
+  let has_recur = perceus_fn.body.iter().any(expr_contains_recur);
+  if has_recur {
+    cg.init_recur_native_params(&perceus_fn.params);
+    let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
+    cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+    cg.block_depth += 1;
+    cg.recur_loop_depth = Some(cg.block_depth);
+    cg.emit_sequence(&perceus_fn.body)?;
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  } else {
+    cg.emit_sequence(&perceus_fn.body)?;
+  }
+  Ok(cg.finish())
+}
+
+fn compile_lambda_fn(
+  entry: &LambdaEntry,
+  env: &CompileEnv<'_>,
+  type_sec: &mut TypeSection,
+  sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+) -> Result<Function, PerceusCodegenError> {
+  let mut cg = FnCodegen::new(&entry.owner, &entry.func, true, env, type_sec, sig_cache);
+  let c_layout = &env.registry.closures[entry.closure_layout_idx];
+  let mut cap_slots: Vec<(usize, u32, ValType, RcOwnershipClass)> = Vec::with_capacity(entry.captures.len());
+  for (i, (cap_param, cap_val_ty, cap_eff_ty)) in entry.captures.iter().enumerate() {
+    let cap_own = c_layout.captures[i].1;
+    let wasm_idx = cg.bind_local_typed(cap_param.local(), *cap_val_ty, cap_eff_ty.clone());
+    cap_slots.push((i, wasm_idx, *cap_val_ty, cap_own));
+  }
+
+  let ret_ty = wasm_val_type(entry.ret_eff_ty.as_ref());
+  let has_recur = entry.func.body.iter().any(expr_contains_recur);
+  let shared_env_local = cg.alloc_local(ValType::I32);
+  if has_recur {
+    cg.init_recur_native_params(&entry.func.params);
+    cg.emit(Instruction::LocalGet(0));
+    cg.emit(Instruction::LocalSet(shared_env_local));
+    cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+    cg.block_depth += 1;
+    cg.recur_loop_depth = Some(cg.block_depth);
+    for &(i, wasm_idx, cap_val_ty, cap_own) in &cap_slots {
+      cg.emit(Instruction::LocalGet(0));
+      cg.emit_load_slot(ClosureLayout::capture_offset(i), cap_val_ty);
+      cg.emit(Instruction::LocalSet(wasm_idx));
+      if cap_own.is_heap_managed() {
+        cg.emit(Instruction::LocalGet(wasm_idx));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+      }
+    }
+    cg.emit_sequence(&entry.func.body)?;
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  } else {
+    for &(i, wasm_idx, cap_val_ty, _) in &cap_slots {
+      cg.emit(Instruction::LocalGet(0));
+      cg.emit_load_slot(ClosureLayout::capture_offset(i), cap_val_ty);
+      cg.emit(Instruction::LocalSet(wasm_idx));
+    }
+    // When `env_ptr != 0 && env_ptr.rc == 1`, transfer capture ownership directly into
+    // WASM locals and `$free(env_ptr)` in the prologue so captured values keep `rc == 1`.
+    cg.emit(Instruction::LocalGet(0));
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::LocalGet(0));
+      cg.emit(Instruction::I32Load(mem_i32(0)));
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::I32Eq);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      {
+        cg.emit(Instruction::LocalGet(0));
+        cg.emit(Instruction::Call(FN_FREE));
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(shared_env_local));
+      }
+      cg.emit(Instruction::Else);
+      {
+        for &(_, wasm_idx, _, cap_own) in &cap_slots {
+          if cap_own.is_heap_managed() {
+            cg.emit(Instruction::LocalGet(wasm_idx));
+            cg.emit(Instruction::Call(FN_RC_DUP));
+          }
+        }
+        cg.emit(Instruction::LocalGet(0));
+        cg.emit(Instruction::LocalSet(shared_env_local));
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+
+    cg.emit_sequence(&entry.func.body)?;
+  }
+
+  let ret_tmp = cg.alloc_local(ret_ty);
+  cg.emit(Instruction::LocalSet(ret_tmp));
+  cg.emit(Instruction::LocalGet(shared_env_local));
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  cg.emit(Instruction::LocalGet(shared_env_local));
+  cg.emit(Instruction::Call(FN_RC_DROP));
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+  cg.emit(Instruction::LocalGet(ret_tmp));
+  Ok(cg.finish())
+}
+
+fn expr_contains_recur(expr: &PerceusExpr) -> bool {
+  match &expr.kind {
+    PerceusExprKind::Recur(_) => true,
+    PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
+      expr_contains_recur(body)
+    }
+    PerceusExprKind::Let { init, body, .. } => expr_contains_recur(init) || body.iter().any(expr_contains_recur),
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_contains_recur(cond) || expr_contains_recur(then_branch) || expr_contains_recur(else_branch),
+    PerceusExprKind::Do(items) => items.iter().any(expr_contains_recur),
+    PerceusExprKind::Match { scrutinee, arms, .. } => {
+      expr_contains_recur(scrutinee) || arms.iter().any(|arm| expr_contains_recur(&arm.body))
+    }
+    PerceusExprKind::ResetRef { target, value } => expr_contains_recur(target) || expr_contains_recur(value),
+    _ => false,
+  }
+}
+
+fn expr_kind_name(kind: &PerceusExprKind) -> &'static str {
+  match kind {
+    PerceusExprKind::Dup { .. } => "Dup",
+    PerceusExprKind::Drop { .. } => "Drop",
+    PerceusExprKind::DropReuse { .. } => "DropReuse",
+    PerceusExprKind::ReuseAlloc { .. } => "ReuseAlloc",
+    PerceusExprKind::Literal(_) => "Literal",
+    PerceusExprKind::Local { .. } => "Local",
+    PerceusExprKind::GlobalRef { .. } => "GlobalRef",
+    PerceusExprKind::Let { .. } => "Let",
+    PerceusExprKind::If { .. } => "If",
+    PerceusExprKind::Recur(_) => "Recur",
+    PerceusExprKind::CallDirect { .. } => "CallDirect",
+    PerceusExprKind::CallProc { .. } => "CallProc",
+    PerceusExprKind::CallDynamic { .. } => "CallDynamic",
+    PerceusExprKind::CallMethod { .. } => "CallMethod",
+    PerceusExprKind::TraitCall { .. } => "TraitCall",
+    PerceusExprKind::StructConstruct { .. } => "StructConstruct",
+    PerceusExprKind::StructFieldGet { .. } => "StructFieldGet",
+    PerceusExprKind::StructFieldUpdate { .. } => "StructFieldUpdate",
+    PerceusExprKind::EnumConstruct { .. } => "EnumConstruct",
+    PerceusExprKind::Match { .. } => "Match",
+    PerceusExprKind::ListLiteral { .. } => "ListLiteral",
+    PerceusExprKind::MapLiteral { .. } => "MapLiteral",
+    PerceusExprKind::SetLiteral { .. } => "SetLiteral",
+    PerceusExprKind::TypeValue(_) => "TypeValue",
+    PerceusExprKind::DynBox { .. } => "DynBox",
+    PerceusExprKind::AnyBox { .. } => "AnyBox",
+    PerceusExprKind::AnyDowncast { .. } => "AnyDowncast",
+    PerceusExprKind::Lambda { .. } => "Lambda",
+    PerceusExprKind::ResetRef { .. } => "ResetRef",
+    PerceusExprKind::Do(_) => "Do",
+    PerceusExprKind::Opaque(_) => "Opaque",
+  }
+}
