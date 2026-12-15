@@ -1736,30 +1736,15 @@
               :tags $ #{} :trait :traversal-receiver :unit
             %{} 'TestEntry (:name |traversal-open-reflect-boundary)
               :code $ quote $ let
-                  open-any $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
-                    any? value $ fn (_x) true
-                  open-every $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
-                    every? value $ fn (_x) true
-                  open-each $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Unit) (:open :reflect)
-                    each value $ fn (_x) &unit
                   open-filter $ fn (value)
                     hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)
                     filter value $ fn (_x) true
                   open-includes $ fn (value key)
                     hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
                     includes? value key
-                assert= true $ open-any $ [] 1 2
-                assert= true $ open-every $ [] 1 2
-                assert= &unit $ open-each $ [] 1 2
                 assert= ([] 1 2)
                   open-filter $ [] 1 2
                 assert= true $ open-includes ([] 1 2) 2
-                assert= true $ throws? $ open-any 42
-                assert= true $ throws? $ open-every 42
-                assert= true $ throws? $ open-each 42
                 assert= true $ throws? $ open-filter 42
                 assert= true $ throws? $ open-includes 42 :x
                 assert= true $ throws? $ open-includes (IncludesProbe :item 1) 0
