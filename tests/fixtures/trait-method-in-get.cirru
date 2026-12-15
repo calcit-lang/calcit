@@ -18,18 +18,19 @@
             -> $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |proven-method-inside-get)
             :code $ quote $ do
-              assert= (:: :some |b.txt)
+              assert= (Some |b.txt)
                 find-item
                   {} $ |a |b.txt
-                  :: :item |a
-              assert= (:: :none)
-                find-item
-                  {} $ |a |b.txt
-                  :: :item |z
+                  app.model/%item :item |a
+              assert= None $ find-item
+                {} $ |a |b.txt
+                app.model/%item :item |z
             :tags $ #{} :trait-method-in-get :unit
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            println $ find-item ({} $ |a |b.txt) (:: :item |a)
+            println $ find-item
+              {} $ |a |b.txt
+              app.model/%item :item |a
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
       :ns $ %{} 'NsEntry (:doc |)

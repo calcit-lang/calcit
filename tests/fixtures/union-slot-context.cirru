@@ -24,7 +24,7 @@
           :schema $ quote UnionDef
         'deliver $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn deliver (callback)
-            callback $ :: :states true
+            callback $ Local :states true
           :examples $ []
           :schema $ quote $ Fn
             Fn *op $ -> Unit

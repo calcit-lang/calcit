@@ -417,35 +417,3 @@ export let _$n_list_$o_foldl_shortcut = function foldl_shortcut(xs: CalcitValue,
   }
   throw new Error("Unknown data for foldl-shortcut");
 };
-
-export let foldr_shortcut = function (xs: CalcitValue, acc: CalcitValue, v0: CalcitValue, f: CalcitFn): CalcitValue {
-  if (arguments.length !== 4) {
-    throw new Error("foldr-shortcut takes 4 arguments");
-  }
-
-  if (f == null) {
-    throw new Error("Expected function for folding");
-  }
-  if (xs instanceof CalcitList || xs instanceof CalcitSliceList) {
-    var state = acc;
-    // iterate from right
-    for (let idx = xs.len() - 1; idx >= 0; idx--) {
-      let item = xs.get(idx);
-      let pair = f(state, item);
-      if (pair instanceof CalcitEnumValue) {
-        if (typeof pair.tag === "boolean") {
-          if (pair.tag) {
-            return pair.get(1);
-          } else {
-            state = pair.get(1);
-          }
-        }
-      } else {
-        throw new Error("Expected return value in `:: bool acc` structure");
-      }
-    }
-    return v0;
-  }
-
-  throw new Error("Unknown data for foldr-shortcut, expected only list");
-};

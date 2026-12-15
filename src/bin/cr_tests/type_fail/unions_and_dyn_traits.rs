@@ -6,16 +6,16 @@ fn union_slot_enum_literal_requires_a_unique_variant() {
   run_with_large_stack(|| {
     injection::inject_platform_apis();
     let _strict = StrictTypesReset::enabled();
-    for (remote, payload, expected_ok) in [
-      ("(:remote String)", "true", true),
-      ("(:states (List String) Bool)", "true", false),
-      ("(:remote String)", "|wrong", false),
-      ("(:remote String)", "true false", false),
-      ("(:remote String)", "(source)", false),
+    for (constructor, remote, payload, expected_ok) in [
+      ("Local", "(:remote String)", "true", true),
+      ("::", "(:remote String)", "true", false),
+      ("Local", "(:remote String)", "|wrong", false),
+      ("Local", "(:remote String)", "true false", false),
+      ("Local", "(:remote String)", "(source)", false),
     ] {
       builtins::effects::init_effects_states();
       let code = format!(
-        "def slot $ deftype-slot :op\n\ndefenum Local $ :states (List String) Bool\n\ndefenum Remote {remote}\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndef Handler $ fn (d!) &unit\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ :: :states ([] |a) {payload}\n    , &unit"
+        "def slot $ deftype-slot :op\n\ndefenum Local $ :states (List String) Bool\n\ndefenum Remote {remote}\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndef Handler $ fn (d!) &unit\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ {constructor} :states ([] |a) {payload}\n    , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
       let schema = cirru_parser::parse("Fn\n  Fn *op $ -> Unit\n  -> Unit").unwrap().remove(0);
@@ -43,10 +43,16 @@ fn union_argument_literal_checks_payload_for_named_functions() {
     injection::inject_platform_apis();
     let _strict = StrictTypesReset::enabled();
     let _no_audit = ProofAuditReset::disabled();
-    for (payload, expected_ok) in [("true", true), ("|wrong", false), ("true false", false), ("(source)", false)] {
+    for (constructor, payload, expected_ok) in [
+      ("Local", "true", true),
+      ("::", "true", false),
+      ("Local", "|wrong", false),
+      ("Local", "true false", false),
+      ("Local", "(source)", false),
+    ] {
       builtins::effects::init_effects_states();
       let code = format!(
-        "defenum Local (:states Bool)\n\ndefenum Remote (:other String)\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndefn accept (value) &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  accept $ :: :states {payload}\n  , &unit"
+        "defenum Local (:states Bool)\n\ndefenum Remote (:other String)\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndefn accept (value) &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  accept $ {constructor} :states {payload}\n  , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
       let schema = cirru_parser::parse("Fn Ui (-> Unit)").unwrap().remove(0);

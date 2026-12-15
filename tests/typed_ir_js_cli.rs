@@ -1650,11 +1650,11 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
           :code $ quote $ defn main! ()
             hint-fn $ Fn (-> Unit) (:features :io) (:open :decode)
             let
-                nom $ if false (:: :some 42) (Some 42)
-                anon $ if true (:: :some 42) (Some 42)
-                eq-ok $ &= nom anon
-                s $ #{} anon nom
-                m $ &{} anon |hit
+                nom $ Option :some 42
+                other $ Some 42
+                eq-ok $ &= nom other
+                s $ #{} other nom
+                m $ &{} other |hit
                 hit $ match (&map:get m nom)
                   (:some v) v
                   (:none) |miss

@@ -4495,6 +4495,7 @@ fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::RangeInclus
     "&get-in" => ("$nativeGetIn", EXACT_2),
     "contains-in?" => ("$containsIn", EXACT_2),
     "fold-while" => ("$foldWhile", EXACT_3),
+    "foldr-shortcut" => ("$foldrShortcut", 4..=4),
     "foldl-compare" => ("$foldlCompare", EXACT_3),
     "&list:sort-by" => ("$listSortBy", EXACT_2),
     "&list:find-last" => ("$listFindLast", EXACT_2),
@@ -4851,7 +4852,6 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
       }
     }
     ("&list:foldl-shortcut", [xs, init, def, f]) => format!("$listFoldlShortcut({xs}, {init}, {def}, {f})"),
-    ("foldr-shortcut", [xs, init, def, f]) => format!("$listFoldrShortcut({xs}, {init}, {def}, {f})"),
     ("::" | "&::", [tag, rest @ ..]) => {
       if rest.is_empty() {
         format!("$anonEnum({tag})")
@@ -5171,13 +5171,6 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
         return "undefined".to_owned();
       }
       format!("$listFoldlShortcut({}, {}, {}, {})", emitted[0], emitted[1], emitted[2], emitted[3])
-    }
-    FoldrShortcut => {
-      if emitted.len() != 4 {
-        ctx.push_error(format!("proc `{proc}` expects 4 arguments, got {}", emitted.len()));
-        return "undefined".to_owned();
-      }
-      format!("$listFoldrShortcut({}, {}, {}, {})", emitted[0], emitted[1], emitted[2], emitted[3])
     }
     NativeListToSet => check_unary(proc, &emitted, ctx, |xs| format!("$listToSet({xs})")),
     NativeListRange | Range => format!("$range({})", emitted.join(", ")),
@@ -7954,21 +7947,6 @@ function $listFoldlShortcut(xs, init, defaultVal, f) {
   return defaultVal;
 }
 
-function $listFoldrShortcut(xs, init, defaultVal, f) {
-  let state = init;
-  for (let i = xs.length - 1; i >= 0; i--) {
-    const res = f(state, xs[i]);
-    if (Array.isArray(res) && res.length >= 2) {
-      if (res[0]) return res[1];
-      state = res[1];
-    } else if ($isEnum(res)) {
-      if (res.tag === "true" || res.tag === true) return res.fields[0];
-      state = res.fields[0];
-    }
-  }
-  return defaultVal;
-}
-
 function $setMap(xs, f) {
   let out = new Set();
   for (const item of xs) {
@@ -8635,6 +8613,19 @@ function $foldWhile(xs, init, f) {
     }
   }
   return acc;
+}
+function $foldrShortcut(xs, init, defaultVal, f) {
+  let acc = init;
+  for (let i = xs.length - 1; i >= 0; i--) {
+    const step = f(acc, xs[i]);
+    if ($isEnum(step)) {
+      if (step.tag === "break") return step.fields[0];
+      acc = step.fields[0];
+    } else {
+      acc = step;
+    }
+  }
+  return defaultVal;
 }
 function $foldlCompare(xs, init, f) {
   let prev = init;

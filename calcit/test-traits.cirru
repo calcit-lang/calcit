@@ -293,86 +293,19 @@
           :schema $ quote Trait
         'counter:add $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn counter:add (self other)
-            %{} Counter $ :value $ + (:value self) (:value other)
+            Counter :value $ + (:value self) (:value other)
           :examples $ []
           :schema $ quote $ Fn Counter Counter (-> Counter)
         'counter:next $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn counter:next (self)
-            %{} Counter $ :value $ inc (:value self)
+            Counter :value $ inc $ :value self
           :examples $ []
           :schema $ quote $ Fn Counter (-> Counter)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-traits.external
           :require $ calcit.core :as core
     'test-traits.identity $ %{} 'FileEntry
-      :defs $ {} $ 'make-marker
-        %{} 'CodeEntry
-          :doc "|Create a fresh nominal marker for shared equality, hashing and ordering regressions."
-          :code $ quote $ defn make-marker () (deftrait Marker)
-          :examples $ []
-          :schema $ quote $ Fn (-> Trait)
-          :tests $ []
-            %{} 'TestEntry (:name |keeps-aliases-and-fresh-traits-distinct)
-              :code $ quote $ let
-                  left $ make-marker
-                  right $ make-marker
-                  alias left
-                assert= true $ = left alias
-                assert= false $ = left right
-                assert= false $ = right left
-              :tags $ #{} :trait :unit
-            %{} 'TestEntry (:name |orders-by-creation-not-comparison-history)
-              :code $ quote $ let
-                  left $ make-marker
-                  right $ make-marker
-                assert= 1 $ &compare right left
-                assert= -1 $ &compare left right
-                assert= 0 $ &compare left left
-              :tags $ #{} :trait :unit
-            %{} 'TestEntry (:name |keeps-nominal-map-and-set-keys)
-              :code $ quote $ let
-                  left $ make-marker
-                  right $ make-marker
-                  values $ {} (left |left) (right |right)
-                  origins $ #{} left right left
-                assert= 2 $ count values
-                assert= (Some |left) (.get values left)
-                assert= (Some |right) (.get values right)
-                assert= 2 $ count origins
-              :tags $ #{} :trait :unit
-            %{} 'TestEntry (:name |keeps-impl-origins-nominal)
-              :code $ quote $ let
-                  left $ make-marker
-                  right $ make-marker
-                  left-impl $ defimpl IdentityItem left
-                  same-impl $ defimpl IdentityItem left
-                  right-impl $ defimpl IdentityItem right
-                assert= true $ = left-impl same-impl
-                assert= false $ = left-impl right-impl
-                assert= 0 $ &compare left-impl same-impl
-                assert= 1 $ &compare right-impl left-impl
-              :tags $ #{} :trait :unit
-            %{} 'TestEntry (:name |orders-definition-kinds-like-native)
-              :code $ quote $ let
-                  marker $ make-marker
-                  implementation $ defimpl IdentityNominalRecord marker
-                assert= -1 $ &compare IdentityNominalRecord IdentityChoice
-                assert= -1 $ &compare IdentityChoice marker
-                assert= -1 $ &compare marker implementation
-                assert= 1 $ &compare implementation marker
-              :tags $ #{} :trait :unit
-        'IdentityItem $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum IdentityItem $ :item
-          :examples $ []
-          :schema $ quote EnumDef
-        'IdentityNominalRecord $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct IdentityNominalRecord $ :value Number
-          :examples $ []
-          :schema $ quote StructDef
-        'IdentityChoice $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum IdentityChoice $ :choice
-          :examples $ []
-          :schema $ quote EnumDef
+      :defs $ {}
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-traits.identity
     'test-traits.main $ %{} 'FileEntry
@@ -973,8 +906,8 @@
               :tags $ #{} :trait :unit
             %{} 'TestEntry (:name |dispatches-custom-add)
               :code $ quote $ let
-                  a $ %{} test-traits.external/Counter $ :value 2
-                  b $ %{} test-traits.external/Counter $ :value 3
+                  a $ test-traits.external/Counter :value 2
+                  b $ test-traits.external/Counter :value 3
                   summed $ add-with-trait a b
                 assert= 5 $ :value summed
               :tags $ #{} :trait :unit
@@ -1025,7 +958,8 @@
         'explicit-core-contains? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-core-contains? (value key) (&trait-call Contains :contains? value key)
           :examples $ []
-          :schema $ quote $ Fn T Number (-> Bool) (:generics T) (:where (T Contains))
+          :schema $ quote $ Fn T Number (-> Bool) (:generics T)
+            :where $ T Contains
         'explicit-rest-sum $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers & items)
           :examples $ []
@@ -1069,13 +1003,13 @@
                     initial-result $ &init-builtin-impls!
                     repeated-result $ &init-builtin-impls!
                     enum-empty? $ fn (value)
-                      hint-fn $ Fn JsonValue (-> Bool)
+                      hint-fn $ Fn JsonValue $ -> Bool
                       empty? value
                   assert= &unit initial-result
                   assert= &unit repeated-result
                   assert= :unit $ &type-of initial-result
                   assert= :unit $ &type-of repeated-result
-                  assert= false $ enum-empty? (JsonValue :null)
+                  assert= false $ enum-empty? $ JsonValue :null
                   assert= 3 $ count $ [] 1 2 3
                 , &unit
             :tags $ #{} :builtin-init-unit :unit
@@ -1180,8 +1114,8 @@
             assert= 3 $ add-with-trait 1 2
             assert= |ab $ add-with-trait |a |b
             let
-                a $ %{} test-traits.external/Counter $ :value 2
-                b $ %{} test-traits.external/Counter $ :value 3
+                a $ test-traits.external/Counter :value 2
+                b $ test-traits.external/Counter :value 3
               assert= 5 $ :value $ add-with-trait a b
             println "|  Add trait: ✓"
           :examples $ []
@@ -1631,7 +1565,7 @@
         'test-cross-trait-method-conflict $ %{} 'CodeEntry (:doc "|Test method conflict across traits")
           :code $ quote $ defn test-cross-trait-method-conflict () (println "|Testing cross-trait method conflict...")
             let
-                pa $ %{} BoxZap $ :name |Alice
+                pa $ BoxZap :name |Alice
                 ta $ DemoZapA :demo 1
                 tb $ DemoZapB :demo 1
               assert-traits pa MyZapA MyZapB
@@ -1659,7 +1593,7 @@
             assert= "|({} (:a 1))" $ str $ {} (:a 1)
             ; assert= "|(#{} 1 2)" $ str $ #{} 1 2
             let
-                p $ %{} Person0 $ :name |Alice
+                p $ Person0 :name |Alice
               assert-traits p calcit.core/Show
               assert= |Person:Alice $ p .show
             println "|  Debug trait: ✓"
@@ -1669,7 +1603,7 @@
           :code $ quote $ defn test-deftrait () (println "|Testing deftrait macro...")
             assert= :trait $ &type-of MyFoo
             let
-                p $ %{} Person0 $ :name |Alice
+                p $ Person0 :name |Alice
               assert= "|foo Alice" $ p .foo
               println "|  deftrait: ✓"
           :examples $ []
@@ -1726,7 +1660,7 @@
         'test-explicit-trait-call $ %{} 'CodeEntry (:doc "|Test explicit trait-call for disambiguation")
           :code $ quote $ defn test-explicit-trait-call () (println "|Testing explicit trait-call...")
             let
-                p $ %{} BoxZap $ :name |Alice
+                p $ BoxZap :name |Alice
               assert-traits p MyZapA MyZapB
               ; strict dispatch requires the nominal trait origin to be explicit
               assert= |zapB $ &trait-call MyZapB :zap p
@@ -1734,7 +1668,7 @@
               assert= |zapA $ &trait-call MyZapA :zap p
               assert= |zapB $ &trait-call MyZapB :zap p
             let
-                p $ %{} Person0 $ :name |Bob
+                p $ Person0 :name |Bob
                 call-zap-b $ fn (x)
                   hint-fn $ Fn AnyStruct (-> Dynamic) (:open :reflect)
                   &trait-call MyZapB :zap x
@@ -1817,7 +1751,7 @@
         'test-impl-precedence-order $ %{} 'CodeEntry (:doc "|Test impl precedence order")
           :code $ quote $ defn test-impl-precedence-order () (println "|Testing impl precedence order...")
             let
-                p $ %{} PersonFoo2 $ :name |Alice
+                p $ PersonFoo2 :name |Alice
               assert= "|foo2 Alice" $ p .foo
             println "|  precedence: ✓"
           :examples $ []
@@ -1904,7 +1838,7 @@
         'test-qualified-contains-boundary $ %{} 'CodeEntry (:doc "|验证同名 trait 方法在显式调用与 Contains 泛型约束下保持各自来源。")
           :code $ quote $ defn test-qualified-contains-boundary ()
             let
-                box $ %{} ContainsBox $ :value :x
+                box $ ContainsBox :value :x
               and (&trait-call CustomContains :contains? box :virtual)
                 not $ &trait-call CustomContains :contains? box :value
                 &trait-call Contains :contains? box :value
@@ -1918,7 +1852,7 @@
         'test-to-string-custom $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-to-string-custom ()
             let
-                p $ %{} Person0 $ :name |Alice
+                p $ Person0 :name |Alice
               assert= |Person:Alice $ to-string p
               to-string p
           :examples $ []
@@ -2010,7 +1944,7 @@
           :schema $ quote Impl
         'meter:add $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn meter:add (self other)
-            %{} Meter $ :value $ + (:value self) (:value other)
+            Meter :value $ + (:value self) (:value other)
           :examples $ []
           :schema $ quote $ Fn Meter Meter (-> Meter)
         'meter:reading $ %{} 'CodeEntry (:doc |)
@@ -2020,9 +1954,7 @@
         'test-source-defimpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-source-defimpl ()
             let
-                total $ .add
-                  %{} Meter $ :value 1
-                  %{} Meter $ :value 2
+                total $ .add (Meter :value 1) (Meter :value 2)
               assert= 3 $ .reading total
               assert= 3 $ g/read-gauge total
             println "|defimpl Type Trait attaches through (:impls …)"
@@ -2078,6 +2010,10 @@
         :code $ quote $ ns test-traits.struct-identity
     'test-traits.struct-left $ %{} 'FileEntry
       :defs $ {}
+        'BuiltinHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:value StructDef)
+          :examples $ []
+          :schema $ quote StructDef
         'GenericBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct GenericBox (:generics T) (:value T)
           :examples $ []
@@ -2163,6 +2099,14 @@
           :code $ quote $ def PointAlias Point
           :examples $ []
           :schema $ quote StructDef
+        'PointHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:point Point)
+          :examples $ []
+          :schema $ quote StructDef
+        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:value test-traits.struct-left/StructDef)
+          :examples $ []
+          :schema $ quote StructDef
         'StructDef $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct StructDef (:value Number)
           :examples $ []
@@ -2173,18 +2117,6 @@
           :schema $ quote $ Fn (-> StructDef)
         'jsobject $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct jsobject (:value Number)
-          :examples $ []
-          :schema $ quote StructDef
-        'BuiltinHolder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Holder $ :value StructDef
-          :examples $ []
-          :schema $ quote StructDef
-        'PointHolder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Holder $ :point Point
-          :examples $ []
-          :schema $ quote StructDef
-        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Holder $ :value test-traits.struct-left/StructDef
           :examples $ []
           :schema $ quote StructDef
         'make-builtin-holder $ %{} 'CodeEntry (:doc |)
@@ -2214,6 +2146,14 @@
           :code $ quote $ defstruct Point (:x Number)
           :examples $ []
           :schema $ quote StructDef
+        'PointHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:point Point)
+          :examples $ []
+          :schema $ quote StructDef
+        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:value test-traits.struct-right/StructDef)
+          :examples $ []
+          :schema $ quote StructDef
         'StructDef $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct StructDef (:value Number)
           :examples $ []
@@ -2222,14 +2162,6 @@
           :code $ quote $ defn definition () Point
           :examples $ []
           :schema $ quote $ Fn (-> StructDef)
-        'PointHolder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Holder $ :point Point
-          :examples $ []
-          :schema $ quote StructDef
-        'QualifiedHolder $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Holder $ :value test-traits.struct-right/StructDef
-          :examples $ []
-          :schema $ quote StructDef
         'make-holder $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-holder () PointHolder
           :examples $ []

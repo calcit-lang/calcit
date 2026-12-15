@@ -119,7 +119,7 @@ fn struct_callback_unbound_slot_reports_the_binding_and_field_location() {
         builtins::effects::init_effects_states();
         let mut snapshot = snapshot::Snapshot::default();
         let mut file = snapshot::create_file_from_snippet(
-          "def slot $ deftype-slot :op\n\ndef Handler $ fn (d!) &unit\n\ndefenum Op $ :inc\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ :: :inc\n    , &unit",
+          "def slot $ deftype-slot :op\n\ndef Handler $ fn (d!) &unit\n\ndefenum Op $ :inc\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ Op :inc\n    , &unit",
         )
         .expect("callback fixture should parse");
         // A named callback alias gets its contract from CodeEntry metadata,
@@ -955,15 +955,17 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
       .filter(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
-    // Both the written `%{} Point` and `%{} _` report `E_LEGACY_DYNAMIC_STYLE`,
-    // while the direct constructor (which lowers through `%{}`) and a `let`-bound prototype are not noted.
-    assert_eq!(notes.len(), 2, "{advisories:?}");
+    // All three written `%{}` forms (`%{} Point`, dynamic `%{} L`, and `%{} _`)
+    // report `E_LEGACY_DYNAMIC_STYLE`, while the direct constructor `Point :x 1 :y 2`
+    // (which lowers internally through `%{}`) is not noted.
+    assert_eq!(notes.len(), 3, "{advisories:?}");
     assert!(
       notes
         .iter()
         .any(|note| note.contains("`Point :x … :y …`") && note.contains("named-struct-constructor-v1")),
       "{notes:?}"
     );
+    assert!(notes.iter().any(|note| note.contains("dynamic `%{}`")), "{notes:?}");
     assert!(notes.iter().any(|note| note.contains("`%{} _`")), "{notes:?}");
     assert!(
       warnings
@@ -977,6 +979,29 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
       blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE")),
       "known-struct `%{{}}` must block strict checks: {blocking:?}"
     );
+  });
+}
+
+#[test]
+fn bare_enum_and_loose_struct_are_banned_in_user_code() {
+  run_with_large_stack(|| {
+    for (label, snippet, expected_fragment) in [
+      ("bare-enum", "defn main! ()\n  :: :ok 1", "bare `::`"),
+      ("loose-struct", "defn main! ()\n  ?{} :x 1", "`?{}`"),
+      (
+        "dynamic-percent-struct",
+        "defstruct Box (:x Number)\ndefn main! ()\n  let ((proto Box))\n    %{} proto (:x 1)",
+        "dynamic `%{}`",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let err = run_check_only(&entries).expect_err(&format!("{label} must be rejected in user code"));
+      assert!(err.contains("E_LEGACY_DYNAMIC_STYLE"), "{label}: {err}");
+      assert!(
+        err.contains(expected_fragment) || err.contains("E_LEGACY_DYNAMIC_STYLE"),
+        "{label}: {err}"
+      );
+    }
   });
 }
 

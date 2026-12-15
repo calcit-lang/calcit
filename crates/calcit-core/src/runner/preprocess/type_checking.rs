@@ -491,11 +491,9 @@ fn specialize_proc_callback_expected_types_inner(
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
   match proc {
-    CalcitProc::Foldl
-    | CalcitProc::NativeMapFoldKv
-    | CalcitProc::NativeListFoldl
-    | CalcitProc::FoldrShortcut
-    | CalcitProc::NativeListFoldlShortcut => specialize_collection_fold_expected_types(args, scope_types, expected_types),
+    CalcitProc::Foldl | CalcitProc::NativeMapFoldKv | CalcitProc::NativeListFoldl | CalcitProc::NativeListFoldlShortcut => {
+      specialize_collection_fold_expected_types(args, scope_types, expected_types)
+    }
     CalcitProc::Sort | CalcitProc::NativeListSort => specialize_collection_sort_expected_types(args, scope_types, expected_types),
     _ => None,
   }
@@ -1502,13 +1500,11 @@ pub(crate) fn check_proc_arg_types(
   }
 
   let expected_types = match proc {
-    CalcitProc::Foldl
-    | CalcitProc::NativeListFoldl
-    | CalcitProc::NativeMapFoldKv
-    | CalcitProc::FoldrShortcut
-    | CalcitProc::NativeListFoldlShortcut => specialize_collection_fold_expected_types(args, scope_types, &signature.arg_types)
-      .map(|specialized| carry_callback_slot_features(&signature.arg_types, specialized))
-      .unwrap_or_else(|| signature.arg_types.clone()),
+    CalcitProc::Foldl | CalcitProc::NativeListFoldl | CalcitProc::NativeMapFoldKv | CalcitProc::NativeListFoldlShortcut => {
+      specialize_collection_fold_expected_types(args, scope_types, &signature.arg_types)
+        .map(|specialized| carry_callback_slot_features(&signature.arg_types, specialized))
+        .unwrap_or_else(|| signature.arg_types.clone())
+    }
     CalcitProc::NativeStructWithAt => {
       let mut expected = vec![signature.arg_types[0].clone()];
       let triple = [

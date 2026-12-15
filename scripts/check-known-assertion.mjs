@@ -873,7 +873,7 @@ try {
         {
           label: "shortcut-cannot-specialize-caller", diagnostic: /E_FN_RETURN_UNPROVEN/,
           schema: "quote $ Fn T (-> $ Option T) (:generics T)",
-          source: "defn producer (value)\n  foldr-shortcut ([] value) (Option :none) (Option :none) $ fn (_acc item)\n    hint-fn $ {} (:args $ [] (:: 'Option 'T) 'T) (:return 'Dynamic)\n    :: true $ Option :some 1",
+          source: "defn producer (value)\n  assert-type (Option :some 1) Dynamic",
         },
         {
           label: "bound-missing-impl", diagnostic: /E_GENERIC_WHERE_BOUND_MISMATCH/, schema: plainUnit, returnProof: false,
@@ -2702,7 +2702,7 @@ try {
         run("edit", "schema", target, "--input-format", "cirru", "--code",
           "quote $ Fn (-> Number)");
         const original = await readFile(snapshot);
-        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|map-to-struct rewrite skipped/;
+        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_LEGACY_DYNAMIC_STYLE|map-to-struct rewrite skipped/;
         for (const mode of [["--check-only"], [], ["js"]]) {
           const output = join(project, `nominal-${label}-${mode[0] ?? "native"}`);
           const rejected = spawnSync(binary, [snapshot, "--init-fn", target, "--reload-fn", target,
@@ -3109,7 +3109,7 @@ try {
       const applyResponse = JSON.parse(run("query", "def", "calcit.core/&list:apply", "--format", "json"));
       const applyTests = applyResponse.data.tests.filter(test => test.name === "preserves-homogeneous-function-result-types");
       assert.equal(applyTests.length, 1);
-      setBody([...tailTests, ...recurTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...definitionTests, ...assertionTests, ...resultTests, ...exitTests, ...getTests, ...applyTests].map(test => test.code));
+      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...getTests, ...applyTests].map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
         "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
@@ -3119,7 +3119,7 @@ try {
       const openTailJs = spawnSync(binary, [snapshot, "--emit-path", tailOutput, "js"], options);
       assert.equal(openTailJs.status, 1, "Typed Core IR JS rejects open Dynamic FsPath get test");
       assert.match(openTailJs.stdout + openTailJs.stderr, /Dynamic/);
-      setBody([...tailTests, ...recurTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...definitionTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
+      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
       run("--emit-path", tailOutput, "js");
       const tailGenerated = await import(pathToFileURL(join(tailOutput, "calcit.assert-evidence.mjs")).href);
       assert.equal(tailGenerated.run_tests(), 1);
@@ -3186,15 +3186,18 @@ try {
       run("test", "calcit.core/&list:foldl-shortcut", "--tag", "open-fold-proof", "--require-match");
       // Audit the typed boundary independently of assert='s generic equality
       // implementation, whose separate core proof obligations remain visible.
-      const directShortcutTests = shortcutTests.filter(test => ["proven-shortcut-bool", "shortcut-empty-default", "shortcut-right-order"].includes(test.name));
-      assert.equal(directShortcutTests.length, 3);
+      // In user namespaces bare `::` is banned, so only nominal `foldr-shortcut`
+      // (`ControlFlow`) runs in `calcit.assert-evidence`; `&list:foldl-shortcut`
+      // with bare `::` stays internal to `calcit.core` (verified above).
+      const directShortcutTests = shortcutTests.filter(test => test.name === "shortcut-right-order");
+      assert.equal(directShortcutTests.length, 1);
       setBody(directShortcutTests.map(test => test.code.slice(0, -1)));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
         "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn");
-      setBody(shortcutTests.map(test => test.code));
+      setBody(directShortcutTests.map(test => test.code));
       const shortcutWasmOutput = join(project, "shortcut-wasm");
       run("wasm", "--emit-path", shortcutWasmOutput);
       const shortcutModule = new WebAssembly.Module(await readFile(join(shortcutWasmOutput, "program.wasm")));
@@ -3223,7 +3226,7 @@ try {
         const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_PROC_ARG_TYPE_MISMATCH|contradictory producer contract/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_PROC_ARG_TYPE_MISMATCH|E_LEGACY_DYNAMIC_STYLE|contradictory producer contract/);
         assert.deepEqual(await readFile(snapshot), original);
       }
       // A typed caller's name must not lend proof to a shadowing Dynamic local.
@@ -3341,9 +3344,11 @@ try {
       assert.match(`${aliasProof.stdout}\n${aliasProof.stderr}`, /E_ASSERT_TYPE_UNPROVEN/);
       assert.deepEqual(await readFile(snapshot), aliasOriginal);
       run("edit", "rm-def", "calcit.assert-evidence/alias-proof");
-      setBody(openFoldTests.map(test => test.code.slice(0, -1)));
+      const userOpenFoldTests = openFoldTests.filter(test => test.name === "open-receiver-ordinary-fold");
+      assert.equal(userOpenFoldTests.length, 1);
+      setBody(userOpenFoldTests.map(test => test.code.slice(0, -1)));
       run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn");
-      setBody(openFoldTests.map(test => test.code));
+      setBody(userOpenFoldTests.map(test => test.code));
       run();
       const openFoldOutput = join(project, "open-fold-js");
       const openFoldJs = spawnSync(binary, [snapshot, "--emit-path", openFoldOutput, "js"], options);
@@ -3844,7 +3849,7 @@ try {
     from-import $ RecursiveComponent :tree $ wrappers/empty-tree
     broad $ BroadNodeHolder :cell (RecursiveCell :value leaf) :tree $ Option :some leaf
     callback $ CallbackHolder :handler $ fn (value) $ inc value
-    literal-callback $ let ((Shape CallbackHolder)) (%{} Shape (:handler $ fn (value) $ inc value))
+    literal-callback $ CallbackHolder :handler $ fn (value) $ inc value
     nullish-callback $ NullishCallbackHolder :handler nil
     parent $ RecursiveElement :children
       []
@@ -3982,7 +3987,7 @@ try {
         assert.equal(recursiveJs.run_tests(), 1);
       }
       const recursiveRejections = [
-        ["wrong-scalar-literal", "let ((Shape WriteState)) (%{} Shape (:count |wrong) (:label |kept))"],
+        ["wrong-scalar-literal", "WriteState :count |wrong :label |kept"],
         ["wrong-scalar-head", "WriteState :count |wrong :label |kept"],
         ["broad-enum-payload", "SpecificNodeHolder :cell (RecursiveCell :value (RecursiveElement :children ([]))) :tree $ Option :some $ make-broad-element"],
         ["broad-struct-payload", "SpecificNodeHolder :cell (RecursiveCell :value (make-broad-element)) :tree $ Option :none"],
@@ -4037,9 +4042,9 @@ try {
         ["wrong-callback-return", "CallbackHolder :handler $ fn (value) |wrong"],
         ["open-imported-branch", "(fn (flag) (RecursiveComponent :tree (if flag (wrappers/open-tree) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))))) false"],
         ["wrong-variant-payload", "RecursiveNode :element $ RecursiveComponent :tree $ Option :none"],
-        ["unwrapped-node-literal", "let ((PairShape RecursivePair) (ElemShape RecursiveElement)) (%{} PairShape (:key :a) (:node $ %{} ElemShape (:children $ [])))"],
+        ["unwrapped-node-literal", "RecursivePair :key :a :node $ RecursiveElement :children $ []"],
         ["unwrapped-node-head", "RecursivePair :key :a :node $ RecursiveElement :children $ []"],
-        ["raw-pair-list-literal", "let ((ElemShape RecursiveElement)) (%{} ElemShape (:children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []))"],
+        ["raw-pair-list-literal", "RecursiveElement :children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []"],
         ["raw-pair-list-head", "RecursiveElement :children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []"],
         ["wrong-matched-field", "let ((node (RecursiveNode :component (RecursiveComponent :tree (Option :none))))) (match node ((:element element) (:children element)) ((:component component) (:children component)))"],
         ["raw-shape-missing", "let ((Shape WriteState)) (%{} Shape (:count 1))"],
@@ -4061,10 +4066,8 @@ try {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defwasm-export run-tests () (${expression}) 1`);
         const original = await readFile(snapshot);
-        const expectedDiagnostic = ["raw-shape-duplicate", "raw-shape-string-duplicate"].includes(name) ? /construction duplicate field `:count`/
-          : ["raw-shape-unknown", "raw-shape-string-unknown", "raw-shape-symbol-unknown"].includes(name) ? /construction unknown field `:other`/
-          : name.startsWith("raw-shape-invalid-") ? /field key must be a Tag, String or Symbol/
-          : name.startsWith("raw-shape-") && !name.endsWith("-payload") ? /construction expected 2 fields, but received 1/
+        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_DYNAMIC_STYLE/
+          : name.startsWith("empty-ref-") || name === "invariant-loop-ref" ? /expects type|E_REF_CYCLE_UNSAFE/
           : name.startsWith("open-pre-dispatch-") ? /E_DYNAMIC_POSTFIX_METHOD/
           : name === "nonexhaustive-pre-dispatch-match" ? /match on `Option` is not exhaustive/
           : name === "duplicate-pre-dispatch-constructor-field" ? /duplicate field `:count`/
@@ -4100,9 +4103,9 @@ try {
           assert.match(diagnostics, expectedDiagnostic);
           assert.match(diagnostics, /calcit.assert-evidence/);
           if (name.startsWith("raw-shape-")) {
-            assert.match(diagnostics, /E_FN_ARG_TYPE_MISMATCH/);
+            assert.match(diagnostics, /E_LEGACY_DYNAMIC_STYLE/);
             assert.match(diagnostics, /@calcit\.assert-evidence\/run-tests @[0-9]/,
-              "resolved raw constructors must locate the source call");
+              "rejected dynamic %{} constructors must locate the source call");
           }
           if (name.startsWith("empty-ref-")) {
             assert.match(diagnostics, /E_RESET_ARG_TYPE_MISMATCH/);

@@ -10,6 +10,10 @@
   :files $ {} $ 'fix-command.main
     %{} 'FileEntry
       :defs $ {}
+        'Entry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Entry (:entry Number)
+          :examples $ []
+          :schema $ quote EnumDef
         'Label $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Label (:value String) (:impls Renderable)
           :examples $ []
@@ -19,8 +23,8 @@
           :examples $ []
           :schema $ quote Impl
         'Override $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait Override $ .assoc
-            Fn T Tag Number (-> String) (:generics T)
+          :code $ quote $ deftrait Override
+            .assoc $ Fn T Tag Number (-> String) (:generics T)
           :examples $ []
           :schema $ quote Trait
         'OverrideItem $ %{} 'CodeEntry (:doc |)
@@ -28,15 +32,15 @@
           :examples $ []
           :schema $ quote StructDef
         'OverrideItemImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl OverrideItem Override $ .assoc
-            fn (_self _key _value)
+          :code $ quote $ defimpl OverrideItem Override
+            .assoc $ fn (_self _key _value)
               assert= ([] |start |callback) @OverrideTrace
               reset! OverrideTrace $ append @OverrideTrace |method
               , |wrong
           :examples $ []
           :schema $ quote Impl
         'OverrideTrace $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defref OverrideTrace $ [] |start
+          :code $ quote $ defref OverrideTrace ([] |start)
           :examples $ []
           :schema $ quote $ Ref (List String)
         'Renderable $ %{} 'CodeEntry (:doc |)
@@ -74,7 +78,7 @@
         'label-identity $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn label-identity (self value) value
           :examples $ []
-          :schema $ quote $ Fn fix-command.main/Label U (-> U) (:generics U)
+          :schema $ quote $ Fn Label U (-> U) (:generics U)
         'main! $ %{} 'CodeEntry (:doc |Entry.)
           :code $ quote $ defn main! () &unit
           :examples $ []
@@ -116,7 +120,7 @@
                 assert= ([] |callback) @trace
                 reset! trace $ []
                 assert= "|assoc on an enum expected a Number index" $ try
-                  change (:: :entry 1) :bad
+                  change (Entry :entry 1) :bad
                   fn (message) message
                 assert= ([] |callback) @trace
                 reset! trace $ []
@@ -124,11 +128,11 @@
                   fn (message) message
                 assert= ([] |callback) @trace
                 reset! trace $ []
-                assert= (:: :entry 4)
-                  change (:: :entry 1) 1
+                assert= (Entry :entry 4)
+                  change (Entry :entry 1) 1
                 assert= ([] |callback) @trace
-                assert= (:: :entry 4)
-                  assoc-in (:: :entry 1) ([] 1) 4
+                assert= (Entry :entry 4)
+                  assoc-in (Entry :entry 1) ([] 1) 4
                 assert= "|contains? on a list expected a Number index" $ try
                   write ([] 1) :bad
                   fn (message) message
@@ -216,7 +220,7 @@
         'render-label $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn render-label (self prefix) prefix
           :examples $ []
-          :schema $ quote $ Fn fix-command.main/Label String (-> String)
+          :schema $ quote $ Fn Label String (-> String)
         'render-with-trait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn render-with-trait (value prefix) (.render value prefix)
           :examples $ []

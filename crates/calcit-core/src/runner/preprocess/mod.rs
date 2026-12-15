@@ -2145,7 +2145,7 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
     )),
     "%::" => Some((
       "0.48.0",
-      "use a closed nominal `defenum` direct constructor (`Enum :variant`, or `calcit fix --rule named-enum-constructor-v1`) or `::` for anonymous enums",
+      "use a closed nominal `defenum` direct constructor (`Enum :variant`, or `calcit fix --rule named-enum-constructor-v1`)",
     )),
     "&methods-of" | "&inspect-methods" => Some((
       "0.62.0",

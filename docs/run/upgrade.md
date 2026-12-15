@@ -26,6 +26,15 @@ related:
 
 ## 待发布（0.64.0）
 
+- **`foldr-shortcut` 回调契约收敛为具名 `ControlFlow<U>`**（不再接受 `:: Bool acc` 匿名枚举，标准库待迁移 Dynamic 位置清零）：
+  - `calcit.core/foldr-shortcut` 改为纯 Calcit 泛型定义，签名收敛为 `Fn (List T) U U (Fn U T (-> (ControlFlow U)) (:features :pass)) (-> U)`；`docs/core-dynamic-classification.md` 待迁移位置由此降至 **0**。
+  - **迁移方式**：将 reducer 中的 `(:: true value)` 改为 `(ControlFlow :break value)`，将 `(:: false next)` 改为 `(ControlFlow :continue next)`；耗尽列表时仍返回第三个参数 `default-value`。
+- **用户代码禁止裸 `::`、动态 `%{}` 与 `?{}` 构造**（预处理直接报 `E_LEGACY_DYNAMIC_STYLE`）：
+  - 在内置 `calcit.core` / `calcit.internal` 之外的用户命名空间中，禁止直接调用裸 `::`（匿名枚举构造）、非具名/动态原型 `%{}`（如 `%{} proto (:x 1)` 或 `%{} _`）以及 `?{}` 匿名结构体构造；Snapshot 存储格式中的 `%{} 'CodeEntry` 等 EDN 记录字面量不受影响。
+  - **迁移方式**：
+    - 裸 `::` 构造改用顶层 `defenum` 直接构造器（如 `Result :ok value`、`Some x`、`MyEnum :tag payload`）；
+    - 已知 `defstruct` 上的 `%{} Struct (:field value)` 可运行 `calcit fix --rule named-struct-constructor-v1 --apply` 或改写为 `Struct :field value`；
+    - 动态原型 `%{} proto (...)`、`%{} _` 与 `?{}` 改用顶层 `defstruct` 直接构造器或 `Map`。
 - **收紧遗留 `try` 语法与迁移提示（`W_DEPRECATED_TRY` / `E_STATIC_CORE_BOUNDARY` / `E_WASM_UNSUPPORTED_TRY`）**：
   - `--static-core` 与 WASM/WASI 目标（`calcit wasm` / `calcit wasi`）继续在编译期直接拒绝 `try`，并在诊断中明确指引迁移至 `Result<T, E>` + `let?` / `match`（业务可恢复错误）与 `:expect-trap`（trap 测试）。
   - 默认模式（非 `calcit.core`、`calcit.test` 及 definition `:tests` 表达式）中遇到 `try` 时新增非阻断迁移提示 `W_DEPRECATED_TRY`，提示按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。

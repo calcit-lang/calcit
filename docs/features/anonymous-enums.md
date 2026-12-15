@@ -43,9 +43,9 @@ let
 | 临时表示“有值/无值”或“成功/失败”的 `:: :some x` / `:: :err msg` | 直接使用标准库 `Option<T>`（`Some x` / `None`）或 `Result<T, E>`（`Result :ok x` / `Result :err e`） |
 | 确需跨任意枚举做底层反射的内部边界 | 在函数签名声明 `(:open :reflect)` 并配合 `Dynamic` |
 
-## 2. 仍保留的能力：参数位置的自动名义化
+## 2. 0.64.0 变更：用户代码禁止裸 `::` 构造
 
-`:: :variant ...` 仅保留给两类场景：一是 `calcit.core` 内部实现，二是当目标函数参数静态声明为具名 `defenum`（或唯一含该变体的 `defunion`）时，调用处的 `:: :variant ...` 会在编译期自动改写并按目标 `defenum` 校验载荷类型与数量：
+自 `0.64.0` 起，用户命名空间中所有裸 `::` 构造（包括传给具名 `defenum` 参数的位置）统一在预处理阶段报 `E_LEGACY_DYNAMIC_STYLE` 错误，请直接使用具名枚举的直接构造器：
 
 ```cirru
 defenum Shape (:circle Number) (:rect Number Number)
@@ -57,7 +57,7 @@ let
         (:circle r)
           &* 3.14 $ &* r r
         (:rect w h) (&* w h)
-  assert= 50 $ calc-area $ :: :rect 5 10
+  assert= 50 $ calc-area $ Shape :rect 5 10
 ```
 
 ## 3. 历史 Tuple 命名迁移对照
@@ -73,5 +73,5 @@ let
 
 ## 限制
 
-- 旧 `%:: _` 构造与非顶层局部 `defenum` 分别报 `E_LEGACY_DYNAMIC_STYLE` 与 `E_LOCAL_NOMINAL_FORBIDDEN`。
-- 匿名 `::` 构造在缺少静态具名 `defenum` 期望类型且未声明 `(:open ...)` 边界时，会被默认证明审计以 `E_DYNAMIC_BOUNDARY_REQUIRED` 拒绝。
+- 用户代码中的裸 `::`、动态 `%{}` 与 `?{}` 统一报 `E_LEGACY_DYNAMIC_STYLE`，非顶层局部 `defenum` 报 `E_LOCAL_NOMINAL_FORBIDDEN`。
+- 低层 `::` 仅保留给内置 `calcit.core` / `calcit.internal` 实现，不对用户代码开放。
