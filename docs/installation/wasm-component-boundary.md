@@ -138,7 +138,7 @@ Struct 参数按字段 flat shape 展开，多结果返回使用 Canonical ABI r
 - **构造与方法导入**：使用 `defwasm-import` 按 WIT Canonical 名称引入构造器与方法（如 `|[constructor]bucket`、`|[method]bucket.get`、`|[method]bucket.set`）。
 - **借用与所有权转移（`borrow<T>` vs `own<T>`）**：
   - `defwasm-import` 与 `defwasm-export` 中的资源参数默认按 `borrow<T>` 传递，调用方保留所有权；
-  - 需要按 `own<T>` 转移所有权的参数，在 `:ffi` 的 `:wasm` 元数据中通过 `:own-params` 声明零基参数下标（例如 `:ffi $ {} (:wasm $ {} (:own-params $ [] 0))`；下标越界或指向非资源参数时编译期报 `E_WASM_RESOURCE_OWN_PARAM`）；
+  - 需要按 `own<T>` 转移所有权的参数，在 `:ffi` 的 `:wasm` 元数据中通过 `:own-params` 声明零基参数下标（例如 `:ffi $ {} (:wasm $ {} (:own-params $ [] 0))`；下标越界、指向非资源参数，或对 `[method]` 导入将作为接收者的 0 号参数标为 `own` 时，编译期均报 `E_WASM_RESOURCE_OWN_PARAM`——WIT resource 方法的接收者始终按 `borrow<T>` 借用 `self`）；
   - 函数返回值中的资源（直接返回或包装在 `Option<T>` / `Result<T, E>` 中）统一按 `own<T>` 转移给调用方。
 - **确定性释放与运行期安全**：Perceus RC 在拥有型句柄引用计数归零时自动调用 `[resource-drop]<resource>` 释放资源；将已移动（moved）句柄再次使用，或试图把 `borrow<T>` 句柄转交给要求 `own<T>` 的消费者，均会在运行期确定性触发 trap，不产生悬垂句柄或重复释放。
 

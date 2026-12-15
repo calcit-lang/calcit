@@ -672,7 +672,7 @@ Some value
 Result :err message
 ```
 
-Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、动态 `%{}` 与 `?{}`（报 `E_LEGACY_DYNAMIC_STYLE`），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
+Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_DYNAMIC_STYLE`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
 
 ## 封闭 JSON 值（JsonValue）
 
