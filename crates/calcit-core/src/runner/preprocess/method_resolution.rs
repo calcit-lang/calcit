@@ -2308,7 +2308,12 @@ pub(super) fn refined_impl_method_schema(
     .arg_types
     .first()
     .is_some_and(|actual_receiver| !matches!(actual_receiver.as_ref(), CalcitTypeAnnotation::TypeVar(_)));
-  let refines = entry_weight < declared_weight || (entry_weight == declared_weight && specializes_receiver);
+  let entry_introduces_unspecialized_return_var = declared
+    .as_function()
+    .is_some_and(|capability| !capability.return_type.contains_type_var())
+    && implementation.return_type.contains_type_var();
+  let refines = !entry_introduces_unspecialized_return_var
+    && (entry_weight < declared_weight || (entry_weight == declared_weight && specializes_receiver));
   if !refines || !entry.is_compatible_with(declared) {
     return trait_schema;
   }
@@ -2532,6 +2537,53 @@ pub(super) fn static_method_contract_with_impls(
       trait_def
         .method_index(bare_name)
         .and_then(|index| trait_def.method_types.get(index).cloned())
+        .map(|schema| {
+          if selected.impl_value.associated_types.is_empty() {
+            return schema;
+          }
+          let with_assoc = crate::builtins::structs::substitute_self_assoc_types(&schema, &selected.impl_value.associated_types);
+          let bind_generics = |generics: &[Arc<str>], args: &[Arc<CalcitTypeAnnotation>]| {
+            let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+            for (g, arg) in generics.iter().zip(args.iter()) {
+              bindings.insert(g.clone(), arg.clone());
+              let stripped = g.trim_start_matches('\'');
+              if stripped != g.as_ref() {
+                bindings.insert(Arc::from(stripped), arg.clone());
+              } else {
+                bindings.insert(Arc::from(format!("'{stripped}")), arg.clone());
+              }
+            }
+            with_assoc.substitute_type_vars(&bindings)
+          };
+          // If the receiver is a parameterized generic struct/enum (e.g. `Box<Number>`),
+          // instantiate the impl's generic parameters inside the substituted associated types.
+          match receiver {
+            CalcitTypeAnnotation::Struct(struct_def, args)
+              if !struct_def.generics.is_empty() && struct_def.generics.len() == args.len() =>
+            {
+              bind_generics(&struct_def.generics, args)
+            }
+            CalcitTypeAnnotation::Enum(enum_def, args)
+              if !enum_def.generics().is_empty() && enum_def.generics().len() == args.len() =>
+            {
+              bind_generics(enum_def.generics(), args)
+            }
+            CalcitTypeAnnotation::TypeRef(_, args) if !args.is_empty() => {
+              if let Some(struct_def) = receiver.resolve_to_struct()
+                && struct_def.generics.len() == args.len()
+              {
+                return bind_generics(&struct_def.generics, args);
+              }
+              if let Some(enum_def) = receiver.resolve_to_enum()
+                && enum_def.generics().len() == args.len()
+              {
+                return bind_generics(enum_def.generics(), args);
+              }
+              with_assoc
+            }
+            _ => with_assoc,
+          }
+        })
     });
     let (entry_schema, definition) = match entry {
       Calcit::Import(import) => (

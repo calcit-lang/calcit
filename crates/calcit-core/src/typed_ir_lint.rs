@@ -497,6 +497,7 @@ fn parse_deftrait_from_calcit(
     defaults: Arc::new(defaults),
     method_types: Arc::new(method_types),
     member_kinds: Arc::new(member_kinds),
+    associated_types: Arc::new(vec![]),
     requires: Arc::new(vec![]),
   }))
 }
@@ -1145,6 +1146,9 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::JsObject => hash_str_pair(19, ns, "jsobj"),
         CalcitTypeAnnotation::TypeVar(v) => hash_str_pair(20, ns, v.as_ref()),
         CalcitTypeAnnotation::TypeSlot(s) => hash_str_pair(21, ns, s.as_ref()),
+        CalcitTypeAnnotation::AssocType(base, assoc) => {
+          mix_pair(digest_inner(base, ns, memo), hash_str_pair(44, ns, assoc.ref_str()), 44)
+        }
         CalcitTypeAnnotation::Method => hash_str_pair(22, ns, "method"),
         CalcitTypeAnnotation::Macro(m) => hash_str_pair(23, ns, &format!("{m:?}")),
         CalcitTypeAnnotation::List(e) => mix_pair(hash_str_pair(24, ns, "list"), digest_inner(e, ns, memo), 24),
@@ -1363,6 +1367,18 @@ impl<'a> CoreLintEnv<'a> {
           pre.to_owned()
         } else {
           format!("tv:{}", canonical_type_var_name(v))
+        }
+      }
+      CalcitTypeAnnotation::AssocType(base, assoc) => {
+        let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+        if projected.as_ref() != unfolded.as_ref() {
+          self.structural_type_identity_key_inner(&projected, current_ns, active_aliases, unfold_depth + 1, budget)
+        } else {
+          format!(
+            "assoc<{}::{}>",
+            self.structural_type_identity_key_inner(base, current_ns, active_aliases, unfold_depth, budget),
+            assoc.ref_str()
+          )
         }
       }
       CalcitTypeAnnotation::List(inner) => format!(
@@ -2003,6 +2019,26 @@ impl<'a> CoreLintEnv<'a> {
     }
     if actual == expected {
       return true;
+    }
+    if let (CalcitTypeAnnotation::AssocType(ab, aa), CalcitTypeAnnotation::AssocType(eb, ea)) = (actual, expected) {
+      let a_proj = CalcitTypeAnnotation::project_associated_type(ab.clone(), aa.clone());
+      let e_proj = CalcitTypeAnnotation::project_associated_type(eb.clone(), ea.clone());
+      if a_proj.as_ref() != actual || e_proj.as_ref() != expected {
+        return self.is_subtype_with_assumptions(&a_proj, &e_proj, current_ns, assumed_unions);
+      }
+      return aa == ea && self.is_subtype_with_assumptions(ab, eb, current_ns, assumed_unions);
+    }
+    if let CalcitTypeAnnotation::AssocType(ab, aa) = actual {
+      let projected = CalcitTypeAnnotation::project_associated_type(ab.clone(), aa.clone());
+      if projected.as_ref() != actual {
+        return self.is_subtype_with_assumptions(&projected, expected, current_ns, assumed_unions);
+      }
+    }
+    if let CalcitTypeAnnotation::AssocType(eb, ea) = expected {
+      let projected = CalcitTypeAnnotation::project_associated_type(eb.clone(), ea.clone());
+      if projected.as_ref() != expected {
+        return self.is_subtype_with_assumptions(actual, &projected, current_ns, assumed_unions);
+      }
     }
     if contains_dynamic_shallow(actual) || contains_dynamic_shallow(expected) {
       return false;
@@ -11786,6 +11822,7 @@ mod tests {
       runtime_id: None,
       definition_ref: Some(Arc::from("test.lint/BinaryEq")),
       name: EdnTag::from("BinaryEq"),
+      associated_types: Arc::new(vec![]),
       methods: Arc::new(vec![EdnTag::from("same")]),
       defaults: Arc::new(vec![None]),
       method_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {

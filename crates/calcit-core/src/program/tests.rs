@@ -185,6 +185,7 @@ fn runtime_value_provenance_resolves_only_source_backed_definitions() {
     origin: None,
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   }));
   assert_eq!(
     find_source_def_for_runtime_value("tests.runtime-provenance", &tagged_impl).as_deref(),
@@ -199,6 +200,7 @@ fn runtime_value_provenance_resolves_only_source_backed_definitions() {
     origin: Some(origin.clone()),
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   }));
   write_runtime_ready("tests.runtime-provenance", "z-owner", Calcit::Trait(origin)).expect("seed trait owner");
   assert_eq!(

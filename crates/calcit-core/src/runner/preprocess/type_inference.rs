@@ -3701,15 +3701,110 @@ pub(crate) fn check_impl_attachment_coherence(args: &CalcitList, scope_types: &S
   None
 }
 
+fn extract_impl_associated_types(form: &Calcit) -> Option<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>> {
+  let Calcit::List(bindings_list) = form else {
+    return None;
+  };
+  let start = usize::from(bindings_list.first().is_some_and(is_list_constructor));
+  let mut out = Vec::new();
+  for binding in bindings_list.iter().skip(start) {
+    let Calcit::List(pair) = binding else { return None };
+    let offset = usize::from(pair.first().is_some_and(is_list_constructor));
+    let (Some(raw_name), Some(raw_type)) = (pair.get(offset), pair.get(offset + 1)) else {
+      return None;
+    };
+    let assoc_name = extract_impl_field_name(raw_name)?;
+    let normalized_type = normalize_static_metadata_form(raw_type);
+    let assoc_ty = crate::builtins::structs::parse_impl_associated_type_form(&normalized_type, &[]);
+    out.push((assoc_name, assoc_ty));
+  }
+  Some(out)
+}
+
+/// Static declaration check for `&impl::new origin entries...`: verify that
+/// associated type bindings match those declared on the origin trait.
+pub(crate) fn check_impl_associated_types_declaration(args: &CalcitList, scope_types: &ScopeTypes) -> Option<(&'static str, String)> {
+  let (_, origin) = resolve_impl_origin(args.first()?, scope_types)?;
+  let trait_def = origin?;
+  let mut associated_types = Vec::new();
+  for item in args.iter().skip(1) {
+    let Some((field, value)) = extract_impl_pair(item) else {
+      continue;
+    };
+    let Some(field_name) = extract_impl_field_name(field) else {
+      continue;
+    };
+    if field_name.ref_str() == "&associated-types"
+      && let Some(parsed) = extract_impl_associated_types(value)
+    {
+      associated_types.extend(parsed);
+    }
+  }
+  match crate::builtins::structs::validate_trait_impl_associated_types(&trait_def, &associated_types) {
+    Ok(()) => None,
+    Err(err) => {
+      let code = match err.code() {
+        Some("E_TRAIT_ASSOC_TYPE_MISSING") => "E_TRAIT_ASSOC_TYPE_MISSING",
+        _ => "E_TRAIT_ASSOC_TYPE_UNKNOWN",
+      };
+      Some((code, err.msg))
+    }
+  }
+}
+
+/// Static declaration check for `&trait::new`: verify every `Self::Assoc` projection
+/// in method signatures refers to an associated type declared on the trait or a parent.
+pub(crate) fn check_trait_associated_types_declaration(
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+  def_name: &str,
+) -> Option<String> {
+  let arg_trait_name = match args.first() {
+    Some(Calcit::Tag(tag)) => Some(tag.ref_str()),
+    Some(Calcit::Symbol { sym, .. } | Calcit::Str(sym)) => Some(sym.as_ref()),
+    _ => None,
+  };
+  let mut trait_def = match lookup_source_backed_trait_def(file_ns, def_name)
+    .filter(|source_child| arg_trait_name.is_none_or(|name| source_child.name.ref_str() == name))
+  {
+    Some(source_child) => source_child.with_definition_ref(file_ns, def_name),
+    None => {
+      let mut list_items = vec![Calcit::Proc(CalcitProc::NativeTraitNew)];
+      list_items.extend(args.iter().cloned());
+      infer_trait_value(&CalcitList::from(list_items.as_slice()), scope_types)?
+    }
+  };
+  if let Some(Calcit::List(parents)) = args.get(2) {
+    let resolved: Vec<Arc<CalcitTrait>> = parents
+      .iter()
+      .filter(|item| !is_list_constructor(item))
+      .filter_map(|item| resolve_trait_parent_for_preprocess(item, scope_types))
+      .collect();
+    if !resolved.is_empty() {
+      trait_def.requires = Arc::new(resolved);
+    }
+  }
+  builtins::meta::validate_trait_self_assoc_projections(&trait_def)
+    .err()
+    .map(|err| err.msg)
+}
+
 /// Synthesize the concrete metadata type produced by `&impl::new` without
 /// executing method bodies. This lets local impl bindings participate in
 /// subsequent `impl-traits` inference just like top-level `defimpl` values.
 fn infer_impl_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<CalcitImpl> {
   let (name, origin) = resolve_impl_origin(xs.get(1)?, scope_types)?;
   let mut entries = Vec::with_capacity(xs.len().saturating_sub(2));
+  let mut associated_types = Vec::new();
   for item in xs.iter().skip(2) {
     let (field, method) = extract_impl_pair(item)?;
-    entries.push((extract_impl_field_name(field)?, method.to_owned()));
+    let field_name = extract_impl_field_name(field)?;
+    if field_name.ref_str() == "&associated-types" {
+      associated_types.extend(extract_impl_associated_types(method)?);
+      continue;
+    }
+    entries.push((field_name, method.to_owned()));
   }
   entries.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
   if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -3722,6 +3817,7 @@ fn infer_impl_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<CalcitI
     origin,
     fields: Arc::new(fields),
     values: Arc::new(values),
+    associated_types: Arc::new(associated_types),
   })
 }
 
@@ -7547,6 +7643,7 @@ mod tests {
       origin: None,
       fields: Arc::new(vec![EdnTag::from("show")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     });
     let struct_def = Arc::new(CalcitStructDef::from_fields(
       cirru_edn::EdnTag::from("Bird"),
@@ -7588,6 +7685,7 @@ mod tests {
       origin: None,
       fields: Arc::new(vec![EdnTag::from("format")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     });
     let mut declared_struct = CalcitStructDef::from_fields(EdnTag::from("Date0"), vec![EdnTag::from("date")]);
     declared_struct.field_types = Arc::new(vec![calcit::DYNAMIC_TYPE.clone()]);
@@ -7642,6 +7740,7 @@ mod tests {
       origin: None,
       fields: Arc::new(vec![EdnTag::from("other")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     })];
     let incompatible = Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(incompatible_struct),
@@ -7801,6 +7900,7 @@ mod tests {
       origin: Some(parent_trait),
       fields: Arc::new(vec![EdnTag::from("label")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     });
     let widget_def = Arc::new(CalcitStructDef::from_fields(EdnTag::from("Widget0"), vec![EdnTag::from("n")]));
     let decorated_def = Calcit::from(CalcitList::from(&[

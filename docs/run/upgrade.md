@@ -26,7 +26,11 @@ related:
 
 ## 0.64.0-alpha.1
 
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.64.0-alpha.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.63.0`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），新增离线内嵌版本化文档与 WASM Component 受控 WIT `resource` 句柄支持，补充动态深路径门面与用户侧变长参数的弃用提示，同时加固 `:global-state` 策略、修复 Native `TypedProgram` 编解码回调回退并完成内嵌文档与标准库快照元数据对齐。
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.64.0-alpha.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.63.0`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），新增 Trait 关联类型（`(:types ...)` / `Self::Item` / `T::Item`）、离线内嵌版本化文档与 WASM Component 受控 WIT `resource` 句柄支持，补充动态深路径门面与用户侧变长参数的弃用提示，同时加固 `:global-state` 策略、修复 Native `TypedProgram` 编解码回调回退并完成内嵌文档与标准库快照元数据对齐。
+
+### 新增语言能力
+
+- **Trait 关联类型（Phase 1）**：`deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_TRAIT_ASSOC_TYPE_MISSING`，未声明或非法投影报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。详见 [Traits 文档](../features/traits.md)。
 
 ### 破坏性变更与迁移
 

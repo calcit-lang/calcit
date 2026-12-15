@@ -220,8 +220,15 @@ fn is_uppercase_name(name: &str) -> bool {
     && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '?' | '!'))
 }
 
+fn is_assoc_type_name(name: &str) -> bool {
+  let Some((base, assoc)) = name.split_once("::") else {
+    return false;
+  };
+  !assoc.contains("::") && (is_uppercase_name(base) || is_qualified_name(base)) && is_uppercase_name(assoc)
+}
+
 fn is_type_name(name: &str) -> bool {
-  is_uppercase_name(name) || is_qualified_name(name)
+  is_uppercase_name(name) || is_qualified_name(name) || is_assoc_type_name(name)
 }
 
 fn quoted(name: &str) -> Cirru {

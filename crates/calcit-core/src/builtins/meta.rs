@@ -901,7 +901,11 @@ pub(crate) fn with_implicit_self_generic(form: &Calcit) -> Calcit {
   fn mentions_self(form: &Calcit) -> bool {
     match form {
       Calcit::List(list) => list.iter().any(mentions_self),
-      other => is_self_symbol(other),
+      Calcit::Symbol { sym, .. } => {
+        let stripped = sym.trim_start_matches('\'');
+        stripped == "Self" || stripped.starts_with("Self::")
+      }
+      _ => false,
     }
   }
   fn is_quote_head(head: &Calcit) -> bool {
@@ -1150,6 +1154,7 @@ pub(crate) fn qualify_trait_member_type_form(form: &Calcit, fallback_ns: &str) -
   fn qualify_name(name: &str, info: &CalcitSymbolInfo, fallback_ns: &str) -> Option<String> {
     if name.is_empty()
       || name.contains('/')
+      || name.contains("::")
       || name.starts_with('*')
       || !name.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic())
       || CalcitTypeAnnotation::is_builtin_type_symbol_name(name)
@@ -1272,8 +1277,8 @@ pub(crate) fn parse_trait_method_signature(name: &str, type_form: &Calcit) -> Re
 }
 
 pub fn trait_new(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  if xs.len() != 2 && xs.len() != 3 {
-    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&trait::new expected 2 or 3 arguments, but received:", xs);
+  if !(2..=4).contains(&xs.len()) {
+    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&trait::new expected 2 to 4 arguments, but received:", xs);
   }
   let name = match &xs[0] {
     Calcit::Symbol { sym, .. } => cirru_edn::EdnTag::new(sym.as_ref()),
@@ -1336,15 +1341,73 @@ pub fn trait_new(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     }
   };
 
-  let trait_def = CalcitTrait::new_runtime(name, methods, method_types);
-  let Some(requires_form) = xs.get(2) else {
-    return Ok(Calcit::Trait(Arc::new(trait_def)));
-  };
-  let requires = trait_requires_from_value(requires_form, &trait_def.name)?;
-  match trait_def.with_requires(requires) {
-    Ok(trait_def) => Ok(Calcit::Trait(Arc::new(trait_def))),
-    Err(message) => Err(trait_requires_error(message)),
+  let mut trait_def = CalcitTrait::new_runtime(name, methods, method_types);
+  if let Some(assoc_form) = xs.get(3) {
+    let assoc_types = trait_associated_types_from_value(assoc_form, &trait_def.name)?;
+    trait_def = trait_def.with_associated_types(assoc_types).map_err(|message| {
+      let mut error = CalcitErr::use_str(CalcitErrKind::Type, message);
+      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+      error
+    })?;
   }
+  if let Some(requires_form) = xs.get(2) {
+    let requires = trait_requires_from_value(requires_form, &trait_def.name)?;
+    trait_def = trait_def.with_requires(requires).map_err(trait_requires_error)?;
+  }
+  validate_trait_self_assoc_projections(&trait_def)?;
+  Ok(Calcit::Trait(Arc::new(trait_def)))
+}
+
+fn trait_associated_types_from_value(form: &Calcit, name: &cirru_edn::EdnTag) -> Result<Vec<cirru_edn::EdnTag>, CalcitErr> {
+  let Calcit::List(items) = form else {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Type,
+      format!("trait {name} expects its associated types as a list of names, but received: {form}"),
+    ));
+  };
+  items
+    .iter()
+    .map(|item| match item {
+      Calcit::Tag(tag) => Ok(tag.to_owned()),
+      Calcit::Symbol { sym, .. } => Ok(cirru_edn::EdnTag::new(sym.trim_start_matches('\''))),
+      other => Err(CalcitErr::use_str(
+        CalcitErrKind::Type,
+        format!("trait {name}: each associated type must be a tag or symbol, but received: {other}"),
+      )),
+    })
+    .collect()
+}
+
+pub(crate) fn validate_trait_self_assoc_projections(trait_def: &CalcitTrait) -> Result<(), CalcitErr> {
+  for (method, method_type) in trait_def.methods.iter().zip(trait_def.method_types.iter()) {
+    let mut bad: Option<String> = None;
+    method_type.walk_components(&mut |node| {
+      if bad.is_some() {
+        return false;
+      }
+      if let CalcitTypeAnnotation::AssocType(base, assoc) = node
+        && matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(v) if crate::calcit::type_annotation::source_type_variable(v) == "Self")
+        && !trait_def.has_reachable_associated_type(assoc.ref_str())
+      {
+        bad = Some(format!(
+          "trait {} method `.{}` projects unknown associated type `Self::{}` (declare `(:types {})` on {} or a required parent trait)",
+          trait_def.origin_label(),
+          method.ref_str(),
+          assoc.ref_str(),
+          assoc.ref_str(),
+          trait_def.origin_label()
+        ));
+        return false;
+      }
+      true
+    });
+    if let Some(message) = bad {
+      let mut error = CalcitErr::use_str(CalcitErrKind::Type, message);
+      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+      return Err(error);
+    }
+  }
+  Ok(())
 }
 
 fn trait_requires_error(message: String) -> CalcitErr {
@@ -3093,6 +3156,7 @@ mod tests {
       origin: Some(trait_def),
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![]),
     }));
     Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(struct_def),
@@ -3148,12 +3212,14 @@ mod tests {
         origin: Some(left.clone()),
         fields: Arc::new(vec![EdnTag::new("render")]),
         values: Arc::new(vec![constant_method("A")]),
+        associated_types: Arc::new(vec![]),
       }),
       Arc::new(CalcitImpl {
         name: EdnTag::new("RightShow"),
         origin: Some(right.clone()),
         fields: Arc::new(vec![EdnTag::new("render")]),
         values: Arc::new(vec![constant_method("B")]),
+        associated_types: Arc::new(vec![]),
       }),
     ];
     let receiver = Calcit::Struct(CalcitStructValue {
@@ -3218,6 +3284,7 @@ mod tests {
           id: calcit::gen_core_id(),
           info: info.clone(),
         }]),
+        associated_types: Arc::new(vec![]),
       })
     };
     let first = make_impl("First");
@@ -3408,12 +3475,14 @@ mod tests {
       origin: Some(show.clone()),
       fields: Arc::new(vec![EdnTag::new("render")]),
       values: Arc::new(vec![constant_method("A")]),
+      associated_types: Arc::new(vec![]),
     }));
     let second = Calcit::Impl(Arc::new(CalcitImpl {
       name: EdnTag::new("SecondShow"),
       origin: Some(show),
       fields: Arc::new(vec![EdnTag::new("render")]),
       values: Arc::new(vec![constant_method("B")]),
+      associated_types: Arc::new(vec![]),
     }));
 
     let struct_def = CalcitStructDef::from_fields(EdnTag::new("Box"), vec![]);
@@ -3479,6 +3548,7 @@ mod tests {
           id: calcit::gen_core_id(),
           info: info.clone(),
         }]),
+        associated_types: Arc::new(vec![]),
       })
     };
     let make_struct = |impls: Vec<Arc<CalcitImpl>>| {
@@ -3563,12 +3633,14 @@ mod tests {
       origin: Some(parent),
       fields: Arc::new(vec![EdnTag::new("label")]),
       values: Arc::new(vec![constant_method("p")]),
+      associated_types: Arc::new(vec![]),
     }));
     let child_impl = Calcit::Impl(Arc::new(CalcitImpl {
       name: EdnTag::new("ChildImpl"),
       origin: Some(child),
       fields: Arc::new(vec![EdnTag::new("greet")]),
       values: Arc::new(vec![constant_method("c")]),
+      associated_types: Arc::new(vec![]),
     }));
 
     let plain_def = Calcit::StructDef(Arc::new(CalcitStructDef::from_fields(EdnTag::new("Widget"), vec![])));
@@ -3615,6 +3687,7 @@ mod tests {
       origin: Some(marker.clone()),
       fields: Arc::new(vec![EdnTag::new("mark")]),
       values: Arc::new(vec![constant_method("marked")]),
+      associated_types: Arc::new(vec![]),
     });
 
     let mut struct_def = CalcitStructDef::from_fields(EdnTag::new("BoxDef"), vec![]);

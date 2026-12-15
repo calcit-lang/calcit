@@ -708,9 +708,9 @@ impl CalcitProc {
   fn optional_parameter_count(&self) -> usize {
     use CalcitProc::*;
     match self {
-      GenerateId | Range | NativeListRange => 2,
+      GenerateId | Range | NativeListRange | NativeTraitNew => 2,
       NativeInspectType | Trim | NativeStrSlice | Sort | NativeListSort | NativeListSlice | NativeStructNth | NativeFsReadDir
-      | ReadDir | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable | NativeTraitNew => 1,
+      | ReadDir | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable => 1,
       _ => 0,
     }
   }

@@ -89,6 +89,8 @@ pub struct CalcitTrait {
   pub method_types: Arc<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Source shape for each member, parallel to `methods` and `method_types`.
   pub member_kinds: Arc<Vec<CalcitTraitMemberKind>>,
+  /// Associated type names declared by this trait (e.g. `Item`, `Key`, `Value`).
+  pub associated_types: Arc<Vec<EdnTag>>,
   /// Required traits (trait inheritance/composition)
   pub requires: Arc<Vec<Arc<CalcitTrait>>>,
 }
@@ -173,6 +175,25 @@ impl CalcitTrait {
     Ok(output)
   }
 
+  /// Attach associated type declarations after checking for duplicates.
+  pub fn with_associated_types(mut self, associated_types: Vec<EdnTag>) -> Result<Self, String> {
+    let mut seen = std::collections::HashSet::with_capacity(associated_types.len());
+    for name in &associated_types {
+      if !seen.insert(name.ref_str()) {
+        return Err(format!(
+          "trait {} declares duplicate associated type `{}`",
+          self.origin_label(),
+          name.ref_str()
+        ));
+      }
+    }
+    self.associated_types = Arc::new(associated_types);
+    if !self.requires.is_empty() {
+      self.validate_requires()?;
+    }
+    Ok(self)
+  }
+
   /// Attach required traits after checking that the reachable set has no
   /// cycle and that no member name is declared by two reachable traits.
   pub fn with_requires(mut self, requires: Vec<Arc<CalcitTrait>>) -> Result<Self, String> {
@@ -181,21 +202,31 @@ impl CalcitTrait {
     Ok(self)
   }
 
-  /// A member name resolves to exactly one reachable trait, so a child trait
-  /// may not redeclare a parent member, even with an identical signature.
+  /// A member name or associated type name resolves to exactly one reachable trait,
+  /// so a child trait may not redeclare a parent member or associated type.
   pub fn validate_requires(&self) -> Result<(), String> {
     let reachable = self.normalized_reachable_traits()?;
     let mut owners: Vec<(&EdnTag, String)> = vec![];
+    let mut assoc_owners: Vec<(&EdnTag, String)> = vec![];
     for trait_def in reachable.iter() {
+      let label = trait_def.origin_label();
       for member in trait_def.methods.iter() {
-        let label = trait_def.origin_label();
         if let Some((_, owner)) = owners.iter().find(|(name, owner)| *name == member && *owner != label) {
           return Err(format!(
             "member `{member}` is declared by both {owner} and {}; keep it on one trait",
             trait_def.origin_label()
           ));
         }
-        owners.push((member, label));
+        owners.push((member, label.clone()));
+      }
+      for assoc in trait_def.associated_types.iter() {
+        if let Some((_, owner)) = assoc_owners.iter().find(|(name, owner)| *name == assoc && *owner != label) {
+          return Err(format!(
+            "associated type `{assoc}` is declared by both {owner} and {}; keep it on one trait",
+            trait_def.origin_label()
+          ));
+        }
+        assoc_owners.push((assoc, label.clone()));
       }
     }
     Ok(())
@@ -260,6 +291,7 @@ impl CalcitTrait {
       && self.methods == other.methods
       && self.method_types == other.method_types
       && self.member_kinds == other.member_kinds
+      && self.associated_types == other.associated_types
       && self.requires == other.requires
       && self.defaults.len() == other.defaults.len()
       && self
@@ -298,6 +330,7 @@ impl CalcitTrait {
       defaults: Arc::new(defaults),
       method_types: Arc::new(method_types),
       member_kinds: Arc::new(member_kinds),
+      associated_types: Arc::new(vec![]),
       requires: Arc::new(vec![]),
     }
   }
@@ -378,6 +411,21 @@ impl CalcitTrait {
       .position(|(m, kind)| *kind == CalcitTraitMemberKind::Field && m.ref_str() == name)
   }
 
+  /// Check if this trait directly declares an associated type with the given name.
+  pub fn has_associated_type(&self, name: &str) -> bool {
+    self.associated_types.iter().any(|item| item.ref_str() == name)
+  }
+
+  /// Check if this trait or any transitive `requires` parent declares an associated type.
+  pub fn has_reachable_associated_type(&self, name: &str) -> bool {
+    if self.has_associated_type(name) {
+      return true;
+    }
+    self
+      .normalized_reachable_traits()
+      .is_ok_and(|traits| traits.iter().any(|t| t.has_associated_type(name)))
+  }
+
   /// Get the default implementation for a method
   pub fn get_default(&self, name: &str) -> Option<&Arc<CalcitFn>> {
     self
@@ -397,6 +445,7 @@ impl Hash for CalcitTrait {
     self.methods.hash(state);
     self.method_types.hash(state);
     self.member_kinds.hash(state);
+    self.associated_types.hash(state);
     self.requires.hash(state);
     self.defaults.len().hash(state);
     for default_impl in self.defaults.iter() {
@@ -454,6 +503,7 @@ mod tests {
       defaults: Arc::new(vec![default_impl]),
       method_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone()]),
       member_kinds: Arc::new(vec![CalcitTraitMemberKind::Method]),
+      associated_types: Arc::new(vec![]),
       requires: Arc::new(vec![]),
     }
   }
@@ -620,6 +670,7 @@ mod tests {
       defaults: Arc::new(vec![None]),
       method_types: Arc::new(vec![]),
       member_kinds: Arc::new(vec![CalcitTraitMemberKind::Method]),
+      associated_types: Arc::new(vec![]),
       requires: Arc::new(vec![]),
     };
 

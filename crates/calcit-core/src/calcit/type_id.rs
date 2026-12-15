@@ -294,6 +294,18 @@ fn canonical_type_key_inner(
       visiting.remove(&visit_key);
       result
     }
+    CalcitTypeAnnotation::AssocType(base, assoc) => {
+      let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+      if projected.as_ref() == ty {
+        Err(CanonicalTypeIdError::open_type(format!(
+          "unresolved associated type `{}::{}` is open and cannot be used with `Any`",
+          base.to_brief_string(),
+          assoc.ref_str()
+        )))
+      } else {
+        canonical_type_key_inner(projected.as_ref(), visiting, visited_aliases, depth + 1)
+      }
+    }
 
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
       if matches!(raw_name.trim_start_matches('\''), "JsValue" | "calcit.core/JsValue")

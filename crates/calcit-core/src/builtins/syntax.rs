@@ -476,6 +476,7 @@ mod tests {
       origin: Some(empty_trait_def.clone()),
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![]),
     }));
     scope.insert_mut(idx, Calcit::Struct(CalcitStructValue::from_values(Arc::new(person_struct), vec![])));
 

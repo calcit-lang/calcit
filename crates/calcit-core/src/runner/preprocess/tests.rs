@@ -2832,12 +2832,14 @@ fn static_method_descriptors_follow_user_impl_precedence() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("low"), EdnTag::new("shared")]),
     values: Arc::new(vec![Calcit::Nil, Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
   let high_impl = Arc::new(CalcitImpl {
     name: EdnTag::new("HighImpl"),
     origin: None,
     fields: Arc::new(vec![EdnTag::new("high"), EdnTag::new("shared")]),
     values: Arc::new(vec![Calcit::Nil, Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
   let type_value = CalcitTypeAnnotation::Struct(
     Arc::new(CalcitStructDef {
@@ -2882,12 +2884,14 @@ fn static_method_contract_reports_ambiguity_and_missing_evidence() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("shared")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
   let high_impl = Arc::new(CalcitImpl {
     name: EdnTag::new("HighImpl"),
     origin: None,
     fields: Arc::new(vec![EdnTag::new("shared")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Demo"), vec![]);
   nominal.impls = vec![low_impl, high_impl];
@@ -3218,6 +3222,7 @@ fn strict_nominal_dispatch_rejects_duplicate_impls_of_one_trait() {
       origin: Some(show.clone()),
       fields: Arc::new(vec![EdnTag::new("render")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     })
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
@@ -3255,12 +3260,14 @@ fn coherence_check_does_not_stop_at_originless_impl() {
     origin: None,
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   });
   let child_impl = Arc::new(CalcitImpl {
     name: EdnTag::new("ChildImpl"),
     origin: Some(child),
     fields: Arc::new(vec![EdnTag::new("greet")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
 
   let mut base_struct = CalcitStructDef::from_fields(EdnTag::new("Widget"), vec![]);
@@ -3306,6 +3313,7 @@ fn wasm_static_trait_resolution_rejects_duplicate_nominal_implementations() {
       origin: Some(show.clone()),
       fields: Arc::new(vec![EdnTag::new("render")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     })
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
@@ -3329,12 +3337,14 @@ fn wasm_runtime_method_resolution_rejects_ambiguous_nominal_traits() {
     origin: Some(show.clone()),
     fields: Arc::new(vec![EdnTag::new("render")]),
     values: Arc::new(vec![show_callable.clone()]),
+    associated_types: Arc::new(vec![]),
   });
   let debug_impl = Arc::new(CalcitImpl {
     name: EdnTag::new("DebugCard"),
     origin: Some(debug.clone()),
     fields: Arc::new(vec![EdnTag::new("render")]),
     values: Arc::new(vec![debug_callable.clone()]),
+    associated_types: Arc::new(vec![]),
   });
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
   nominal.impls = vec![show_impl, debug_impl];
@@ -3363,6 +3373,7 @@ fn strict_nominal_dispatch_rejects_originless_legacy_method_bag() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("render")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   })];
   let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
@@ -3389,6 +3400,7 @@ fn typed_builtin_method_precedence_stays_static_without_weakening_nominal_dispat
     origin: None,
     fields: Arc::new(vec![EdnTag::new("count")]),
     values: Arc::new(vec![Calcit::Str(Arc::from("builtin-count"))]),
+    associated_types: Arc::new(vec![]),
   });
   let count_trait = source_trait("calcit.core", "Countable", "count");
   let nominal = Arc::new(CalcitImpl {
@@ -3396,6 +3408,7 @@ fn typed_builtin_method_precedence_stays_static_without_weakening_nominal_dispat
     origin: Some(count_trait),
     fields: Arc::new(vec![EdnTag::new("count")]),
     values: Arc::new(vec![Calcit::Str(Arc::from("trait-count"))]),
+    associated_types: Arc::new(vec![]),
   });
   let impls = vec![builtin, nominal];
   let ImplMethodResolution::Selected(selected) = resolve_impl_method(&list_type, &impls, "count") else {
@@ -3412,6 +3425,7 @@ fn typed_builtin_method_precedence_stays_static_without_weakening_nominal_dispat
       origin: Some(origin),
       fields: Arc::new(vec![EdnTag::new("show")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     })
   };
   let conflicting = vec![make_show("FirstShow", first), make_show("SecondShow", second)];
@@ -3434,6 +3448,7 @@ fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
       origin: Some(origin),
       fields: Arc::new(vec![EdnTag::new("render")]),
       values: Arc::new(vec![Calcit::Nil]),
+      associated_types: Arc::new(vec![]),
     })
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
@@ -6841,6 +6856,7 @@ fn typed_postfix_method_lowers_to_its_internal_callable_head() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("rename")]),
     values: Arc::new(vec![internal_target]),
+    associated_types: Arc::new(vec![]),
   });
   let mut cat_struct = CalcitStructDef::from_fields(EdnTag::from("Cat"), vec![EdnTag::from("name")]);
   cat_struct.impls = vec![rename_impl];
@@ -6912,6 +6928,7 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("display-name")]),
     values: Arc::new(vec![anonymous_method.clone()]),
+    associated_types: Arc::new(vec![]),
   });
   let source_entry = program::ProgramDefEntry {
     tags: Default::default(),
@@ -7091,6 +7108,7 @@ fn nominal_callable_cache_tracks_trait_schema_owner() {
     origin: Some(origin),
     fields: Arc::new(vec![EdnTag::new("render")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   };
   program::write_runtime_ready(&owner_ns, "CardRenderImpl", Calcit::Impl(Arc::new(impl_value.clone())))
     .expect("install impl runtime fixture");
@@ -7136,6 +7154,7 @@ fn nominal_callable_tracks_inline_type_owner_or_falls_back_without_source() {
     origin: None,
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   };
   let receiver = CalcitTypeAnnotation::TypeRef(Arc::from("tests.inline-impl-owner/CatProfile"), Arc::new(vec![]));
   assert_eq!(
@@ -7177,6 +7196,7 @@ fn capture_free_non_nominal_impl_method_stays_on_runtime_dispatch() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("display")]),
     values: Arc::new(vec![method.clone()]),
+    associated_types: Arc::new(vec![]),
   };
   let receiver = CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")));
   assert!(
@@ -7231,6 +7251,7 @@ fn captured_impl_closure_stays_on_runtime_dispatch() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("value")]),
     values: Arc::new(vec![method.clone()]),
+    associated_types: Arc::new(vec![]),
   };
   let receiver_type = CalcitTypeAnnotation::StructValue(Arc::new(CalcitStructDef::from_fields(EdnTag::new("CapturedBox"), vec![])));
 
@@ -7507,6 +7528,7 @@ fn rewrites_method_call_when_class_and_method_are_known() {
     origin: None,
     fields: Arc::new(vec![EdnTag::from("greet")]),
     values: Arc::new(vec![method_import.clone()]),
+    associated_types: Arc::new(vec![]),
   };
 
   let class_struct = CalcitStructValue {
@@ -8242,6 +8264,7 @@ fn user_function_where_bounds_warn_on_missing_trait_impl() {
     origin: Some(show_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   })];
   let plain_struct = crate::calcit::CalcitStructDef::from_fields(EdnTag::new("Plain"), vec![EdnTag::new("name")]);
 
@@ -8345,6 +8368,7 @@ fn local_function_where_bounds_warn_on_missing_trait_impl() {
     origin: Some(show_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   })];
   let plain_struct = crate::calcit::CalcitStructDef::from_fields(EdnTag::new("Plain"), vec![EdnTag::new("name")]);
 
@@ -8681,6 +8705,7 @@ fn checks_struct_method_arg_types() {
     origin: None,
     fields: Arc::new(vec![EdnTag::from("greet")]),
     values: Arc::new(vec![method_value.clone()]),
+    associated_types: Arc::new(vec![]),
   };
 
   let class_struct = CalcitStructValue {
@@ -10345,6 +10370,7 @@ fn try_inline_trait_call_directs_concrete_receivers_and_preserves_open_receivers
     origin: Some(show_trait.clone()),
     fields: Arc::new(vec![EdnTag::new("render")]),
     values: Arc::new(vec![method_import.clone()]),
+    associated_types: Arc::new(vec![]),
   });
   let mut box_def = CalcitStructDef::from_fields(EdnTag::from("Box"), vec![EdnTag::from("value")]);
   box_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
@@ -10438,6 +10464,7 @@ fn get_impls_from_type_resolves_qualified_enum_typeref() {
     origin: None,
     fields: Arc::new(vec![EdnTag::new("code")]),
     values: Arc::new(vec![Calcit::Nil]),
+    associated_types: Arc::new(vec![]),
   });
   let mut proto = CalcitStructDef::from_fields(EdnTag::from("Status"), vec![EdnTag::from("ok")]);
   proto.impls = vec![marker_impl];
@@ -12171,5 +12198,204 @@ fn deprecated_dynamic_path_facades_pairs_map_apply_and_variadic_advisories_stay_
   assert!(
     !is_blocking_advisory(&variadic_warning),
     "W_DEPRECATED_USER_VARIADIC must remain non-blocking"
+  );
+}
+
+#[test]
+fn trait_associated_types_negative_compile_errors() {
+  let _guard = program::lock_program_test_state();
+  let run_case = |ns: &str, defs_block: &str, check_def: &str| -> Result<Vec<LocatedWarning>, CalcitErr> {
+    let snapshot_text = format!(
+      r#"{{}} (:about |) (:package |assoc-neg)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn '{ns}/{check_def}) (:mode :native) (:reload-fn '{ns}/{check_def})
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    '{ns} $ %{{}} 'FileEntry
+      :defs $ {{}}
+{defs_block}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns}
+"#
+    );
+    let edn = cirru_edn::parse(&snapshot_text).expect("parse snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+    set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let core_warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(
+      calcit::CORE_NS,
+      calcit::BUILTIN_IMPLS_ENTRY,
+      &core_warnings,
+      &CallStackList::default(),
+    )
+    .expect("bootstrap core impls");
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(ns, check_def, &warnings, &CallStackList::default())?;
+    Ok(warnings.into_inner())
+  };
+
+  // 1. Missing associated type binding in defimpl -> E_TRAIT_ASSOC_TYPE_MISSING
+  let missing_err = run_case(
+    "assoc-neg.missing",
+    r#"        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+        'IntBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IntBox (:value Number) (:impls Container)
+          :examples $ []
+          :schema $ quote StructDef
+        'IntBoxContainer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IntBox Container
+            .first-item $ fn (self)
+              hint-fn $ Fn IntBox (-> Number)
+              :value self
+          :examples $ []
+          :schema $ quote Impl
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (IntBox :value 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> IntBox)"#,
+    "IntBoxContainer",
+  )
+  .expect_err("missing associated type in defimpl must fail");
+  assert_eq!(missing_err.code(), Some("E_TRAIT_ASSOC_TYPE_MISSING"), "err: {missing_err}");
+
+  // 2. Undeclared associated type binding in defimpl -> E_TRAIT_ASSOC_TYPE_UNKNOWN
+  let unknown_impl_err = run_case(
+    "assoc-neg.unknown-impl",
+    r#"        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+        'IntBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IntBox (:value Number) (:impls Container)
+          :examples $ []
+          :schema $ quote StructDef
+        'IntBoxContainer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IntBox Container
+            :types (Item Number) (Extra String)
+            .first-item $ fn (self)
+              hint-fn $ Fn IntBox (-> Number)
+              :value self
+          :examples $ []
+          :schema $ quote Impl"#,
+    "IntBoxContainer",
+  )
+  .expect_err("unknown associated type in defimpl must fail");
+  assert_eq!(
+    unknown_impl_err.code(),
+    Some("E_TRAIT_ASSOC_TYPE_UNKNOWN"),
+    "err: {unknown_impl_err}"
+  );
+
+  // 3. Unknown Self::Bogus projection in deftrait -> E_TRAIT_ASSOC_TYPE_UNKNOWN
+  let unknown_self_err = run_case(
+    "assoc-neg.unknown-self",
+    r#"        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Bogus)
+          :examples $ []
+          :schema $ quote Trait"#,
+    "Container",
+  )
+  .expect_err("unknown Self::Bogus in deftrait must fail");
+  assert_eq!(
+    unknown_self_err.code(),
+    Some("E_TRAIT_ASSOC_TYPE_UNKNOWN"),
+    "err: {unknown_self_err}"
+  );
+
+  // 4. Unknown T::Bogus projection in :where-bounded Fn -> E_TRAIT_ASSOC_TYPE_UNKNOWN
+  let unknown_fn_err = run_case(
+    "assoc-neg.unknown-fn",
+    r#"        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+        'bad-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-fn (c) (.first-item c)
+          :examples $ []
+          :schema $ quote $ Fn T (-> T::Bogus) (:generics T)
+            :where $ T Container"#,
+    "bad-fn",
+  )
+  .expect_err("unknown T::Bogus in Fn schema must fail");
+  assert_eq!(unknown_fn_err.code(), Some("E_TRAIT_ASSOC_TYPE_UNKNOWN"), "err: {unknown_fn_err}");
+
+  // 5. Trait with associated types is not object-safe for (Dyn Trait) -> E_TRAIT_NOT_OBJECT_SAFE
+  let dyn_err = run_case(
+    "assoc-neg.dyn",
+    r#"        'Container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Container
+            :types Item
+            .first-item $ Fn Self (-> Self::Item)
+          :examples $ []
+          :schema $ quote Trait
+        'use-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-dyn (c) c
+          :examples $ []
+          :schema $ quote $ Fn (Dyn Container) (-> (Dyn Container))"#,
+    "use-dyn",
+  )
+  .expect_err("(Dyn Container) with associated types must fail object safety");
+  assert_eq!(dyn_err.code(), Some("E_TRAIT_NOT_OBJECT_SAFE"), "err: {dyn_err}");
+
+  // 6. Type mismatch against projected T::Key argument -> E_FN_ARG_TYPE warning
+  let arg_warnings = run_case(
+    "assoc-neg.arg-mismatch",
+    r#"        'KeyValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait KeyValue
+            :types Key Value
+            .lookup $ Fn Self Self::Key (-> (Option Self::Value))
+          :examples $ []
+          :schema $ quote Trait
+        'PairStore $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct PairStore (:k String) (:v Number) (:impls KeyValue)
+          :examples $ []
+          :schema $ quote StructDef
+        'PairStoreKV $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl PairStore KeyValue
+            :types (Key String) (Value Number)
+            .lookup $ fn (self key)
+              hint-fn $ Fn PairStore String (-> (Option Number))
+              if (&= (:k self) key) (Some (:v self)) , None
+          :examples $ []
+          :schema $ quote Impl
+        'fetch-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fetch-key (store k) (.lookup store k)
+          :examples $ []
+          :schema $ quote $ Fn T T::Key (-> (Option T::Value)) (:generics T)
+            :where $ T KeyValue
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((ps (PairStore :k |alice :v 10)))
+              fetch-key ps 123
+          :examples $ []
+          :schema $ quote $ Fn (-> (Option Number))"#,
+    "main!",
+  )
+  .expect("arg mismatch is reported via check warnings");
+  assert!(
+    arg_warnings.iter().any(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
+    "expected E_FN_ARG_TYPE_MISMATCH for projected T::Key mismatch, got: {arg_warnings:?}"
   );
 }

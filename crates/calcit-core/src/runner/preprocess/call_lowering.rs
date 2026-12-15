@@ -2437,7 +2437,13 @@ fn preprocess_list_call_at(
               )?;
               type_inference::check_trait_requires_declaration(&processed_args, scope_types, file_ns, &signature_owner)
                 .map(|message| (message, "E_TRAIT_REQUIRES"))
+                .or_else(|| {
+                  type_inference::check_trait_associated_types_declaration(&processed_args, scope_types, file_ns, &signature_owner)
+                    .map(|message| (message, "E_TRAIT_ASSOC_TYPE_UNKNOWN"))
+                })
             }
+            CalcitProc::NativeImplNew => type_inference::check_impl_associated_types_declaration(&processed_args, scope_types)
+              .map(|(code, message)| (message, code)),
             CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits => {
               type_inference::check_impl_attachment_coherence(&processed_args, scope_types).map(|(code, message)| (message, code))
             }

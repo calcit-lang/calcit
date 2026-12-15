@@ -38,7 +38,132 @@ fn callable_type(value: &Calcit) -> Option<CalcitTypeAnnotation> {
   }
 }
 
-fn validate_trait_impl_entries(trait_def: &crate::calcit::CalcitTrait, entries: &[(EdnTag, Calcit)]) -> Result<(), CalcitErr> {
+/// Parse an associated type binding value from `&impl::new` (runtime or static).
+/// After `quote` evaluation, `Number`, `T`, or `(Option T)` arrive as bare symbols/lists;
+/// re-quoting them lets the compact type parser handle builtins, generics, and compound types uniformly.
+pub(crate) fn parse_impl_associated_type_form(form: &Calcit, generics: &[Arc<str>]) -> Arc<CalcitTypeAnnotation> {
+  let requoted = match form {
+    Calcit::Symbol { sym, .. } if !sym.starts_with('\'') && !sym.starts_with(':') => {
+      Calcit::from(vec![Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)), form.to_owned()])
+    }
+    _ => crate::calcit::type_annotation::declared_type_form(form),
+  };
+  let qualified = crate::builtins::meta::qualify_trait_member_type_form(&requoted, "");
+  if generics.is_empty() {
+    CalcitTypeAnnotation::parse_type_annotation_form(&qualified)
+  } else {
+    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&qualified, generics)
+  }
+}
+
+/// Substitute `Self::Assoc` projections inside `annotation` using concrete or generic
+/// associated type bindings from a `defimpl` block.
+pub(crate) fn substitute_self_assoc_types(
+  annotation: &Arc<CalcitTypeAnnotation>,
+  bindings: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+) -> Arc<CalcitTypeAnnotation> {
+  if bindings.is_empty() {
+    return annotation.clone();
+  }
+  match annotation.as_ref() {
+    CalcitTypeAnnotation::AssocType(base, assoc) if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(v) if crate::calcit::type_annotation::source_type_variable(v) == "Self") => {
+      if let Some((_, bound)) = bindings.iter().find(|(tag, _)| tag.ref_str() == assoc.ref_str()) {
+        bound.clone()
+      } else {
+        annotation.clone()
+      }
+    }
+    CalcitTypeAnnotation::AssocType(base, assoc) => {
+      let next_base = substitute_self_assoc_types(base, bindings);
+      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
+    }
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_self_assoc_types(inner, bindings))),
+    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(substitute_self_assoc_types(inner, bindings))),
+    CalcitTypeAnnotation::Ref(inner, open) => Arc::new(CalcitTypeAnnotation::Ref(substitute_self_assoc_types(inner, bindings), *open)),
+    CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
+      substitute_self_assoc_types(inner, bindings),
+      *origin,
+    )),
+    CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(substitute_self_assoc_types(inner, bindings))),
+    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+      substitute_self_assoc_types(k, bindings),
+      substitute_self_assoc_types(v, bindings),
+    )),
+    CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+      items.iter().map(|i| substitute_self_assoc_types(i, bindings)).collect(),
+    ))),
+    CalcitTypeAnnotation::Struct(def, args) => Arc::new(CalcitTypeAnnotation::Struct(
+      def.clone(),
+      Arc::new(args.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect()),
+    )),
+    CalcitTypeAnnotation::Enum(def, args) => Arc::new(CalcitTypeAnnotation::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect()),
+    )),
+    CalcitTypeAnnotation::TypeRef(name, args) => Arc::new(CalcitTypeAnnotation::TypeRef(
+      name.clone(),
+      Arc::new(args.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect()),
+    )),
+    CalcitTypeAnnotation::Fn(sig) => {
+      let mut updated = sig.as_ref().clone();
+      updated.arg_types = sig.arg_types.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect();
+      updated.return_type = substitute_self_assoc_types(&sig.return_type, bindings);
+      updated.rest_type = sig.rest_type.as_ref().map(|r| substitute_self_assoc_types(r, bindings));
+      updated.guard = sig.guard.as_ref().map(|g| substitute_self_assoc_types(g, bindings));
+      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))
+    }
+    _ => annotation.clone(),
+  }
+}
+
+pub(crate) fn validate_trait_impl_associated_types(
+  trait_def: &crate::calcit::CalcitTrait,
+  associated_types: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+) -> Result<(), CalcitErr> {
+  let missing: Vec<&str> = trait_def
+    .associated_types
+    .iter()
+    .filter(|req| !associated_types.iter().any(|(name, _)| name.ref_str() == req.ref_str()))
+    .map(EdnTag::ref_str)
+    .collect();
+  if !missing.is_empty() {
+    let mut error = CalcitErr::use_str(
+      CalcitErrKind::Type,
+      format!(
+        "&impl::new does not conform to trait {}: missing associated type binding(s): {}",
+        trait_def.name,
+        missing.join(", ")
+      ),
+    );
+    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_MISSING"));
+    return Err(error);
+  }
+  let unexpected: Vec<&str> = associated_types
+    .iter()
+    .filter(|(name, _)| !trait_def.has_associated_type(name.ref_str()))
+    .map(|(name, _)| name.ref_str())
+    .collect();
+  if !unexpected.is_empty() {
+    let mut error = CalcitErr::use_str(
+      CalcitErrKind::Type,
+      format!(
+        "&impl::new binds unknown associated type(s) for trait {}: {}",
+        trait_def.name,
+        unexpected.join(", ")
+      ),
+    );
+    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+    return Err(error);
+  }
+  Ok(())
+}
+
+fn validate_trait_impl_entries(
+  trait_def: &crate::calcit::CalcitTrait,
+  entries: &[(EdnTag, Calcit)],
+  associated_types: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+) -> Result<(), CalcitErr> {
+  validate_trait_impl_associated_types(trait_def, associated_types)?;
   let missing = trait_def
     .methods
     .iter()
@@ -92,6 +217,7 @@ fn validate_trait_impl_entries(trait_def: &crate::calcit::CalcitTrait, entries: 
     if matches!(value, Calcit::Proc(proc) if proc.get_type_signature().is_none()) {
       continue;
     }
+    let expected = substitute_self_assoc_types(expected, associated_types);
     if !actual.is_compatible_with(expected.as_ref()) {
       return Err(CalcitErr::use_str(
         CalcitErrKind::Type,
@@ -212,7 +338,9 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   };
 
   let mut entries: Vec<(EdnTag, Calcit)> = Vec::with_capacity(xs.len().saturating_sub(1));
+  let mut associated_types: Vec<(EdnTag, Arc<CalcitTypeAnnotation>)> = Vec::new();
   let items: Vec<Calcit> = if let [_, Calcit::Impl(source)] = xs {
+    associated_types.extend(source.associated_types.iter().cloned());
     source
       .fields
       .iter()
@@ -257,6 +385,47 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
         return CalcitErr::err_str_with_hint(CalcitErrKind::Type, msg, hint);
       }
     };
+    if field_name.ref_str() == "&associated-types" {
+      let Calcit::List(bindings_list) = value else {
+        return CalcitErr::err_str(
+          CalcitErrKind::Type,
+          format!("&impl::new :&associated-types expects a list of (name type) pairs, got: {value}"),
+        );
+      };
+      for binding in bindings_list.iter() {
+        let Calcit::List(pair) = binding else {
+          return CalcitErr::err_str(
+            CalcitErrKind::Type,
+            format!("&impl::new :&associated-types expects (name type) pairs, got: {binding}"),
+          );
+        };
+        if pair.len() != 2 {
+          return CalcitErr::err_str(
+            CalcitErrKind::Type,
+            format!("&impl::new :&associated-types expects (name type) pairs, got: {binding}"),
+          );
+        }
+        let assoc_name = match pair.first().unwrap() {
+          Calcit::Tag(tag) => tag.to_owned(),
+          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+          other => {
+            return CalcitErr::err_str(
+              CalcitErrKind::Type,
+              format!("&impl::new associated type name expects tag/symbol, got: {other}"),
+            );
+          }
+        };
+        if associated_types.iter().any(|(existing, _)| existing == &assoc_name) {
+          return CalcitErr::err_str(
+            CalcitErrKind::Type,
+            format!("&impl::new duplicated associated type: {}", assoc_name.ref_str()),
+          );
+        }
+        let assoc_ty = parse_impl_associated_type_form(pair.get(1).unwrap(), &[]);
+        associated_types.push((assoc_name, assoc_ty));
+      }
+      continue;
+    }
     let value = mark_fn_used_in_impl(value);
     entries.push((field_name, value));
   }
@@ -272,7 +441,7 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 
   if let Some(trait_def) = origin.as_ref() {
-    validate_trait_impl_entries(trait_def, &entries)?;
+    validate_trait_impl_entries(trait_def, &entries, &associated_types)?;
   }
 
   let fields: Vec<EdnTag> = entries.iter().map(|(tag, _)| tag.to_owned()).collect();
@@ -283,6 +452,7 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     origin,
     fields: Arc::new(fields),
     values: Arc::new(values),
+    associated_types: Arc::new(associated_types),
   })))
 }
 
@@ -576,6 +746,7 @@ fn enum_prototype_marker() -> CalcitImpl {
     origin: None,
     fields: Arc::new(vec![]),
     values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![]),
   }
 }
 
@@ -1964,6 +2135,7 @@ mod tests {
       origin: Some(trait_def),
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![]),
     }));
     Calcit::Struct(CalcitStructValue::from_values(Arc::new(struct_def), vec![]))
   }

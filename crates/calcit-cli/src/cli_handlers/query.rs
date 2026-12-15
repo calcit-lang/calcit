@@ -1734,6 +1734,7 @@ mod type_query_tests {
       values: Arc::new(vec![calcit_core::calcit::Calcit::Proc(
         calcit_core::calcit::CalcitProc::NativeStructCount,
       )]),
+      associated_types: Arc::new(vec![]),
     });
     let demo_struct = Arc::new(calcit_core::calcit::CalcitStructDef {
       name: cirru_edn::EdnTag::new("DemoStruct"),

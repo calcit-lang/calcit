@@ -815,6 +815,18 @@ impl GraphBuilder {
       CalcitTypeAnnotation::Dynamic if self.allow_dynamic => Ok(self.push(DataShapeNode::Dynamic)),
       CalcitTypeAnnotation::Dynamic => Err(unsupported_type("Dynamic is forbidden in a closed data shape")),
       CalcitTypeAnnotation::TypeVar(name) => Err(unsupported_type(&format!("generic variable '{name} is not bound"))),
+      CalcitTypeAnnotation::AssocType(base, assoc) => {
+        let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+        if projected.as_ref() == target {
+          Err(unsupported_type(&format!(
+            "associated type `{}::{}` is not bound",
+            base.to_brief_string(),
+            assoc.ref_str()
+          )))
+        } else {
+          self.build_type(&projected, default_ns)
+        }
+      }
       CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => Err(unsupported_type("function values are not closed data")),
       CalcitTypeAnnotation::Method => Err(unsupported_type("method selectors are not closed data")),
       CalcitTypeAnnotation::Macro(_) | CalcitTypeAnnotation::Syntax(_) => {
@@ -1564,6 +1576,7 @@ mod tests {
       origin: Some(marker),
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
+      associated_types: Arc::new(vec![]),
     }));
     DataShapeGraph::build(
       &CalcitTypeAnnotation::Struct(

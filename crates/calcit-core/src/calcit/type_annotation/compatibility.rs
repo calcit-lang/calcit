@@ -935,6 +935,30 @@ impl CalcitTypeAnnotation {
         }
         true
       }
+      (Self::AssocType(actual_base, actual_assoc), Self::AssocType(expected_base, expected_assoc)) => {
+        let actual_proj = self.substitute_type_vars(bindings);
+        let expected_proj = expected.substitute_type_vars(bindings);
+        if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
+          return actual_proj.compatible_with_bindings(expected_proj.as_ref(), bindings);
+        }
+        actual_assoc == expected_assoc && actual_base.compatible_with_bindings(expected_base.as_ref(), bindings)
+      }
+      (Self::AssocType(_, _), other) => {
+        let actual_proj = self.substitute_type_vars(bindings);
+        if actual_proj.as_ref() != self {
+          actual_proj.compatible_with_bindings(other, bindings)
+        } else {
+          false
+        }
+      }
+      (other, Self::AssocType(_, _)) => {
+        let expected_proj = expected.substitute_type_vars(bindings);
+        if expected_proj.as_ref() != expected {
+          other.compatible_with_bindings(expected_proj.as_ref(), bindings)
+        } else {
+          false
+        }
+      }
       (actual, Self::Syntax(expected)) => match expected.as_ref() {
         MacroSyntaxType::Syntax => actual.is_syntax_node_compatible(bindings),
         MacroSyntaxType::SyntaxSymbol => matches!(actual, Self::Symbol),
@@ -1427,6 +1451,34 @@ impl CalcitTypeAnnotation {
         .unwrap_or(NeedsBoundary(Boundary::RecursiveTypeSlot)),
         None => NeedsBoundary(Boundary::UnresolvedTypeSlot),
       },
+      (Self::AssocType(actual_base, actual_assoc), Self::AssocType(expected_base, expected_assoc)) => {
+        let actual_proj = self.substitute_type_vars(bindings);
+        let expected_proj = expected.substitute_type_vars(bindings);
+        if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
+          return actual_proj.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars);
+        }
+        if actual_assoc == expected_assoc {
+          actual_base.prove_with_staged_bindings_in_fresh(expected_base.as_ref(), bindings, bind_never_vars)
+        } else {
+          Mismatch
+        }
+      }
+      (Self::AssocType(_, _), other) => {
+        let actual_proj = self.substitute_type_vars(bindings);
+        if actual_proj.as_ref() != self {
+          actual_proj.prove_with_staged_bindings_in_fresh(other, bindings, bind_never_vars)
+        } else {
+          Mismatch
+        }
+      }
+      (other, Self::AssocType(_, _)) => {
+        let expected_proj = expected.substitute_type_vars(bindings);
+        if expected_proj.as_ref() != expected {
+          other.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars)
+        } else {
+          Mismatch
+        }
+      }
       (actual, Self::Trait(expected)) if actual.expands_to_union() => {
         if actual.satisfies_trait_bound(expected.as_ref()) {
           Proven

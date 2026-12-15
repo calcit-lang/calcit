@@ -575,6 +575,7 @@ mod tests {
       origin: None,
       fields: Arc::new(vec![EdnTag::new("show")]),
       values: Arc::new(vec![Calcit::Proc(CalcitProc::NativeStr)]),
+      associated_types: Arc::new(vec![]),
     }));
 
     let dumped = dump_code(&value);
