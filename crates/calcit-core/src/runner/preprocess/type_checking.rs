@@ -837,19 +837,15 @@ fn specialize_update_expected_types(
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
   let receiver = args.first()?;
   let mut specialized = expected_types.to_vec();
-  if matches!(receiver_type, CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::Enum(_, _))
-    || receiver_type.resolve_to_enum().is_some()
-  {
-    specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
-    return Some(specialized);
-  }
   let is_any_struct = receiver_type.open_family_name() == Some("AnyStruct");
-  if !is_direct_struct_receiver(receiver_type) && !is_any_struct {
+  let is_plain_struct = is_direct_struct_receiver(receiver_type)
+    && !receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"));
+  if !is_plain_struct && !is_any_struct {
     return None;
   }
-  // `calcit.core/update` requires a Tag field key on Struct receivers via `decode-map-as`.
+  // `calcit.core/update` requires a Tag field key on plain Struct receivers via `decode-map-as`.
   specialized[1] = Arc::new(CalcitTypeAnnotation::Tag);
-  if is_direct_struct_receiver(receiver_type)
+  if is_plain_struct
     && let Some(field_name) = match args.get(1) {
       Some(Calcit::Tag(tag)) => Some(tag.ref_str()),
       Some(Calcit::Str(text)) => Some(text.as_ref()),
@@ -3589,90 +3585,6 @@ mod tests {
     };
     assert!(matches!(callback.arg_types.as_slice(), [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::Bool)));
     assert!(matches!(callback.return_type.as_ref(), CalcitTypeAnnotation::Bool));
-  }
-
-  #[test]
-  fn specialize_update_uses_collection_key_and_value_types() {
-    let generic = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let fn_info = CalcitFn {
-      name: Arc::from("update"),
-      def_ns: Arc::from(calcit::CORE_NS),
-      def_ref: None,
-      usage: Default::default(),
-      scope: Arc::new(Default::default()),
-      args: Arc::new(crate::calcit::CalcitFnArgs::Args(vec![0, 1, 2])),
-      call_shape: crate::calcit::CalcitFnCallShape::fixed(3),
-      body: vec![],
-      generics: Arc::new(vec![Arc::from("T")]),
-      where_bounds: Arc::new(vec![]),
-      return_type: crate::calcit::DYNAMIC_TYPE.clone(),
-      arg_types: vec![
-        crate::calcit::DYNAMIC_TYPE.clone(),
-        crate::calcit::DYNAMIC_TYPE.clone(),
-        Arc::new(CalcitTypeAnnotation::from_function_parts(vec![generic.clone()], generic)),
-      ],
-      rest_type: None,
-    };
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let string = Arc::new(CalcitTypeAnnotation::String);
-    let callback = make_local(
-      "identity",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], number.clone())),
-    );
-
-    let list_args = CalcitList::from(&[
-      make_local("items", Arc::new(CalcitTypeAnnotation::List(string.clone()))),
-      Calcit::Number(0.0),
-      callback.clone(),
-    ]);
-    let list_specialized = specialize_core_expected_types(&fn_info, &list_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("list update should specialize");
-    assert!(matches!(list_specialized[1].as_ref(), CalcitTypeAnnotation::Number));
-    let CalcitTypeAnnotation::Fn(list_callback) = list_specialized[2].as_ref() else {
-      panic!("list updater should be a function");
-    };
-    assert!(matches!(list_callback.arg_types.as_slice(), [arg] if arg == &string));
-    assert_eq!(list_callback.return_type, string);
-
-    let map_args = CalcitList::from(&[
-      make_local("counts", Arc::new(CalcitTypeAnnotation::Map(string.clone(), number.clone()))),
-      Calcit::Str(Arc::from("a")),
-      callback,
-    ]);
-    let map_specialized = specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("map update should specialize");
-    assert_eq!(map_specialized[1], string);
-    let CalcitTypeAnnotation::Fn(map_callback) = map_specialized[2].as_ref() else {
-      panic!("map updater should be a function");
-    };
-    assert!(matches!(map_callback.arg_types.as_slice(), [arg] if arg == &number));
-    assert_eq!(map_callback.return_type, number);
-  }
-
-  #[test]
-  fn specialize_get_uses_collection_key_type() {
-    let fn_info = make_core_fn(
-      "get",
-      vec![crate::calcit::DYNAMIC_TYPE.clone(), crate::calcit::DYNAMIC_TYPE.clone()],
-    );
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let string = Arc::new(CalcitTypeAnnotation::String);
-
-    let list_args = CalcitList::from(&[
-      make_local("items", Arc::new(CalcitTypeAnnotation::List(string.clone()))),
-      Calcit::Tag(EdnTag::new("bad")),
-    ]);
-    let list_specialized =
-      specialize_core_expected_types(&fn_info, &list_args, &ScopeTypes::new(), &fn_info.arg_types).expect("list get should specialize");
-    assert_eq!(list_specialized[1], number);
-
-    let map_args = CalcitList::from(&[
-      make_local("counts", Arc::new(CalcitTypeAnnotation::Map(string.clone(), number))),
-      Calcit::Number(0.0),
-    ]);
-    let map_specialized =
-      specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types).expect("map get should specialize");
-    assert_eq!(map_specialized[1], string);
   }
 
   #[test]

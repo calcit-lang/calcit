@@ -1183,6 +1183,8 @@ impl CalcitTypeAnnotation {
         ("&core-string-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
         ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
         ("&core-enum-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+        ("&core-struct-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Tag)),
+        ("&core-struct-impls", "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
         ("&core-set-impls", "Item" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
         ("&core-set-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
           Arc::from("T"),
@@ -1215,11 +1217,15 @@ impl CalcitTypeAnnotation {
     };
 
     match resolved_base.as_ref() {
+      Self::Dynamic => return crate::calcit::DYNAMIC_TYPE.clone(),
       Self::Struct(struct_def, args) => {
         if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args) {
           return found;
         }
         if let Some(found) = lookup_in_attached_source(struct_def.definition_ref.as_deref(), &assoc, &struct_def.generics, args) {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[]) {
           return found;
         }
       }
@@ -1228,6 +1234,9 @@ impl CalcitTypeAnnotation {
           return found;
         }
         if let Some(found) = lookup_in_attached_source(struct_def.definition_ref.as_deref(), &assoc, &struct_def.generics, &[]) {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[]) {
           return found;
         }
       }
@@ -1260,6 +1269,9 @@ impl CalcitTypeAnnotation {
             return found;
           }
           if let Some(found) = lookup_in_attached_source(struct_def.definition_ref.as_deref(), &assoc, &struct_def.generics, args) {
+            return found;
+          }
+          if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[]) {
             return found;
           }
         } else if let Some(enum_def) = resolved_base.resolve_to_enum() {
@@ -1306,7 +1318,7 @@ impl CalcitTypeAnnotation {
           .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem)))
           .or_else(|| lookup_in_core_impl_list("&core-set-impls", &assoc, &generics, std::slice::from_ref(elem)));
         if let Some(found) = found {
-          return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
+          return if matches!(assoc.ref_str(), "Member" | "Key") && matches!(found.as_ref(), Self::Never) {
             crate::calcit::DYNAMIC_TYPE.clone()
           } else {
             found
@@ -1321,7 +1333,7 @@ impl CalcitTypeAnnotation {
           .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, &args))
           .or_else(|| lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args));
         if let Some(found) = found {
-          return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
+          return if matches!(assoc.ref_str(), "Member" | "Key") && matches!(found.as_ref(), Self::Never) {
             crate::calcit::DYNAMIC_TYPE.clone()
           } else {
             found

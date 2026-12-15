@@ -22,7 +22,6 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CheckedCallLowering {
   CoreDef(&'static str),
-  TypedOptionalAccess,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +195,7 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
   }
   match fn_def {
     "pairs-map" => Some(1),
-    "get" | "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
+    "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
     "assoc-in" | "option:fold" | "update" | "update-in" | "zip-with" => Some(3),
     _ => None,
   }
@@ -540,9 +539,7 @@ fn resolve_checked_call_contract_inner(
     T::Tuple(_) => receiver_type,
     _ => match CalcitTypeAnnotation::expand_schema_alias(&receiver_type) {
       expanded if matches!(expanded.as_ref(), T::Tuple(_)) => expanded,
-      expanded if matches!(expanded.as_ref(), T::List(_) | T::Map(_, _) | T::String) && matches!(fn_def, "get" | "pairs-map") => {
-        expanded
-      }
+      expanded if matches!(expanded.as_ref(), T::List(_) | T::Map(_, _) | T::String) && fn_def == "pairs-map" => expanded,
       _ => receiver_type,
     },
   };
@@ -729,53 +726,13 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    // Resolve `get` via the receiver's `Lookup` associated types (`Key`, `Value`).
-    ("get", _) => {
-      let lookup_trait = calcit::CalcitTrait::new_reference("calcit.core/Lookup");
-      if !receiver_type.satisfies_trait_bound(&lookup_trait) {
-        return None;
-      }
-      let key_type = T::project_associated_type(receiver_type.clone(), cirru_edn::EdnTag::new("Key"));
-      let value_type = T::project_associated_type(receiver_type.clone(), cirru_edn::EdnTag::new("Value"));
-      if matches!(key_type.as_ref(), T::AssocType(_, _)) || matches!(value_type.as_ref(), T::AssocType(_, _)) {
-        return None;
-      }
-      // An empty map (`Map<Never, Never>`) accepts any lookup key and still returns no payload.
-      let effective_key = if matches!(receiver_type.as_ref(), T::Map(_, _)) && matches!(key_type.as_ref(), T::Never) {
-        crate::calcit::DYNAMIC_TYPE.clone()
-      } else {
-        key_type
-      };
-      let is_builtin_lowering = matches!(receiver_type.as_ref(), T::Map(_, _) | T::List(_) | T::String)
-        || ((matches!(receiver_type.as_ref(), T::EnumValue(_)) || receiver_type.resolve_to_enum().is_some())
-          && !receiver_type.has_attached_trait_impl(&lookup_trait));
-      Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type, effective_key]),
-        return_type: core_type_ref("Option", vec![value_type]),
-        lowering: is_builtin_lowering.then_some(CheckedCallLowering::TypedOptionalAccess),
-      })
-    }
-    ("update", T::List(item_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        Arc::new(T::Number),
-        fn_type(vec![item_type.clone()], item_type.clone()),
-      ]),
-      return_type: receiver_type,
-      lowering: None,
-    }),
-    ("update", T::Map(key_type, value_type)) => Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type.clone(),
-        key_type.clone(),
-        fn_type(vec![value_type.clone()], value_type.clone()),
-      ]),
-      return_type: receiver_type,
-      lowering: None,
-    }),
     // A known Struct field gives the updater its declared type, so the
     // callback is checked as `Field -> Field` like a Map value (#2647).
-    ("update", receiver) if super::type_checking::is_direct_struct_receiver(receiver) => {
+    // Custom structs with an explicit `Updatable` impl use their own trait associated types.
+    ("update", receiver)
+      if super::type_checking::is_direct_struct_receiver(receiver)
+        && !receiver.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable")) =>
+    {
       let field = match args.get(1)? {
         Calcit::Tag(tag) => tag.ref_str(),
         _ => return None,
@@ -1129,7 +1086,7 @@ pub(super) fn check_collection_update_call(
     return false;
   }
   let op = fn_info.name.as_ref();
-  if !matches!(op, "assoc" | "update" | "dissoc") {
+  if !matches!(op, "assoc" | "dissoc") {
     return false;
   }
   let Some(receiver) = args.first() else {
@@ -1554,29 +1511,45 @@ mod tests {
   }
 
   #[test]
-  fn get_and_update_share_receiver_bound_types() {
+  fn lookup_and_updatable_projections_replace_hardcoded_get_and_collection_update_contracts() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     let string = Arc::new(CalcitTypeAnnotation::String);
     let map_type = Arc::new(CalcitTypeAnnotation::Map(string.clone(), number.clone()));
+    let lookup_trait = calcit::CalcitTrait::new_reference("calcit.core/Lookup");
+    let updatable_trait = calcit::CalcitTrait::new_reference("calcit.core/Updatable");
+
+    assert!(map_type.satisfies_trait_bound(&lookup_trait));
+    assert!(map_type.satisfies_trait_bound(&updatable_trait));
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(map_type.clone(), cirru_edn::EdnTag::new("Key")),
+      string
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(map_type.clone(), cirru_edn::EdnTag::new("Value")),
+      number
+    );
     let get_args = CalcitList::from(&[local("counts", map_type), Calcit::Str(Arc::from("a"))] as &[Calcit]);
-    let get_contract = resolve_checked_call_contract(calcit::CORE_NS, "get", &get_args, &ScopeTypes::new())
-      .expect("typed map get should have one checked contract");
-    assert_eq!(get_contract.expected_types.as_ref().unwrap()[1], string);
-    assert_eq!(get_contract.return_type, core_type_ref("Option", vec![number.clone()]));
-    assert_eq!(get_contract.lowering, Some(CheckedCallLowering::TypedOptionalAccess));
+    assert!(
+      resolve_checked_call_contract(calcit::CORE_NS, "get", &get_args, &ScopeTypes::new()).is_none(),
+      "`get` now resolves through the `Lookup` associated-type schema instead of a hardcoded contract"
+    );
 
     let list_type = Arc::new(CalcitTypeAnnotation::List(number.clone()));
-    let updater = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], number.clone()));
-    let update_args =
-      CalcitList::from(&[local("items", list_type.clone()), Calcit::Number(0.0), local("increment", updater)] as &[Calcit]);
-    let update_contract = resolve_checked_call_contract(calcit::CORE_NS, "update", &update_args, &ScopeTypes::new())
-      .expect("typed list update should have one checked contract");
-    assert_eq!(update_contract.return_type, list_type);
-    let CalcitTypeAnnotation::Fn(callback) = update_contract.expected_types.as_ref().unwrap()[2].as_ref() else {
-      panic!("update callback should be checked as a function");
-    };
-    assert_eq!(callback.arg_types.as_slice(), std::slice::from_ref(&number));
-    assert_eq!(callback.return_type, number);
+    assert!(list_type.satisfies_trait_bound(&updatable_trait));
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(list_type.clone(), cirru_edn::EdnTag::new("Key")),
+      number
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(list_type.clone(), cirru_edn::EdnTag::new("Value")),
+      number
+    );
+    let updater = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], number));
+    let update_args = CalcitList::from(&[local("items", list_type), Calcit::Number(0.0), local("increment", updater)] as &[Calcit]);
+    assert!(
+      resolve_checked_call_contract(calcit::CORE_NS, "update", &update_args, &ScopeTypes::new()).is_none(),
+      "`update` on List/Map now resolves through the `Updatable` associated-type schema instead of a hardcoded contract"
+    );
   }
 
   #[test]
@@ -1622,14 +1595,13 @@ mod tests {
     let account = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("accounts/User"), Arc::new(vec![])));
     let optional_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
     let receiver = Arc::new(CalcitTypeAnnotation::Map(account.clone(), optional_number.clone()));
-    let args = CalcitList::from(&[local("scores", receiver), local("account", account.clone())] as &[Calcit]);
-
-    let contract = resolve_checked_call_contract(calcit::CORE_NS, "get", &args, &ScopeTypes::new())
-      .expect("a cross-namespace nominal key remains a valid typed map lookup");
-    assert_eq!(contract.expected_types.as_ref().unwrap()[1], account);
     assert_eq!(
-      contract.return_type,
-      core_type_ref("Option", vec![optional_number]),
+      CalcitTypeAnnotation::project_associated_type(receiver.clone(), cirru_edn::EdnTag::new("Key")),
+      account
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(receiver, cirru_edn::EdnTag::new("Value")),
+      optional_number,
       "lookup absence must not flatten a field payload that is already Option"
     );
   }
@@ -1795,15 +1767,6 @@ mod tests {
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
-        "update",
-        vec![
-          Calcit::Number(42.0),
-          Calcit::Tag(EdnTag::new("x")),
-          local("f", Arc::new(CalcitTypeAnnotation::DynFn)),
-        ],
-        "E_FN_ARG_TYPE_MISMATCH",
-      ),
-      (
         "dissoc",
         vec![Calcit::Number(42.0), Calcit::Tag(EdnTag::new("x"))],
         "E_FN_ARG_TYPE_MISMATCH",
@@ -1862,14 +1825,6 @@ mod tests {
           local("open", calcit::DYNAMIC_TYPE.clone()),
           Calcit::Tag(EdnTag::new("x")),
           Calcit::Number(1.0),
-        ],
-      ),
-      (
-        "update",
-        vec![
-          local("open", calcit::DYNAMIC_TYPE.clone()),
-          Calcit::Tag(EdnTag::new("x")),
-          local("f", Arc::new(CalcitTypeAnnotation::DynFn)),
         ],
       ),
       (

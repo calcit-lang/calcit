@@ -299,6 +299,13 @@ pub(super) fn verify_direct_call(
         }
         return Some(Arc::new(CalcitTypeAnnotation::Bool));
       }
+      "update"
+        if arg_tys.len() == 3
+          && (arg_tys[0].has_attached_trait_impl(&crate::calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
+            || matches!(arg_tys[0].as_ref(), CalcitTypeAnnotation::TypeVar(_))) =>
+      {
+        return Some(arg_tys[0].clone());
+      }
       "update" if arg_tys.len() == 3 && (is_any_struct_type(&arg_tys[0]) || ctx.env.resolve_struct(&arg_tys[0], ctx.ns).is_some()) => {
         if !ctx.env.is_subtype(&arg_tys[1], &CalcitTypeAnnotation::Tag, ctx.ns) {
           push_err(

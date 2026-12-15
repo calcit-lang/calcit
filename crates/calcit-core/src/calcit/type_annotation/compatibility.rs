@@ -182,7 +182,7 @@ impl CalcitTypeAnnotation {
   /// Shared builtin core trait names for nominal structs (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).
   pub(crate) const BUILTIN_STRUCT_TRAIT_NAMES: &'static [&'static str] =
-    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
+    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField", "Updatable"];
 
   /// Shared builtin core trait names for nominal enums (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).
@@ -195,6 +195,7 @@ impl CalcitTypeAnnotation {
     "ContainsIndex",
     "Sequence",
     "Lookup",
+    "Updatable",
   ];
 
   /// Shared builtin core trait names for heterogeneous tuples (used by both
@@ -215,6 +216,7 @@ impl CalcitTypeAnnotation {
     "Iterable",
     "Filterable",
     "Searchable",
+    "Updatable",
   ];
 
   /// Builtin core trait names for a tuple, widening to sequence/mapping traits
@@ -275,6 +277,7 @@ impl CalcitTypeAnnotation {
         "Iterable",
         "Filterable",
         "Searchable",
+        "Updatable",
       ],
       "&core-map-impls" => &[
         "Debug",
@@ -288,6 +291,7 @@ impl CalcitTypeAnnotation {
         "Iterable",
         "Filterable",
         "Searchable",
+        "Updatable",
       ],
       "&core-set-impls" => &[
         "Debug",

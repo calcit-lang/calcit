@@ -321,6 +321,7 @@ function $callMethod(receiver, method, ...args) {
       case "join-str": return $joinString(receiver, args[0]);
       case "apply": return $listApply(receiver, args[0]);
       case "assoc": return $listAssoc(receiver, args[0], args[1]);
+      case "update": return $update(receiver, args[0], args[1]);
       case "assoc-before": return $listAssocBefore(receiver, args[0], args[1]);
       case "assoc-after": return $listAssocAfter(receiver, args[0], args[1]);
       case "dissoc": return $listDissoc(receiver, args[0]);
@@ -391,6 +392,7 @@ function $callMethod(receiver, method, ...args) {
       case "includes?":
       case "contains-value?": return $mapIncludes(receiver, args[0]);
       case "assoc": return $mapAssoc(receiver, ...args);
+      case "update": return $update(receiver, args[0], args[1]);
       case "dissoc": return $mapDissoc(receiver, ...args);
       case "merge": return $mapMerge(receiver, ...args);
       case "keys": return new Set(receiver.keys());
@@ -537,13 +539,14 @@ function $callMethod(receiver, method, ...args) {
       if (method === "contains-field?") return $structContainsField(receiver, args[0]);
       if (method === "to-map") return $structToMap(receiver);
       if (method === "to-pairs") return $toPairs(receiver);
+      if (method === "update") return $updateStructBuiltin(receiver, args[0], args[1]);
     }
     if ($isEnum(receiver)) {
       if (method === "contains?") return $enumContains(receiver, args[0]);
       if (method === "contains-index?") return $containsIndex(receiver, args[0]);
       if (method === "nth" || method === "get") return $nth(receiver, args[0]);
       if (method === "assoc") return $enumAssoc(receiver, args[0], args[1]);
-      if (method === "update") return $update(receiver, args[0], args[1]);
+      if (method === "update") return $enumAssoc(receiver, args[0], args[1]($tupleNth(receiver, args[0])));
     }
   }
   if (method === "hash" && args.length === 0) return $hash(receiver);
@@ -1630,10 +1633,24 @@ function $nth(v, idx) {
   return $none;
 }
 
+function $hasAttachedMethod(receiver, method) {
+  const typeName = $typeNameOf(receiver);
+  if (!typeName) return false;
+  const table = $implsByType.get(typeName);
+  if (!table) return false;
+  for (const vtable of table.values()) {
+    if (typeof $implMethod(vtable, method) === "function") return true;
+  }
+  return false;
+}
+
 function $get(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
   if (typeof coll === "string") return $strNth(coll, k);
+  if (($isStruct(coll) || $isEnum(coll)) && $hasAttachedMethod(coll, "get")) {
+    return $callMethod(coll, "get", k);
+  }
   if ($isEnum(coll)) return $nth(coll, k);
   if ($isStruct(coll)) {
     if (!$structContains(coll, k)) return $none;
@@ -1668,6 +1685,14 @@ function $dissoc(coll, ...args) {
   throw new Error("dissoc unsupported on receiver");
 }
 
+function $updateStructBuiltin(coll, k, f) {
+  if (!$structContains(coll, k)) return coll;
+  const key = typeof k === "symbol"
+    ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
+    : (k !== null && typeof k === "object" && k.__kind === "symbol" ? k.value : String(k));
+  return $cloneStruct(coll, { [key]: f(coll[key]) });
+}
+
 function $update(coll, k, f) {
   if (coll instanceof Map) {
     const hit = $mapFindKey(coll, k);
@@ -1680,15 +1705,14 @@ function $update(coll, k, f) {
     if (!Number.isInteger(k) || k < 0 || k >= coll.length) return coll;
     return $listAssoc(coll, k, f(coll[k]));
   }
+  if (($isStruct(coll) || $isEnum(coll)) && $hasAttachedMethod(coll, "update")) {
+    return $callMethod(coll, "update", k, f);
+  }
   if ($isEnum(coll)) {
     return $enumAssoc(coll, k, f($tupleNth(coll, k)));
   }
   if ($isStruct(coll)) {
-    if (!$structContains(coll, k)) return coll;
-    const key = typeof k === "symbol"
-      ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
-      : (k !== null && typeof k === "object" && k.__kind === "symbol" ? k.value : String(k));
-    return $cloneStruct(coll, { [key]: f(coll[key]) });
+    return $updateStructBuiltin(coll, k, f);
   }
   throw new Error("update unsupported on receiver");
 }

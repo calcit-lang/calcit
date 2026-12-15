@@ -129,12 +129,13 @@ defn take-first (c)
 
 - **实现绑定校验**：`defimpl` 必须通过 `(:types (Name Type) ...)` 为 Trait 声明的每个关联类型提供绑定；缺少绑定报 `E_TRAIT_ASSOC_TYPE_MISSING`，绑定了未声明的关联类型或在 `deftrait`/`:where` 中投影不存在的关联类型报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`。
 - **泛型容器与跨后端单态化**：泛型 `defstruct`（如 `defstruct Box (:generics T) (:value T) (:impls Container)`）可在 `defimpl` 中绑定 `(:types (Item T))`，调用点按具体实参实例化投影结果；Native、Typed-IR JS 与 Perceus WASM 均在编译期完成关联类型投影与单态化，无运行期开销。
-- **内建核心集合关联类型 Trait（`Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable`）**：
+- **内建核心集合关联类型 Trait（`Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable`）**：
   - `Sequence` 声明 `(:types Item)` 以及 `.first` / `.last` / `.nth`（返回 `Option<Self::Item>`），内建实现覆盖 `List<T>`（`Item = T`）、`String`（`Item = String`）与 `Enum`（`Item = Dynamic`）；核心门面 `first` / `last` / `nth` 直接以 `:where (T Sequence)` + `Option<T::Item>` 表达类型契约，并支持自定义 `defstruct` 实现。
-  - `Lookup` 声明 `(:types Key Value)` 以及 `.get`（`Fn Self Self::Key (-> (Option Self::Value))`），内建实现覆盖 `Map<K, V>`（`Key = K`、`Value = V`）、`List<T>`（`Key = Number`、`Value = T`）、`String`（`Key = Number`、`Value = String`）与 `Enum`（`Key = Number`、`Value = Dynamic`）。
+  - `Lookup` 声明 `(:types Key Value)` 以及 `.get`（`Fn Self Self::Key (-> (Option Self::Value))`），内建实现覆盖 `Map<K, V>`（`Key = K`、`Value = V`）、`List<T>`（`Key = Number`、`Value = T`）、`String`（`Key = Number`、`Value = String`）与 `Enum`（`Key = Number`、`Value = Dynamic`）；核心门面 `get` 直接以 `:where (T Lookup)` + `T::Key` / `T::Value` 表达查询契约，并支持自定义 `defstruct` 实现。
   - `Iterable` 声明 `(:types Item)` 以及 `.any?` / `.every?` / `.each`，内建实现覆盖 `List<T>`（`Item = T`）、`Set<T>`（`Item = T`）与 `Map<K, V>`（`Item = Tuple K V`）；核心门面 `any?` / `every?` / `each` 直接以 `:where (T Iterable)` + `T::Item` 表达类型契约，并支持自定义 `defstruct` 实现。
   - `Filterable` 声明 `(:types Item Output)` 以及 `.filter`（`Fn Self (Fn Self::Item (-> Bool) (:features :pass)) (-> Self::Output)`），内建实现覆盖 `List<T>`（`Item = T`、`Output = List T`）、`Set<T>`（`Item = T`、`Output = Set T`）、`Map<K, V>`（`Item = Tuple K V`、`Output = Map K V`）以及同质 `Tuple`（`Output = List T`）；核心门面 `filter` 直接以 `:where (T Filterable)` + `T::Item` / `T::Output` 表达过滤契约，并支持自定义 `defstruct` 实现。
   - `Searchable` 声明 `(:types Member)` 以及 `.includes?`（`Fn Self Self::Member (-> Bool)`），内建实现覆盖 `List<T>`（`Member = T`）、`Set<T>`（`Member = T`）、`Map<K, V>`（`Member = V`）与 `String`（`Member = String`）；核心门面 `includes?` 直接以 `:where (T Searchable)` + `T::Member` 表达成员/子串检索契约，并支持自定义 `defstruct` 实现。
+  - `Updatable` 声明 `(:types Key Value)` 以及 `.update`（`Fn Self Self::Key (Fn Self::Value (-> Self::Value) (:features :pass)) (-> Self)`），内建实现覆盖 `Map<K, V>`（`Key = K`、`Value = V`）、`List<T>`（`Key = Number`、`Value = T`）、同质 `Tuple`、`Enum`（`Key = Number`、`Value = Dynamic`）与 `Struct`（`Key = Tag`、`Value = Dynamic`）；核心门面 `update` 直接以 `:where (T Updatable)` + `T::Key` / `T::Value` 表达原地变换契约，并支持自定义 `defstruct` 实现。
 
 ```cirru
 let

@@ -5516,10 +5516,7 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    Err(PerceusCodegenError::new(
-      self.owner,
-      format!("unsupported `update` target `{coll_eff:?}` in Perceus RC WASM prototype backend"),
-    ))
+    self.emit_call_method(expr_ty, None, coll_expr, "update", &[key_expr.clone(), fn_expr.clone()])
   }
 
   pub(super) fn emit_decode_map_as(

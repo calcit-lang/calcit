@@ -2406,12 +2406,25 @@ pub fn trait_call(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, C
     }
     return invoke_dyn_trait_callable(dyn_trait, &method_name, &xs[3..], call_stack);
   }
-  let impls = collect_impls_for_value(receiver, false, call_stack)?;
-
-  let mut matching_impls: Vec<&Arc<CalcitImpl>> = vec![];
-  for imp in iter_impls_in_precedence_order(receiver, &impls, false) {
-    if imp.implements_trait(&trait_def) {
-      matching_impls.push(imp);
+  let attached_impls: Option<&[Arc<CalcitImpl>]> = match receiver {
+    Calcit::Enum(enum_value) => Some(enum_value.impls()),
+    Calcit::Struct(struct_value) => Some(&struct_value.struct_ref.impls),
+    _ => None,
+  };
+  let mut matching_impls: Vec<Arc<CalcitImpl>> = vec![];
+  if let Some(attached) = attached_impls {
+    for imp in attached {
+      if imp.implements_trait(&trait_def) {
+        matching_impls.push(imp.clone());
+      }
+    }
+  }
+  if matching_impls.is_empty() {
+    let impls = collect_impls_for_value(receiver, false, call_stack)?;
+    for imp in iter_impls_in_precedence_order(receiver, &impls, false) {
+      if imp.implements_trait(&trait_def) {
+        matching_impls.push(imp.clone());
+      }
     }
   }
 

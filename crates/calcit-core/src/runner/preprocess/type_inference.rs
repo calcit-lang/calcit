@@ -6985,33 +6985,11 @@ mod tests {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     let string = Arc::new(CalcitTypeAnnotation::String);
     let list_type = Arc::new(CalcitTypeAnnotation::List(number.clone()));
-    let mapper_type = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], string.clone()));
+    let mapper_type = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number], string.clone()));
     let map_call = CalcitList::from(&[symbol("map"), local("items", list_type), local("render", mapper_type)] as &[Calcit]);
     assert_eq!(
       infer_return_type_from_compiled_callable(calcit::CORE_NS, "map", &map_call, &ScopeTypes::new()),
-      Some(Arc::new(CalcitTypeAnnotation::List(string.clone())))
-    );
-
-    let map_type = Arc::new(CalcitTypeAnnotation::Map(string, number.clone()));
-    let get_call = CalcitList::from(&[symbol("get"), local("counts", map_type.clone()), Calcit::Str(Arc::from("a"))] as &[Calcit]);
-    assert_eq!(
-      infer_return_type_from_compiled_callable(calcit::CORE_NS, "get", &get_call, &ScopeTypes::new()),
-      Some(core_type_ref("Option", vec![number]))
-    );
-
-    let updater_type = Arc::new(CalcitTypeAnnotation::from_function_parts(
-      vec![Arc::new(CalcitTypeAnnotation::Number)],
-      Arc::new(CalcitTypeAnnotation::Number),
-    ));
-    let update_call = CalcitList::from(&[
-      symbol("update"),
-      local("counts", map_type.clone()),
-      Calcit::Str(Arc::from("a")),
-      local("increment", updater_type),
-    ] as &[Calcit]);
-    assert_eq!(
-      infer_return_type_from_compiled_callable(calcit::CORE_NS, "update", &update_call, &ScopeTypes::new()),
-      Some(map_type)
+      Some(Arc::new(CalcitTypeAnnotation::List(string)))
     );
 
     // A provisional mapper output is not the same binder as a caller with

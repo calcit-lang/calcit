@@ -1069,7 +1069,6 @@ pub(super) fn try_expand_typed_optional_access_call_at(
   if fn_ns != calcit::CORE_NS {
     return Ok(None);
   }
-  let checked_lowering = resolve_checked_call_contract(fn_ns, fn_def, args, scope_types).and_then(|contract| contract.lowering);
   let Some(receiver_expr) = args.first() else {
     return Ok(None);
   };
@@ -1129,7 +1128,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
         args[1].get_location().or_else(|| receiver_expr.get_location()).or(call_location),
       )),
     },
-    ("get", 2, T::Map(_, _)) if matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
+    ("get", 2, T::Map(_, _)) => {
       let receiver = generated_path_symbol("typed_get_receiver", file_ns, call_stack)?;
       let key = generated_path_symbol("typed_get_key", file_ns, call_stack)?;
       // `&map:get` returns nominal `Option<V>` and distinguishes an absent key from a nil value.
@@ -1140,7 +1139,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
         file_ns,
       )))
     }
-    ("get", 2, _) if indexed_procs.is_some() && matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
+    ("get", 2, _) if indexed_procs.is_some() => {
       let (count_proc, nth_proc) = indexed_procs.expect("guarded indexed procs");
       let receiver = generated_path_symbol("typed_get_receiver", file_ns, call_stack)?;
       let index = generated_path_symbol("typed_get_index", file_ns, call_stack)?;
