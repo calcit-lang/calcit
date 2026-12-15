@@ -4624,11 +4624,11 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 assert= (Some 1) (get & $ [] ({} (:a 1)) :a)
                 assert= None (get & $ [] ({} (:a 1)) :missing)
                 assert= (Some 1) (g-alias & $ [] ({} (:a 1)) :a)
-                assert= (Some 4) (f-alias open-list)
-                assert= (Some 4) (first & $ [] open-list)
+                assert= (Some 4) (g-alias open-list 0)
+                assert= (Some 4) (get & $ [] open-list 0)
                 assert= (Some 99) (g-alias open-struct :value)
                 assert= (Some 99) (get & $ [] open-struct :value)
-                assert= true (try (do (f-alias open-num) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|expected a list")))
+                assert= true (try (do (g-alias open-num 0) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|expected a map")))
                 reset! *eval-count 0
                 assert= (Some 4) (f-alias (next-list!))
                 assert= 1 @*eval-count
@@ -4781,7 +4781,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
   );
 
   // Dynamic spreads stay on the existing spread proof/runtime boundary rather than failing E_UNSUPPORTED_INDEXED_RECEIVER.
-  let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4))) (dyn-bad ([] 42))) (do (assert= (Some 4) (first & dyn-good)) (assert= true (try (do (first & dyn-bad) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|expected a list\")))) &unit)";
+  let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4))) (dyn-bad ([] 42))) (do (assert= (Some 4) (first & dyn-good)) (assert= true (try (do (first & dyn-bad) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|calcit.core/Sequence\")))) &unit)";
   assert_success(
     &run_calcit(
       &snapshot,

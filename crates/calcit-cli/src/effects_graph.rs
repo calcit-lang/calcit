@@ -148,6 +148,11 @@ impl TagIndex {
         collect_core_method_impls(&entry.code, def, &mut method_impls);
       }
     }
+    if let Some(file) = snapshot.files.get("calcit.internal") {
+      for (def, entry) in &file.defs {
+        core.insert(format!("internal/{def}"), entry.tags.clone());
+      }
+    }
     for (syntax, tags) in HIDDEN_CORE_SYNTAX_TAGS {
       let name = syntax.to_string();
       core
@@ -206,6 +211,7 @@ fn collect_core_method_impls(code: &Cirru, owner: &str, out: &mut Vec<(String, O
           && let [head, key, value] = pair.as_slice()
           && leaf(head).as_deref() == Some("::")
           && let Some(method) = leaf(key).as_deref().and_then(|text| text.strip_prefix(':')).map(str::to_owned)
+          && method != "&associated-types"
         {
           out.push((method, leaf(value).or_else(|| Some(owner.to_string()))));
         }

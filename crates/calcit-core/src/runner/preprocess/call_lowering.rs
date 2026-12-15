@@ -3310,13 +3310,22 @@ pub(super) fn preprocess_known_function_call(
       call_stack,
       call_location.clone(),
     )?;
-    if is_indexed_access
-      && let Some(expanded) = &expanded_special_args
-      && let Some(contract) = resolve_checked_call_contract(&info.def_ns, &info.name, expanded, scope_types)
-      && let Some(expected_types) = contract.expected_types.as_deref()
-    {
-      explicit_open::note_callee_use(&head_form);
-      reject_strict_unproven_specialized_contract(&head_form, expanded, expected_types, true, scope_types, file_ns, call_stack)?;
+    if is_indexed_access && let Some(expanded) = &expanded_special_args {
+      try_expand_typed_optional_access_call_at(
+        &info.def_ns,
+        &info.name,
+        expanded,
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?;
+      if let Some(contract) = resolve_checked_call_contract(&info.def_ns, &info.name, expanded, scope_types)
+        && let Some(expected_types) = contract.expected_types.as_deref()
+      {
+        explicit_open::note_callee_use(&head_form);
+        reject_strict_unproven_specialized_contract(&head_form, expanded, expected_types, true, scope_types, file_ns, call_stack)?;
+      }
     }
     check_user_fn_arg_types(
       info.as_ref(),
@@ -3451,6 +3460,46 @@ pub(super) fn preprocess_known_function_call(
         new_ys = new_ys.push(item.to_owned());
       }
       ys = new_ys;
+    }
+    // Check indexed access before core/generic `:where` checks so Tuple `nth`
+    // (`E_TUPLE_INDEX` / direct `&list:nth` lowering) and unsupported concrete
+    // receivers (`E_UNSUPPORTED_INDEXED_RECEIVER` / `E_STRUCT_FIELD_OPTIONAL_LOOKUP`)
+    // retain their dedicated diagnostics and lowering.
+    if is_indexed_access
+      && let Some(expanded) = try_expand_typed_optional_access_call_at(
+        &info.def_ns,
+        &info.name,
+        &current_args,
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?
+    {
+      let is_tuple_nth = info.name.as_ref() == "nth"
+        && current_args
+          .first()
+          .and_then(|receiver| resolve_type_value(receiver, scope_types))
+          .is_some_and(|ty| {
+            let ty = CalcitTypeAnnotation::expand_schema_alias(&resolve_bound_type_slot_chain(ty));
+            matches!(ty.as_ref(), CalcitTypeAnnotation::Tuple(_))
+          });
+      if is_tuple_nth {
+        explicit_open::note_callee_use(&head_form);
+        return preprocess_recorded_lowering(
+          post_lowering::RewriteOrigin::TypedAccess,
+          || {
+            let mut call = vec![head_form.clone()];
+            call.extend(current_args.iter().cloned());
+            Calcit::from(call)
+          },
+          &expanded,
+          scope_defs,
+          scope_types,
+          file_ns,
+          call_stack,
+        );
+      }
     }
     check_core_fn_arg_types(
       info.as_ref(),

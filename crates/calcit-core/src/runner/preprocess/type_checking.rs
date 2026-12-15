@@ -120,6 +120,15 @@ fn check_generic_trait_bounds(
   check_generic_trait_bounds_with_proof_and_declared(ctx, bindings, call_loop_proof, declared, has_arg_mismatch);
 }
 
+fn is_core_tuple_nth_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+  fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && fn_info.name.as_ref() == "nth"
+    && args.first().and_then(|arg| resolve_type_value(arg, scope_types)).is_some_and(|ty| {
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&super::checked_call_contract::resolve_bound_type_slot_chain(ty));
+      matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
+    })
+}
+
 pub(super) fn check_fn_where_bounds(
   head_form: &Calcit,
   fn_info: &CalcitFn,
@@ -129,6 +138,11 @@ pub(super) fn check_fn_where_bounds(
   call_info: &CallTypeCheckInfo<'_>,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
+  // Tuple `nth` is a special indexed-slot form lowered directly to `&list:nth`
+  // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
+  if is_core_tuple_nth_call(fn_info, args, scope_types) {
+    return;
+  }
   let declared = program::lookup_def_schema(&fn_info.def_ns, &fn_info.name);
   let schema_fn = declared.resolve_to_fn();
   let selected_case = schema_fn
@@ -278,6 +292,32 @@ fn check_generic_trait_bounds_with_proof_and_declared(
   declared: Option<(&str, &Arc<CalcitTypeAnnotation>)>,
   has_arg_mismatch: bool,
 ) {
+  // Tuple `nth` is a special indexed-slot form lowered directly to `&list:nth`
+  // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
+  let is_core_nth_head = match ctx.head_form {
+    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "nth",
+    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "nth",
+    _ => false,
+  };
+  if is_core_nth_head
+    && ctx
+      .args
+      .first()
+      .and_then(|arg| resolve_type_value(arg, ctx.scope_types))
+      .is_some_and(|ty| {
+        let expanded = CalcitTypeAnnotation::expand_schema_alias(&super::checked_call_contract::resolve_bound_type_slot_chain(ty));
+        matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
+      })
+  {
+    return;
+  }
+  let has_variadic = ctx
+    .expected_types
+    .iter()
+    .any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Variadic(_)));
+  if !has_variadic && ctx.args.len() > ctx.expected_types.len() {
+    return;
+  }
   // Core specialization can replace a declared generic parameter with a
   // concrete receiver/callback contract. Recover bound evidence from the
   // declaration rather than treating that erased slot as an unknown input.
@@ -2212,7 +2252,13 @@ pub(crate) fn check_user_fn_arg_types(
     } else {
       &fn_info.generics
     },
-    where_bounds,
+    where_bounds: if is_core_tuple_nth_call(fn_info, args, scope_types)
+      || (effective_rest_type.is_none() && args.len() > effective_fixed_types.len())
+    {
+      &[]
+    } else {
+      where_bounds
+    },
     scope_types,
     file_ns: call_info.file_ns,
     call_location: call_info.call_location.clone(),

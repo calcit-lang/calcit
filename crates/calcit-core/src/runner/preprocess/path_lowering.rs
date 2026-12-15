@@ -1142,7 +1142,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
         file_ns,
       )))
     }
-    ("nth", 2, _) if indexed_procs.is_some() && matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
+    ("nth", 2, _) if indexed_procs.is_some() => {
       let (count_proc, nth_proc) = indexed_procs.expect("guarded indexed procs");
       let receiver = generated_path_symbol("typed_nth_receiver", file_ns, call_stack)?;
       let index = generated_path_symbol("typed_nth_index", file_ns, call_stack)?;
@@ -1153,18 +1153,25 @@ pub(super) fn try_expand_typed_optional_access_call_at(
         file_ns,
       )))
     }
-    ("first", 1, _) if indexed_procs.is_some() && matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
+    ("first", 1, _) if indexed_procs.is_some() => {
       let receiver = generated_path_symbol("typed_first_receiver", file_ns, call_stack)?;
       let body =
         generated_optional_first_access(receiver.to_owned(), receiver_type.as_ref(), file_ns).expect("guarded typed first receiver");
       Ok(Some(generated_let(receiver, receiver_expr.to_owned(), body, file_ns)))
     }
-    ("last", 1, _) if indexed_procs.is_some() && matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
+    ("last", 1, _) if indexed_procs.is_some() => {
       let receiver = generated_path_symbol("typed_last_receiver", file_ns, call_stack)?;
       let body = generated_optional_last_access(receiver.to_owned(), receiver_type.as_ref(), file_ns, call_stack)?
         .expect("guarded typed last receiver");
       Ok(Some(generated_let(receiver, receiver_expr.to_owned(), body, file_ns)))
     }
+    // Custom nominal types implementing `Sequence` or `Lookup` stay on trait dispatch.
+    ("first" | "last", 1, _) | ("nth", 2, _)
+      if receiver_type.satisfies_trait_bound(&crate::calcit::CalcitTrait::new_reference("calcit.core/Sequence")) =>
+    {
+      Ok(None)
+    }
+    ("get", 2, _) if receiver_type.satisfies_trait_bound(&crate::calcit::CalcitTrait::new_reference("calcit.core/Lookup")) => Ok(None),
     _ if fn_def == "get"
       && args.len() == 2
       && should_emit_project_source_lint(file_ns)

@@ -188,7 +188,16 @@ impl CalcitTypeAnnotation {
       return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
     }
     if matches!(self, Self::EnumValue(_) | Self::Enum(_, _)) {
-      return &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsIndex"];
+      return &[
+        "Debug",
+        "Eq",
+        "Hash",
+        "Countable",
+        "Contains",
+        "ContainsIndex",
+        "Sequence",
+        "Lookup",
+      ];
     }
     match self.core_impl_list_symbol() {
       Some("&core-list-impls") => &[
@@ -201,8 +210,10 @@ impl CalcitTypeAnnotation {
         "Countable",
         "Sliceable",
         "Emptyable",
+        "Sequence",
+        "Lookup",
       ],
-      Some("&core-map-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
+      Some("&core-map-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable", "Lookup"],
       Some("&core-set-impls") => &["Debug", "Eq", "Hash", "Len", "Mappable", "Countable", "Emptyable"],
       Some("&core-string-impls") => &[
         "Debug",
@@ -215,6 +226,8 @@ impl CalcitTypeAnnotation {
         "Sliceable",
         "ToString",
         "Emptyable",
+        "Sequence",
+        "Lookup",
       ],
       Some("&core-number-impls") => &["Debug", "Eq", "Hash", "Add", "Multiply", "Compare", "ToString", "Emptyable"],
       Some("&core-fn-impls") => &["Debug"],
@@ -330,7 +343,7 @@ impl CalcitTypeAnnotation {
     if let Self::Tuple(items) = self {
       match expected_trait.name.ref_str() {
         "Debug" | "Eq" | "Hash" | "Countable" | "Len" => {}
-        "Mappable" if Self::homogeneous_tuple_item(items).is_some() => {}
+        "Mappable" | "Sequence" | "Lookup" if Self::homogeneous_tuple_item(items).is_some() => {}
         _ => return false,
       }
     }

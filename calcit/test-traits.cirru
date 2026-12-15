@@ -11,9 +11,8 @@
     'test-traits.assoc $ %{} 'FileEntry
       :defs $ {}
         'Container $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait Container
-            :types Item
-            .first-item $ Fn Self (-> Self::Item)
+          :code $ quote $ deftrait Container (:types Item)
+            .first-item $ Fn Self $ -> Self::Item
           :examples $ []
           :schema $ quote Trait
         'GenericBox $ %{} 'CodeEntry (:doc |)
@@ -22,7 +21,7 @@
           :schema $ quote StructDef
         'GenericBoxContainer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl GenericBox Container
-            :types (Item T)
+            :types $ Item T
             .first-item $ fn (self)
               hint-fn $ Fn (GenericBox T) (-> T) (:generics T)
               :value self
@@ -34,18 +33,40 @@
           :schema $ quote StructDef
         'IntBoxContainer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl IntBox Container
-            :types (Item Number)
+            :types $ Item Number
             .first-item $ fn (self)
-              hint-fn $ Fn IntBox (-> Number)
+              hint-fn $ Fn IntBox $ -> Number
               :value self
           :examples $ []
           :schema $ quote Impl
         'KeyValue $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait KeyValue
-            :types Key Value
-            .lookup $ Fn Self Self::Key (-> (Option Self::Value))
+          :code $ quote $ deftrait KeyValue (:types Key Value)
+            .lookup $ Fn Self Self::Key $ -> (Option Self::Value)
           :examples $ []
           :schema $ quote Trait
+        'NumberPair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct NumberPair (:a Number) (:b Number) (:impls Sequence)
+          :examples $ []
+          :schema $ quote StructDef
+        'NumberPairSequence $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl NumberPair Sequence
+            :types $ Item Number
+            .first $ fn (self)
+              hint-fn $ Fn NumberPair $ -> (Option Number)
+              Some $ :a self
+            .last $ fn (self)
+              hint-fn $ Fn NumberPair $ -> (Option Number)
+              Some $ :b self
+            .nth $ fn (self i)
+              hint-fn $ Fn NumberPair Number $ -> (Option Number)
+              cond
+                  &= i 0
+                  Some $ :a self
+                (&= i 1)
+                  Some $ :b self
+                true None
+          :examples $ []
+          :schema $ quote Impl
         'PairStore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct PairStore (:k String) (:v Number) (:impls KeyValue)
           :examples $ []
@@ -54,9 +75,10 @@
           :code $ quote $ defimpl PairStore KeyValue
             :types (Key String) (Value Number)
             .lookup $ fn (self key)
-              hint-fn $ Fn PairStore String (-> (Option Number))
-              if (&= (:k self) key)
-                Some (:v self)
+              hint-fn $ Fn PairStore String $ -> (Option Number)
+              if
+                &= (:k self) key
+                Some $ :v self
                 , None
           :examples $ []
           :schema $ quote Impl
@@ -66,12 +88,38 @@
           :schema $ quote StructDef
         'TextBoxContainer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl TextBox Container
-            :types (Item String)
+            :types $ Item String
             .first-item $ fn (self)
-              hint-fn $ Fn TextBox (-> String)
+              hint-fn $ Fn TextBox $ -> String
               :text self
           :examples $ []
           :schema $ quote Impl
+        'assoc-core-sequence-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-sequence-suite ()
+            let
+                pair $ NumberPair :a 7 :b 9
+                p-first $ seq-first-item pair
+                p-last $ last pair
+                p-nth $ nth pair 1
+                l-first $ seq-first-item $ [] 10 20
+                s-first $ seq-first-item |hello
+              assert-type p-first $ Option Number
+              assert-type p-last $ Option Number
+              assert-type p-nth $ Option Number
+              assert-type l-first $ Option Number
+              assert-type s-first $ Option String
+              assert= (Some 7) p-first
+              assert= (Some 9) p-last
+              assert= (Some 9) p-nth
+              assert= None $ nth pair 2
+              assert= (Some 10) l-first
+              assert= (Some |h) s-first
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |core-sequence-custom-struct-and-builtins)
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-sequence-suite)
+            :tags $ #{} :unit
         'assoc-generic-box-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-generic-box-suite ()
             let
@@ -98,8 +146,8 @@
                 missing $ fetch-key ps |bob
               assert-type n1 Number
               assert-type s1 String
-              assert-type opt1 (Option Number)
-              assert-type found (Option Number)
+              assert-type opt1 $ Option Number
+              assert-type found $ Option Number
               assert= 42 n1
               assert= |hello s1
               assert= (Some 42) opt1
@@ -112,14 +160,21 @@
             :code $ quote $ assert= 1 (test-traits.assoc/assoc-portable-suite)
             :tags $ #{} :struct-origin-portable :unit
         'fetch-key $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn fetch-key (store k)
-            .lookup store k
+          :code $ quote $ defn fetch-key (store k) (.lookup store k)
           :examples $ []
-          :schema $ quote $ Fn T T::Key (-> (Option T::Value)) (:generics T)
+          :schema $ quote $ Fn T T::Key
+            -> $ Option T::Value
+            :generics T
             :where $ T KeyValue
+        'seq-first-item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn seq-first-item (s) (first s)
+          :examples $ []
+          :schema $ quote $ Fn T
+            -> $ Option T::Item
+            :generics T
+            :where $ T Sequence
         'take-first $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn take-first (c)
-            .first-item c
+          :code $ quote $ defn take-first (c) (.first-item c)
           :examples $ []
           :schema $ quote $ Fn T (-> T::Item) (:generics T)
             :where $ T Container
@@ -127,7 +182,9 @@
           :code $ quote $ defn wrap-first (c)
             Some $ .first-item c
           :examples $ []
-          :schema $ quote $ Fn T (-> (Option T::Item)) (:generics T)
+          :schema $ quote $ Fn T
+            -> $ Option T::Item
+            :generics T
             :where $ T Container
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-traits.assoc

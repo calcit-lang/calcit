@@ -1001,7 +1001,7 @@ pub(super) fn retired_trait_reachable_method_migration(receiver: &CalcitTypeAnno
       CalcitTypeAnnotation::String | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Set(_),
       "count",
     )
-    | (CalcitTypeAnnotation::List(_), "add") => retired_method_migration(receiver, method_name),
+    | (CalcitTypeAnnotation::List(_), "add" | "nth") => retired_method_migration(receiver, method_name),
     _ => None,
   }
 }
@@ -2656,6 +2656,24 @@ pub(super) fn static_method_contract_with_impls(
                 return bind_generics(enum_def.generics(), args);
               }
               with_assoc
+            }
+            CalcitTypeAnnotation::List(elem) => bind_generics(&[Arc::from("T")], std::slice::from_ref(elem)),
+            CalcitTypeAnnotation::Set(elem) => bind_generics(&[Arc::from("T")], std::slice::from_ref(elem)),
+            CalcitTypeAnnotation::Map(k, v) => {
+              // Empty maps (`Map<Never, Never>`) accept any lookup key while still returning Option<Never>.
+              let effective_k = if bare_name == "get" && matches!(k.as_ref(), CalcitTypeAnnotation::Never) {
+                calcit::DYNAMIC_TYPE.clone()
+              } else {
+                k.clone()
+              };
+              bind_generics(&[Arc::from("K"), Arc::from("V")], &[effective_k, v.clone()])
+            }
+            CalcitTypeAnnotation::Tuple(slots) => {
+              if let Some(elem) = CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+                bind_generics(&[Arc::from("T")], std::slice::from_ref(elem))
+              } else {
+                with_assoc
+              }
             }
             _ => with_assoc,
           }
