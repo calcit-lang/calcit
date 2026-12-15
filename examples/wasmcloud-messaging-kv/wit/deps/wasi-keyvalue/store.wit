@@ -1,0 +1,18 @@
+package wasi:keyvalue@0.2.0-draft;
+
+interface store {
+  variant error {
+    no-such-store,
+    access-denied,
+    other(string),
+  }
+
+  resource bucket {
+    get: func(key: string) -> result<option<list<u8>>, error>;
+    set: func(key: string, value: list<u8>) -> result<_, error>;
+    delete: func(key: string) -> result<_, error>;
+    exists: func(key: string) -> result<bool, error>;
+  }
+
+  open: func(identifier: string) -> result<bucket, error>;
+}

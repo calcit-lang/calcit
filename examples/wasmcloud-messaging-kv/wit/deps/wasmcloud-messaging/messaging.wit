@@ -1,0 +1,21 @@
+package wasmcloud:messaging@0.2.0;
+
+interface types {
+  record broker-message {
+    subject: string,
+    reply-to: option<string>,
+    body: list<u8>,
+  }
+}
+
+interface consumer {
+  use types.{broker-message};
+
+  publish: func(msg: broker-message) -> result<_, string>;
+}
+
+interface handler {
+  use types.{broker-message};
+
+  handle-message: func(msg: broker-message) -> result<_, string>;
+}

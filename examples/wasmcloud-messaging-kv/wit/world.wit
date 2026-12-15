@@ -1,0 +1,16 @@
+package calcit:wasmcloud-messaging-kv@0.1.0;
+
+interface inspector {
+  use wasi:keyvalue/store@0.2.0-draft.{bucket, error};
+
+  peek-entry: func(b: borrow<bucket>, key: string) -> result<option<list<u8>>, error>;
+  stamp-and-drop: func(b: own<bucket>, key: string, value: list<u8>) -> result<_, error>;
+}
+
+world messaging-kv {
+  import wasi:keyvalue/store@0.2.0-draft;
+  import wasmcloud:messaging/consumer@0.2.0;
+
+  export wasmcloud:messaging/handler@0.2.0;
+  export inspector;
+}
