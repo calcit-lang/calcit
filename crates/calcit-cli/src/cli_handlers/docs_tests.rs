@@ -475,6 +475,7 @@ fn collect_search_results_uses_alias_matches_without_body_hits() {
       category: Some("run".to_string()),
       aliases: vec!["search-replace".to_string(), "tree replace".to_string()],
       entry_for: vec!["calcit tree search-replace".to_string()],
+      code_refs: vec![],
     },
   }];
 
@@ -499,6 +500,7 @@ fn collect_search_results_prefers_guide_over_spec_on_same_metadata_hit() {
         category: Some("docs".to_string()),
         aliases: vec!["search-replace".to_string()],
         entry_for: vec![],
+        code_refs: vec![],
       },
     },
     GuideDoc {
@@ -514,6 +516,7 @@ fn collect_search_results_prefers_guide_over_spec_on_same_metadata_hit() {
         category: Some("run".to_string()),
         aliases: vec!["search-replace".to_string()],
         entry_for: vec![],
+        code_refs: vec![],
       },
     },
   ];
@@ -537,6 +540,7 @@ fn score_doc_shape_prefers_guides_to_specs() {
       category: Some("run".to_string()),
       aliases: vec![],
       entry_for: vec![],
+      code_refs: vec![],
     },
   };
   let spec = GuideDoc {
@@ -552,6 +556,7 @@ fn score_doc_shape_prefers_guides_to_specs() {
       category: Some("docs".to_string()),
       aliases: vec![],
       entry_for: vec![],
+      code_refs: vec![],
     },
   };
 
@@ -583,6 +588,7 @@ fn find_doc_by_query_matches_aliases_and_titles() {
         category: Some("run".to_string()),
         aliases: vec!["search-replace".to_string()],
         entry_for: vec!["calcit tree search-replace".to_string()],
+        code_refs: vec![],
       },
     },
     GuideDoc {
@@ -598,6 +604,7 @@ fn find_doc_by_query_matches_aliases_and_titles() {
         category: Some("docs".to_string()),
         aliases: vec!["search indexing".to_string()],
         entry_for: vec![],
+        code_refs: vec![],
       },
     },
   ];
@@ -625,6 +632,7 @@ fn score_doc_query_prefers_filename_exact_match() {
       category: Some("features".to_string()),
       aliases: vec!["trait dispatch".to_string()],
       entry_for: vec![],
+      code_refs: vec![],
     },
   };
 
@@ -646,6 +654,7 @@ fn find_doc_by_query_can_resolve_module_agents_title() {
       category: Some("docs".to_string()),
       aliases: vec!["Respo-Agent".to_string()],
       entry_for: vec!["render!".to_string()],
+      code_refs: vec![],
     },
   }];
 
@@ -668,6 +677,7 @@ fn collect_search_results_prefers_module_style_guide_for_defstyle_query() {
         category: Some("ecosystem".to_string()),
         aliases: vec!["defstyle".to_string(), ":class-name".to_string(), "style map".to_string()],
         entry_for: vec!["style extraction".to_string(), "static styles".to_string()],
+        code_refs: vec![],
       },
     },
     GuideDoc {
@@ -683,6 +693,7 @@ fn collect_search_results_prefers_module_style_guide_for_defstyle_query() {
         category: Some("reference".to_string()),
         aliases: vec!["respo api".to_string()],
         entry_for: vec!["api reference".to_string()],
+        code_refs: vec![],
       },
     },
   ];
@@ -707,6 +718,7 @@ fn find_doc_by_query_matches_module_entry_for_terms() {
       category: Some("ecosystem".to_string()),
       aliases: vec!["SSR".to_string(), "server side rendering".to_string()],
       entry_for: vec!["realize-ssr!".to_string(), "hydrate app".to_string()],
+      code_refs: vec![],
     },
   }];
 
@@ -732,6 +744,7 @@ fn find_doc_by_query_matches_symbol_aliases_for_module_docs() {
       category: Some("reference".to_string()),
       aliases: vec!["pick-states".to_string(), ">>".to_string(), "states cursor".to_string()],
       entry_for: vec!["state cursor".to_string(), "local states".to_string()],
+      code_refs: vec![],
     },
   }];
 
@@ -749,6 +762,7 @@ fn validate_doc_frontmatter_accepts_registered_category() {
     category: Some("ecosystem".to_string()),
     aliases: vec![],
     entry_for: vec![],
+    code_refs: vec![],
   };
 
   validate_doc_frontmatter("docs/guide/styles.md", &frontmatter).unwrap();
@@ -764,6 +778,7 @@ fn validate_doc_frontmatter_rejects_unknown_category() {
     category: Some("api".to_string()),
     aliases: vec![],
     entry_for: vec![],
+    code_refs: vec![],
   };
 
   let err = validate_doc_frontmatter("docs/broken.md", &frontmatter).unwrap_err();
@@ -901,4 +916,137 @@ fn lookup_definition_docs_surfaces_unreadable_files_and_duplicate_ids() {
   );
 
   fs::remove_dir_all(root).unwrap();
+}
+
+struct TestEmbeddedDocs {
+  previous: super::TestEmbeddedDocsState,
+}
+
+impl TestEmbeddedDocs {
+  fn new(docs: Option<Vec<(String, String)>>) -> Self {
+    let previous = super::TEST_EMBEDDED_DOCS_OVERRIDE.with(|slot| slot.replace(Some(docs)));
+    Self { previous }
+  }
+}
+
+impl Drop for TestEmbeddedDocs {
+  fn drop(&mut self) {
+    super::TEST_EMBEDDED_DOCS_OVERRIDE.with(|slot| {
+      *slot.borrow_mut() = self.previous.take();
+    });
+  }
+}
+
+#[test]
+fn embedded_core_docs_load_offline_with_empty_home_and_no_guidebook_clone() {
+  let empty_home = unique_temp_dir("empty-home-offline");
+  fs::create_dir_all(&empty_home).unwrap();
+  let _home = TestHome::new(&empty_home);
+
+  let docs = collect_docs_for_query(None).expect("embedded docs should load with an empty HOME");
+  assert!(docs.iter().any(|doc| doc.path == "core-language.md"));
+  assert!(docs.iter().any(|doc| doc.path == "diagnostic-codes.md"));
+  assert!(docs.iter().any(|doc| doc.path == "features/list.md"));
+
+  let core_doc = find_doc_by_query(&docs, "core-language.md").expect("core-language.md should resolve");
+  assert_eq!(core_doc.path, "core-language.md");
+
+  let diag_doc = find_doc_by_query(&docs, "diagnostic-codes.md").expect("diagnostic-codes.md should resolve");
+  assert_eq!(diag_doc.path, "diagnostic-codes.md");
+
+  let lookup = super::lookup_definition_docs("calcit.core/nth").expect("definition docs should resolve offline");
+  assert!(
+    lookup.links.iter().any(|link| link.path == "features/list.md"),
+    "expected features/list.md in {:?}",
+    lookup.links
+  );
+
+  fs::remove_dir_all(empty_home).unwrap();
+}
+
+#[test]
+fn embedded_docs_take_precedence_over_older_external_guide_while_keeping_custom_pages() {
+  let root = unique_temp_dir("embedded-precedence");
+  let external_docs = root.join(".config/calcit/docs");
+  write_file(
+    &external_docs.join("core-language.md"),
+    "---\ntitle: Stale External Core\n---\n# Stale External Core\nOld version content.\n",
+  );
+  write_file(
+    &external_docs.join("custom-team-guide.md"),
+    "---\ntitle: Custom Team Guide\n---\n# Custom Team Guide\nLocal custom notes.\n",
+  );
+
+  let _home = TestHome::new(&root);
+  let _embedded = TestEmbeddedDocs::new(Some(vec![(
+    "core-language.md".to_string(),
+    "---\ntitle: Versioned Embedded Core\n---\n# Versioned Embedded Core\nCurrent version content.\n".to_string(),
+  )]));
+
+  let docs = collect_docs_for_query(None).expect("merged docs should load");
+  let core_doc = find_doc_by_query(&docs, "core-language.md").expect("core-language.md should exist");
+  assert!(core_doc.content.contains("Current version content."));
+  assert!(!core_doc.content.contains("Old version content."));
+
+  let custom_doc = find_doc_by_query(&docs, "custom-team-guide.md").expect("custom external page should be preserved");
+  assert!(custom_doc.content.contains("Local custom notes."));
+
+  fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn list_doc_scopes_succeeds_without_project_modules_directory() {
+  let root = unique_temp_dir("scopes-no-modules");
+  fs::create_dir_all(&root).unwrap();
+
+  let scopes = list_doc_scopes_for_project(&root).expect("core scope should remain available without .calcit/modules");
+  assert_eq!(scopes, vec!["calcit"]);
+
+  fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn code_refs_only_page_is_searchable_and_consistent_with_definition_doc_links() {
+  let root = unique_temp_dir("code-refs-search");
+  fs::create_dir_all(&root).unwrap();
+  let _home = TestHome::new(&root);
+  let _embedded = TestEmbeddedDocs::new(Some(vec![(
+    "features/custom-ref.md".to_string(),
+    "---\nid: core/features/custom-ref\ntitle: Custom Ref Guide\nsummary: Explains demo symbol\ncode_refs:\n  - calcit.core/demo-only-ref\n---\n# Custom Ref Guide\n\n## Usage\n\nGeneral explanation.\n"
+      .to_string(),
+  )]));
+
+  let docs = collect_docs_for_query(None).expect("docs should load");
+  let search_hits = collect_search_results(&docs, "calcit.core/demo-only-ref", 2, None);
+  assert_eq!(search_hits.len(), 1);
+  assert_eq!(docs[search_hits[0].doc_index].path, "features/custom-ref.md");
+
+  let lookup = super::lookup_definition_docs("calcit.core/demo-only-ref").expect("definition lookup should succeed");
+  assert_eq!(lookup.links.len(), 1);
+  assert_eq!(lookup.links[0].path, "features/custom-ref.md");
+
+  fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn search_results_identify_matching_section_and_format_read_command() {
+  let docs = vec![GuideDoc {
+    filename: "core-language.md".to_string(),
+    path: "core-language.md".to_string(),
+    content: "# Core Language\n\nIntro.\n\n## 1. Boundaries\n\n### Typed Core\n\nTyped Core details here.\n".to_string(),
+    scope: GuideDocScope::Core,
+    frontmatter: GuideDocFrontmatter::default(),
+  }];
+
+  let results = collect_search_results(&docs, "typed core", 2, None);
+  assert_eq!(results.len(), 1);
+  assert_eq!(results[0].matched_section.as_deref(), Some("Typed Core"));
+  assert_eq!(
+    super::format_docs_read_command("core-language.md", results[0].matched_section.as_deref(), None),
+    "calcit docs read core-language.md 'Typed Core'"
+  );
+  assert_eq!(
+    super::format_docs_read_command("docs/api.md", Some("Node's API"), Some("respo.calcit")),
+    "calcit docs read --module respo.calcit docs/api.md 'Node'\\''s API'"
+  );
 }
