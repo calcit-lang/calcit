@@ -403,7 +403,14 @@ pub(super) fn collect_defmacro_read_file_advisories(ns: &str, def: &str, resolve
   if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defmacro, _))) {
     return vec![];
   }
-  let fallback_location = NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]));
+  // Match `defn_lowering`'s `definition_location` (the macro name symbol at `@1`)
+  // so cold-compile `check_defmacro_body` and post-compile/cached
+  // `collect_defmacro_read_file_advisories` produce identical `NodeLocation`s
+  // and `push_advisory` deduplicates them to a single emission.
+  let fallback_location = items
+    .get(1)
+    .and_then(Calcit::get_location)
+    .unwrap_or_else(|| NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
   let empty_stack = CallStackList::default();
   let mut scanner = PurityScanner {
     ns,

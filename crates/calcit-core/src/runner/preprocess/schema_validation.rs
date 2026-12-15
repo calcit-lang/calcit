@@ -1168,28 +1168,7 @@ pub(super) fn dynamic_erases_nominal_contract(actual: &CalcitTypeAnnotation, exp
 }
 
 pub fn contains_dynamic_type(annotation: &CalcitTypeAnnotation) -> bool {
-  match annotation {
-    CalcitTypeAnnotation::Dynamic => true,
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner) => contains_dynamic_type(inner.as_ref()),
-    CalcitTypeAnnotation::Map(key, value) => contains_dynamic_type(key.as_ref()) || contains_dynamic_type(value.as_ref()),
-    CalcitTypeAnnotation::Struct(_, args)
-    | CalcitTypeAnnotation::Enum(_, args)
-    | CalcitTypeAnnotation::TypeRef(_, args)
-    | CalcitTypeAnnotation::Tuple(args) => args.iter().any(|arg| contains_dynamic_type(arg.as_ref())),
-    CalcitTypeAnnotation::Fn(signature) => {
-      signature.arg_types.iter().any(|arg| contains_dynamic_type(arg.as_ref()))
-        || signature
-          .rest_type
-          .as_ref()
-          .is_some_and(|rest| contains_dynamic_type(rest.as_ref()))
-        || contains_dynamic_type(signature.return_type.as_ref())
-    }
-    _ => false,
-  }
+  annotation.contains_dynamic()
 }
 
 pub(super) fn resolve_strict_boundary_argument_type(arg: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {

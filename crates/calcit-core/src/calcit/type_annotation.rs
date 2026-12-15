@@ -1071,6 +1071,38 @@ impl MacroSignature {
 }
 
 impl CalcitTypeAnnotation {
+  /// Construct the canonical `calcit.core/Option<T>` annotation.
+  pub fn core_option_type(inner: Arc<Self>) -> Arc<Self> {
+    Arc::new(Self::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner])))
+  }
+
+  /// Whether a bare or qualified `TypeRef` name denotes `calcit.core/Option`.
+  pub(crate) fn is_core_option_ref_name(name: &str) -> bool {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    matches!(stripped, "Option" | "calcit.core/Option")
+  }
+
+  /// Extract the payload type of a nominal `calcit.core/Option<T>` annotation
+  /// (either an applied `TypeRef` or a resolved `Enum`), without treating
+  /// legacy `Nullable` wrappers as `Option`.
+  pub fn core_option_payload(&self) -> Option<&Arc<Self>> {
+    match self {
+      Self::TypeRef(name, args) if args.len() == 1 && Self::is_core_option_ref_name(name) => Some(&args[0]),
+      Self::Enum(base, args) if args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option") => {
+        Some(&args[0])
+      }
+      _ => None,
+    }
+  }
+
+  /// Join a non-`Never` type with `Nil`, avoiding double-wrapping `Nullable` or `Nil`.
+  pub(crate) fn lift_with_nil(ty: &Arc<Self>, origin: NullableOrigin) -> Arc<Self> {
+    match ty.as_ref() {
+      Self::Nullable(_, _) | Self::Nil => ty.clone(),
+      _ => Arc::new(Self::Nullable(ty.clone(), origin)),
+    }
+  }
+
   /// Whether this annotation denotes the nominal `calcit.core/Option` type.
   ///
   /// This intentionally does not treat legacy `Optional<T>` as `Option<T>`:
@@ -1078,16 +1110,14 @@ impl CalcitTypeAnnotation {
   /// matches only when its `definition_ref` proves it is `calcit.core/Option`: a user enum named
   /// `Option` must not acquire core `Option`'s omitted-argument behavior.
   pub fn is_option_type(&self) -> bool {
+    if self.core_option_payload().is_some() {
+      return true;
+    }
     match self {
-      Self::TypeRef(name, args) => {
-        let name = name.trim_start_matches('\'').trim_start_matches(':');
-        args.len() == 1 && matches!(name, "Option" | "calcit.core/Option")
-      }
-      Self::Enum(base, args) => args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option"),
       Self::TypeSlot(name) => resolve_type_slot(name).is_some_and(|bound| bound.is_option_type()),
       Self::AssocType(base, assoc) => {
-        Self::project_associated_type(base.clone(), assoc.clone()).as_ref().ne(self)
-          && Self::project_associated_type(base.clone(), assoc.clone()).is_option_type()
+        let projected = Self::project_associated_type(base.clone(), assoc.clone());
+        projected.as_ref() != self && projected.is_option_type()
       }
       _ => false,
     }
@@ -1096,15 +1126,11 @@ impl CalcitTypeAnnotation {
   /// Returns the payload annotation of an option-shaped type, covering both the
   /// internal `Optional` wrapper and `calcit.core/Option<T>`. Non-option types return `None`.
   pub fn option_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
+    if let Some(payload) = self.core_option_payload() {
+      return Some(payload.clone());
+    }
     match self {
       Self::Nullable(inner, NullableOrigin::Inferred) => Some(inner.clone()),
-      Self::TypeRef(name, args) => {
-        let name = name.trim_start_matches('\'').trim_start_matches(':');
-        (args.len() == 1 && matches!(name, "Option" | "calcit.core/Option")).then(|| args[0].clone())
-      }
-      Self::Enum(base, args) => {
-        (args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option")).then(|| args[0].clone())
-      }
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.option_payload()),
       Self::AssocType(base, assoc) => {
         let projected = Self::project_associated_type(base.clone(), assoc.clone());
@@ -1408,6 +1434,78 @@ impl CalcitTypeAnnotation {
       Some("AnyStruct")
     } else {
       None
+    }
+  }
+
+  /// `::` tuples are typed as `calcit.core/AnonymousEnum`, whose variants and payloads are open.
+  pub fn is_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
+    def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/AnonymousEnum")
+  }
+
+  /// Whether this annotation denotes the open `AnyStruct` family header.
+  pub fn is_any_struct_family(&self) -> bool {
+    self.open_family_name() == Some("AnyStruct") || matches!(self, Self::Custom(inner) if Self::custom_keyword_matches(inner, "struct"))
+  }
+
+  /// Whether this annotation denotes the open `AnyEnum` family header.
+  pub fn is_any_enum_family(&self) -> bool {
+    matches!(self, Self::EnumValue(def) if Self::is_anonymous_enum_def(def) && def.variants().is_empty())
+  }
+
+  /// Whether this annotation denotes the open `AnyFn` / `DynFn` family header.
+  pub fn is_any_fn_family(&self) -> bool {
+    self.open_family_name() == Some("AnyFn") || matches!(self, Self::DynFn)
+  }
+
+  /// Canonical source-level type variable name (without surrounding quotes or binder tags).
+  pub(crate) fn canonical_type_var_name(name: &str) -> &str {
+    source_type_variable(name).trim_start_matches('\'')
+  }
+
+  /// Symmetric qualified/unqualified `TypeRef` name match shared by surface
+  /// elaboration and CoreLint.
+  pub(crate) fn type_ref_names_match_symmetric(a: &str, b: &str) -> bool {
+    let na = a.trim_start_matches('\'').trim_start_matches(':');
+    let nb = b.trim_start_matches('\'').trim_start_matches(':');
+    if na == nb {
+      return true;
+    }
+    match (na.contains('/'), nb.contains('/')) {
+      (true, false) => na.rsplit_once('/').is_some_and(|(_, short)| short == nb),
+      (false, true) => nb.rsplit_once('/').is_some_and(|(_, short)| short == na),
+      _ => false,
+    }
+  }
+
+  /// Recursively check whether `Dynamic` appears anywhere in this type annotation.
+  pub fn contains_dynamic(&self) -> bool {
+    match self {
+      Self::Dynamic => true,
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
+        inner.contains_dynamic()
+      }
+      Self::Map(k, v) => k.contains_dynamic() || v.contains_dynamic(),
+      Self::Tuple(items) | Self::Struct(_, items) | Self::Enum(_, items) | Self::TypeRef(_, items) => {
+        items.iter().any(|item| item.contains_dynamic())
+      }
+      Self::Fn(sig) => {
+        if sig.cases.is_empty() {
+          sig.arg_types.iter().any(|a| a.contains_dynamic())
+            || sig.rest_type.as_deref().is_some_and(Self::contains_dynamic)
+            || sig.return_type.contains_dynamic()
+        } else {
+          sig.cases.iter().any(|c| {
+            c.arg_types.iter().any(|a| a.contains_dynamic())
+              || c.rest_type.as_deref().is_some_and(Self::contains_dynamic)
+              || c.return_type.contains_dynamic()
+          })
+        }
+      }
+      Self::Custom(c) => match c.as_ref() {
+        Calcit::UnionDef(u) => u.members().iter().any(|m| m.contains_dynamic()),
+        _ => false,
+      },
+      _ => false,
     }
   }
 

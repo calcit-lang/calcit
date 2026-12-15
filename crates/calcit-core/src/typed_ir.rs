@@ -5197,10 +5197,7 @@ fn raw_type_form_mentions_unqualified_sym(form: &Calcit, target_sym: &str) -> bo
 }
 
 fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::TypeRef(
-    Arc::from("calcit.core/Option"),
-    Arc::new(vec![inner]),
-  ))
+  CalcitTypeAnnotation::core_option_type(inner)
 }
 
 fn core_result_type(ok_ty: Arc<CalcitTypeAnnotation>, err_ty: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {

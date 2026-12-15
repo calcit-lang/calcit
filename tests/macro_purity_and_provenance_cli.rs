@@ -186,9 +186,14 @@ fn defmacro_read_file_emits_non_blocking_w_macro_impure_read_file_advisory() {
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
+  assert_eq!(
+    combined.matches("W_MACRO_IMPURE_READ_FILE").count(),
+    1,
+    "expected exactly one W_MACRO_IMPURE_READ_FILE advisory, got:\n{combined}"
+  );
   assert!(
-    combined.contains("W_MACRO_IMPURE_READ_FILE"),
-    "expected W_MACRO_IMPURE_READ_FILE advisory, got:\n{combined}"
+    combined.contains("app.main/load-sample @1"),
+    "expected specific @1 coord on W_MACRO_IMPURE_READ_FILE advisory, got:\n{combined}"
   );
   assert!(
     combined.contains("include-text"),
@@ -453,5 +458,71 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
   assert!(
     combined3.contains("app.main/main!"),
     "expected call-site location, got:\n{combined3}"
+  );
+}
+
+#[test]
+fn nil_to_option_emits_e_legacy_nil_usage_once_for_call_and_first_class_ref() {
+  // 1. Direct call `(nil->option x)` must emit E_LEGACY_NIL_USAGE once (not twice for head symbol + call).
+  let dir1 = TestDir::create();
+  let snapshot1 = dir1.write_snapshot(
+    r#"        'wrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrap (x)
+            nil->option x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Option Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ (wrap 1))) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#,
+  );
+  let output1 = dir1.run_calcit(&["--tips-level", "none", snapshot1.to_str().unwrap(), "--check-only"]);
+  assert!(!output1.status.success(), "direct nil->option call must fail check-only");
+  let combined1 = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&output1.stdout),
+    String::from_utf8_lossy(&output1.stderr)
+  );
+  assert_eq!(
+    combined1.matches("[E_LEGACY_NIL_USAGE] [Error]").count(),
+    1,
+    "expected exactly one E_LEGACY_NIL_USAGE diagnostic for direct call `(nil->option x)`, got:\n{combined1}"
+  );
+  assert!(
+    combined1.contains("Found 1 legacy nil usage(s)"),
+    "expected summary count 1 for direct call `(nil->option x)`, got:\n{combined1}"
+  );
+
+  // 2. Standalone first-class reference `let ((f nil->option)) ...` must also emit E_LEGACY_NIL_USAGE once.
+  let dir2 = TestDir::create();
+  let snapshot2 = dir2.write_snapshot(
+    r#"        'wrap-ref $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrap-ref (x)
+            let ((f nil->option))
+              f x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Option Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ (wrap-ref 1))) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#,
+  );
+  let output2 = dir2.run_calcit(&["--tips-level", "none", snapshot2.to_str().unwrap(), "--check-only"]);
+  assert!(!output2.status.success(), "first-class nil->option reference must fail check-only");
+  let combined2 = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&output2.stdout),
+    String::from_utf8_lossy(&output2.stderr)
+  );
+  assert_eq!(
+    combined2.matches("[E_LEGACY_NIL_USAGE] [Error]").count(),
+    1,
+    "expected exactly one E_LEGACY_NIL_USAGE diagnostic for first-class reference `let ((f nil->option))`, got:\n{combined2}"
+  );
+  assert!(
+    combined2.contains("Found 1 legacy nil usage(s)"),
+    "expected summary count 1 for first-class reference `let ((f nil->option))`, got:\n{combined2}"
   );
 }

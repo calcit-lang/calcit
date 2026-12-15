@@ -812,6 +812,11 @@ pub(super) fn note_legacy_fn_migration(
   if info.def_ns.as_ref() != calcit::CORE_NS {
     return;
   }
+  if info.name.as_ref() == "nil->option" {
+    // `nil->option` is already checked once during symbol/import resolution in
+    // `preprocess_expr`, covering both direct calls and first-class references.
+    return;
+  }
   if info.name.as_ref() == "non-nil?"
     && let Ok(expanded) = type_inference::expand_literal_call_arguments(processed_args)
     && expanded.len() == 1

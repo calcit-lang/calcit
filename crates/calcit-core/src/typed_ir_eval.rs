@@ -2055,8 +2055,7 @@ fn bind_fn_params(
 }
 
 fn is_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
-  def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/AnonymousEnum")
-    || (def.definition_ref().is_none() && def.name().ref_str() == "AnonymousEnum")
+  CalcitTypeAnnotation::is_anonymous_enum_def(def) || (def.definition_ref().is_none() && def.name().ref_str() == "AnonymousEnum")
 }
 
 fn flatten_spread_args(parts: &[Calcit], intrinsic_name: &str, call_stack: &CallStackList) -> Result<Vec<Calcit>, CalcitErr> {
