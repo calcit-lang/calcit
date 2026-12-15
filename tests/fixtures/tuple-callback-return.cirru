@@ -33,5 +33,5 @@
                 [] title (:done t)
           :schema $ quote $ Fn (List Task) (-> (List (Tuple String Bool)))
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
-          :schema $ quote $ Fn (-> Nil)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)

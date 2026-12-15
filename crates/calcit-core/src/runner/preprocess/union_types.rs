@@ -84,6 +84,7 @@ pub(super) fn check_union_declaration(
     if is_static_member_arg(form) {
       let member = unquote(form).to_owned();
       super::special_forms::reject_retired_any_type_form(&member, "defunion member", call_stack, member.get_location())?;
+      super::special_forms::reject_forbidden_nil_type_form(&member, "defunion member", file_ns, call_stack, member.get_location())?;
       members.push(member);
     } else {
       all_members_static = false;

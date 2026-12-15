@@ -125,7 +125,7 @@ fn absence_fix_keeps_unproven_calls_for_review_and_rejects_partial_invalid_write
     ("callable", ", &map:get"),
     ("old-env", "either (&get-env |HOME |fallback) |other"),
     ("template", "quasiquote $ nil? $ &map:get (&{} :k nil) :k"),
-    ("shadowed", "let ((match 1)) (nil? $ &map:get (&{} :k nil) :k)"),
+    ("shadowed", "let ((match 1)) (nil? $ &map:get (&{} :k 1) :k)"),
     ("opaque", "peek $ nil? $ &map:get (&{} :k nil) :k"),
     ("quoted", "quote $ nil? $ &map:get (&{} :k nil) :k"),
     ("traversal-struct", "nil? $ &get-in (Box :value 1) ([] :value)"),

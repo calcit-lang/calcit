@@ -26,6 +26,15 @@ related:
 
 ## 待发布（0.64.0）
 
+- **禁止用户代码中的 `Nil` / `:nil` 类型注解**（Snapshot 加载与预处理直接报 `E_NIL_TYPE_FORBIDDEN`）：
+  - 在非 `calcit.core` 命名空间的 `:schema`、`deftype`、`defstruct` 字段、`defenum` 负载、`defunion` 成员、`deftrait` 方法、`assert-type`、`unsafe-coerce`、`hint-fn`、函数内联返回类型与解码目标类型中不再允许书写 `Nil` 或 `:nil`；数据字面量 `:nil`（`Tag`）与 `defenum` 变体名不受影响。
+  - **迁移方式**：缺失值统一使用 `Option<T>`，无返回值统一使用 `Unit`，JS `null`/`undefined` 边界使用 `JsNullish<T>`。
+- **禁止普通用户表达式中的裸 `nil` 字面量**（预处理直接报 `E_NIL_LITERAL_FORBIDDEN`）：
+  - 在非 `calcit.core` 命名空间中，普通表达式（`let` 绑定、`if` 分支、函数返回值、集合元素或函数实参）不再允许直接写裸 `nil` 字面量；仅在显式标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)` 的边界函数内（以及 `quote nil` 与 `calcit.core` 内部）保留。
+  - **迁移方式**：缺失值改用 `None`（`Option :none`），无返回值改用 `&unit`（`Unit`）；确属 JS/宿主互操作或反射边界的函数请标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)`。
+- **限制普通用户代码中的 `nil->option` 桥接调用**（预处理直接报 `E_LEGACY_NIL_USAGE`）：
+  - 在普通用户代码中不再允许直接调用 `nil->option`；仅在显式标注 `:features :js-ffi`、`(:open :host)`、`(:open :decode)` 或 `(:open :reflect)` 的边界函数内保留。
+  - **迁移方式**：Calcit 内部缺失值直接构造 `Some` / `None`（`Option<T>`）；JS FFI 边界优先改用 `js-nullish->option`（配合 `:features :js-ffi`）。
 - **`foldr-shortcut` 回调契约收敛为具名 `ControlFlow<U>`**（不再接受 `:: Bool acc` 匿名枚举，标准库待迁移 Dynamic 位置清零）：
   - `calcit.core/foldr-shortcut` 改为纯 Calcit 泛型定义，签名收敛为 `Fn (List T) U U (Fn U T (-> (ControlFlow U)) (:features :pass)) (-> U)`；`docs/core-dynamic-classification.md` 待迁移位置由此降至 **0**。
   - **迁移方式**：将 reducer 中的 `(:: true value)` 改为 `(ControlFlow :break value)`，将 `(:: false next)` 改为 `(ControlFlow :continue next)`；耗尽列表时仍返回第三个参数 `default-value`。

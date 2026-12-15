@@ -1753,9 +1753,9 @@ fn component_wasm_structural_equality_for_buffers_and_nested_sets() {
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns wasm-eq-test.main
 "#;
@@ -2986,9 +2986,9 @@ fn perceus_component_wasm_structural_equality_for_buffers_and_nested_sets() {
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns wasm-eq-test.main
 "#;

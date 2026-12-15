@@ -27,5 +27,5 @@
           :code $ quote $ defn box-inc (b) $ update b :value $ fn (x) (+ x 1)
           :schema $ quote $ Fn (Box Number) (-> (Box Number))
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
-          :schema $ quote $ Fn (-> Nil)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)

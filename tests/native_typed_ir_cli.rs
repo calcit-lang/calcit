@@ -212,8 +212,8 @@ fn strict_typed_ir_cross_backend_parity_on_static_core_program() {
           :schema $ quote $ Fn (-> Number) (:features :io)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic
@@ -327,8 +327,8 @@ fn strict_typed_ir_cross_backend_rejects_dynamic_leakage() {
           :schema $ quote $ Fn (-> Number)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic
@@ -1149,8 +1149,8 @@ fn strict_typed_ir_handles_try_catch_spread_codecs_and_escaping_hof_callbacks() 
           :schema $ quote $ Fn (-> Number) (:features :io)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic
@@ -1246,8 +1246,8 @@ fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold
           :schema $ quote $ Fn (-> Number)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic
@@ -1316,8 +1316,8 @@ fn default_native_executes_static_core_via_typed_ir_and_supports_opt_out() {
           :schema $ quote $ Fn (-> Number)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic
@@ -1446,8 +1446,8 @@ fn default_native_falls_back_cleanly_on_open_dynamic_without_double_side_effects
           :schema $ quote $ Fn (-> Number) (:features :io)
         'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn reload! () nil
-          :schema $ quote $ Fn (-> Nil)
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote (ns app.main)
         :schema $ quote Dynamic

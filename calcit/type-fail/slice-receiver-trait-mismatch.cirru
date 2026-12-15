@@ -14,11 +14,11 @@
           :doc "|Reject a receiver that does not implement Sliceable"
           :code $ quote $ defn main! ()
             slice 1 0 $ Option :some 1
-            , nil
+            , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
       :ns $ %{} 'NsEntry (:doc "|Namespace for slice receiver trait mismatch")

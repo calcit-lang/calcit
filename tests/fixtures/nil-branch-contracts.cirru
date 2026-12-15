@@ -455,11 +455,11 @@
           :code $ quote $ defn case-n3-jsnullish-ret-join ()
             let
                 probe $ fn (flag)
-                  hint-fn $ Fn Bool $ -> (JsNullish Number)
+                  hint-fn $ Fn Bool (-> (JsNullish Number)) (:features :js-ffi)
                   if flag 1 nil
               probe true
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic)
+          :schema $ quote $ Fn (-> Dynamic) (:features :js-ffi)
         'case-n3-let-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn case-n3-let-value ()
             let
@@ -737,7 +737,7 @@
         'g2 $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn g2 (flag) (if flag 1 nil)
           :examples $ []
-          :schema $ quote $ Fn Bool (-> Dynamic)
+          :schema $ quote $ Fn Bool (-> Dynamic) (:open :host)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () &unit
           :examples $ []

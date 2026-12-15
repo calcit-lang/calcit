@@ -2955,7 +2955,7 @@ fn edit_ns_rejects_removal_without_flag_stale_revisions_and_malformed_data() {
       replace_once(
         &text,
         "  :defs $ {}\n",
-        "  :defs $ {}\n    'reload! $ %{} 'CodeEntry (:doc |)\n      :code $ quote $ defn reload! () nil\n",
+        "  :defs $ {}\n    'reload! $ %{} 'CodeEntry (:doc |)\n      :code $ quote $ defn reload! () &unit\n",
       ),
       "Definition 'test-def-meta.main/reload!' appears more than once",
     ),
@@ -3610,7 +3610,7 @@ fn package_metadata_preserves_legacy_file_forms_directly_and_in_transactions() {
     |app.main $ %{} :FileEntry
       :defs $ {}
         |main! $ %{} :CodeEntry
-          :code $ quote $ defn main! () nil
+          :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Dynamic)
       :ns $ %{} :CodeEntry (:code $ quote $ ns app.main)
 "#;

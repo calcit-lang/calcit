@@ -20,7 +20,7 @@
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'string-id $ %{} 'CodeEntry (:doc "|Deliberately incompatible updater")

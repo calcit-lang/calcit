@@ -2459,14 +2459,14 @@ fn perceus_codecs_ref_tuple_nested_map_option_nil_and_split_regressions_zero_lea
           :schema $ quote StructDef
         'OptNilHolder $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct OptNilHolder
-            :some-nil $ Option Nil
-            :none-nil $ Option Nil
+            :some-nil $ Option Bool
+            :none-nil $ Option Bool
           :examples $ []
           :schema $ quote StructDef
         'MixedOptNilHolder $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct MixedOptNilHolder
-            :some-nil $ Option Nil
-            :none-nil $ Option Nil
+            :some-nil $ Option Bool
+            :none-nil $ Option Bool
             :flag Bool
           :examples $ []
           :schema $ quote StructDef
@@ -2532,25 +2532,25 @@ fn perceus_codecs_ref_tuple_nested_map_option_nil_and_split_regressions_zero_lea
                       (:none) false
                   (:err _) false
 
-                ; Case 9: Option<Nil> keeps Some(nil) distinct from None across round-trip
-                onh $ OptNilHolder :some-nil (Option :some nil) :none-nil (Option :none)
+                ; Case 9: Option<Bool> keeps Some(false) distinct from None across round-trip
+                onh $ OptNilHolder :some-nil (Option :some false) :none-nil (Option :none)
                 enc-onh $ encode-map-as onh edge.main/OptNilHolder
                 ok-opt-nil-struct $ match (try-decode-map-as enc-onh edge.main/OptNilHolder)
                   (:ok dec) (and (.some? (:some-nil dec)) (.none? (:none-nil dec)))
                   (:err _) false
-                monh $ MixedOptNilHolder :some-nil (Option :some nil) :none-nil (Option :none) :flag true
+                monh $ MixedOptNilHolder :some-nil (Option :some false) :none-nil (Option :none) :flag true
                 enc-monh $ assert-type (encode-map-as monh edge.main/MixedOptNilHolder) (Map Tag EdnValue)
                 ok-mixed-opt-nil $ match (try-decode-map-as enc-monh edge.main/MixedOptNilHolder)
                   (:ok dec) (and (.some? (:some-nil dec)) (.none? (:none-nil dec)) (:flag dec))
                   (:err _) false
-                standalone-some-nil $ assert-type (Option :some nil) (Option Nil)
-                enc-standalone-some $ assert-type (encode-map-as standalone-some-nil (Option Nil)) EdnValue
-                ok-opt-nil-val $ match (try-decode-map-as enc-standalone-some (Option Nil))
+                standalone-some-nil $ assert-type (Option :some false) (Option Bool)
+                enc-standalone-some $ assert-type (encode-map-as standalone-some-nil (Option Bool)) EdnValue
+                ok-opt-nil-val $ match (try-decode-map-as enc-standalone-some (Option Bool))
                   (:ok dec) (.some? dec)
                   (:err _) false
-                standalone-none-nil $ assert-type (Option :none) (Option Nil)
-                enc-standalone-none $ assert-type (encode-map-as standalone-none-nil (Option Nil)) EdnValue
-                ok-opt-nil-none $ match (try-decode-map-as enc-standalone-none (Option Nil))
+                standalone-none-nil $ assert-type (Option :none) (Option Bool)
+                enc-standalone-none $ assert-type (encode-map-as standalone-none-nil (Option Bool)) EdnValue
+                ok-opt-nil-none $ match (try-decode-map-as enc-standalone-none (Option Bool))
                   (:ok dec) (.none? dec)
                   (:err _) false
               &+ (if ok-split 1 0)

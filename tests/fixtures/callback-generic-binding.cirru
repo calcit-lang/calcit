@@ -53,5 +53,5 @@
           :code $ quote $ defn param-bound-bad (run) $ run (fn (store op) (+ store op)) |base 5
           :schema $ quote $ Fn (Fn (Fn Store Op (-> Store)) Store Op (-> Store) (:generics Op Store)) (-> String)
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () nil
-          :schema $ quote $ Fn (-> Nil)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)

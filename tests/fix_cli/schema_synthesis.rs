@@ -636,9 +636,11 @@ fn schema_evidence_does_not_promote_nil_placeholders_or_type_slots() {
     let found = candidate(name).unwrap_or_else(|| panic!("{name} should have schema evidence"));
     assert_eq!(found["confidence"], "boundary-unknown", "{name}");
     assert!(
-      found["evidence"]
-        .as_array()
-        .is_some_and(|items| items.iter().any(|item| item["kind"] == "nil-placeholder" && item["slot"] == slot)),
+      found["evidence"].as_array().is_some_and(|items| {
+        items
+          .iter()
+          .any(|item| (item["kind"] == "nil-placeholder" && item["slot"] == slot) || item["kind"] == "compiled-type-unavailable")
+      }),
       "{name}: {found}"
     );
   }

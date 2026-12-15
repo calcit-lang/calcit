@@ -70,7 +70,7 @@
           :code $ quote $ deftype Pair (:generics A B) (Tuple A B)
           :examples $ []
         'Person $ %{} 'CodeEntry (:doc "|Struct definition for type checks")
-          :code $ quote $ defstruct Person (:name String) (:age nil)
+          :code $ quote $ defstruct Person (:name String) (:age Number)
           :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |same-slot-callback)

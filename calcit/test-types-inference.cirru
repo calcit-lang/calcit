@@ -1132,9 +1132,14 @@
                 , &unit
               :tags $ #{} :generic-metadata-path :unit
             %{} 'TestEntry (:name |nil-path-payload-stays-absent)
-              :code $ quote $ assert=
-                Result :err $ PathError :missing
-                read-state-metadata $ {} $ :data nil
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :host)
+                    assert=
+                      Result :err $ PathError :missing
+                      read-state-metadata $ {} $ :data nil
+                    , &unit
+                run!
               :tags $ #{} :generic-metadata-path :unit
             %{} 'TestEntry (:name |generic-payload-remains-precise)
               :code $ quote $ let
@@ -1451,15 +1456,25 @@
                 assert= &unit $ check None (Some |x) None
               :tags $ #{} :bottom :generic :unit
             %{} 'TestEntry (:name |nil-remains-a-concrete-generic)
-              :code $ quote $ assert= nil (same-type-second nil nil)
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :host)
+                    assert= nil (same-type-second nil nil)
+                    , &unit
+                run!
               :tags $ #{} :generic :unit
             %{} 'TestEntry (:name |variadic-nil-remains-homogeneous)
               :code $ quote $ let
-                  check $ fn (left & right)
-                    hint-fn $ Fn T & T (-> Unit) (:generics T)
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :host)
+                    let
+                        check $ fn (left & right)
+                          hint-fn $ Fn T & T (-> Unit) (:generics T)
+                          , &unit
+                      assert= true $ = nil nil nil
+                      assert= &unit $ check nil nil nil
                     , &unit
-                assert= true $ = nil nil nil
-                assert= &unit $ check nil nil nil
+                run!
               :tags $ #{} :generic :unit
         'slice-with-contract $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn slice-with-contract (value start end) (slice value start end)
@@ -1571,64 +1586,66 @@
           :schema $ quote $ Fn (-> Unit)
           :tests $ []
             %{} 'TestEntry (:name |type-predicates-evaluate-once-in-order)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      produce-number $ fn ()
-                        hint-fn $ Fn $ -> Number
-                        println |predicate-number
-                        , 7
-                      produce-list $ fn ()
-                        hint-fn $ Fn $ -> (List Number)
-                        println |predicate-list
-                        [] 1 2
-                      produce-bool $ fn ()
-                        hint-fn $ Fn $ -> Bool
-                        println |predicate-bool
-                        , false
-                      produce-bound-bool $ fn ()
-                        hint-fn $ Fn $ -> Bool
-                        println |predicate-bound
-                        , false
-                      local-callback $ fn (value)
-                        hint-fn $ Fn Number $ -> Number
-                        &+ value 1
-                    assert= true $ bool? $ bool?
-                      number? $ produce-number
-                    assert= true $ list? $ produce-list
-                    assert= true $ bool? $ produce-bool
-                    assert= false $ number? |not-a-number
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :reflect)
                     let
-                        value $ produce-bound-bool
-                      assert= true $ bool? value
-                    assert= true $ fn? local-callback
-                  , &unit
+                        produce-number $ fn ()
+                          hint-fn $ Fn $ -> Number
+                          println |predicate-number
+                          , 7
+                        produce-list $ fn ()
+                          hint-fn $ Fn $ -> (List Number)
+                          println |predicate-list
+                          [] 1 2
+                        produce-bool $ fn ()
+                          hint-fn $ Fn $ -> Bool
+                          println |predicate-bool
+                          , false
+                        produce-bound-bool $ fn ()
+                          hint-fn $ Fn $ -> Bool
+                          println |predicate-bound
+                          , false
+                        local-callback $ fn (value)
+                          hint-fn $ Fn Number $ -> Number
+                          &+ value 1
+                      assert= true $ bool? $ bool?
+                        number? $ produce-number
+                      assert= true $ list? $ produce-list
+                      assert= true $ bool? $ produce-bool
+                      assert= false $ number? |not-a-number
+                      let
+                          value $ produce-bound-bool
+                        assert= true $ bool? value
+                      assert= true $ fn? local-callback
+                    , &unit
+                run!
               :tags $ #{} :predicate-evaluation :unit
             %{} 'TestEntry (:name |type-predicates-propagate-argument-errors)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      fail-bool $ fn ()
-                        hint-fn $ Fn $ -> Bool
-                        raise |predicate-must-run
-                    assert= false $ try
-                      bool? $ fail-bool
-                      fn (message) (assert= |predicate-must-run message) false
-                    assert= false $ try
-                      bool? $ bool? $ fail-bool
-                      fn (message) (assert= |predicate-must-run message) false
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :reflect)
                     let
-                        open-bool $ fn ()
-                          hint-fn $ Fn $ -> Dynamic
-                          , false
-                      assert= true $ bool? $ open-bool
-                      assert= false $ number? $ open-bool
-                    let
-                        predicate bool?
-                      assert= true $ predicate false
-                  , &unit
+                        fail-bool $ fn ()
+                          hint-fn $ Fn $ -> Bool
+                          raise |predicate-must-run
+                      assert= false $ try
+                        bool? $ fail-bool
+                        fn (message) (assert= |predicate-must-run message) false
+                      assert= false $ try
+                        bool? $ bool? $ fail-bool
+                        fn (message) (assert= |predicate-must-run message) false
+                      let
+                          open-bool $ fn ()
+                            hint-fn $ Fn $ -> Dynamic
+                            , false
+                        assert= true $ bool? $ open-bool
+                        assert= false $ number? $ open-bool
+                      let
+                          predicate bool?
+                        assert= true $ predicate false
+                    , &unit
+                run!
               :tags $ #{} :predicate-errors :unit
             %{} 'TestEntry (:name |known-callback-arity-ranges)
               :code $ quote $ let
@@ -1684,40 +1701,41 @@
                 invoke-rest rest-values $ [] 8 9
               :tags $ #{} :callback-arity :unit
             %{} 'TestEntry (:name |known-callback-evaluation-and-open-transport)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      trace $ ref |
-                      record $ fn (label value)
-                        hint-fn $ Fn String Number $ -> Number
-                        reset! trace $ str (deref trace) label
-                        , value
-                      add $ fn (left right)
-                        hint-fn $ Fn Number Number $ -> Number
-                        record |c $ + left right
-                      produce $ fn ()
-                        hint-fn $ Fn $ ->
-                          Fn Number Number $ -> Number
-                        reset! trace $ str (deref trace) |h
-                        , add
-                      keep-open $ fn (callback)
-                        hint-fn $ Fn AnyFn $ -> AnyFn
-                        , callback
-                    assert= 15 $
-                      produce
-                      record |a 7
-                      record |b 8
-                    assert= |habc $ deref trace
-                    reset! trace |
-                    assert= 9 $ try
+              :code $ quote $ let
+                  run! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    let
+                        trace $ ref |
+                        record $ fn (label value)
+                          hint-fn $ Fn String Number $ -> Number
+                          reset! trace $ str (deref trace) label
+                          , value
+                        add $ fn (left right)
+                          hint-fn $ Fn Number Number $ -> Number
+                          record |c $ + left right
+                        produce $ fn ()
+                          hint-fn $ Fn $ ->
+                            Fn Number Number $ -> Number
+                          reset! trace $ str (deref trace) |h
+                          , add
+                        keep-open $ fn (callback)
+                          hint-fn $ Fn AnyFn $ -> AnyFn
+                          , callback
+                      assert= 15 $
                         produce
-                        raise |stop
+                        record |a 7
                         record |b 8
-                      fn (message) (assert= |stop message) 9
-                    assert= |h $ deref trace
-                    assert= true $ fn? $ keep-open add
-                  , &unit
+                      assert= |habc $ deref trace
+                      reset! trace |
+                      assert= 9 $ try
+                          produce
+                          raise |stop
+                          record |b 8
+                        fn (message) (assert= |stop message) 9
+                      assert= |h $ deref trace
+                      assert= true $ fn? $ keep-open add
+                    , &unit
+                run!
               :tags $ #{} :callback-arity :unit
         'test-generics-identity $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-generics-identity ()
@@ -1905,7 +1923,7 @@
                 nested-miss $ get-in
                   {} $ :p $ {} (:name |n)
                   [] :p :age
-                nil-nested $ get-in nil $ [] :a
+                nil-nested $ get-in ({}) $ [] :a
               assert= (Result :ok 1) nested-hit
               assert=
                 Result :err $ PathError :missing

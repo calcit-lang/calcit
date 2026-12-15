@@ -263,7 +263,7 @@ pub(super) fn migrate_snapshot_code_for_write(snapshot: &Snapshot) -> Option<Sna
 
 pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Result<(), String> {
   legacy_optional_type_error(&collect_snapshot_legacy_optional_hits(&snapshot.files), "<snapshot>")?;
-  check_snapshot_code_type_syntax(&snapshot.files, "<snapshot>")?;
+  check_snapshot_code_type_syntax(&snapshot.files, "<snapshot>", true)?;
   for (ns_name, file_data) in &snapshot.files {
     if ns_name.ends_with(".$meta") {
       continue;

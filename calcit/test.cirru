@@ -227,9 +227,9 @@
             assert= (parse-cirru-list "|&call-dylib-edn-fn x")
               [] $ [] |&call-dylib-edn-fn |x
             assert=
-              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b ([] 3 |4 nil))"
+              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b ([] 3 |4 false))"
               {} (:a 1)
-                :b $ [] 3 |4 nil
+                :b $ [] 3 |4 false
             assert= "|[] |a |b $ [] |c |d" $ trim $ format-cirru-edn
               [] |a |b $ [] |c |d
             assert= "|a b $ c d" $ trim $ format-cirru
@@ -272,8 +272,6 @@
             assert-detect identity $ not= 1 2
             assert= true $ .ok? $ get-in ({,} :a 1) ([] :a)
             assert= false $ .ok? $ get-in ({,} :a 1) ([] :b)
-            assert= false $ .ok? $ get-in nil ([] :b)
-            assert= false $ .ok? $ get-in nil ([])
             assert= true $ .ok? $ get-in
               {,} :a $ [] 1
               [] :a 0
@@ -343,17 +341,7 @@
               assert= 2 $ if-not true 1 2
               assert= true $ try
                 &let ()
-                  if (as-bool nil) 1 2
-                  , false
-                fn (_e) true
-              assert= true $ try
-                &let ()
                   if (as-bool &unit) 1 2
-                  , false
-                fn (_e) true
-              assert= true $ try
-                &let ()
-                  not $ as-bool nil
                   , false
                 fn (_e) true
               assert= true $ try
@@ -366,19 +354,19 @@
         'test-json $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing JSON")
             let
-                parsed $ .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,null,true],\"meta\":{\"flag\":false}}"
+                parsed $ .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,false,true],\"meta\":{\"flag\":false}}"
               assert= (Some |demo) (get parsed :name)
               assert=
-                Some $ [] 1 nil true
+                Some $ [] 1 false true
                 get parsed :items
               assert= (Result :ok false)
                 get-in parsed $ [] :meta :flag
             assert=
               .unwrap $ &try-parse-json Result $ json-stringify
                 {} (:status |ok)
-                  :items $ [] 1 true nil
+                  :items $ [] 1 true false
               {} (:status |ok)
-                :items $ [] 1 true nil
+                :items $ [] 1 true false
             assert= "|\"ok\"" $ json-stringify :ok
             assert= "|{\n  \"a\": 1\n}" $ json-pretty $ {} (:a 1)
           :examples $ []

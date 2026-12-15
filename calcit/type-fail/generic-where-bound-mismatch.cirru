@@ -11,11 +11,11 @@
     %{} 'FileEntry
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc "|Entry for generic where-bound mismatch")
-          :code $ quote $ defn main! () (require-mappable 1) nil
+          :code $ quote $ defn main! () (require-mappable 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
         'require-mappable $ %{} 'CodeEntry (:doc "|Requires the argument type to satisfy Mappable")

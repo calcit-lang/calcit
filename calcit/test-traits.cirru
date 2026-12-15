@@ -1022,7 +1022,7 @@
               fn ()
                 hint-fn $ Fn (-> Unit) (:open :reflect)
                 let
-                    actual $ mybar:bar1 nil
+                    actual $ mybar:bar1 &unit
                   assert= |bar1 actual
                   assert= :string $ &type-of actual
                 , &unit
@@ -1036,7 +1036,7 @@
               fn ()
                 hint-fn $ Fn (-> Unit) (:open :reflect)
                 let
-                    actual $ mybar:bar2 nil
+                    actual $ mybar:bar2 &unit
                   assert= |bar2 actual
                   assert= :string $ &type-of actual
                 , &unit
@@ -1060,7 +1060,7 @@
               fn ()
                 hint-fn $ Fn (-> Unit) (:open :reflect)
                 let
-                    actual $ myzap:a nil
+                    actual $ myzap:a &unit
                   assert= |zapA actual
                   assert= :string $ &type-of actual
                 , &unit
@@ -1074,7 +1074,7 @@
               fn ()
                 hint-fn $ Fn (-> Unit) (:open :reflect)
                 let
-                    actual $ myzap:b nil
+                    actual $ myzap:b &unit
                   assert= |zapB actual
                   assert= :string $ &type-of actual
                 , &unit
@@ -1132,7 +1132,7 @@
                 p $ Person0 :name |Alice
                 flag true
                 keyword :demo
-                nothing nil
+                nothing &unit
               assert= x $ assert-traits x calcit.core/Debug
               assert= x $ assert-traits x calcit.core/Debug calcit.core/Eq
               assert= xs $ assert-traits xs calcit.core/Mappable
@@ -1253,7 +1253,7 @@
                     empty? value
                 assert= true $ from-open $ []
                 assert= true $ throws? $ from-open (EmptyProbe :item 1)
-                assert= true $ throws? $ from-open nil
+                assert= true $ throws? $ from-open &unit
               :tags $ #{} :empty-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-rejects-non-bool-and-open-key)
               :code $ quote $ let
@@ -1268,7 +1268,7 @@
                   , :a
                 assert= true $ throws? $ from-open (ContainsProbe :item 1) 0
                 assert= true $ throws? $ has-open-index (Some 1) |bad-key
-                assert= true $ throws? $ from-open nil 0
+                assert= true $ throws? $ from-open &unit 0
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-keeps-argument-errors)
               :code $ quote $ let

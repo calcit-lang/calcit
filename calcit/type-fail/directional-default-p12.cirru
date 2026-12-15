@@ -12,7 +12,7 @@
       :defs $ {}
         'f $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn f ()
-            {} (:a nil) (:b 1)
+            {} (:a |x) (:b 1)
           :examples $ []
           :schema $ quote $ Fn
             -> $ Map Tag Number

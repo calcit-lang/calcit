@@ -581,12 +581,12 @@ fn past_lowering_regressions_pass_post_lowering_validation() {
     (
       "when-nullable",
       "quote $ defn when-nullable (flag) $ if flag 1 nil",
-      "quote $ Fn Bool (-> $ JsNullish Number)",
+      "quote $ Fn Bool (-> $ JsNullish Number) (:features :js-ffi)",
     ),
     (
       "case-option",
       "quote $ defn case-option (flag) $ nil->option $ case flag (true |hit)",
-      "quote $ Fn Bool (-> $ Option String)",
+      "quote $ Fn Bool (-> $ Option String) (:open :host)",
     ),
   ] {
     define(&snapshot, name, code, schema, false);

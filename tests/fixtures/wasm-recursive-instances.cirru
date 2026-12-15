@@ -36,12 +36,12 @@
             :where $ T Score
         'direct $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn direct (x n)
-            if (nil? x) 10 $ if (&<= n 0) 20 $ direct x (&- n 1)
+            if (&= :unit (&type-of x)) 10 $ if (&<= n 0) 20 $ direct x (&- n 1)
           :examples $ []
           :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar)
             :code $ quote $ assert= ([] 20 20 10)
-              [] (direct 0 3) (direct false 3) (direct nil 3)
+              [] (direct 0 3) (direct false 3) (direct &unit 3)
         'first-depth $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn first-depth (x)
             if (list? x)
@@ -63,7 +63,7 @@
           :schema $ quote $ Fn (List T) (-> Number) (:generics T)
         'first-option-depth $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn first-option-depth (x)
-            if (nil? x) 9 $ if (list? x) (first-option-child x) 0
+            if (&= :unit (&type-of x)) 9 $ if (list? x) (first-option-child x) 0
           :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |closed-first-payload)
@@ -71,7 +71,7 @@
               []
                 first-option-depth $ [] $ [] 7
                 first-option-depth $ [] false
-                first-option-depth $ [] nil
+                first-option-depth $ [] &unit
         'hop $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn hop (x n) (walk x n)
           :examples $ []
@@ -81,7 +81,7 @@
             println
               walk (Counter :n 8) 4
               direct false 3
-              walk nil 2
+              walk &unit 2
               direct 0 2
               walk false 1
           :examples $ []
@@ -110,7 +110,7 @@
               score-next (Counter :n 7) 3
         'walk $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn walk (x n)
-            if (nil? x) 10 $ if (&<= n 0) 20 $ hop x (&- n 1)
+            if (&= :unit (&type-of x)) 10 $ if (&<= n 0) 20 $ hop x (&- n 1)
           :examples $ []
           :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |nominal-and-list)

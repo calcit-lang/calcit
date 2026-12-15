@@ -635,21 +635,24 @@ pub fn try_run_native_typed_ir(init_ns: &str, init_def: &str, params: &[Calcit])
       }
       NativeTypedIrAttempt::Executed(run_verified_native_typed_ir(init_ns, init_def, params))
     }
-    NativeTypedIrMode::Auto => match lower_and_verify_native_entry(init_ns, init_def) {
-      Ok(verified) => {
-        if verbose {
-          eprintln!("[verbose] native execution: typed-ir (default static-core) for `{init_ns}/{init_def}`");
+    NativeTypedIrMode::Auto => {
+      let _compiled_checkpoint = (!is_bundled_core_ns(init_ns)).then(crate::program::checkpoint_compiled_program);
+      match lower_and_verify_native_entry(init_ns, init_def) {
+        Ok(verified) => {
+          if verbose {
+            eprintln!("[verbose] native execution: typed-ir (default static-core) for `{init_ns}/{init_def}`");
+          }
+          NativeTypedIrAttempt::Executed(eval_verified_native_typed_ir(&verified, init_ns, init_def, params))
         }
-        NativeTypedIrAttempt::Executed(eval_verified_native_typed_ir(&verified, init_ns, init_def, params))
-      }
-      Err(err) => {
-        if verbose {
-          let first_line = err.msg.lines().next().unwrap_or(&err.msg);
-          eprintln!("[verbose] native execution: legacy-ast (fallback for `{init_ns}/{init_def}`: {first_line})");
+        Err(err) => {
+          if verbose {
+            let first_line = err.msg.lines().next().unwrap_or(&err.msg);
+            eprintln!("[verbose] native execution: legacy-ast (fallback for `{init_ns}/{init_def}`: {first_line})");
+          }
+          NativeTypedIrAttempt::FallbackToLegacy
         }
-        NativeTypedIrAttempt::FallbackToLegacy
       }
-    },
+    }
   }
 }
 

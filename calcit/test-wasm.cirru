@@ -786,7 +786,7 @@
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-direct-nil $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-enum-invalid-direct-nil ()
-            .contains? (Some 1) nil
+            .contains? (Some 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-direct-string $ %{} 'CodeEntry (:doc |)
@@ -811,7 +811,7 @@
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-helper-nil $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-enum-invalid-helper-nil ()
-            enum-index-helper (Some 1) nil
+            enum-index-helper (Some 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-helper-string $ %{} 'CodeEntry (:doc |)
@@ -833,7 +833,7 @@
           :code $ quote $ defwasm-export test-enum-invalid-ordered ()
             .contains?
               do (println |enum-receiver) (Some 1)
-              do (println |enum-key) nil
+              do (println |enum-key) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-trait-false $ %{} 'CodeEntry (:doc |)
@@ -843,7 +843,7 @@
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-trait-nil $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-enum-invalid-trait-nil ()
-            &trait-call Contains :contains? (Some 1) nil
+            &trait-call Contains :contains? (Some 1) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'test-enum-invalid-trait-string $ %{} 'CodeEntry (:doc |)
@@ -977,7 +977,7 @@
           :code $ quote $ defwasm-export test-enum-trait-invalid-ordered ()
             &trait-call Contains :contains?
               do (println |enum-receiver) (Some 1)
-              do (println |enum-key) nil
+              do (println |enum-key) &unit
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'test-enum-trait-key-error $ %{} 'CodeEntry (:doc |)
