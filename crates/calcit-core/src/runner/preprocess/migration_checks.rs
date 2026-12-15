@@ -584,8 +584,62 @@ pub(super) fn legacy_migration_advisory_for_core_name(
       "[Error] `%{} _` constructs an anonymous struct prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (`Struct :field value`)"
         .to_owned(),
     )),
+    "assoc-in" => Some((
+      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+      "[Warn] `assoc-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`"
+        .to_owned(),
+    )),
+    "update-in" => Some((
+      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+      "[Warn] `update-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`"
+        .to_owned(),
+    )),
+    "get-in" => Some((
+      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+      "[Warn] `get-in` is deprecated; prefer nominal `defstruct` field access (`(:field value)` / `value.:field`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`"
+        .to_owned(),
+    )),
+    "dissoc-in" => Some((
+      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+      "[Warn] `dissoc-in` is deprecated; prefer nominal `defstruct` with `Option<T>` fields or a typed recursive updater using `.dissoc` / `.assoc` on `Map<K, V>`"
+        .to_owned(),
+    )),
+    "pairs-map" => Some((
+      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+      "[Warn] `pairs-map` is deprecated; prefer typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`)"
+        .to_owned(),
+    )),
+    "apply" => Some((
+      crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING,
+      "[Warn] dynamic `apply` is deprecated; pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission"
+        .to_owned(),
+    )),
     _ => None,
   }
+}
+
+pub(super) fn note_deprecated_user_variadic_defn(def_name: &str, location: Option<NodeLocation>, file_ns: &str) {
+  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
+    || in_case_body_verification()
+    || is_core_or_replay_ns(file_ns)
+    || !should_emit_project_source_lint(file_ns)
+  {
+    return;
+  }
+  let Some(location) = location else {
+    return;
+  };
+  if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
+    return;
+  }
+  push_advisory(LocatedWarning::new_with_detail(
+    format!(
+      "[Warn] variadic `& args` in `{def_name}` is deprecated for user functions; prefer an explicit `List<T>` parameter or trailing `Option<T>` omission (`defmacro` variadic `& args` remains supported)"
+    ),
+    location,
+    Some(crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING.to_owned()),
+    None,
+  ));
 }
 
 pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, visited_unions: &mut HashSet<String>) -> bool {

@@ -42,6 +42,16 @@ related:
   - `:global-state :warn` / `:error`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）除顶层 `defref` 与带 `Fn` schema 的函数外，现同时覆盖未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式中的全局状态读写；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
 - **修复 Native `TypedProgram` 高阶回调回退中的 `DataShapeGraph` 编解码降低缺陷**：
   - 修复将包含 `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` 或 `try-parse-cirru-edn-as` 的函数直接作为回调传入 `&list:sort-by` 等原生高阶原语时，回退 AST 降低未保留 `DataShapeGraph` 句柄导致运行期失败的问题。
+- **弃用动态深路径门面 `assoc-in`、`update-in`、`get-in`、`dissoc-in` 与 `pairs-map`**（非阻断提示 `W_DEPRECATED_CORE_CALL`，同步标记 `:deprecated`，计划 `0.65.0` 移除）：
+  - 在用户代码调用上述 `calcit.core` 函数（包含 `.get-in` 与 `.pairs-map` 方法形式）时输出 `W_DEPRECATED_CORE_CALL`，`calcit analyze weak-types --only deprecated-call` 也会统一列出所有命中点。
+  - **迁移方式**：
+    - 固定字段业务数据优先定义名义 `defstruct`，读取使用 `(:field value)` / `value.:field`，更新使用 `.with` / `try-struct-assoc`，可选字段使用 `Option<T>`；
+    - 嵌套 `Map<K, V>` / `List<T>` 改用显式 `.get` / `match` 链或带类型的递归更新函数（`.assoc` / `.dissoc`）；
+    - `pairs-map` 改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）。
+- **弃用用户侧 `defn`/`fn` 变长参数 `& args` 与动态 `calcit.core/apply`**（非阻断提示 `W_DEPRECATED_USER_VARIADIC` / `W_DEPRECATED_DYNAMIC_APPLY`，`apply` 同步标记 `:deprecated`，计划 `0.65.0` 移除）：
+  - 在 `calcit.core` / `calcit.internal` 之外的用户代码中，`defn` / `fn` 参数表包含 `& args` 会提示 `W_DEPRECATED_USER_VARIADIC`，调用 `calcit.core/apply` 会提示 `W_DEPRECATED_DYNAMIC_APPLY`。
+  - **`defmacro` 变长 `& args` 不受影响**：宏展开所需的 `& args` 继续完全支持，`calcit.core` / `calcit.internal` 内部实现也不受影响。
+  - **迁移方式**：将可变实参改为显式 `List<T>` 参数，或改用已统一支持的尾部 `Option<T>` 参数省略（直接调用函数并省略尾部可选参数）。
 
 ## 0.63.0 正式版：Native 默认 `TypedProgram` 执行、Perceus WASM 原生数值 lowering 与遗留动态特性清理
 

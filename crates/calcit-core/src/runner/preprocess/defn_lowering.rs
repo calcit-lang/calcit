@@ -1172,6 +1172,16 @@ pub fn preprocess_defn(
           | Calcit::Syntax(CalcitSyntax::MacroInterpolate, _)
           | Calcit::Syntax(CalcitSyntax::MacroInterpolateSpread, _) => {
             has_marked_args = true; // Mark that this function has special args
+            if matches!(head, CalcitSyntax::Defn) && matches!(y, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) {
+              let variadic_location = find_preferred_macro_location(ctx.call_stack).or_else(|| {
+                Some(NodeLocation::new(
+                  info.at_ns.to_owned(),
+                  info.at_def.to_owned(),
+                  location.to_owned().unwrap_or_default(),
+                ))
+              });
+              note_deprecated_user_variadic_defn(def_name.as_ref(), variadic_location, ctx.file_ns);
+            }
             zs.push(y.to_owned());
             Ok(())
           }

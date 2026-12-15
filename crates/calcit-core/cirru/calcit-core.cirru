@@ -6745,13 +6745,14 @@
                     List Number
               :tags $ #{} :core :unit
         'apply $ %{} 'CodeEntry
-          :doc "|用列表实参调用函数。不含 spread 的列表字面量保留各位置的类型，canonical apply 可按原求值顺序 lowering 为直接调用；立即调用的固定参数函数由这些输入推断参数，显式 hint-fn 合同仍优先。非字面量列表需要同一非 Dynamic 成员类型满足全部固定/rest 参数，并由已知长度证明参数数量；纯 rest 函数无需已知长度。不能证明时返回类型保持 Dynamic，调用前应收窄或使用明确的函数合同。"
+          :doc "|[Deprecated] 用列表实参调用函数。用户代码请优先改为显式 List<T> 参数或直接调用函数并配合尾部 Option<T> 省略。不含 spread 的列表字面量保留各位置的类型，canonical apply 可按原求值顺序 lowering 为直接调用；不能证明时返回类型保持 Dynamic。"
           :code $ quote $ defn apply (f args) (f & args)
           :examples $ []
             quote $ assert= 6 $ apply + ([] 1 2 3)
             quote $ assert= 10 $ apply * ([] 2 5)
             quote $ assert= |abc $ apply str ([] |a |b |c)
           :schema $ quote $ Fn Fn (List A) (-> Dynamic) (:generics A) (:open :intrinsic)
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |spreads-list-arguments)
               :code $ quote $ assert= 10
@@ -7069,7 +7070,7 @@
                 assert= 3 @calls
               :tags $ #{} :core :empty-map :unit
         'assoc-in $ %{} 'CodeEntry
-          :doc "|associates a value at a nested path in a data structure, creates intermediate maps if needed"
+          :doc "|[Deprecated] Associates a value at a nested path in a data structure, creating intermediate maps if needed. Prefer nominal defstruct with .with / try-struct-assoc, or a typed recursive updater using .assoc / .get on Map<K, V>."
           :code $ quote $ defn assoc-in (data path v)
             &list-match-internal path v (p0 ps)
               if (&struct? data)
@@ -7102,6 +7103,7 @@
               &{} :x $ &{} :y $ &{} :z 3
               assoc-in (&{}) ([] :x :y :z) 3
           :schema $ quote $ Fn Dynamic (List K) Dynamic (-> Dynamic) (:generics K) (:open :intrinsic)
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |assocs-nested-maps-lists-and-rejects-nil-base)
               :code $ quote $ do
@@ -9717,7 +9719,7 @@
                   assert= 2 @list-calls
               :tags $ #{} :core :unit
         'dissoc-in $ %{} 'CodeEntry
-          :doc "|Remove a nested key or index. An empty path leaves the input unchanged."
+          :doc "|[Deprecated] Remove a nested key or index; an empty path leaves the input unchanged. Prefer nominal defstruct with Option<T> fields or a typed recursive updater using .dissoc / .assoc on Map<K, V>."
           :code $ quote $ defn dissoc-in (data path)
             &list-match-internal path data (p0 ps)
               if (&struct? data)
@@ -9730,6 +9732,7 @@
                     , data
           :examples $ []
           :schema $ quote $ Fn Dynamic (List K) (-> Dynamic) (:generics K) (:open :intrinsic)
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |dissocs-nested-maps-and-list-indexes)
               :code $ quote $ do
@@ -11606,7 +11609,7 @@
                   .unwrap-or value |fallback
               :tags $ #{} :core :env-proof :unit
         'get-in $ %{} 'CodeEntry
-          :doc "|Get a nested value as Result<Dynamic, PathError>. A missing path or nil met during traversal gives (PathError :missing); an intermediate value that is not a map, list, string or enum gives (PathError :shape message). Struct fields are not traversed and raise, since (:field value) is the checked accessor."
+          :doc "|[Deprecated] Get a nested value as Result<Dynamic, PathError>. Prefer nominal defstruct field access ((:field value) / value.:field) or explicit .get / match chains on Map<K, V> / List<T>. A missing path or nil met during traversal gives (PathError :missing); an intermediate value that is not a map, list, string or enum gives (PathError :shape message). Struct fields are not traversed and raise."
           :code $ quote $ defn get-in (base path)
             if (nil? base)
               Result :err $ PathError :missing
@@ -11644,6 +11647,7 @@
             -> $ Result Dynamic PathError
             :generics K
             :open :intrinsic
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |returns-nested-map-value)
               :code $ quote $ assert= (Result :ok 2)
@@ -14885,7 +14889,8 @@
                 assert= true $ or (miss) (hit)
                 assert= 3 $ deref effects
               :tags $ #{} :core :truthiness :unit
-        'pairs-map $ %{} 'CodeEntry (:doc |)
+        'pairs-map $ %{} 'CodeEntry
+          :doc "|[Deprecated] Build a Map from a list of 2-element pairs. Prefer typed foldl + .assoc (for example, foldl pairs init (fn (acc pair) ...)) with typed Tuple<K, V> entries."
           :code $ quote $ defn pairs-map (xs)
             reduce xs ({})
               defn %pairs-map (acc pair)
@@ -14910,6 +14915,7 @@
                 List $ List T
                 -> $ Map T T
                 :generics T
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |converts-list-pairs)
               :code $ quote $ assert= (&{} :a 1 :b 2)
@@ -17228,7 +17234,7 @@
                 assert= 4 @calls
               :tags $ #{} :core :unit
         'update-in $ %{} 'CodeEntry
-          :doc "|Walk a collection path and update its leaf. An open or unknown path supplies Option<Dynamic>; decode or narrow the payload before concrete use. A proven nonempty homogeneous Map path requires Option<Leaf> input and Leaf output, retaining the Map type. Callback output is independent for open paths and literal empty paths; an empty path supplies the receiver itself. Missing intermediate containers are created as maps."
+          :doc "|[Deprecated] Walk a collection path and update its leaf. Prefer nominal defstruct with .with / try-struct-assoc, or a typed recursive updater using .assoc / .get on Map<K, V>. An open or unknown path supplies Option<Dynamic>; a proven nonempty homogeneous Map path requires Option<Leaf> input and Leaf output, retaining the Map type."
           :code $ quote $ defn update-in (data path f)
             &list-match-internal path
               f $ Some data
@@ -17277,6 +17283,7 @@
             -> Dynamic
             :generics K R
             :open :intrinsic
+          :tags $ #{} :deprecated
           :tests $ []
             %{} 'TestEntry (:name |updates-existing-nested-leaf)
               :code $ quote $ do
