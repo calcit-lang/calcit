@@ -1,0 +1,772 @@
+//! Typed Core IR data structures and source-location helpers.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use cirru_edn::EdnTag;
+
+use crate::calcit::{Calcit, CalcitEnumDef, CalcitImpl, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation};
+use crate::js_ffi_source::JsFfiSource;
+use crate::snapshot::SnapshotTarget;
+
+/// A deterministic, whole-program Typed Core IR snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct TypedProgram {
+  pub modules: BTreeMap<Arc<str>, TypedModule>,
+  /// Static schemas of external definitions referenced from `modules` when only a
+  /// subset of namespaces (e.g. `analyze typed-ir --ns <ns>`) was lowered into `modules`.
+  pub external_schemas: BTreeMap<(Arc<str>, Arc<str>), Arc<CalcitTypeAnnotation>>,
+}
+
+/// All lowered definitions belonging to one Calcit namespace.
+#[derive(Clone, Debug)]
+pub struct TypedModule {
+  pub namespace: Arc<str>,
+  pub defs: BTreeMap<Arc<str>, TypedDef>,
+}
+
+/// Static effect flags recorded on a lowered definition.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TypedEffects {
+  pub state: bool,
+  pub io: bool,
+  pub js_ffi: bool,
+}
+
+/// One top-level definition in Typed Core IR.
+#[derive(Clone, Debug)]
+pub struct TypedDef {
+  pub ns: Arc<str>,
+  pub name: Arc<str>,
+  pub schema: Arc<CalcitTypeAnnotation>,
+  pub effects: TypedEffects,
+  pub kind: TypedDefKind,
+}
+
+/// Lowered trait implementation definition (`defimpl` / `&impl::new`).
+#[derive(Clone, Debug)]
+pub struct TypedImplDef {
+  pub name: EdnTag,
+  pub origin: Option<Arc<CalcitTrait>>,
+  pub methods: Vec<(EdnTag, TypedExpr)>,
+}
+
+/// Top-level definition kinds in Typed Core IR.
+#[derive(Clone, Debug)]
+pub enum TypedDefKind {
+  Function(TypedFn),
+  GlobalRef {
+    init: Box<TypedExpr>,
+    value_ty: Arc<CalcitTypeAnnotation>,
+  },
+  StructDef(Arc<CalcitStructDef>),
+  EnumDef(Arc<CalcitEnumDef>),
+  TraitDef(Arc<CalcitTrait>),
+  ImplDef(TypedImplDef),
+  Const(TypedExpr),
+}
+
+/// Host boundary export/import classification for a `TypedFn`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypedExportKind {
+  Normal,
+  WasmExport {
+    interface: Option<String>,
+    symbol: String,
+  },
+  WasmImport {
+    module: String,
+    symbol: String,
+  },
+  JsFfi {
+    source: JsFfiSource,
+    modules: Vec<(String, String)>,
+    target: Option<SnapshotTarget>,
+  },
+}
+
+/// A typed parameter, `let` binding, or match payload binding.
+#[derive(Clone, Debug)]
+pub struct TypedParam {
+  pub sym: Arc<str>,
+  pub idx: u16,
+  pub ty: Arc<CalcitTypeAnnotation>,
+}
+
+/// A lowered function or closure body.
+#[derive(Clone, Debug)]
+pub struct TypedFn {
+  pub params: Vec<TypedParam>,
+  pub rest_param: Option<TypedParam>,
+  pub return_ty: Arc<CalcitTypeAnnotation>,
+  pub body: Vec<TypedExpr>,
+  pub export_kind: TypedExportKind,
+  pub is_async: bool,
+}
+
+/// Primitive literal values in Typed Core IR.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypedLiteral {
+  Unit,
+  Nil,
+  Bool(bool),
+  Number(f64),
+  Str(Arc<str>),
+  Tag(EdnTag),
+  Buffer(Arc<[u8]>),
+}
+
+/// One field update in a [`TypedExprKind::StructFieldUpdate`] expression.
+#[derive(Clone, Debug)]
+pub struct TypedStructFieldUpdate {
+  pub field: EdnTag,
+  pub field_index: Option<usize>,
+  pub value: TypedExpr,
+}
+
+/// Pattern matched by a [`TypedMatchArm`].
+#[derive(Clone, Debug)]
+pub enum TypedMatchPattern {
+  /// Enum variant pattern `(:tag binding1 binding2 ...)`.
+  Variant {
+    tag: EdnTag,
+    variant_index: Option<usize>,
+    bindings: Vec<TypedParam>,
+  },
+  /// Catch-all wildcard pattern `_`.
+  Wildcard,
+}
+
+/// One branch of a [`TypedExprKind::Match`] expression.
+#[derive(Clone, Debug)]
+pub struct TypedMatchArm {
+  pub pattern: TypedMatchPattern,
+  pub body: TypedExpr,
+}
+
+/// First-class nominal type or trait value carried as an expression operand.
+#[derive(Clone, Debug)]
+pub enum TypedTypeValue {
+  StructDef(Arc<CalcitStructDef>),
+  EnumDef(Arc<CalcitEnumDef>),
+  Trait(Arc<CalcitTrait>),
+  Impl(Arc<CalcitImpl>),
+}
+
+/// Kind of imported JavaScript module binding in a `:js-ffi` namespace `:import` rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypedJsImportedBinding {
+  Default,
+  Namespace,
+  Named(Arc<str>),
+}
+
+/// Explicit JavaScript host interop operations isolated at a `:js-ffi` boundary
+/// (Matthews-Findler foreign lump boundary).
+#[derive(Clone, Debug)]
+pub enum TypedJsHostOp {
+  /// Raw JS global reference (`js/Math.max`, `js/JSON.stringify`, `js/globalThis`).
+  Global { name: Arc<str> },
+  /// Direct invocation of a raw JS global (`(js/Math.max 1 2)`).
+  GlobalCall { name: Arc<str>, args: Vec<TypedExpr> },
+  /// JavaScript `typeof` operator (`(js/typeof x)` -> `String`).
+  Typeof(Box<TypedExpr>),
+  /// External JS module import reference from `ns :import`.
+  ModuleImport {
+    specifier: Arc<str>,
+    binding: TypedJsImportedBinding,
+    alias: Arc<str>,
+  },
+  /// Constructor invocation (`(new js/RegExp ...)`).
+  New { ctor: Box<TypedExpr>, args: Vec<TypedExpr> },
+  /// Plain JS object construction (`(&js-object :k v ...)`).
+  ObjectLiteral(Vec<(TypedExpr, TypedExpr)>),
+  /// Plain JS array construction (`(js-array a b ...)`).
+  ArrayLiteral(Vec<TypedExpr>),
+  /// JS property read (`.-prop`, `.?-prop`, `defexternal` `.:prop` / `js-get`).
+  PropGet {
+    target: Box<TypedExpr>,
+    prop: Arc<str>,
+    optional: bool,
+  },
+  /// Dynamic key JS property read (`js-get` / `aget`).
+  IndexGet {
+    target: Box<TypedExpr>,
+    key: Box<TypedExpr>,
+    nullish_coalesce: bool,
+  },
+  /// JS property write (`defexternal` `js-set`).
+  PropSet {
+    target: Box<TypedExpr>,
+    prop: Arc<str>,
+    value: Box<TypedExpr>,
+  },
+  /// Dynamic key JS property write (`js-set` / `aset`).
+  IndexSet {
+    target: Box<TypedExpr>,
+    key: Box<TypedExpr>,
+    value: Box<TypedExpr>,
+  },
+  /// JS method invocation (`.!method`, `.?!method`, `defexternal` `.method`).
+  MethodCall {
+    receiver: Box<TypedExpr>,
+    method: Arc<str>,
+    args: Vec<TypedExpr>,
+    spread_indices: Vec<usize>,
+    optional: bool,
+  },
+  /// Checked external-object structural boundary cast (`js-cast value Trait`).
+  JsCast {
+    value: Box<TypedExpr>,
+    trait_def: Arc<CalcitTrait>,
+    trait_label: Arc<str>,
+    required_fields: Vec<Arc<str>>,
+    required_methods: Vec<Arc<str>>,
+  },
+  /// Non-throwing external-object structural narrower (`try-js-cast value Trait` -> `Option<Trait>`).
+  TryJsCast {
+    value: Box<TypedExpr>,
+    trait_def: Arc<CalcitTrait>,
+    trait_label: Arc<str>,
+    required_fields: Vec<Arc<str>>,
+    required_methods: Vec<Arc<str>>,
+  },
+  /// Checked JS function callable cast (`js-cast value (Fn ...)` or `try-js-cast value (Fn ...)`).
+  JsCastFn {
+    value: Box<TypedExpr>,
+    fn_sig: Arc<crate::calcit::CalcitFnTypeAnnotation>,
+    sig_label: Arc<str>,
+    is_try: bool,
+  },
+  /// Checked JS FFI host-exception capture (`try-js body` -> `Result<T, String>`).
+  TryJs { body: Box<TypedExpr>, is_async: bool },
+  /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
+  JsStrCheck(Box<TypedExpr>),
+  /// Trusted static re-annotation (`unsafe-coerce value Type`) that emits `value` unchanged.
+  /// The node carries the asserted type while the operand keeps its synthesized type.
+  UnsafeCoerce(Box<TypedExpr>),
+  /// Checked `JsString` nominal view construction (`(js-string s)` -> `JsString`).
+  JsStringNew(Box<TypedExpr>),
+  /// `JsString` / `&js-str:to-upper-case`.
+  JsStrToUpperCase { value: Box<TypedExpr>, unwrap_js_string: bool },
+  /// `JsString` / `&js-str:to-lower-case`.
+  JsStrToLowerCase { value: Box<TypedExpr>, unwrap_js_string: bool },
+  /// `JsString` / `&js-str:replace` (single-match JS string replace).
+  JsStrReplace {
+    value: Box<TypedExpr>,
+    pattern: Box<TypedExpr>,
+    replacement: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// `JsString` / `&js-str:replace-regex`.
+  JsStrReplaceRegex {
+    value: Box<TypedExpr>,
+    regex: Box<TypedExpr>,
+    callback: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// `JsString` / `&js-str:char-code-at` returning nominal `Option<Number>`.
+  JsStrCharCodeAt {
+    value: Box<TypedExpr>,
+    index: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// Checked JS callable boundary (`js-callable` / `&js-callable:check`).
+  JsCallableCheck(Box<TypedExpr>),
+  /// JS `instanceof` check (`(instance? Ctor v)`).
+  InstanceOf { ctor: Box<TypedExpr>, value: Box<TypedExpr> },
+  /// JS nullish predicate (`js-nullish?` / `js-present?`).
+  NullishCheck { value: Box<TypedExpr>, negate: bool },
+  /// JS nullish to `Option<T>` bridge (`js-nullish->option`).
+  NullishToOption(Box<TypedExpr>),
+  /// JS `await` expression (`js-await`).
+  Await(Box<TypedExpr>),
+  /// JS `for await` helper (`js-for-await iterable callback`).
+  ForAwait {
+    iterable: Box<TypedExpr>,
+    callback: Box<TypedExpr>,
+  },
+  /// JS `delete` property (`js-delete target key`).
+  Delete { target: Box<TypedExpr>, key: Box<TypedExpr> },
+  /// JS `typeof target !== "undefined"` check (`exists?`).
+  Exists(Box<TypedExpr>),
+  /// JS assignment (`set! target value`).
+  SetVar { target: Box<TypedExpr>, value: Box<TypedExpr> },
+  /// Verbatim JS expression (`&raw-code "..."`).
+  RawCode(Arc<str>),
+  /// JS `setTimeout` wrapper (`timeout-call ms callback`).
+  TimeoutCall { ms: Box<TypedExpr>, callback: Box<TypedExpr> },
+  /// Calcit value to plain JS host data conversion (`to-js-data`).
+  ToJsData {
+    value: Box<TypedExpr>,
+    options: Option<Box<TypedExpr>>,
+  },
+  /// Plain JS host data to Calcit value conversion (`to-calcit-data`).
+  ToCalcitData {
+    value: Box<TypedExpr>,
+    no_keyword: Option<Box<TypedExpr>>,
+  },
+  /// Calcit value to JS Cirru EDN tree conversion (`to-cirru-edn`).
+  ToCirruEdn(Box<TypedExpr>),
+  /// JS Cirru EDN tree to Calcit value conversion (`extract-cirru-edn`).
+  ExtractCirruEdn {
+    value: Box<TypedExpr>,
+    options: Option<Box<TypedExpr>>,
+  },
+}
+
+impl TypedJsHostOp {
+  /// Visit all direct child [`TypedExpr`] operands of this JS host boundary operation.
+  pub fn for_each_child<'a>(&'a self, mut f: impl FnMut(&'a TypedExpr)) {
+    match self {
+      Self::Global { .. } | Self::ModuleImport { .. } | Self::RawCode(_) => {}
+      Self::GlobalCall { args, .. } | Self::ArrayLiteral(args) => {
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::Typeof(inner)
+      | Self::JsStrCheck(inner)
+      | Self::UnsafeCoerce(inner)
+      | Self::JsStringNew(inner)
+      | Self::JsStrToUpperCase { value: inner, .. }
+      | Self::JsStrToLowerCase { value: inner, .. }
+      | Self::JsCallableCheck(inner)
+      | Self::NullishCheck { value: inner, .. }
+      | Self::NullishToOption(inner)
+      | Self::Await(inner)
+      | Self::Exists(inner)
+      | Self::JsCast { value: inner, .. }
+      | Self::TryJsCast { value: inner, .. }
+      | Self::JsCastFn { value: inner, .. }
+      | Self::TryJs { body: inner, .. }
+      | Self::ToCirruEdn(inner)
+      | Self::PropGet { target: inner, .. } => f(inner),
+      Self::New { ctor, args } => {
+        f(ctor);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::ObjectLiteral(pairs) => {
+        for (k, v) in pairs {
+          f(k);
+          f(v);
+        }
+      }
+      Self::IndexGet { target, key, .. } | Self::Delete { target, key } => {
+        f(target);
+        f(key);
+      }
+      Self::PropSet { target, value, .. } | Self::SetVar { target, value } => {
+        f(target);
+        f(value);
+      }
+      Self::ForAwait { iterable, callback } => {
+        f(iterable);
+        f(callback);
+      }
+      Self::TimeoutCall { ms, callback } => {
+        f(ms);
+        f(callback);
+      }
+      Self::ToJsData { value, options } | Self::ExtractCirruEdn { value, options } => {
+        f(value);
+        if let Some(opt) = options {
+          f(opt);
+        }
+      }
+      Self::ToCalcitData { value, no_keyword } => {
+        f(value);
+        if let Some(nk) = no_keyword {
+          f(nk);
+        }
+      }
+      Self::IndexSet { target, key, value } => {
+        f(target);
+        f(key);
+        f(value);
+      }
+      Self::MethodCall { receiver, args, .. } => {
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::JsStrReplace {
+        value,
+        pattern,
+        replacement,
+        ..
+      } => {
+        f(value);
+        f(pattern);
+        f(replacement);
+      }
+      Self::JsStrReplaceRegex {
+        value, regex, callback, ..
+      } => {
+        f(value);
+        f(regex);
+        f(callback);
+      }
+      Self::JsStrCharCodeAt { value, index, .. } => {
+        f(value);
+        f(index);
+      }
+      Self::InstanceOf { ctor, value } => {
+        f(ctor);
+        f(value);
+      }
+    }
+  }
+
+  /// Mutably visit all direct child [`TypedExpr`] operands of this JS host boundary operation.
+  pub fn for_each_child_mut(&mut self, mut f: impl FnMut(&mut TypedExpr)) {
+    match self {
+      Self::Global { .. } | Self::ModuleImport { .. } | Self::RawCode(_) => {}
+      Self::GlobalCall { args, .. } | Self::ArrayLiteral(args) => {
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::Typeof(inner)
+      | Self::JsStrCheck(inner)
+      | Self::UnsafeCoerce(inner)
+      | Self::JsStringNew(inner)
+      | Self::JsStrToUpperCase { value: inner, .. }
+      | Self::JsStrToLowerCase { value: inner, .. }
+      | Self::JsCallableCheck(inner)
+      | Self::NullishCheck { value: inner, .. }
+      | Self::NullishToOption(inner)
+      | Self::Await(inner)
+      | Self::Exists(inner)
+      | Self::JsCast { value: inner, .. }
+      | Self::TryJsCast { value: inner, .. }
+      | Self::JsCastFn { value: inner, .. }
+      | Self::TryJs { body: inner, .. }
+      | Self::ToCirruEdn(inner)
+      | Self::PropGet { target: inner, .. } => f(inner),
+      Self::New { ctor, args } => {
+        f(ctor);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::ObjectLiteral(pairs) => {
+        for (k, v) in pairs {
+          f(k);
+          f(v);
+        }
+      }
+      Self::IndexGet { target, key, .. } | Self::Delete { target, key } => {
+        f(target);
+        f(key);
+      }
+      Self::PropSet { target, value, .. } | Self::SetVar { target, value } => {
+        f(target);
+        f(value);
+      }
+      Self::ForAwait { iterable, callback } => {
+        f(iterable);
+        f(callback);
+      }
+      Self::TimeoutCall { ms, callback } => {
+        f(ms);
+        f(callback);
+      }
+      Self::ToJsData { value, options } | Self::ExtractCirruEdn { value, options } => {
+        f(value);
+        if let Some(opt) = options {
+          f(opt);
+        }
+      }
+      Self::ToCalcitData { value, no_keyword } => {
+        f(value);
+        if let Some(nk) = no_keyword {
+          f(nk);
+        }
+      }
+      Self::IndexSet { target, key, value } => {
+        f(target);
+        f(key);
+        f(value);
+      }
+      Self::MethodCall { receiver, args, .. } => {
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::JsStrReplace {
+        value,
+        pattern,
+        replacement,
+        ..
+      } => {
+        f(value);
+        f(pattern);
+        f(replacement);
+      }
+      Self::JsStrReplaceRegex {
+        value, regex, callback, ..
+      } => {
+        f(value);
+        f(regex);
+        f(callback);
+      }
+      Self::JsStrCharCodeAt { value, index, .. } => {
+        f(value);
+        f(index);
+      }
+      Self::InstanceOf { ctor, value } => {
+        f(ctor);
+        f(value);
+      }
+    }
+  }
+}
+
+/// An explicitly typed expression node.
+#[derive(Clone, Debug)]
+pub struct TypedExpr {
+  pub ty: Arc<CalcitTypeAnnotation>,
+  pub kind: TypedExprKind,
+  pub location: Option<Arc<crate::calcit::NodeLocation>>,
+}
+
+impl TypedExpr {
+  pub fn new(ty: Arc<CalcitTypeAnnotation>, kind: TypedExprKind) -> Self {
+    Self { ty, kind, location: None }
+  }
+
+  pub fn with_location(mut self, location: Option<Arc<crate::calcit::NodeLocation>>) -> Self {
+    if self.location.is_none() {
+      self.location = location;
+    }
+    self
+  }
+}
+
+/// Format an optional node coordinate as `" @<coord>"`, `" ~@<coord>"` (when inherited from an
+/// enclosing expression), or `""`.
+pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocation>, inherited: bool) -> String {
+  match loc {
+    Some(loc) => {
+      let coord = loc.coord_string();
+      if coord.is_empty() {
+        String::new()
+      } else if inherited {
+        format!(" ~@{coord}")
+      } else {
+        format!(" @{coord}")
+      }
+    }
+    None => String::new(),
+  }
+}
+
+/// Format an optional node coordinate as `" @<coord>"` or `""`.
+pub fn format_location_suffix(loc: Option<&crate::calcit::NodeLocation>) -> String {
+  format_location_suffix_with_origin(loc, false)
+}
+
+pub(super) fn extract_expr_location(expr: &Calcit) -> Option<Arc<crate::calcit::NodeLocation>> {
+  match expr {
+    Calcit::Symbol { .. } | Calcit::Local(_) => expr.get_location().map(Arc::new),
+    Calcit::List(items) => {
+      let head = items.first()?;
+      if matches!(head, Calcit::Method(..))
+        && let Some(loc) = items.get(1).and_then(extract_expr_location)
+      {
+        let mut coord = (*loc.coord).clone();
+        coord.pop();
+        return Some(Arc::new(crate::calcit::NodeLocation::new(
+          loc.ns.clone(),
+          loc.def.clone(),
+          Arc::from(coord),
+        )));
+      }
+      if let Some(loc) = head.get_location() {
+        if items.len() == 2
+          && matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deref")
+          && items.get(1).and_then(Calcit::get_location).is_some_and(|operand| operand == loc)
+        {
+          return Some(Arc::new(loc));
+        }
+        let mut coord = (*loc.coord).clone();
+        coord.pop();
+        return Some(Arc::new(crate::calcit::NodeLocation::new(loc.ns, loc.def, Arc::from(coord))));
+      }
+      for (idx, item) in items.iter().enumerate() {
+        if let Some(child_loc) = extract_expr_location(item)
+          && !child_loc.coord.is_empty()
+          && child_loc.coord.last() == Some(&(idx as u16))
+        {
+          let mut coord = (*child_loc.coord).clone();
+          coord.pop();
+          return Some(Arc::new(crate::calcit::NodeLocation::new(
+            child_loc.ns.clone(),
+            child_loc.def.clone(),
+            Arc::from(coord),
+          )));
+        }
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+/// Expression forms in Typed Core IR.
+#[derive(Clone, Debug)]
+pub enum TypedExprKind {
+  Literal(TypedLiteral),
+  Local {
+    sym: Arc<str>,
+    idx: u16,
+  },
+  GlobalRef {
+    ns: Arc<str>,
+    def: Arc<str>,
+    def_id: Option<u32>,
+  },
+  Let {
+    binding: TypedParam,
+    init: Box<TypedExpr>,
+    body: Vec<TypedExpr>,
+  },
+  If {
+    cond: Box<TypedExpr>,
+    then_branch: Box<TypedExpr>,
+    else_branch: Box<TypedExpr>,
+  },
+  Recur(Vec<TypedExpr>),
+  CallDirect {
+    callee_ns: Arc<str>,
+    callee_def: Arc<str>,
+    args: Vec<TypedExpr>,
+  },
+  CallProc {
+    proc: CalcitProc,
+    args: Vec<TypedExpr>,
+  },
+  CallDynamic {
+    callee: Box<TypedExpr>,
+    args: Vec<TypedExpr>,
+  },
+  CallMethod {
+    receiver: Box<TypedExpr>,
+    method: Arc<str>,
+    args: Vec<TypedExpr>,
+  },
+  /// Explicit trait method dispatch (`&trait-call Trait :method receiver args...`).
+  TraitCall {
+    trait_def: Option<Arc<CalcitTrait>>,
+    trait_ref: Box<TypedExpr>,
+    method: EdnTag,
+    receiver: Box<TypedExpr>,
+    args: Vec<TypedExpr>,
+  },
+  /// Nominal struct construction (`&%{}` / struct constructor).
+  StructConstruct {
+    struct_def: Option<Arc<CalcitStructDef>>,
+    fields: Vec<(EdnTag, TypedExpr)>,
+  },
+  /// Nominal struct field read (`&struct:get`, `&struct:nth`, or `.:field`).
+  StructFieldGet {
+    target: Box<TypedExpr>,
+    field: EdnTag,
+    field_index: Option<usize>,
+  },
+  /// Functional nominal struct field update (`&struct:assoc`, `&struct:assoc-at`, `&struct:with`, `&struct:with-at`).
+  StructFieldUpdate {
+    target: Box<TypedExpr>,
+    updates: Vec<TypedStructFieldUpdate>,
+  },
+  /// Nominal enum variant construction (`%::` / enum constructor).
+  EnumConstruct {
+    enum_def: Option<Arc<CalcitEnumDef>>,
+    variant: EdnTag,
+    variant_index: Option<usize>,
+    payloads: Vec<TypedExpr>,
+  },
+  /// Exhaustive nominal pattern matching (`match`).
+  Match {
+    scrutinee: Box<TypedExpr>,
+    enum_def: Option<Arc<CalcitEnumDef>>,
+    arms: Vec<TypedMatchArm>,
+  },
+  /// Typed list literal (`[] e1 e2 ...`).
+  ListLiteral {
+    elem_ty: Arc<CalcitTypeAnnotation>,
+    elements: Vec<TypedExpr>,
+  },
+  /// Fixed-arity typed tuple literal (`[] e1 e2 ...` with `Tuple` slot types).
+  TupleLiteral {
+    elements: Vec<TypedExpr>,
+  },
+  /// Constant-index slot projection on a fixed-arity `Tuple`.
+  TupleNth {
+    tuple: Box<TypedExpr>,
+    index: usize,
+  },
+  /// Typed map literal (`&{} k1 v1 k2 v2 ...`).
+  MapLiteral {
+    key_ty: Arc<CalcitTypeAnnotation>,
+    val_ty: Arc<CalcitTypeAnnotation>,
+    entries: Vec<(TypedExpr, TypedExpr)>,
+  },
+  /// Typed set literal (`#{} e1 e2 ...`).
+  SetLiteral {
+    elem_ty: Arc<CalcitTypeAnnotation>,
+    elements: Vec<TypedExpr>,
+  },
+  /// First-class nominal type or trait definition value.
+  TypeValue(TypedTypeValue),
+  /// Object-safe trait object boxing (`dyn:box value Trait`).
+  DynBox {
+    value: Box<TypedExpr>,
+    trait_def: Arc<CalcitTrait>,
+  },
+  /// Closed existential boxing (`any:box value`).
+  AnyBox {
+    value: Box<TypedExpr>,
+    type_key: Arc<str>,
+    type_hash: u64,
+  },
+  /// Closed existential downcast (`any:downcast boxed TargetType`).
+  AnyDowncast {
+    boxed: Box<TypedExpr>,
+    target_ty: Arc<CalcitTypeAnnotation>,
+    type_key: Arc<str>,
+    type_hash: u64,
+  },
+  Lambda(TypedFn),
+  ResetRef {
+    target: Box<TypedExpr>,
+    value: Box<TypedExpr>,
+  },
+  Do(Vec<TypedExpr>),
+  /// Isolated JavaScript host interop boundary expression (`:js-ffi` only).
+  JsHostBoundary(TypedJsHostOp),
+  /// Unlowered legacy/dynamic form retained explicitly so static-core audits
+  /// can report and drive opaque coverage down to zero.
+  Opaque(Calcit),
+}
+
+/// Audit summary produced by [`audit_static_core_ir`] and [`audit_typed_js_target_ir`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TypedIrAudit {
+  pub definitions: usize,
+  pub expressions: usize,
+  pub dynamic_expressions: Vec<String>,
+  pub opaque_expressions: Vec<String>,
+  pub js_host_boundary_expressions: Vec<String>,
+}
+
+impl TypedIrAudit {
+  pub fn is_clean_static_core(&self) -> bool {
+    self.dynamic_expressions.is_empty() && self.opaque_expressions.is_empty() && self.js_host_boundary_expressions.is_empty()
+  }
+}
