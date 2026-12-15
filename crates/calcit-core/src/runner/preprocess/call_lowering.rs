@@ -560,6 +560,12 @@ fn preprocess_list_call_at(
           .is_some_and(|ty| ty.resolve_to_nonoptional_fn().is_some())
       })
   {
+    note_legacy_migration_core_call(
+      calcit::CORE_NS,
+      "apply",
+      call_location.clone().or_else(|| head.get_location()),
+      file_ns,
+    );
     explicit_open::note_callee_use(&head_form);
     return preprocess_list_call_at(
       &Arc::new(items.push_left(args[0].clone())),
@@ -917,6 +923,11 @@ fn preprocess_list_call_at(
               || retired_trait_reachable_method_migration(type_info.as_ref(), method_name.as_ref()).is_some()
             {
               validate_method_call(&typed_method, &processed_args, scope_types, file_ns, call_stack)?;
+            }
+            if matches!(method_name.as_ref(), "get-in" | "pairs-map")
+              && method_resolves_to_core_fn(type_info.as_ref(), method_name.as_ref(), scope_types)
+            {
+              note_legacy_migration_core_call(calcit::CORE_NS, method_name.as_ref(), call_location.clone(), file_ns);
             }
             if method_name.as_ref() == "pairs-map"
               && processed_args.len() == 1
@@ -1952,6 +1963,14 @@ fn preprocess_list_call_at(
         }
         validate_method_call(&head_form, &processed_args, scope_types, file_ns, call_stack)?;
         if let Calcit::Method(method_name, calcit::MethodKind::Invoke(_)) = &head_form
+          && matches!(method_name.as_ref(), "get-in" | "pairs-map")
+          && let Some(receiver) = processed_args.first()
+          && resolve_type_value(receiver, scope_types)
+            .is_some_and(|receiver_ty| method_resolves_to_core_fn(receiver_ty.as_ref(), method_name.as_ref(), scope_types))
+        {
+          note_legacy_migration_core_call(calcit::CORE_NS, method_name.as_ref(), call_location.clone(), file_ns);
+        }
+        if let Calcit::Method(method_name, calcit::MethodKind::Invoke(_)) = &head_form
           && method_name.as_ref() == "pairs-map"
         {
           let effective_args = if has_spread {
@@ -2696,6 +2715,7 @@ fn preprocess_list_call_at(
           && matches!(def.as_ref(), "get-in" | "&get-in" | "assoc-in" | "dissoc-in" | "update-in")
           && let Some(expanded) = try_expand_typed_literal_path_call(call_head, &processed_args, scope_types, file_ns, call_stack)?
         {
+          note_legacy_migration_core_call(ns, def, call_location.clone().or_else(|| call_head.get_location()), file_ns);
           return preprocess_generated_specialization(&expanded, scope_defs, scope_types, file_ns, call_stack);
         }
 

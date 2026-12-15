@@ -12130,3 +12130,46 @@ fn macro_pre_expansion_soundness_covers_quasiquote_traits_patterns_generics_and_
   );
   assert_eq!(if_fn.cases[0].return_type, Arc::new(CalcitTypeAnnotation::Unit));
 }
+
+#[test]
+fn deprecated_dynamic_path_facades_pairs_map_apply_and_variadic_advisories_stay_non_blocking() {
+  for (name, expected_code, expected_hint) in [
+    ("assoc-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "defstruct"),
+    ("update-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "defstruct"),
+    ("get-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, ".get"),
+    ("dissoc-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "Option<T>"),
+    ("pairs-map", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "foldl"),
+    ("apply", crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING, "List<T>"),
+  ] {
+    let Some((code, msg)) = legacy_migration_advisory_for_core_name(name, false) else {
+      panic!("expected deprecation advisory for `{name}`");
+    };
+    assert_eq!(code, expected_code, "unexpected advisory code for `{name}`");
+    assert!(
+      msg.contains(expected_hint),
+      "expected `{expected_hint}` in advisory for `{name}`: {msg}"
+    );
+
+    let warning = LocatedWarning::new_with_detail(
+      msg,
+      NodeLocation::new(Arc::from("app.main"), Arc::from("demo"), Arc::from(vec![0u16])),
+      Some(code.to_owned()),
+      None,
+    );
+    assert!(
+      !is_blocking_advisory(&warning),
+      "deprecation advisory `{code}` for `{name}` must remain non-blocking"
+    );
+  }
+
+  let variadic_warning = LocatedWarning::new_with_detail(
+    "[Warn] variadic `& args` in `demo` is deprecated".to_owned(),
+    NodeLocation::new(Arc::from("app.main"), Arc::from("demo"), Arc::from(vec![0u16])),
+    Some(crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING.to_owned()),
+    None,
+  );
+  assert!(
+    !is_blocking_advisory(&variadic_warning),
+    "W_DEPRECATED_USER_VARIADIC must remain non-blocking"
+  );
+}

@@ -7944,3 +7944,140 @@ fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
     );
   }
 }
+
+#[test]
+fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_advisories() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {}
+        |my-macro $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defmacro my-macro (& body)
+            quasiquote $ do ~@body
+          :schema $ quote $ Macro (& (Expr Number)) (-> (Expr Number))
+        |opt-ok $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn opt-ok (x y)
+            + x $ .unwrap-or y 0
+          :schema $ quote $ Fn Number (Option Number) (-> Number)
+        |var-defn $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn var-defn (head & more)
+            + head $ count more
+          :schema $ quote $ Fn Number (& Number) (-> Number)
+        |use-var-fn $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-var-fn ()
+            let
+                f $ fn (a & xs)
+                  hint-fn $ Fn Number (& Number) (-> Number)
+                  + a $ count xs
+              f 1 2 3
+          :schema $ quote $ Fn (-> Number)
+        |use-apply $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-apply (xs)
+            let
+                a $ apply + ([] 1 2)
+                b $ apply + xs
+              + a 1
+          :schema $ quote $ Fn (List Number) (-> Number) (:open :reflect)
+        |use-paths $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-paths ()
+            let
+                m0 $ {} (:a $ {} (:b 1))
+                _r1 $ get-in m0 ([] :a :b)
+                _r2 $ .get-in m0 ([] :a :b)
+                _m1 $ assoc-in m0 ([] :a :b) 2
+                _m2 $ update-in m0 ([] :a :b) (fn (v) (+ 1 (.unwrap-or v 0)))
+                _m3 $ dissoc-in m0 ([] :a :b)
+                pairs $ [] ([] :x :a) ([] :y :b)
+                _p1 $ pairs-map pairs
+                _p2 $ .pairs-map pairs
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:open :reflect)
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                _a $ my-macro 1 2
+                _b $ opt-ok 1
+                _c $ var-defn 1 2 3
+                _d $ use-var-fn
+                _e $ use-apply ([] 3 4)
+              use-paths
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write deprecation advisories snapshot");
+
+  let check = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert_success(&check, "deprecation advisories must remain non-blocking");
+  let report: serde_json::Value = serde_json::from_slice(&check.stdout).expect("parse check-only json");
+  let advisories = report["data"]["advisories"].as_array().expect("advisories array");
+
+  let has_advisory = |def: &str, code: &str, needle: &str| {
+    advisories.iter().any(|item| {
+      item["definition"].as_str() == Some(def)
+        && item["code"].as_str() == Some(code)
+        && item["message"].as_str().is_some_and(|msg| msg.contains(needle))
+    })
+  };
+
+  assert!(
+    has_advisory("app.main/var-defn", "W_DEPRECATED_USER_VARIADIC", "var-defn"),
+    "expected W_DEPRECATED_USER_VARIADIC on app.main/var-defn, got: {advisories:#?}"
+  );
+  assert!(
+    has_advisory("app.main/use-var-fn", "W_DEPRECATED_USER_VARIADIC", "& args"),
+    "expected W_DEPRECATED_USER_VARIADIC on app.main/use-var-fn, got: {advisories:#?}"
+  );
+  assert!(
+    has_advisory("app.main/use-apply", "W_DEPRECATED_DYNAMIC_APPLY", "apply"),
+    "expected W_DEPRECATED_DYNAMIC_APPLY on app.main/use-apply, got: {advisories:#?}"
+  );
+  for name in ["get-in", "assoc-in", "update-in", "dissoc-in", "pairs-map"] {
+    assert!(
+      has_advisory("app.main/use-paths", "W_DEPRECATED_CORE_CALL", name),
+      "expected W_DEPRECATED_CORE_CALL for `{name}` on app.main/use-paths, got: {advisories:#?}"
+    );
+  }
+  assert!(
+    !advisories.iter().any(|item| {
+      matches!(item["definition"].as_str(), Some("app.main/my-macro" | "app.main/opt-ok"))
+        && matches!(
+          item["code"].as_str(),
+          Some("W_DEPRECATED_USER_VARIADIC" | "W_DEPRECATED_DYNAMIC_APPLY" | "W_DEPRECATED_CORE_CALL")
+        )
+    }),
+    "defmacro `& body` and Option<T> defn must not emit deprecation advisories: {advisories:#?}"
+  );
+
+  // `analyze weak-types --only deprecated-call` surfaces all 6 deprecated core APIs.
+  let audit = run_calcit(
+    &snapshot,
+    &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"],
+  );
+  assert_success(&audit, "analyze deprecated-call");
+  let audit_json = String::from_utf8_lossy(&audit.stdout);
+  for target in [
+    "\"calcit.core/assoc-in\"",
+    "\"calcit.core/update-in\"",
+    "\"calcit.core/get-in\"",
+    "\"calcit.core/dissoc-in\"",
+    "\"calcit.core/pairs-map\"",
+    "\"calcit.core/apply\"",
+  ] {
+    assert!(
+      audit_json.contains(target),
+      "expected deprecated-call report to contain {target}, got:\n{audit_json}"
+    );
+  }
+}
