@@ -387,9 +387,12 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
 pub fn lower_and_verify_native_entry(init_ns: &str, init_def: &str) -> Result<VerifiedNativeTypedProgram, CalcitErr> {
   let compiled = {
     // Speculative sibling compilation inside `clone_reachable_compiled_program_snapshot`
-    // must not leave unchecked sibling defs in `PROGRAM_COMPILED_DATA_STATE`.
-    let _snapshot_guard = program::checkpoint_compiled_program();
-    program::clone_reachable_compiled_program_snapshot().map_err(|msg| {
+    // must not leave unchecked non-bundled sibling defs in `PROGRAM_COMPILED_DATA_STATE`,
+    // while keeping the bundled `calcit.core` compiled cache warm across tests.
+    let prior_non_bundled = program::snapshot_non_bundled_compiled_keys();
+    let snapshot_result = program::clone_reachable_compiled_program_snapshot();
+    program::prune_new_non_bundled_compiled_keys(&prior_non_bundled);
+    snapshot_result.map_err(|msg| {
       CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Unexpected,
         format!("failed to snapshot compiled program for Native Typed Core IR: {msg}"),
