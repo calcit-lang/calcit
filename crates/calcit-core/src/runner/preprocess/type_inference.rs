@@ -1164,7 +1164,20 @@ fn resolve_generic_return_type_parts<'a>(
       }
       _ => None,
     })?;
-    if super::empty_container_has_no_type_evidence(arg, expected_type) {
+    let drives_assoc_projection = matches!(
+      expected_type.as_ref(),
+      CalcitTypeAnnotation::TypeVar(var)
+        if arg_types.iter().chain(rest_type).any(|other| {
+          other.any_component(|node| {
+            matches!(
+              node,
+              CalcitTypeAnnotation::AssocType(base, _)
+                if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(b) if b == var)
+            )
+          })
+        })
+    );
+    if !drives_assoc_projection && super::empty_container_has_no_type_evidence(arg, expected_type) {
       if actual_type.contains_never() {
         deferred_empty_args.push((actual_type, expected_type));
       }
