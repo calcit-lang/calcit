@@ -24,29 +24,9 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.64.0-rc.1
+## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 
-本候选版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.64.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.63.0`）。在 `0.64.0-alpha.1` 的基础上，本版本新增 Trait 关联类型（Phase 1）与编译期受控内容内嵌（`include-text` / `include-bytes`），收紧 `defmacro` 编译期纯度边界并增强宏展开诊断来源，同时补齐 WasmCloud 命名 WIT `interface` 导出的冲突校验（`E_WASM_EXPORT_COLLISION`）、完整 Canonical ABI 支持与端到端 Wasmtime/`wadm.yaml` 验证。
-
-### 新增语言与工具链能力
-
-- **Trait 关联类型（Phase 1 & Phase 2）**：
-  - `deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_TRAIT_ASSOC_TYPE_MISSING`，未声明或非法投影报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。
-  - 标准库新增内建关联类型 Trait `Sequence`（`(:types Item)`，方法 `.first` / `.last` / `.nth`）与 `Lookup`（`(:types Key Value)`，方法 `.get`），为 `List` / `String` / `Map` / `Enum` 提供内建实现；`first` / `last` / `nth` 门面收敛为 `:where (T Sequence)` 的纯泛型关联类型签名（同时消除 `checked_call_contract.rs` 硬编码分支及 `docs/core-dynamic-classification.md` 中 6 处 `compiler-specialized-contracts` Dynamic 位置），支持自定义 `defstruct` / `defenum` 实现 `Sequence` / `Lookup`。**迁移提示**：原先向 `first` / `last` / `nth` 传入未收窄 `Dynamic` 接收者的代码在严格模式下会报 `E_GENERIC_WHERE_BOUND_MISMATCH`，请先收窄接收者类型，或将调用函数改写为带 `:where (T Sequence)` 约束的泛型函数；确需保留开放 `Dynamic` 查询边界时，请使用 `get`。详见 [Traits 文档](../features/traits.md)。
-- **编译期受控内容内嵌（`include-text` 与 `include-bytes`）**：新增编译期特殊形式 `(include-text |relative/path.txt)`（展开为静态 `String`）与 `(include-bytes |relative/path.bin)`（展开为静态 `Buffer`），强制要求静态字符串字面量路径并拒绝绝对路径及 `..`/符号链接逃逸项目根目录（`E_INCLUDE_PATH_INVALID` / `E_INCLUDE_FILE_READ`），跨 Native / Typed Core JS / Perceus WASM 零运行期文件 IO 并由 watch 模式跟踪失效。
-- **WasmCloud 命名 WIT `interface` 导出加固与端到端示例**：在 WASM Component 命名 WIT 接口导出路径补齐同名导出冲突校验（`E_WASM_EXPORT_COLLISION`），验证完整 Canonical ABI 类型边界，并补充完整的无状态纯 Calcit wasmCloud + `wadm.yaml` 端到端示例 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（结合命名接口 `wasmcloud:messaging/handler@0.2.0` 与 `wasi:keyvalue/store@0.2.0-draft` 受控 `resource bucket` 句柄）与 Wasmtime/`wash app validate` 回归。详见 [WASM Component 边界文档](../installation/wasm-component-boundary.md)。
-
-### 破坏性变更与迁移
-
-- **收紧 `defmacro` 编译期纯度边界与宏展开来源诊断（`E_MACRO_IMPURE_EFFECT` / `W_MACRO_IMPURE_READ_FILE`）**：
-  - 在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用宿主写入、环境/时钟/随机源、标准输入、进程退出、全局可变状态修改或 JS/Native FFI（`write-file`、`fs-path:write-text!`、`fs-path:write-bytes!`、`quit!`、`get-env`、`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`、`read-stdin-text`、`reset!`、`swap!`、`defref` 等，含 `quasiquote` 内 `~` / `~@` 反引用表达式）现在会在预处理期直接报 `E_MACRO_IMPURE_EFFECT`；`quote` / `quasiquote` 生成的运行期模板代码不受影响。
-  - 在 `defmacro` 编译期执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes` 会输出非阻断迁移提示 `W_MACRO_IMPURE_READ_FILE`，引导改用编译期 `include-text` / `include-bytes`。
-  - 用户宏展开后的代码在类型检查或预处理阶段报错时，诊断会自动附带 `expanded from macro \`<ns>/<macro>\` at <call-site>` 来源信息。
-  - **迁移方式**：将宏体中的副作用操作移入 `quasiquote` 生成的运行期代码，并将宏体内的静态文件读取迁移至 `include-text` / `include-bytes`。
-
-## 0.64.0-alpha.1
-
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.64.0-alpha.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.63.0`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），新增离线内嵌版本化文档与 WASM Component 受控 WIT `resource` 句柄支持，补充动态深路径门面与用户侧变长参数的弃用提示，同时加固 `:global-state` 策略、修复 Native `TypedProgram` 编解码回调回退并完成内嵌文档与标准库快照元数据对齐。
+升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.64.0`（npm 正式渠道 `latest`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），落地 Trait 关联类型并完成 `Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable` 核心集合门面收敛，新增编译期受控内容内嵌（`include-text` / `include-bytes`）、纯宏边界与展开缓存、二进制内嵌离线版本化文档（`calcit docs`）以及 WASM Component 受控 WIT `resource` 句柄支持，同时补齐动态深路径门面 / `pairs-map` / `try` / 用户侧变长参数的弃用提示，并统一单次发射诊断、6 分类诊断体系与 `--check-only` 目标感知校验。
 
 ### 破坏性变更与迁移
 
@@ -68,6 +48,11 @@ related:
     - 裸 `::` 构造改用顶层 `defenum` 直接构造器（如 `Result :ok value`、`Some x`、`MyEnum :tag payload`）；
     - 已知 `defstruct` 上的 `%{} Struct (:field value)` 可运行 `calcit fix --rule named-struct-constructor-v1 --apply` 或改写为 `Struct :field value`；
     - 动态原型 `%{} proto (...)`、`%{} _` 与 `?{}` 改用顶层 `defstruct` 直接构造器或 `Map`。
+- **收紧 `defmacro` 编译期纯度边界与宏展开来源诊断（`E_MACRO_IMPURE_EFFECT` / `W_MACRO_IMPURE_READ_FILE`）**：
+  - 在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用宿主写入、环境/时钟/随机源、标准输入、进程退出、全局可变状态修改或 JS/Native FFI（`write-file`、`fs-path:write-text!`、`fs-path:write-bytes!`、`quit!`、`get-env`、`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`、`read-stdin-text`、`reset!`、`swap!`、`defref` 等，含 `quasiquote` 内 `~` / `~@` 反引用表达式）现在会在预处理期直接报 `E_MACRO_IMPURE_EFFECT`；`quote` / `quasiquote` 生成的运行期模板代码不受影响。
+  - 在 `defmacro` 编译期执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes` 会输出非阻断迁移提示 `W_MACRO_IMPURE_READ_FILE`，引导改用编译期 `include-text` / `include-bytes`。
+  - 用户宏展开后的代码在类型检查或预处理阶段报错时，诊断会自动附带 `expanded from macro \`<ns>/<macro>\` at <call-site>` 来源信息。
+  - **迁移方式**：将宏体中的副作用操作移入 `quasiquote` 生成的运行期代码，并将宏体内的静态文件读取迁移至 `include-text` / `include-bytes`。
 
 ### 弃用提示（计划 0.65.0 移除）
 
@@ -85,23 +70,35 @@ related:
   - `--static-core` 与 WASM/WASI 目标（`calcit wasm` / `calcit wasi`）继续在编译期直接拒绝 `try`，并在诊断中明确指引迁移至 `Result<T, E>` + `let?` / `match`（业务可恢复错误）与 `:expect-trap`（trap 测试）。
   - 默认模式（非 `calcit.core`、`calcit.test` 及 definition `:tests` 表达式）中遇到 `try` 时新增非阻断迁移提示 `W_DEPRECATED_TRY`，提示按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
 
-### 新增能力、运行时修复与文档对齐
+### 新增语言、工具链与运行时能力
 
-- **二进制内嵌离线版本化文档（`calcit docs`）**：
-  - 将版本化手册语料库直接编译进 `calcit` 二进制，通过 `calcit docs` 可在完全离线环境下浏览目录、阅读指南与全文检索，始终与当前二进制版本一致。
+- **Trait 关联类型与核心集合门面体系（`Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable`）**：
+  - `deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_TRAIT_ASSOC_TYPE_MISSING`，未声明或非法投影报 `E_TRAIT_ASSOC_TYPE_UNKNOWN`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。
+  - 标准库新增六个内建关联类型 Trait 并收敛对应集合门面契约，支持自定义 `defstruct` / `defenum` 实现：
+    - `Sequence`（`(:types Item)`，方法 `.first` / `.last` / `.nth`）：收敛 `first` / `last` / `nth`；
+    - `Lookup`（`(:types Key Value)`，方法 `.get`）：为 `List` / `String` / `Map` / `Enum` 提供统一查询并收敛 `get`；
+    - `Iterable`（`(:types Item)`，方法 `.any?` / `.every?` / `.each`）：收敛 `any?` / `every?` / `each`；
+    - `Filterable`（`(:types Item Output)`，方法 `.filter`）：收敛 `filter`；
+    - `Searchable`（`(:types Member)`，方法 `.includes?`）：收敛 `includes?`；
+    - `Updatable`（`(:types Key Value)`，方法 `.update`）：收敛 `update`。
+  - **迁移提示**：原先向上述门面传入未收窄 `Dynamic` 接收者的代码在严格模式下会报 `E_GENERIC_WHERE_BOUND_MISMATCH`，请先收窄接收者类型，或将调用函数改写为带对应 `:where` 约束的泛型函数。详见 [Traits 文档](../features/traits.md)。
 - **编译期受控内容内嵌（`include-text` 与 `include-bytes`）**：
   - 新增编译期特殊形式 `(include-text |relative/path.txt)`（展开为静态 `String`）与 `(include-bytes |relative/path.bin)`（展开为静态 `Buffer`），强制要求静态字符串字面量路径并拒绝绝对路径及 `..`/符号链接逃逸项目根目录（`E_INCLUDE_PATH_INVALID` / `E_INCLUDE_FILE_READ`），跨 Native / Typed Core JS / Perceus WASM 零运行期文件 IO 并由 watch 模式跟踪失效。
 - **确定性纯宏展开缓存与收紧 `MacroSignature` 调用点校验**：
   - 单次编译与 watch 模式下对纯 `defmacro`（无 `:capabilities`、未使用 `gensym`/`read-file`/日志）启用跨调用点展开缓存并自动重定位调用点符号，含 `gensym` 或文件读取的宏自动旁路以保持卫生性，程序定义重载/变更时自动清空缓存。
   - 在执行宏体前于调用点统一校验 `MacroSignature` 与 `defmacro` 参数表实参数量与 `Syntax` 形状（`E_MACRO_INPUT_ARITY` / `E_MACRO_INPUT_SYNTAX` / `E_MACRO_INPUT_EXPR_TYPE`），并为宏体求值与展开契约错误补充宏溯源与调用点位置；同时补齐宏辅助函数调用 `fs-path:*` 与 `secure-random-bytes` 的编译期能力门禁。
-- **WASM Component Canonical ABI 受控 WIT `resource` 句柄支持（`own<T>` / `borrow<T>`）**：
+- **二进制内嵌离线版本化文档（`calcit docs`）**：
+  - 将版本化手册语料库直接编译进 `calcit` 二进制，通过 `calcit docs` 可在完全离线环境下浏览目录、阅读指南与全文检索，始终与当前二进制版本一致。
+- **WASM Component 受控 WIT `resource` 句柄与 WasmCloud 命名接口加固**：
   - 在 WASM Component 边界支持受控的 WIT `resource` 句柄类型 `own<T>` 与 `borrow<T>`，补齐 Component Canonical ABI 资源句柄传递与校验能力。
-- **无状态 `:feature-policy (:global-state :allow|:warn|:error)` 补齐未注解定义与顶层初始化检查**：
-  - `:global-state :warn` / `:error`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）除顶层 `defref` 与带 `Fn` schema 的函数外，现同时覆盖未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式中的全局状态读写；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
-- **修复 Native `TypedProgram` 高阶回调回退中的 `DataShapeGraph` 编解码降低缺陷**：
-  - 修复将包含 `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` 或 `try-parse-cirru-edn-as` 的函数直接作为回调传入 `&list:sort-by` 等原生高阶原语时，回退 AST 降低未保留 `DataShapeGraph` 句柄导致运行期失败的问题。
-- **对齐 `0.64.0` 内嵌文档与 `calcit-core` 快照元数据**：
-  - 同步刷新编译进二进制的 `calcit docs` 内嵌文档与 `crates/calcit-core/cirru/calcit-core.cirru` 中的 `:doc`、`:examples` 及查询元数据，确保与 `0.64.0-alpha.1` 的严格 `nil`、`ControlFlow` 及弃用契约一致。
+  - 在命名 WIT `interface` 导出路径补齐同名导出冲突校验（`E_WASM_EXPORT_COLLISION`），并补充无状态纯 Calcit wasmCloud + `wadm.yaml` 端到端示例 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（结合 `wasmcloud:messaging/handler@0.2.0` 与 `wasi:keyvalue/store@0.2.0-draft` 受控 `resource bucket` 句柄）与 Wasmtime/`wash app validate` 回归。详见 [WASM Component 边界文档](../installation/wasm-component-boundary.md)。
+- **单次发射诊断、6 分类诊断体系与 `--check-only` 目标感知校验**：
+  - 消除预处理与类型检查双阶段对 `W_MACRO_IMPURE_READ_FILE`、`E_LEGACY_NIL_USAGE` 等诊断的重复发射，确保同一位置只报一次诊断；并确立 6 分类诊断编码体系。
+  - 在 `--check-only` 路径统一接入目标感知的 `TypedProgram` 与 `CoreLint` 校验，提前在检查阶段暴露后端与 IR 契约问题。
+- **策略加固、运行时修复与元数据对齐**：
+  - `:feature-policy (:global-state :allow|:warn|:error)`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`）补齐未写 `Fn` schema 的 `defn` / `defwasm-export` 以及顶层 `def` 初始化表达式检查；函数内部通过 `ref` 创建的局部可变引用仍不受影响。
+  - 修复 Native `TypedProgram` 高阶回调回退中 `decode-map-as` / `encode-map-as` / `parse-cirru-edn-as` 等编解码原语丢失 `DataShapeGraph` 句柄的问题。
+  - 同步刷新编译进二进制的 `calcit docs` 内嵌文档与 `crates/calcit-core/cirru/calcit-core.cirru` 中的 `:doc`、`:examples` 及查询元数据，确保与 `0.64.0` 正式版契约一致。
 
 ## 0.63.0 正式版：Native 默认 `TypedProgram` 执行、Perceus WASM 原生数值 lowering 与遗留动态特性清理
 
