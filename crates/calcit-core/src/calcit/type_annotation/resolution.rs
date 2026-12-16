@@ -698,6 +698,7 @@ impl CalcitTypeAnnotation {
             .or_else(|| resolve_struct_from_program(CORE_NS, stripped).map(|s| (s, Some((Arc::from(CORE_NS), Arc::from(stripped))))))
         }
       }
+      Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.resolve_to_struct_with_ref()),
       _ => None,
     }
   }

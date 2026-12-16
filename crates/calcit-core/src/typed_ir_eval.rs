@@ -526,28 +526,9 @@ pub fn program_has_dynamic_type_defs(program: &TypedProgram) -> bool {
 
 fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram, visited: &mut HashSet<String>) -> bool {
   match ty {
-    CalcitTypeAnnotation::TypeSlot(slot) => {
-      let clean = slot.trim_start_matches('*').trim_start_matches(':');
-      let Some(bound) = program.external_schemas.get(&(Arc::from("#type-slot"), Arc::from(clean))) else {
-        return true;
-      };
-      if let CalcitTypeAnnotation::TypeRef(ref_name, _) = bound.as_ref() {
-        let resolved_in_program = ref_name.rsplit_once('/').is_some_and(|(ns, def)| {
-          program.modules.get(ns).is_some_and(|m| m.defs.contains_key(def))
-            || program.external_schemas.contains_key(&(Arc::from(ns), Arc::from(def)))
-            || program
-              .external_schemas
-              .contains_key(&(Arc::from("#deftype"), Arc::from(ref_name.as_ref())))
-            || program
-              .external_schemas
-              .contains_key(&(Arc::from("#union-members"), Arc::from(ref_name.as_ref())))
-        });
-        if !resolved_in_program {
-          return true;
-        }
-      }
-      false
-    }
+    // Bound `TypeSlot`s are eagerly substituted during `TypedProgram` lowering,
+    // so any `TypeSlot` still present here is unresolved.
+    CalcitTypeAnnotation::TypeSlot(_) => true,
     CalcitTypeAnnotation::TypeRef(ref_name, items) => {
       if items.iter().any(|item| type_has_unresolved_slot(item, program, visited)) {
         return true;

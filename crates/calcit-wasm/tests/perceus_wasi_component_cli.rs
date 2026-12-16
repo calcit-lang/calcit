@@ -3246,3 +3246,114 @@ fn wasi_http_streaming_5mib_bounded_early_stop_double_consume_and_zero_leaks() {
     "module-level scalar defrefs live in WASM globals; __perceus_live_allocs() must be strictly 0!"
   );
 }
+
+#[test]
+fn entry_bound_type_slot_runs_in_perceus_wasm_without_runtime_slot_table() {
+  let _guard = program::lock_program_test_state();
+  calcit_core::calcit::clear_type_slots();
+
+  let snapshot = r#"{} (:package |slot-wasm-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+        :dispatch-op 'app.main/AppOp
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*dispatch-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype-slot :dispatch-op
+          :examples $ []
+          :schema $ quote Dynamic
+        'AppOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct AppOp (:delta Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'Envelope $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Envelope (:op *dispatch-op) (:bonus Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'run-dispatch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export run-dispatch (n)
+            let
+                op $ AppOp :delta n
+                env $ Envelope :op op :bonus 7
+              + (:delta (:op env)) (:bonus env)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (run-dispatch 35)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+
+  let edn = cirru_edn::parse(snapshot).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  calcit_core::program::configure_active_entry_type_slots(&snap).expect("configure entry type slots");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["app.main".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["*dispatch-op", "AppOp", "Envelope", "run-dispatch", "main!"] {
+    preprocess::ensure_ns_def_compiled("app.main", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess app.main/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+
+  // Clear global slot table BEFORE WASM codegen to prove backend needs zero TypeSlot resolution.
+  calcit_core::calcit::clear_type_slots();
+
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "main!".to_owned())),
+      wasi: false,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Command,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus WASM module with eagerly resolved TypeSlot");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASM module");
+  let mut store = Store::new(&engine, ());
+  let linker = Linker::new(&engine);
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASM module");
+  let run_dispatch = instance
+    .get_typed_func::<f64, f64>(&mut store, "run-dispatch")
+    .expect("get run-dispatch export");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs export");
+
+  assert_eq!(run_dispatch.call(&mut store, 35.0).expect("call run-dispatch"), 42.0);
+  assert_eq!(
+    live_allocs.call(&mut store, ()).expect("call __perceus_live_allocs"),
+    0,
+    "zero heap leaks after running entry-bound TypeSlot struct dispatch in WASM"
+  );
+}

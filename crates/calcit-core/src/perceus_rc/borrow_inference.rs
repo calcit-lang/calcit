@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitTypeAnnotation, resolve_type_slot};
+use crate::calcit::CalcitTypeAnnotation;
 use crate::typed_ir::{TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedProgram};
 
 use super::ir::{ParamOwnership, PerceusLocal, proc_arg_supports_borrow};
@@ -18,10 +18,7 @@ pub(super) type BorrowSigMap = HashMap<FnKey, Vec<ParamOwnership>>;
 
 fn is_concrete_heap_param_type(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
-    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => false,
-    CalcitTypeAnnotation::TypeSlot(slot_name) => resolve_type_slot(slot_name.as_ref())
-      .map(|resolved| is_concrete_heap_param_type(resolved.as_ref()))
-      .unwrap_or(false),
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_) => false,
     _ => classify_ownership(ty).is_heap_managed(),
   }
 }

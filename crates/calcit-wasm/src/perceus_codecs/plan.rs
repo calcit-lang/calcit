@@ -1409,11 +1409,6 @@ pub(super) fn static_check_typed_value_against_shape(
   if let Some(expanded) = unwrap_schema_alias(input_ty) {
     return static_check_typed_value_against_shape(expanded.as_ref(), graph, node_idx, path);
   }
-  if let CalcitTypeAnnotation::TypeSlot(slot) = input_ty
-    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-  {
-    return static_check_typed_value_against_shape(resolved.as_ref(), graph, node_idx, path);
-  }
   match &graph.nodes[node_idx] {
     ShapeNode::Ref(inner) => static_check_typed_value_against_shape(input_ty, graph, *inner, path),
     ShapeNode::Dynamic => Ok(()),
