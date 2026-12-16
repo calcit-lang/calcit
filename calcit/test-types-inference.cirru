@@ -1399,10 +1399,18 @@
                 let
                     selected $ same-type-second (Result :err |bad) (Result :ok 1)
                     selected2 $ same-type-second (Result :ok 1) (Result :err |bad)
-                  assert-type selected $ Result Number String
-                  assert-type selected2 $ Result Number String
                   assert= (Result :ok 1) selected
                   assert= (Result :err |bad) selected2
+                  assert= 1 $ match selected
+                    (:ok n)
+                      do (assert-type n Number) n
+                    (:err s)
+                      do (assert-type s String) 0
+                  assert= |bad $ match selected2
+                    (:ok n)
+                      do (assert-type n Number) |unexpected
+                    (:err s)
+                      do (assert-type s String) s
               :tags $ #{} :bottom :generic :unit
             %{} 'TestEntry (:name |result-nested-containers-bottom-join)
               :code $ quote $ do
