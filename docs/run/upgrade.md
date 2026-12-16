@@ -39,7 +39,13 @@ related:
 
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 
-升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.64.1`（npm 正式渠道 `latest`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），落地 Trait 关联类型并完成 `Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable` 核心集合门面收敛，新增编译期受控内容内嵌（`include-text` / `include-bytes`）、纯宏边界与展开缓存、二进制内嵌离线版本化文档（`calcit docs`）以及 WASM Component 受控 WIT `resource` 句柄支持，同时补齐动态深路径门面 / `pairs-map` / `try` / 用户侧变长参数的弃用提示，并统一单次发射诊断、6 分类诊断体系与 `--check-only` 目标感知校验。
+升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.64.2`（npm 正式渠道 `latest`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），落地 Trait 关联类型并完成 `Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable` 核心集合门面收敛，新增编译期受控内容内嵌（`include-text` / `include-bytes`）、纯宏边界与展开缓存、二进制内嵌离线版本化文档（`calcit docs`）以及 WASM Component 受控 WIT `resource` 句柄支持，同时补齐动态深路径门面 / `pairs-map` / `try` / 用户侧变长参数的弃用提示，并统一单次发射诊断、6 分类诊断体系与 `--check-only` 目标感知校验。
+
+### 0.64.2 补丁修复
+
+- **修复泛型内建函数与泛型函数实例化时 `Dynamic` 集合参数退化为 `:never` 的回退**：在 `typed-ir` 泛型调用推导中保留 `Dynamic` 集合元素类型，避免合法动态集合调用错误触发 `:never` 冲突。
+- **修复泛型高阶函数（如 `filter-map-kv`）回调参数特化丢失的问题**：在收窄高阶函数回调实参时正确保留泛型类型参数绑定，消除错误的类型不匹配诊断。
+- **修复含多个旧 `:schema Nil` 定义的项目在渐进 `calcit edit` 保存时被提前拒绝的问题**：使用源码编辑工具逐个迁移遗留 `Nil` schema 时，允许保存尚未全部迁移完成的中间快照状态。
 
 ### 0.64.1 补丁修复
 
