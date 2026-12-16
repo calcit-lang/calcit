@@ -22,7 +22,7 @@
           :doc "|Construct a struct value. Use a StructDef for nominal values or `_` for an anonymous struct."
           :code $ quote $ defmacro %{} (R & xs)
             if
-              not $ and (list? xs) (every? xs list?)
+              not $ and (list? xs) (internal/&iter-list-every? xs list?)
               raise $ str-spaced "|%{} expects field entries in list, got:" xs
             &let
               args $ &list:concat & xs
@@ -1272,7 +1272,11 @@
               :: :empty? $ defn &struct:empty?-impl (x)
                 hint-fn $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
-              :: :update $ fn (x k f)
+              :: :update $ defn &struct:update-impl (x k f)
+                hint-fn $ Fn Struct Dynamic
+                  Fn Dynamic (-> Dynamic) (:features :pass)
+                  -> Struct
+                  :open :reflect
                 if (&struct:contains? x k)
                   let
                       field $ decode-map-as k 'Tag
@@ -6974,16 +6978,7 @@
               :tags $ #{} :core :truthiness :unit
         'any? $ %{} 'CodeEntry
           :doc "|checks if any element in collection satisfies the predicate function, returns true on first match, short-circuits evaluation"
-          :code $ quote $ defn any? (xs f)
-            if
-              or (list? xs) (set? xs) (map? xs)
-              &list:foldl-shortcut xs false false $ defn %any? (acc x)
-                &let
-                  matched $ f x
-                  if (bool? matched)
-                    if matched (:: true true) (:: false acc)
-                    raise "|any? predicate must return Bool"
-              .any? xs f
+          :code $ quote $ defn any? (xs f) (.any? xs f)
           :examples $ []
             quote $ assert= true $ any? ([] 1 2 3 4) even?
             quote $ assert= false $ any? ([] 1 3 5 7) even?
@@ -7733,14 +7728,14 @@
           :code $ quote $ defmacro case (item & patterns)
             if (&list:empty? patterns) (raise "|case expects at least 1 pattern")
             if
-              not $ and (list? patterns) (every? patterns list?)
+              not $ and (list? patterns) (internal/&iter-list-every? patterns list?)
               raise $ str-spaced "|case expects pattern pairs in list, got:" patterns
             if
-              not $ every? patterns $ fn (pair)
+              not $ internal/&iter-list-every? patterns $ fn (pair)
                 &= 2 $ &list:count pair
               raise $ str-spaced "|case expects each pattern as pair, got:" patterns
             if
-              every? patterns $ fn (pair)
+              internal/&iter-list-every? patterns $ fn (pair)
                 hint-fn $ Fn (List Syntax) (-> Bool)
                 &let
                   p $ &list:nth pair 0
@@ -8748,7 +8743,7 @@
           :doc "|Read the leading `(:generics T …)` and `(:where (T Debug) …)` clauses of defstruct or defenum, the same clauses a `Fn` type takes, into the generics list and bounds map the macros expand. Entries without these clauses are returned unchanged."
           :code $ quote $ defn data-definition-clauses (entries)
             if
-              any? entries $ fn (entry)
+              internal/&iter-list-any? entries $ fn (entry)
                 and (list? entry)
                   not $ empty? entry
                   &= :impls $ &list:nth entry 0
@@ -8812,7 +8807,7 @@
                     tag? $ &list:nth child 0
                     and
                       not $ tag? $ &list:nth child 0
-                      every? (&list:rest child)
+                      internal/&iter-list-every? (&list:rest child)
                         fn (bound)
                           &let
                             items $ data-definition-form bound
@@ -8852,7 +8847,7 @@
               and (list? candidate)
                 not $ empty? candidate
                 not $ tag? $ &list:nth candidate 0
-                every? (&list:rest candidate)
+                internal/&iter-list-every? (&list:rest candidate)
                   fn (bound)
                     &let
                       items $ data-definition-form bound
@@ -9136,7 +9131,7 @@
           :doc "|Define an EnumDef with a closed set of variants."
           :code $ quote $ defmacro defenum (name & variants)
             assert "|defenum expects name as tag/symbol" $ or (tag? name) (symbol? name)
-            assert "|defenum expects variants in list" $ and (list? variants) (every? variants list?)
+            assert "|defenum expects variants in list" $ and (list? variants) (internal/&iter-list-every? variants list?)
             &let
               variants $ data-definition-clauses variants
               &let
@@ -9175,16 +9170,16 @@
                               {}
                             &let
                               variant-forms $ if has-where-form? (&list:rest tail-forms) tail-forms
-                              assert "|defenum expects each variant as (:tag & payloads); check indentation if one variant was nested under another" $ every? variant-forms $ fn (variant)
+                              assert "|defenum expects each variant as (:tag & payloads); check indentation if one variant was nested under another" $ internal/&iter-list-every? variant-forms $ fn (variant)
                                 &let
                                   items $ data-definition-form variant
                                   and
                                     &>= (count items) 1
                                     tag? $ &list:nth items 0
-                              assert "|defenum found malformed nested payload syntax; check indentation around variants" $ every? variant-forms $ fn (variant)
+                              assert "|defenum found malformed nested payload syntax; check indentation around variants" $ internal/&iter-list-every? variant-forms $ fn (variant)
                                 &let
                                   items $ data-definition-form variant
-                                  every? (&list:rest items)
+                                  internal/&iter-list-every? (&list:rest items)
                                     fn (payload-form)
                                       not $ data-definition-malformed-nesting? payload-form
                               &let
@@ -9251,7 +9246,7 @@
             if
               not $ symbol? trait
               raise $ str-spaced "|defimpl expects a nominal trait symbol (E_LEGACY_DEFIMPL_TAG); legacy tag origins are retired, define the trait with deftrait and pass its symbol. Actual:" trait "|Fix: rewrite as (defimpl Type Trait ...)."
-            assert "|defimpl expects method pairs" $ and (list? pairs) (every? pairs list?)
+            assert "|defimpl expects method pairs" $ and (list? pairs) (internal/&iter-list-every? pairs list?)
             &let
               types-entry? $ fn (entry)
                 hint-fn $ Fn (List T) (-> Bool) (:generics T)
@@ -9265,7 +9260,7 @@
                     hint-fn $ Fn (List T) (-> Bool) (:generics T)
                     not $ types-entry? pair
                   do
-                    assert "|defimpl expects (.method value) pairs" $ every? method-pairs $ fn (pair)
+                    assert "|defimpl expects (.method value) pairs" $ internal/&iter-list-every? method-pairs $ fn (pair)
                       &let
                         items $ if
                           and
@@ -9362,7 +9357,7 @@
           :doc "|Define a StructDef with fixed fields and field types. A field may take a literal default as a third item, as in `(:port 'Number 8080)`; constructors and struct literal rewrites fill an omitted field with it."
           :code $ quote $ defmacro defstruct (name & pairs)
             assert "|defstruct expects name as tag/symbol" $ or (tag? name) (symbol? name)
-            assert "|defstruct expects pairs in list" $ and (list? pairs) (every? pairs list?)
+            assert "|defstruct expects pairs in list" $ and (list? pairs) (internal/&iter-list-every? pairs list?)
             &let
               pairs $ data-definition-clauses pairs
               &let
@@ -9401,7 +9396,7 @@
                               {}
                             &let
                               field-pairs $ if has-where-form? (&list:rest tail-forms) tail-forms
-                              assert "|defstruct expects each field as (:field type) or (:field type default); check indentation if one field was nested under another" $ every? field-pairs $ fn (pair)
+                              assert "|defstruct expects each field as (:field type) or (:field type default); check indentation if one field was nested under another" $ internal/&iter-list-every? field-pairs $ fn (pair)
                                 &let
                                   items $ data-definition-form pair
                                   and (list? items)
@@ -9409,7 +9404,7 @@
                                       &= 2 $ count items
                                       &= 3 $ count items
                                     tag? $ &list:nth items 0
-                              assert "|defstruct found malformed nested field syntax; check indentation around field pairs" $ every? field-pairs $ fn (pair)
+                              assert "|defstruct found malformed nested field syntax; check indentation around field pairs" $ internal/&iter-list-every? field-pairs $ fn (pair)
                                 hint-fn $ Fn (List Syntax) (-> Bool)
                                 &let
                                   items $ data-definition-form pair
@@ -9512,7 +9507,7 @@
         'deftrait $ %{} 'CodeEntry
           :doc "|定义 trait。普通方法使用 `.method` 键，例如 `deftrait Shape $ .draw $ Fn Shape (-> Unit)`；只有带 `:ffi {:kind :external-object}` 的宿主属性使用 `:field` 键。省略完整签名时，`:fn` 表示动态函数类型。`(:types Item ...)` 子句声明关联类型，方法签名中可用 `Self::Item` 引用。`(requires Parent)` 子句声明父 trait（每个子句一个，可重复），具备本 trait 的值也须具备父 trait；旧写法 `('requires Parent)` 仍然接受。展开为 `&trait::new`。"
           :code $ quote $ defmacro deftrait (name & entries)
-            if (every? entries list?) &unit $ raise "|deftrait expects each method as (method type) pair"
+            if (internal/&iter-list-every? entries list?) &unit $ raise "|deftrait expects each method as (method type) pair"
             &let
               requires-entry? $ fn (entry)
                 hint-fn $ Fn (List T) (-> Bool) (:generics T)
@@ -10215,13 +10210,7 @@
             :tags $ #{} :core :unit
         'each $ %{} 'CodeEntry
           :doc "|Iterate over a collection, apply a function for side effects, and return Unit."
-          :code $ quote $ defn each (xs f)
-            if
-              or (list? xs) (set? xs) (map? xs)
-              do
-                foldl xs &unit $ defn %each (_acc x) (f x) &unit
-                , &unit
-              .each xs f
+          :code $ quote $ defn each (xs f) (.each xs f)
           :examples $ [] $ quote
             assert= &unit $ each ([] 1 2 3)
               fn (x) (&+ x 1)
@@ -10655,16 +10644,7 @@
           :schema $ quote $ Fn Number (-> Bool)
         'every? $ %{} 'CodeEntry
           :doc "|Checks whether every element of a collection satisfies a predicate, short-circuiting on the first failure."
-          :code $ quote $ defn every? (xs f)
-            if
-              or (list? xs) (set? xs) (map? xs)
-              &list:foldl-shortcut xs true true $ defn %every? (acc x)
-                &let
-                  matched $ f x
-                  if (bool? matched)
-                    if matched (:: false acc) (:: true false)
-                    raise "|every? predicate must return Bool"
-              .every? xs f
+          :code $ quote $ defn every? (xs f) (.every? xs f)
           :examples $ []
             quote $ assert= true $ every? ([] 2 4 6)
               defn %even (x)
@@ -13090,10 +13070,10 @@
         'js-object $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro js-object (& xs)
             if
-              not $ and (list? xs) (every? xs list?)
+              not $ and (list? xs) (internal/&iter-list-every? xs list?)
               raise $ str-spaced "|js-object expects entries in list, got:" xs
             if
-              not $ every? xs $ fn (entry)
+              not $ internal/&iter-list-every? xs $ fn (entry)
                 &= 2 $ &list:count entry
               raise $ str-spaced "|js-object expects each entry as pair, got:" xs
             &let
@@ -13403,7 +13383,7 @@
           :doc "|macro for local bindings\nSyntax: (let ([name value] ...) body...)\nParams: pairs (list of binding pairs), body (expressions)\nReturns: result of body with bindings in scope\nCreates multiple local bindings sequentially"
           :code $ quote $ defmacro let (pairs & body)
             if
-              not $ and (list? pairs) (every? pairs list?)
+              not $ and (list? pairs) (internal/&iter-list-every? pairs list?)
               raise $ str-spaced "|expects pairs in list for let, got:" pairs
             if
               &= 1 $ &list:count pairs
@@ -13682,7 +13662,7 @@
           :code $ quote $ defmacro let[] (vars data & body)
             if
               not $ and (list? vars)
-                every? vars $ fn (x)
+                internal/&iter-list-every? vars $ fn (x)
                   or (symbol? x) (is-spreading-mark? x)
               raise $ str-spaced "|expects a list of definitions, got:" vars
             let
@@ -13732,7 +13712,7 @@
           :doc "|Destructures a statically typed Struct by field name: `let{} (id text) task body` binds each name to the required field read `(:name task)`, so every binding keeps the declared field type. A name that is not a field of the Struct is a check-time error (`E_UNKNOWN_STRUCT_FIELD`); a receiver that is not a known Struct is reported like `(:field value)`. The data expression is evaluated once."
           :code $ quote $ defmacro let{} (fields data & body)
             if
-              not $ and (list? fields) (every? fields symbol?)
+              not $ and (list? fields) (internal/&iter-list-every? fields symbol?)
               raise $ str-spaced "|let{} expects a list of field names, got:" fields
             if (&list:empty? fields) (raise "|let{} expects at least one field name")
             let
@@ -13776,7 +13756,7 @@
               not $ list? pairs
               raise $ str-spaced "|expects pairs in loop, got:" pairs
             if
-              not $ every? pairs $ defn detect-pairs? (x)
+              not $ internal/&iter-list-every? pairs $ defn detect-pairs? (x)
                 if (list? x)
                   &= 2 $ &list:count x
                   , false
@@ -13784,7 +13764,7 @@
             let
                 args $ &list:map-pair pairs $ fn (name _value) name
                 values $ &list:map-pair pairs $ fn (_name value) value
-              assert "|loop requires symbols in pairs" $ every? args symbol?
+              assert "|loop requires symbols in pairs" $ internal/&iter-list-every? args symbol?
               quasiquote $ apply (defn generated-loop ~args ~@body) ([] ~@values)
           :examples $ [] $ quote
             assert= 6 $ loop
@@ -16598,7 +16578,7 @@
           :code $ quote $ defmacro struct-with (struct_value & pairs) (; "check if args are in pairs")
             if
               not $ and (list? pairs)
-                every? pairs $ fn (xs)
+                internal/&iter-list-every? pairs $ fn (xs)
                   and (list? xs)
                     &= 2 $ count xs
               raise $ str-spaced "|struct-with expects a list of pairs (each with exactly two elements), got:" pairs
@@ -17873,7 +17853,7 @@
         'with-gensyms $ %{} 'CodeEntry
           :doc "|Macro helper for hygienic local names\nSyntax: (with-gensyms (a b ...) body...)\nBinds each symbol to a fresh gensym and evaluates body with those bindings."
           :code $ quote $ defmacro with-gensyms (names & body)
-            assert "|with-gensyms expects a list of symbols" $ and (list? names) (every? names symbol?)
+            assert "|with-gensyms expects a list of symbols" $ and (list? names) (internal/&iter-list-every? names symbol?)
             reduce (reverse names)
               quasiquote $ do $ ~@ body
               fn (acc n)
@@ -18013,7 +17993,7 @@
           :doc "|macro for creating hashmaps\nSyntax: ({} (:key value) ...)\nParams: pairs (key-value pairs)\nReturns: hashmap\nCreates a hashmap from key-value pairs"
           :code $ quote $ defmacro {} (& xs)
             if
-              not $ every? xs $ fn (pair)
+              not $ internal/&iter-list-every? xs $ fn (pair)
                 and (list? pair)
                   &= 2 $ &list:count pair
               raise $ str "|{} expects pairs of lists with exactly two elements each, got: " xs

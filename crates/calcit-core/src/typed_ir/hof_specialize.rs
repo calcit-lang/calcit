@@ -1880,10 +1880,13 @@ pub(super) fn specialize_callback_expr_arg_inner(
             Calcit::Syntax(CalcitSyntax::ArgSpread, _) => next_is_rest = true,
             Calcit::Local(local) => {
               let local_ty = normalize_lexical_type_vars(&local.type_info);
-              let ty = if !is_dynamic_expr_type(&local_ty) && !local_ty.contains_type_var() {
+              let expected_ty = expected_params.get(idx_pos);
+              let ty = if !is_dynamic_expr_type(&local_ty)
+                && (!local_ty.contains_type_var() || expected_ty.is_some_and(|exp| type_has_empty_never_slot(exp)))
+              {
                 local_ty
               } else if !next_is_rest {
-                expected_params.get(idx_pos).cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone())
+                expected_ty.cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone())
               } else {
                 let elem_ty = if idx_pos < expected_params.len() {
                   infer_homogeneous_type(expected_params[idx_pos..].iter())

@@ -1319,7 +1319,6 @@ fn lower_list_expr(
       if let TypedExprKind::Lambda(lambda) = &callee.kind {
         for (arg, param) in args.iter_mut().zip(lambda.params.iter()) {
           if !is_dynamic_expr_type(&param.ty)
-            && !param.ty.contains_type_var()
             && !type_has_empty_never_slot(&param.ty)
             && (is_empty_container_expr(arg) || type_has_empty_never_slot(&arg.ty))
           {

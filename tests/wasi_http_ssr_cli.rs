@@ -300,6 +300,10 @@ fn send_http(child: &mut Child, addr: SocketAddr, method: &str, path: &str, head
   }
 
   drop(stream);
+  // Give `wasmtime serve` a brief settle window to return the stateful component
+  // instance to its reuse pool before the next sequential request opens a new
+  // TCP connection (prevents a race where a fresh unseeded instance is spawned).
+  thread::sleep(Duration::from_millis(5));
 
   let is_head = method.eq_ignore_ascii_case("HEAD");
   let header_end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or_else(|| {
@@ -467,6 +471,10 @@ fn ssr_serves_html_css_json_prg_and_xss_422_under_wasmtime_serve() {
         "127.0.0.1:0",
         "--max-instance-reuse-count",
         "128",
+        "--max-concurrent-requests",
+        "1",
+        "--max-concurrent-connections",
+        "1",
         "--idle-instance-timeout",
         "60s",
         "-W",
