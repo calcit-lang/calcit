@@ -37,27 +37,38 @@
           :code $ quote $ defunion Cells String (List Number)
           :examples $ []
           :schema $ quote UnionDef
-          :tests $ [] $ %{} 'TestEntry (:name |heterogeneous-option-union-map-literal-in-struct)
+          :tests $ [] $ %{} 'TestEntry
+            :name |heterogeneous-option-union-map-literal-in-struct
             :code $ quote $ let
-                store $ CellsStore :data
-                  {}
-                    :k1 (Some |a)
-                    :k2 (Some ([]))
-                    :k3 (Some ([] 1 2))
-                    :k4 None
-                updated $ &struct:assoc store :data
-                  {}
-                    :k1 (Some ([] 3))
-                    :k2 (Some |b)
-              assert= (Some (Some |a)) (get (:data store) :k1)
-              assert= (Some (Some ([]))) (get (:data store) :k2)
-              assert= (Some (Some ([] 1 2))) (get (:data store) :k3)
-              assert= (Some None) (get (:data store) :k4)
-              assert= (Some (Some ([] 3))) (get (:data updated) :k1)
-              assert= (Some (Some |b)) (get (:data updated) :k2)
+                store $ CellsStore :data $ {}
+                  :k1 $ Some |a
+                  :k2 $ Some $ []
+                  :k3 $ Some $ [] 1 2
+                  :k4 None
+                updated $ &struct:assoc store :data $ {}
+                  :k1 $ Some $ [] 3
+                  :k2 $ Some |b
+              assert=
+                Some $ Some |a
+                get (:data store) :k1
+              assert=
+                Some $ Some $ []
+                get (:data store) :k2
+              assert=
+                Some $ Some $ [] 1 2
+                get (:data store) :k3
+              assert= (Some None)
+                get (:data store) :k4
+              assert=
+                Some $ Some $ [] 3
+                get (:data updated) :k1
+              assert=
+                Some $ Some |b
+                get (:data updated) :k2
             :tags $ #{} :union :unit
         'CellsStore $ %{} 'CodeEntry (:doc "|Struct holding a map of optional union values.")
-          :code $ quote $ defstruct CellsStore (:data (Map Tag (Option Cells)))
+          :code $ quote $ defstruct CellsStore
+            :data $ Map Tag $ Option Cells
           :examples $ []
           :schema $ quote StructDef
         'CssValue $ %{} 'CodeEntry (:doc "|A style value: text or a number of pixels.")
@@ -67,7 +78,7 @@
           :tests $ []
             %{} 'TestEntry (:name |bare-assertion-accepts-members)
               :code $ quote $ do
-                assert= |auto $ assert-type |auto test-union.main/CssValue
+                assert= |auto $ assert-type |auto CssValue
                 assert= 12 $ assert-type 12 CssValue
               :tags $ #{} :union :unit
             %{} 'TestEntry (:name |option-union-branch-unification)
@@ -78,7 +89,8 @@
                 assert= (Some |auto) (pick true)
                 assert= (Some 12) (pick false)
               :tags $ #{} :union :unit
-        'EdnOrLabel $ %{} 'CodeEntry (:doc "|A user union containing recursive EdnValue preserves EdnValue container payload types.")
+        'EdnOrLabel $ %{} 'CodeEntry
+          :doc "|A user union containing recursive EdnValue preserves EdnValue container payload types."
           :code $ quote $ defunion EdnOrLabel LabelA EdnValue
           :examples $ []
           :schema $ quote UnionDef
@@ -88,19 +100,25 @@
                   hint-fn $ Fn (Map EdnValue EdnValue) (-> Number)
                   count m
                 inspect $ fn (x)
-                  hint-fn $ Fn EdnOrLabel (-> Number)
+                  hint-fn $ Fn EdnOrLabel $ -> Number
                   match x
-                    (LabelA l) (count (:text l))
+                    (LabelA l)
+                      count $ :text l
                     (EdnValue e)
                       match e
                         (:map m) (count-edn-map m)
                         (:list xs) (count xs)
                         (:set s) (count s)
                         _ 0
-              assert= 3 $ inspect (LabelA :text |abc)
-              assert= 2 $ inspect (EdnValue :list ([] (EdnValue :number 1) (EdnValue :number 2)))
-              assert= 1 $ inspect (EdnValue :map ({} ((EdnValue :tag |k) (EdnValue :number 9))))
-              assert= 1 $ inspect (EdnValue :set (#{} (EdnValue :tag |s)))
+              assert= 3 $ inspect $ LabelA :text |abc
+              assert= 2 $ inspect $ EdnValue :list
+                [] (EdnValue :number 1) (EdnValue :number 2)
+              assert= 1 $ inspect $ EdnValue :map
+                {} $
+                  EdnValue :tag |k
+                  EdnValue :number 9
+              assert= 1 $ inspect $ EdnValue :set
+                #{} $ EdnValue :tag |s
             :tags $ #{} :union :unit
         'Geo $ %{} 'CodeEntry (:doc "|Members told apart by their definitions.")
           :code $ quote $ defunion Geo Point Shape String
@@ -119,12 +137,14 @@
           :tests $ [] $ %{} 'TestEntry (:name |recursive-union-decode-roundtrip)
             :code $ quote $ let
                 nested $ {}
-                  |items $ [] 1 |two true ({} (|k |v))
+                  |items $ [] 1 |two true $ {} (|k |v)
                   |meta $ {} (|depth 2) (|ok false)
                 decoded $ decode-map-as nested Json
                 try-ok $ try-decode-map-as nested Json
                 edn-ok $ try-parse-cirru-edn-as "|{} (|a 1) (|b ([] true |c ({} (|d 2))))" Json
-                try-bad $ try-decode-map-as ({} (:not-string-key 1)) Json
+                try-bad $ try-decode-map-as
+                  {} $ :not-string-key 1
+                  , Json
                 edn-bad $ try-parse-cirru-edn-as "|[] :unexpected-tag" Json
               assert= 10 $ json-size decoded
               assert= true $ .ok? try-ok
@@ -377,29 +397,29 @@
           :examples $ []
           :schema $ quote $ Fn Label (-> String)
         'describe-maybe $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn describe-maybe (& items)
+          :code $ quote $ defn describe-maybe (items)
             map items $ fn (item)
               match item
                 (Option o)
                   .unwrap-or (.map o describe) |absent
                 _ |present
           :examples $ []
-          :schema $ quote $ Fn (& MaybeGeo)
+          :schema $ quote $ Fn (List MaybeGeo)
             -> $ List String
           :tests $ []
             %{} 'TestEntry (:name |option-member-matches-separately)
               :code $ quote $ do
                 assert= ([] |present |plain |absent |absent)
-                  describe-maybe |a (Some |plain) None None
+                  describe-maybe $ [] |a (Some |plain) None None
                 assert= ([] "|point 1")
-                  describe-maybe $ Some $ Point :x 1 :y 2
+                  describe-maybe $ [] $ Some (Point :x 1 :y 2)
               :tags $ #{} :union :unit
             %{} 'TestEntry (:name |option-member-decodes-from-open-data)
               :code $ quote $ do
                 assert= ([] |absent)
-                  describe-maybe $ decode-map-as (segment-raw None) MaybeGeo
+                  describe-maybe $ [] $ decode-map-as (segment-raw None) MaybeGeo
                 assert= ([] |plain)
-                  describe-maybe $ decode-map-as
+                  describe-maybe $ [] $ decode-map-as
                     segment-raw $ Some |plain
                     , MaybeGeo
               :tags $ #{} :union :unit
@@ -417,7 +437,7 @@
               {} (:code 200) (:body |ok)
               {} (:code 200) (:body |ok)
           :examples $ []
-          :schema $ quote $ Fn Bool (-> test-union.main/Reply)
+          :schema $ quote $ Fn Bool (-> Reply)
           :tests $ [] $ %{} 'TestEntry (:name |equal-branches-keep-declared-nested-union)
             :code $ quote $ do
               assert=

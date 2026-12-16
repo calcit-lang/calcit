@@ -129,8 +129,6 @@
       |test-struct.main/compact-packet-roundtrip#compact-struct-enum-roundtrip "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |test-struct.main/read-asserted-map-literal-store#assert-type-statement-narrows-struct "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |test-struct.main/read-let-asserted-map-literal-store#assert-type-expression-narrows-struct "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
-      |test-struct.main/try-imported-handler#caught "|unsupported: CoreLint rejects unconstrained generic handler return in try-imported-handler"
-      |test-struct.main/try-imported-handler#normal "|unsupported: CoreLint rejects unconstrained generic handler return in try-imported-handler"
       |test-traits.main/DemoZap#runtime-ambiguous-method-rejects-dynamic-shadowing "|unsupported: Typed Core JS specializes static method calls without runtime dynamic shadowing"
       |test-traits.main/Greeting#local-descriptor-call "|unsupported: CoreLint requires compile-time trait identity for &trait-call target"
       |test-traits.main/test-collection-traits#contains-field-and-index-bounds "|unsupported: CoreLint rejects open Dynamic payload slots on Demo enum"

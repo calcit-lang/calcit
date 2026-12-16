@@ -24,7 +24,7 @@
           :schema $ quote StructDef
         'apply-any $ %{} 'CodeEntry
           :doc "|Calls a function of any arity, like a memo helper."
-          :code $ quote $ defn apply-any (f args) (apply f args)
+          :code $ quote $ defn apply-any (f args) (f & args)
           :examples $ []
           :schema $ quote $ Fn AnyFn (List Dynamic) (-> Dynamic) (:open :reflect)
         'call-any $ %{} 'CodeEntry (:doc |)
@@ -35,8 +35,9 @@
           :doc "|A dynamic field write: the struct and key are not known statically."
           :code $ quote $ defn checked-assoc (base key value)
             if (&struct? base)
-              try (&struct:assoc base key value)
-                fn (_error) nil
+              match (try-struct-assoc base key value)
+                (:ok v) v
+                (:err _) nil
               , nil
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
@@ -63,7 +64,7 @@
               :tags $ #{} :open-family :unit
             %{} 'TestEntry (:name |fields-keep-any-member)
               :code $ quote $ let
-                  holder $ Holder :callback inc :item (Point :x 1)
+                  holder $ Holder :callback inc :item $ Point :x 1
                   changed $ .assoc holder :callback dec
                 assert= 0 $ call-any (:callback changed) 1
                 assert= true $ same-struct? (:item holder) (Point :x 3)
@@ -73,7 +74,7 @@
                   check! $ fn ()
                     hint-fn $ Fn (-> Unit) (:open :reflect)
                     let
-                        holder $ Holder :callback inc :item (Point :x 1)
+                        holder $ Holder :callback inc :item $ Point :x 1
                       assert= true $ &struct? $ checked-assoc holder :callback dec
                       assert= nil $ checked-assoc holder :callback 1
                       assert= nil $ checked-assoc holder :item 1

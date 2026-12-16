@@ -1213,11 +1213,11 @@
           :tests $ []
             %{} 'TestEntry (:name |direct-method)
               :code $ quote $ assert= 13
-                .sum (RestBox :value 10) |numbers 1 2
+                .sum (RestBox :value 10) |numbers $ [] 1 2
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-no-rest)
               :code $ quote $ assert= 10
-                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers
+                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ assert-type ([]) (List Number)
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-list)
               :code $ quote $ assert= 13
@@ -1230,11 +1230,11 @@
             %{} 'TestEntry (:name |method-list)
               :code $ quote $ let
                   items $ [] 1 2
-                assert= 13 $ .sum (RestBox :value 10) |numbers & items
+                assert= 13 $ .sum (RestBox :value 10) |numbers items
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-literal)
               :code $ quote $ assert= 13
-                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers & $ [] 1 2
+                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ [] 1 2
               :tags $ #{} :unit
             %{} 'TestEntry (:name |fixed-method-empty-spread)
               :code $ quote $ assert= 2
@@ -1247,19 +1247,19 @@
                     hint-fn $ Fn $ -> (List Number)
                     swap! calls inc
                     [] 1 2
-                assert= 13 $ &trait-call RestBoxOps :sum (RestBox :value 10) |numbers & $ supply
+                assert= 13 $ &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ supply
                 assert= 1 $ deref calls
               :tags $ #{} :unit
         'RestBoxImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl RestBox RestBoxOps
-            .sum $ fn (self label & values)
-              hint-fn $ Fn RestBox String & Number $ -> Number
+            .sum $ fn (self label values)
+              hint-fn $ Fn RestBox String (List Number) (-> Number)
               foldl values (:value self) &+
           :examples $ []
           :schema $ quote Impl
         'RestBoxOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait RestBoxOps
-            .sum $ Fn test-traits.main/RestBox String & Number $ -> Number
+            .sum $ Fn test-traits.main/RestBox String (List Number) (-> Number)
           :examples $ []
           :schema $ quote Trait
         'ResultBox $ %{} 'CodeEntry (:doc |)
@@ -1452,7 +1452,7 @@
           :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains
         'explicit-rest-sum $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers & items)
+          :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers items)
           :examples $ []
           :schema $ quote $ Fn RestBox (List Number) (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)

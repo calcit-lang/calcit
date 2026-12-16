@@ -409,16 +409,18 @@
                 assert= ([] 0 4 3) (deref seen)
               :tags $ #{} :list-reverse-index :unit
         'first-rest-value $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn first-rest-value (label & values) (first values)
+          :code $ quote $ defn first-rest-value (label values) (first values)
           :examples $ []
-          :schema $ quote $ Fn String (& String)
+          :schema $ quote $ Fn String (List String)
             -> $ Option String
           :tests $ []
             %{} 'TestEntry (:name |no-rest)
-              :code $ quote $ assert= None (first-rest-value |prefix)
+              :code $ quote $ assert= None
+                first-rest-value |prefix $ assert-type ([]) (List String)
               :tags $ #{} :unit
             %{} 'TestEntry (:name |direct-rest)
-              :code $ quote $ assert= (Some |one) (first-rest-value |prefix |one |two)
+              :code $ quote $ assert= (Some |one)
+                first-rest-value |prefix $ [] |one |two
               :tags $ #{} :unit
             %{} 'TestEntry (:name |list-rest)
               :code $ quote $ assert= (Some |one)
@@ -430,11 +432,11 @@
               :tags $ #{} :unit
             %{} 'TestEntry (:name |literal-rest)
               :code $ quote $ assert= (Some |one)
-                first-rest-value |prefix & $ [] |one |two
+                first-rest-value |prefix $ [] |one |two
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-before-list)
               :code $ quote $ assert= (Some |one)
-                first-rest-value |prefix |one & $ [] |two |three
+                first-rest-value |prefix $ [] |one |two |three
               :tags $ #{} :unit
             %{} 'TestEntry (:name |single-evaluation)
               :code $ quote $ let
@@ -444,7 +446,7 @@
                     swap! calls inc
                     [] |one
                 assert= (Some |one)
-                  first-rest-value |prefix & $ supply
+                  first-rest-value |prefix $ supply
                 assert= 1 $ deref calls
               :tags $ #{} :unit
         'frame-or-option $ %{} 'CodeEntry (:doc |)
@@ -1380,31 +1382,11 @@
                 assert= false $ = None None $ Some 1
                 assert= false $ = ([]) ([] 1)
               :tags $ #{} :bottom :generic :unit
-            %{} 'TestEntry (:name |local-variadic-bottom-refinement)
-              :code $ quote $ let
-                  check $ fn (left & right)
-                    hint-fn $ Fn T & T (-> Unit) (:generics T)
-                    , &unit
-                assert= &unit $ check None (Some |x) None
-              :tags $ #{} :bottom :generic :unit
             %{} 'TestEntry (:name |nil-remains-a-concrete-generic)
               :code $ quote $ let
                   run! $ fn ()
                     hint-fn $ Fn (-> Unit) (:open :host)
                     assert= nil $ same-type-second nil nil
-                    , &unit
-                run!
-              :tags $ #{} :generic :unit
-            %{} 'TestEntry (:name |variadic-nil-remains-homogeneous)
-              :code $ quote $ let
-                  run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
-                    let
-                        check $ fn (left & right)
-                          hint-fn $ Fn T & T (-> Unit) (:generics T)
-                          , &unit
-                      assert= true $ = nil nil nil
-                      assert= &unit $ check nil nil nil
                     , &unit
                 run!
               :tags $ #{} :generic :unit
@@ -1460,7 +1442,7 @@
                 sort-numbers-descending $ [] 1 3 2
             :tags $ #{} :core :types :unit
         'spread-first-rest $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn spread-first-rest (items) (first-rest-value |prefix & items)
+          :code $ quote $ defn spread-first-rest (items) (first-rest-value |prefix items)
           :examples $ []
           :schema $ quote $ Fn (List String)
             -> $ Option String
