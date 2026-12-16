@@ -1,0 +1,1241 @@
+//! `query type` and `query type-at` handlers and static type inspection helpers.
+
+use super::context::{
+  ContextDiagnostic, ContextMethod, context_features, context_method, method_contract_fingerprint, render_context_method,
+  render_type_query_methods,
+};
+use super::schema::normalize_single_schema_display;
+use super::{
+  QueryRenderFormat, SemanticQueryEnvelope, TYPE_AT_SCHEMA_VERSION, emit_query_structured, is_core_namespace,
+  load_snapshot_or_core_for_namespace, load_snapshot_with_entry, parse_query_render_format, parse_target, semantic_revision,
+};
+use crate::cli_args::{QueryTypeAtCommand, QueryTypeCommand};
+use crate::cli_handlers::common::{
+  cirru_to_json_value, format_path, markdown_fenced_block, parse_path, print_cli_warning_block, resolve_definition_lookup, shell_quote,
+};
+use crate::cli_handlers::edit::navigate_to_path;
+use crate::cli_handlers::stdout::cli_print as print;
+use calcit_core::CalcitTypeAnnotation;
+use calcit_core::calcit::{Calcit, CalcitFnTypeAnnotation, LocatedWarning};
+use calcit_core::call_stack::CallStackList;
+use calcit_core::data::cirru::code_to_calcit;
+use calcit_core::load_core_snapshot;
+use calcit_core::snapshot;
+use calcit_core::{program, runner};
+use cirru_parser::Cirru;
+use serde::Serialize;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+#[derive(Debug, Serialize)]
+pub(super) struct TypeQueryData {
+  pub(super) target: String,
+  pub(super) canonical_type: String,
+  pub(super) resolved_from: &'static str,
+  pub(super) methods: Option<Vec<ContextMethod>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct TypeAtEvidence {
+  pub(super) kind: String,
+  pub(super) detail: String,
+  pub(super) path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct TypeAtBinding {
+  pub(super) name: String,
+  pub(super) r#type: String,
+  pub(super) path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(super) struct TypeAtLowering {
+  pub(super) status: &'static str,
+  pub(super) kind: &'static str,
+  pub(super) source_head: Option<String>,
+  pub(super) lowered_head: Option<String>,
+  pub(super) detail: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct TypeAtData {
+  pub(super) id: String,
+  pub(super) path: String,
+  pub(super) expression: String,
+  pub(super) tree: serde_json::Value,
+  pub(super) inferred_type: Option<String>,
+  pub(super) expected_type: Option<String>,
+  pub(super) expected_from: Option<String>,
+  pub(super) confidence: &'static str,
+  pub(super) dynamic_intent: Option<&'static str>,
+  pub(super) evidence: Vec<TypeAtEvidence>,
+  pub(super) bindings: Vec<TypeAtBinding>,
+  pub(super) bindings_complete: bool,
+  pub(super) static_methods: Option<Vec<ContextMethod>>,
+  pub(super) lowering: TypeAtLowering,
+}
+
+pub fn prepare_program_for_type_query(snapshot: &snapshot::Snapshot) -> Result<(), String> {
+  program::clear_runtime_caches_for_reload(Arc::from("query.type"), Arc::from("query.type"), true)?;
+  {
+    let mut program_data = program::PROGRAM_CODE_DATA
+      .write()
+      .map_err(|_| "Failed to open program data".to_owned())?;
+    *program_data = program::extract_program_data(snapshot)?;
+  }
+
+  let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
+  runner::preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &warnings,
+    &CallStackList::default(),
+  )
+  .map_err(|error| error.msg)
+}
+
+pub(super) fn parse_type_annotation_query(target: &str) -> Result<Arc<CalcitTypeAnnotation>, String> {
+  const LEGACY_SIMPLE_TYPES: &[&str] = &[
+    "bool",
+    "number",
+    "string",
+    "symbol",
+    "tag",
+    "list",
+    "map",
+    "set",
+    "tuple",
+    "fn",
+    "ref",
+    "buffer",
+    "cirru-quote",
+    "unit",
+    "nil",
+    "js-object",
+    "dynamic",
+  ];
+
+  let trimmed = target.trim();
+  if trimmed.is_empty() {
+    return Err("Type query cannot be empty".to_owned());
+  }
+  if matches!(trimmed.trim_start_matches('\''), "any" | ":any") {
+    return Err(format!(
+      "[{}] `{trimmed}` is retired; `:any` is no longer a valid type alias. Use `Dynamic` only for genuinely dynamic boundaries, or use `:generics`/TypeVar or trait `:where` for polymorphism.",
+      snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    ));
+  }
+  if trimmed.starts_with('(') {
+    return Err(format!(
+      "Type annotation `{target}` has an extra outer parenthesis layer. Use Cirru directly, for example `List Number`."
+    ));
+  }
+  if !trimmed.chars().any(char::is_whitespace) {
+    let is_quoted_symbol = trimmed.starts_with('\'');
+    let name = trimmed.strip_prefix(':').or_else(|| trimmed.strip_prefix('\'')).unwrap_or(trimmed);
+    let is_legacy_type_name = LEGACY_SIMPLE_TYPES.contains(&name);
+    let is_builtin_type_symbol = (is_quoted_symbol || !trimmed.starts_with(':'))
+      && !name.starts_with(':')
+      && !name.starts_with('\'')
+      && CalcitTypeAnnotation::canonical_type_symbol_name(name).is_some()
+      // Constructors that need a payload have no bare meaning.
+      && !matches!(name, "Optional" | "JsNullish" | "Variadic" | "Dyn");
+    if !is_legacy_type_name && !is_builtin_type_symbol {
+      return Err(format!(
+        "Unknown builtin type `{target}`. Use a builtin type name such as `Number`, a type expression such as `List Number`, or `namespace/definition`."
+      ));
+    }
+    return Ok(Arc::new(CalcitTypeAnnotation::from_tag_name(name)));
+  }
+
+  let nodes = cirru_parser::parse(trimmed).map_err(|error| format!("Failed to parse type annotation `{target}`: {error}"))?;
+  if nodes.len() != 1 {
+    return Err(format!("Type annotation must contain exactly one expression, got {}", nodes.len()));
+  }
+  // A bare compact type such as `List Number` reads the same as `quote $ List Number` in code.
+  let node = match &nodes[0] {
+    // Qualified heads such as `calcit.core/Option` are type names too.
+    Cirru::List(items)
+      if matches!(items.first(), Some(Cirru::Leaf(head))
+        if head.rsplit('/').next().is_some_and(|name| name.starts_with(|c: char| c.is_ascii_uppercase()))) =>
+    {
+      Cirru::List(vec![Cirru::leaf("quote"), nodes[0].clone()])
+    }
+    other => other.clone(),
+  };
+  let form = code_to_calcit(&node, "query.type", "target", vec![])?;
+  if snapshot::find_legacy_any_in_type(&node).is_some() {
+    return Err(format!(
+      "[{}] `{target}` uses retired `:any` type syntax; write `Dynamic` only for genuinely dynamic boundaries, or use `:generics`/TypeVar or trait `:where` for polymorphism.",
+      snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    ));
+  }
+  if let Some(error) = calcit_core::calcit::compact_type_syntax_error(&form) {
+    return Err(format!("Invalid type expression `{target}`: {error}"));
+  }
+  Ok(CalcitTypeAnnotation::parse_type_annotation_form(&form))
+}
+
+fn definition_type_query_target(target: &str) -> Option<(&str, &str)> {
+  let (namespace, definition) = target.split_once('/')?;
+  if namespace.is_empty() || definition.is_empty() || target.chars().any(char::is_whitespace) {
+    None
+  } else {
+    Some((namespace, definition))
+  }
+}
+
+pub(super) fn resolve_type_query_target(
+  snapshot: &snapshot::Snapshot,
+  target: &str,
+) -> Result<(Arc<CalcitTypeAnnotation>, &'static str), String> {
+  if let Some((namespace, definition)) = definition_type_query_target(target) {
+    let file = snapshot
+      .files
+      .get(namespace)
+      .ok_or_else(|| format!("Namespace `{namespace}` not found"))?;
+    if !file.defs.contains_key(definition) {
+      return Err(format!("Definition `{target}` not found"));
+    }
+
+    if let Some(trait_type) = runner::preprocess::resolve_source_trait_instance_type(namespace, definition) {
+      return Ok((trait_type, "source trait definition"));
+    }
+
+    let annotation = program::lookup_def_schema(namespace, definition);
+    let is_data_definition_marker = matches!(
+      annotation.as_ref(),
+      CalcitTypeAnnotation::Custom(value)
+        if matches!(value.as_ref(), Calcit::Tag(tag) if matches!(tag.ref_str(), "struct-def" | "enum-def"))
+    );
+    if !matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic) && !is_data_definition_marker {
+      return Ok((annotation, "definition schema"));
+    }
+
+    if is_data_definition_marker && let Some(inferred) = runner::preprocess::resolve_core_nominal_instance_type(namespace, definition) {
+      return Ok((inferred, "resolved core nominal definition"));
+    }
+
+    let symbol = code_to_calcit(&Cirru::Leaf(Arc::from(definition)), namespace, "&query:type", vec![])?;
+    if let Some(inferred) = runner::preprocess::infer_static_type_from_expr(&symbol)
+      && !matches!(inferred.as_ref(), CalcitTypeAnnotation::Dynamic)
+    {
+      // A named type query describes instances; expression inference keeps
+      // the imported definition object distinct from those instances.
+      if matches!(
+        inferred.as_ref(),
+        CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_)
+      ) {
+        return Ok((
+          Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(target), Arc::new(vec![]))),
+          "definition inference",
+        ));
+      }
+      return Ok((inferred, "definition inference"));
+    }
+
+    return Err(format!(
+      "Definition `{target}` has neither an explicit schema nor an inferable static type. Add a schema or query a concrete type annotation such as `'Number`."
+    ));
+  }
+
+  Ok((parse_type_annotation_query(target)?, "type annotation"))
+}
+
+pub fn format_type_query_annotation(annotation: &CalcitTypeAnnotation) -> Result<String, String> {
+  let edn = annotation.to_type_edn();
+  match snapshot::compact_type_display(&edn) {
+    Some(Cirru::Leaf(name)) => return Ok(name.to_string()),
+    Some(compact) => {
+      return cirru_parser::format(std::slice::from_ref(&compact), true.into())
+        .map(normalize_single_schema_display)
+        .map_err(|error| format!("Failed to format resolved type: {error}"));
+    }
+    None => {}
+  }
+  cirru_edn::format(&edn, true)
+    .map(|text| {
+      let rendered = text.trim();
+      rendered.strip_prefix("do ").unwrap_or(rendered).to_owned()
+    })
+    .map_err(|error| format!("Failed to format resolved type: {error}"))
+}
+
+pub(super) fn handle_type(input_path: &str, opts: &QueryTypeCommand, entry: Option<&str>) -> Result<(), String> {
+  let format = parse_query_render_format(&opts.format)?;
+  let snapshot = match definition_type_query_target(&opts.target) {
+    Some((namespace, _)) if is_core_namespace(namespace) => load_core_snapshot()?,
+    Some(_) => load_snapshot_with_entry(input_path, entry)?,
+    None => load_core_snapshot()?,
+  };
+  prepare_program_for_type_query(&snapshot)?;
+  let (annotation, source) = resolve_type_query_target(&snapshot, &opts.target)?;
+  let rendered_type = format_type_query_annotation(annotation.as_ref())?;
+  let methods = runner::preprocess::static_method_contracts(annotation.as_ref()).map(|items| {
+    items
+      .into_iter()
+      .map(|(method, contract)| context_method(method, contract))
+      .collect::<Vec<_>>()
+  });
+  let method_fingerprint = method_contract_fingerprint(&methods)?;
+  let source_revision = definition_type_query_target(&opts.target)
+    .and_then(|(namespace, definition)| snapshot.files.get(namespace).and_then(|file| file.defs.get(definition)))
+    .map(snapshot::definition_revision)
+    .transpose()?
+    .unwrap_or_default();
+  let revision = semantic_revision(&[&rendered_type, &method_fingerprint, &source_revision]);
+
+  let data = TypeQueryData {
+    target: opts.target.clone(),
+    canonical_type: rendered_type,
+    resolved_from: source,
+    methods,
+  };
+  let diagnostics = vec![];
+
+  if format != QueryRenderFormat::Human {
+    let envelope = SemanticQueryEnvelope {
+      schema_version: 1,
+      command: "query.type",
+      revision,
+      data,
+      diagnostics,
+      next: vec![],
+    };
+    return emit_query_structured(&envelope, format, "type query result");
+  }
+
+  println!("# Type\n\n- Resolved from: `{}`\n- Revision: `{revision}`\n", data.resolved_from);
+  print!("{}", markdown_fenced_block("cirru", &data.canonical_type));
+
+  println!("\n## Methods\n");
+  println!(
+    "Call a method on a typed receiver. Each entry shows its origin, proof status and available type contract. A definition path is its implementation reference, not a second recommended call form. `open` or `ambiguous` does not prove a typed call; use `query def` for constructors and `docs read api-roles.md` for API roles.\n"
+  );
+  match data.methods {
+    Some(methods) if methods.is_empty() => {
+      println!("_No methods registered for this type._");
+    }
+    Some(methods) => {
+      print!("{}", render_type_query_methods(&methods));
+    }
+    None => {
+      println!("_This type has no statically resolvable method metadata._");
+    }
+  }
+
+  Ok(())
+}
+
+pub(super) fn parse_type_at_path(raw: &str) -> Result<Vec<usize>, String> {
+  let path = raw.strip_prefix("code").unwrap_or(raw);
+  parse_path(path)
+}
+
+pub(super) fn semantic_code_path(path: &[usize]) -> String {
+  if path.is_empty() {
+    "code".to_owned()
+  } else {
+    format!("code@{}", path.iter().map(usize::to_string).collect::<Vec<_>>().join("."))
+  }
+}
+
+pub fn format_cirru_expression(node: &Cirru) -> String {
+  match node {
+    Cirru::Leaf(value) => cirru_parser::generate_leaf(value),
+    Cirru::List(_) => cirru_parser::format(std::slice::from_ref(node), true.into())
+      .map(|text| text.trim().to_owned())
+      .unwrap_or_else(|_| format!("{node:?}")),
+  }
+}
+
+fn calcit_direct_source_path(node: &Calcit, namespace: &str, definition: &str) -> Option<Vec<usize>> {
+  let location = node.get_location()?;
+  if location.ns.as_ref() != namespace || location.def.as_ref() != definition {
+    return None;
+  }
+  Some(location.coord.iter().map(|idx| *idx as usize).collect())
+}
+
+/// Recover the source path represented by a preprocessed expression. Imports, procs and literals
+/// do not carry locations, so list paths are derived from the nearest direct child that does.
+/// Reader shorthand such as `'T` or `@x` expands one leaf into a two-item list whose located
+/// child keeps the leaf's own coordinate, so that list takes the coordinate unchanged.
+pub(super) fn calcit_expression_source_path(node: &Calcit, source: &Cirru, namespace: &str, definition: &str) -> Option<Vec<usize>> {
+  if let Some(path) = calcit_direct_source_path(node, namespace, definition) {
+    return Some(path);
+  }
+  let Calcit::List(items) = node else {
+    return None;
+  };
+  for (index, child) in items.iter().enumerate() {
+    if let Some(mut child_path) = calcit_expression_source_path(child, source, namespace, definition) {
+      let reader_expansion = items.len() == 2
+        && index == 1
+        && calcit_direct_source_path(child, namespace, definition).is_some()
+        && source_leaf_expands_to_list(source, &child_path, namespace, definition);
+      if !reader_expansion {
+        child_path.pop();
+      }
+      return Some(child_path);
+    }
+  }
+  None
+}
+
+fn source_leaf_expands_to_list(source: &Cirru, path: &[usize], namespace: &str, definition: &str) -> bool {
+  matches!(navigate_to_path(source, path), Ok(leaf @ Cirru::Leaf(_))
+    if matches!(code_to_calcit(&leaf, namespace, definition, vec![]), Ok(Calcit::List(_))))
+}
+
+pub(crate) fn find_preprocessed_node_at_path<'a>(
+  node: &'a Calcit,
+  source: &Cirru,
+  namespace: &str,
+  definition: &str,
+  target_path: &[usize],
+  target_is_list: bool,
+) -> Option<&'a Calcit> {
+  let shape_matches = matches!(node, Calcit::List(_)) == target_is_list;
+  if shape_matches
+    && calcit_expression_source_path(node, source, namespace, definition)
+      .as_deref()
+      .is_some_and(|path| path == target_path)
+  {
+    return Some(node);
+  }
+
+  if let Calcit::List(items) = node {
+    for child in items.iter() {
+      if let Some(found) = find_preprocessed_node_at_path(child, source, namespace, definition, target_path, target_is_list) {
+        return Some(found);
+      }
+    }
+  }
+  None
+}
+
+#[derive(Debug, Clone)]
+struct StaticCallableSignature {
+  arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+  rest_type: Option<Arc<CalcitTypeAnnotation>>,
+}
+
+impl StaticCallableSignature {
+  fn from_fn_annotation(annotation: &CalcitFnTypeAnnotation) -> Self {
+    Self {
+      arg_types: annotation.arg_types.clone(),
+      rest_type: annotation.rest_type.clone(),
+    }
+  }
+
+  fn expected_arg(&self, index: usize) -> Option<Arc<CalcitTypeAnnotation>> {
+    if let Some(value) = self.arg_types.get(index) {
+      return match value.as_ref() {
+        CalcitTypeAnnotation::Variadic(inner) => Some(inner.clone()),
+        _ => Some(value.clone()),
+      };
+    }
+    self.rest_type.clone().or_else(|| {
+      self.arg_types.last().and_then(|value| match value.as_ref() {
+        CalcitTypeAnnotation::Variadic(inner) => Some(inner.clone()),
+        _ => None,
+      })
+    })
+  }
+}
+
+fn callable_signature_from_head(head: &Calcit) -> Option<StaticCallableSignature> {
+  match head {
+    Calcit::Proc(proc) => {
+      let signature = proc.get_type_signature()?;
+      Some(StaticCallableSignature {
+        arg_types: signature.arg_types.clone(),
+        rest_type: None,
+      })
+    }
+    Calcit::Fn { info, .. } => Some(StaticCallableSignature {
+      arg_types: info.arg_types.clone(),
+      rest_type: info.rest_type.clone(),
+    }),
+    Calcit::Local(local) => local
+      .type_info
+      .resolve_to_fn()
+      .map(|annotation| StaticCallableSignature::from_fn_annotation(annotation.as_ref())),
+    Calcit::Import(import) => program::lookup_def_schema(&import.ns, &import.def)
+      .resolve_to_fn()
+      .map(|annotation| StaticCallableSignature::from_fn_annotation(annotation.as_ref())),
+    Calcit::Symbol { sym, info, .. } => program::lookup_def_schema(&info.at_ns, sym)
+      .resolve_to_fn()
+      .map(|annotation| StaticCallableSignature::from_fn_annotation(annotation.as_ref())),
+    _ => None,
+  }
+}
+
+/// Infer the type required by the target's parent context and describe the
+/// source of that expectation for diagnostics.
+pub(super) fn expected_type_at_path(
+  entry: &snapshot::CodeEntry,
+  processed_root: Option<&Calcit>,
+  namespace: &str,
+  definition: &str,
+  target_path: &[usize],
+) -> Option<(Arc<CalcitTypeAnnotation>, String)> {
+  let (&target_index, parent_path) = target_path.split_last()?;
+  let parent_node = navigate_to_path(&entry.code, parent_path).ok()?;
+  let Cirru::List(parent_items) = parent_node else {
+    return None;
+  };
+  let head_name = parent_items.first().and_then(|head| match head {
+    Cirru::Leaf(name) => Some(name.as_ref()),
+    Cirru::List(_) => None,
+  });
+
+  if parent_path.is_empty()
+    && matches!(head_name, Some("defn" | "fn"))
+    && target_index == parent_items.len().saturating_sub(1)
+    && let CalcitTypeAnnotation::Fn(annotation) = entry.schema.as_ref()
+  {
+    return Some((annotation.return_type.clone(), "definition return schema".to_owned()));
+  }
+  if matches!(head_name, Some("if" | "&if")) && target_index == 1 {
+    return Some((Arc::new(CalcitTypeAnnotation::Bool), "if condition".to_owned()));
+  }
+  if matches!(head_name, Some("if" | "&if")) && matches!(target_index, 2 | 3) {
+    return expected_type_at_path(entry, processed_root, namespace, definition, parent_path)
+      .map(|(expected, source)| (expected, format!("if branch inherited from {source}")));
+  }
+
+  let processed_parent = processed_root.and_then(|root| {
+    find_preprocessed_node_at_path(root, &entry.code, namespace, definition, parent_path, true).and_then(|node| match node {
+      Calcit::List(items) => Some(items),
+      _ => None,
+    })
+  })?;
+
+  if matches!(
+    processed_parent.first(),
+    Some(Calcit::Syntax(calcit_core::CalcitSyntax::AssertType, _))
+  ) && target_index == 1
+    && let Some(type_form) = processed_parent.get(2)
+  {
+    return Some((
+      CalcitTypeAnnotation::parse_type_annotation_form(type_form),
+      "assert-type annotation".to_owned(),
+    ));
+  }
+
+  let signature = callable_signature_from_head(processed_parent.first()?)?;
+  let arg_index = target_index.checked_sub(1)?;
+  signature
+    .expected_arg(arg_index)
+    .map(|expected| (expected, "callable parameter".to_owned()))
+}
+
+/// Prefer processed static evidence. Unresolved source symbols cannot borrow
+/// a same-named global schema.
+pub(crate) fn infer_type_at_target(source: &Calcit, processed: Option<&Calcit>) -> Option<Arc<CalcitTypeAnnotation>> {
+  if let Calcit::Symbol { .. } = source {
+    // A source symbol has no lexical resolution. A same-named definition is
+    // not evidence when preprocessing failed or could not correlate the node.
+    return processed
+      .filter(|node| !matches!(node, Calcit::Symbol { .. }))
+      .and_then(runner::preprocess::infer_static_type_from_expr);
+  }
+  processed
+    .and_then(runner::preprocess::infer_static_type_from_expr)
+    .or_else(|| runner::preprocess::infer_static_type_from_expr(source))
+}
+
+/// Reuse type-at's lexical evidence for a read-only source inventory. A lowered
+/// child is not evidence for a source call; calls need a unique compiler trace.
+pub fn source_expression_type_at(
+  root: &Cirru,
+  source: &Cirru,
+  namespace: &str,
+  definition: &str,
+  path: &[usize],
+  evidence: &[runner::preprocess::SourceExpressionEvidence],
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  if let Some(expression) = runner::preprocess::unique_source_expression_at_path(evidence, namespace, definition, path) {
+    return expression.inferred_type.clone();
+  }
+  if matches!(source, Cirru::List(_)) {
+    return None;
+  }
+  let source = code_to_calcit(
+    source,
+    namespace,
+    definition,
+    path.iter().map(|index| u16::try_from(*index)).collect::<Result<Vec<_>, _>>().ok()?,
+  )
+  .ok()?;
+  if matches!(source, Calcit::List(_)) {
+    return None;
+  }
+  let compiled = program::lookup_compiled_def(namespace, definition);
+  let processed = compiled
+    .as_ref()
+    .and_then(|compiled| find_preprocessed_node_at_path(&compiled.preprocessed_code, root, namespace, definition, path, false));
+  infer_type_at_target(&source, processed)
+}
+
+fn type_at_evidence(node: &Calcit, path: &str, used_preprocessed: bool) -> TypeAtEvidence {
+  let kind = match node {
+    Calcit::Number(_) | Calcit::Str(_) | Calcit::Bool(_) | Calcit::Nil | Calcit::Tag(_) => "literal",
+    Calcit::Local(_) => "local-binding",
+    Calcit::Import(_) | Calcit::Symbol { .. } => "definition-schema",
+    Calcit::Proc(_) => "proc-signature",
+    Calcit::Fn { .. } => "function-schema",
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Proc(calcit_core::CalcitProc::List | calcit_core::CalcitProc::Set | calcit_core::CalcitProc::NativeMap)) => {
+        "collection-literal"
+      }
+      Some(Calcit::Proc(_)) => "proc-return",
+      Some(Calcit::Import(_) | Calcit::Symbol { .. }) => "definition-return",
+      Some(Calcit::Local(_)) => "local-function-return",
+      Some(Calcit::Method(_, _)) => "method-dispatch",
+      Some(Calcit::Syntax(_, _)) => "syntax-rule",
+      _ => "expression-synthesis",
+    },
+    _ => "value-shape",
+  };
+  TypeAtEvidence {
+    kind: kind.to_owned(),
+    detail: if used_preprocessed {
+      "inferred from preprocessed code and lexical type metadata".to_owned()
+    } else {
+      "inferred from the selected source subtree; lexical bindings were unavailable".to_owned()
+    },
+    path: Some(path.to_owned()),
+  }
+}
+
+/// Find the definition the compiler resolved for one source symbol. Lexically
+/// bound names never produce a resolved usage, and a source leaf that a macro
+/// resolved to different definitions stays unresolved.
+fn type_at_definition_reference(namespace: &str, definition: &str, path: &[usize]) -> Option<runner::preprocess::ResolvedSourceUsage> {
+  let usages =
+    runner::preprocess::trace_definition_source_usages(namespace, definition, &RefCell::new(vec![]), &CallStackList::default()).ok()?;
+  let mut matching = usages.into_iter().filter(|usage| {
+    usage.location.as_ref().is_some_and(|location| {
+      location.ns.as_ref() == namespace
+        && location.def.as_ref() == definition
+        && location.coord.iter().map(|index| usize::from(*index)).eq(path.iter().copied())
+    })
+  });
+  let selected = matching.next()?;
+  matching
+    .all(|usage| usage.target_ns == selected.target_ns && usage.target_def == selected.target_def)
+    .then_some(selected)
+}
+
+fn type_at_definition_reference_evidence(reference: &runner::preprocess::ResolvedSourceUsage, path: &str) -> TypeAtEvidence {
+  let macro_origin = if reference.macro_origin.is_empty() {
+    String::new()
+  } else {
+    format!(" inside the expansion of {}", reference.macro_origin.join(" -> "))
+  };
+  TypeAtEvidence {
+    kind: "definition-schema".to_owned(),
+    detail: format!(
+      "declared contract of `{}/{}`, which the compiler resolved at this source path{macro_origin}; it describes the definition, not a call-site instantiation proof",
+      reference.target_ns, reference.target_def
+    ),
+    path: Some(path.to_owned()),
+  }
+}
+
+fn type_at_call_head(node: &Calcit) -> Option<&Calcit> {
+  match node {
+    Calcit::List(items) => match (items.first(), items.get(1)) {
+      (Some(head @ Calcit::Method(..)), _) => Some(head),
+      (_, Some(head @ Calcit::Method(..))) => Some(head),
+      (head, _) => head,
+    },
+    _ => None,
+  }
+}
+
+fn type_at_head_label(head: &Calcit) -> Option<String> {
+  match head {
+    Calcit::Proc(proc) => Some(proc.to_string()),
+    Calcit::Import(import) => Some(format!("{}/{}", import.ns, import.def)),
+    Calcit::Symbol { sym, .. } | Calcit::Local(calcit_core::calcit::CalcitLocal { sym, .. }) => Some(sym.to_string()),
+    Calcit::Method(..) => Some(head.turn_string()),
+    Calcit::Tag(tag) => Some(format!(":{tag}")),
+    Calcit::Syntax(syntax, _) => Some(syntax.to_string()),
+    Calcit::StructDef(definition) => Some(definition.name.to_string()),
+    Calcit::EnumDef(definition) => Some(definition.name().to_string()),
+    Calcit::Fn { info, .. } => Some(info.name.to_string()),
+    Calcit::Registered(name) => Some(name.to_string()),
+    _ => None,
+  }
+}
+
+fn type_at_source_method(node: &Calcit) -> Option<String> {
+  let Calcit::List(items) = node else {
+    return None;
+  };
+  items.iter().take(2).find_map(|item| match item {
+    Calcit::Method(name, calcit_core::calcit::MethodKind::Invoke(_)) => Some(format!(".{name}")),
+    _ => None,
+  })
+}
+
+fn is_typed_collection_target(head: &Calcit) -> bool {
+  match head {
+    Calcit::Proc(proc) => {
+      let name = proc.as_ref();
+      name.starts_with("&list:")
+        || name.starts_with("&map:")
+        || name.starts_with("&set:")
+        || name.starts_with("&str:")
+        || name.starts_with("&enum:")
+    }
+    Calcit::Import(import) if import.ns.as_ref() == calcit_core::calcit::CORE_NS => {
+      let name = import.def.as_ref();
+      name.starts_with("&list:") || name.starts_with("&map:") || name.starts_with("&set:")
+    }
+    _ => false,
+  }
+}
+
+pub(super) fn type_at_lowering(source: &Calcit, processed: Option<&Calcit>) -> TypeAtLowering {
+  let source_head = type_at_call_head(source).and_then(type_at_head_label);
+  let Some(processed) = processed else {
+    return TypeAtLowering {
+      status: "unavailable",
+      kind: "preprocess-unavailable",
+      source_head,
+      lowered_head: None,
+      detail: "No source-correlated preprocessed node was produced; inspect diagnostics before relying on runtime dispatch.".to_owned(),
+    };
+  };
+  let processed_head = type_at_call_head(processed);
+  let lowered_head = processed_head.and_then(type_at_head_label);
+  let source_method = type_at_source_method(source);
+
+  let (status, kind, detail) = match processed_head {
+    Some(Calcit::Proc(calcit_core::CalcitProc::NativeStructNth)) => (
+      "specialized",
+      "nominal-struct-field",
+      "The typed Struct field access was validated and lowered to indexed field access.",
+    ),
+    Some(Calcit::Proc(calcit_core::CalcitProc::NativeStructGet)) => (
+      "specialized",
+      "struct-field",
+      "The Struct field access was lowered to the core Struct primitive; indexed access needs a resolved nominal field layout.",
+    ),
+    Some(Calcit::Proc(calcit_core::CalcitProc::NativeStruct)) => (
+      "specialized",
+      "nominal-struct-constructor",
+      "The Struct constructor was checked against its nominal definition and lowered to the core constructor primitive.",
+    ),
+    Some(Calcit::Proc(calcit_core::CalcitProc::NativeNamedEnumNew)) => (
+      "specialized",
+      "nominal-enum-constructor",
+      "The Enum variant and payload were checked against the nominal definition and lowered to the core constructor primitive.",
+    ),
+    Some(Calcit::Proc(calcit_core::CalcitProc::NativeEnum)) => (
+      "specialized",
+      "anonymous-enum-constructor",
+      "The anonymous Enum constructor was lowered to the core constructor primitive.",
+    ),
+    Some(head) if is_typed_collection_target(head) && source_head != lowered_head => (
+      "specialized",
+      "typed-polymorphic-call",
+      "Static receiver type selected a collection-specific primitive or core implementation, removing generic runtime dispatch.",
+    ),
+    Some(Calcit::Method(
+      _,
+      calcit_core::calcit::MethodKind::ExternalAccess(_)
+      | calcit_core::calcit::MethodKind::ExternalGet(_)
+      | calcit_core::calcit::MethodKind::ExternalSet(_)
+      | calcit_core::calcit::MethodKind::ExternalInvoke(_),
+    )) => (
+      "specialized",
+      "typed-external-operation",
+      "Static external-object type selected a backend-native property or method operation.",
+    ),
+    Some(Calcit::Method(_, calcit_core::calcit::MethodKind::Invoke(receiver)))
+      if matches!(receiver.as_ref(), CalcitTypeAnnotation::Dynamic) =>
+    {
+      (
+        "dynamic",
+        "dynamic-method-dispatch",
+        "The receiver type is still Dynamic, so the method cannot be lowered to a direct callable.",
+      )
+    }
+    Some(Calcit::Method(_, calcit_core::calcit::MethodKind::Invoke(_))) => (
+      "dynamic",
+      "typed-method-dispatch",
+      "The receiver type is known, but this method remains on the explicit dispatch path because no stable direct callable was selected.",
+    ),
+    Some(_) if source_method.is_some() && source_head != lowered_head => (
+      "specialized",
+      "static-method-call",
+      "The typed method was resolved during preprocessing and lowered to a direct callable.",
+    ),
+    Some(_) if source_head != lowered_head => (
+      "resolved",
+      "static-call-resolution",
+      "Preprocessing resolved the callable head, but no type-directed specialization was identified.",
+    ),
+    Some(_) => (
+      "unchanged",
+      "core-expression",
+      "The expression already uses its final callable shape; no additional type-directed lowering was needed.",
+    ),
+    None if source_method.is_some() => (
+      "specialized",
+      "static-method-call",
+      "The typed method was resolved and folded into a non-call expression during preprocessing.",
+    ),
+    None => (
+      "resolved",
+      "preprocessed-value",
+      "Preprocessing produced a value rather than a callable expression.",
+    ),
+  };
+
+  TypeAtLowering {
+    status,
+    kind,
+    source_head: source_method.or(source_head),
+    lowered_head,
+    detail: detail.to_owned(),
+  }
+}
+
+fn collect_type_at_bindings(node: &Calcit, values: &mut BTreeMap<String, (Arc<CalcitTypeAnnotation>, Option<String>)>) {
+  match node {
+    Calcit::Local(local) => {
+      let path = local
+        .location
+        .as_ref()
+        .map(|coord| semantic_code_path(&coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>()));
+      let should_replace = values
+        .get(local.sym.as_ref())
+        .is_none_or(|(current, _)| matches!(current.as_ref(), CalcitTypeAnnotation::Dynamic));
+      if should_replace {
+        values.insert(local.sym.to_string(), (local.type_info.clone(), path));
+      }
+    }
+    Calcit::List(items) => {
+      for child in items.iter() {
+        collect_type_at_bindings(child, values);
+      }
+    }
+    _ => {}
+  }
+}
+
+pub(super) fn format_type_at_bindings(processed_root: Option<&Calcit>, target: Option<&Calcit>) -> Result<Vec<TypeAtBinding>, String> {
+  let mut values: BTreeMap<String, (Arc<CalcitTypeAnnotation>, Option<String>)> = BTreeMap::new();
+  if let Some(Calcit::List(root_items)) = processed_root
+    && let Some(Calcit::List(params)) = root_items.get(2)
+  {
+    collect_type_at_bindings(&Calcit::List(params.clone()), &mut values);
+  }
+  if let Some(target) = target {
+    collect_type_at_bindings(target, &mut values);
+  }
+
+  values
+    .into_iter()
+    .map(|(name, (annotation, path))| {
+      Ok(TypeAtBinding {
+        name,
+        r#type: format_type_query_annotation(annotation.as_ref())?,
+        path,
+      })
+    })
+    .collect()
+}
+
+pub fn type_at_confidence(annotation: Option<&CalcitTypeAnnotation>) -> &'static str {
+  let Some(annotation) = annotation else {
+    return "unknown";
+  };
+  if matches!(annotation, CalcitTypeAnnotation::Dynamic) {
+    return "unknown";
+  }
+  let rendered = annotation.to_brief_string();
+  if rendered.contains("dynamic") || matches!(annotation, CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Custom(_)) {
+    "partial"
+  } else if annotation.contains_type_var() {
+    "generic"
+  } else {
+    "exact"
+  }
+}
+
+pub(super) fn warning_matches_type_at(warning: &LocatedWarning, namespace: &str, definition: &str, path: &[usize]) -> bool {
+  let location = warning.location();
+  if location.ns.as_ref() != namespace || location.def.as_ref() != definition {
+    return false;
+  }
+  let warning_path = location.coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>();
+  warning_path.starts_with(path) || path.starts_with(&warning_path)
+}
+
+pub(super) fn warning_to_context_diagnostic(warning: &LocatedWarning) -> ContextDiagnostic {
+  ContextDiagnostic {
+    code: warning.code().unwrap_or("W_PREPROCESS").to_owned(),
+    phase: "type-check",
+    severity: "warning",
+    message: warning.message().to_owned(),
+    path: Some(semantic_code_path(
+      &warning.location().coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>(),
+    )),
+    intent: None,
+    provenance: vec![],
+  }
+}
+
+pub(super) fn type_at_expected_mismatch_diagnostic(
+  actual: &CalcitTypeAnnotation,
+  required: &CalcitTypeAnnotation,
+  source: &str,
+  path: &str,
+) -> Option<ContextDiagnostic> {
+  if actual.is_compatible_with(required) {
+    return None;
+  }
+  Some(ContextDiagnostic {
+    code: "W_TYPE_AT_EXPECTED_MISMATCH".to_owned(),
+    phase: "type-check",
+    severity: "warning",
+    message: format!(
+      "Inferred type `{}` does not satisfy expected type `{}` from {source}",
+      actual.to_brief_string(),
+      required.to_brief_string()
+    ),
+    path: Some(path.to_owned()),
+    intent: None,
+    provenance: vec![],
+  })
+}
+
+pub(super) fn render_type_at_human(envelope: &SemanticQueryEnvelope<TypeAtData>) -> String {
+  let data = &envelope.data;
+  let mut out = String::new();
+  let _ = writeln!(&mut out, "# Type at `{}`\n", data.id);
+  let _ = writeln!(&mut out, "- Path: `{}`", data.path);
+  let _ = writeln!(&mut out, "- Revision: `{}`", envelope.revision);
+  let _ = writeln!(
+    &mut out,
+    "- Inferred type: `{}`",
+    data.inferred_type.as_deref().unwrap_or("unknown")
+  );
+  if let Some(expected) = &data.expected_type {
+    let _ = writeln!(
+      &mut out,
+      "- Expected type: `{}` ({})",
+      expected,
+      data.expected_from.as_deref().unwrap_or("static context")
+    );
+  }
+  let _ = writeln!(&mut out, "- Confidence: `{}`", data.confidence);
+  if let Some(intent) = data.dynamic_intent {
+    let _ = writeln!(&mut out, "- Dynamic intent: `{intent}`");
+  }
+  let _ = writeln!(&mut out, "\n## Expression\n");
+  out.push_str(&markdown_fenced_block("cirru", &data.expression));
+  let _ = writeln!(
+    &mut out,
+    "\n## Lowering\n\n- Status: `{}`\n- Kind: `{}`",
+    data.lowering.status, data.lowering.kind
+  );
+  let source_head = data.lowering.source_head.as_deref().unwrap_or("value");
+  let lowered_head = data.lowering.lowered_head.as_deref().unwrap_or("value");
+  let _ = writeln!(&mut out, "- Heads: `{source_head}` → `{lowered_head}`\n\n{}", data.lowering.detail);
+  let _ = writeln!(&mut out, "\n## Evidence\n");
+  for evidence in &data.evidence {
+    let _ = writeln!(&mut out, "- `{}`: {}", evidence.kind, evidence.detail);
+  }
+  let _ = writeln!(
+    &mut out,
+    "\n## Bindings\n\n{} referenced/top-level binding(s); not a complete scope dump.",
+    data.bindings.len()
+  );
+  for binding in &data.bindings {
+    let location = binding.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+    let _ = writeln!(&mut out, "- `{}`: `{}`{}", binding.name, binding.r#type, location);
+  }
+  let _ = writeln!(&mut out, "\n## Static methods\n");
+  match &data.static_methods {
+    Some(methods) => {
+      for method in methods {
+        let _ = writeln!(&mut out, "{}", render_context_method(method));
+      }
+    }
+    None => {
+      let _ = writeln!(&mut out, "_Unknown._");
+    }
+  }
+  let _ = writeln!(&mut out, "\n## Diagnostics\n\nCount: {}.", envelope.diagnostics.len());
+  for diagnostic in &envelope.diagnostics {
+    let location = diagnostic.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+    let _ = writeln!(
+      &mut out,
+      "- **{}** `{}`{}: {}",
+      diagnostic.severity, diagnostic.code, location, diagnostic.message
+    );
+  }
+  if !envelope.next.is_empty() {
+    let _ = writeln!(&mut out, "\n## Next\n");
+    for command in &envelope.next {
+      let _ = writeln!(&mut out, "- `{command}`");
+    }
+  }
+  out
+}
+
+pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, selected_entry: Option<&str>) -> Result<(), String> {
+  let format = parse_query_render_format(&opts.format)?;
+  let target_path = parse_type_at_path(&opts.path)?;
+  let (namespace, requested_definition) = parse_target(&opts.target)?;
+  let snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
+  let file = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace `{namespace}` not found"))?;
+  let lookup = resolve_definition_lookup(namespace, requested_definition, file.defs.keys().map(String::as_str), true)?;
+  if let Some(warning) = lookup.warning.as_deref() {
+    print_cli_warning_block(warning);
+  }
+  let definition = lookup.resolved;
+  let entry = file.defs.get(&definition).expect("resolved definition exists");
+  let target_node = navigate_to_path(&entry.code, &target_path)?;
+  let semantic_path = semantic_code_path(&target_path);
+  let expression = format_cirru_expression(&target_node);
+  let source_revision = snapshot::definition_revision(entry)?;
+
+  prepare_program_for_type_query(&snapshot)?;
+  let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
+  let compile_error =
+    runner::preprocess::compile_source_def_for_snapshot(namespace, &definition, &warnings, &CallStackList::default()).err();
+  let compiled = program::lookup_compiled_def(namespace, &definition);
+  let processed_root = compiled.as_ref().map(|compiled| &compiled.preprocessed_code);
+  let source_target = code_to_calcit(
+    &target_node,
+    namespace,
+    &definition,
+    target_path
+      .iter()
+      .map(|idx| u16::try_from(*idx).map_err(|_| format!("Path index {idx} exceeds Snapshot coordinate range")))
+      .collect::<Result<Vec<_>, _>>()?,
+  )?;
+  let reader_expanded = matches!(target_node, Cirru::Leaf(_)) && matches!(source_target, Calcit::List(_));
+  let source_method_call = matches!(&source_target, Calcit::List(items) if matches!(items.first(), Some(Calcit::Method(..))));
+  let located_target = processed_root.and_then(|root| {
+    find_preprocessed_node_at_path(
+      root,
+      &entry.code,
+      namespace,
+      &definition,
+      &target_path,
+      matches!(target_node, Cirru::List(_)),
+    )
+  });
+  // Lowering can leave a child carrying the original call's coordinates.
+  // A different call head is not proof that this child is the source call.
+  let changed_call_head = matches!(
+    type_at_call_head(&source_target),
+    Some(Calcit::Symbol { .. } | Calcit::Import(_) | Calcit::Proc(_) | Calcit::Syntax(..) | Calcit::Tag(_))
+  ) && matches!(target_node, Cirru::List(_))
+    && located_target.is_some_and(|target| {
+      type_at_call_head(&source_target).and_then(type_at_head_label) != type_at_call_head(target).and_then(type_at_head_label)
+    });
+  let generic_receiver = located_target
+    .and_then(|target| infer_type_at_target(&source_target, Some(target)))
+    .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::TypeVar(_)));
+  let needs_source_trace = reader_expanded || source_method_call || changed_call_head || generic_receiver;
+  let traced = if compile_error.is_none() && (needs_source_trace || (located_target.is_none() && matches!(target_node, Cirru::List(_))))
+  {
+    runner::preprocess::trace_snapshot_source_expressions(
+      &entry.code,
+      namespace,
+      &definition,
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .unwrap_or_default()
+  } else {
+    vec![]
+  };
+  let traced_target = runner::preprocess::unique_source_expression_at_path(&traced, namespace, &definition, &target_path);
+  let processed_target = if needs_source_trace {
+    traced_target.map(|item| &item.processed)
+  } else {
+    located_target.or_else(|| traced_target.map(|item| &item.processed))
+  };
+  let inference_target = processed_target.unwrap_or(&source_target);
+  let inferred = traced_target
+    .and_then(|item| item.inferred_type.clone())
+    .or_else(|| infer_type_at_target(&source_target, processed_target));
+  // Compiled imports carry no source coordinates, so a referenced definition
+  // is recovered from the compiler's own resolution at this source leaf.
+  let definition_reference = if inferred.is_none() && matches!(source_target, Calcit::Symbol { .. }) {
+    type_at_definition_reference(namespace, &definition, &target_path)
+  } else {
+    None
+  };
+  let inferred = inferred.or_else(|| {
+    definition_reference
+      .as_ref()
+      .and_then(|reference| runner::preprocess::infer_static_definition_type(&reference.target_ns, &reference.target_def))
+  });
+  let expected = expected_type_at_path(entry, processed_root, namespace, &definition, &target_path);
+  let inferred_rendered = inferred
+    .as_ref()
+    .map(|annotation| format_type_query_annotation(annotation.as_ref()))
+    .transpose()?;
+  let (expected_rendered, expected_from) = match expected.as_ref() {
+    Some((annotation, source)) => (Some(format_type_query_annotation(annotation.as_ref())?), Some(source.clone())),
+    None => (None, None),
+  };
+  let methods = inferred.as_ref().and_then(|annotation| {
+    traced_target
+      .and_then(runner::preprocess::SourceExpressionEvidence::static_method_contracts)
+      .or_else(|| runner::preprocess::static_method_contracts(annotation.as_ref()))
+      .map(|items| {
+        items
+          .into_iter()
+          .map(|(method, contract)| context_method(method, contract))
+          .collect::<Vec<_>>()
+      })
+  });
+  let method_fingerprint = method_contract_fingerprint(&methods)?;
+  let revision = semantic_revision(&[&source_revision, &method_fingerprint]);
+
+  let fn_features = context_features(entry.schema.as_ref());
+  let dynamic_intent = if inferred
+    .as_ref()
+    .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
+    && fn_features.iter().any(|feature| feature == "js-ffi")
+  {
+    Some("intentional-js-ffi")
+  } else if inferred
+    .as_ref()
+    .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
+  {
+    Some("unresolved")
+  } else {
+    None
+  };
+
+  let mut diagnostics = warnings
+    .borrow()
+    .iter()
+    .filter(|warning| warning_matches_type_at(warning, namespace, &definition, &target_path))
+    .map(warning_to_context_diagnostic)
+    .collect::<Vec<_>>();
+  if let Some(error) = compile_error {
+    diagnostics.push(ContextDiagnostic {
+      code: error
+        .code
+        .clone()
+        .unwrap_or_else(|| format!("E_{}", error.kind.to_string().to_uppercase())),
+      phase: "preprocess",
+      severity: "error",
+      message: error.msg,
+      path: error
+        .location
+        .as_ref()
+        .map(|location| semantic_code_path(&location.coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>())),
+      intent: None,
+      provenance: *error.provenance,
+    });
+  }
+  if inferred.is_none() {
+    diagnostics.push(ContextDiagnostic {
+      code: "W_TYPE_AT_UNRESOLVED".to_owned(),
+      phase: "type-inference",
+      severity: "warning",
+      message: "Static inference could not determine a type for this expression without executing the program".to_owned(),
+      path: Some(semantic_path.clone()),
+      intent: dynamic_intent.map(str::to_owned),
+      provenance: vec![],
+    });
+  }
+  if let (Some(actual), Some((required, source))) = (inferred.as_ref(), expected.as_ref())
+    && let Some(diagnostic) = type_at_expected_mismatch_diagnostic(actual.as_ref(), required.as_ref(), source, &semantic_path)
+  {
+    diagnostics.push(diagnostic);
+  }
+
+  let mut evidence = vec![match definition_reference.as_ref() {
+    Some(reference) => type_at_definition_reference_evidence(reference, &semantic_path),
+    None => type_at_evidence(inference_target, &semantic_path, processed_target.is_some()),
+  }];
+  if let Some(source) = &expected_from {
+    evidence.push(TypeAtEvidence {
+      kind: "expected-context".to_owned(),
+      detail: source.clone(),
+      path: target_path
+        .split_last()
+        .map(|(_, parent)| semantic_code_path(parent))
+        .or_else(|| Some("code".to_owned())),
+    });
+  }
+  let bindings = format_type_at_bindings(processed_root, processed_target)?;
+  let confidence = type_at_confidence(inferred.as_deref());
+  let lowering = type_at_lowering(&source_target, processed_target);
+  let data = TypeAtData {
+    id: format!("{namespace}/{definition}"),
+    path: semantic_path,
+    expression,
+    tree: cirru_to_json_value(&target_node),
+    inferred_type: inferred_rendered,
+    expected_type: expected_rendered,
+    expected_from,
+    confidence,
+    dynamic_intent,
+    evidence,
+    bindings,
+    bindings_complete: false,
+    static_methods: methods,
+    lowering,
+  };
+  let command_prefix = format!("calcit {}", shell_quote(input_path));
+  let quoted_target = shell_quote(&format!("{namespace}/{definition}"));
+  let tree_path = if target_path.is_empty() {
+    String::new()
+  } else {
+    format!(" --path {}", shell_quote(&format_path(&target_path)))
+  };
+  let mut next = vec![format!("{command_prefix} tree show {quoted_target}{tree_path}")];
+  if let Some(reference) = definition_reference.as_ref() {
+    next.push(format!(
+      "{command_prefix} query def {}",
+      shell_quote(&format!("{}/{}", reference.target_ns, reference.target_def))
+    ));
+  }
+  if confidence != "exact" {
+    next.push(format!("{command_prefix} query schema {quoted_target}"));
+    next.push(format!(
+      "{command_prefix} analyze weak-types --ns {} --intent unresolved --format edn",
+      shell_quote(namespace)
+    ));
+  }
+  let envelope = SemanticQueryEnvelope {
+    schema_version: TYPE_AT_SCHEMA_VERSION,
+    command: "query.type-at",
+    revision,
+    data,
+    diagnostics,
+    next,
+  };
+
+  match format {
+    QueryRenderFormat::Human => print!("{}", render_type_at_human(&envelope)),
+    QueryRenderFormat::Edn | QueryRenderFormat::Json => emit_query_structured(&envelope, format, "type-at result")?,
+  }
+  Ok(())
+}
