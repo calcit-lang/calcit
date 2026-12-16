@@ -19,9 +19,9 @@ parent: core/features
 
 ## 快速速查 (Quick Recipes)
 
-- **构造**：`{} (:a 1) (:b 2)`、`pairs-map pairs`
-- **读取与判定**：`m .get k`（返回 `Option<V>`）、`get-in m path`（返回 `Result<Dynamic, PathError>`）、`m .contains-key? k`、`m .contains-value? v`
-- **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`assoc-in`、`update-in`
+- **构造**：`{} (:a 1) (:b 2)`、`foldl pairs ({}) $ fn (acc pair) ...`
+- **读取与判定**：`m .get k`（返回 `Option<V>`）、`m .contains-key? k`、`m .contains-value? v`
+- **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`update m k f`
 - **保类型转换**：`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
 
 ## 1. 构造、单键读取与默认值终点
@@ -42,29 +42,27 @@ let
   assert= false $ cfg3 .contains-key? :tls
 ```
 
-## 2. 嵌套路径访问（`get-in` / `assoc-in` / `update-in`）
+## 2. 嵌套 Map 读取与不可变更新
 
-`get-in` 返回 `Result<Dynamic, PathError>`，用 `:missing` 区分键不存在、用 `:shape` 区分中间节点非容器；完整类型嵌套 `Map` 的非空字面量路径在编译期直接降级为单次求值访问链：
+嵌套 `Map<K, V>` 推荐使用显式 `.get` / `match` 链与 `.assoc` 组合（固定字段结构优先定义名义 `defstruct` 并使用 `(:field value)` 与 `.with`）：
 
 ```cirru
 let
     state $ {} $ :server
       {} (:port 8080) (:workers 4)
-    next-state $ update-in state ([] :server :workers)
-      fn (opt)
-        &+ (.unwrap-or opt 0) 2
-    bad-lookup $ match
-      get-in state $ [] :server :port :invalid
-      (:ok _) :unexpected
-      (:err err)
-        match err
-          (:missing) :missing
-          (:shape _) :bad-shape
-  assert= (Result :ok 8080)
-    get-in state $ [] :server :port
-  assert= (Result :ok 6)
-    get-in next-state $ [] :server :workers
-  assert= :bad-shape bad-lookup
+    port $ match (state .get :server)
+      (:some server) (server .get :port)
+      (:none) None
+    next-state $ match (state .get :server)
+      (:some server)
+        assoc state :server $ assoc server :workers
+          &+ (.unwrap-or (server .get :workers) 0) 2
+      (:none) state
+    next-workers $ match (next-state .get :server)
+      (:some server) (server .get :workers)
+      (:none) None
+  assert= (Some 8080) port
+  assert= (Some 6) next-workers
 ```
 
 ## 3. 保类型键值转换（`filter-map-kv` 与 `map-list-kv`）
@@ -88,9 +86,9 @@ let
   assert= ([] |alice=97 |carol=90) lines
 ```
 
-## 4. 键值对互转与词频统计
+## 4. 键值对构造与词频统计
 
-`pairs-map` 将 `List<Tuple<K, V>>` 直接构造为 `Map<K, V>`（重复键保留最后一项）：
+从 `List<Tuple<K, V>>` 构造 `Map<K, V>` 可直接使用带类型的 `foldl` + `assoc`（重复键保留最后一项）：
 
 ```cirru
 let
@@ -98,7 +96,9 @@ let
       assert-type ([] :a 1) (Tuple Tag Number)
       assert-type ([] :b 2) (Tuple Tag Number)
       assert-type ([] :a 9) (Tuple Tag Number)
-    built $ pairs-map pairs
+    built $ foldl pairs ({})
+      fn (acc pair)
+        assoc acc (nth pair 0) (nth pair 1)
     words $ [] :go :rust :go :calcit :go
     freq $ foldl words ({})
       fn (acc w)
