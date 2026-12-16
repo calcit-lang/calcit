@@ -24,7 +24,9 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.65.0
+## 0.65.0-rc.1
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.65.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.64.2`）。本版本完成 `0.64.0` 预告的破坏性收敛：物理移除动态深路径门面、`pairs-map`、用户侧 `try`、`apply`、用户侧变长参数 `& args`、`nil->option` 及 `with-type-slot`，将 `defmacro` 编译期文件读取升级为阻断错误 `E_MACRO_IMPURE_READ_FILE`，退役历史过渡 CLI 开关（`--skip-arity-check`、`js --typed-ir`、`wasm`/`wasi --perceus`）并将诊断编码从 375 个收敛至 232 个；同时新增 `Associable` / `Dissociable` 关联类型 Trait 与 `--root-cause-only` 批量检查模式，并完成编译器各核心模块的深度模块化精简。
 
 ### 破坏性变更与迁移
 
@@ -52,8 +54,23 @@ related:
   - **迁移方式**：Calcit 内部缺失值直接构造 `Some` / `None`（`Option<T>`）；JS FFI 可空宿主边界使用 `js-nullish->option`（配合 `:features :js-ffi`）。
 - **物理移除遗留词法形式 `with-type-slot` 与局部覆盖栈（保留 `deftype-slot` 与入口级 `:type-slots`）**：
   - `with-type-slot` 已从 `calcit.core` 与编译器预处理/运行时路径中物理移除，原 `E_WITH_TYPE_SLOT_BINDING` 诊断与词法 `type_slot_overrides` 覆盖栈一并退役；继续调用 `with-type-slot` 在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）。
-  - `deftype-slot` 声明与 entry 级 `:type-slots` 配置保持完整可用。
+  - `deftype-slot` 声明与 entry 级 `:type-slots` 配置保持完整可用，并在 `TypedProgram` 边界提前完成解析。
   - **迁移方式**：移除函数体外的 `(with-type-slot (:slot-name Type) ...)` 包装，改为通过 `calcit config set-type-slot :slot-name ns/Type` 在对应 entry 的 `:type-slots` 中绑定名义类型。
+- **退役历史过渡 CLI 开关（`--skip-arity-check`、`js --typed-ir`、`wasm`/`wasi --perceus`）**：
+  - Typed Core IR 已是默认且唯一的 JS 后端，Perceus RC 已是默认且唯一的 WASM/WASI 后端；顶层 `--skip-arity-check`、`calcit <entry> js --typed-ir` 以及 `calcit <entry> wasm|wasi --perceus` 兼容别名已物理移除，传入时 CLI 会直接报未知参数错误。
+  - **迁移方式**：从构建脚本与 CI 配置中删除 `--skip-arity-check`、`--typed-ir` 与 `--perceus`，直接调用 `calcit <entry> js`、`calcit <entry> wasm` 与 `calcit <entry> wasi`。
+- **诊断编码三阶段收敛（375 → 232）**：
+  - 将 143 个重叠或单一场景的诊断编码归并至 6 分类核心诊断集，总诊断编码从 375 个精简至 **232** 个（详见 [诊断编码索引](../diagnostic-codes.md)）。
+  - **迁移方式**：若自定义脚本或测试断言按旧诊断码精确匹配，请按 [诊断编码索引](../diagnostic-codes.md) 更新至收敛后的规范编码。
+
+### 新增语言、工具链与运行时能力
+
+- **新增 `Associable` / `Dissociable` 关联类型 Trait 并收敛 `assoc` / `dissoc` 门面契约**：
+  - 标准库新增 `Associable`（`(:types Key Value)`）与 `Dissociable`（`(:types Key)`）内建关联类型 Trait，并统一 `assoc` / `dissoc` 集合门面，支持自定义名义类型实现与 `:where` 约束泛型复用。
+- **新增 `--root-cause-only` 批量检查模式**：
+  - `calcit <entry> --check-only --keep-going --root-cause-only`（或配合 `--all-defs`）可在批量诊断时过滤级联下游错误，优先聚焦根因诊断并降低大型迁移排障噪音。
+- **类型推导增强**：
+  - 支持多参数泛型类型的对称 `Never` 合并推导，以及泛型构造器在参数顺序无关调用中的上下文类型传播。
 
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 
