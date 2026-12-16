@@ -1311,7 +1311,7 @@ pub fn preprocess_defn(
               ctx.call_stack,
               y.get_location(),
             )
-            .with_code("E_DEFN_ARGS_NOT_SYMBOLS"),
+            .with_code("E_DEFN_HEADER"),
           ),
         }
       })?;
@@ -1349,7 +1349,7 @@ pub fn preprocess_defn(
             ctx.call_stack,
             Some(definition_location.clone()),
           )
-          .with_code("E_DEFWASM_IMPORT_ARGS"),
+          .with_code("E_DEFN_HEADER"),
         );
       }
       let lexical_generics = body_types.generic_names();

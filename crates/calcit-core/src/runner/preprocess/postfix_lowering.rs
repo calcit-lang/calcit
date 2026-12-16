@@ -368,14 +368,12 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                   location,
                 ));
               }
-              if warn_dyn_method_enabled() {
-                let message = format!(
-                  "[Warn] postfix method `.{method_name}` cannot be statically specialized in {file_ns}/{def_name} because its receiver source is {}; {}",
-                  receiver_cause.label(),
-                  receiver_cause.migration(),
-                );
-                gen_check_warning_code_at(message, "P_DYNAMIC_POSTFIX_METHOD", file_ns, location, check_warnings);
-              }
+              let message = format!(
+                "[Warn] postfix method `.{method_name}` cannot be statically specialized in {file_ns}/{def_name} because its receiver source is {}; {}",
+                receiver_cause.label(),
+                receiver_cause.migration(),
+              );
+              gen_check_warning_code_at(message, "P_DYNAMIC_POSTFIX_METHOD", file_ns, location, check_warnings);
             }
           }
         }

@@ -142,18 +142,6 @@ defn main! ()
       snap
     };
 
-    struct CodegenModeReset(bool);
-    impl Drop for CodegenModeReset {
-      fn drop(&mut self) {
-        calcit::codegen::set_codegen_mode(self.0);
-      }
-    }
-    let _js_mode = {
-      let prev = calcit::codegen::codegen_mode();
-      calcit::codegen::set_codegen_mode(true);
-      CodegenModeReset(prev)
-    };
-
     // Browser target: full check including browser-targeted external field access passes.
     let browser_entries = prepare_snapshot_entries(build_snapshot(Some(snapshot::SnapshotTarget::Browser)));
     run_check_only(&browser_entries).expect("browser entry should accept defunion with external-object trait and match narrowing");
@@ -2066,17 +2054,6 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
 
     // Capture replay when `recur` invalidates an entry-only refinement must roll back
     // first-pass body advisories so a mutable Dynamic capture passes with a note inside (:open :reflect).
-    struct CaptureCodegenGuard(bool);
-    impl Drop for CaptureCodegenGuard {
-      fn drop(&mut self) {
-        calcit::codegen::set_codegen_mode(self.0);
-      }
-    }
-    let _capture_js_mode = {
-      let prev = calcit::codegen::codegen_mode();
-      calcit::codegen::set_codegen_mode(true);
-      CaptureCodegenGuard(prev)
-    };
     let capture_replay_entries = {
       let mut snapshot = snapshot::Snapshot::default();
       let file = snapshot::create_file_from_snippet(

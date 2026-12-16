@@ -11,7 +11,7 @@ use crate::{WasiWorld, WasmBoundary, WasmTarget};
 use calcit_core::calcit::LocatedWarning;
 use calcit_core::call_stack::CallStackList;
 use calcit_core::util::string::strip_shebang;
-use calcit_core::{call_stack, codegen, program, runner, snapshot, util};
+use calcit_core::{call_stack, program, runner, snapshot, util};
 
 #[derive(Clone, Debug)]
 pub struct WasmCliOptions {
@@ -757,7 +757,6 @@ where
   }
   program::clear_runtime_caches_for_reload(Arc::from(init_ns.as_str()), Arc::from(reload_ns.as_str()), true)?;
 
-  codegen::set_codegen_mode(true);
   let _perceus_ref_safe_guard = runner::preprocess::PerceusRefSafeModeGuard::enabled();
   let bootstrap_warnings = RefCell::new(Vec::new());
   let call_stack = CallStackList::default();

@@ -415,7 +415,7 @@ fn preprocess_list_call_at(
               call_stack,
               head.get_location(),
             )
-            .with_code("E_TAG_CALL_ARITY"),
+            .with_code("E_ARITY"),
           )
         }
       }
@@ -1413,7 +1413,7 @@ fn preprocess_list_call_at(
                   call_stack,
                   call_location,
                 )
-                .with_code("E_TODO_ARGS"),
+                .with_code("E_ARITY"),
               );
             }
             if let Some(message) = processed_args.first()
@@ -1427,7 +1427,7 @@ fn preprocess_list_call_at(
                   call_stack,
                   argument_location,
                 )
-                .with_code("E_TODO_ARGS"),
+                .with_code("E_ARITY"),
               );
             }
             let enclosing_def = call_location
@@ -1834,7 +1834,7 @@ fn preprocess_list_call_at(
         let loc = h.get_location();
         Err(
           CalcitErr::use_msg_stack_location(CalcitErrKind::Unexpected, format!("unknown head `{h}` in {xs}"), call_stack, loc)
-            .with_code("E_UNKNOWN_HEAD"),
+            .with_code("E_CALL_NON_FUNCTION"),
         )
       }
     },

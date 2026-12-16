@@ -1,8 +1,6 @@
 use super::*;
 
 #[cfg(not(test))]
-pub(super) static WARN_DYN_METHOD: AtomicBool = AtomicBool::new(false);
-#[cfg(not(test))]
 pub(super) static DENY_MIGRATION_WARNINGS: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 pub(super) static STRICT_TYPES: AtomicBool = AtomicBool::new(false);
@@ -122,8 +120,6 @@ thread_local! {
   /// Scoped configuration for checking unreachable `:features :js-ffi` definitions on demand (#3260).
   pub(super) static ISOLATED_JS_FFI_SCOPE: RefCell<Option<IsolatedJsFfiScopeConfig>> = const { RefCell::new(None) };
   #[cfg(test)]
-  pub(super) static TEST_WARN_DYN_METHOD: Cell<bool> = const { Cell::new(false) };
-  #[cfg(test)]
   pub(super) static TEST_DENY_MIGRATION_WARNINGS: Cell<bool> = const { Cell::new(false) };
   #[cfg(test)]
   pub(super) static TEST_STRICT_TYPES: Cell<bool> = const { Cell::new(false) };
@@ -173,7 +169,6 @@ pub fn with_visited_defs_trace<R>(f: impl FnOnce() -> R) -> (R, HashSet<String>)
 #[derive(Clone)]
 pub struct IsolatedJsFfiScopeConfig {
   pub base_target: Option<crate::snapshot::SnapshotTarget>,
-  pub base_codegen_mode: bool,
   pub base_feature_policy: HashMap<String, crate::snapshot::FeaturePolicy>,
   pub non_js_reachable: HashSet<String>,
   pub fallback_js_targets: HashMap<String, crate::snapshot::SnapshotTarget>,
@@ -191,7 +186,6 @@ pub(super) fn schema_has_js_ffi_feature(schema: &CalcitTypeAnnotation) -> bool {
 
 pub(super) struct IsolatedJsFfiDefGuard {
   pub(super) prev_target: Option<crate::snapshot::SnapshotTarget>,
-  pub(super) prev_codegen_mode: bool,
   pub(super) prev_feature_policy: Option<HashMap<String, crate::snapshot::FeaturePolicy>>,
 }
 
@@ -232,7 +226,6 @@ impl IsolatedJsFfiDefGuard {
           })
           .or_else(|| config.fallback_js_targets.get(&fqn).copied())
           .unwrap_or(crate::snapshot::SnapshotTarget::Browser);
-        let prev_codegen_mode = codegen::codegen_mode();
         let prev_feature_policy = if program::active_feature_policy("js-ffi") != crate::snapshot::FeaturePolicy::Error {
           let prev = config.base_feature_policy.clone();
           let mut strict = config.base_feature_policy.clone();
@@ -243,17 +236,14 @@ impl IsolatedJsFfiDefGuard {
           None
         };
         program::configure_entry_target(Some(js_target));
-        codegen::set_codegen_mode(true);
         Some(Self {
           prev_target: active_target,
-          prev_codegen_mode,
           prev_feature_policy,
         })
-      } else if active_target != config.base_target || codegen::codegen_mode() != config.base_codegen_mode {
+      } else if active_target != config.base_target {
         if !reachable_from_non_js && program::lookup_def_ffi(ns, def).is_some() {
           return None;
         }
-        let prev_codegen_mode = codegen::codegen_mode();
         let prev_js_policy = program::active_feature_policy("js-ffi");
         let prev_feature_policy = if config
           .base_feature_policy
@@ -270,10 +260,8 @@ impl IsolatedJsFfiDefGuard {
           None
         };
         program::configure_entry_target(config.base_target);
-        codegen::set_codegen_mode(config.base_codegen_mode);
         Some(Self {
           prev_target: active_target,
-          prev_codegen_mode,
           prev_feature_policy,
         })
       } else {
@@ -286,7 +274,6 @@ impl IsolatedJsFfiDefGuard {
 impl Drop for IsolatedJsFfiDefGuard {
   fn drop(&mut self) {
     program::configure_entry_target(self.prev_target);
-    codegen::set_codegen_mode(self.prev_codegen_mode);
     if let Some(policy) = &self.prev_feature_policy {
       program::configure_entry_feature_policy(policy);
     }
@@ -507,9 +494,8 @@ pub fn trace_snapshot_source_expressions(
   check_warnings: &RefCell<Vec<LocatedWarning>>,
   call_stack: &CallStackList,
 ) -> Result<Vec<SourceExpressionEvidence>, CalcitErr> {
-  let code = crate::data::cirru::code_to_calcit(source, ns, def, vec![]).map_err(|message| {
-    CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, None).with_code("E_SOURCE_PARSE")
-  })?;
+  let code = crate::data::cirru::code_to_calcit(source, ns, def, vec![])
+    .map_err(|message| CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, None).with_code("E_SYNTAX"))?;
   fn collect(
     code: &Calcit,
     source: &cirru_parser::Cirru,
@@ -858,24 +844,6 @@ pub fn dynamic_method_report_context() -> impl Drop {
   };
   set_strict_types(false);
   restore
-}
-
-pub fn set_warn_dyn_method(enabled: bool) {
-  #[cfg(not(test))]
-  WARN_DYN_METHOD.store(enabled, Ordering::SeqCst);
-  #[cfg(test)]
-  TEST_WARN_DYN_METHOD.with(|warn| warn.set(enabled));
-}
-
-pub(super) fn warn_dyn_method_enabled() -> bool {
-  #[cfg(not(test))]
-  return WARN_DYN_METHOD.load(Ordering::Relaxed);
-  #[cfg(test)]
-  TEST_WARN_DYN_METHOD.with(Cell::get)
-}
-
-pub fn is_warn_dyn_method_enabled() -> bool {
-  warn_dyn_method_enabled()
 }
 
 pub fn set_deny_migration_warnings(enabled: bool) {

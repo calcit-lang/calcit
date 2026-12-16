@@ -334,9 +334,6 @@ pub(super) fn require_js_ffi_feature(
   check_warnings: &RefCell<Vec<LocatedWarning>>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  if !codegen::codegen_mode() {
-    return Ok(());
-  }
   // Core runtime initialization uses internal lowering forms that are not
   // project-level FFI boundaries and do not carry public function schemas.
   if file_ns == calcit::CORE_NS {
@@ -856,10 +853,6 @@ pub(super) fn reject_or_warn_on_untyped_js_ffi_field_access(
     return Ok(());
   }
 
-  if !strict_types_enabled() && !warn_dyn_method_enabled() {
-    return Ok(());
-  }
-
   let (operation, field_name) = match head {
     Calcit::Method(name, calcit::MethodKind::Access) => (format!(".-{name}"), name.to_string()),
     Calcit::Method(name, calcit::MethodKind::AccessOptional) => (format!(".?-{name}"), name.to_string()),
@@ -910,9 +903,7 @@ pub(super) fn reject_or_warn_on_untyped_js_ffi_field_access(
     ));
   }
 
-  if warn_dyn_method_enabled() {
-    gen_check_warning_code_at(message, "W_JS_FFI_UNTYPED_ACCESS", file_ns, location, check_warnings);
-  }
+  gen_check_warning_code_at(message, "W_JS_FFI_UNTYPED_ACCESS", file_ns, location, check_warnings);
   Ok(())
 }
 

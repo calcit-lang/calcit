@@ -59,12 +59,11 @@ use self::{
 pub use self::audit_tracing::{
   IsolatedJsFfiScopeConfig, ResolvedSourceUsage, SourceExpressionEvidence, check_with_default_proof, default_proof_enabled,
   drop_macro_owned_proof_warnings, dynamic_method_report_context, is_blocking_advisory, is_deny_migration_warnings_enabled,
-  is_project_namespace, is_strict_types_enabled, is_warn_dyn_method_enabled, push_advisory, set_default_proof_audit,
-  set_deny_migration_warnings, set_project_namespaces, set_strict_types, set_verbose_preprocess, set_warn_dyn_method,
-  split_blocking_advisories, take_advisories, trace_definition_source_expressions, trace_definition_source_usages,
-  trace_snapshot_source_expressions, trace_source_expressions, trace_source_usages, unique_source_expression_at_path,
-  verbose_preprocess, with_assertion_proof, with_default_proof, with_isolated_js_ffi_scope, with_proof_error_collection,
-  with_restored_compiled_program, with_visited_defs_trace,
+  is_project_namespace, is_strict_types_enabled, push_advisory, set_default_proof_audit, set_deny_migration_warnings,
+  set_project_namespaces, set_strict_types, set_verbose_preprocess, split_blocking_advisories, take_advisories,
+  trace_definition_source_expressions, trace_definition_source_usages, trace_snapshot_source_expressions, trace_source_expressions,
+  trace_source_usages, unique_source_expression_at_path, verbose_preprocess, with_assertion_proof, with_default_proof,
+  with_isolated_js_ffi_scope, with_proof_error_collection, with_restored_compiled_program, with_visited_defs_trace,
 };
 pub use self::control_flow::preprocess_each_items;
 pub(super) use self::control_flow::static_type_predicate_truth;
@@ -122,7 +121,6 @@ use crate::{
     pop_type_slot_override, push_type_slot_override, register_type_slot, validate_definition_schema_shape,
   },
   call_stack::{CallStackList, StackKind, find_macro_location_in_def, find_preferred_macro_location},
-  codegen,
   ffi_boundary::is_js_syntax_procs,
   program, runner,
 };
@@ -1191,7 +1189,7 @@ fn preprocess_expr_unguarded(
                 program::active_entry_target(),
                 Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
               );
-              if (codegen::codegen_mode() && !non_js_target) || file_ns == calcit::CORE_NS {
+              if !non_js_target || file_ns == calcit::CORE_NS {
                 require_js_ffi_feature(
                   &format!("JavaScript syntax `calcit.js/{def_part}`"),
                   js_loc,
@@ -1242,7 +1240,7 @@ fn preprocess_expr_unguarded(
                   program::active_entry_target(),
                   Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
                 );
-                if (codegen::codegen_mode() && !non_js_target) || file_ns == calcit::CORE_NS {
+                if !non_js_target || file_ns == calcit::CORE_NS {
                   require_js_ffi_feature(
                     &format!("JavaScript syntax `calcit.js/{def_part}`"),
                     js_loc,
@@ -1388,7 +1386,7 @@ fn preprocess_expr_unguarded(
                   call_stack,
                   expr.get_location(),
                 )
-                .with_code("E_SYNTAX_PARSE")
+                .with_code("E_SYNTAX")
               })?,
               def_ns.to_owned(),
             ))

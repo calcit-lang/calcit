@@ -91,7 +91,7 @@ pub(super) fn preprocess_with_type_slot_block(
         call_stack,
         raw_type_expr.get_location(),
       )
-      .with_code("E_WITH_TYPE_SLOT_UNRESOLVED"),
+      .with_code("E_UNBOUND_TYPE_SLOT"),
     );
   };
 
@@ -117,7 +117,7 @@ pub(super) fn preprocess_with_type_slot_block(
             call_stack,
             raw_type_expr.get_location(),
           )
-          .with_code("E_WITH_TYPE_SLOT_VALUE"),
+          .with_code("E_WITH_TYPE_SLOT_BINDING"),
         );
       }
     }
@@ -146,7 +146,7 @@ pub(super) fn preprocess_with_type_slot_block(
               call_stack,
               raw_type_expr.get_location(),
             )
-            .with_code("E_WITH_TYPE_SLOT_VALUE"),
+            .with_code("E_WITH_TYPE_SLOT_BINDING"),
           );
         }
       },
@@ -162,7 +162,7 @@ pub(super) fn preprocess_with_type_slot_block(
         call_stack,
         head_location,
       )
-      .with_code("E_WITH_TYPE_SLOT_BODY"),
+      .with_code("E_ARITY"),
     );
   }
 

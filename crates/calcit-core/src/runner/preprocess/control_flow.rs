@@ -1321,7 +1321,7 @@ pub(super) fn process_match(
             ctx.call_stack,
             other.get_location(),
           )
-          .with_code("E_MATCH_BRANCH_SHAPE"),
+          .with_code("E_MATCH_SHAPE"),
         );
       }
     };
@@ -1364,7 +1364,7 @@ pub(super) fn process_match(
                 ctx.call_stack,
                 other.get_location(),
               )
-              .with_code("E_MATCH_PATTERN_SHAPE"),
+              .with_code("E_MATCH_SHAPE"),
             );
           }
         };
@@ -1475,7 +1475,7 @@ pub(super) fn process_match(
                   ctx.call_stack,
                   other.get_location(),
                 )
-                .with_code("E_MATCH_PATTERN_SHAPE"),
+                .with_code("E_MATCH_SHAPE"),
               );
             }
           }
@@ -1514,7 +1514,7 @@ pub(super) fn process_match(
             ctx.call_stack,
             other.get_location(),
           )
-          .with_code("E_MATCH_PATTERN_SHAPE"),
+          .with_code("E_MATCH_SHAPE"),
         );
       }
     }

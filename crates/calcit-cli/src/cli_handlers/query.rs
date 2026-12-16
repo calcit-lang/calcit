@@ -1031,7 +1031,7 @@ fn query_failure_code(command: &str, error: &str) -> &'static str {
   } else if error.contains("not found") || error.contains("does not exist") {
     "E_QUERY_TARGET_NOT_FOUND"
   } else if error.contains("preprocess") || error.contains("compile") {
-    "E_QUERY_PREPROCESS"
+    "E_PREPROCESS"
   } else {
     "E_QUERY_FAILED"
   }
