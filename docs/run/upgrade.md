@@ -24,9 +24,15 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.65.0-rc.1
+## 0.65.0-rc.2
 
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.65.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.64.2`）。本版本完成 `0.64.0` 预告的破坏性收敛：物理移除动态深路径门面、`pairs-map`、用户侧 `try`、`apply`、用户侧变长参数 `& args`、`nil->option` 及 `with-type-slot`，将 `defmacro` 编译期文件读取升级为阻断错误 `E_MACRO_IMPURE_READ_FILE`，退役历史过渡 CLI 开关（`--skip-arity-check`、`js --typed-ir`、`wasm`/`wasi --perceus`）并将诊断编码从 375 个收敛至 232 个；同时新增 `Associable` / `Dissociable` 关联类型 Trait 与 `--root-cause-only` 批量检查模式，并完成编译器各核心模块的深度模块化精简。
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.65.0-rc.2`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.64.2`）。本版本完成 `0.64.0` 预告的破坏性收敛：物理移除动态深路径门面、`pairs-map`、用户侧 `try`、`apply`、用户侧变长参数 `& args`、`nil->option` 及 `with-type-slot`，将 `defmacro` 编译期文件读取升级为阻断错误 `E_MACRO_IMPURE_READ_FILE`，退役历史过渡 CLI 开关（`--skip-arity-check`、`js --typed-ir`、`wasm`/`wasi --perceus`）并将诊断编码从 375 个收敛至 232 个；同时新增 `Associable` / `Dissociable` 关联类型 Trait 与 `--root-cause-only` 批量检查模式，并完成编译器各核心模块的深度模块化精简。
+
+### 0.65.0-rc.2 补丁修复
+
+- **支持 `include-text` / `include-bytes` 读取由 `caps` 符号链接挂载的 `.calcit/modules/<pkg>/` 模块根目录内容**：当依赖模块以符号链接形式挂载在 `.calcit/modules/<pkg>/` 下时，编译期内容内嵌会沿解析后的真实模块根目录执行路径边界校验，避免合法模块内静态资源读取被误拒。
+- **修复 Typed-IR JS 后端动态键 `&struct:assoc` / `&struct:with` / `&struct:get` 与 `query def` `expect_trap` 序列化**：当结构体字段键在编译期为动态变量时，Typed-IR 完整保留键表达式并生成对应的运行时动态字段访问/更新代码；同时 `calcit query def` 在 JSON/EDN 输出中正确保留测试条目的 `expect_trap` 字段。
+- **修复 `defunion` `match` 中 `foldl` 空 Map 累加器在 `assoc` 中泄露内部占位符的问题**：在 `defunion` `match` 展开路径透传 `MacroSourcePhase` 并保留预推导局部绑定类型，消除 `@calcit:recursive-input/slot` 占位符泄露导致的误报。
 
 ### 破坏性变更与迁移
 
