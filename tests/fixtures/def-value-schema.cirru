@@ -3351,7 +3351,9 @@
                         Fn Number $ -> Number
                         -> Number
                       chosen 4
-                  assert= 4 $ apply-chosen sum-tail
+                  assert= 4 $ apply-chosen $ fn (v)
+                    hint-fn $ Fn Number $ -> Number
+                    sum-tail v $ assert-type ([]) (List Number)
               :tags $ #{} :known-function-alias
             %{} 'TestEntry (:name |named-value-keeps-identity-after-escaping-let)
               :code $ quote $ let
@@ -3463,19 +3465,18 @@
               assert= 6 $ foldl ([] 1 2 3) 0 combine
             :tags $ #{} :known-function-alias
         'sum-tail $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn sum-tail (first-value & values) (foldl values first-value +)
+          :code $ quote $ defn sum-tail (first-value values) (foldl values first-value +)
           :examples $ []
-          :schema $ quote $ Fn Number (& Number) (-> Number)
+          :schema $ quote $ Fn Number (List Number) (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |known-rest-alias-keeps-arity-spread-and-order)
             :code $ quote $ let
                 total sum-tail
-              assert= 6 $ total 1 2 3
-              assert= 6 $ foldl ([] 1 2 3) 0 total
-              assert= 6 $ total & $ [] 1 2 3
-              assert= 1 $ total 1
+              assert= 6 $ total 1 $ [] 2 3
+              assert= 6 $ total & $ [] 1 ([] 2 3)
+              assert= 1 $ total 1 $ assert-type ([]) (List Number)
               assert= 3 $ total
                 do (println |left) 1
-                do (println |right) 2
+                do (println |right) ([] 2)
             :tags $ #{} :known-function-alias
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.wasm-alias

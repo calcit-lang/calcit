@@ -153,7 +153,6 @@
       |test-types-inference.main/literal-equality-string#narrows-string-equality-either-order "|unsupported: untyped-dynamic-rejected-by-typed-core-js: takes unannotated Dynamic input"
       |test-types-inference.main/literal-equality-tag#narrows-tag-equality "|unsupported: untyped-dynamic-rejected-by-typed-core-js: takes unannotated Dynamic input"
       |test-types-inference.main/test-fn-inference#known-callback-arity-ranges "|unsupported: CoreLint rejects mismatched Option<Number> spread arity probe"
-      |test-types-inference.main/test-generics-identity#literal-apply-local-and-alias "|unsupported: untyped-dynamic-rejected-by-typed-core-js: first-class apply reference carries Dynamic return schema"
       |test-union.main/CellPatch#payload-elements-validate "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |test-union.main/LabelText#encode-rejects-ambiguous-struct-members "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |test-union.main/LoopBox#self-holding-ref-validates "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
