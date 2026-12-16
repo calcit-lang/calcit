@@ -102,38 +102,26 @@ impl CoreStdlibIndex {
     }
 
     let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let io_features = HashSet::from([EdnTag::new("io")]);
-    let print_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+    let mk_fn = |g, args, rest, ret, feats| Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(g, args, rest, ret, feats))));
+    let print_schema = mk_fn(
       vec![Arc::from("T")],
       vec![],
       Some(t_var.clone()),
       Arc::new(CalcitTypeAnnotation::Unit),
-      io_features,
-    ))));
+      HashSet::from([EdnTag::new("io")]),
+    );
     for io_name in ["println", "eprintln", "echo"] {
       index.schemas.insert((Arc::from(CORE_NS), Arc::from(io_name)), print_schema.clone());
     }
-    let thunk_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
-      vec![],
-      vec![],
-      None,
-      t_var.clone(),
-      HashSet::new(),
-    ))));
-    let handler_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+    let thunk_ty = mk_fn(vec![], vec![], None, t_var.clone(), HashSet::new());
+    let handler_ty = mk_fn(
       vec![],
       vec![Arc::new(CalcitTypeAnnotation::String)],
       None,
       t_var.clone(),
       HashSet::new(),
-    ))));
-    let try_catch_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
-      vec![Arc::from("T")],
-      vec![thunk_ty, handler_ty],
-      None,
-      t_var,
-      HashSet::new(),
-    ))));
+    );
+    let try_catch_schema = mk_fn(vec![Arc::from("T")], vec![thunk_ty, handler_ty], None, t_var, HashSet::new());
     index
       .schemas
       .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);
@@ -226,17 +214,17 @@ pub(super) fn parse_deftrait_from_calcit(
     return None;
   };
   let head = items.first()?;
-  if matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "def" || sym.as_ref() == "quote") {
-    let target = if matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "def") {
-      items.get(2)?
-    } else {
-      items.get(1)?
-    };
-    return parse_deftrait_from_calcit(target, ns, def_name, core_file);
+  if let Calcit::Symbol { sym, .. } = head {
+    if sym.as_ref() == "def" {
+      return parse_deftrait_from_calcit(items.get(2)?, ns, def_name, core_file);
+    }
+    if sym.as_ref() == "quote" {
+      return parse_deftrait_from_calcit(items.get(1)?, ns, def_name, core_file);
+    }
   }
-  let is_deftrait = matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait")
-    || matches!(head, Calcit::Proc(CalcitProc::NativeTraitNew));
-  if !is_deftrait {
+  if !matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait")
+    && !matches!(head, Calcit::Proc(CalcitProc::NativeTraitNew))
+  {
     return None;
   }
   let name_tag = match items.get(1)? {
@@ -246,44 +234,33 @@ pub(super) fn parse_deftrait_from_calcit(
   };
 
   let self_generics = [Arc::from("Self")];
-  let mut methods = Vec::new();
-  let mut method_types = Vec::new();
-  let mut member_kinds = Vec::new();
-  let mut defaults = Vec::new();
-
+  let (mut methods, mut method_types) = (Vec::new(), Vec::new());
   for clause in items.iter().skip(2) {
-    let Calcit::List(pair) = clause else {
+    let Calcit::List(pair) = clause else { continue };
+    let (Some(first), Some(type_form)) = (pair.first(), pair.get(1)) else {
       continue;
     };
-    if pair.len() < 2 {
-      continue;
-    }
-    let raw_method_name = match pair.first()? {
+    let raw_name = match first {
       Calcit::Method(m, _) | Calcit::Symbol { sym: m, .. } | Calcit::Str(m) => m.trim_start_matches('.').trim_start_matches(':'),
       Calcit::Tag(t) => t.ref_str(),
       _ => continue,
     };
-    if raw_method_name == "requires" {
+    if raw_name == "requires" {
       continue;
     }
-    if let Some(type_form) = pair.get(1) {
-      let parsed_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &self_generics);
-      let qualified_ty = qualify_core_type_refs(&parsed_ty, core_file);
-      methods.push(EdnTag::from(raw_method_name));
-      method_types.push(qualified_ty);
-      member_kinds.push(CalcitTraitMemberKind::Method);
-      defaults.push(None);
-    }
+    let parsed_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &self_generics);
+    methods.push(EdnTag::from(raw_name));
+    method_types.push(qualify_core_type_refs(&parsed_ty, core_file));
   }
-
+  let n = methods.len();
   Some(Arc::new(CalcitTrait {
     runtime_id: None,
     definition_ref: Some(Arc::from(format!("{ns}/{def_name}"))),
     name: name_tag,
     methods: Arc::new(methods),
-    defaults: Arc::new(defaults),
+    defaults: Arc::new(vec![None; n]),
     method_types: Arc::new(method_types),
-    member_kinds: Arc::new(member_kinds),
+    member_kinds: Arc::new(vec![CalcitTraitMemberKind::Method; n]),
     associated_types: Arc::new(vec![]),
     requires: Arc::new(vec![]),
   }))

@@ -15,12 +15,14 @@ use super::env::{CoreLintEnv, def_owner_ns};
 use super::generics::{bind_generic_vars, check_where_bounds, infer_buflist_elem_ty_for_lint};
 use super::match_check::verify_match_expr;
 use super::methods::{check_fn_signature_call, lookup_trait_method_type, verify_method_call};
-use super::narrowing::{bind_fresh_local, canonical_type_predicate_call, join_branches_with_decode_fallback, narrow_scopes_for_if};
+use super::narrowing::{
+  bind_fresh_local, canonical_type_predicate_call, extract_typeof_tag_guard, join_branches_with_decode_fallback, narrow_scopes_for_if,
+  unwrap_negated_cond,
+};
 use super::procs::verify_proc_call;
 use super::subtype::{
   contains_dynamic_type, core_option_type, extract_core_option_payload, fn_has_static_decode_boundary, fn_type_from_typed_fn,
-  has_never_type_arg, is_anonymous_enum_def, is_any_struct_type, is_trait_object_safe, same_struct_identity,
-  specialize_trait_method_sig,
+  has_never_type_arg, is_trait_object_safe, same_struct_identity, specialize_trait_method_sig,
 };
 use super::{CoreLintError, CoreLintErrorKind, CoreLintReport};
 
@@ -34,7 +36,7 @@ fn verify_exprs(
   exprs.iter().map(|e| verify_expr(ctx, e, scope, report, errors)).collect()
 }
 
-fn verify_seq(
+pub(super) fn verify_seq(
   ctx: &FnVerifyCtx<'_, '_>,
   exprs: &[TypedExpr],
   scope: &LocalScope,
@@ -51,54 +53,77 @@ fn verify_seq(
   last
 }
 
+fn instantiate_nominal_generics(
+  generics: &[Arc<str>],
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> Vec<Arc<CalcitTypeAnnotation>> {
+  generics
+    .iter()
+    .map(|g| bindings.get(g).cloned().unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never)))
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_collection_elements(
+  ctx: &FnVerifyCtx<'_, '_>,
+  kind: &str,
+  elem_ty: &Arc<CalcitTypeAnnotation>,
+  elements: &[TypedExpr],
+  scope: &LocalScope,
+  report: &mut CoreLintReport,
+  errors: &mut Vec<CoreLintError>,
+) -> Vec<Arc<CalcitTypeAnnotation>> {
+  if !ctx.allow_decode_dyn && contains_dynamic_type(elem_ty) {
+    ctx.dyn_err(
+      errors,
+      format!("{kind} literal `elem_ty` `{}` contains `Dynamic`", elem_ty.to_brief_string()),
+    );
+  }
+  let mut resolved = Vec::with_capacity(elements.len());
+  for (idx, el) in elements.iter().enumerate() {
+    if let Some(el_ty) = verify_expr(ctx, el, scope, report, errors) {
+      if !contains_dynamic_type(elem_ty) {
+        ctx.check_subtype(errors, &el_ty, elem_ty, || {
+          format!(
+            "{kind} literal element #{idx} synthesizes `{}`, expected `{}`",
+            el_ty.to_brief_string(),
+            elem_ty.to_brief_string()
+          )
+        });
+      }
+      resolved.push(el_ty);
+    }
+  }
+  resolved
+}
+
 /// Evaluates a runtime type predicate on a statically typed local when checking a single `:cases`
 /// specialization, pruning branches that are statically dead for that case's argument types.
 pub(super) fn eval_static_type_predicate(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &LocalScope) -> Option<bool> {
-  match &cond.kind {
-    TypedExprKind::Literal(TypedLiteral::Bool(b)) => Some(*b),
-    TypedExprKind::CallProc {
-      proc: CalcitProc::Not,
-      args,
-    } if args.len() == 1 => eval_static_type_predicate(ctx, &args[0], scope).map(|b| !b),
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "not" && args.len() == 1 => {
-      eval_static_type_predicate(ctx, &args[0], scope).map(|b| !b)
-    }
-    TypedExprKind::CallProc {
-      proc: CalcitProc::NativeEquals,
-      args,
-    } if args.len() == 2 => {
-      if let TypedExprKind::CallProc {
-        proc: CalcitProc::TypeOf,
-        args: typeof_args,
-      } = &args[0].kind
-        && let Some(TypedExprKind::Local { sym, idx }) = typeof_args.first().map(|e| &e.kind)
-        && let TypedExprKind::Literal(TypedLiteral::Tag(t)) = &args[1].kind
-        && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
-      {
-        return static_type_matches_tag(ctx.env, bound_ty, ctx.ns, t.ref_str());
-      }
-      None
-    }
-    _ => {
-      let (pred_name, target_expr) = canonical_type_predicate_call(cond)?;
-      let TypedExprKind::Local { sym, idx } = &target_expr.kind else {
-        return None;
-      };
-      let bound_ty = scope.get(&(sym.clone(), *idx))?;
-      let tag = pred_name.strip_suffix('?')?;
-      if !matches!(
-        tag,
-        "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
-      ) {
-        return None;
-      }
-      static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag)
-    }
+  if let TypedExprKind::Literal(TypedLiteral::Bool(b)) = &cond.kind {
+    return Some(*b);
   }
+  if let Some(inner) = unwrap_negated_cond(cond) {
+    return eval_static_type_predicate(ctx, inner, scope).map(|b| !b);
+  }
+  if let Some((sym, idx, tag_str)) = extract_typeof_tag_guard(cond) {
+    return scope
+      .get(&(sym.clone(), idx))
+      .and_then(|bound_ty| static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag_str));
+  }
+  let (pred_name, target_expr) = canonical_type_predicate_call(cond)?;
+  let TypedExprKind::Local { sym, idx } = &target_expr.kind else {
+    return None;
+  };
+  let bound_ty = scope.get(&(sym.clone(), *idx))?;
+  let tag = pred_name.strip_suffix('?')?;
+  if !matches!(
+    tag,
+    "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
+  ) {
+    return None;
+  }
+  static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag)
 }
 
 pub(super) fn static_type_matches_tag(
@@ -150,6 +175,47 @@ pub(super) fn verify_expr_in_case(
   verify_expr(ctx, expr, scope, report, errors)
 }
 
+fn ret_or_never(args: &[Arc<CalcitTypeAnnotation>], ret: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  if args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
+    Arc::new(CalcitTypeAnnotation::Never)
+  } else {
+    ret
+  }
+}
+
+pub(super) fn qualify_and_subst(
+  env: &CoreLintEnv<'_>,
+  owner_ns: &str,
+  raw_ty: &Arc<CalcitTypeAnnotation>,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> Arc<CalcitTypeAnnotation> {
+  let qualified = env.qualify_type_refs_in_ns(raw_ty, owner_ns);
+  if bindings.is_empty() {
+    qualified
+  } else {
+    qualified.substitute_type_vars(bindings)
+  }
+}
+
+pub(super) fn check_recorded_index(
+  ctx: &FnVerifyCtx<'_, '_>,
+  kind: CoreLintErrorKind,
+  subject: &str,
+  expected: usize,
+  actual: Option<usize>,
+  errors: &mut Vec<CoreLintError>,
+) {
+  if let Some(actual_idx) = actual
+    && actual_idx != expected
+  {
+    ctx.err(
+      errors,
+      kind,
+      format!("{subject} has index {expected}, but IR recorded {actual_idx}"),
+    );
+  }
+}
+
 pub(super) fn verify_expr(
   ctx: &FnVerifyCtx<'_, '_>,
   expr: &TypedExpr,
@@ -160,15 +226,11 @@ pub(super) fn verify_expr(
   let err_start = errors.len();
   let result = verify_expr_inner(ctx, expr, scope, report, errors);
   let direct_loc = expr.location.as_deref().filter(|loc| !loc.coord.is_empty());
-  if let Some(loc) = direct_loc {
-    for err in &mut errors[err_start..] {
-      if err.location.is_none() {
+  for err in &mut errors[err_start..] {
+    if err.location.is_none() {
+      if let Some(loc) = direct_loc {
         err.location = Some(loc.clone());
-      }
-    }
-  } else {
-    for err in &mut errors[err_start..] {
-      if err.location.is_none() {
+      } else {
         err.location_inherited = true;
       }
     }
@@ -472,11 +534,7 @@ pub(super) fn verify_expr_inner(
         &label,
         errors,
       )?;
-      let ret_ty = if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
-        Arc::new(CalcitTypeAnnotation::Never)
-      } else {
-        ret_ty
-      };
+      let ret_ty = ret_or_never(&resolved_args, ret_ty);
       check_node_annotation(ctx, &label, &expr.ty, &ret_ty, true, errors);
       Some(ret_ty)
     }
@@ -497,30 +555,26 @@ pub(super) fn verify_expr_inner(
           || (ctx.js_target_mode && matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject))
           || is_narrowed_open_fn_callee)
       {
-        if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
-          return Some(Arc::new(CalcitTypeAnnotation::Never));
-        }
-        // An open or host-module callee at an authorized decode boundary yields an open result.
-        return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
+        return Some(ret_or_never(&resolved_args, Arc::new(CalcitTypeAnnotation::Dynamic)));
       }
 
       let Some(fn_sig) = env.resolve_to_fn(&callee_ty, ns) else {
-        let is_js_host_callee = matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject)
+        let is_js_host = matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject)
           || env
             .resolve_struct(unfolded_callee.as_ref(), ns)
             .is_some_and(|(s, _)| s.definition_ref.as_deref() == Some("calcit.core/JsCallable"));
-        let msg = if is_js_host_callee {
-          format!(
-            "dynamic call target must have a closed `Fn` type, got `{}` (narrow JS host functions with `js-cast` / `try-js-cast` to a closed `Fn` signature inside a `:features :js-ffi` adapter, or declare a `defexternal` host trait / `:ffi :js` binding)",
-            callee_ty.to_brief_string()
-          )
+        let hint = if is_js_host {
+          " (narrow JS host functions with `js-cast` / `try-js-cast` to a closed `Fn` signature inside a `:features :js-ffi` adapter, or declare a `defexternal` host trait / `:ffi :js` binding)"
         } else {
-          format!(
-            "dynamic call target must have a closed `Fn` type, got `{}`",
-            callee_ty.to_brief_string()
-          )
+          ""
         };
-        ctx.type_err(errors, msg);
+        ctx.type_err(
+          errors,
+          format!(
+            "dynamic call target must have a closed `Fn` type, got `{}`{hint}",
+            callee_ty.to_brief_string()
+          ),
+        );
         return None;
       };
 
@@ -534,11 +588,7 @@ pub(super) fn verify_expr_inner(
         "higher-order function call",
         errors,
       )?;
-      let ret_ty = if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
-        Arc::new(CalcitTypeAnnotation::Never)
-      } else {
-        ret_ty
-      };
+      let ret_ty = ret_or_never(&resolved_args, ret_ty);
       check_node_annotation(ctx, "higher-order function call", &expr.ty, &ret_ty, true, errors);
       Some(ret_ty)
     }
@@ -566,18 +616,16 @@ pub(super) fn verify_expr_inner(
         .clone()
         .or_else(|| trait_ref_ty.as_ref().and_then(|t| env.resolve_trait(t, ns)))
       else {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!("`&trait-call` for `:{method}` could not resolve target trait definition"),
         );
         return None;
       };
 
       if !env.type_implements_trait(&recv_ty, &target_trait, ns, &ctx.type_var_bounds) {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!(
             "receiver of type `{}` does not implement trait `{}` in `&trait-call :{method}`",
             recv_ty.to_brief_string(),
@@ -587,17 +635,15 @@ pub(super) fn verify_expr_inner(
       }
 
       let Some(method_ty) = lookup_trait_method_type(&target_trait, method.ref_str()) else {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!("method `:{method}` does not exist on trait `{}`", target_trait.name),
         );
         return None;
       };
       let Some(method_sig) = env.resolve_to_fn(&method_ty, ns) else {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!(
             "trait `{}` member `:{method}` does not have a callable `Fn` signature",
             target_trait.name
@@ -627,9 +673,8 @@ pub(super) fn verify_expr_inner(
         .map(|(tag, val)| (tag, verify_expr(ctx, val, scope, report, errors)))
         .collect();
       let Some(def) = struct_def.as_ref() else {
-        ctx.err(
+        ctx.struct_err(
           errors,
-          CoreLintErrorKind::InvalidStructOp,
           "anonymous struct construction without nominal `struct_def` is forbidden in Typed Core",
         );
         return None;
@@ -641,19 +686,14 @@ pub(super) fn verify_expr_inner(
 
       for (field_tag, maybe_val_ty) in &field_tys {
         if !seen_fields.insert((*field_tag).clone()) {
-          ctx.err(
+          ctx.struct_err(
             errors,
-            CoreLintErrorKind::InvalidStructOp,
             format!("duplicate field `{field_tag}` in `{}` struct construction", def.name),
           );
           continue;
         }
         let Some(field_idx) = def.index_of(field_tag.ref_str()) else {
-          ctx.err(
-            errors,
-            CoreLintErrorKind::InvalidStructOp,
-            format!("unknown field `{field_tag}` in struct `{}`", def.name),
-          );
+          ctx.struct_err(errors, format!("unknown field `{field_tag}` in struct `{}`", def.name));
           continue;
         };
         if let (Some(expected_tmpl), Some(val_ty)) = (def.field_types.get(field_idx), maybe_val_ty) {
@@ -664,9 +704,8 @@ pub(super) fn verify_expr_inner(
 
       for (idx, required_field) in def.fields.iter().enumerate() {
         if !seen_fields.contains(required_field) && def.field_default(idx).is_none() {
-          ctx.err(
+          ctx.struct_err(
             errors,
-            CoreLintErrorKind::InvalidStructOp,
             format!("missing required field `{required_field}` in struct `{}`", def.name),
           );
         }
@@ -687,13 +726,13 @@ pub(super) fn verify_expr_inner(
         if let (Some(field_idx), Some(val_ty)) = (def.index_of(field_tag.ref_str()), maybe_val_ty)
           && let Some(expected_tmpl) = def.field_types.get(field_idx)
         {
-          let qual_tmpl = env.qualify_type_refs_in_ns(expected_tmpl, struct_owner_ns);
-          let expected_ty = qual_tmpl.substitute_type_vars(&generic_bindings);
+          let expected_ty = env
+            .qualify_type_refs_in_ns(expected_tmpl, struct_owner_ns)
+            .substitute_type_vars(&generic_bindings);
           let open_js_field = ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
           if !open_js_field && !env.is_subtype(val_ty, &expected_ty, ns) {
-            ctx.err(
+            ctx.struct_err(
               errors,
-              CoreLintErrorKind::InvalidStructOp,
               format!(
                 "struct `{}` field `{field_tag}` expects `{}`, got `{}`",
                 def.name,
@@ -710,17 +749,10 @@ pub(super) fn verify_expr_inner(
       let synth = if def.generics.is_empty() {
         Arc::new(CalcitTypeAnnotation::struct_type(def.clone()))
       } else {
-        let applied: Vec<Arc<CalcitTypeAnnotation>> = def
-          .generics
-          .iter()
-          .map(|g| {
-            generic_bindings
-              .get(g)
-              .cloned()
-              .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never))
-          })
-          .collect();
-        Arc::new(CalcitTypeAnnotation::Struct(def.clone(), Arc::new(applied)))
+        Arc::new(CalcitTypeAnnotation::Struct(
+          def.clone(),
+          Arc::new(instantiate_nominal_generics(&def.generics, &generic_bindings)),
+        ))
       };
       check_node_annotation(ctx, &format!("struct `{}` construct", def.name), &expr.ty, &synth, true, errors);
       Some(synth)
@@ -733,9 +765,8 @@ pub(super) fn verify_expr_inner(
     } => {
       let target_ty = verify_expr(ctx, target, scope, report, errors)?;
       let Some((struct_def, type_args)) = env.resolve_struct(&target_ty, ns) else {
-        ctx.err(
+        ctx.struct_err(
           errors,
-          CoreLintErrorKind::InvalidStructOp,
           format!(
             "struct field access `{field}` requires a nominal struct target, got `{}`",
             target_ty.to_brief_string()
@@ -744,34 +775,25 @@ pub(super) fn verify_expr_inner(
         return None;
       };
       let Some(expected_idx) = struct_def.index_of(field.ref_str()) else {
-        ctx.err(
-          errors,
-          CoreLintErrorKind::InvalidStructOp,
-          format!("field `{field}` does not exist on struct `{}`", struct_def.name),
-        );
+        ctx.struct_err(errors, format!("field `{field}` does not exist on struct `{}`", struct_def.name));
         return None;
       };
-      if let Some(actual_idx) = field_index
-        && *actual_idx != expected_idx
-      {
-        ctx.err(
-          errors,
-          CoreLintErrorKind::InvalidStructOp,
-          format!(
-            "struct `{}` field `{field}` has index {expected_idx}, but IR recorded index {actual_idx}",
-            struct_def.name
-          ),
-        );
-      }
+      check_recorded_index(
+        ctx,
+        CoreLintErrorKind::InvalidStructOp,
+        &format!("struct `{}` field `{field}`", struct_def.name),
+        expected_idx,
+        *field_index,
+        errors,
+      );
 
-      let struct_owner_ns = def_owner_ns(struct_def.definition_ref.as_deref());
-      let raw_field_ty = env.qualify_type_refs_in_ns(struct_def.field_types.get(expected_idx)?, struct_owner_ns);
-      let synth = if struct_def.generics.is_empty() || type_args.is_empty() {
-        raw_field_ty
-      } else {
-        let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
-        raw_field_ty.substitute_type_vars(&bindings)
-      };
+      let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
+      let synth = qualify_and_subst(
+        env,
+        def_owner_ns(struct_def.definition_ref.as_deref()),
+        struct_def.field_types.get(expected_idx)?,
+        &bindings,
+      );
       check_node_annotation(
         ctx,
         &format!("struct field `{}.{field}`", struct_def.name),
@@ -785,17 +807,15 @@ pub(super) fn verify_expr_inner(
 
     TypedExprKind::StructFieldUpdate { target, updates } => {
       let target_ty = verify_expr(ctx, target, scope, report, errors)?;
-      let unfolded_target = env.unfold_type_alias(&target_ty, ns);
-      if ctx.allow_decode_dyn && is_any_struct_type(&unfolded_target) {
+      if ctx.allow_decode_dyn && env.unfold_type_alias(&target_ty, ns).is_any_struct_family() {
         for upd in updates {
           let _ = verify_expr(ctx, &upd.value, scope, report, errors);
         }
         return Some(target_ty);
       }
       let Some((struct_def, type_args)) = env.resolve_struct(&target_ty, ns) else {
-        ctx.err(
+        ctx.struct_err(
           errors,
-          CoreLintErrorKind::InvalidStructOp,
           format!(
             "struct field update requires a nominal struct target, got `{}`",
             target_ty.to_brief_string()
@@ -810,37 +830,26 @@ pub(super) fn verify_expr_inner(
       for upd in updates {
         let val_ty = verify_expr(ctx, &upd.value, scope, report, errors);
         let Some(expected_idx) = struct_def.index_of(upd.field.ref_str()) else {
-          ctx.err(
+          ctx.struct_err(
             errors,
-            CoreLintErrorKind::InvalidStructOp,
             format!("updated field `{}` does not exist on struct `{}`", upd.field, struct_def.name),
           );
           continue;
         };
-        if let Some(actual_idx) = upd.field_index
-          && actual_idx != expected_idx
-        {
-          ctx.err(
-            errors,
-            CoreLintErrorKind::InvalidStructOp,
-            format!(
-              "struct `{}` field `{}` has index {expected_idx}, but update recorded index {actual_idx}",
-              struct_def.name, upd.field
-            ),
-          );
-        }
+        check_recorded_index(
+          ctx,
+          CoreLintErrorKind::InvalidStructOp,
+          &format!("struct `{}` field `{}`", struct_def.name, upd.field),
+          expected_idx,
+          upd.field_index,
+          errors,
+        );
         if let (Some(raw_field_ty), Some(actual_val_ty)) = (struct_def.field_types.get(expected_idx), val_ty) {
-          let qual_field_ty = env.qualify_type_refs_in_ns(raw_field_ty, struct_owner_ns);
-          let expected_ty = if bindings.is_empty() {
-            qual_field_ty
-          } else {
-            qual_field_ty.substitute_type_vars(&bindings)
-          };
+          let expected_ty = qualify_and_subst(env, struct_owner_ns, raw_field_ty, &bindings);
           let open_js_field = ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
           if !open_js_field && !env.is_subtype(&actual_val_ty, &expected_ty, ns) {
-            ctx.err(
+            ctx.struct_err(
               errors,
-              CoreLintErrorKind::InvalidStructOp,
               format!(
                 "struct `{}` field `{}` update expects `{}`, got `{}`",
                 struct_def.name,
@@ -874,9 +883,8 @@ pub(super) fn verify_expr_inner(
         payloads.iter().map(|p| verify_expr(ctx, p, scope, report, errors)).collect();
 
       let Some(def) = enum_def.as_ref() else {
-        ctx.err(
+        ctx.enum_err(
           errors,
-          CoreLintErrorKind::InvalidEnumOp,
           format!("anonymous enum construction `:{variant}` without nominal `enum_def` is forbidden in Typed Core"),
         );
         return None;
@@ -884,7 +892,7 @@ pub(super) fn verify_expr_inner(
 
       // `::` tuples build `calcit.core/AnonymousEnum` values whose variants and payload counts
       // are open; only require every payload to synthesize a closed static type.
-      if is_anonymous_enum_def(def) {
+      if CalcitTypeAnnotation::is_anonymous_enum_def(def) {
         let resolved_payloads: Vec<Arc<CalcitTypeAnnotation>> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
         for (idx, payload_ty) in resolved_payloads.iter().enumerate() {
           if !ctx.allow_decode_dyn && contains_dynamic_type(payload_ty) {
@@ -897,7 +905,9 @@ pub(super) fn verify_expr_inner(
             );
           }
         }
-        let annotated_is_adhoc = env.resolve_enum(&expr.ty, ns).is_some_and(|(e, _)| is_anonymous_enum_def(&e));
+        let annotated_is_adhoc = env
+          .resolve_enum(&expr.ty, ns)
+          .is_some_and(|(e, _)| CalcitTypeAnnotation::is_anonymous_enum_def(&e));
         return Some(if annotated_is_adhoc && !contains_dynamic_type(&expr.ty) {
           expr.ty.clone()
         } else {
@@ -906,31 +916,22 @@ pub(super) fn verify_expr_inner(
       }
 
       let Some(expected_idx) = def.variants().iter().position(|v| v.tag == *variant) else {
-        ctx.err(
-          errors,
-          CoreLintErrorKind::InvalidEnumOp,
-          format!("variant `:{variant}` does not exist on enum `{}`", def.name()),
-        );
+        ctx.enum_err(errors, format!("variant `:{variant}` does not exist on enum `{}`", def.name()));
         return None;
       };
-      if let Some(actual_idx) = variant_index
-        && *actual_idx != expected_idx
-      {
-        ctx.err(
-          errors,
-          CoreLintErrorKind::InvalidEnumOp,
-          format!(
-            "enum `{}` variant `:{variant}` has index {expected_idx}, but IR recorded {actual_idx}",
-            def.name()
-          ),
-        );
-      }
+      check_recorded_index(
+        ctx,
+        CoreLintErrorKind::InvalidEnumOp,
+        &format!("enum `{}` variant `:{variant}`", def.name()),
+        expected_idx,
+        *variant_index,
+        errors,
+      );
 
       let var_def = &def.variants()[expected_idx];
       if payloads.len() != var_def.arity() {
-        ctx.err(
+        ctx.enum_err(
           errors,
-          CoreLintErrorKind::InvalidEnumOp,
           format!(
             "enum `{}` variant `:{variant}` expects {} payload(s), got {}",
             def.name(),
@@ -952,12 +953,12 @@ pub(super) fn verify_expr_inner(
       }
 
       for (idx, (expected_tmpl, actual_payload)) in var_def.payload_types().iter().zip(resolved_payloads.iter()).enumerate() {
-        let qual_tmpl = env.qualify_type_refs_in_ns(expected_tmpl, &enum_owner_ns);
-        let expected_ty = qual_tmpl.substitute_type_vars(&generic_bindings);
+        let expected_ty = env
+          .qualify_type_refs_in_ns(expected_tmpl, &enum_owner_ns)
+          .substitute_type_vars(&generic_bindings);
         if !env.is_subtype(actual_payload, &expected_ty, ns) {
-          ctx.err(
+          ctx.enum_err(
             errors,
-            CoreLintErrorKind::InvalidEnumOp,
             format!(
               "enum `{}` variant `:{variant}` payload #{idx} expects `{}`, got `{}`",
               def.name(),
@@ -979,17 +980,10 @@ pub(super) fn verify_expr_inner(
       let synth = if def.generics().is_empty() {
         Arc::new(CalcitTypeAnnotation::enum_type(def.clone()))
       } else {
-        let applied: Vec<Arc<CalcitTypeAnnotation>> = def
-          .generics()
-          .iter()
-          .map(|g| {
-            generic_bindings
-              .get(g)
-              .cloned()
-              .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never))
-          })
-          .collect();
-        Arc::new(CalcitTypeAnnotation::Enum(def.clone(), Arc::new(applied)))
+        Arc::new(CalcitTypeAnnotation::Enum(
+          def.clone(),
+          Arc::new(instantiate_nominal_generics(def.generics(), &generic_bindings)),
+        ))
       };
       check_node_annotation(
         ctx,
@@ -1008,27 +1002,7 @@ pub(super) fn verify_expr_inner(
     }
 
     TypedExprKind::ListLiteral { elem_ty, elements } => {
-      if !ctx.allow_decode_dyn && contains_dynamic_type(elem_ty) {
-        ctx.dyn_err(
-          errors,
-          format!("list literal `elem_ty` `{}` contains `Dynamic`", elem_ty.to_brief_string()),
-        );
-      }
-      let mut resolved_elems = Vec::with_capacity(elements.len());
-      for (idx, el) in elements.iter().enumerate() {
-        if let Some(el_ty) = verify_expr(ctx, el, scope, report, errors) {
-          if !contains_dynamic_type(elem_ty) {
-            ctx.check_subtype(errors, &el_ty, elem_ty, || {
-              format!(
-                "list literal element #{idx} synthesizes `{}`, expected `{}`",
-                el_ty.to_brief_string(),
-                elem_ty.to_brief_string()
-              )
-            });
-          }
-          resolved_elems.push(el_ty);
-        }
-      }
+      let resolved_elems = verify_collection_elements(ctx, "list", elem_ty, elements, scope, report, errors);
       // `assert-type ([] :id 1) (Tuple Tag Number)` lowers as a `ListLiteral` whose `expr.ty` (or unfolded alias) is `Tuple`.
       let unfolded_expr_ty = env.unfold_type_alias(&expr.ty, ns);
       if let CalcitTypeAnnotation::Tuple(tuple_slots) = unfolded_expr_ty.as_ref()
@@ -1078,25 +1052,7 @@ pub(super) fn verify_expr_inner(
     }
 
     TypedExprKind::SetLiteral { elem_ty, elements } => {
-      if !ctx.allow_decode_dyn && contains_dynamic_type(elem_ty) {
-        ctx.dyn_err(
-          errors,
-          format!("set literal `elem_ty` `{}` contains `Dynamic`", elem_ty.to_brief_string()),
-        );
-      }
-      for (idx, el) in elements.iter().enumerate() {
-        if let Some(el_ty) = verify_expr(ctx, el, scope, report, errors)
-          && !contains_dynamic_type(elem_ty)
-        {
-          ctx.check_subtype(errors, &el_ty, elem_ty, || {
-            format!(
-              "set literal element #{idx} synthesizes `{}`, expected `{}`",
-              el_ty.to_brief_string(),
-              elem_ty.to_brief_string()
-            )
-          });
-        }
-      }
+      let _ = verify_collection_elements(ctx, "set", elem_ty, elements, scope, report, errors);
       let synth = Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone()));
       check_node_annotation(ctx, "set literal", &expr.ty, &synth, true, errors);
       Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
@@ -1114,27 +1070,18 @@ pub(super) fn verify_expr_inner(
         );
       }
       for (idx, (k, v)) in entries.iter().enumerate() {
-        if let Some(k_ty) = verify_expr(ctx, k, scope, report, errors)
-          && !contains_dynamic_type(key_ty)
-        {
-          ctx.check_subtype(errors, &k_ty, key_ty, || {
-            format!(
-              "map literal entry #{idx} key synthesizes `{}`, expected `{}`",
-              k_ty.to_brief_string(),
-              key_ty.to_brief_string()
-            )
-          });
-        }
-        if let Some(v_ty) = verify_expr(ctx, v, scope, report, errors)
-          && !contains_dynamic_type(val_ty)
-        {
-          ctx.check_subtype(errors, &v_ty, val_ty, || {
-            format!(
-              "map literal entry #{idx} value synthesizes `{}`, expected `{}`",
-              v_ty.to_brief_string(),
-              val_ty.to_brief_string()
-            )
-          });
+        for (expr_item, expected, role) in [(k, key_ty, "key"), (v, val_ty, "value")] {
+          if let Some(actual) = verify_expr(ctx, expr_item, scope, report, errors)
+            && !contains_dynamic_type(expected)
+          {
+            ctx.check_subtype(errors, &actual, expected, || {
+              format!(
+                "map literal entry #{idx} {role} synthesizes `{}`, expected `{}`",
+                actual.to_brief_string(),
+                expected.to_brief_string()
+              )
+            });
+          }
         }
       }
       let synth = Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()));
@@ -1145,9 +1092,8 @@ pub(super) fn verify_expr_inner(
     TypedExprKind::DynBox { value, trait_def } => {
       let val_ty = verify_expr(ctx, value, scope, report, errors)?;
       if !is_trait_object_safe(trait_def) {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!(
             "`dyn:box` requires an object-safe trait, but `{}` mentions non-receiver `Self` or lacks receiver",
             trait_def.name
@@ -1155,9 +1101,8 @@ pub(super) fn verify_expr_inner(
         );
       }
       if !env.type_implements_trait(&val_ty, trait_def, ns, &ctx.type_var_bounds) {
-        ctx.err(
+        ctx.trait_err(
           errors,
-          CoreLintErrorKind::InvalidTraitOp,
           format!(
             "`dyn:box` value of type `{}` does not implement trait `{}`",
             val_ty.to_brief_string(),
@@ -1183,9 +1128,8 @@ pub(super) fn verify_expr_inner(
       };
       verify_any_type_key_and_hash(ctx, "`any:box`", "operand", effective_val_ty, type_key, *type_hash, errors);
       if !matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Any) {
-        ctx.err(
+        ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!("`any:box` must produce type `Any`, got `{}`", expr.ty.to_brief_string()),
         );
       }
@@ -1206,26 +1150,23 @@ pub(super) fn verify_expr_inner(
       }
       let boxed_ty = verify_expr(ctx, boxed, scope, report, errors)?;
       if !env.is_subtype(&boxed_ty, &CalcitTypeAnnotation::Any, ns) {
-        ctx.err(
+        ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!("`any:downcast` operand must synthesize `Any`, got `{}`", boxed_ty.to_brief_string()),
         );
       }
       verify_any_type_key_and_hash(ctx, "`any:downcast`", "target", target_ty, type_key, *type_hash, errors);
       match extract_core_option_payload(env, &expr.ty, ns) {
-        None => ctx.err(
+        None => ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!(
             "`any:downcast` must return `calcit.core/Option<{}>`, got non-Option type `{}`",
             target_ty.to_brief_string(),
             expr.ty.to_brief_string()
           ),
         ),
-        Some(inner_opt_ty) if !env.types_equivalent(inner_opt_ty, target_ty, ns) => ctx.err(
+        Some(inner_opt_ty) if !env.types_equivalent(inner_opt_ty, target_ty, ns) => ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!(
             "`any:downcast` Option payload `{}` does not match target type `{}`",
             inner_opt_ty.to_brief_string(),
@@ -1260,29 +1201,24 @@ pub(super) fn verify_expr_inner(
       );
       let mut synth = fn_type_from_typed_fn(func);
       if let CalcitTypeAnnotation::Fn(synth_sig) = synth.as_ref() {
-        let mut updated = synth_sig.as_ref().clone();
-        let mut changed = false;
-        if let Some(body_type) = body_type
-          && matches!(body_type.as_ref(), CalcitTypeAnnotation::Never)
-        {
-          updated.return_type = body_type;
-          changed = true;
-        }
-        // A first-class builtin proc lowers to a lambda forwarding every parameter to the proc;
-        // it accepts the proc's runtime arity (e.g. `trim` with an optional trailing argument).
-        if let Some(arity) = proc_forwarder_arity(func) {
-          updated.runtime_arity = Some(arity);
-          changed = true;
-        }
-        if let Some(annot_sig) = &expr_fn_sig
-          && !annot_sig.generics.is_empty()
-        {
-          updated.generics = annot_sig.generics.clone();
-          updated.where_bounds = annot_sig.where_bounds.clone();
-          updated.features = annot_sig.features.clone();
-          changed = true;
-        }
-        if changed {
+        let diverge = body_type
+          .as_ref()
+          .is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never));
+        let fwd_arity = proc_forwarder_arity(func);
+        let poly_annot = expr_fn_sig.as_ref().filter(|s| !s.generics.is_empty());
+        if diverge || fwd_arity.is_some() || poly_annot.is_some() {
+          let mut updated = synth_sig.as_ref().clone();
+          if diverge {
+            updated.return_type = Arc::new(CalcitTypeAnnotation::Never);
+          }
+          if let Some(arity) = fwd_arity {
+            updated.runtime_arity = Some(arity);
+          }
+          if let Some(annot_sig) = poly_annot {
+            updated.generics = annot_sig.generics.clone();
+            updated.where_bounds = annot_sig.where_bounds.clone();
+            updated.features = annot_sig.features.clone();
+          }
           synth = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)));
         }
       }
@@ -1364,9 +1300,8 @@ fn verify_any_type_key_and_hash(
   errors: &mut Vec<CoreLintError>,
 ) {
   match ctx.env.canonical_type_key(ty, ctx.ns) {
-    Err(err) => ctx.err(
+    Err(err) => ctx.any_err(
       errors,
-      CoreLintErrorKind::InvalidAnyOp,
       format!(
         "{op_name} {role} type `{}` is not closed/monomorphic: {}",
         ty.to_brief_string(),
@@ -1375,21 +1310,15 @@ fn verify_any_type_key_and_hash(
     ),
     Ok(expected_key) => {
       if type_key.is_empty() {
-        ctx.err(
-          errors,
-          CoreLintErrorKind::InvalidAnyOp,
-          format!("{op_name} is missing compile-time canonical `type_key`"),
-        );
+        ctx.any_err(errors, format!("{op_name} is missing compile-time canonical `type_key`"));
       } else if type_key != expected_key {
-        ctx.err(
+        ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!("{op_name} type_key `{type_key}` disagrees with {role} canonical key `{expected_key}`"),
         );
       } else if canonical_type_hash(type_key) != type_hash {
-        ctx.err(
+        ctx.any_err(
           errors,
-          CoreLintErrorKind::InvalidAnyOp,
           format!(
             "{op_name} type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({:#x})",
             canonical_type_hash(type_key)
@@ -1460,17 +1389,13 @@ pub(super) fn check_recur_args(
   errors: &mut Vec<CoreLintError>,
 ) {
   let fixed = target_fn.params.len();
-  let arity_ok = if target_fn.rest_param.is_some() {
-    arg_tys.len() >= fixed
-  } else {
-    arg_tys.len() == fixed
-  };
-  if !arity_ok {
-    let qualifier = if target_fn.rest_param.is_some() { "at least " } else { "" };
-    ctx.arity_err(
-      errors,
-      format!("`recur` expects {qualifier}{fixed} argument(s), got {}", arg_tys.len()),
-    );
+  if !ctx.check_arity(
+    errors,
+    "`recur`",
+    arg_tys.len(),
+    fixed,
+    target_fn.rest_param.is_none().then_some(fixed),
+  ) {
     return;
   }
   for (idx, (maybe_arg, param)) in arg_tys[..fixed].iter().zip(target_fn.params.iter()).enumerate() {
@@ -1490,16 +1415,16 @@ pub(super) fn check_recur_args(
   let Some(rest_param) = &target_fn.rest_param else {
     return;
   };
-  let rest_elem = match rest_param.ty.as_ref() {
-    CalcitTypeAnnotation::List(inner) => inner.as_ref(),
-    other => other,
-  };
   if arg_tys.len() == fixed + 1
     && let Some(single_rest) = &arg_tys[fixed]
     && ctx.env.is_subtype(single_rest, &rest_param.ty, ctx.ns)
   {
     return;
   }
+  let rest_elem = match rest_param.ty.as_ref() {
+    CalcitTypeAnnotation::List(inner) => inner.as_ref(),
+    other => other,
+  };
   for (offset, maybe_extra) in arg_tys[fixed..].iter().enumerate() {
     if let Some(extra_ty) = maybe_extra
       && !contains_dynamic_type(rest_elem)

@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::calcit::{
-  CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitImpl, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
-  FnOpenReason,
+  CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, FnOpenReason,
 };
 
+use super::CoreLintError;
 use super::calls::{CallLintArgs, verify_direct_call};
 use super::defs::FnVerifyCtx;
 use super::generics::{
@@ -15,10 +15,8 @@ use super::generics::{
 };
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::{
-  builtin_primitive_traits, canonical_type_var_name, contains_dynamic_type, primitive_methods_symbol, same_enum_identity,
-  same_struct_identity, specialize_trait_method_sig,
+  builtin_primitive_traits, canonical_type_var_name, contains_dynamic_type, primitive_methods_symbol, specialize_trait_method_sig,
 };
-use super::{CoreLintError, CoreLintErrorKind};
 
 fn prepend_receiver(recv_ty: &Arc<CalcitTypeAnnotation>, arg_tys: &[Arc<CalcitTypeAnnotation>]) -> Vec<Arc<CalcitTypeAnnotation>> {
   let mut full_args = Vec::with_capacity(1 + arg_tys.len());
@@ -62,7 +60,10 @@ fn expected_arg_template(fn_sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<
   fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
 }
 
-fn unsolved_generic_names(generics: &[Arc<str>], bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>) -> HashSet<String> {
+pub(super) fn unsolved_generic_names(
+  generics: &[Arc<str>],
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> HashSet<String> {
   generics
     .iter()
     .map(|g| canonical_type_var_name(g).to_owned())
@@ -116,9 +117,7 @@ pub(super) fn verify_method_call(
   if let Some((struct_def, _)) = ctx.env.resolve_struct(&unfolded_recv, ctx.ns)
     && let Some(ret) = try_resolve_nominal_impl_method(
       ctx,
-      &struct_def.impls,
-      Some(&struct_def),
-      None,
+      NominalTarget::Struct(&struct_def),
       recv_ty,
       clean_method,
       arg_tys,
@@ -132,9 +131,7 @@ pub(super) fn verify_method_call(
   if let Some((enum_def, _)) = ctx.env.resolve_enum(&unfolded_recv, ctx.ns) {
     if let Some(ret) = try_resolve_nominal_impl_method(
       ctx,
-      enum_def.impls(),
-      None,
-      Some(&enum_def),
+      NominalTarget::Enum(&enum_def),
       recv_ty,
       clean_method,
       arg_tys,
@@ -145,18 +142,16 @@ pub(super) fn verify_method_call(
       return Some(ret);
     }
     // Built-in `Option` / `Result` convenience methods in `calcit.core` (`&core-option-methods` / `&core-result-methods`).
-    if let Some(def_ref) = enum_def.definition_ref().map(AsRef::as_ref) {
-      let core_enum_methods = match def_ref {
-        "calcit.core/Option" => Some("&core-option-methods"),
-        "calcit.core/Result" => Some("&core-result-methods"),
-        _ => None,
-      };
-      if let Some(methods_sym) = core_enum_methods
-        && let Some(result) =
-          try_verify_core_method_table_call(ctx, methods_sym, recv_ty, clean_method, arg_tys, expected_ret_hint, &label, errors)
-      {
-        return result;
-      }
+    let core_enum_methods = match enum_def.definition_ref().map(AsRef::as_ref) {
+      Some("calcit.core/Option") => Some("&core-option-methods"),
+      Some("calcit.core/Result") => Some("&core-result-methods"),
+      _ => None,
+    };
+    if let Some(methods_sym) = core_enum_methods
+      && let Some(result) =
+        try_verify_core_method_table_call(ctx, methods_sym, recv_ty, clean_method, arg_tys, expected_ret_hint, &label, errors)
+    {
+      return result;
     }
   }
 
@@ -187,9 +182,8 @@ pub(super) fn verify_method_call(
     }
   }
 
-  ctx.err(
+  ctx.trait_err(
     errors,
-    CoreLintErrorKind::InvalidTraitOp,
     format!(
       "unresolved method `.{clean_method}` on receiver of type `{}`",
       recv_ty.to_brief_string()
@@ -198,12 +192,15 @@ pub(super) fn verify_method_call(
   None
 }
 
+enum NominalTarget<'a> {
+  Struct(&'a Arc<CalcitStructDef>),
+  Enum(&'a Arc<CalcitEnumDef>),
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) fn try_resolve_nominal_impl_method(
+fn try_resolve_nominal_impl_method(
   ctx: &FnVerifyCtx<'_, '_>,
-  attached_impls: &[Arc<CalcitImpl>],
-  target_struct: Option<&Arc<CalcitStructDef>>,
-  target_enum: Option<&Arc<CalcitEnumDef>>,
+  target: NominalTarget<'_>,
   recv_ty: &Arc<CalcitTypeAnnotation>,
   clean_method: &str,
   arg_tys: &[Arc<CalcitTypeAnnotation>],
@@ -212,6 +209,10 @@ pub(super) fn try_resolve_nominal_impl_method(
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let full_args = prepend_receiver(recv_ty, arg_tys);
+  let (attached_impls, target_struct, target_enum) = match target {
+    NominalTarget::Struct(s) => (s.impls.as_slice(), Some(s), None),
+    NominalTarget::Enum(e) => (e.impls(), None, Some(e)),
+  };
 
   for imp in attached_impls {
     if let Some(origin) = imp.origin()
@@ -225,28 +226,12 @@ pub(super) fn try_resolve_nominal_impl_method(
 
   for (imp_ns, imp_def) in &ctx.env.impls {
     for (m_tag, m_expr) in &imp_def.methods {
-      if m_tag.ref_str() != clean_method {
-        continue;
-      }
-      if let Some(fn_sig) = ctx.env.resolve_to_fn(&m_expr.ty, imp_ns)
+      if m_tag.ref_str() == clean_method
+        && let Some(fn_sig) = ctx.env.resolve_to_fn(&m_expr.ty, imp_ns)
         && let Some(first_param) = fn_sig.arg_types.first()
+        && ctx.env.impl_method_matches_nominal(imp_ns, first_param, target_struct, target_enum)
       {
-        let matches_recv = if let Some(s) = target_struct {
-          ctx
-            .env
-            .resolve_struct(first_param, imp_ns)
-            .is_some_and(|(rs, _)| same_struct_identity(&rs, s))
-        } else if let Some(e) = target_enum {
-          ctx
-            .env
-            .resolve_enum(first_param, imp_ns)
-            .is_some_and(|(re, _)| same_enum_identity(&re, e))
-        } else {
-          false
-        };
-        if matches_recv {
-          return check_fn_signature_call(ctx, &fn_sig, None, false, &full_args, expected_ret_hint, label, errors);
-        }
+        return check_fn_signature_call(ctx, &fn_sig, None, false, &full_args, expected_ret_hint, label, errors);
       }
     }
   }
@@ -307,39 +292,30 @@ pub(super) fn check_fn_signature_call(
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   // Try overloaded `:cases` first (used by polymorphic stdlib functions like `map` and `filter`).
   if !fn_sig.cases.is_empty() {
-    for case_sig in fn_sig.cases.iter() {
+    let try_sig = |sig: &CalcitFnTypeAnnotation, arity: Option<crate::calcit::ProcArity>| {
       let mut trial_errors = Vec::new();
-      if let Some(matched_ret) = check_single_fn_case(
+      check_single_fn_case(
         ctx,
-        case_sig,
-        None,
+        sig,
+        arity,
         allow_stdlib_open_params,
         arg_tys,
         expected_ret_hint,
         label,
         &mut trial_errors,
-      ) && trial_errors.is_empty()
-        && (!contains_dynamic_type(&matched_ret) || ctx.allow_decode_dyn)
-      {
+      )
+      .filter(|ret| trial_errors.is_empty() && (!contains_dynamic_type(ret) || ctx.allow_decode_dyn))
+    };
+    for case_sig in fn_sig.cases.iter() {
+      if let Some(matched_ret) = try_sig(case_sig, None) {
         return Some(matched_ret);
       }
     }
-    if fn_sig.open_reason.0.is_none() && !contains_dynamic_type(&fn_sig.return_type) {
-      let mut primary_errors = Vec::new();
-      if let Some(matched_ret) = check_single_fn_case(
-        ctx,
-        fn_sig,
-        override_arity,
-        allow_stdlib_open_params,
-        arg_tys,
-        expected_ret_hint,
-        label,
-        &mut primary_errors,
-      ) && primary_errors.is_empty()
-        && (!contains_dynamic_type(&matched_ret) || ctx.allow_decode_dyn)
-      {
-        return Some(matched_ret);
-      }
+    if fn_sig.open_reason.0.is_none()
+      && !contains_dynamic_type(&fn_sig.return_type)
+      && let Some(matched_ret) = try_sig(fn_sig, override_arity)
+    {
+      return Some(matched_ret);
     }
     ctx.type_err(
       errors,
@@ -363,6 +339,133 @@ pub(super) fn check_fn_signature_call(
   )
 }
 
+fn freshen_callee_generics(fn_sig: &CalcitFnTypeAnnotation) -> CalcitFnTypeAnnotation {
+  let mut raw_sig_vars = Vec::new();
+  for t in fn_sig
+    .arg_types
+    .iter()
+    .chain(std::iter::once(&fn_sig.return_type))
+    .chain(fn_sig.rest_type.iter())
+  {
+    t.walk_components(&mut |node| {
+      if let CalcitTypeAnnotation::TypeVar(v) = node {
+        raw_sig_vars.push(v.clone());
+      }
+      true
+    });
+  }
+  let mut fresh_generics: Vec<Arc<str>> = Vec::with_capacity(fn_sig.generics.len());
+  let mut fresh_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (gi, g) in fn_sig.generics.iter().enumerate() {
+    let bare = canonical_type_var_name(g);
+    let fresh_name: Arc<str> = Arc::from(format!("#callee_gen_{gi}_{bare}"));
+    let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
+    fresh_generics.push(fresh_name);
+    insert_type_var_binding(&mut fresh_map, g, fresh_tv.clone());
+    for raw_v in &raw_sig_vars {
+      if canonical_type_var_name(raw_v) == bare {
+        fresh_map.insert(raw_v.clone(), fresh_tv.clone());
+      }
+    }
+  }
+  let fresh_bounds: Vec<CalcitGenericBound> = fn_sig
+    .where_bounds
+    .iter()
+    .map(|wb| {
+      let bare = canonical_type_var_name(&wb.name);
+      let mut cloned = wb.clone();
+      if let Some(fg) = fresh_generics
+        .iter()
+        .find(|fg| fg.strip_prefix("#callee_gen_").and_then(|s| s.split_once('_')).map(|(_, b)| b) == Some(bare))
+      {
+        cloned.name = fg.clone();
+      }
+      cloned
+    })
+    .collect();
+  let mut freshened = substitute_fn_sig_types(fn_sig, &fresh_map, true);
+  freshened.generics = Arc::new(fresh_generics);
+  freshened.where_bounds = Arc::new(fresh_bounds);
+  freshened
+}
+
+fn generalize_returned_fn(
+  ret_ty: Arc<CalcitTypeAnnotation>,
+  fn_sig: &CalcitFnTypeAnnotation,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  phase1_solved: &HashSet<String>,
+) -> Arc<CalcitTypeAnnotation> {
+  if !matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Fn(ret_fn) if ret_fn.generics.is_empty()) {
+    return ret_ty;
+  }
+  let mut free_in_ret = Vec::new();
+  collect_type_vars_ordered(&ret_ty, &mut free_in_ret);
+  let (mut rigid, mut raw_gen) = (HashSet::new(), Vec::new());
+  for v in free_in_ret {
+    let bare = canonical_type_var_name(&v);
+    if bare.starts_with("#cb") || bare.starts_with("#hint_gen_") || (bare.starts_with("#callee_gen_") && !phase1_solved.contains(bare))
+    {
+      raw_gen.push(v);
+    } else {
+      rigid.insert(bare.to_owned());
+    }
+  }
+  if raw_gen.is_empty() {
+    return ret_ty;
+  }
+  let mut alpha_map = HashMap::new();
+  let mut clean_generics = Vec::with_capacity(raw_gen.len());
+  let mut used_names = rigid;
+  let mut generalized_bounds = Vec::new();
+  for (idx, raw_v) in raw_gen.into_iter().enumerate() {
+    let bare = canonical_type_var_name(&raw_v);
+    let preferred = ["#callee_gen_", "#hint_gen_", "#cb"]
+      .iter()
+      .find_map(|p| bare.strip_prefix(p).and_then(|s| s.split_once('_')).map(|(_, orig)| orig))
+      .unwrap_or(bare);
+    let chosen = if !preferred.starts_with('#') && !used_names.contains(preferred) {
+      preferred.to_owned()
+    } else {
+      (idx..)
+        .map(|n| format!("__gen_{n}"))
+        .find(|cand| !used_names.contains(cand))
+        .expect("unbounded range")
+    };
+    used_names.insert(chosen.clone());
+    let chosen_arc: Arc<str> = Arc::from(chosen.as_str());
+    if chosen.as_str() != bare {
+      insert_type_var_binding(&mut alpha_map, &raw_v, Arc::new(CalcitTypeAnnotation::TypeVar(chosen_arc.clone())));
+    }
+    for bound in fn_sig.where_bounds.iter() {
+      let bname = canonical_type_var_name(&bound.name);
+      let matches_var = match bindings.get(bname).map(Arc::as_ref) {
+        Some(CalcitTypeAnnotation::TypeVar(v)) => canonical_type_var_name(v) == bare,
+        Some(_) => false,
+        None => bname == bare,
+      };
+      if matches_var {
+        generalized_bounds.push(CalcitGenericBound {
+          name: chosen_arc.clone(),
+          traits: bound.traits.clone(),
+        });
+      }
+    }
+    clean_generics.push(chosen_arc);
+  }
+  let renamed_ret = if alpha_map.is_empty() {
+    ret_ty
+  } else {
+    ret_ty.substitute_type_vars(&alpha_map)
+  };
+  let CalcitTypeAnnotation::Fn(renamed_fn) = renamed_ret.as_ref() else {
+    return renamed_ret;
+  };
+  let mut poly_ret = renamed_fn.as_ref().clone();
+  poly_ret.generics = Arc::new(clean_generics);
+  Arc::make_mut(&mut poly_ret.where_bounds).extend(generalized_bounds);
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_ret)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_single_fn_case(
   ctx: &FnVerifyCtx<'_, '_>,
@@ -382,54 +485,7 @@ pub(super) fn check_single_fn_case(
   // Freshen callee generics apart from any enclosing rigid type parameters so an outer type
   // parameter captured by a callback (e.g. `make<A>` inside `outer<A>`) cannot collide with the
   // callee's own quantified variable names or be falsely generalized onto a returned `Fn`.
-  let freshened_sig_storage: Option<CalcitFnTypeAnnotation> = if !fn_sig.generics.is_empty() {
-    let mut fresh_generics: Vec<Arc<str>> = Vec::with_capacity(fn_sig.generics.len());
-    let mut fresh_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-    let mut raw_sig_vars = Vec::new();
-    for t in fn_sig
-      .arg_types
-      .iter()
-      .chain(std::iter::once(&fn_sig.return_type))
-      .chain(fn_sig.rest_type.iter())
-    {
-      t.walk_components(&mut |node| {
-        if let CalcitTypeAnnotation::TypeVar(v) = node {
-          raw_sig_vars.push(v.clone());
-        }
-        true
-      });
-    }
-    for (gi, g) in fn_sig.generics.iter().enumerate() {
-      let bare = canonical_type_var_name(g);
-      let fresh_name: Arc<str> = Arc::from(format!("#callee_gen_{gi}_{bare}"));
-      let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
-      fresh_generics.push(fresh_name);
-      insert_type_var_binding(&mut fresh_map, g, fresh_tv.clone());
-      for raw_v in &raw_sig_vars {
-        if canonical_type_var_name(raw_v) == bare {
-          fresh_map.insert(raw_v.clone(), fresh_tv.clone());
-        }
-      }
-    }
-    let mut fresh_bounds: Vec<CalcitGenericBound> = Vec::with_capacity(fn_sig.where_bounds.len());
-    for wb in fn_sig.where_bounds.iter() {
-      let bare = canonical_type_var_name(&wb.name);
-      let mapped_name = fresh_generics
-        .iter()
-        .find(|fg| fg.strip_prefix("#callee_gen_").and_then(|s| s.split_once('_')).map(|(_, b)| b) == Some(bare))
-        .cloned()
-        .unwrap_or_else(|| wb.name.clone());
-      let mut cloned_wb = wb.clone();
-      cloned_wb.name = mapped_name;
-      fresh_bounds.push(cloned_wb);
-    }
-    let mut freshened = substitute_fn_sig_types(fn_sig, &fresh_map, true);
-    freshened.generics = Arc::new(fresh_generics);
-    freshened.where_bounds = Arc::new(fresh_bounds);
-    Some(freshened)
-  } else {
-    None
-  };
+  let freshened_sig_storage = (!fn_sig.generics.is_empty()).then(|| freshen_callee_generics(fn_sig));
   let fn_sig = freshened_sig_storage.as_ref().unwrap_or(fn_sig);
   let generics: &[Arc<str>] = fn_sig.generics.as_slice();
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
@@ -498,6 +554,24 @@ pub(super) fn check_single_fn_case(
     .filter(|bare| bindings.contains_key(bare.as_str()) || bindings.contains_key(format!("'{bare}").as_str()))
     .collect();
 
+  let instantiate_deferred = |idx: usize,
+                              actual_arg: &Arc<CalcitTypeAnnotation>,
+                              expected_tmpl: &Arc<CalcitTypeAnnotation>,
+                              cur_bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+                              with_bounds: bool,
+                              allow_skolems: bool|
+   -> Option<Arc<CalcitTypeAnnotation>> {
+    let unsolved_callee = unsolved_generic_names(generics, cur_bindings);
+    let partial = if with_bounds {
+      expected_tmpl.substitute_type_vars_with_where_bounds(cur_bindings, &fn_sig.where_bounds)
+    } else {
+      expected_tmpl.substitute_type_vars(cur_bindings)
+    };
+    let (poly_sig, expected_sig) = (ctx.env.resolve_to_fn(actual_arg, ctx.ns)?, ctx.env.resolve_to_fn(&partial, ctx.ns)?);
+    instantiate_poly_fn_against(ctx, &poly_sig, &expected_sig, &unsolved_callee, idx, allow_skolems)
+      .map(|inst_sig| Arc::new(CalcitTypeAnnotation::Fn(Arc::new(inst_sig))))
+  };
+
   // Phase 2: instantiate each polymorphic callback against the partially solved parameter type,
   // revisiting deferred callbacks until bindings reach a fixed point regardless of callback order
   // or composition chain length, then validating conflicts only after `effective_ret_hint` settles.
@@ -511,16 +585,9 @@ pub(super) fn check_single_fn_case(
         let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
           break;
         };
-        if !is_deferred_poly_callback(actual_arg, expected_tmpl) {
-          continue;
-        }
-        let unsolved_callee = unsolved_generic_names(generics, &bindings);
-        let partial = expected_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds);
-        if let (Some(poly_sig), Some(expected_sig)) =
-          (ctx.env.resolve_to_fn(actual_arg, ctx.ns), ctx.env.resolve_to_fn(&partial, ctx.ns))
-          && let Some(inst_sig) = instantiate_poly_fn_against(ctx, &poly_sig, &expected_sig, &unsolved_callee, idx, allow_skolems)
+        if is_deferred_poly_callback(actual_arg, expected_tmpl)
+          && let Some(inst_ty) = instantiate_deferred(idx, actual_arg, expected_tmpl, &bindings, true, allow_skolems)
         {
-          let inst_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(inst_sig)));
           let _ = bind_generic_vars(ctx.env, expected_tmpl, &inst_ty, generics, &mut bindings, ctx.ns);
         }
       }
@@ -528,8 +595,7 @@ pub(super) fn check_single_fn_case(
         ret_hint_applied = true;
         let _ = bind_generic_vars(ctx.env, &fn_sig.return_type, &effective_ret_hint, generics, &mut bindings, ctx.ns);
       }
-      let unchanged = bindings.len() == prev_len && prev_snapshot.iter().all(|(k, v)| bindings.get(k) == Some(v));
-      if unchanged {
+      if bindings.len() == prev_len && prev_snapshot.iter().all(|(k, v)| bindings.get(k) == Some(v)) {
         break;
       }
     }
@@ -544,26 +610,18 @@ pub(super) fn check_single_fn_case(
     let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
       break;
     };
-    if !is_deferred_poly_callback(actual_arg, expected_tmpl) {
-      continue;
-    }
-    let unsolved_callee = unsolved_generic_names(generics, &bindings);
-    let partial = expected_tmpl.substitute_type_vars(&bindings);
-    if let (Some(poly_sig), Some(expected_sig)) = (ctx.env.resolve_to_fn(actual_arg, ctx.ns), ctx.env.resolve_to_fn(&partial, ctx.ns))
-      && let Some(inst_sig) = instantiate_poly_fn_against(ctx, &poly_sig, &expected_sig, &unsolved_callee, idx, true)
+    if is_deferred_poly_callback(actual_arg, expected_tmpl)
+      && let Some(inst_ty) = instantiate_deferred(idx, actual_arg, expected_tmpl, &bindings, false, true)
+      && !bind_generic_vars(ctx.env, expected_tmpl, &inst_ty, generics, &mut bindings.clone(), ctx.ns)
     {
-      let inst_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(inst_sig)));
-      let mut check_bindings = bindings.clone();
-      if !bind_generic_vars(ctx.env, expected_tmpl, &inst_ty, generics, &mut check_bindings, ctx.ns) {
-        ctx.type_err(
-          errors,
-          format!(
-            "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
-            actual_arg.to_brief_string(),
-            expected_tmpl.to_brief_string()
-          ),
-        );
-      }
+      ctx.type_err(
+        errors,
+        format!(
+          "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
+          actual_arg.to_brief_string(),
+          expected_tmpl.to_brief_string()
+        ),
+      );
     }
   }
 
@@ -598,101 +656,18 @@ pub(super) fn check_single_fn_case(
 
   check_where_bounds(ctx, &fn_sig.where_bounds, &bindings, label, errors);
 
-  let mut ret_ty = if bindings.is_empty() {
+  let ret_ty = if bindings.is_empty() {
     fn_sig.return_type.clone()
   } else {
     fn_sig
       .return_type
       .substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
   };
-  if !generics.is_empty()
-    && let CalcitTypeAnnotation::Fn(ret_fn) = ret_ty.as_ref()
-    && ret_fn.generics.is_empty()
-  {
-    let mut free_in_ret = Vec::new();
-    collect_type_vars_ordered(&ret_ty, &mut free_in_ret);
-    let mut rigid_in_ret: HashSet<String> = HashSet::new();
-    let mut raw_generalized: Vec<Arc<str>> = Vec::new();
-    for v in &free_in_ret {
-      let bare = canonical_type_var_name(v);
-      let can_generalize = bare.starts_with("#cb")
-        || bare.starts_with("#hint_gen_")
-        || (bare.starts_with("#callee_gen_") && !phase1_solved_generics.contains(bare));
-      if can_generalize {
-        raw_generalized.push(v.clone());
-      } else {
-        rigid_in_ret.insert(bare.to_owned());
-      }
-    }
-    if !raw_generalized.is_empty() {
-      let mut alpha_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-      let mut clean_generics: Vec<Arc<str>> = Vec::with_capacity(raw_generalized.len());
-      let mut used_names: HashSet<String> = rigid_in_ret;
-      let mut generalized_bounds = Vec::new();
-      for (idx, raw_v) in raw_generalized.into_iter().enumerate() {
-        let bare = canonical_type_var_name(&raw_v);
-        let preferred = bare
-          .strip_prefix("#callee_gen_")
-          .and_then(|s| s.split_once('_'))
-          .map(|(_, orig)| orig)
-          .or_else(|| {
-            bare
-              .strip_prefix("#hint_gen_")
-              .and_then(|s| s.split_once('_'))
-              .map(|(_, orig)| orig)
-          })
-          .or_else(|| bare.strip_prefix("#cb").and_then(|s| s.split_once('_')).map(|(_, orig)| orig))
-          .unwrap_or(bare);
-        let chosen = if !preferred.starts_with('#') && !used_names.contains(preferred) {
-          preferred.to_owned()
-        } else {
-          let mut n = idx;
-          loop {
-            let cand = format!("__gen_{n}");
-            if !used_names.contains(&cand) {
-              break cand;
-            }
-            n += 1;
-          }
-        };
-        used_names.insert(chosen.clone());
-        let chosen_arc: Arc<str> = Arc::from(chosen.as_str());
-        if chosen.as_str() != bare {
-          let tv = Arc::new(CalcitTypeAnnotation::TypeVar(chosen_arc.clone()));
-          alpha_map.insert(Arc::from(bare), tv.clone());
-          alpha_map.insert(Arc::from(format!("'{bare}")), tv);
-        }
-        for bound in fn_sig.where_bounds.iter() {
-          let bound_name = canonical_type_var_name(&bound.name);
-          let substituted = bindings.get(bound_name);
-          let bound_on_variable = match substituted.map(Arc::as_ref) {
-            Some(CalcitTypeAnnotation::TypeVar(v)) => canonical_type_var_name(v) == bare,
-            Some(_) => false,
-            None => bound_name == bare,
-          };
-          if bound_on_variable {
-            generalized_bounds.push(CalcitGenericBound {
-              name: chosen_arc.clone(),
-              traits: bound.traits.clone(),
-            });
-          }
-        }
-        clean_generics.push(chosen_arc);
-      }
-      let renamed_ret = if alpha_map.is_empty() {
-        ret_ty.clone()
-      } else {
-        ret_ty.substitute_type_vars(&alpha_map)
-      };
-      if let CalcitTypeAnnotation::Fn(renamed_fn) = renamed_ret.as_ref() {
-        let mut poly_ret = renamed_fn.as_ref().clone();
-        poly_ret.generics = Arc::new(clean_generics);
-        Arc::make_mut(&mut poly_ret.where_bounds).extend(generalized_bounds);
-        ret_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_ret)));
-      }
-    }
-  }
-  Some(ret_ty)
+  Some(if !generics.is_empty() {
+    generalize_returned_fn(ret_ty, fn_sig, &bindings, &phase1_solved_generics)
+  } else {
+    ret_ty
+  })
 }
 
 pub(super) fn collect_type_vars_ordered(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<str>>) {

@@ -13,7 +13,7 @@ use super::generics::{bind_generic_vars, check_where_bounds, extract_non_negativ
 use super::methods::{check_fn_signature_call, join_homogeneous_elements, verify_method_call};
 use super::procs::{check_proc_type_signature_args, verify_proc_call};
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{contains_dynamic_type, fn_type_from_typed_fn, is_any_enum_type, is_any_fn_type, is_any_struct_type};
+use super::subtype::{contains_dynamic_type, fn_type_from_typed_fn};
 use super::{CoreLintError, CoreLintErrorKind};
 
 /// When `func` is exactly `(fn (a b ...) (proc a b ...))` and the proc accepts fewer arguments
@@ -59,17 +59,61 @@ pub(super) fn lookup_global_value_type(env: &CoreLintEnv<'_>, ns: &str, def_name
   Some(found)
 }
 
+fn def_fn_type(env: &CoreLintEnv<'_>, def: &crate::typed_ir::TypedDef, ns: &str, f: &TypedFn) -> Arc<CalcitTypeAnnotation> {
+  if env.resolve_to_fn(&def.schema, ns).is_some() {
+    def.schema.clone()
+  } else {
+    fn_type_from_typed_fn(f)
+  }
+}
+
+fn has_never(tys: &[Arc<CalcitTypeAnnotation>]) -> bool {
+  tys.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never))
+}
+
+fn spread_list_args(fixed: &[Arc<CalcitTypeAnnotation>], spread_elem: &Arc<CalcitTypeAnnotation>) -> Vec<Arc<CalcitTypeAnnotation>> {
+  let mut out = fixed.to_vec();
+  if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+    out.push(spread_elem.clone());
+  }
+  out
+}
+
+fn concat_spread_args(fixed: &[Arc<CalcitTypeAnnotation>], tail: &[Arc<CalcitTypeAnnotation>]) -> Vec<Arc<CalcitTypeAnnotation>> {
+  let mut out = Vec::with_capacity(fixed.len() + tail.len());
+  out.extend(fixed.iter().cloned());
+  out.extend(tail.iter().cloned());
+  out
+}
+
+fn check_unary_update_slot(
+  ctx: &FnVerifyCtx<'_, '_>,
+  cb_sig: &crate::calcit::CalcitFnTypeAnnotation,
+  slot_ty: &Arc<CalcitTypeAnnotation>,
+  slot_desc: &str,
+  errors: &mut Vec<CoreLintError>,
+) {
+  ctx.check_subtype(errors, slot_ty, &cb_sig.arg_types[0], || {
+    format!(
+      "`update` {slot_desc} (`{}`) is incompatible with callback parameter `{}`",
+      slot_ty.to_brief_string(),
+      cb_sig.arg_types[0].to_brief_string()
+    )
+  });
+  ctx.check_subtype(errors, &cb_sig.return_type, slot_ty, || {
+    format!(
+      "`update` callback return `{}` is incompatible with {slot_desc} (`{}`)",
+      cb_sig.return_type.to_brief_string(),
+      slot_ty.to_brief_string()
+    )
+  });
+}
+
 pub(super) fn lookup_global_value_type_raw(env: &CoreLintEnv<'_>, ns: &str, def_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
   let key = (Arc::from(ns), Arc::from(def_name));
   if let Some(def) = env.defs.get(&key) {
     return Some(match &def.kind {
-      TypedDefKind::Function(f) => {
-        if env.resolve_to_fn(&def.schema, ns).is_some() {
-          def.schema.clone()
-        } else {
-          fn_type_from_typed_fn(f)
-        }
-      }
+      TypedDefKind::Function(f) => def_fn_type(env, def, ns, f),
       TypedDefKind::GlobalRef { value_ty, .. } => Arc::new(CalcitTypeAnnotation::Ref(value_ty.clone(), Default::default())),
       TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
       TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
@@ -184,16 +228,14 @@ fn verify_update_call(
       );
       return None;
     }
-    let key_ty = CalcitTypeAnnotation::project_associated_type_for_trait(
-      recv.clone(),
-      cirru_edn::EdnTag::new("Key"),
-      Some("calcit.core/Updatable"),
-    );
-    let val_ty = CalcitTypeAnnotation::project_associated_type_for_trait(
-      recv.clone(),
-      cirru_edn::EdnTag::new("Value"),
-      Some("calcit.core/Updatable"),
-    );
+    let project = |assoc: &str| {
+      CalcitTypeAnnotation::project_associated_type_for_trait(
+        recv.clone(),
+        cirru_edn::EdnTag::new(assoc),
+        Some("calcit.core/Updatable"),
+      )
+    };
+    let (key_ty, val_ty) = (project("Key"), project("Value"));
     ctx.check_subtype(errors, key_arg, &key_ty, || {
       format!(
         "`update` expects `Updatable::Key` (`{}`), got `{}`",
@@ -202,24 +244,11 @@ fn verify_update_call(
       )
     });
     let cb_sig = verify_unary_update_callback(ctx, cb_arg, errors)?;
-    ctx.check_subtype(errors, &val_ty, &cb_sig.arg_types[0], || {
-      format!(
-        "`update` callback parameter expects `{}`, cannot accept `Updatable::Value` (`{}`)",
-        cb_sig.arg_types[0].to_brief_string(),
-        val_ty.to_brief_string()
-      )
-    });
-    ctx.check_subtype(errors, &cb_sig.return_type, &val_ty, || {
-      format!(
-        "`update` callback returns `{}`, expected `Updatable::Value` (`{}`)",
-        cb_sig.return_type.to_brief_string(),
-        val_ty.to_brief_string()
-      )
-    });
+    check_unary_update_slot(ctx, &cb_sig, &val_ty, "`Updatable::Value`", errors);
     return Some(recv.clone());
   }
 
-  if is_any_struct_type(recv) || ctx.env.resolve_struct(recv, ctx.ns).is_some() {
+  if recv.is_any_struct_family() || ctx.env.resolve_struct(recv, ctx.ns).is_some() {
     ctx.check_subtype(errors, key_arg, &CalcitTypeAnnotation::Tag, || {
       format!("`update` on struct expects `Tag` field key, got `{}`", key_arg.to_brief_string())
     });
@@ -232,33 +261,15 @@ fn verify_update_call(
       && let Some(field_name) = lit_tag
     {
       match struct_def.index_of(field_name) {
-        None => ctx.err(
+        None => ctx.struct_err(
           errors,
-          CoreLintErrorKind::InvalidStructOp,
           format!("`update` field `:{field_name}` does not exist on struct `{}`", struct_def.name),
         ),
         Some(field_idx) => {
           if let Some(raw_field_ty) = struct_def.field_types.get(field_idx) {
             let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
-            let field_ty = if bindings.is_empty() {
-              raw_field_ty.clone()
-            } else {
-              raw_field_ty.substitute_type_vars(&bindings)
-            };
-            ctx.check_subtype(errors, &field_ty, &cb_sig.arg_types[0], || {
-              format!(
-                "`update` struct field `:{field_name}` (`{}`) is incompatible with callback parameter `{}`",
-                field_ty.to_brief_string(),
-                cb_sig.arg_types[0].to_brief_string()
-              )
-            });
-            ctx.check_subtype(errors, &cb_sig.return_type, &field_ty, || {
-              format!(
-                "`update` callback return `{}` is incompatible with struct field `:{field_name}` (`{}`)",
-                cb_sig.return_type.to_brief_string(),
-                field_ty.to_brief_string()
-              )
-            });
+            let field_ty = super::generics::subst_opt(raw_field_ty, &bindings);
+            check_unary_update_slot(ctx, &cb_sig, &field_ty, &format!("struct field `:{field_name}`"), errors);
           }
         }
       }
@@ -266,7 +277,7 @@ fn verify_update_call(
     return Some(recv.clone());
   }
 
-  if is_any_enum_type(recv) || ctx.env.resolve_enum(recv, ctx.ns).is_some() {
+  if recv.is_any_enum_family() || ctx.env.resolve_enum(recv, ctx.ns).is_some() {
     ctx.check_subtype(errors, key_arg, &CalcitTypeAnnotation::Number, || {
       format!("`update` on enum expects `Number` index, got `{}`", key_arg.to_brief_string())
     });
@@ -275,20 +286,7 @@ fn verify_update_call(
     if let Some((enum_def, type_args)) = ctx.env.resolve_enum(recv, ctx.ns)
       && let Some(slot_ty) = resolve_enum_homogeneous_slot_type(ctx, &enum_def, &type_args, lit_idx)
     {
-      ctx.check_subtype(errors, &slot_ty, &cb_sig.arg_types[0], || {
-        format!(
-          "`update` enum slot `{}` is incompatible with callback parameter `{}`",
-          slot_ty.to_brief_string(),
-          cb_sig.arg_types[0].to_brief_string()
-        )
-      });
-      ctx.check_subtype(errors, &cb_sig.return_type, &slot_ty, || {
-        format!(
-          "`update` callback return `{}` is incompatible with enum slot `{}`",
-          cb_sig.return_type.to_brief_string(),
-          slot_ty.to_brief_string()
-        )
-      });
+      check_unary_update_slot(ctx, &cb_sig, &slot_ty, "enum slot", errors);
     }
     return Some(recv.clone());
   }
@@ -461,7 +459,7 @@ pub(super) fn verify_direct_call(
           return None;
         }
         if callee_def == "contains-field?" {
-          if !is_any_struct_type(&arg_tys[0]) && ctx.env.resolve_struct(&arg_tys[0], ctx.ns).is_none() {
+          if !arg_tys[0].is_any_struct_family() && ctx.env.resolve_struct(&arg_tys[0], ctx.ns).is_none() {
             ctx.type_err(
               errors,
               format!("`contains-field?` expects struct receiver, got `{}`", arg_tys[0].to_brief_string()),
@@ -505,13 +503,7 @@ pub(super) fn verify_direct_call(
   let key = (Arc::from(callee_ns), Arc::from(callee_def));
   if let Some(def) = ctx.env.defs.get(&key) {
     let fn_ty = match &def.kind {
-      TypedDefKind::Function(f) => {
-        if ctx.env.resolve_to_fn(&def.schema, callee_ns).is_some() {
-          def.schema.clone()
-        } else {
-          fn_type_from_typed_fn(f)
-        }
-      }
+      TypedDefKind::Function(f) => def_fn_type(ctx.env, def, callee_ns, f),
       TypedDefKind::Const(c) => c.ty.clone(),
       _ => {
         ctx.type_err(
@@ -607,11 +599,7 @@ pub(super) fn verify_try_catch_direct_call(
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if arg_tys.len() != 2 {
-    ctx.arity_err(
-      errors,
-      format!("{label} expects body thunk and handler (2 args), got {}", arg_tys.len()),
-    );
+  if !ctx.check_arity(errors, label, arg_tys.len(), 2, Some(2)) {
     return None;
   }
   if contains_dynamic_type(expected_ret_hint) {
@@ -690,22 +678,14 @@ pub(super) fn verify_call_spread_direct_call(
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if arg_tys.len() < 2 {
-    ctx.arity_err(
-      errors,
-      format!("{label} expects callee and spread list (at least 2 args), got {}", arg_tys.len()),
-    );
+  if !ctx.check_arity(errors, label, arg_tys.len(), 2, None) {
     return None;
   }
-  let callee_ty = &arg_tys[0];
-  let fixed_args = &arg_tys[1..arg_tys.len() - 1];
-  let spread_ty = &arg_tys[arg_tys.len() - 1];
+  let (callee_ty, fixed_args, spread_ty) = (&arg_tys[0], &arg_tys[1..arg_tys.len() - 1], &arg_tys[arg_tys.len() - 1]);
   let unfolded_callee = ctx.env.unfold_type_alias(callee_ty, ctx.ns);
   let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
-  if ctx.allow_decode_dyn && (matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::Dynamic) || is_any_fn_type(&unfolded_callee)) {
-    if fixed_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never))
-      || matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never)
-    {
+  if ctx.allow_decode_dyn && (matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::Dynamic) || unfolded_callee.is_any_fn_family()) {
+    if has_never(fixed_args) || matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) {
       return Some(Arc::new(CalcitTypeAnnotation::Never));
     }
     if matches!(
@@ -731,19 +711,23 @@ pub(super) fn verify_call_spread_direct_call(
     return None;
   };
   match expanded_spread.as_ref() {
-    CalcitTypeAnnotation::Tuple(slots) => {
-      let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
-      all_args.extend(fixed_args.iter().cloned());
-      all_args.extend(slots.iter().cloned());
-      check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors)
-    }
+    CalcitTypeAnnotation::Tuple(slots) => check_fn_signature_call(
+      ctx,
+      &fn_sig,
+      None,
+      false,
+      &concat_spread_args(fixed_args, slots),
+      expected_ret_hint,
+      label,
+      errors,
+    ),
     CalcitTypeAnnotation::List(spread_elem) => {
       if !fn_sig.cases.is_empty() {
-        let can_fit_fixed = fn_sig
+        if !fn_sig
           .cases
           .iter()
-          .any(|c| c.rest_type.is_some() || fixed_args.len() <= c.arg_types.len());
-        if !can_fit_fixed {
+          .any(|c| c.rest_type.is_some() || fixed_args.len() <= c.arg_types.len())
+        {
           ctx.arity_err(
             errors,
             format!(
@@ -754,11 +738,16 @@ pub(super) fn verify_call_spread_direct_call(
           );
           return None;
         }
-        let mut all_args = fixed_args.to_vec();
-        if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
-          all_args.push(spread_elem.clone());
-        }
-        return check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors);
+        return check_fn_signature_call(
+          ctx,
+          &fn_sig,
+          None,
+          false,
+          &spread_list_args(fixed_args, spread_elem),
+          expected_ret_hint,
+          label,
+          errors,
+        );
       }
       if fn_sig.rest_type.is_none() && fixed_args.len() > fn_sig.arg_types.len() {
         ctx.arity_err(
@@ -771,8 +760,8 @@ pub(super) fn verify_call_spread_direct_call(
         );
         return None;
       }
-      let generics: &[Arc<str>] = fn_sig.generics.as_slice();
-      let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+      let generics = fn_sig.generics.as_slice();
+      let mut bindings = HashMap::new();
       for (idx, actual_arg) in fixed_args.iter().enumerate() {
         if let Some(tmpl) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref()) {
           let _ = bind_generic_vars(ctx.env, tmpl, actual_arg, generics, &mut bindings, ctx.ns);
@@ -804,23 +793,20 @@ pub(super) fn verify_call_spread_direct_call(
         }
       }
       if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
-        for (idx, rem_tmpl) in fn_sig.arg_types.iter().enumerate().skip(fixed_args.len()) {
-          let expected_ty = subst(rem_tmpl);
+        for (slot_desc, tmpl) in fn_sig
+          .arg_types
+          .iter()
+          .enumerate()
+          .skip(fixed_args.len())
+          .map(|(i, t)| (format!("parameter #{i}"), t))
+          .chain(fn_sig.rest_type.iter().map(|t| ("rest parameter".to_owned(), t)))
+        {
+          let expected_ty = subst(tmpl);
           ctx.check_subtype(errors, spread_elem, &expected_ty, || {
             format!(
-              "{label} spread element `{}` is incompatible with parameter #{idx} `{}`",
+              "{label} spread element `{}` is incompatible with {slot_desc} `{}`",
               spread_elem.to_brief_string(),
               expected_ty.to_brief_string()
-            )
-          });
-        }
-        if let Some(rest_tmpl) = &fn_sig.rest_type {
-          let expected_rest = subst(rest_tmpl);
-          ctx.check_subtype(errors, spread_elem, &expected_rest, || {
-            format!(
-              "{label} spread element `{}` is incompatible with rest parameter `{}`",
-              spread_elem.to_brief_string(),
-              expected_rest.to_brief_string()
             )
           });
         }
@@ -850,26 +836,17 @@ pub(super) fn verify_spread_intrinsic_direct_call(
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let CallLintArgs { raw_args, arg_tys, scope } = call_args;
-  if arg_tys.len() < 2 {
-    ctx.arity_err(
-      errors,
+  if !ctx.check_arity(errors, label, arg_tys.len(), 2, None)
+    || !ctx.check_subtype(errors, &arg_tys[0], &CalcitTypeAnnotation::String, || {
       format!(
-        "{label} expects target name and spread tail (at least 2 args), got {}",
-        arg_tys.len()
-      ),
-    );
+        "{label} target name must synthesize `String`, got `{}`",
+        arg_tys[0].to_brief_string()
+      )
+    })
+  {
     return None;
   }
-  if !ctx.check_subtype(errors, &arg_tys[0], &CalcitTypeAnnotation::String, || {
-    format!(
-      "{label} target name must synthesize `String`, got `{}`",
-      arg_tys[0].to_brief_string()
-    )
-  }) {
-    return None;
-  }
-  let fixed_args = &arg_tys[1..arg_tys.len() - 1];
-  let spread_ty = &arg_tys[arg_tys.len() - 1];
+  let (fixed_args, spread_ty) = (&arg_tys[1..arg_tys.len() - 1], &arg_tys[arg_tys.len() - 1]);
   let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   if !matches!(
     expanded_spread.as_ref(),
@@ -894,7 +871,6 @@ pub(super) fn verify_spread_intrinsic_direct_call(
     );
     return None;
   }
-
   let literal_target = raw_args.and_then(|a| a.first()).and_then(|e| match &e.kind {
     TypedExprKind::Literal(TypedLiteral::Str(s)) => Some(s.as_ref()),
     _ => None,
@@ -905,40 +881,36 @@ pub(super) fn verify_spread_intrinsic_direct_call(
       ctx.type_err(errors, format!("{label} target must be a string literal method name"));
       return None;
     };
-    if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) {
-      return Some(expanded_spread);
-    }
-    if fixed_args.is_empty() && matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Tuple(slots) if slots.is_empty()) {
-      ctx.arity_err(errors, format!("{label} requires a receiver argument"));
-      return None;
+    if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) || has_never(fixed_args) {
+      return Some(Arc::new(CalcitTypeAnnotation::Never));
     }
     match expanded_spread.as_ref() {
       CalcitTypeAnnotation::Tuple(slots) => {
-        let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
-        all_args.extend(fixed_args.iter().cloned());
-        all_args.extend(slots.iter().cloned());
-        if all_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+        let all_args = concat_spread_args(fixed_args, slots);
+        if has_never(&all_args) {
           return Some(Arc::new(CalcitTypeAnnotation::Never));
         }
-        if let Some((recv, m_args)) = all_args.split_first() {
-          let synth_ret = verify_method_call(ctx, recv, method_name, m_args, expected_ret_hint, errors)?;
-          return check_spread_return_type(ctx, synth_ret, expected_ret_hint, label, true, errors);
-        }
+        let Some((recv, m_args)) = all_args.split_first() else {
+          ctx.arity_err(errors, format!("{label} requires a receiver argument"));
+          return None;
+        };
+        let synth_ret = verify_method_call(ctx, recv, method_name, m_args, expected_ret_hint, errors)?;
+        return check_spread_return_type(ctx, synth_ret, expected_ret_hint, label, true, errors);
       }
       CalcitTypeAnnotation::List(spread_elem) => {
-        if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
-          return Some(Arc::new(CalcitTypeAnnotation::Never));
-        }
         if let Some((recv, prefix_m_args)) = fixed_args.split_first() {
           if contains_dynamic_type(recv) {
             ctx.dyn_err(errors, format!("{label} receiver `{}` contains `Dynamic`", recv.to_brief_string()));
             return None;
           }
-          let mut m_args = prefix_m_args.to_vec();
-          if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
-            m_args.push(spread_elem.clone());
-          }
-          let synth_ret = verify_method_call(ctx, recv, method_name, &m_args, expected_ret_hint, errors)?;
+          let synth_ret = verify_method_call(
+            ctx,
+            recv,
+            method_name,
+            &spread_list_args(prefix_m_args, spread_elem),
+            expected_ret_hint,
+            errors,
+          )?;
           return check_spread_return_type(ctx, synth_ret, expected_ret_hint, label, true, errors);
         } else if matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
           ctx.arity_err(errors, format!("{label} requires a receiver argument"));
@@ -958,15 +930,13 @@ pub(super) fn verify_spread_intrinsic_direct_call(
     ctx.type_err(errors, format!("`&apply-proc` targets unknown proc `{proc_name}`"));
     return None;
   };
-  if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+  if has_never(fixed_args) {
     return Some(Arc::new(CalcitTypeAnnotation::Never));
   }
   match expanded_spread.as_ref() {
     CalcitTypeAnnotation::Tuple(slots) => {
-      let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
-      all_args.extend(fixed_args.iter().cloned());
-      all_args.extend(slots.iter().cloned());
-      if all_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+      let all_args = concat_spread_args(fixed_args, slots);
+      if has_never(&all_args) {
         return Some(Arc::new(CalcitTypeAnnotation::Never));
       }
       if proc == CalcitProc::List
@@ -975,20 +945,20 @@ pub(super) fn verify_spread_intrinsic_direct_call(
           CalcitTypeAnnotation::Tuple(_)
         )
       {
-        let synth_tuple = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(all_args)));
-        return check_spread_return_type(ctx, synth_tuple, expected_ret_hint, label, false, errors);
+        return check_spread_return_type(
+          ctx,
+          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(all_args))),
+          expected_ret_hint,
+          label,
+          false,
+          errors,
+        );
       }
       let unpacked_raw: Option<Vec<TypedExpr>> = raw_args.and_then(|ra| {
         let TypedExprKind::TupleLiteral { elements } = &ra.last()?.kind else {
           return None;
         };
-        if elements.len() != slots.len() || ra.len() < 2 {
-          return None;
-        }
-        let mut out = Vec::with_capacity(ra.len() - 2 + elements.len());
-        out.extend(ra[1..ra.len() - 1].iter().cloned());
-        out.extend(elements.iter().cloned());
-        Some(out)
+        (elements.len() == slots.len() && ra.len() >= 2).then(|| ra[1..ra.len() - 1].iter().chain(elements.iter()).cloned().collect())
       });
       let synth_ret = verify_proc_call(
         ctx,
@@ -1005,8 +975,7 @@ pub(super) fn verify_spread_intrinsic_direct_call(
       return check_spread_return_type(ctx, synth_ret, expected_ret_hint, label, true, errors);
     }
     CalcitTypeAnnotation::List(spread_elem) => {
-      if let Some(arity) = proc.arity()
-        && let Some(max) = arity.max
+      if let Some(max) = proc.arity().and_then(|a| a.max)
         && fixed_args.len() > max
       {
         ctx.arity_err(
@@ -1018,10 +987,7 @@ pub(super) fn verify_spread_intrinsic_direct_call(
         );
         return None;
       }
-      let mut candidate_args = fixed_args.to_vec();
-      if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
-        candidate_args.push(spread_elem.clone());
-      }
+      let candidate_args = spread_list_args(fixed_args, spread_elem);
       if matches!(proc, CalcitProc::List | CalcitProc::Set) {
         let elem = join_homogeneous_elements(ctx, label, &candidate_args, errors)?;
         let coll = Arc::new(if proc == CalcitProc::List {
@@ -1031,15 +997,14 @@ pub(super) fn verify_spread_intrinsic_direct_call(
         });
         return check_spread_return_type(ctx, coll, expected_ret_hint, label, false, errors);
       }
-      let core_key = (Arc::from(CORE_NS), Arc::from(proc.as_ref()));
-      if let Some(core_schema) = CORE_STDLIB_INDEX.schemas.get(&core_key)
+      if let Some(core_schema) = CORE_STDLIB_INDEX.schemas.get(&(Arc::from(CORE_NS), Arc::from(proc.as_ref())))
         && core_schema.resolve_to_fn().is_some()
         && !contains_dynamic_type(core_schema)
       {
-        let mut spread_call_args = Vec::with_capacity(2 + fixed_args.len());
-        spread_call_args.push(core_schema.clone());
-        spread_call_args.extend(fixed_args.iter().cloned());
-        spread_call_args.push(spread_ty.clone());
+        let spread_call_args: Vec<_> = std::iter::once(core_schema.clone())
+          .chain(fixed_args.iter().cloned())
+          .chain(std::iter::once(spread_ty.clone()))
+          .collect();
         let synth_ret = verify_call_spread_direct_call(ctx, &spread_call_args, expected_ret_hint, label, errors)?;
         return check_spread_return_type(ctx, synth_ret, expected_ret_hint, label, true, errors);
       }
@@ -1064,11 +1029,7 @@ pub(super) fn verify_data_shape_direct_call(
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if arg_tys.len() != 2 {
-    ctx.arity_err(
-      errors,
-      format!("{label} expects 2 arguments (input and shape descriptor), got {}", arg_tys.len()),
-    );
+  if !ctx.check_arity(errors, label, arg_tys.len(), 2, Some(2)) {
     return None;
   }
   if matches!(callee_def, "parse-cirru-edn-as" | "try-parse-cirru-edn-as") {

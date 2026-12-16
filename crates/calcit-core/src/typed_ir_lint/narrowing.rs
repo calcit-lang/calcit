@@ -9,9 +9,7 @@ use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedTypeValue};
 
 use super::defs::{FnVerifyCtx, LocalScope};
 use super::env::CoreLintEnv;
-use super::subtype::{
-  contains_dynamic_type, is_any_enum_type, is_any_fn_type, is_any_struct_type, same_enum_identity, same_struct_identity,
-};
+use super::subtype::{contains_dynamic_type, same_enum_identity, same_struct_identity};
 
 pub(super) fn bind_fresh_local(scope: &mut LocalScope, sym: &Arc<str>, idx: u16, ty: Arc<CalcitTypeAnnotation>) {
   scope.remove(&(Arc::from(format!("#narrowed:{sym}")), idx));
@@ -27,34 +25,77 @@ pub(super) fn set_narrowed_local(scope: &mut LocalScope, sym: &Arc<str>, idx: u1
   scope.insert((Arc::from(format!("#narrowed:{sym}")), idx), Arc::new(CalcitTypeAnnotation::Bool));
 }
 
+pub(super) fn unwrap_negated_cond(expr: &TypedExpr) -> Option<&TypedExpr> {
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Not,
+      args,
+    } if args.len() == 1 => Some(&args[0]),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "not" && args.len() == 1 => Some(&args[0]),
+    _ => None,
+  }
+}
+
+pub(super) fn extract_typeof_tag_guard(expr: &TypedExpr) -> Option<(&Arc<str>, u16, &str)> {
+  let TypedExprKind::CallProc {
+    proc: CalcitProc::NativeEquals,
+    args,
+  } = &expr.kind
+  else {
+    return None;
+  };
+  if args.len() != 2 {
+    return None;
+  }
+  let TypedExprKind::CallProc {
+    proc: CalcitProc::TypeOf,
+    args: typeof_args,
+  } = &args[0].kind
+  else {
+    return None;
+  };
+  let Some(TypedExprKind::Local { sym, idx }) = typeof_args.first().map(|e| &e.kind) else {
+    return None;
+  };
+  let TypedExprKind::Literal(TypedLiteral::Tag(t)) = &args[1].kind else {
+    return None;
+  };
+  Some((sym, *idx, t.ref_str()))
+}
+
 /// Extract a canonical single-argument runtime type predicate name and operand from either
 /// a `calcit.core` direct call or a builtin `CalcitProc` call.
 pub(super) fn canonical_type_predicate_call(expr: &TypedExpr) -> Option<(&'static str, &TypedExpr)> {
+  const DIRECT_PREDS: &[&str] = &[
+    "nil?",
+    "some?",
+    "ref?",
+    "buffer?",
+    "cirru-quote?",
+    "list?",
+    "bool?",
+    "number?",
+    "string?",
+    "tag?",
+    "symbol?",
+    "map?",
+    "set?",
+    "fn?",
+  ];
   match &expr.kind {
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
       args,
-    } if callee_ns.as_ref() == CORE_NS && args.len() == 1 => {
-      let canonical = match callee_def.as_ref() {
-        "nil?" => "nil?",
-        "some?" => "some?",
-        "ref?" => "ref?",
-        "buffer?" => "buffer?",
-        "cirru-quote?" => "cirru-quote?",
-        "list?" => "list?",
-        "bool?" => "bool?",
-        "number?" => "number?",
-        "string?" => "string?",
-        "tag?" => "tag?",
-        "symbol?" => "symbol?",
-        "map?" => "map?",
-        "set?" => "set?",
-        "fn?" => "fn?",
-        _ => return None,
-      };
-      Some((canonical, &args[0]))
-    }
+    } if callee_ns.as_ref() == CORE_NS && args.len() == 1 => DIRECT_PREDS
+      .iter()
+      .copied()
+      .find(|&p| p == callee_def.as_ref())
+      .map(|p| (p, &args[0])),
     TypedExprKind::CallProc { proc, args } if args.len() == 1 => {
       let canonical = match proc {
         CalcitProc::NilQuestion => "nil?",
@@ -114,29 +155,20 @@ where
 }
 
 fn narrow_primitive_by_tag(ctx: &FnVerifyCtx<'_, '_>, bound_ty: &CalcitTypeAnnotation, tag: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-  match tag {
-    "tag" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Tag, |m| matches!(m, CalcitTypeAnnotation::Tag)),
-    "string" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::String, |m| {
-      matches!(m, CalcitTypeAnnotation::String)
-    }),
-    "number" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Number, |m| {
-      matches!(m, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-    }),
-    "bool" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Bool, |m| {
-      matches!(m, CalcitTypeAnnotation::Bool)
-    }),
-    "symbol" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Symbol, |m| {
-      matches!(m, CalcitTypeAnnotation::Symbol)
-    }),
-    "nil" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Nil, |m| matches!(m, CalcitTypeAnnotation::Nil)),
-    "buffer" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::Buffer, |m| {
-      matches!(m, CalcitTypeAnnotation::Buffer)
-    }),
-    "cirru-quote" => narrow_primitive_guard(ctx, bound_ty, CalcitTypeAnnotation::CirruQuote, |m| {
-      matches!(m, CalcitTypeAnnotation::CirruQuote)
-    }),
-    _ => None,
-  }
+  let prim = match tag {
+    "tag" => CalcitTypeAnnotation::Tag,
+    "string" => CalcitTypeAnnotation::String,
+    "number" => CalcitTypeAnnotation::Number,
+    "bool" => CalcitTypeAnnotation::Bool,
+    "symbol" => CalcitTypeAnnotation::Symbol,
+    "nil" => CalcitTypeAnnotation::Nil,
+    "buffer" => CalcitTypeAnnotation::Buffer,
+    "cirru-quote" => CalcitTypeAnnotation::CirruQuote,
+    _ => return None,
+  };
+  narrow_primitive_guard(ctx, bound_ty, prim.clone(), |m| {
+    m == &prim || (matches!(prim, CalcitTypeAnnotation::Number) && matches!(m, CalcitTypeAnnotation::Numeric(_)))
+  })
 }
 
 fn unambiguous_union_members(
@@ -190,6 +222,45 @@ fn narrow_to_struct(
   })
 }
 
+fn narrow_to_enum(
+  ctx: &FnVerifyCtx<'_, '_>,
+  bound_ty: &Arc<CalcitTypeAnnotation>,
+  def_ns: &str,
+  def_name: &str,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let (env, ns) = (ctx.env, ctx.ns);
+  let full = format!("{def_ns}/{def_name}");
+  find_union_member_by_kind(env, bound_ty, ns, |m| {
+    env
+      .resolve_enum(m, ns)
+      .is_some_and(|(e, _)| e.definition_ref().map(AsRef::as_ref) == Some(full.as_str()) || e.name().ref_str() == def_name)
+  })
+  .or_else(|| {
+    let e = env.lookup_enum_by_name(&full, ns)?;
+    let candidate = match env.unfold_type_alias(bound_ty, ns).as_ref() {
+      CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
+      _ => bound_ty.clone(),
+    };
+    if let Some((existing_e, existing_args)) = env.resolve_enum(&candidate, ns)
+      && same_enum_identity(&existing_e, &e)
+      && (e.generics().is_empty() || existing_args.len() == e.generics().len())
+    {
+      return Some(candidate);
+    }
+    if e.generics().is_empty() {
+      Some(Arc::new(CalcitTypeAnnotation::enum_type(e)))
+    } else if ctx.allow_decode_dyn {
+      let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+      Some(Arc::new(CalcitTypeAnnotation::Enum(
+        e.clone(),
+        Arc::new(vec![dyn_ty; e.generics().len()]),
+      )))
+    } else {
+      None
+    }
+  })
+}
+
 pub(super) fn find_union_member_by_kind<F>(
   env: &CoreLintEnv<'_>,
   bound_ty: &CalcitTypeAnnotation,
@@ -217,26 +288,18 @@ pub(super) fn apply_union_complement_narrowing(
   then_scope: &LocalScope,
   else_scope: &mut LocalScope,
 ) {
-  let mut narrowed_vars = Vec::new();
-  for (key, idx) in then_scope.keys() {
-    let Some(sym) = key.strip_prefix("#narrowed:") else {
-      continue;
-    };
-    let sym_arc: Arc<str> = Arc::from(sym);
-    if else_scope.contains_key(&(key.clone(), *idx)) {
-      continue;
-    }
-    let Some(bound_ty) = base_scope.get(&(sym_arc.clone(), *idx)) else {
-      continue;
-    };
-    let Some(matched_ty) = then_scope.get(&(sym_arc.clone(), *idx)) else {
-      continue;
-    };
-    if env.types_equivalent(bound_ty, matched_ty, current_ns) {
-      continue;
-    }
-    narrowed_vars.push((sym_arc, *idx, bound_ty.clone(), matched_ty.clone()));
-  }
+  let narrowed_vars: Vec<_> = then_scope
+    .keys()
+    .filter_map(|(key, idx)| {
+      let sym: Arc<str> = Arc::from(key.strip_prefix("#narrowed:")?);
+      if else_scope.contains_key(&(key.clone(), *idx)) {
+        return None;
+      }
+      let bound_ty = base_scope.get(&(sym.clone(), *idx))?;
+      let matched_ty = then_scope.get(&(sym.clone(), *idx))?;
+      (!env.types_equivalent(bound_ty, matched_ty, current_ns)).then(|| (sym, *idx, bound_ty.clone(), matched_ty.clone()))
+    })
+    .collect();
 
   for (sym, idx, bound_ty, matched_ty) in narrowed_vars {
     let Some(unfolded_members) = unambiguous_union_members(env, &bound_ty, current_ns) else {
@@ -248,9 +311,8 @@ pub(super) fn apply_union_complement_narrowing(
       .filter(|((k, i), _)| *i == idx && k.starts_with(&prefix))
       .map(|(_, ty)| ty.clone())
       .collect();
-    let next_index = excluded.len();
-    excluded.push(matched_ty.clone());
-    else_scope.insert((Arc::from(format!("{prefix}{next_index}")), idx), matched_ty);
+    else_scope.insert((Arc::from(format!("{prefix}{}", excluded.len())), idx), matched_ty.clone());
+    excluded.push(matched_ty);
 
     let mut remaining: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
     for (_, m) in unfolded_members {
@@ -279,23 +341,9 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
   let ns = ctx.ns;
 
   // 0. Negated guard (`not P`): swap narrowed `then` and `else` environments.
-  match &cond.kind {
-    TypedExprKind::CallProc {
-      proc: CalcitProc::Not,
-      args,
-    } if args.len() == 1 => {
-      let (inner_then, inner_else) = narrow_scopes_for_if(ctx, &args[0], scope);
-      return (inner_else, inner_then);
-    }
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "not" && args.len() == 1 => {
-      let (inner_then, inner_else) = narrow_scopes_for_if(ctx, &args[0], scope);
-      return (inner_else, inner_then);
-    }
-    _ => {}
+  if let Some(inner) = unwrap_negated_cond(cond) {
+    let (inner_then, inner_else) = narrow_scopes_for_if(ctx, inner, scope);
+    return (inner_else, inner_then);
   }
 
   // 1. Compound union nominal guards lowered by `union_types.rs`:
@@ -350,38 +398,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
       && let Some((def_ns, def_name)) = extract_def_ref_pair(&payloads[0])
       && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
     {
-      let full = format!("{def_ns}/{def_name}");
-      let narrowed = find_union_member_by_kind(env, bound_ty, ns, |m| {
-        env
-          .resolve_enum(m, ns)
-          .is_some_and(|(e, _)| e.definition_ref().map(AsRef::as_ref) == Some(full.as_str()) || e.name().ref_str() == def_name)
-      })
-      .or_else(|| {
-        // Preserve an existing instantiation of the same enum (e.g. `Option<Number>`) before
-        // falling back to `Dynamic` generic arguments on `(:open :decode|:reflect)` boundaries.
-        env.lookup_enum_by_name(&full, ns).and_then(|e| {
-          let candidate_bound = match env.unfold_type_alias(bound_ty, ns).as_ref() {
-            CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
-            _ => bound_ty.clone(),
-          };
-          if let Some((existing_e, existing_args)) = env.resolve_enum(&candidate_bound, ns)
-            && same_enum_identity(&existing_e, &e)
-            && (e.generics().is_empty() || existing_args.len() == e.generics().len())
-          {
-            return Some(candidate_bound);
-          }
-          if e.generics().is_empty() {
-            Some(Arc::new(CalcitTypeAnnotation::enum_type(e)))
-          } else if ctx.allow_decode_dyn {
-            let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
-            let dyn_args = vec![dyn_ty; e.generics().len()];
-            Some(Arc::new(CalcitTypeAnnotation::Enum(e, Arc::new(dyn_args))))
-          } else {
-            None
-          }
-        })
-      });
-      if let Some(target_ty) = narrowed {
+      if let Some(target_ty) = narrow_to_enum(ctx, bound_ty, &def_ns, &def_name) {
         set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
       }
       return (then_scope, else_scope);
@@ -419,28 +436,18 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
   }
 
   // 3. `(&= (type-of v) :tag)` runtime tag guard (external-object union member or primitive tag).
-  if let TypedExprKind::CallProc {
-    proc: CalcitProc::NativeEquals,
-    args,
-  } = &cond.kind
-    && args.len() == 2
-    && let TypedExprKind::CallProc {
-      proc: CalcitProc::TypeOf,
-      args: typeof_args,
-    } = &args[0].kind
-    && let Some(TypedExprKind::Local { sym, idx }) = typeof_args.first().map(|e| &e.kind)
-    && let TypedExprKind::Literal(TypedLiteral::Tag(t)) = &args[1].kind
-    && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
+  if let Some((sym, idx, tag_str)) = extract_typeof_tag_guard(cond)
+    && let Some(bound_ty) = scope.get(&(sym.clone(), idx))
   {
-    let narrowed = if t.ref_str() == "js-object" {
+    let narrowed = if tag_str == "js-object" {
       find_union_member_by_kind(env, bound_ty, ns, |m| {
         matches!(m, CalcitTypeAnnotation::JsObject) || env.resolve_trait(m, ns).is_some()
       })
     } else {
-      narrow_primitive_by_tag(ctx, bound_ty, t.ref_str())
+      narrow_primitive_by_tag(ctx, bound_ty, tag_str)
     };
     if let Some(target_ty) = narrowed {
-      set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
+      set_narrowed_local(&mut then_scope, sym, idx, target_ty);
       return (then_scope, else_scope);
     }
   }
@@ -489,62 +496,39 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
         }
       }
       "list?" | "map?" | "set?" => {
-        let narrowed =
-          match pred_name {
-            "list?" => find_union_member_by_kind(env, bound_ty, ns, |t| {
-              matches!(t, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_))
-            })
-            .or_else(|| match unfolded_bound.as_ref() {
-              CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(
-                Arc::from(format!("#list_elem_{sym}_{idx}")),
-              ))))),
-              CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-                Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic))))
-              }
-              _ => None,
-            }),
-            "map?" => find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Map(_, _))).or_else(|| {
-              match unfolded_bound.as_ref() {
-                CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Map(
-                  Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_key_{sym}_{idx}")))),
-                  Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_val_{sym}_{idx}")))),
-                ))),
-                CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-                  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
-                  Some(Arc::new(CalcitTypeAnnotation::Map(dyn_ty.clone(), dyn_ty)))
-                }
-                _ => None,
-              }
-            }),
-            _ => find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Set(_))).or_else(|| {
-              match unfolded_bound.as_ref() {
-                CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
-                  Arc::from(format!("#set_elem_{sym}_{idx}")),
-                ))))),
-                CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-                  Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Dynamic))))
-                }
-                _ => None,
-              }
-            }),
+        let union_hit = find_union_member_by_kind(env, bound_ty, ns, |t| match pred_name {
+          "list?" => matches!(t, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)),
+          "map?" => matches!(t, CalcitTypeAnnotation::Map(_, _)),
+          _ => matches!(t, CalcitTypeAnnotation::Set(_)),
+        });
+        let narrowed = union_hit.or_else(|| {
+          let mk_slot = |label: &str| match unfolded_bound.as_ref() {
+            CalcitTypeAnnotation::TypeVar(_) => {
+              Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#{label}_{sym}_{idx}")))))
+            }
+            CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => Some(Arc::new(CalcitTypeAnnotation::Dynamic)),
+            _ => None,
           };
+          Some(Arc::new(match pred_name {
+            "list?" => CalcitTypeAnnotation::List(mk_slot("list_elem")?),
+            "map?" => CalcitTypeAnnotation::Map(mk_slot("map_key")?, mk_slot("map_val")?),
+            _ => CalcitTypeAnnotation::Set(mk_slot("set_elem")?),
+          }))
+        });
         if let Some(m) = narrowed {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
         }
       }
       "fn?" => {
-        if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
+        if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || t.is_any_fn_family()) {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
         } else {
-          let from_open_decode_callee = ctx.allow_decode_dyn
-            && (matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic)
-              || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject)));
-          if from_open_decode_callee
-            || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
-            || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
-          {
+          let is_js_obj = ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject);
+          let from_open_decode =
+            ctx.allow_decode_dyn && (matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic) || is_js_obj);
+          if from_open_decode || is_js_obj || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
             set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
-            if from_open_decode_callee {
+            if from_open_decode {
               then_scope.insert(
                 (Arc::from(format!("#narrowed_open_fn:{sym}")), *idx),
                 Arc::new(CalcitTypeAnnotation::Bool),
@@ -554,13 +538,15 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
         }
       }
       "struct?" => {
-        if env.resolve_struct(bound_ty, ns).is_none() && !is_any_struct_type(&unfolded_bound) {
-          let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_struct(t, ns).is_some() || is_any_struct_type(t))
-            .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
+        if env.resolve_struct(bound_ty, ns).is_none() && !unfolded_bound.is_any_struct_family() {
+          let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| {
+            env.resolve_struct(t, ns).is_some() || t.is_any_struct_family()
+          })
+          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
           set_narrowed_local(&mut then_scope, sym, *idx, narrowed);
         }
       }
-      "enum?" if env.resolve_enum(bound_ty, ns).is_none() && !is_any_enum_type(&unfolded_bound) => {
+      "enum?" if env.resolve_enum(bound_ty, ns).is_none() && !unfolded_bound.is_any_enum_family() => {
         let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
           if (ctx.allow_decode_dyn
             && matches!(
