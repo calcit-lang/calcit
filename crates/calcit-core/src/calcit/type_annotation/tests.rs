@@ -4491,3 +4491,154 @@ fn shared_subtyping_option_nullable_and_tuple_trait_helpers_agree() {
   assert!(!opt_num.contains_dynamic());
   assert!(CalcitTypeAnnotation::core_option_type(DYNAMIC_TYPE.clone()).contains_dynamic());
 }
+
+#[test]
+fn join_never_types_unifies_multi_param_generics_symmetrically_and_keeps_soundness() {
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let tag_ty = Arc::new(CalcitTypeAnnotation::Tag);
+  let never = NEVER_TYPE.clone();
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+
+  // 2-param generic Enum (`Result<T, E>`).
+  let mut result_struct = CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok"), EdnTag::new("err")]);
+  result_struct.generics = Arc::new(vec![Arc::from("T"), Arc::from("E")]);
+  let result_enum = Arc::new(
+    CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+      Arc::new(result_struct),
+      vec![
+        Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("T")] as &[Calcit]))),
+        Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("E")] as &[Calcit]))),
+      ],
+    ))
+    .expect("Result enum"),
+  );
+  let res_ok_num = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![num.clone(), never.clone()]),
+  ));
+  let res_err_str = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![never.clone(), str_ty.clone()]),
+  ));
+  let res_num_str = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![num.clone(), str_ty.clone()]),
+  ));
+  let res_ok_str = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![str_ty.clone(), never.clone()]),
+  ));
+  let res_err_num = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![never.clone(), num.clone()]),
+  ));
+
+  // Both orders join to Result<Number, String>.
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&res_err_str, &res_ok_num),
+    Some(res_num_str.clone())
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&res_ok_num, &res_err_str),
+    Some(res_num_str.clone())
+  );
+
+  // CallTypeProof binds T = Result<Number, String> in both orders.
+  for (first, second) in [(&res_err_str, &res_ok_num), (&res_ok_num, &res_err_str)] {
+    let mut proof = CallTypeProof::new(&[Arc::from("T")], &[t_var.clone(), t_var.clone()], &[first.clone(), second.clone()]);
+    proof.prepare_inputs([(first.as_ref(), t_var.as_ref()), (second.as_ref(), t_var.as_ref())]);
+    assert!(proof.prove(first, &t_var).is_proven());
+    assert!(proof.prove(second, &t_var).is_proven());
+    assert_eq!(proof.result(&t_var), Some(res_num_str.clone()));
+    assert_eq!(proof.widened_input_binding("T"), Some(res_num_str.clone()));
+  }
+
+  // Conflicting Ok or Err payloads still fail strictly.
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&res_ok_num, &res_ok_str), None);
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&res_err_num, &res_err_str), None);
+  let mut bad_ok = CallTypeProof::new(
+    &[Arc::from("T")],
+    &[t_var.clone(), t_var.clone()],
+    &[res_ok_num.clone(), res_ok_str.clone()],
+  );
+  bad_ok.prepare_inputs([(res_ok_num.as_ref(), t_var.as_ref()), (res_ok_str.as_ref(), t_var.as_ref())]);
+  assert!(bad_ok.prove(&res_ok_num, &t_var).is_proven());
+  assert!(bad_ok.prove(&res_ok_str, &t_var).is_mismatch());
+
+  // 3-arg call with conflicting 3rd argument rejects the 3rd argument.
+  let mut bad_three = CallTypeProof::new(
+    &[Arc::from("T")],
+    &[t_var.clone(), t_var.clone(), t_var.clone()],
+    &[res_ok_num.clone(), res_err_str.clone(), res_ok_str.clone()],
+  );
+  bad_three.prepare_inputs([
+    (res_ok_num.as_ref(), t_var.as_ref()),
+    (res_err_str.as_ref(), t_var.as_ref()),
+    (res_ok_str.as_ref(), t_var.as_ref()),
+  ]);
+  assert!(bad_three.prove(&res_ok_num, &t_var).is_proven());
+  assert!(bad_three.prove(&res_err_str, &t_var).is_proven());
+  assert!(bad_three.prove(&res_ok_str, &t_var).is_mismatch());
+
+  // Map<Never, Number> + Map<Tag, Never> -> Map<Tag, Number>.
+  let map_never_num = Arc::new(CalcitTypeAnnotation::Map(never.clone(), num.clone()));
+  let map_tag_never = Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), never.clone()));
+  let map_tag_num = Arc::new(CalcitTypeAnnotation::Map(tag_ty, num.clone()));
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&map_never_num, &map_tag_never),
+    Some(map_tag_num.clone())
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&map_tag_never, &map_never_num),
+    Some(map_tag_num)
+  );
+
+  // 2-param generic Struct (`Pair<A, B>`).
+  let mut pair_def = CalcitStructDef::from_fields(EdnTag::new("Pair"), vec![EdnTag::new("left"), EdnTag::new("right")]);
+  pair_def.generics = Arc::new(vec![Arc::from("A"), Arc::from("B")]);
+  let pair_def = Arc::new(pair_def);
+  let pair_never_str = Arc::new(CalcitTypeAnnotation::Struct(
+    pair_def.clone(),
+    Arc::new(vec![never.clone(), str_ty.clone()]),
+  ));
+  let pair_num_never = Arc::new(CalcitTypeAnnotation::Struct(
+    pair_def.clone(),
+    Arc::new(vec![num.clone(), never.clone()]),
+  ));
+  let pair_num_str = Arc::new(CalcitTypeAnnotation::Struct(pair_def, Arc::new(vec![num.clone(), str_ty.clone()])));
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&pair_never_str, &pair_num_never),
+    Some(pair_num_str)
+  );
+
+  // Nested List + Tuple + Nullable.
+  let tuple_a = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::List(never.clone())),
+    num.clone(),
+  ])));
+  let tuple_b = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::List(str_ty.clone())),
+    never.clone(),
+  ])));
+  let tuple_ab = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::List(str_ty)),
+    num.clone(),
+  ])));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&tuple_a, &tuple_b), Some(tuple_ab));
+
+  let nullable_a = Arc::new(CalcitTypeAnnotation::Nullable(res_err_str.clone(), NullableOrigin::Inferred));
+  let nullable_b = Arc::new(CalcitTypeAnnotation::Nullable(res_ok_num.clone(), NullableOrigin::Inferred));
+  let nullable_ab = Arc::new(CalcitTypeAnnotation::Nullable(res_num_str, NullableOrigin::Inferred));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&nullable_a, &nullable_b), Some(nullable_ab));
+
+  // Invariant `Ref<Never>` vs `Ref<Number>` must NOT join.
+  let ref_never = Arc::new(CalcitTypeAnnotation::Ref(never, FnOpenReasonNote::default()));
+  let ref_num = Arc::new(CalcitTypeAnnotation::Ref(num.clone(), FnOpenReasonNote::default()));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&ref_never, &ref_num), None);
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&ref_num, &ref_never), None);
+
+  // Must never widen a concrete slot to `Dynamic`.
+  let res_num_dyn = Arc::new(CalcitTypeAnnotation::Enum(result_enum, Arc::new(vec![num, DYNAMIC_TYPE.clone()])));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&res_err_str, &res_num_dyn), None);
+}

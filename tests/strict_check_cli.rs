@@ -8327,3 +8327,121 @@ fn check_only_unifies_typed_ir_and_core_lint_with_js_and_static_core_targets() {
     "`calcit --check-only --static-core` must also reject the CoreLint error"
   );
 }
+
+#[test]
+fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_conflicts() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  // Positive: Result<Never, String> vs Result<Number, Never> and custom 2-param Either<A, B>
+  // unify symmetrically in both orders under strict check and static-core CoreLint.
+  fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Either $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Either (:generics A B) (:left A) (:right B)
+          :examples $ []
+          :schema nil
+        'pick-second $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick-second (a b) b
+          :examples $ []
+          :schema $ quote $ Fn T T (-> T) (:generics T)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              assert= false $ = (Result :err |bad) (Result :ok 1)
+              assert= false $ = (Result :ok 1) (Result :err |bad)
+              assert= false $ = (Either :left 1) (Either :right |str)
+              assert= false $ = (Either :right |str) (Either :left 1)
+              let
+                  r1 $ pick-second (Result :err |bad) (Result :ok 1)
+                  r2 $ pick-second (Result :ok 1) (Result :err |bad)
+                  e1 $ pick-second (Either :left 1) (Either :right |str)
+                  e2 $ pick-second (Either :right |str) (Either :left 1)
+                assert-type r1 $ Result Number String
+                assert-type r2 $ Result Number String
+                assert-type e1 $ Either Number String
+                assert-type e2 $ Either Number String
+                , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write symmetric never join positive snapshot");
+
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--static-core"]),
+    "complementary multi-param generics must pass strict check and CoreLint",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &[]),
+    "complementary multi-param generics must execute cleanly",
+  );
+
+  // Negative: conflicting concrete slots in Ok, Err, variadic 3rd arg, or custom Either
+  // must still fail strictly with E_FN_ARG_TYPE_MISMATCH.
+  for (label, body) in [
+    ("conflicting-ok", "= (Result :ok 1) (Result :ok |str)"),
+    ("conflicting-err", "= (Result :err 1) (Result :err |str)"),
+    (
+      "conflicting-variadic-third",
+      "= (Result :ok 1) (Result :err |bad) (Result :ok |oops)",
+    ),
+    ("conflicting-custom-either", "= (Either :left 1) (Either :left |str)"),
+  ] {
+    let neg_snapshot = directory.0.join(format!("{label}.cirru"));
+    fs::write(
+      &neg_snapshot,
+      format!(
+        r#"{{}} (:package |demo)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'demo.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'Either $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Either (:generics A B) (:left A) (:right B)
+          :examples $ []
+          :schema nil
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () ({body})
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#
+      ),
+    )
+    .expect("write symmetric never join negative snapshot");
+
+    let output = run_calcit(&neg_snapshot, &["--check-only"]);
+    assert!(
+      !output.status.success(),
+      "{label} must fail strict checking, stdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+      "{}{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+      combined.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "{label} expected E_FN_ARG_TYPE_MISMATCH, got:\n{combined}"
+    );
+  }
+}

@@ -703,7 +703,16 @@ impl CalcitTypeAnnotation {
         }
         Some(bound) => {
           let bound = bound.clone();
-          actual.compatible_with_bindings(bound.as_ref(), bindings)
+          if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
+            && !joined.contains_type_var_named_with_bindings(var, bindings)
+            && bound.is_proven_for(joined.as_ref())
+            && actual.is_proven_for(joined.as_ref())
+          {
+            bindings.insert(var.to_owned(), joined);
+            true
+          } else {
+            actual.compatible_with_bindings(bound.as_ref(), bindings)
+          }
         }
         None if actual.contains_type_var_named_with_bindings(var, bindings) => true,
         None => {
@@ -1172,7 +1181,18 @@ impl CalcitTypeAnnotation {
           bindings.insert(var.clone(), Arc::new(actual.clone()));
           Proven
         }
-        Some(bound) => actual.prove_with_staged_bindings_in_fresh(bound.as_ref(), bindings, bind_never_vars),
+        Some(bound) => {
+          if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
+            && !joined.contains_type_var_named_with_bindings(var, bindings)
+            && bound.is_proven_for(joined.as_ref())
+            && actual.is_proven_for(joined.as_ref())
+          {
+            bindings.insert(var.clone(), joined);
+            Proven
+          } else {
+            actual.prove_with_staged_bindings_in_fresh(bound.as_ref(), bindings, bind_never_vars)
+          }
+        }
         None if actual.contains_type_var_named_with_bindings(var, bindings) => NeedsBoundary(Boundary::RecursiveTypeVariable),
         None => {
           bindings.insert(var.clone(), Arc::new(actual.clone()));
