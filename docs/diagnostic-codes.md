@@ -142,19 +142,19 @@
 | `E_UNSUPPORTED_INDEXED_RECEIVER` | `E_` | `crates/calcit-core/src/runner/preprocess/optional_access.rs` |
 | `E_VALUE_TYPE_ALIAS` | `E_` | `crates/calcit-core/src/runner/preprocess/value_type_aliases.rs` |
 | `E_VAR` | `E_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
-| `I_DISPATCH_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage.rs` |
-| `I_MAP_SHAPE_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `I_DISPATCH_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage/weak_types.rs` |
+| `I_MAP_SHAPE_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage/weak_types.rs` |
 | `I_SCHEMA_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/cli_handlers/fix/schema_synthesis.rs` |
 | `I_SCHEMA_INFERRED` | `I_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
 | `W_PREPROCESS` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs`<br>`crates/calcit-cli/src/verification.rs` |
 | `W_REDUNDANT_HINT_FN` | `W_` | `crates/calcit-cli/src/cli_handlers/fix.rs` |
 | `W_SCHEMA_MISMATCH` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
-| `W_SCHEMA_MISSING` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_SCHEMA_MISSING` | `W_` | `crates/calcit-cli/src/type_coverage/entry_analysis.rs` |
 | `W_TYPE_AT_EXPECTED_MISMATCH` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
 | `W_TYPE_AT_UNRESOLVED` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
-| `W_TYPE_COVERAGE_GAPS` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_TYPE_COVERAGE_GAPS` | `W_` | `crates/calcit-cli/src/type_coverage/report.rs` |
 | `W_TYPE_COVERAGE_NONE` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
-| `W_UNRESOLVED_TYPE_SLOT` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_UNRESOLVED_TYPE_SLOT` | `W_` | `crates/calcit-cli/src/type_coverage/entry_analysis.rs`<br>`crates/calcit-cli/src/type_coverage/report.rs` |
 
 <a id="boundary"></a>
 ## `boundary`（56）
@@ -205,20 +205,20 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 | `E_UNTYPED_JS_OBJECT_ACCESS` | `E_` | `crates/calcit-core/src/runner/preprocess/js_ffi.rs` |
 | `E_WHOLE_DYNAMIC_PUBLIC_SCHEMA` | `E_` | `crates/calcit-core/src/runner/preprocess/schema_validation.rs` |
 | `I_DYNAMIC_TYPE_INTENTIONAL` | `I_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
-| `I_FFI_BOUNDARY_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `I_FFI_BOUNDARY_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage/ffi_boundary.rs` |
 | `P_DYNAMIC_METHOD_DISPATCH` | `P_` | `crates/calcit-cli/src/analysis_cache.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`src/bin/cr.rs` |
 | `P_DYNAMIC_POSTFIX_METHOD` | `P_` | `crates/calcit-cli/src/analysis_cache.rs`<br>`crates/calcit-core/src/runner/preprocess/postfix_lowering.rs`<br>`src/bin/cr.rs` |
 | `W_DYNAMIC_BOUNDARY_REQUIRED` | `W_` | `crates/calcit-core/src/runner/preprocess/static_core/mod.rs` |
-| `W_DYNAMIC_TYPE_DEBT` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_DYNAMIC_TYPE_DEBT` | `W_` | `crates/calcit-cli/src/type_coverage/report.rs` |
 | `W_DYNAMIC_TYPE_UNRESOLVED` | `W_` | `crates/calcit-cli/src/cli_handlers/query.rs` |
 | `W_IMPLICIT_NIL_BRANCH` | `W_` | `crates/calcit-core/src/runner/preprocess/defn_lowering.rs` |
-| `W_JS_FFI_UNCHECKED_COERCE` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_JS_FFI_UNCHECKED_COERCE` | `W_` | `crates/calcit-cli/src/type_coverage/report.rs` |
 | `W_JS_FFI_UNTYPED_ACCESS` | `W_` | `crates/calcit-core/src/runner/preprocess/js_ffi.rs` |
-| `W_MACRO_SCHEMA_DYNAMIC` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
-| `W_NIL_TYPE_DEBT` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
-| `W_OPEN_FAMILY` | `W_` | `crates/calcit-cli/src/type_coverage.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
+| `W_MACRO_SCHEMA_DYNAMIC` | `W_` | `crates/calcit-cli/src/type_coverage/entry_analysis.rs` |
+| `W_NIL_TYPE_DEBT` | `W_` | `crates/calcit-cli/src/type_coverage/report.rs` |
+| `W_OPEN_FAMILY` | `W_` | `crates/calcit-cli/src/type_coverage/entry_analysis.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `W_RUNTIME_TYPE_PREDICATE` | `W_` | `crates/calcit-core/src/snapshot/diagnostics.rs` |
-| `W_SCHEMA_DYNAMIC` | `W_` | `crates/calcit-cli/src/type_coverage.rs` |
+| `W_SCHEMA_DYNAMIC` | `W_` | `crates/calcit-cli/src/type_coverage/entry_analysis.rs` |
 
 <a id="effect"></a>
 ## `effect`（15）

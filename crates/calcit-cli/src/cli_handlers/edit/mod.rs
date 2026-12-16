@@ -1,0 +1,421 @@
+//! Edit and Tree subcommand handlers and shared utilities
+//!
+//! Handles: calcit edit - code editing operations (definitions, namespaces, modules, configs)
+//! Shared by: calcit tree - fine-grained tree operations (replace, insert, delete, swap, wrap)
+//!
+//! Supports code input via:
+//! - `--file <path>` - read from file
+//! - `--code <string>` - inline text
+//! - stdin - pipe or redirect input
+//!
+//! Syntax-node commands select `cirru` or `json-ast` explicitly; `auto` remains for compatibility.
+
+use crate::cli_args::{EditCommand, EditFormatCommand, EditMergeCommand, EditSubcommand};
+use calcit_core::snapshot::{self, CodeEntry, Snapshot, render_snapshot_content, save_snapshot_to_file};
+use cirru_edn::Edn;
+use colored::Colorize;
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use calcit_core::util::string::strip_shebang;
+
+use super::common::{guard_snapshot_mutation_toolchain, parse_path, print_cli_warning_block, resolve_definition_lookup, shell_quote};
+use super::cursor::{
+  maintain_cursor_after_any_mutation, maintain_cursor_after_definition_delete, maintain_cursor_after_definition_move,
+  maintain_cursor_after_definition_replace, maintain_cursor_after_namespace_delete, maintain_cursor_after_split_definition,
+  maintain_cursor_after_tree_mutation, resolve_active_cursor_reference, resolve_cursor_path_argument, resolve_cursor_target_argument,
+};
+use super::handle_scaffold_command;
+use super::tree_mutation::TreeCursorMutation;
+
+mod definition;
+mod metadata;
+mod namespace;
+mod transaction;
+mod tree_ops;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) use definition::move_node;
+pub(crate) use definition::{
+  definition_head_is_macro, definition_head_macro_code, rename_definition_declaration, validate_definition_shape,
+};
+use definition::{handle_def, handle_mv_def, handle_rename, handle_rm_def, handle_split_def};
+
+pub(crate) use metadata::find_edn_map_value_mut;
+use metadata::{handle_add_test, handle_ffi, handle_meta, handle_schema};
+
+pub(crate) use namespace::extract_require_rules;
+use namespace::{handle_add_import, handle_add_ns, handle_imports, handle_rm_import, handle_rm_ns};
+
+use transaction::handle_transaction;
+pub(crate) use transaction::{
+  StagedFixReport, TransactionOperationReport, run_staged_fix_transaction, run_staged_transaction_with_options,
+  snapshot_content_revision,
+};
+
+pub(crate) use tree_ops::{apply_operation_at_path, navigate_to_path, process_node_with_references};
+
+/// Parse "namespace/definition" format into (namespace, definition)
+/// Splits at the FIRST '/' so operator definitions like '/' and '/=' are handled correctly.
+pub(crate) fn parse_target(target: &str) -> Result<(&str, &str), String> {
+  target
+    .split_once('/')
+    .ok_or_else(|| format!("Invalid target format: '{target}'. Expected 'namespace/definition' (e.g. 'app.core/main')"))
+}
+
+pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(), String> {
+  let _writer = if edit_mutates_snapshot(&cmd.subcommand) {
+    Some(calcit_core::util::atomic_write::SnapshotWriteGuard::acquire(snapshot_file)?)
+  } else {
+    None
+  };
+  if edit_mutates_snapshot(&cmd.subcommand) {
+    guard_snapshot_mutation_toolchain(snapshot_file)?;
+  }
+  let mut resolved = cmd.clone();
+  resolve_edit_cursor_references(&mut resolved, snapshot_file)?;
+  let result = match &resolved.subcommand {
+    EditSubcommand::Format(opts) => handle_format(opts, snapshot_file),
+    EditSubcommand::Merge(opts) => handle_merge(opts, snapshot_file),
+    EditSubcommand::Transaction(opts) => handle_transaction(opts, snapshot_file),
+    EditSubcommand::Scaffold(opts) => handle_scaffold_command(opts, snapshot_file),
+    EditSubcommand::Def(opts) => handle_def(opts, snapshot_file),
+    EditSubcommand::MvDef(opts) => handle_mv_def(opts, snapshot_file),
+    EditSubcommand::RmDef(opts) => handle_rm_def(opts, snapshot_file),
+    EditSubcommand::Rename(opts) => handle_rename(opts, snapshot_file),
+    EditSubcommand::SplitDef(opts) => handle_split_def(opts, snapshot_file),
+    EditSubcommand::Meta(opts) => handle_meta(opts, snapshot_file),
+    EditSubcommand::Schema(opts) => handle_schema(opts, snapshot_file),
+    EditSubcommand::Ffi(opts) => handle_ffi(opts, snapshot_file),
+    EditSubcommand::AddTest(opts) => handle_add_test(opts, snapshot_file),
+    EditSubcommand::AddNs(opts) => handle_add_ns(opts, snapshot_file),
+    EditSubcommand::RmNs(opts) => handle_rm_ns(opts, snapshot_file),
+    EditSubcommand::Ns(opts) => super::ns_view::handle_edit_ns(opts, snapshot_file),
+    EditSubcommand::Imports(opts) => handle_imports(opts, snapshot_file),
+    EditSubcommand::AddImport(opts) => handle_add_import(opts, snapshot_file),
+    EditSubcommand::RmImport(opts) => handle_rm_import(opts, snapshot_file),
+  };
+  result?;
+  maintain_cursor_after_edit(&resolved, snapshot_file)
+}
+
+fn edit_mutates_snapshot(cmd: &EditSubcommand) -> bool {
+  match cmd {
+    EditSubcommand::Transaction(opts) => !opts.dry_run,
+    EditSubcommand::Scaffold(opts) => !opts.dry_run,
+    EditSubcommand::Ns(opts) => !opts.dry_run,
+    EditSubcommand::Meta(opts) => !opts.dry_run,
+    // Git owns the merge driver's temporary files; no other writer can race on them.
+    EditSubcommand::Merge(_) => false,
+    _ => true,
+  }
+}
+
+fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) -> Result<(), String> {
+  let target = match &mut cmd.subcommand {
+    EditSubcommand::Def(opts) => Some(&mut opts.target),
+    EditSubcommand::MvDef(opts) => Some(&mut opts.source),
+    EditSubcommand::RmDef(opts) => Some(&mut opts.target),
+    EditSubcommand::Meta(opts) => Some(&mut opts.target),
+    EditSubcommand::Schema(opts) => Some(&mut opts.target),
+    EditSubcommand::Ffi(opts) => Some(&mut opts.target),
+    EditSubcommand::AddTest(opts) => Some(&mut opts.target),
+    EditSubcommand::Rename(opts) => Some(&mut opts.source),
+    EditSubcommand::SplitDef(opts) => Some(&mut opts.target),
+    EditSubcommand::Format(_)
+    | EditSubcommand::Merge(_)
+    | EditSubcommand::Transaction(_)
+    | EditSubcommand::Scaffold(_)
+    | EditSubcommand::AddNs(_)
+    | EditSubcommand::RmNs(_)
+    | EditSubcommand::Ns(_)
+    | EditSubcommand::Imports(_)
+    | EditSubcommand::AddImport(_)
+    | EditSubcommand::RmImport(_) => None,
+  };
+  let active_reference = if target.as_deref().is_some_and(|target| target == "@cursor") {
+    Some(resolve_active_cursor_reference(snapshot_file)?)
+  } else {
+    None
+  };
+  if let Some(target) = target {
+    *target = match &active_reference {
+      Some((active_target, _)) => active_target.clone(),
+      None => resolve_cursor_target_argument(snapshot_file, target)?,
+    };
+  }
+
+  let resolve_path = |target: &str, path: &str| -> Result<String, String> {
+    if path == "@cursor"
+      && let Some((active_target, active_path)) = &active_reference
+    {
+      if active_target != target {
+        return Err(format!(
+          "Cursor target mismatch: cursor points to '{active_target}', but command targets '{target}'."
+        ));
+      }
+      Ok(active_path.clone())
+    } else {
+      resolve_cursor_path_argument(snapshot_file, target, path)
+    }
+  };
+
+  if let EditSubcommand::SplitDef(opts) = &mut cmd.subcommand {
+    opts.path = resolve_path(&opts.target, &opts.path)?;
+  }
+  Ok(())
+}
+
+fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<(), String> {
+  match &cmd.subcommand {
+    EditSubcommand::Def(opts) => maintain_cursor_after_definition_replace(snapshot_file, &opts.target),
+    EditSubcommand::MvDef(opts) => maintain_cursor_after_definition_move(snapshot_file, &opts.source, &opts.target),
+    EditSubcommand::RmDef(opts) => maintain_cursor_after_definition_delete(snapshot_file, &opts.target),
+    EditSubcommand::RmNs(opts) => maintain_cursor_after_namespace_delete(snapshot_file, &opts.namespace),
+    EditSubcommand::Rename(opts) => {
+      let (namespace, _) = parse_target(&opts.source)?;
+      maintain_cursor_after_definition_move(snapshot_file, &opts.source, &format!("{namespace}/{}", opts.new_name))
+    }
+    EditSubcommand::SplitDef(opts) => {
+      let (namespace, _) = parse_target(&opts.target)?;
+      maintain_cursor_after_split_definition(
+        snapshot_file,
+        &opts.target,
+        &parse_path(&opts.path)?,
+        &format!("{namespace}/{}", opts.new_name),
+      )
+    }
+    EditSubcommand::Meta(opts) if !opts.dry_run => {
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
+    }
+    EditSubcommand::Schema(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
+    EditSubcommand::Ffi(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
+    EditSubcommand::AddTest(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
+    EditSubcommand::Transaction(opts) if !opts.dry_run => {
+      maintain_cursor_after_any_mutation(snapshot_file, "validated after edit transaction")
+    }
+    EditSubcommand::Scaffold(opts) if !opts.dry_run => {
+      maintain_cursor_after_any_mutation(snapshot_file, "validated after scaffold apply")
+    }
+    EditSubcommand::Ns(opts) if !opts.dry_run => maintain_cursor_after_any_mutation(snapshot_file, "validated after edit ns"),
+    _ => Ok(()),
+  }
+}
+
+/// Merge `--theirs` into this Snapshot relative to `--base`, one definition at a time.
+/// The result is written in canonical format; conflicting units keep our version
+/// and make the command fail so Git reports the conflict.
+fn handle_merge(opts: &EditMergeCommand, snapshot_file: &str) -> Result<(), String> {
+  let base = load_snapshot(&opts.base)?;
+  let ours = load_snapshot(snapshot_file)?;
+  let theirs = load_snapshot(&opts.theirs)?;
+  let result = super::snapshot_scope::merge_snapshots(&base, &ours, &theirs)?;
+  let content = render_snapshot_content(&result.merged)?;
+  fs::write(snapshot_file, content.as_bytes()).map_err(|error| format!("Failed to write merged Snapshot {snapshot_file}: {error}"))?;
+  if result.conflicts.is_empty() {
+    println!("{} Merged Snapshot per definition into '{}'", "✓".green(), snapshot_file.cyan());
+    println!("Run `calcit --check-only` and the project tests before committing the merge.");
+    return Ok(());
+  }
+  println!("# Snapshot merge conflicts\n");
+  println!("Both sides changed these units differently; the file keeps our version of each:\n");
+  for unit in &result.conflicts {
+    println!("- `{unit}`");
+    if let Some(path) = unit.strip_prefix("def:")
+      && let Some((namespace, definition)) = path.split_once('/')
+    {
+      for (label, side) in [("base", &base), ("ours", &ours), ("theirs", &theirs)] {
+        match side.files.get(namespace).and_then(|file| file.defs.get(definition)) {
+          Some(entry) => println!(
+            "  - {label}: `{}`",
+            entry.code.format_one_liner().unwrap_or_else(|_| "(unprintable)".to_owned())
+          ),
+          None => println!("  - {label}: _(absent)_"),
+        }
+      }
+    }
+  }
+  Err(format!(
+    "{} Snapshot unit(s) conflict; resolve them with `calcit edit`, then run `calcit --check-only`",
+    result.conflicts.len()
+  ))
+}
+
+/// Namespaces of every module the snapshot's entries load, so `edit format`
+/// does not shorten a type name to an alias that a dependency namespace
+/// shadows. `None` when a module cannot be loaded.
+pub(super) fn load_dependency_namespaces(snapshot: &snapshot::Snapshot, snapshot_file: &str) -> Option<HashSet<String>> {
+  let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
+  let module_folder = calcit_core::project_module_folder(base_dir);
+  let mut namespaces = HashSet::new();
+  let mut seen = HashSet::new();
+  for entry in snapshot.entries.values() {
+    for module_path in &entry.modules {
+      if !seen.insert(module_path.clone()) {
+        continue;
+      }
+      let module = calcit_core::load_module(module_path, base_dir, &module_folder).ok()?;
+      namespaces.extend(module.files.keys().cloned());
+    }
+  }
+  Some(namespaces)
+}
+
+fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), String> {
+  let original_content = fs::read_to_string(snapshot_file).map_err(|e| format!("Failed to read {snapshot_file}: {e}"))?;
+  let mut original_edn = cirru_edn::parse(&original_content).map_err(|e| format!("Failed to parse EDN: {e}"))?;
+  let dropped_fields = snapshot::drop_legacy_entry_fields(&mut original_edn, &opts.drop_legacy_entry_fields)?;
+  let (mut snapshot, legacy_migration) =
+    snapshot::load_snapshot_data_for_format(&original_edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))?;
+  let advisories = collect_format_advisories(snapshot_file, &snapshot);
+  let stripped_require_lists = snapshot::canonicalize_snapshot_require_lists(&mut snapshot);
+  let canonicalized_type_forms = snapshot::canonicalize_snapshot_type_syntax(&mut snapshot);
+  let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
+  let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
+  let shortened_type_names = snapshot::shorten_snapshot_type_names(&mut snapshot, dependency_namespaces.as_ref());
+  let formatted_content = render_snapshot_content(&snapshot)?;
+
+  if formatted_content == original_content {
+    println!("{} No formatting changes for '{}'", "·".dimmed(), snapshot_file.dimmed());
+  } else {
+    calcit_core::util::atomic_write::write_snapshot(snapshot_file, formatted_content.as_bytes())?;
+    println!("{} Formatted snapshot file '{}'", "✓".green(), snapshot_file.cyan());
+  }
+  if stripped_require_lists > 0 {
+    println!(
+      "{} Stripped legacy `[]` marker(s) from {stripped_require_lists} `:require` rule(s)",
+      "✓".green()
+    );
+  }
+  if canonicalized_type_forms > 0 {
+    println!(
+      "{} Rewrote {canonicalized_type_forms} type form(s) to the current type syntax",
+      "✓".green()
+    );
+  }
+  if shortened_options > 0 {
+    println!(
+      "{} Rewrote {shortened_options} `Option :some` / `Option :none` form(s) to `Some` / `None`",
+      "✓".green()
+    );
+  }
+  if shortened_type_names > 0 {
+    println!(
+      "{} Shortened {shortened_type_names} fully qualified type name(s) in schemas to the name the namespace resolves",
+      "✓".green()
+    );
+  }
+  for (field, value) in &dropped_fields {
+    println!("{} Dropped legacy entry field `{field}`: {value}", "✓".green());
+  }
+  if legacy_migration.happened() {
+    println!(
+      "{} Migrated legacy Snapshot data: {} namespace quote(s), {} definition quote(s), configs={}",
+      "✓".green(),
+      legacy_migration.direct_quote_namespaces,
+      legacy_migration.direct_quote_definitions,
+      legacy_migration.legacy_configs
+    );
+  }
+
+  for advisory in advisories {
+    print_cli_warning_block(&advisory);
+  }
+  Ok(())
+}
+
+pub(super) fn collect_format_advisories(snapshot_file: &str, snapshot: &Snapshot) -> Vec<String> {
+  let mut advisories = vec![];
+  let snapshot_arg = shell_quote(snapshot_file);
+
+  let selected = std::collections::BTreeSet::from([
+    crate::type_coverage::WeakTypeKind::SchemaDynamic,
+    crate::type_coverage::WeakTypeKind::UnresolvedTypeSlot,
+    crate::type_coverage::WeakTypeKind::CodeDynamic,
+  ]);
+  let mut unresolved_dynamic_occurrences = 0usize;
+  let mut unresolved_dynamic_definitions = 0usize;
+  for (namespace, file) in &snapshot.files {
+    if namespace.ends_with(".$meta") || !(namespace == &snapshot.package || namespace.starts_with(&format!("{}.", snapshot.package))) {
+      continue;
+    }
+    for (definition, entry) in &file.defs {
+      if let Some(row) = crate::type_coverage::analyze_weak_types_entry(namespace, definition, entry, &selected) {
+        let hits = row
+          .occurrences
+          .iter()
+          .filter(|occurrence| occurrence.intent == crate::type_coverage::WeakTypeIntent::Unresolved)
+          .count();
+        if hits > 0 {
+          unresolved_dynamic_definitions += 1;
+          unresolved_dynamic_occurrences += hits;
+        }
+      }
+    }
+  }
+  if unresolved_dynamic_occurrences > 0 {
+    advisories.push(format!(
+      "[W_DYNAMIC_TYPE_DEBT] Found {unresolved_dynamic_occurrences} unresolved dynamic or unbound type-slot occurrence(s) in {unresolved_dynamic_definitions} local definition(s); formatting does not guess or rewrite semantic type contracts.\n\
+       Next: run `calcit {snapshot_arg} analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynamic --intent unresolved --summary-only`, then rerun without `--summary-only` for paths and recommendations."
+    ));
+  }
+
+  advisories
+}
+
+pub(crate) fn load_snapshot(snapshot_file: &str) -> Result<Snapshot, String> {
+  let edn = read_snapshot_edn(snapshot_file)?;
+  snapshot::load_snapshot_data_for_source_tools(&edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))
+}
+
+pub(super) fn load_snapshot_for_metadata(snapshot_file: &str) -> Result<Snapshot, String> {
+  let edn = read_snapshot_edn(snapshot_file)?;
+  snapshot::load_snapshot_data_for_metadata(&edn, snapshot_file, None)
+}
+
+pub(super) fn read_snapshot_edn(snapshot_file: &str) -> Result<Edn, String> {
+  let mut content = fs::read_to_string(snapshot_file).map_err(|e| format!("Failed to read {snapshot_file}: {e}"))?;
+  strip_shebang(&mut content);
+  cirru_edn::parse(&content).map_err(|e| format!("Failed to parse EDN: {e}"))
+}
+
+pub(crate) fn save_snapshot(snapshot: &Snapshot, snapshot_file: &str) -> Result<(), String> {
+  save_snapshot_to_file(snapshot_file, snapshot)
+}
+
+/// Check if namespace belongs to the current package (can be edited)
+pub(crate) fn check_ns_editable(snapshot: &Snapshot, namespace: &str) -> Result<(), String> {
+  let pkg = &snapshot.package;
+  // Namespace must match package name or start with "package."
+  if namespace == pkg || namespace.starts_with(&format!("{pkg}.")) {
+    Ok(())
+  } else {
+    Err(format!(
+      "Cannot modify namespace '{namespace}': only namespaces under package '{pkg}' can be edited.\nThis namespace belongs to a dependency or core library."
+    ))
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+
+pub(super) fn get_code_entry_mut<'a>(
+  snapshot: &'a mut Snapshot,
+  namespace: &str,
+  definition: &str,
+) -> Result<(String, &'a mut CodeEntry), String> {
+  check_ns_editable(snapshot, namespace)?;
+  let file_data = snapshot
+    .files
+    .get_mut(namespace)
+    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+  let resolved_definition =
+    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
+  let code_entry = file_data
+    .defs
+    .get_mut(resolved_definition.as_str())
+    .ok_or_else(|| format!("Definition '{resolved_definition}' not found in namespace '{namespace}'"))?;
+  Ok((resolved_definition, code_entry))
+}
