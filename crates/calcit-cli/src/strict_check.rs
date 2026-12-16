@@ -1539,7 +1539,11 @@ fn print_human_compact(data: &CompactCheckData) {
   }
 
   if !data.definitions.is_empty() {
-    if data.root_cause_only {
+    if data.root_cause_only && data.failures_only {
+      println!(
+        "\n- next: rerun without `--summary-only`, `--failures-only`, and `--root-cause-only` (or run `--check-only --ns <ns>`) for full provenance, dependency chains, and type details."
+      );
+    } else if data.root_cause_only {
       println!(
         "\n- next: rerun without `--summary-only` and `--root-cause-only` (or run `--check-only --ns <ns>`) for full provenance, dependency chains, and type details."
       );

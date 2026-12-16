@@ -170,9 +170,9 @@ for (const file of allRustFiles) {
 
 const channels = [
   ["E_", "Error：阻断检查、运行、测试与 codegen"],
-  ["W_", "Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--deny-migration-warnings` 可将降级迁移警告升格为阻断错误"],
+  ["W_", "Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--deny-migration-warnings` 可将降级迁移警告升格为阻断错误，且被引用依赖触发的 `W_JS_FFI_UNTYPED_ACCESS` 在常规检查中也会直接阻断"],
   ["I_", "Info：报告与证据，不影响检查结果"],
-  ["P_", "按需分析：在 `analyze weak-types --only dynamic-method` 等只读盘点模式下报告"],
+  ["P_", "按需/依赖动态方法分析：在 `analyze weak-types --only dynamic-method` 只读盘点以及常规检查（如被引用依赖触发的 `P_DYNAMIC_POSTFIX_METHOD` 会作为错误阻断）中报告"],
 ];
 
 // Six canonical, orthogonal diagnostic categories (#3425, #3426).
