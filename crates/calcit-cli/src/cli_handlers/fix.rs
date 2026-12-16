@@ -1872,19 +1872,8 @@ fn compile_selected_definitions(definitions: &[(String, String)]) -> Result<Vec<
 /// Preprocess legacy source without strict rejection so fix planning can consume compiler warnings and type evidence.
 /// The staged validation subprocess still uses strict mode after applying the planned operations.
 fn with_legacy_migration_mode<T>(run: impl FnOnce() -> T) -> T {
-  struct StrictTypesGuard(bool);
-
-  impl Drop for StrictTypesGuard {
-    fn drop(&mut self) {
-      runner::preprocess::set_strict_types(self.0);
-    }
-  }
-
-  let guard = StrictTypesGuard(runner::preprocess::is_strict_types_enabled());
-  runner::preprocess::set_strict_types(false);
-  let result = run();
-  drop(guard);
-  result
+  let _guard = crate::StrictTypesGuard::new(false);
+  run()
 }
 
 fn compile_selected_definitions_for_migration(definitions: &[(String, String)]) -> Result<Vec<LocatedWarning>, String> {

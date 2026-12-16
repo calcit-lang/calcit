@@ -4365,6 +4365,177 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
 }
 
 #[test]
+fn check_only_root_cause_only_filters_downstream_and_groups_repeated_errors() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |clean-helper $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn clean-helper (x)
+              + x 1
+        |broken-root-a $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-root-a (x)
+              + x |oops
+        |broken-root-b $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-root-b (x)
+              + x |oops
+        |blocked-mid $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn blocked-mid (x)
+              + (broken-root-a x) (broken-root-b x)
+        |blocked-leaf $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn blocked-leaf (x)
+              blocked-mid x
+        |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
+          :code $ quote
+            defn main! ()
+              let ((_ (clean-helper 1)) (_2 (blocked-leaf 2)))
+                , &unit
+"#,
+  )
+  .expect("write root-cause snapshot");
+
+  // Default full JSON output preserves all definitions and omits root_cause_only fields.
+  let full_json_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(!full_json_out.status.success(), "default full check must fail");
+  let full_report: serde_json::Value = serde_json::from_slice(&full_json_out.stdout).expect("parse full JSON");
+  assert!(full_report["data"].get("root_cause_only").is_none());
+  assert!(full_report["data"].get("suppressed_downstream").is_none());
+  assert!(full_report["data"].get("root_cause_groups").is_none());
+  let full_blocked = full_report["data"]["summary"]["blocked"].as_u64().expect("blocked count");
+  assert!(full_blocked >= 2, "expected downstream blocked definitions: {full_report}");
+
+  // --root-cause-only (both direct and with --summary-only) across --all-defs and --keep-going.
+  for scope_flag in ["--all-defs", "--keep-going"] {
+    let scope_full_out = run_calcit(&snapshot, &["--check-only", scope_flag, "--format", "json"]);
+    assert!(!scope_full_out.status.success(), "{scope_flag} full check must fail");
+    let scope_full_report: serde_json::Value = serde_json::from_slice(&scope_full_out.stdout).expect("parse scope full JSON");
+    let scope_blocked = scope_full_report["data"]["summary"]["blocked"].as_u64().expect("blocked count");
+    let scope_cascaded = scope_full_report["data"]["summary"]["cascaded"].as_u64().expect("cascaded count");
+
+    for summary_flags in [vec![], vec!["--summary-only"]] {
+      let mut args = vec!["--check-only", scope_flag];
+      args.extend(summary_flags.iter().copied());
+      args.extend(["--root-cause-only", "--format", "json"]);
+
+      let rc_json_out = run_calcit(&snapshot, &args);
+      assert!(!rc_json_out.status.success(), "{args:?} must preserve failing exit code");
+      let rc_report: serde_json::Value = serde_json::from_slice(&rc_json_out.stdout).expect("parse root-cause JSON");
+      assert_eq!(rc_report["data"]["root_cause_only"], true, "{args:?}: {rc_report}");
+      assert_eq!(rc_report["data"]["summary"], scope_full_report["data"]["summary"], "{args:?}");
+      assert_eq!(rc_report["data"]["advisories"], scope_full_report["data"]["advisories"], "{args:?}");
+      assert_eq!(
+        rc_report["data"]["suppressed_downstream"].as_u64(),
+        Some(scope_blocked + scope_cascaded),
+        "{args:?}: {rc_report}"
+      );
+
+      let defs = rc_report["data"]["definitions"].as_array().expect("definitions array");
+      assert_eq!(defs.len(), 2, "only the two root-cause failures should remain: {defs:?}");
+      assert!(defs.iter().all(|row| row["status"] == "failed"), "{defs:?}");
+      assert!(defs.iter().any(|row| row["definition"] == "demo.main/broken-root-a"));
+      assert!(defs.iter().any(|row| row["definition"] == "demo.main/broken-root-b"));
+      assert!(defs.iter().all(|row| row["definition"] != "demo.main/blocked-mid"));
+      assert!(defs.iter().all(|row| row["definition"] != "demo.main/blocked-leaf"));
+      assert!(defs.iter().all(|row| row["definition"] != "demo.main/clean-helper"));
+
+      let groups = rc_report["data"]["root_cause_groups"].as_array().expect("root_cause_groups array");
+      assert!(!groups.is_empty(), "expected grouped diagnostics: {rc_report}");
+      assert!(
+        groups.iter().any(|group| group["count"].as_u64().unwrap_or(0) >= 2),
+        "identical diagnostics across broken-root-a and broken-root-b should group together: {groups:?}"
+      );
+      let repeated = groups.iter().find(|group| group["count"].as_u64().unwrap_or(0) >= 2).unwrap();
+      let locations = repeated["locations"].as_array().expect("group locations");
+      assert!(locations.iter().any(|loc| loc["definition"] == "demo.main/broken-root-a"));
+      assert!(locations.iter().any(|loc| loc["definition"] == "demo.main/broken-root-b"));
+    }
+  }
+
+  // EDN format output.
+  let rc_edn_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--root-cause-only", "--format", "edn"]);
+  assert!(!rc_edn_out.status.success(), "EDN --root-cause-only must fail");
+  let rc_edn_text = String::from_utf8_lossy(&rc_edn_out.stdout);
+  let parsed_edn = cirru_edn::parse(&rc_edn_text).expect("EDN --root-cause-only must parse");
+  let cirru_edn::Edn::Map(root_map) = parsed_edn else {
+    panic!("expected map EDN envelope: {rc_edn_text}");
+  };
+  let Some(cirru_edn::Edn::Map(data_map)) = root_map.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("expected :data map in EDN envelope: {rc_edn_text}");
+  };
+  assert_eq!(
+    data_map.get(&cirru_edn::Edn::tag("root-cause-only")),
+    Some(&cirru_edn::Edn::Bool(true))
+  );
+  assert!(
+    data_map.get(&cirru_edn::Edn::tag("suppressed-downstream")).is_some(),
+    "expected :suppressed-downstream in EDN: {rc_edn_text}"
+  );
+  assert!(
+    data_map.get(&cirru_edn::Edn::tag("root-cause-groups")).is_some(),
+    "expected :root-cause-groups in EDN: {rc_edn_text}"
+  );
+  assert!(!rc_edn_text.contains("demo.main/blocked-mid"), "{rc_edn_text}");
+  assert!(!rc_edn_text.contains("demo.main/blocked-leaf"), "{rc_edn_text}");
+
+  // Human output (both direct and --summary-only).
+  let rc_human_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--root-cause-only"]);
+  assert!(!rc_human_out.status.success(), "human --root-cause-only must fail");
+  let rc_human = String::from_utf8_lossy(&rc_human_out.stdout);
+  assert!(rc_human.contains("- root-cause-only: true"), "{rc_human}");
+  assert!(rc_human.contains("suppressed"), "{rc_human}");
+  assert!(rc_human.contains("## Root cause groups"), "{rc_human}");
+  assert!(rc_human.contains("demo.main/broken-root-a"), "{rc_human}");
+  assert!(rc_human.contains("demo.main/broken-root-b"), "{rc_human}");
+  assert!(!rc_human.contains("demo.main/blocked-mid"), "{rc_human}");
+  assert!(!rc_human.contains("demo.main/blocked-leaf"), "{rc_human}");
+
+  let rc_compact_human_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--root-cause-only"]);
+  assert!(!rc_compact_human_out.status.success());
+  let rc_compact_human = String::from_utf8_lossy(&rc_compact_human_out.stdout);
+  assert!(rc_compact_human.contains("- summary-only: true"), "{rc_compact_human}");
+  assert!(rc_compact_human.contains("- root-cause-only: true"), "{rc_compact_human}");
+  assert!(rc_compact_human.contains("## Root cause groups"), "{rc_compact_human}");
+  assert!(!rc_compact_human.contains("demo.main/blocked-mid"), "{rc_compact_human}");
+
+  // Invalid --root-cause-only flag combinations are rejected with clear guidance.
+  for bad_args in [
+    vec!["--root-cause-only"],
+    vec!["--check-only", "--root-cause-only"],
+    vec!["--check-only", "--ns", "demo.main", "--root-cause-only"],
+  ] {
+    let rejected = run_calcit(&snapshot, &bad_args);
+    assert!(!rejected.status.success(), "{bad_args:?} must be rejected");
+    assert!(
+      String::from_utf8_lossy(&rejected.stderr).contains("--root-cause-only"),
+      "{bad_args:?}: {}",
+      String::from_utf8_lossy(&rejected.stderr)
+    );
+  }
+
+  // Retired --warn-dyn-method switch reports 0.65.0 migration guidance.
+  let retired = run_calcit(&snapshot, &["--warn-dyn-method", "--check-only"]);
+  assert!(!retired.status.success(), "--warn-dyn-method must be rejected");
+  let retired_stderr = String::from_utf8_lossy(&retired.stderr);
+  assert!(
+    retired_stderr.contains("--warn-dyn-method") && retired_stderr.contains("0.65.0"),
+    "{retired_stderr}"
+  );
+}
+
+#[test]
 fn retired_dynamic_path_helpers_and_pairs_map_report_removal_errors() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

@@ -152,3 +152,42 @@ impl Drop for ProgramOutputGuard {
     }
   }
 }
+
+/// Temporarily overrides the preprocess strict-types toggle and restores the
+/// previous value (optionally clearing runtime caches) on drop.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct StrictTypesGuard {
+  previous: bool,
+  clear_cache_tag: Option<&'static str>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StrictTypesGuard {
+  pub fn new(enabled: bool) -> Self {
+    let previous = calcit_core::runner::preprocess::is_strict_types_enabled();
+    calcit_core::runner::preprocess::set_strict_types(enabled);
+    Self {
+      previous,
+      clear_cache_tag: None,
+    }
+  }
+
+  pub fn with_cache_clear(enabled: bool, cache_tag: &'static str) -> Self {
+    let previous = calcit_core::runner::preprocess::is_strict_types_enabled();
+    calcit_core::runner::preprocess::set_strict_types(enabled);
+    Self {
+      previous,
+      clear_cache_tag: Some(cache_tag),
+    }
+  }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StrictTypesGuard {
+  fn drop(&mut self) {
+    calcit_core::runner::preprocess::set_strict_types(self.previous);
+    if let Some(tag) = self.clear_cache_tag {
+      let _ = calcit_core::program::clear_runtime_caches_for_reload(std::sync::Arc::from(tag), std::sync::Arc::from(tag), true);
+    }
+  }
+}

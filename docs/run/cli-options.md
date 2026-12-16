@@ -212,12 +212,12 @@ CALCIT_NATIVE_TYPED_IR=1 calcit test --require-match
 CALCIT_NATIVE_TYPED_IR=0 calcit calcit.cirru
 ```
 
-### Dynamic Method Warnings (--warn-dyn-method)
+### 动态方法诊断（默认启用，`--warn-dyn-method` 已退役）
 
-Warn when dynamic method dispatch cannot be specialized at preprocess time, and surface related trait-attachment diagnostics:
+动态方法分派在预处理阶段无法特化时，默认直接报告稳定错误，不再需要额外开关（旧 `--warn-dyn-method` 开关已于 0.65.0 退役；只读盘点请使用 `calcit analyze weak-types --only dynamic-method`）：
 
 ```bash
-calcit --warn-dyn-method
+calcit calcit.cirru analyze weak-types --only dynamic-method
 ```
 
 Dynamic receivers used with nominal Option/Result methods are rejected with `E_DYNAMIC_METHOD_DISPATCH` for prefix calls
@@ -311,6 +311,16 @@ calcit calcit.cirru --check-only --all-defs --summary-only --failures-only --for
 ```
 
 该选项只省略 `blocked` 定义行，保留失败及级联诊断、advisory、完整 summary 计数和退出码。JSON 输出包含 `data.failures_only: true`，EDN 输出包含 `:failures-only true`；需要查看被阻塞的定义及依赖链时，去掉此选项重跑。它要求 `--summary-only` 与 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+
+若希望进一步折叠所有下游受阻与级联错误、只聚焦根因失败并按相同诊断聚合重复位置，可在 `--check-only --all-defs` 或 `--check-only --keep-going` 上增加 `--root-cause-only`（可单独使用，也可与 `--summary-only` 组合，支持 `human`、`edn`、`json`）：
+
+```bash
+calcit calcit.cirru --check-only --all-defs --root-cause-only
+calcit calcit.cirru --check-only --all-defs --root-cause-only --format edn
+calcit calcit.cirru --check-only --all-defs --summary-only --root-cause-only --format json
+```
+
+该选项只保留根因 `failed` 定义（省略 `passed`、`blocked` 与 `cascaded` 行；若无独立 `failed` 而仅有 `cascaded` 时保留 `cascaded` 避免空报告），同时保留完整的 `summary` 计数、advisory 与非零退出码；结构化输出新增 `root_cause_only`（EDN 为 `:root-cause-only`）、`suppressed_downstream`（被折叠的下游定义数，EDN 为 `:suppressed-downstream`）以及按 `(code, message, hint)` 聚合的 `root_cause_groups`（EDN 为 `:root-cause-groups`，保留出现次数与全部 `definition` / `path` 位置）。需要查看完整依赖链和下游诊断时，去掉 `--root-cause-only` 重跑。它要求直接 `--check-only` 配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
 
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition

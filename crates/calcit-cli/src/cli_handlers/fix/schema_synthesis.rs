@@ -278,14 +278,6 @@ fn merge_callsite_argument_evidence(
   tolerate_unavailable_owners: bool,
   source_usages: &mut SourceUsageInventory,
 ) -> Result<(std::sync::Arc<CalcitTypeAnnotation>, Vec<Value>), String> {
-  struct StrictTypesGuard(bool);
-
-  impl Drop for StrictTypesGuard {
-    fn drop(&mut self) {
-      runner::preprocess::set_strict_types(self.0);
-    }
-  }
-
   let CalcitTypeAnnotation::Fn(signature) = inferred.as_ref() else {
     return Ok((inferred, vec![]));
   };
@@ -294,8 +286,7 @@ fn merge_callsite_argument_evidence(
   }
 
   let warnings = RefCell::new(Vec::new());
-  let _strict_types_guard = StrictTypesGuard(runner::preprocess::is_strict_types_enabled());
-  runner::preprocess::set_strict_types(false);
+  let _strict_types_guard = crate::StrictTypesGuard::new(false);
   let mut candidates: Vec<Option<std::sync::Arc<CalcitTypeAnnotation>>> = vec![None; signature.arg_types.len()];
   let mut paths: Vec<Vec<String>> = vec![vec![]; signature.arg_types.len()];
   let mut blocked = vec![false; signature.arg_types.len()];

@@ -45,13 +45,35 @@ struct CheckSummary {
   cascaded: usize,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct RootCauseLocation {
+  definition: String,
+  path: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct RootCauseGroup {
+  code: Option<String>,
+  message: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  hint: Option<String>,
+  count: usize,
+  locations: Vec<RootCauseLocation>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct CheckData {
   status: &'static str,
   /// `reachable` (entry closure) or `all-defs` (entry closure plus all project definitions)
   scope: &'static str,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  root_cause_only: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  suppressed_downstream: Option<usize>,
   entries: Vec<String>,
   summary: CheckSummary,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  root_cause_groups: Vec<RootCauseGroup>,
   definitions: Vec<DefinitionResult>,
   /// Non-failing diagnostics such as `W_OPEN_FAMILY`; they never change `status`.
   advisories: Vec<CheckDiagnostic>,
@@ -87,8 +109,14 @@ struct CompactCheckData {
   summary_only: bool,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   failures_only: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  root_cause_only: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  suppressed_downstream: Option<usize>,
   entries: Vec<String>,
   summary: CheckSummary,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  root_cause_groups: Vec<RootCauseGroup>,
   definitions: Vec<CompactDefinitionResult>,
   advisories: Vec<CompactCheckDiagnostic>,
 }
@@ -1199,10 +1227,48 @@ fn block_dependents_of_failed(graph: &DefinitionGraph, components: &[Vec<String>
   }
 }
 
+fn print_root_cause_groups(groups: &[RootCauseGroup]) {
+  if groups.is_empty() {
+    return;
+  }
+  println!("\n## Root cause groups\n");
+  for group in groups {
+    let code = group.code.as_deref().unwrap_or("unclassified");
+    let message = condense_compact_text(&group.message);
+    let locations = group
+      .locations
+      .iter()
+      .map(|loc| {
+        if loc.path.is_empty() {
+          format!("`{}`", loc.definition)
+        } else {
+          format!("`{}`@{}", loc.definition, format_path(&loc.path))
+        }
+      })
+      .collect::<Vec<_>>()
+      .join(", ");
+    let mut line = if message.is_empty() {
+      format!("- `{code}` ({}x) — {locations}", group.count)
+    } else {
+      format!("- `{code}` ({}x): {message} — {locations}", group.count)
+    };
+    if let Some(hint) = group.hint.as_deref().map(condense_compact_text).filter(|text| !text.is_empty()) {
+      line.push_str(&format!(" (hint: {hint})"));
+    }
+    println!("{line}");
+  }
+}
+
 fn print_human(data: &CheckData) {
   println!("# Strict check\n");
   println!("- status: **{}**", data.status.to_uppercase());
   println!("- scope: {}", data.scope);
+  if data.root_cause_only {
+    println!(
+      "- root-cause-only: true (suppressed {} downstream blocked/cascaded definition(s); rerun without --root-cause-only to see them)",
+      data.suppressed_downstream.unwrap_or(0)
+    );
+  }
   println!(
     "- entries: {}",
     data.entries.iter().map(|entry| format!("`{entry}`")).collect::<Vec<_>>().join(", ")
@@ -1211,6 +1277,9 @@ fn print_human(data: &CheckData) {
   println!("- failed: {}", data.summary.failed);
   println!("- blocked: {}", data.summary.blocked);
   println!("- cascaded: {}", data.summary.cascaded);
+  if data.root_cause_only {
+    print_root_cause_groups(&data.root_cause_groups);
+  }
   for result in &data.definitions {
     println!("\n## `{}`\n", result.definition);
     println!("- status: **{}**", result.status.to_uppercase());
@@ -1240,10 +1309,81 @@ fn print_human(data: &CheckData) {
       }
     }
   }
+  if data.root_cause_only && (data.suppressed_downstream.unwrap_or(0) > 0 || !data.definitions.is_empty()) {
+    println!("\n- next: rerun without `--root-cause-only` to see full dependency chains and downstream diagnostics.");
+  }
 }
 
 fn compact_hint(hint: Option<&str>) -> Option<String> {
   hint.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+fn normalize_group_message(message: &str, definition: &str) -> String {
+  if definition.is_empty() {
+    message.to_owned()
+  } else {
+    message.replace(definition, "<definition>")
+  }
+}
+
+fn build_root_cause_groups(definitions: &[DefinitionResult]) -> Vec<RootCauseGroup> {
+  type GroupKey = (Option<String>, String, Option<String>);
+  let mut grouped: BTreeMap<GroupKey, (String, Vec<RootCauseLocation>)> = BTreeMap::new();
+  for result in definitions {
+    for diag in &result.diagnostics {
+      let normalized = normalize_group_message(&diag.message, &diag.definition);
+      let key = (diag.code.clone(), normalized, compact_hint(diag.hint.as_deref()));
+      let location = RootCauseLocation {
+        definition: diag.definition.clone(),
+        path: diag.path.clone(),
+      };
+      let (_, locations) = grouped.entry(key).or_insert_with(|| (diag.message.clone(), Vec::new()));
+      if !locations.contains(&location) {
+        locations.push(location);
+      }
+    }
+  }
+  let mut groups: Vec<RootCauseGroup> = grouped
+    .into_iter()
+    .map(|((code, normalized_message, hint), (first_message, locations))| {
+      let count = locations.len();
+      let message = if count > 1 { normalized_message } else { first_message };
+      RootCauseGroup {
+        code,
+        message,
+        hint,
+        count,
+        locations,
+      }
+    })
+    .collect();
+  groups.sort_by(|a, b| {
+    b.count
+      .cmp(&a.count)
+      .then_with(|| a.code.cmp(&b.code))
+      .then_with(|| a.message.cmp(&b.message))
+  });
+  groups
+}
+
+fn apply_root_cause_filter(mut data: CheckData) -> CheckData {
+  let has_failed = data.summary.failed > 0;
+  let suppressed = if has_failed {
+    data.summary.blocked + data.summary.cascaded
+  } else {
+    data.summary.blocked
+  };
+  data.definitions.retain(|result| {
+    if has_failed {
+      result.status == "failed"
+    } else {
+      result.status == "cascaded"
+    }
+  });
+  data.root_cause_groups = build_root_cause_groups(&data.definitions);
+  data.root_cause_only = true;
+  data.suppressed_downstream = Some(suppressed);
+  data
 }
 
 fn compact_check_data(data: &CheckData, failures_only: bool) -> CompactCheckData {
@@ -1288,8 +1428,11 @@ fn compact_check_data(data: &CheckData, failures_only: bool) -> CompactCheckData
     scope: data.scope,
     summary_only: true,
     failures_only,
+    root_cause_only: data.root_cause_only,
+    suppressed_downstream: data.suppressed_downstream,
     entries: data.entries.clone(),
     summary: data.summary.clone(),
+    root_cause_groups: data.root_cause_groups.clone(),
     definitions,
     advisories,
   }
@@ -1336,6 +1479,12 @@ fn print_human_compact(data: &CompactCheckData) {
   if data.failures_only {
     println!("- failures-only: true (blocked details omitted; rerun without --failures-only to see them)");
   }
+  if data.root_cause_only {
+    println!(
+      "- root-cause-only: true (suppressed {} downstream blocked/cascaded definition(s); rerun without --root-cause-only to see them)",
+      data.suppressed_downstream.unwrap_or(0)
+    );
+  }
   println!(
     "- entries: {}",
     data.entries.iter().map(|entry| format!("`{entry}`")).collect::<Vec<_>>().join(", ")
@@ -1345,6 +1494,9 @@ fn print_human_compact(data: &CompactCheckData) {
   println!("- failed: {}", data.summary.failed);
   println!("- blocked: {}", data.summary.blocked);
   println!("- cascaded: {}", data.summary.cascaded);
+  if data.root_cause_only {
+    print_root_cause_groups(&data.root_cause_groups);
+  }
 
   let failing: Vec<_> = data
     .definitions
@@ -1387,7 +1539,11 @@ fn print_human_compact(data: &CompactCheckData) {
   }
 
   if !data.definitions.is_empty() {
-    if data.failures_only {
+    if data.root_cause_only {
+      println!(
+        "\n- next: rerun without `--summary-only` and `--root-cause-only` (or run `--check-only --ns <ns>`) for full provenance, dependency chains, and type details."
+      );
+    } else if data.failures_only {
       println!(
         "\n- next: rerun without `--summary-only` and `--failures-only` (or run `--check-only --ns <ns>`) for full provenance and type details."
       );
@@ -1963,6 +2119,7 @@ pub fn run(
   all_defs: Option<&AllDefsScope>,
   summary_only: bool,
   failures_only: bool,
+  root_cause_only: bool,
 ) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);
@@ -2001,11 +2158,15 @@ pub fn run(
   let data = CheckData {
     status: if passed { "passed" } else { "failed" },
     scope: if all_defs.is_some() { "all-defs" } else { "reachable" },
+    root_cause_only: false,
+    suppressed_downstream: None,
     entries: checked_entries,
     summary,
+    root_cause_groups: Vec::new(),
     definitions: results,
     advisories: advisories.iter().map(advisory_diagnostic).collect(),
   };
+  let data = if root_cause_only { apply_root_cause_filter(data) } else { data };
 
   if summary_only {
     let compact = compact_check_data(&data, failures_only);
@@ -2148,6 +2309,8 @@ mod tests {
     let data = CheckData {
       status: "failed",
       scope: "all-defs",
+      root_cause_only: false,
+      suppressed_downstream: None,
       entries: vec!["app.main/main!".to_owned()],
       summary: CheckSummary {
         total: 3,
@@ -2156,6 +2319,7 @@ mod tests {
         blocked: 1,
         cascaded: 0,
       },
+      root_cause_groups: Vec::new(),
       definitions: vec![
         DefinitionResult {
           definition: "app.main/ok".to_owned(),
@@ -2211,5 +2375,91 @@ mod tests {
       super::format_compact_diagnostic(&compact.advisories[0]),
       "note `W_OPEN_FAMILY` in `app.main/ok` @3: open family note (hint: narrow to concrete struct)"
     );
+  }
+
+  #[test]
+  fn root_cause_filter_suppresses_downstream_and_groups_repeated_diagnostics() {
+    let mut diag_a = diagnostic("type mismatch: expected Number, got String", "app.main/root-a");
+    diag_a.code = Some("E_TYPE_MISMATCH".to_owned());
+    diag_a.path = vec![1, 2];
+    diag_a.hint = Some("pass a Number".to_owned());
+
+    let mut diag_b = diagnostic("type mismatch: expected Number, got String", "app.main/root-b");
+    diag_b.code = Some("E_TYPE_MISMATCH".to_owned());
+    diag_b.path = vec![2, 1];
+    diag_b.hint = Some("pass a Number".to_owned());
+
+    let mut cascade_diag = diagnostic("cascaded error", "app.main/root-a");
+    cascade_diag.code = Some("E_TYPE_MISMATCH".to_owned());
+
+    let data = CheckData {
+      status: "failed",
+      scope: "all-defs",
+      root_cause_only: false,
+      suppressed_downstream: None,
+      entries: vec!["app.main/main!".to_owned()],
+      summary: CheckSummary {
+        total: 5,
+        passed: 1,
+        failed: 2,
+        blocked: 1,
+        cascaded: 1,
+      },
+      root_cause_groups: Vec::new(),
+      definitions: vec![
+        DefinitionResult {
+          definition: "app.main/ok".to_owned(),
+          status: "passed",
+          blocked_by: vec![],
+          diagnostics: vec![],
+        },
+        DefinitionResult {
+          definition: "app.main/root-a".to_owned(),
+          status: "failed",
+          blocked_by: vec![],
+          diagnostics: vec![diag_a],
+        },
+        DefinitionResult {
+          definition: "app.main/root-b".to_owned(),
+          status: "failed",
+          blocked_by: vec![],
+          diagnostics: vec![diag_b],
+        },
+        DefinitionResult {
+          definition: "app.main/blocked-caller".to_owned(),
+          status: "blocked",
+          blocked_by: vec!["app.main/root-a".to_owned()],
+          diagnostics: vec![],
+        },
+        DefinitionResult {
+          definition: "app.main/cascaded-caller".to_owned(),
+          status: "cascaded",
+          blocked_by: vec![],
+          diagnostics: vec![cascade_diag],
+        },
+      ],
+      advisories: vec![],
+    };
+
+    let filtered = super::apply_root_cause_filter(data);
+    assert!(filtered.root_cause_only);
+    assert_eq!(filtered.suppressed_downstream, Some(2));
+    assert_eq!(filtered.summary.total, 5);
+    assert_eq!(filtered.summary.blocked, 1);
+    assert_eq!(filtered.summary.cascaded, 1);
+    assert_eq!(filtered.definitions.len(), 2);
+    assert!(filtered.definitions.iter().all(|row| row.status == "failed"));
+    assert_eq!(filtered.root_cause_groups.len(), 1);
+    assert_eq!(filtered.root_cause_groups[0].count, 2);
+    assert_eq!(filtered.root_cause_groups[0].code.as_deref(), Some("E_TYPE_MISMATCH"));
+    assert_eq!(filtered.root_cause_groups[0].locations.len(), 2);
+    assert_eq!(filtered.root_cause_groups[0].locations[0].definition, "app.main/root-a");
+    assert_eq!(filtered.root_cause_groups[0].locations[1].definition, "app.main/root-b");
+
+    let compact = compact_check_data(&filtered, false);
+    assert!(compact.root_cause_only);
+    assert_eq!(compact.suppressed_downstream, Some(2));
+    assert_eq!(compact.root_cause_groups, filtered.root_cause_groups);
+    assert_eq!(compact.definitions.len(), 2);
   }
 }

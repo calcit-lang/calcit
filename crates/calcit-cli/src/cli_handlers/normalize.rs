@@ -238,6 +238,16 @@ pub fn removed_command_error(args: &[String]) -> Option<String> {
         .to_owned(),
     );
   }
+  if top_level
+    .iter()
+    .take_while(|arg| *arg != "--")
+    .any(|arg| arg == "--warn-dyn-method")
+  {
+    return Some(
+      "`--warn-dyn-method` was removed in 0.65.0; dynamic method diagnostics are always enabled (use `calcit analyze weak-types --only dynamic-method` for an on-demand inventory). See docs/run/cli-options.md."
+        .to_owned(),
+    );
+  }
   let position = subcommand_position(args)?;
   let group = args[position].as_str();
   if !REMOVED_GROUPS.contains(&group) {
@@ -670,6 +680,14 @@ mod tests {
       .expect("--strict-types should report its 0.52.0 removal");
     assert!(error.contains("was removed in 0.52.0"), "{error}");
     assert!(error.contains("--check-only"), "{error}");
+  }
+
+  #[test]
+  fn removed_warn_dyn_method_flag_reports_migration_guidance() {
+    let error = super::removed_command_error(&args(&["--warn-dyn-method", "--check-only"]))
+      .expect("--warn-dyn-method should report its 0.65.0 removal");
+    assert!(error.contains("was removed in 0.65.0"), "{error}");
+    assert!(error.contains("analyze weak-types --only dynamic-method"), "{error}");
   }
 
   #[test]
