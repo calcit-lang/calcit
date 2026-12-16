@@ -561,11 +561,24 @@ pub(super) fn verify_proc_call(
       return Some(arg_tys[0].clone());
     }
     CalcitProc::NativeStructWith => {
-      if arg_tys.len() < 3 || !(arg_tys.len() - 1).is_multiple_of(2) {
+      if arg_tys.is_empty() || !(arg_tys.len() - 1).is_multiple_of(2) {
         ctx.arity_err(
           errors,
           format!(
-            "`&struct:with` expects a struct and one or more key/value pairs, got {} argument(s)",
+            "`&struct:with` expects a struct and zero or more key/value pairs, got {} argument(s)",
+            arg_tys.len()
+          ),
+        );
+        return None;
+      }
+      return Some(arg_tys[0].clone());
+    }
+    CalcitProc::NativeStructWithAt => {
+      if arg_tys.is_empty() || !(arg_tys.len() - 1).is_multiple_of(3) {
+        ctx.arity_err(
+          errors,
+          format!(
+            "`&struct:with-at` expects a struct and zero or more index/key/value triples, got {} argument(s)",
             arg_tys.len()
           ),
         );
