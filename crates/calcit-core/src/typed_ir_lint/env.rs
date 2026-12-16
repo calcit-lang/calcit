@@ -322,7 +322,6 @@ impl<'a> CoreLintEnv<'a> {
   pub(super) fn harvest_expr(&mut self, expr: &TypedExpr, ns: &str) {
     self.harvest_type(&expr.ty, ns);
     match &expr.kind {
-      TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::Opaque(_) => {}
       TypedExprKind::TypeValue(tv) => match tv {
         TypedTypeValue::StructDef(s) => self.register_struct(None, s),
         TypedTypeValue::EnumDef(e) => self.register_enum(None, e),
@@ -333,158 +332,63 @@ impl<'a> CoreLintEnv<'a> {
           }
         }
       },
-      TypedExprKind::Let { binding, init, body } => {
-        self.harvest_type(&binding.ty, ns);
-        self.harvest_expr(init, ns);
-        for b in body {
-          self.harvest_expr(b, ns);
+      TypedExprKind::Let { binding, .. } => self.harvest_type(&binding.ty, ns),
+      TypedExprKind::TraitCall { trait_def: Some(t), .. } => self.register_trait(None, t),
+      TypedExprKind::StructConstruct { struct_def: Some(s), .. } => {
+        if s.definition_ref.is_none() && !ns.is_empty() {
+          self.structs.entry(format!("{ns}/{}", s.name)).or_insert_with(|| s.clone());
         }
+        self.register_struct(None, s);
       }
-      TypedExprKind::If {
-        cond,
-        then_branch,
-        else_branch,
-      } => {
-        self.harvest_expr(cond, ns);
-        self.harvest_expr(then_branch, ns);
-        self.harvest_expr(else_branch, ns);
+      TypedExprKind::EnumConstruct { enum_def: Some(e), .. } => {
+        if e.definition_ref().is_none() && !ns.is_empty() {
+          self.enums.entry(format!("{ns}/{}", e.name())).or_insert_with(|| e.clone());
+        }
+        self.register_enum(None, e);
       }
-      TypedExprKind::Recur(items) | TypedExprKind::Do(items) => {
-        for item in items {
-          self.harvest_expr(item, ns);
-        }
-      }
-      TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
-        for a in args {
-          self.harvest_expr(a, ns);
-        }
-      }
-      TypedExprKind::CallDynamic { callee, args } => {
-        self.harvest_expr(callee, ns);
-        for a in args {
-          self.harvest_expr(a, ns);
-        }
-      }
-      TypedExprKind::CallMethod { receiver, args, .. } => {
-        self.harvest_expr(receiver, ns);
-        for a in args {
-          self.harvest_expr(a, ns);
-        }
-      }
-      TypedExprKind::TraitCall {
-        trait_def,
-        trait_ref,
-        receiver,
-        args,
-        ..
-      } => {
-        if let Some(t) = trait_def {
-          self.register_trait(None, t);
-        }
-        self.harvest_expr(trait_ref, ns);
-        self.harvest_expr(receiver, ns);
-        for a in args {
-          self.harvest_expr(a, ns);
-        }
-      }
-      TypedExprKind::StructConstruct { struct_def, fields } => {
-        if let Some(s) = struct_def {
-          if s.definition_ref.is_none() && !ns.is_empty() {
-            self.structs.entry(format!("{ns}/{}", s.name)).or_insert_with(|| s.clone());
-          }
-          self.register_struct(None, s);
-        }
-        for (_, v) in fields {
-          self.harvest_expr(v, ns);
-        }
-      }
-      TypedExprKind::StructFieldGet { target, .. } => self.harvest_expr(target, ns),
-      TypedExprKind::StructFieldUpdate { target, updates } => {
-        self.harvest_expr(target, ns);
-        for u in updates {
-          self.harvest_expr(&u.value, ns);
-        }
-      }
-      TypedExprKind::EnumConstruct { enum_def, payloads, .. } => {
+      TypedExprKind::Match { enum_def, arms, .. } => {
         if let Some(e) = enum_def {
           if e.definition_ref().is_none() && !ns.is_empty() {
             self.enums.entry(format!("{ns}/{}", e.name())).or_insert_with(|| e.clone());
           }
           self.register_enum(None, e);
         }
-        for p in payloads {
-          self.harvest_expr(p, ns);
-        }
-      }
-      TypedExprKind::Match { scrutinee, enum_def, arms } => {
-        if let Some(e) = enum_def {
-          if e.definition_ref().is_none() && !ns.is_empty() {
-            self.enums.entry(format!("{ns}/{}", e.name())).or_insert_with(|| e.clone());
-          }
-          self.register_enum(None, e);
-        }
-        self.harvest_expr(scrutinee, ns);
         for arm in arms {
           if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
             for b in bindings {
               self.harvest_type(&b.ty, ns);
             }
           }
-          self.harvest_expr(&arm.body, ns);
         }
       }
-      TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      TypedExprKind::ListLiteral { elem_ty, .. } | TypedExprKind::SetLiteral { elem_ty, .. } => {
         self.harvest_type(elem_ty, ns);
-        for el in elements {
-          self.harvest_expr(el, ns);
-        }
       }
-      TypedExprKind::TupleLiteral { elements } => {
-        for el in elements {
-          self.harvest_expr(el, ns);
-        }
-      }
-      TypedExprKind::TupleNth { tuple, .. } => {
-        self.harvest_expr(tuple, ns);
-      }
-      TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
+      TypedExprKind::MapLiteral { key_ty, val_ty, .. } => {
         self.harvest_type(key_ty, ns);
         self.harvest_type(val_ty, ns);
-        for (k, v) in entries {
-          self.harvest_expr(k, ns);
-          self.harvest_expr(v, ns);
+      }
+      TypedExprKind::DynBox { trait_def, .. } => self.register_trait(None, trait_def),
+      TypedExprKind::AnyDowncast { target_ty, .. } => self.harvest_type(target_ty, ns),
+      TypedExprKind::Lambda(f) => {
+        self.harvest_fn(f, ns);
+        return;
+      }
+      TypedExprKind::JsHostBoundary(op) => match op {
+        crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } => {
+          self.register_trait(None, trait_def);
         }
-      }
-      TypedExprKind::DynBox { value, trait_def } => {
-        self.register_trait(None, trait_def);
-        self.harvest_expr(value, ns);
-      }
-      TypedExprKind::AnyBox { value, .. } => self.harvest_expr(value, ns),
-      TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
-        self.harvest_type(target_ty, ns);
-        self.harvest_expr(boxed, ns);
-      }
-      TypedExprKind::Lambda(f) => self.harvest_fn(f, ns),
-      TypedExprKind::ResetRef { target, value } => {
-        self.harvest_expr(target, ns);
-        self.harvest_expr(value, ns);
-      }
-      TypedExprKind::JsHostBoundary(op) => {
-        match op {
-          crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } => {
-            self.register_trait(None, trait_def);
+        crate::typed_ir::TypedJsHostOp::JsCastFn { fn_sig, .. } => {
+          for arg in &fn_sig.arg_types {
+            self.harvest_type(arg, ns);
           }
-          crate::typed_ir::TypedJsHostOp::JsCastFn { fn_sig, .. } => {
-            for arg in &fn_sig.arg_types {
-              self.harvest_type(arg, ns);
-            }
-            self.harvest_type(&fn_sig.return_type, ns);
-          }
-          _ => {}
+          self.harvest_type(&fn_sig.return_type, ns);
         }
-        op.for_each_child(|child| self.harvest_expr(child, ns));
-      }
+        _ => {}
+      },
+      _ => {}
     }
+    expr.for_each_child(|child| self.harvest_expr(child, ns));
   }
 
   pub(super) fn lookup_struct_by_name(&self, raw_name: &str, current_ns: &str) -> Option<Arc<CalcitStructDef>> {

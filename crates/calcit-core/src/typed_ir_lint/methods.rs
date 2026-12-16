@@ -726,40 +726,13 @@ pub(super) fn check_single_fn_case(
 }
 
 pub(super) fn collect_type_vars_ordered(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<str>>) {
-  match ty {
-    CalcitTypeAnnotation::TypeVar(v) => {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(v) = node {
       let bare: Arc<str> = Arc::from(canonical_type_var_name(v));
       if !out.contains(&bare) {
         out.push(bare);
       }
     }
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _)
-    | CalcitTypeAnnotation::AssocType(inner, _) => collect_type_vars_ordered(inner, out),
-    CalcitTypeAnnotation::Map(k, v) => {
-      collect_type_vars_ordered(k, out);
-      collect_type_vars_ordered(v, out);
-    }
-    CalcitTypeAnnotation::Tuple(xs)
-    | CalcitTypeAnnotation::Struct(_, xs)
-    | CalcitTypeAnnotation::Enum(_, xs)
-    | CalcitTypeAnnotation::TypeRef(_, xs) => {
-      for x in xs.iter() {
-        collect_type_vars_ordered(x, out);
-      }
-    }
-    CalcitTypeAnnotation::Fn(sig) => {
-      for a in &sig.arg_types {
-        collect_type_vars_ordered(a, out);
-      }
-      if let Some(r) = &sig.rest_type {
-        collect_type_vars_ordered(r, out);
-      }
-      collect_type_vars_ordered(&sig.return_type, out);
-    }
-    _ => {}
-  }
+    true
+  });
 }
