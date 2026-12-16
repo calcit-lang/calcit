@@ -705,8 +705,8 @@ impl CalcitTypeAnnotation {
           let bound = bound.clone();
           if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
             && !joined.contains_type_var_named_with_bindings(var, bindings)
-            && bound.is_proven_for(joined.as_ref())
-            && actual.is_proven_for(joined.as_ref())
+            && bound.is_rigidly_proven_for(joined.as_ref())
+            && actual.is_rigidly_proven_for(joined.as_ref())
           {
             bindings.insert(var.to_owned(), joined);
             true
@@ -1184,8 +1184,8 @@ impl CalcitTypeAnnotation {
         Some(bound) => {
           if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
             && !joined.contains_type_var_named_with_bindings(var, bindings)
-            && bound.is_proven_for(joined.as_ref())
-            && actual.is_proven_for(joined.as_ref())
+            && bound.is_rigidly_proven_for(joined.as_ref())
+            && actual.is_rigidly_proven_for(joined.as_ref())
           {
             bindings.insert(var.clone(), joined);
             Proven

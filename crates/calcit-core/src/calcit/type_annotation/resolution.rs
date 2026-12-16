@@ -497,6 +497,12 @@ impl CalcitTypeAnnotation {
     self.contains_never() && !self.contains_type_var() && !actual.contains_type_var() && self.is_proven_for(actual)
   }
 
+  /// Prove `self <: expected` treating all `TypeVar`s as rigid (never
+  /// speculatively binding an unbound variable in a temporary map).
+  pub(super) fn is_rigidly_proven_for(&self, expected: &Self) -> bool {
+    CallTypeProof::default().prove(self, expected).is_proven()
+  }
+
   /// Least upper bound of two types when refining `Never` (bottom) slots
   /// componentwise in covariant positions (for example, `Result<Never, String>`
   /// and `Result<Number, Never>` join to `Result<Number, String>`, and
@@ -527,10 +533,10 @@ impl CalcitTypeAnnotation {
       return Some(Arc::new(left.clone()));
     }
     if !left.contains_never() && !right.contains_never() {
-      if !right.mentions_dynamic() && left.is_proven_for(right) {
+      if !right.mentions_dynamic() && left.is_rigidly_proven_for(right) {
         return Some(Arc::new(right.clone()));
       }
-      if !left.mentions_dynamic() && right.is_proven_for(left) {
+      if !left.mentions_dynamic() && right.is_rigidly_proven_for(left) {
         return Some(Arc::new(left.clone()));
       }
       return None;
@@ -600,9 +606,9 @@ impl CalcitTypeAnnotation {
         Some(Arc::new(Self::Struct(s.clone(), Arc::new(args?))))
       }
       _ => {
-        if !right.mentions_dynamic() && left.is_proven_for(right) {
+        if !right.mentions_dynamic() && left.is_rigidly_proven_for(right) {
           Some(Arc::new(right.clone()))
-        } else if !left.mentions_dynamic() && right.is_proven_for(left) {
+        } else if !left.mentions_dynamic() && right.is_rigidly_proven_for(left) {
           Some(Arc::new(left.clone()))
         } else {
           None

@@ -4639,6 +4639,54 @@ fn join_never_types_unifies_multi_param_generics_symmetrically_and_keeps_soundne
   assert_eq!(CalcitTypeAnnotation::join_never_types(&ref_num, &ref_never), None);
 
   // Must never widen a concrete slot to `Dynamic`.
-  let res_num_dyn = Arc::new(CalcitTypeAnnotation::Enum(result_enum, Arc::new(vec![num, DYNAMIC_TYPE.clone()])));
+  let res_num_dyn = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![num.clone(), DYNAMIC_TYPE.clone()]),
+  ));
   assert_eq!(CalcitTypeAnnotation::join_never_types(&res_err_str, &res_num_dyn), None);
+
+  // Caller rigid TypeVar `U` must NOT be speculatively bound to `String`:
+  // `Result<Never, U>` + `Result<Number, String>` must fail, while
+  // `Result<Never, U>` + `Result<Number, U>` joins cleanly to `Result<Number, U>`.
+  let u_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U")));
+  let res_never_u = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum.clone(),
+    Arc::new(vec![NEVER_TYPE.clone(), u_var.clone()]),
+  ));
+  let res_num_u = Arc::new(CalcitTypeAnnotation::Enum(result_enum.clone(), Arc::new(vec![num.clone(), u_var])));
+  let res_num_str_2 = Arc::new(CalcitTypeAnnotation::Enum(
+    result_enum,
+    Arc::new(vec![num, Arc::new(CalcitTypeAnnotation::String)]),
+  ));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&res_never_u, &res_num_str_2), None);
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&res_num_str_2, &res_never_u), None);
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&res_never_u, &res_num_u),
+    Some(res_num_u.clone())
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::join_never_types(&res_num_u, &res_never_u),
+    Some(res_num_u.clone())
+  );
+
+  let mut rigid_bad = CallTypeProof::new(
+    &[Arc::from("T")],
+    &[t_var.clone(), t_var.clone()],
+    &[res_never_u.clone(), res_num_str_2.clone()],
+  );
+  assert!(rigid_bad.prove(&res_never_u, &t_var).is_proven());
+  assert!(
+    !rigid_bad.prove(&res_num_str_2, &t_var).is_proven(),
+    "Result<Number, String> must not unify with Result<Never, U> by speculatively binding rigid U"
+  );
+
+  let mut rigid_ok = CallTypeProof::new(
+    &[Arc::from("T")],
+    &[t_var.clone(), t_var.clone()],
+    &[res_never_u.clone(), res_num_u.clone()],
+  );
+  rigid_ok.prepare_inputs([(res_never_u.as_ref(), t_var.as_ref()), (res_num_u.as_ref(), t_var.as_ref())]);
+  assert!(rigid_ok.prove(&res_never_u, &t_var).is_proven());
+  assert!(rigid_ok.prove(&res_num_u, &t_var).is_proven());
+  assert_eq!(rigid_ok.result(&t_var), Some(res_num_u));
 }
