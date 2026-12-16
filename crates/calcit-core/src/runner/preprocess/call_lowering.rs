@@ -420,182 +420,144 @@ fn preprocess_list_call_at(
         }
       }
 
-      Calcit::Syntax(name, name_ns) => match name {
-        CalcitSyntax::Quasiquote => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          Ok(preprocess_quasiquote(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::Defn | CalcitSyntax::Defmacro | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          ctx.call_location = call_location;
-          Ok(preprocess_defn(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::CoreLet => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          Ok(preprocess_core_let(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::If => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          Ok(preprocess_if(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::Try if args.len() == 2 => {
-          // The runtime supplies a String only on failure. Contextualize the
-          // handler input, never its result or lexical permissions; retain the
-          // original lazy handler expression in the executable syntax.
-          let body = preprocess_argument_with_context(&args[0], None, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-          let expected = Arc::new(CalcitTypeAnnotation::from_function_parts(
-            vec![Arc::new(CalcitTypeAnnotation::String)],
-            calcit::DYNAMIC_TYPE.clone(),
-          ));
-          let handler = preprocess_argument_with_context(
-            &args[1],
-            Some((&expected, false, &[])),
-            scope_defs,
-            scope_types,
-            file_ns,
-            check_warnings,
-            call_stack,
-          )?;
-          if !type_inference::expression_definitely_diverges(&handler) {
-            check_callable_type(&handler, scope_types, file_ns, &def_name, check_warnings);
+      Calcit::Syntax(name, name_ns) => {
+        let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
+        match name {
+          CalcitSyntax::Quasiquote => preprocess_quasiquote(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::Defn | CalcitSyntax::Defmacro | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport => {
+            ctx.call_location = call_location;
+            preprocess_defn(name, name_ns, &args, &mut ctx)
           }
-          if let Some(annotation) = resolve_type_value(&handler, scope_types)
-            && let Some(signature) = annotation.resolve_to_nonoptional_fn()
-          {
-            let error_args = CalcitList::from(&[Calcit::Str(Arc::from(""))][..]);
-            reject_strict_unproven_generic_relation(
-              &handler,
-              &error_args,
-              &signature,
-              scope_types,
-              file_ns,
-              call_stack,
-              call_location,
+          CalcitSyntax::CoreLet => preprocess_core_let(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::If => preprocess_if(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::Try if args.len() == 2 => {
+            // The runtime supplies a String only on failure. Contextualize the
+            // handler input, never its result or lexical permissions; retain the
+            // original lazy handler expression in the executable syntax.
+            let body = preprocess_argument_with_context(
+              &args[0],
+              None,
+              ctx.scope_defs,
+              ctx.scope_types,
+              ctx.file_ns,
+              ctx.check_warnings,
+              ctx.call_stack,
             )?;
-            // Reuse ordinary callable checking. This synthetic binding is
-            // proof-only and never enters the source or executable tree.
-            let sym: Arc<str> = Arc::from("try-handler");
-            let local = CalcitLocal {
-              idx: CalcitLocal::track_sym(&sym),
-              sym,
-              info: Arc::new(CalcitSymbolInfo {
-                at_ns: Arc::from(file_ns),
-                at_def: def_name.clone(),
-              }),
-              location: handler.get_location().map(|location| location.coord),
-              type_info: annotation,
-            };
-            check_local_fn_call_arg_types(&handler, &local, &error_args, scope_types, &call_info, check_warnings);
+            let expected = Arc::new(CalcitTypeAnnotation::from_function_parts(
+              vec![Arc::new(CalcitTypeAnnotation::String)],
+              calcit::DYNAMIC_TYPE.clone(),
+            ));
+            let handler = preprocess_argument_with_context(
+              &args[1],
+              Some((&expected, false, &[])),
+              ctx.scope_defs,
+              ctx.scope_types,
+              ctx.file_ns,
+              ctx.check_warnings,
+              ctx.call_stack,
+            )?;
+            if !type_inference::expression_definitely_diverges(&handler) {
+              check_callable_type(&handler, ctx.scope_types, ctx.file_ns, &def_name, ctx.check_warnings);
+            }
+            if let Some(annotation) = resolve_type_value(&handler, ctx.scope_types)
+              && let Some(signature) = annotation.resolve_to_nonoptional_fn()
+            {
+              let error_args = CalcitList::from(&[Calcit::Str(Arc::from(""))][..]);
+              reject_strict_unproven_generic_relation(
+                &handler,
+                &error_args,
+                &signature,
+                ctx.scope_types,
+                ctx.file_ns,
+                ctx.call_stack,
+                call_location,
+              )?;
+              // Reuse ordinary callable checking. This synthetic binding is
+              // proof-only and never enters the source or executable tree.
+              let sym: Arc<str> = Arc::from("try-handler");
+              let local = CalcitLocal {
+                idx: CalcitLocal::track_sym(&sym),
+                sym,
+                info: Arc::new(CalcitSymbolInfo {
+                  at_ns: Arc::from(ctx.file_ns),
+                  at_def: def_name.clone(),
+                }),
+                location: handler.get_location().map(|location| location.coord),
+                type_info: annotation,
+              };
+              check_local_fn_call_arg_types(&handler, &local, &error_args, ctx.scope_types, &call_info, ctx.check_warnings);
+            }
+            Ok(Calcit::from(vec![head_form, body, handler]))
           }
-          Ok(Calcit::from(vec![head_form, body, handler]))
-        }
-        CalcitSyntax::Try
-        | CalcitSyntax::Macroexpand
-        | CalcitSyntax::MacroexpandAll
-        | CalcitSyntax::Macroexpand1
-        | CalcitSyntax::Gensym => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          Ok(preprocess_each_items(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::Reset => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          let form = preprocess_each_items(name, name_ns, &args, &mut ctx)?;
-          if let Calcit::List(items) = &form {
-            check_reset_arg_types(&head_form, &items.drop_left(), scope_types, file_ns, check_warnings);
+          CalcitSyntax::Try
+          | CalcitSyntax::Macroexpand
+          | CalcitSyntax::MacroexpandAll
+          | CalcitSyntax::Macroexpand1
+          | CalcitSyntax::Gensym => preprocess_each_items(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::Reset => {
+            let form = preprocess_each_items(name, name_ns, &args, &mut ctx)?;
+            if let Calcit::List(items) = &form {
+              check_reset_arg_types(&head_form, &items.drop_left(), ctx.scope_types, ctx.file_ns, ctx.check_warnings);
+            }
+            Ok(form)
           }
-          Ok(form)
-        }
-        CalcitSyntax::Quote | CalcitSyntax::Eval => Ok(preprocess_quote(name, name_ns, &args, scope_defs, file_ns)?),
-        CalcitSyntax::HintFn => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_hint_fn(name, name_ns, &args, &mut ctx).map_err(|mut error| {
+          CalcitSyntax::Quote | CalcitSyntax::Eval => preprocess_quote(name, name_ns, &args, ctx.scope_defs, ctx.file_ns),
+          CalcitSyntax::HintFn => preprocess_hint_fn(name, name_ns, &args, &mut ctx).map_err(|mut error| {
             if error.location.is_none() {
               error.location = call_location.clone().map(Arc::new);
             }
             error
-          })
+          }),
+          CalcitSyntax::Defref => preprocess_defref(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::CallSpread => {
+            // Explicit core calls must use the same proof path as surface `&` calls.
+            preprocess_expr(
+              &Calcit::from(args.clone()),
+              ctx.scope_defs,
+              ctx.scope_types,
+              ctx.file_ns,
+              ctx.check_warnings,
+              ctx.call_stack,
+            )
+          }
+          CalcitSyntax::AssertType => {
+            preprocess_assert_type_with_obligation(name, name_ns, &args, &mut ctx, Some(source_replay::Assertion::at_source(xs)))
+          }
+          CalcitSyntax::UnsafeCoerce => preprocess_unsafe_coerce(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::JsCast | CalcitSyntax::TryJsCast => preprocess_js_cast(*name, name_ns, &args, &mut ctx),
+          CalcitSyntax::TryJs => preprocess_try_js(*name, name_ns, &args, &mut ctx),
+          CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
+            ctx.call_location = call_location;
+            preprocess_parse_cirru_edn_as(name, name_ns, &args, &mut ctx)
+          }
+          CalcitSyntax::DecodeMapAs | CalcitSyntax::TryDecodeMapAs => {
+            ctx.call_location = call_location;
+            preprocess_decode_map_as(name, name_ns, &args, &mut ctx)
+          }
+          CalcitSyntax::EncodeMapAs => preprocess_encode_map_as(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::AnyBox => preprocess_any_box(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::AnyDowncast => preprocess_any_downcast(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::AssertTraits => preprocess_assert_traits(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::DynBox => object_safety::preprocess_dyn_box(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::Match => preprocess_match(name, name_ns, &args, &mut ctx),
+          CalcitSyntax::IncludeText | CalcitSyntax::IncludeBytes => {
+            ctx.call_location = call_location;
+            preprocess_include_file(name, &args, &ctx)
+          }
+          CalcitSyntax::ArgSpread => {
+            CalcitErr::err_nodes(CalcitErrKind::Syntax, "`&` cannot be preprocessed as operator", &xs.to_vec())
+              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+          }
+          CalcitSyntax::MacroInterpolate => {
+            CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~` cannot be preprocessed as operator", &xs.to_vec())
+              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+          }
+          CalcitSyntax::MacroInterpolateSpread => {
+            CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~@` cannot be preprocessed as operator", &xs.to_vec())
+              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+          }
         }
-        CalcitSyntax::Defref => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          Ok(preprocess_defref(name, name_ns, &args, &mut ctx)?)
-        }
-        CalcitSyntax::CallSpread => {
-          // Explicit core calls must use the same proof path as surface `&` calls.
-          preprocess_expr(
-            &Calcit::from(args.clone()),
-            scope_defs,
-            scope_types,
-            file_ns,
-            check_warnings,
-            call_stack,
-          )
-        }
-        CalcitSyntax::AssertType => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_assert_type_with_obligation(name, name_ns, &args, &mut ctx, Some(source_replay::Assertion::at_source(xs)))
-        }
-        CalcitSyntax::UnsafeCoerce => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_unsafe_coerce(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::JsCast | CalcitSyntax::TryJsCast => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_js_cast(*name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::TryJs => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_try_js(*name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          ctx.call_location = call_location;
-          preprocess_parse_cirru_edn_as(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::DecodeMapAs | CalcitSyntax::TryDecodeMapAs => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          ctx.call_location = call_location;
-          preprocess_decode_map_as(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::EncodeMapAs => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_encode_map_as(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::AnyBox => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_any_box(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::AnyDowncast => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_any_downcast(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::AssertTraits => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_assert_traits(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::DynBox => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          object_safety::preprocess_dyn_box(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::Match => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          preprocess_match(name, name_ns, &args, &mut ctx)
-        }
-        CalcitSyntax::IncludeText | CalcitSyntax::IncludeBytes => {
-          let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
-          ctx.call_location = call_location;
-          preprocess_include_file(name, &args, &ctx)
-        }
-        CalcitSyntax::ArgSpread => CalcitErr::err_nodes(CalcitErrKind::Syntax, "`&` cannot be preprocessed as operator", &xs.to_vec())
-          .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR")),
-        CalcitSyntax::MacroInterpolate => {
-          CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~` cannot be preprocessed as operator", &xs.to_vec())
-            .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
-        }
-        CalcitSyntax::MacroInterpolateSpread => {
-          CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~@` cannot be preprocessed as operator", &xs.to_vec())
-            .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
-        }
-      },
+      }
       Calcit::Thunk(..) => Err(
         CalcitErr::use_msg_stack_location(
           CalcitErrKind::Unexpected,
@@ -647,10 +609,8 @@ fn preprocess_list_call_at(
           None
         };
 
-        if matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap))
-          && let Some((ref struct_def, ref annotation)) = struct_hint
-        {
-          // Struct-aware hashmap preprocessing: iterate key-value pairs
+        if matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap)) && (struct_hint.is_some() || map_hint.is_some()) {
+          // Struct-aware or Map-aware literal preprocessing: iterate key-value pairs.
           let items: Vec<&Calcit> = args.iter().collect();
           for (i, item) in items.iter().enumerate() {
             if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = item {
@@ -658,49 +618,30 @@ fn preprocess_list_call_at(
               ys = ys.push((*item).to_owned());
               continue;
             }
-
-            let expected = if !has_spread
-              && i % 2 == 1
-              && let Some(Calcit::Tag(key_tag)) = items.get(i - 1)
-              && let Some(field_idx) = struct_def.fields.iter().position(|f| f == key_tag)
-            {
-              resolve_struct_field_type_by_index(annotation, field_idx).map(|field_ty| match field_ty.as_ref() {
-                CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
-                _ => field_ty,
-              })
-            } else {
+            let expected = if has_spread {
               None
-            };
-            let form = preprocess_argument_with_context(
-              item,
-              expected.as_ref().map(|annotation| (annotation, false, &[][..])),
-              scope_defs,
-              scope_types,
-              file_ns,
-              check_warnings,
-              call_stack,
-            )?;
-
-            ys = ys.push(form);
-          }
-        } else if matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap))
-          && let Some((ref key_type, ref val_type)) = map_hint
-        {
-          // Map-aware literal preprocessing under `(Map K V)` (supplying contextual types to entries).
-          let items: Vec<&Calcit> = args.iter().collect();
-          for (i, item) in items.iter().enumerate() {
-            if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = item {
-              has_spread = true;
-              ys = ys.push((*item).to_owned());
-              continue;
-            }
-            let expected = if !has_spread {
+            } else if let Some((ref struct_def, ref annotation)) = struct_hint {
+              if i % 2 == 1
+                && let Some(Calcit::Tag(key_tag)) = items.get(i - 1)
+                && let Some(field_idx) = struct_def.fields.iter().position(|f| f == key_tag)
+              {
+                resolve_struct_field_type_by_index(annotation, field_idx).map(|field_ty| match field_ty.as_ref() {
+                  CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
+                  _ => field_ty,
+                })
+              } else {
+                None
+              }
+            } else if let Some((ref key_type, ref val_type)) = map_hint {
               let slot = if i % 2 == 0 { key_type } else { val_type };
               (!matches!(slot.as_ref(), CalcitTypeAnnotation::Dynamic)).then(|| slot.clone())
             } else {
               None
             };
-            HostSinkFrame::set_current_arg_host_nullish(expected.as_ref().is_some_and(is_js_nullish_param));
+            let set_host_nullish = struct_hint.is_none() && expected.as_ref().is_some_and(is_js_nullish_param);
+            if set_host_nullish {
+              HostSinkFrame::set_current_arg_host_nullish(true);
+            }
             let form = preprocess_argument_with_context(
               item,
               expected.as_ref().map(|annotation| (annotation, false, &[][..])),
@@ -710,7 +651,9 @@ fn preprocess_list_call_at(
               check_warnings,
               call_stack,
             );
-            HostSinkFrame::set_current_arg_host_nullish(false);
+            if set_host_nullish {
+              HostSinkFrame::set_current_arg_host_nullish(false);
+            }
             ys = ys.push(form?);
           }
         } else {
@@ -1226,37 +1169,23 @@ fn preprocess_list_call_at(
           && let Some(struct_def) = type_info.as_ref().resolve_to_struct()
         {
           let pair_count = (processed_args.len() - 1) / 2;
-          let mut all_resolved = true;
-          let mut new_args: Vec<Calcit> = Vec::with_capacity(1 + pair_count * 3);
-          new_args.push(struct_arg.to_owned());
-
-          for i in 0..pair_count {
+          let mut items: Vec<Calcit> = Vec::with_capacity(2 + pair_count * 3);
+          items.push(Calcit::Proc(CalcitProc::NativeStructWithAt));
+          items.push(struct_arg.to_owned());
+          let all_resolved = (0..pair_count).all(|i| {
             let k_idx = 1 + i * 2;
-            let v_idx = k_idx + 1;
-            if let Some(field_tag) = processed_args.get(k_idx).and_then(static_struct_field_tag) {
-              if let Some(idx) = struct_def.index_of(field_tag.ref_str()) {
-                new_args.push(Calcit::Number(idx as f64));
-                new_args.push(Calcit::Tag(field_tag.to_owned()));
-                if let Some(val) = processed_args.get(v_idx) {
-                  new_args.push(val.to_owned());
-                } else {
-                  all_resolved = false;
-                  break;
-                }
-              } else {
-                all_resolved = false;
-                break;
-              }
-            } else {
-              all_resolved = false;
-              break;
-            }
-          }
-
+            let Some(field_tag) = processed_args.get(k_idx).and_then(static_struct_field_tag) else {
+              return false;
+            };
+            let (Some(idx), Some(val)) = (struct_def.index_of(field_tag.ref_str()), processed_args.get(k_idx + 1)) else {
+              return false;
+            };
+            items.push(Calcit::Number(idx as f64));
+            items.push(Calcit::Tag(field_tag));
+            items.push(val.to_owned());
+            true
+          });
           if all_resolved {
-            let mut items: Vec<Calcit> = Vec::with_capacity(1 + new_args.len());
-            items.push(Calcit::Proc(CalcitProc::NativeStructWithAt));
-            items.extend(new_args);
             ys = CalcitList::new_inner_from(&items);
           }
         }

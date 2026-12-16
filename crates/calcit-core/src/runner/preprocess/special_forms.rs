@@ -489,17 +489,6 @@ pub fn preprocess_core_let(
         Calcit::from(CalcitList::from(&[name, form]))
       }
     }
-    Some(a @ Calcit::List(_)) => {
-      return Err(
-        CalcitErr::use_msg_stack_location(
-          CalcitErrKind::Syntax,
-          format!("expected binding of a pair, got: {a}"),
-          ctx.call_stack,
-          a.get_location(),
-        )
-        .with_code("E_LET_BINDING_SHAPE"),
-      );
-    }
     Some(a) => {
       return Err(
         CalcitErr::use_msg_stack_location(
@@ -791,15 +780,7 @@ pub fn preprocess_defref(
   args: &CalcitList,
   ctx: &mut PreprocessContext,
 ) -> Result<Calcit, CalcitErr> {
-  let mut xs: FingerVec<Calcit> = FingerVec::from(&[Calcit::Syntax(head.to_owned(), Arc::from(head_ns))]);
-
-  args.traverse_result::<CalcitErr>(&mut |a| {
-    // TODO
-    let form = preprocess_expr(a, ctx.scope_defs, ctx.scope_types, ctx.file_ns, ctx.check_warnings, ctx.call_stack)?;
-    xs = xs.push_right(form);
-    Ok(())
-  })?;
-  Ok(Calcit::List(Arc::new(CalcitList::List(xs))))
+  preprocess_each_items(head, head_ns, args, ctx)
 }
 
 /// need to handle experssions inside unquote snippets
@@ -1084,44 +1065,15 @@ pub(super) fn preprocess_assert_type_with_obligation(
     .get(1)
     .and_then(|form| form.get_location())
     .or_else(|| find_preferred_macro_location(ctx.call_stack));
-  unknown_type_names::reject_unknown_type_names(
-    &assertion_location
-      .as_ref()
-      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
+  let assertion_owner = assertion_location
+    .as_ref()
+    .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def));
+  validate_annotation_types(
+    &assertion_owner,
     "assert-type",
     &asserted_type,
     ctx.file_ns,
-    ctx.call_stack,
-    assertion_location.clone(),
-  )?;
-  value_type_aliases::reject_value_type_aliases(
-    &assertion_location
-      .as_ref()
-      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
-    "assert-type",
-    &asserted_type,
-    ctx.file_ns,
-    ctx.call_stack,
-    assertion_location.clone(),
-  )?;
-  trait_type_names::reject_trait_type_names(
-    &assertion_location
-      .as_ref()
-      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
-    "assert-type",
-    &asserted_type,
-    ctx.file_ns,
-    ctx.call_stack,
-    assertion_location.clone(),
-  )?;
-  object_safety::reject_non_object_safe_dyn_traits(
-    &assertion_location
-      .as_ref()
-      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
-    "assert-type",
-    &asserted_type,
-    ctx.file_ns,
-    Some(ctx.scope_types),
+    ctx.scope_types,
     ctx.call_stack,
     assertion_location,
   )?;
@@ -1328,7 +1280,7 @@ pub(super) fn reject_retired_any_type_form(
           return false;
         }
         // In `{}` map literals, `(:key val)` pairs store keys at index 0.
-        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "any") && items.get(1).is_some() {
+        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "any") {
           return items.iter().skip(1).any(has_retired_any);
         }
         items.iter().any(has_retired_any)
@@ -1389,7 +1341,7 @@ pub(super) fn reject_forbidden_nil_type_form(
         if skip_clause {
           return false;
         }
-        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "nil") && items.get(1).is_some() {
+        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "nil") {
           return items.iter().skip(1).any(has_forbidden_nil_type);
         }
         items.iter().any(has_forbidden_nil_type)
@@ -1445,10 +1397,7 @@ fn find_retired_anonymous_enum_in_calcit(form: &Calcit) -> Option<String> {
       if skip_clause {
         return None;
       }
-      if items.len() >= 2
-        && matches!(items.first(), Some(Calcit::Tag(tag)) if !matches!(tag.ref_str(), "enum" | "tuple"))
-        && items.get(1).is_some()
-      {
+      if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if !matches!(tag.ref_str(), "enum" | "tuple")) {
         return items.iter().skip(1).find_map(find_retired_anonymous_enum_in_calcit);
       }
       items.iter().find_map(find_retired_anonymous_enum_in_calcit)
@@ -1856,6 +1805,26 @@ pub(super) fn preprocess_lowered_decoder_form(
   ])))
 }
 
+fn prepare_data_shape_target(
+  head: &CalcitSyntax,
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+) -> Result<(Calcit, Calcit, Arc<CalcitTypeAnnotation>), CalcitErr> {
+  let source_type_form = desugar_decoder_type_form(head.as_ref(), args, ctx)?;
+  let type_form = qualify_decoder_type_form(&source_type_form, ctx.file_ns);
+  let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[]);
+  ensure_annotation_slot_representatives(ctx.file_ns, &target, ctx.check_warnings, ctx.call_stack)?;
+  Ok((source_type_form, type_form, target))
+}
+
+fn decoder_derive_location(source_type_form: &Calcit, args: &CalcitList, ctx: &PreprocessContext) -> Option<NodeLocation> {
+  source_type_form
+    .get_location()
+    .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
+    .or_else(|| ctx.call_location.clone())
+    .or_else(|| args.first().and_then(Calcit::get_location))
+}
+
 pub fn preprocess_parse_cirru_edn_as(
   head: &CalcitSyntax,
   head_ns: &str,
@@ -1896,20 +1865,13 @@ pub fn preprocess_parse_cirru_edn_as(
       text_form.get_location(),
     ));
   }
-  let source_type_form = &desugar_decoder_type_form(head.as_ref(), args, ctx)?;
-  let type_form = &qualify_decoder_type_form(source_type_form, ctx.file_ns);
-  let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]);
-  ensure_annotation_slot_representatives(ctx.file_ns, &target, ctx.check_warnings, ctx.call_stack)?;
+  let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   let decoder = crate::calcit::data_shape::DataShapeGraph::build(target.as_ref(), ctx.file_ns).map_err(|error| {
     CalcitErr::use_msg_stack_location(
       CalcitErrKind::Type,
       format!("{head} cannot derive a decoder: {error}"),
       ctx.call_stack,
-      source_type_form
-        .get_location()
-        .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
-        .or_else(|| ctx.call_location.clone())
-        .or_else(|| args.first().and_then(Calcit::get_location)),
+      decoder_derive_location(&source_type_form, args, ctx),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
@@ -1917,7 +1879,7 @@ pub fn preprocess_parse_cirru_edn_as(
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
     text_form,
-    type_form.to_owned(),
+    type_form,
     decoder.into_calcit_handle(),
   ]))
 }
@@ -1964,27 +1926,20 @@ pub fn preprocess_decode_map_as(
       value_form.get_location(),
     ));
   }
-  let source_type_form = &desugar_decoder_type_form(head.as_ref(), args, ctx)?;
-  let type_form = &qualify_decoder_type_form(source_type_form, ctx.file_ns);
-  let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]);
-  ensure_annotation_slot_representatives(ctx.file_ns, &target, ctx.check_warnings, ctx.call_stack)?;
+  let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   let decoder = crate::calcit::data_shape::DataShapeGraph::build_open(target.as_ref(), ctx.file_ns).map_err(|error| {
     CalcitErr::use_msg_stack_location(
       CalcitErrKind::Type,
       format!("{head} cannot derive a runtime map decoder: {error}"),
       ctx.call_stack,
-      source_type_form
-        .get_location()
-        .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
-        .or_else(|| ctx.call_location.clone())
-        .or_else(|| args.first().and_then(Calcit::get_location)),
+      decoder_derive_location(&source_type_form, args, ctx),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
     value_form,
-    type_form.to_owned(),
+    type_form,
     decoder.into_calcit_handle(),
   ]))
 }
@@ -2019,10 +1974,7 @@ pub fn preprocess_encode_map_as(
     ctx.check_warnings,
     ctx.call_stack,
   )?;
-  let source_type_form = &desugar_decoder_type_form(head.as_ref(), args, ctx)?;
-  let type_form = &qualify_decoder_type_form(source_type_form, ctx.file_ns);
-  let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]);
-  ensure_annotation_slot_representatives(ctx.file_ns, &target, ctx.check_warnings, ctx.call_stack)?;
+  let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   if type_checking::expression_has_known_mismatch(&value_form, &target, ctx.scope_types) {
     let actual = resolve_type_value(&value_form, ctx.scope_types)
       .map(|actual| actual.to_brief_string())
@@ -2050,7 +2002,7 @@ pub fn preprocess_encode_map_as(
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
     value_form,
-    type_form.to_owned(),
+    type_form,
     encoder.into_calcit_handle(),
   ]))
 }
@@ -2323,51 +2275,19 @@ pub fn preprocess_assert_traits(
       }
     });
 
-    let resolved_entry = if let Some(existing) = existing_entry.as_ref() {
-      let ann = existing.as_ref();
-      if !is_dynamic_annotation(ann) && !is_trait_annotation(ann) {
-        existing.clone()
-      } else if let Some(fallback) = fallback_entry.as_ref() {
-        let fallback_ann = fallback.as_ref();
-        if !is_dynamic_annotation(fallback_ann) && !is_trait_annotation(fallback_ann) {
-          fallback.clone()
-        } else if !trait_defs.is_empty() {
-          if trait_defs.len() == 1 {
-            Arc::new(CalcitTypeAnnotation::Trait(trait_defs.remove(0)))
-          } else {
-            Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
-          }
-        } else {
-          fallback.clone()
-        }
-      } else if !trait_defs.is_empty() {
-        if trait_defs.len() == 1 {
-          Arc::new(CalcitTypeAnnotation::Trait(trait_defs.remove(0)))
-        } else {
-          Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
-        }
-      } else {
-        crate::calcit::DYNAMIC_TYPE.clone()
-      }
-    } else if let Some(fallback) = fallback_entry.as_ref() {
-      let fallback_ann = fallback.as_ref();
-      if !is_dynamic_annotation(fallback_ann) && !is_trait_annotation(fallback_ann) {
-        fallback.clone()
-      } else if !trait_defs.is_empty() {
-        if trait_defs.len() == 1 {
-          Arc::new(CalcitTypeAnnotation::Trait(trait_defs.remove(0)))
-        } else {
-          Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
-        }
-      } else {
-        fallback.clone()
-      }
+    let is_concrete_non_trait = |ann: &CalcitTypeAnnotation| !is_dynamic_annotation(ann) && !is_trait_annotation(ann);
+    let resolved_entry = if let Some(existing) = existing_entry.as_ref().filter(|ann| is_concrete_non_trait(ann)) {
+      existing.clone()
+    } else if let Some(fallback) = fallback_entry.as_ref().filter(|ann| is_concrete_non_trait(ann)) {
+      fallback.clone()
     } else if !trait_defs.is_empty() {
       if trait_defs.len() == 1 {
         Arc::new(CalcitTypeAnnotation::Trait(trait_defs.remove(0)))
       } else {
         Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
       }
+    } else if let Some(fallback) = fallback_entry {
+      fallback
     } else {
       crate::calcit::DYNAMIC_TYPE.clone()
     };
