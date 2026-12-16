@@ -553,6 +553,26 @@ pub(super) fn verify_proc_call(
       );
       return None;
     }
+    CalcitProc::NativeStructAssoc => {
+      if arg_tys.len() != 3 {
+        ctx.arity_err(errors, format!("`&struct:assoc` expects 3 arguments, got {}", arg_tys.len()));
+        return None;
+      }
+      return Some(arg_tys[0].clone());
+    }
+    CalcitProc::NativeStructWith => {
+      if arg_tys.len() < 3 || !(arg_tys.len() - 1).is_multiple_of(2) {
+        ctx.arity_err(
+          errors,
+          format!(
+            "`&struct:with` expects a struct and one or more key/value pairs, got {} argument(s)",
+            arg_tys.len()
+          ),
+        );
+        return None;
+      }
+      return Some(arg_tys[0].clone());
+    }
     CalcitProc::NativeStructTryWith => {
       if arg_tys.len() < 3 || !(arg_tys.len() - 1).is_multiple_of(2) {
         ctx.arity_err(

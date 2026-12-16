@@ -2025,6 +2025,61 @@ function $matchesCmpKeyType(v, ty) {
   }
 }
 
+function $structKeyName(rawKey, opName) {
+  if (typeof rawKey === "symbol" && (Symbol.keyFor(rawKey) ?? "").startsWith(":")) {
+    return (Symbol.keyFor(rawKey) ?? "").slice(1);
+  }
+  if (typeof rawKey === "string") {
+    return rawKey;
+  }
+  if (rawKey !== null && typeof rawKey === "object" && rawKey.__kind === "symbol") {
+    return rawKey.value;
+  }
+  throw new Error(`${opName} requires a field in string/tag, got ${typeof rawKey}`);
+}
+
+function $structGet(s, k) {
+  if (!$isStruct(s)) {
+    throw new Error(`&struct:get requires a struct value, got ${typeof s}`);
+  }
+  const key = $structKeyName(k, "&struct:get");
+  if (key === "__struct" || !Object.prototype.hasOwnProperty.call(s, key)) {
+    throw new Error(`&struct:get struct ${s.__struct} does not define field :${key}`);
+  }
+  return s[key];
+}
+
+function $structAssoc(s, k, v) {
+  if (!$isStruct(s)) {
+    throw new Error(`&struct:assoc requires a struct value, got ${typeof s}`);
+  }
+  const key = $structKeyName(k, "&struct:assoc");
+  if (key === "__struct" || !Object.prototype.hasOwnProperty.call(s, key)) {
+    throw new Error(`&struct:assoc invalid field :${key} on ${s.__struct}`);
+  }
+  const patch = Object.create(null);
+  patch[key] = v;
+  return $cloneStruct(s, patch);
+}
+
+function $structWith(s, ...xs) {
+  if (!$isStruct(s)) {
+    throw new Error(`&struct:with requires a struct value, got ${typeof s}`);
+  }
+  if (xs.length < 2 || xs.length % 2 !== 0) {
+    throw new Error("&struct:with expected a struct and one or more key/value pairs");
+  }
+  const patch = Object.create(null);
+  for (let i = 0; i < xs.length; i += 2) {
+    const key = $structKeyName(xs[i], "&struct:with");
+    if (key === "__struct" || !Object.prototype.hasOwnProperty.call(s, key)) {
+      throw new Error(`&struct:with invalid field :${key} on ${s.__struct}`);
+    }
+    patch[key] = xs[i + 1];
+  }
+  return $cloneStruct(s, patch);
+}
+
 function $structTryWith(proto, ...xs) {
   if (xs.length < 2 || xs.length % 2 !== 0) {
     throw new Error("&struct:try-with expected a struct and one or more key/value pairs");

@@ -666,11 +666,7 @@ pub(super) fn handle_def(
     if opts.only.as_deref() == Some("tests") {
       let data = serde_json::json!({
         "id": format!("{namespace}/{resolved_definition}"),
-        "tests": code_entry.tests.iter().map(|test| {
-          let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
-          tags.sort();
-          serde_json::json!({"name": test.name, "tags": tags, "code": cirru_to_json(&test.code)})
-        }).collect::<Vec<_>>(),
+        "tests": code_entry.tests.iter().map(test_entry_to_json).collect::<Vec<_>>(),
       });
       return emit_def_query(data, revision, format, None);
     }
@@ -884,6 +880,24 @@ fn emit_def_query(
   Ok(())
 }
 
+pub(super) fn test_entry_to_json(test: &snapshot::TestEntry) -> serde_json::Value {
+  let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
+  tags.sort();
+  let mut obj = serde_json::Map::new();
+  obj.insert("name".to_owned(), serde_json::Value::String(test.name.clone()));
+  obj.insert("tags".to_owned(), serde_json::json!(tags));
+  if let Some(expect_trap) = &test.expect_trap {
+    let value = if expect_trap.is_empty() {
+      serde_json::Value::Bool(true)
+    } else {
+      serde_json::Value::String(expect_trap.clone())
+    };
+    obj.insert("expect_trap".to_owned(), value);
+  }
+  obj.insert("code".to_owned(), cirru_to_json(&test.code));
+  serde_json::Value::Object(obj)
+}
+
 pub(super) fn code_entry_to_json(entry: &snapshot::CodeEntry) -> Result<serde_json::Value, String> {
   let schema_json = definition_schema_cirru(&entry.schema, false)?.map(|cirru| cirru_to_json(&cirru));
   let mut tags: Vec<String> = entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
@@ -892,11 +906,7 @@ pub(super) fn code_entry_to_json(entry: &snapshot::CodeEntry) -> Result<serde_js
     "doc": entry.doc,
     "tags": tags,
     "examples": entry.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-    "tests": entry.tests.iter().map(|test| {
-      let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
-      tags.sort();
-      serde_json::json!({"name": test.name, "tags": tags, "code": cirru_to_json(&test.code)})
-    }).collect::<Vec<_>>(),
+    "tests": entry.tests.iter().map(test_entry_to_json).collect::<Vec<_>>(),
     "code": cirru_to_json(&entry.code),
     "schema": schema_json,
     "ffi": entry.ffi.as_ref().map(format_ffi_edn).transpose()?,

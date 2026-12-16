@@ -138,22 +138,35 @@ pub(super) fn lower_struct_field_get_expr(
       }
     }
     _ => {
-      let field = items
-        .get(2)
-        .and_then(extract_tag_from_calcit)
-        .unwrap_or_else(|| EdnTag(Arc::from("")));
-      let (field_index, ty) = match resolve_struct_field_by_name(&target.ty, field.ref_str()) {
-        Some((idx, field_ty)) => (Some(idx), field_ty),
-        None => (None, DYNAMIC_TYPE.clone()),
-      };
-      TypedExpr {
-        ty,
-        kind: TypedExprKind::StructFieldGet {
-          target: Box::new(target),
-          field,
-          field_index,
-        },
-        location: None,
+      if items.len() == 3
+        && let Some(raw_field) = items.get(2)
+        && let Some(field) = extract_tag_from_calcit(raw_field)
+      {
+        let (field_index, ty) = match resolve_struct_field_by_name(&target.ty, field.ref_str()) {
+          Some((idx, field_ty)) => (Some(idx), field_ty),
+          None => (None, DYNAMIC_TYPE.clone()),
+        };
+        TypedExpr {
+          ty,
+          kind: TypedExprKind::StructFieldGet {
+            target: Box::new(target),
+            field,
+            field_index,
+          },
+          location: None,
+        }
+      } else {
+        let mut args = Vec::with_capacity(items.len().saturating_sub(1));
+        args.push(target);
+        args.extend(items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)));
+        TypedExpr {
+          ty: DYNAMIC_TYPE.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::NativeStructGet,
+            args,
+          },
+          location: None,
+        }
       }
     }
   }
@@ -171,9 +184,11 @@ pub(super) fn lower_struct_field_update_expr(
   });
   let struct_def = target.ty.resolve_to_struct();
   let mut updates = Vec::new();
+  let mut all_static = true;
   match items.first() {
     Some(Calcit::Proc(CalcitProc::NativeStructAssoc)) => {
-      if let (Some(raw_field), Some(raw_val)) = (items.get(2), items.get(3))
+      if items.len() == 4
+        && let (Some(raw_field), Some(raw_val)) = (items.get(2), items.get(3))
         && let Some(field) = extract_tag_from_calcit(raw_field)
       {
         let field_index = struct_def.as_ref().and_then(|s| s.index_of(field.ref_str()));
@@ -182,10 +197,13 @@ pub(super) fn lower_struct_field_update_expr(
           field_index,
           value: lower_expr(raw_val, scope, compiled),
         });
+      } else {
+        all_static = false;
       }
     }
     Some(Calcit::Proc(CalcitProc::NativeStructAssocAt)) => {
-      if let (Some(Calcit::Number(idx)), Some(raw_field), Some(raw_val)) = (items.get(2), items.get(3), items.get(4))
+      if items.len() == 5
+        && let (Some(Calcit::Number(idx)), Some(raw_field), Some(raw_val)) = (items.get(2), items.get(3), items.get(4))
         && let Some(field) = extract_tag_from_calcit(raw_field)
       {
         updates.push(TypedStructFieldUpdate {
@@ -193,34 +211,63 @@ pub(super) fn lower_struct_field_update_expr(
           field_index: (*idx >= 0.0).then_some(*idx as usize),
           value: lower_expr(raw_val, scope, compiled),
         });
+      } else {
+        all_static = false;
       }
     }
     Some(Calcit::Proc(CalcitProc::NativeStructWith)) => {
       let rest: Vec<&Calcit> = items.iter().skip(2).collect();
-      for pair in rest.as_chunks::<2>().0 {
-        if let Some(field) = extract_tag_from_calcit(pair[0]) {
-          let field_index = struct_def.as_ref().and_then(|s| s.index_of(field.ref_str()));
-          updates.push(TypedStructFieldUpdate {
-            field,
-            field_index,
-            value: lower_expr(pair[1], scope, compiled),
-          });
+      if rest.len() >= 2 && rest.len().is_multiple_of(2) {
+        for pair in rest.as_chunks::<2>().0 {
+          if let Some(field) = extract_tag_from_calcit(pair[0]) {
+            let field_index = struct_def.as_ref().and_then(|s| s.index_of(field.ref_str()));
+            updates.push(TypedStructFieldUpdate {
+              field,
+              field_index,
+              value: lower_expr(pair[1], scope, compiled),
+            });
+          } else {
+            all_static = false;
+            break;
+          }
         }
+      } else {
+        all_static = false;
       }
     }
     Some(Calcit::Proc(CalcitProc::NativeStructWithAt)) => {
       let rest: Vec<&Calcit> = items.iter().skip(2).collect();
-      for triple in rest.as_chunks::<3>().0 {
-        if let (Calcit::Number(idx), Some(field)) = (triple[0], extract_tag_from_calcit(triple[1])) {
-          updates.push(TypedStructFieldUpdate {
-            field,
-            field_index: (*idx >= 0.0).then_some(*idx as usize),
-            value: lower_expr(triple[2], scope, compiled),
-          });
+      if rest.len() >= 3 && rest.len().is_multiple_of(3) {
+        for triple in rest.as_chunks::<3>().0 {
+          if let (Calcit::Number(idx), Some(field)) = (triple[0], extract_tag_from_calcit(triple[1])) {
+            updates.push(TypedStructFieldUpdate {
+              field,
+              field_index: (*idx >= 0.0).then_some(*idx as usize),
+              value: lower_expr(triple[2], scope, compiled),
+            });
+          } else {
+            all_static = false;
+            break;
+          }
         }
+      } else {
+        all_static = false;
       }
     }
-    _ => {}
+    _ => {
+      all_static = false;
+    }
+  }
+  if !all_static && let Some(Calcit::Proc(proc)) = items.first() {
+    let ty = target.ty.clone();
+    let mut args = Vec::with_capacity(items.len().saturating_sub(1));
+    args.push(target);
+    args.extend(items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)));
+    return TypedExpr {
+      ty,
+      kind: TypedExprKind::CallProc { proc: *proc, args },
+      location: None,
+    };
   }
   for update in &mut updates {
     let expected_field = update
