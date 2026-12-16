@@ -643,6 +643,64 @@ fn validate_include_relative_path(raw: &str) -> Result<(), String> {
   Ok(())
 }
 
+/// If `rel_path` lexically targets a file inside a direct module directory under
+/// `<canonical_base>/.calcit/modules/<pkg>/...`, return that module directory's
+/// canonical root path.
+///
+/// This allows `caps`-installed symlinked modules (whose directory entry under
+/// `.calcit/modules/<pkg>` points to an external module cache) to serve assets via
+/// `include-text` / `include-bytes`, while keeping `.calcit/modules` itself confined
+/// to `canonical_base` and requiring the resolved target to stay inside that module's
+/// canonical root.
+fn canonical_symlinked_module_root(canonical_base: &std::path::Path, rel_path: &str) -> Option<std::path::PathBuf> {
+  use std::ffi::OsStr;
+  use std::path::{Component, Path};
+
+  let modules_rel = crate::project_module_folder(Path::new(""));
+  let modules_prefix: Vec<&OsStr> = modules_rel
+    .components()
+    .filter_map(|component| match component {
+      Component::Normal(part) => Some(part),
+      _ => None,
+    })
+    .collect();
+  if modules_prefix.is_empty() {
+    return None;
+  }
+
+  let mut normalized: Vec<&OsStr> = Vec::new();
+  for component in Path::new(rel_path).components() {
+    match component {
+      Component::CurDir => {}
+      Component::Normal(part) => normalized.push(part),
+      Component::ParentDir => {
+        normalized.pop()?;
+      }
+      Component::Prefix(_) | Component::RootDir => return None,
+    }
+  }
+
+  // Require `<modules_prefix>/<pkg>/<at-least-one-path-segment>` so a symlinked
+  // file placed directly inside `.calcit/modules/` cannot bypass root confinement.
+  if normalized.len() <= modules_prefix.len() + 1 || !normalized.starts_with(&modules_prefix) {
+    return None;
+  }
+
+  let pkg_name = normalized[modules_prefix.len()];
+  let modules_dir = crate::project_module_folder(canonical_base);
+  let canonical_modules_dir = std::fs::canonicalize(&modules_dir).ok()?;
+  if !canonical_modules_dir.starts_with(canonical_base) || !canonical_modules_dir.is_dir() {
+    return None;
+  }
+
+  let canonical_module_root = std::fs::canonicalize(canonical_modules_dir.join(pkg_name)).ok()?;
+  if !canonical_module_root.is_dir() {
+    return None;
+  }
+
+  Some(canonical_module_root)
+}
+
 /// Preprocess `(include-text |relative/path)` or `(include-bytes |relative/path)`
 /// into a static `Calcit::Str` or `Calcit::Buffer` literal at compile time.
 pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &PreprocessContext) -> Result<Calcit, CalcitErr> {
@@ -730,7 +788,11 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
     }
   };
 
-  if !canonical_target.starts_with(&canonical_base) {
+  let within_project_root = canonical_target.starts_with(&canonical_base);
+  let within_module_root = !within_project_root
+    && canonical_symlinked_module_root(&canonical_base, rel_path).is_some_and(|module_root| canonical_target.starts_with(&module_root));
+
+  if !within_project_root && !within_module_root {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Syntax,
       format!(

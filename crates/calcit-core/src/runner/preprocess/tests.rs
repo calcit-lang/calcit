@@ -12351,3 +12351,86 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
     .expect_err("invalid utf-8 must fail include-text");
   assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 }
+
+#[cfg(unix)]
+#[test]
+fn preprocess_include_allows_symlinked_module_root_and_rejects_escapes() {
+  let _guard = program::lock_program_test_state();
+  let outer = tempfile::tempdir().expect("create outer temp dir");
+  let project_dir = outer.path().join("project");
+  let modules_dir = project_dir.join(".calcit/modules");
+  std::fs::create_dir_all(&modules_dir).expect("create .calcit/modules dir");
+
+  let cache_parent = outer.path().join("module-cache/demo-lib/rev1");
+  let module_source = cache_parent.join("source");
+  let shaders_dir = module_source.join("shaders");
+  std::fs::create_dir_all(&shaders_dir).expect("create external module dir");
+  let shader_file = shaders_dir.join("hello.wgsl");
+  std::fs::write(&shader_file, "fn main() {}").expect("write shader");
+
+  let cache_outside = cache_parent.join("outside.txt");
+  std::fs::write(&cache_outside, "secret").expect("write outside file");
+
+  std::os::unix::fs::symlink(&module_source, modules_dir.join("demo-lib")).expect("symlink module dir");
+  std::os::unix::fs::symlink(&cache_outside, modules_dir.join("secret-link.txt")).expect("symlink file directly under modules");
+  std::os::unix::fs::symlink(&cache_outside, shaders_dir.join("escape.wgsl")).expect("symlink inside module to outside");
+
+  program::configure_include_base_dir(Some(project_dir));
+  program::clear_included_files();
+
+  let scope_defs = HashSet::new();
+  let mut scope_types = ScopeTypes::new();
+  let warnings = RefCell::new(vec![]);
+  let call_stack = CallStackList::default();
+
+  // 1. Valid include-text and include-bytes inside symlinked module root
+  let ok_text = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str(".calcit/modules/demo-lib/shaders/hello.wgsl"),
+  ]);
+  let expanded_text = preprocess_expr(&ok_text, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect("symlinked module include-text should succeed");
+  assert_eq!(expanded_text, Calcit::new_str("fn main() {}"));
+
+  let ok_bytes = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeBytes, Arc::from("app.main")),
+    Calcit::new_str("./.calcit/modules/demo-lib/shaders/hello.wgsl"),
+  ]);
+  let expanded_bytes = preprocess_expr(&ok_bytes, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect("symlinked module include-bytes should succeed");
+  assert_eq!(expanded_bytes, Calcit::Buffer(Arc::from(b"fn main() {}".as_slice())));
+
+  // 2. Parent traversal escaping symlinked module root rejected
+  let escape_parent = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str(".calcit/modules/demo-lib/../outside.txt"),
+  ]);
+  let err = preprocess_expr(&escape_parent, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("parent escape from symlinked module must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
+
+  // 3. Symlink inside module pointing outside module root rejected
+  let escape_inner_link = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str(".calcit/modules/demo-lib/shaders/escape.wgsl"),
+  ]);
+  let err = preprocess_expr(
+    &escape_inner_link,
+    &scope_defs,
+    &mut scope_types,
+    "app.main",
+    &warnings,
+    &call_stack,
+  )
+  .expect_err("inner symlink escaping module root must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
+
+  // 4. Direct symlinked file under `.calcit/modules/` rejected
+  let direct_file_link = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::IncludeText, Arc::from("app.main")),
+    Calcit::new_str(".calcit/modules/secret-link.txt"),
+  ]);
+  let err = preprocess_expr(&direct_file_link, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
+    .expect_err("direct file symlink under .calcit/modules must fail");
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
+}

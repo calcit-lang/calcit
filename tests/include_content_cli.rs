@@ -273,3 +273,161 @@ fn incremental_check_only_invalidates_when_included_file_is_removed() {
     "expected E_INCLUDE_RESOURCE after deleting included asset, got:\n{combined}"
   );
 }
+
+#[cfg(unix)]
+#[test]
+fn include_text_and_bytes_allow_symlinked_module_root_but_reject_escapes() {
+  let workspace = tempfile::tempdir().expect("create temp workspace");
+
+  // Simulate an external caps module cache directory outside the project root,
+  // with a sibling secret file outside the module's canonical root.
+  let cache_parent = workspace.path().join("module-caches/git/org/demo-lib/deadbeef");
+  let module_source = cache_parent.join("source");
+  let shaders_dir = module_source.join("shaders");
+  fs::create_dir_all(&shaders_dir).expect("create external module shaders dir");
+  fs::write(shaders_dir.join("hello.wgsl"), "fn main() -> vec4<f32> {}").expect("write wgsl asset");
+  let cache_outside = cache_parent.join("outside.txt");
+  fs::write(&cache_outside, "cache-secret").expect("write sibling outside file in cache");
+  std::os::unix::fs::symlink(&cache_outside, shaders_dir.join("escape.wgsl")).expect("create escaping symlink inside module");
+
+  let project_outside = workspace.path().join("outside.txt");
+  fs::write(&project_outside, "project-secret").expect("write outside file next to project");
+
+  // 1. Valid include-text & include-bytes through symlinked `.calcit/modules/demo-lib`
+  let ok_project = workspace.path().join("project-ok");
+  let ok_body = r#"let
+                text $ include-text |.calcit/modules/demo-lib/shaders/hello.wgsl
+                bytes $ include-bytes |.calcit/modules/demo-lib/shaders/hello.wgsl
+              if (= text "|fn main() -> vec4<f32> {}")
+                + (.len text) (&buffer:count bytes)
+                , 0"#;
+  let ok_snap = write_include_project(&ok_project, ok_body, None);
+  let ok_modules_dir = ok_project.join(".calcit/modules");
+  fs::create_dir_all(&ok_modules_dir).expect("create .calcit/modules dir");
+  std::os::unix::fs::symlink(&module_source, ok_modules_dir.join("demo-lib")).expect("symlink demo-lib into .calcit/modules");
+  let ok_snap_str = ok_snap.to_str().expect("utf-8 snapshot path");
+
+  // Native check-only
+  let check_out = run_calcit(workspace.path(), &[ok_snap_str, "--check-only"]);
+  assert!(
+    check_out.status.success(),
+    "native --check-only should accept symlinked module asset:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_out.stdout),
+    String::from_utf8_lossy(&check_out.stderr),
+  );
+
+  // Native run (25 + 25 = 50)
+  let native_out = run_calcit(workspace.path(), &[ok_snap_str]);
+  assert!(
+    native_out.status.success(),
+    "native run should accept symlinked module asset:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr),
+  );
+  let native_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  assert!(
+    native_combined.contains("50"),
+    "expected native result 50 (25 + 25), got:\n{native_combined}"
+  );
+
+  // JS codegen + Node execution
+  let js_out_dir = ok_project.join("js-out");
+  let js_out_str = js_out_dir.to_str().expect("utf-8 js out dir");
+  let js_compile = run_calcit(workspace.path(), &[ok_snap_str, "js", "--emit-path", js_out_str]);
+  assert!(
+    js_compile.status.success(),
+    "JS codegen should accept symlinked module asset:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr),
+  );
+  let node_out = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_ } from './app.main.mjs';
+assert.equal(main_$x_(), 50);
+"#,
+    ])
+    .current_dir(&js_out_dir)
+    .output()
+    .expect("run generated JS in Node");
+  assert!(
+    node_out.status.success(),
+    "Node execution failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr),
+  );
+
+  // 2. Escaping the symlinked module root via `..` MUST fail with E_INCLUDE_RESOURCE
+  let mod_escape_project = workspace.path().join("project-module-escape");
+  let mod_escape_snap = write_include_project(
+    &mod_escape_project,
+    ".len $ include-text |.calcit/modules/demo-lib/../outside.txt",
+    None,
+  );
+  let mod_escape_modules_dir = mod_escape_project.join(".calcit/modules");
+  fs::create_dir_all(&mod_escape_modules_dir).expect("create .calcit/modules dir");
+  std::os::unix::fs::symlink(&module_source, mod_escape_modules_dir.join("demo-lib")).expect("symlink demo-lib");
+
+  let mod_escape_out = run_calcit(workspace.path(), &[mod_escape_snap.to_str().unwrap(), "--check-only"]);
+  assert!(
+    !mod_escape_out.status.success(),
+    "path escaping symlinked module root via `..` must fail"
+  );
+  let mod_escape_err = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&mod_escape_out.stdout),
+    String::from_utf8_lossy(&mod_escape_out.stderr)
+  );
+  assert!(
+    mod_escape_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE for module `..` escape, got:\n{mod_escape_err}"
+  );
+
+  // 3. Symlink inside the module pointing outside the module's canonical root MUST fail with E_INCLUDE_RESOURCE
+  let inner_escape_project = workspace.path().join("project-inner-symlink-escape");
+  let inner_escape_snap = write_include_project(
+    &inner_escape_project,
+    ".len $ include-text |.calcit/modules/demo-lib/shaders/escape.wgsl",
+    None,
+  );
+  let inner_escape_modules_dir = inner_escape_project.join(".calcit/modules");
+  fs::create_dir_all(&inner_escape_modules_dir).expect("create .calcit/modules dir");
+  std::os::unix::fs::symlink(&module_source, inner_escape_modules_dir.join("demo-lib")).expect("symlink demo-lib");
+
+  let inner_escape_out = run_calcit(workspace.path(), &[inner_escape_snap.to_str().unwrap(), "--check-only"]);
+  assert!(
+    !inner_escape_out.status.success(),
+    "symlink inside module pointing outside module root must fail"
+  );
+  let inner_escape_err = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&inner_escape_out.stdout),
+    String::from_utf8_lossy(&inner_escape_out.stderr)
+  );
+  assert!(
+    inner_escape_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE for inner module symlink escape, got:\n{inner_escape_err}"
+  );
+
+  // 4. Direct outside path `../outside.txt` MUST still fail with E_INCLUDE_RESOURCE
+  let direct_escape_project = workspace.path().join("project-direct-escape");
+  let direct_escape_snap = write_include_project(&direct_escape_project, ".len $ include-text |../outside.txt", None);
+  let direct_escape_out = run_calcit(workspace.path(), &[direct_escape_snap.to_str().unwrap(), "--check-only"]);
+  assert!(!direct_escape_out.status.success(), "direct outside path must fail");
+  let direct_escape_err = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&direct_escape_out.stdout),
+    String::from_utf8_lossy(&direct_escape_out.stderr)
+  );
+  assert!(
+    direct_escape_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE for direct outside path, got:\n{direct_escape_err}"
+  );
+}
