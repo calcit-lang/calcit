@@ -4690,3 +4690,74 @@ fn join_never_types_unifies_multi_param_generics_symmetrically_and_keeps_soundne
   assert!(rigid_ok.prove(&res_num_u, &t_var).is_proven());
   assert_eq!(rigid_ok.result(&t_var), Some(res_num_u));
 }
+
+#[test]
+fn contains_dynamic_inspects_fn_guards_and_active_overload_cases() {
+  let make_fn = |arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+                 return_type: Arc<CalcitTypeAnnotation>,
+                 guard: Option<Arc<CalcitTypeAnnotation>>,
+                 cases: Vec<Arc<CalcitFnTypeAnnotation>>| CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Arc::new(cases),
+    guard,
+    runtime_arity: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types,
+    return_type,
+    fn_kind: SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(Default::default()),
+  };
+
+  let guarded_dynamic = CalcitTypeAnnotation::Fn(Arc::new(make_fn(
+    vec![Arc::new(CalcitTypeAnnotation::Number)],
+    Arc::new(CalcitTypeAnnotation::Bool),
+    Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)))),
+    vec![],
+  )));
+  assert!(
+    guarded_dynamic.contains_dynamic(),
+    "Fn Number (-> Bool) (:guard (List Dynamic)) must report contains_dynamic() == true"
+  );
+
+  let static_case = Arc::new(make_fn(
+    vec![
+      Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+      Arc::new(CalcitTypeAnnotation::Tag),
+    ],
+    Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+    None,
+    vec![],
+  ));
+  let overloaded_static = CalcitTypeAnnotation::Fn(Arc::new(make_fn(
+    vec![
+      Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+    ],
+    Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+    None,
+    vec![static_case],
+  )));
+  assert!(
+    !overloaded_static.contains_dynamic(),
+    "overloaded Fn with Dynamic outer dispatch arg and static :cases must not report contains_dynamic()"
+  );
+
+  let dynamic_guard_case = Arc::new(make_fn(
+    vec![Arc::new(CalcitTypeAnnotation::Number)],
+    Arc::new(CalcitTypeAnnotation::Bool),
+    Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)))),
+    vec![],
+  ));
+  let overloaded_guarded_dynamic = CalcitTypeAnnotation::Fn(Arc::new(make_fn(
+    vec![Arc::new(CalcitTypeAnnotation::Number)],
+    Arc::new(CalcitTypeAnnotation::Bool),
+    None,
+    vec![dynamic_guard_case],
+  )));
+  assert!(
+    overloaded_guarded_dynamic.contains_dynamic(),
+    "overloaded Fn with Dynamic inside a :cases guard must report contains_dynamic() == true"
+  );
+}

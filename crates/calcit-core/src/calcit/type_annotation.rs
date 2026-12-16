@@ -1507,11 +1507,13 @@ impl CalcitTypeAnnotation {
           sig.arg_types.iter().any(|a| a.contains_dynamic())
             || sig.rest_type.as_deref().is_some_and(Self::contains_dynamic)
             || sig.return_type.contains_dynamic()
+            || sig.guard.as_deref().is_some_and(Self::contains_dynamic)
         } else {
           sig.cases.iter().any(|c| {
             c.arg_types.iter().any(|a| a.contains_dynamic())
               || c.rest_type.as_deref().is_some_and(Self::contains_dynamic)
               || c.return_type.contains_dynamic()
+              || c.guard.as_deref().is_some_and(Self::contains_dynamic)
           })
         }
       }

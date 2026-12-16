@@ -2953,7 +2953,10 @@ try {
       const applyResponse = JSON.parse(run("query", "def", "calcit.core/&list:apply", "--format", "json"));
       const applyTests = applyResponse.data.tests.filter(test => test.name === "preserves-homogeneous-function-result-types");
       assert.equal(applyTests.length, 1);
-      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
+      // `raise-only-return-contract` uses core-only `try` to assert both runtime traps
+      // inside `calcit.core` (already executed above via `calcit test --tag checked-exit-proof`);
+      // exclude it when replaying in the user namespace `calcit.assert-evidence` under 0.65.0 (#3454).
+      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...applyTests].map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
         "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
