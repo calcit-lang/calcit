@@ -1,6 +1,11 @@
 use super::*;
 
-pub(super) fn load_snapshot_data_inner(data: &Edn, path: &str, strict_macros: bool) -> Result<Snapshot, String> {
+pub(super) fn load_snapshot_data_inner(
+  data: &Edn,
+  path: &str,
+  strict_macros: bool,
+  reject_forbidden_nil_types: bool,
+) -> Result<Snapshot, String> {
   check_removed_0_37_spellings(data, path)?;
   let data = data.view_map()?;
   if data.contains_key("configs") {
@@ -9,12 +14,12 @@ pub(super) fn load_snapshot_data_inner(data: &Edn, path: &str, strict_macros: bo
   let pkg: Arc<str> = data.get_or_nil("package").try_into()?;
   legacy_optional_type_error(&collect_raw_legacy_optional_hits(&data.get_or_nil("files")), path)?;
   legacy_any_type_error(&collect_raw_legacy_any_hits(&data.get_or_nil("files")), path)?;
-  if strict_macros {
+  if reject_forbidden_nil_types {
     forbidden_nil_type_error(&collect_raw_forbidden_nil_type_hits(&data.get_or_nil("files")), path)?;
   }
   check_raw_schema_syntax(&data.get_or_nil("files"), path)?;
   let mut files: HashMap<String, FileInSnapShot> = parse_files_with_context(&data.get_or_nil("files"))?;
-  check_snapshot_code_type_syntax(&files, path, strict_macros)?;
+  check_snapshot_code_type_syntax(&files, path, reject_forbidden_nil_types)?;
   if strict_macros {
     validate_strict_macro_schemas(&files, path)?;
   }

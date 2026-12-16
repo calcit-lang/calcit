@@ -1,6 +1,6 @@
 //! Reachability analysis, reload entry resolution, unreached WASM import collection, and static-core audit.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use calcit_core::calcit::CORE_NS;
@@ -305,6 +305,79 @@ pub(super) fn collect_unreached_wasm_imports(
     }
   }
   unreached
+}
+
+/// Given the set of definitions emitted per namespace in pass 1, compute the
+/// reverse-transitive set of unreachable definitions that reference any omitted
+/// definition (directly or through other unreachable definitions).
+///
+/// Reachable definitions are never skipped so genuine omitted-import errors in
+/// reachable code continue to fail JavaScript target validation.
+pub(super) fn collect_unreachable_defs_referencing_omitted(
+  program: &TypedProgram,
+  emitted_by_ns: &BTreeMap<Arc<str>, HashSet<Arc<str>>>,
+  reachable_defs: &BTreeSet<(Arc<str>, Arc<str>)>,
+) -> HashSet<(Arc<str>, Arc<str>)> {
+  type DefKey = (Arc<str>, Arc<str>);
+
+  let mut omitted: HashSet<DefKey> = HashSet::new();
+  for (ns, module) in &program.modules {
+    if ns.as_ref() == CORE_NS {
+      continue;
+    }
+    let emitted = emitted_by_ns.get(ns);
+    for def_name in module.defs.keys() {
+      if emitted.is_none_or(|set| !set.contains(def_name)) {
+        omitted.insert((ns.clone(), def_name.clone()));
+      }
+    }
+  }
+  if omitted.is_empty() {
+    return HashSet::new();
+  }
+
+  let mut reverse_deps: HashMap<DefKey, Vec<DefKey>> = HashMap::new();
+  for (ns, module) in &program.modules {
+    let Some(emitted) = emitted_by_ns.get(ns) else {
+      continue;
+    };
+    for (def_name, def) in &module.defs {
+      if !emitted.contains(def_name) {
+        continue;
+      }
+      let def_key = (ns.clone(), def_name.clone());
+      if reachable_defs.contains(&def_key) {
+        continue;
+      }
+      // JsFfi and WasmImport definitions do not emit their Calcit fallback body in JS.
+      if matches!(
+        &def.kind,
+        TypedDefKind::Function(f) if matches!(f.export_kind, TypedExportKind::JsFfi { .. } | TypedExportKind::WasmImport { .. })
+      ) {
+        continue;
+      }
+      let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+      def.for_each_root_expr(|expr| collect_referenced_defs(expr, &mut refs));
+      for dep in refs {
+        if dep.0.as_ref() != CORE_NS && dep != def_key {
+          reverse_deps.entry(dep).or_default().push(def_key.clone());
+        }
+      }
+    }
+  }
+
+  let mut skipped_unreachable: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = omitted.into_iter().collect();
+  while let Some(target) = queue.pop() {
+    if let Some(dependents) = reverse_deps.get(&target) {
+      for dependent in dependents {
+        if skipped_unreachable.insert(dependent.clone()) {
+          queue.push(dependent.clone());
+        }
+      }
+    }
+  }
+  skipped_unreachable
 }
 
 pub(super) fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {

@@ -24,7 +24,9 @@ use std::sync::Arc;
 use base64::Engine as _;
 
 use calcit_core::calcit::CORE_NS;
-use calcit_core::typed_ir::{TypedDef, TypedDefKind, TypedProgram, collect_reachable_typed_defs, validate_reachable_typed_js_target};
+use calcit_core::typed_ir::{
+  TypedDef, TypedDefKind, TypedModule, TypedProgram, collect_reachable_typed_defs, validate_reachable_typed_js_target,
+};
 
 mod defs;
 mod expr;
@@ -46,7 +48,10 @@ pub use mangle::{mangle_file_stem, mangle_ident};
 use preamble::{
   CORE_SHIM_EXPORTS, RUNTIME_PREAMBLE, append_filtered_core_shim_exports, collect_used_runtime_helpers, shared_runtime_mjs,
 };
-use reachability::{check_static_core_audit, collect_reachable_modules, collect_unreached_wasm_imports, resolve_reload_entry};
+use reachability::{
+  check_static_core_audit, collect_reachable_modules, collect_unreachable_defs_referencing_omitted, collect_unreached_wasm_imports,
+  resolve_reload_entry,
+};
 
 /// Configuration options for [`emit_typed_program_to_js_with_options`],
 /// [`emit_typed_modules_to_js`], and [`emit_typed_js_to_dir`].
@@ -146,6 +151,109 @@ pub fn emit_typed_modules_to_js(
     .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
 }
 
+type ExternalImports = BTreeMap<Arc<str>, BTreeSet<Arc<str>>>;
+
+struct SingleModuleEmitResult {
+  emitted_defs: HashSet<Arc<str>>,
+  external_imports: ExternalImports,
+  outcome: Result<EmittedJsModule, Vec<String>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_single_typed_js_module(
+  ns: &Arc<str>,
+  module: &TypedModule,
+  program: &TypedProgram,
+  options: &TypedJsEmitOptions,
+  unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
+  reachable_defs: Option<&BTreeSet<(Arc<str>, Arc<str>)>>,
+  skipped_unreachable_defs: Option<&HashSet<(Arc<str>, Arc<str>)>>,
+  shared_runtime: bool,
+) -> SingleModuleEmitResult {
+  let mut ctx = EmitContext::new(program, false, Some(ns.clone()));
+  ctx.unreached_wasm_imports = unreached_wasm_imports;
+  ctx.reachable_defs = reachable_defs;
+  ctx.skipped_unreachable_defs = skipped_unreachable_defs;
+  let mut body = String::new();
+  let emitted_defs = emit_module_definitions(module, &mut ctx, &mut body);
+  let external_imports = ctx.external_imports.clone();
+
+  if !ctx.errors.is_empty() {
+    return SingleModuleEmitResult {
+      emitted_defs,
+      external_imports,
+      outcome: Err(ctx.errors),
+    };
+  }
+
+  if ns.as_ref() == CORE_NS && options.include_runtime_preamble {
+    append_filtered_core_shim_exports(&emitted_defs, &mut body);
+  }
+
+  let used_runtime_helpers = if options.include_runtime_preamble && shared_runtime {
+    collect_used_runtime_helpers(&body)
+  } else {
+    Vec::new()
+  };
+
+  let mut out = String::new();
+  let _ = writeln!(out, "// namespace: {ns}");
+  if !used_runtime_helpers.is_empty() {
+    let _ = writeln!(out, "import {{ {} }} from \"./$runtime.mjs\";", used_runtime_helpers.join(", "));
+  }
+  for line in &ctx.js_module_imports {
+    let _ = writeln!(out, "{line}");
+  }
+  for (dep_ns, dep_defs) in &ctx.external_imports {
+    let imports: Vec<String> = dep_defs
+      .iter()
+      .map(|def| {
+        let local_ident = mangle_ident(def);
+        let qualified_ident = mangle_qualified_ident(dep_ns, def);
+        format!("{local_ident} as {qualified_ident}")
+      })
+      .collect();
+    let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
+    let _ = writeln!(out, "import {{ {} }} from {};", imports.join(", "), js_string(&dep_file));
+  }
+  for dep_ns in &ctx.side_effect_imports {
+    if !ctx.external_imports.contains_key(dep_ns) {
+      let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
+      let _ = writeln!(out, "import {};", js_string(&dep_file));
+    }
+  }
+  if !used_runtime_helpers.is_empty()
+    || !ctx.js_module_imports.is_empty()
+    || !ctx.external_imports.is_empty()
+    || !ctx.side_effect_imports.is_empty()
+  {
+    out.push('\n');
+  }
+  if options.include_runtime_preamble && !shared_runtime {
+    out.push_str(RUNTIME_PREAMBLE);
+    out.push('\n');
+  }
+  let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
+  out.push_str(&body);
+  let source_map_json = if !ctx.ffi_line_mappings.is_empty() {
+    let file_name = format!("{}.mjs", mangle_file_stem(ns));
+    let raw_json = crate::emit_js::source_map::source_map_json(&file_name, prefix_lines, &ctx.ffi_line_mappings);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
+    let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
+    Some(raw_json)
+  } else {
+    None
+  };
+  SingleModuleEmitResult {
+    emitted_defs,
+    external_imports,
+    outcome: Ok(EmittedJsModule {
+      js_code: out,
+      source_map_json,
+    }),
+  }
+}
+
 fn emit_typed_modules_to_js_internal(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
@@ -158,90 +266,67 @@ fn emit_typed_modules_to_js_internal(
   }
 
   let mut results = BTreeMap::new();
-  let mut all_errors = Vec::new();
+  let mut module_errors: BTreeMap<Arc<str>, Vec<String>> = BTreeMap::new();
   let mut emitted_by_ns: BTreeMap<Arc<str>, HashSet<Arc<str>>> = BTreeMap::new();
-  let mut imports_by_ns = Vec::new();
+  let mut imports_by_ns: BTreeMap<Arc<str>, ExternalImports> = BTreeMap::new();
 
   for (ns, module) in &program.modules {
-    let mut ctx = EmitContext::new(program, false, Some(ns.clone()));
-    ctx.unreached_wasm_imports = unreached_wasm_imports;
-    ctx.reachable_defs = reachable_defs;
-    let mut body = String::new();
-    let emitted_defs = emit_module_definitions(module, &mut ctx, &mut body);
-    emitted_by_ns.insert(ns.clone(), emitted_defs.clone());
-    imports_by_ns.push((ns.clone(), ctx.external_imports.clone()));
-
-    if !ctx.errors.is_empty() {
-      all_errors.extend(ctx.errors);
-      continue;
-    }
-
-    if ns.as_ref() == CORE_NS && options.include_runtime_preamble {
-      append_filtered_core_shim_exports(&emitted_defs, &mut body);
-    }
-
-    let used_runtime_helpers = if options.include_runtime_preamble && shared_runtime {
-      collect_used_runtime_helpers(&body)
-    } else {
-      Vec::new()
-    };
-
-    let mut out = String::new();
-    let _ = writeln!(out, "// namespace: {ns}");
-    if !used_runtime_helpers.is_empty() {
-      let _ = writeln!(out, "import {{ {} }} from \"./$runtime.mjs\";", used_runtime_helpers.join(", "));
-    }
-    for line in &ctx.js_module_imports {
-      let _ = writeln!(out, "{line}");
-    }
-    for (dep_ns, dep_defs) in &ctx.external_imports {
-      let imports: Vec<String> = dep_defs
-        .iter()
-        .map(|def| {
-          let local_ident = mangle_ident(def);
-          let qualified_ident = mangle_qualified_ident(dep_ns, def);
-          format!("{local_ident} as {qualified_ident}")
-        })
-        .collect();
-      let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
-      let _ = writeln!(out, "import {{ {} }} from {};", imports.join(", "), js_string(&dep_file));
-    }
-    for dep_ns in &ctx.side_effect_imports {
-      if !ctx.external_imports.contains_key(dep_ns) {
-        let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
-        let _ = writeln!(out, "import {};", js_string(&dep_file));
+    let emitted = emit_single_typed_js_module(
+      ns,
+      module,
+      program,
+      options,
+      unreached_wasm_imports,
+      reachable_defs,
+      None,
+      shared_runtime,
+    );
+    emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
+    imports_by_ns.insert(ns.clone(), emitted.external_imports);
+    match emitted.outcome {
+      Ok(emitted_mod) => {
+        results.insert(ns.clone(), emitted_mod);
+      }
+      Err(errs) => {
+        module_errors.insert(ns.clone(), errs);
       }
     }
-    if !used_runtime_helpers.is_empty()
-      || !ctx.js_module_imports.is_empty()
-      || !ctx.external_imports.is_empty()
-      || !ctx.side_effect_imports.is_empty()
-    {
-      out.push('\n');
-    }
-    if options.include_runtime_preamble && !shared_runtime {
-      out.push_str(RUNTIME_PREAMBLE);
-      out.push('\n');
-    }
-    let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
-    out.push_str(&body);
-    let source_map_json = if !ctx.ffi_line_mappings.is_empty() {
-      let file_name = format!("{}.mjs", mangle_file_stem(ns));
-      let raw_json = crate::emit_js::source_map::source_map_json(&file_name, prefix_lines, &ctx.ffi_line_mappings);
-      let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
-      let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
-      Some(raw_json)
-    } else {
-      None
-    };
-    results.insert(
-      ns.clone(),
-      EmittedJsModule {
-        js_code: out,
-        source_map_json,
-      },
-    );
   }
+
+  if let Some(reachable_defs) = reachable_defs {
+    let skipped_unreachable = collect_unreachable_defs_referencing_omitted(program, &emitted_by_ns, reachable_defs);
+    if !skipped_unreachable.is_empty() {
+      let affected_ns: BTreeSet<Arc<str>> = skipped_unreachable.iter().map(|(ns, _)| ns.clone()).collect();
+      for ns in affected_ns {
+        if let Some(module) = program.modules.get(&ns) {
+          let emitted = emit_single_typed_js_module(
+            &ns,
+            module,
+            program,
+            options,
+            unreached_wasm_imports,
+            Some(reachable_defs),
+            Some(&skipped_unreachable),
+            shared_runtime,
+          );
+          emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
+          imports_by_ns.insert(ns.clone(), emitted.external_imports);
+          match emitted.outcome {
+            Ok(emitted_mod) => {
+              module_errors.remove(&ns);
+              results.insert(ns, emitted_mod);
+            }
+            Err(errs) => {
+              results.remove(&ns);
+              module_errors.insert(ns, errs);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let mut all_errors: Vec<String> = module_errors.into_values().flatten().collect();
 
   for (ns, ext_imports) in &imports_by_ns {
     for (dep_ns, dep_defs) in ext_imports {
@@ -724,6 +809,7 @@ pub(super) struct EmitContext<'a> {
   /// namespace do not block JS compilation of static-core entrypoints.
   unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&'a BTreeSet<(Arc<str>, Arc<str>)>>,
+  skipped_unreachable_defs: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
   ffi_line_mappings: Vec<crate::emit_js::source_map::FfiLineMapping>,
   tracked_out_bytes: usize,
   tracked_out_lines: usize,
@@ -749,6 +835,7 @@ impl<'a> EmitContext<'a> {
       self_aliases: BTreeSet::new(),
       unreached_wasm_imports: None,
       reachable_defs: None,
+      skipped_unreachable_defs: None,
       ffi_line_mappings: Vec::new(),
       tracked_out_bytes: 0,
       tracked_out_lines: 0,

@@ -43,6 +43,7 @@ fn open_bindings_are_counted_by_source() {
       "demo.main/invoked param z Dynamic dynamic-source",
       "demo.main/open-input let copy Dynamic dynamic-source",
       "demo.main/open-input let field calcit.core/Option Dynamic map-field",
+      "demo.main/open-input param item Dynamic dynamic-source",
       // A lambda returned from `let` takes no contract from the binding pair.
       "demo.main/returned let copy Dynamic dynamic-source",
       "demo.main/returned param y Dynamic inference-failure",
@@ -52,11 +53,11 @@ fn open_bindings_are_counted_by_source() {
   );
   let summary = &data["summary"];
   // The macro-built `gen` binding has no path, so it is counted but not listed.
-  assert_eq!(summary["findings"], 6);
-  assert_eq!(summary["by_binding"], serde_json::json!({ "let": 4, "param": 2 }));
+  assert_eq!(summary["findings"], 7);
+  assert_eq!(summary["by_binding"], serde_json::json!({ "let": 4, "param": 3 }));
   assert_eq!(
     summary["by_source"],
-    serde_json::json!({ "dynamic-source": 4, "map-field": 1, "inference-failure": 1 })
+    serde_json::json!({ "dynamic-source": 5, "map-field": 1, "inference-failure": 1 })
   );
   assert_eq!(summary["unlocated_bindings"], 1);
   assert_eq!(
@@ -87,11 +88,11 @@ fn human_unlocated_definitions_have_separate_heading() {
 fn summary_only_keeps_counts() {
   let report = run(&["--summary-only"]);
   let summary = &report["data"]["summary"];
-  assert_eq!(summary["findings"], 6);
-  assert_eq!(summary["by_binding"], serde_json::json!({ "let": 4, "param": 2 }));
+  assert_eq!(summary["findings"], 7);
+  assert_eq!(summary["by_binding"], serde_json::json!({ "let": 4, "param": 3 }));
   assert_eq!(
     summary["by_source"],
-    serde_json::json!({ "dynamic-source": 4, "map-field": 1, "inference-failure": 1 })
+    serde_json::json!({ "dynamic-source": 5, "map-field": 1, "inference-failure": 1 })
   );
   assert_eq!(summary["unlocated_bindings"], 1);
   assert_eq!(report["data"]["findings"], serde_json::json!([]));
