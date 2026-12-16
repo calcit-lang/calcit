@@ -4358,4 +4358,72 @@ mod tests {
     calcit_core::snapshot::load_snapshot_data(&parsed_after, &path_str)
       .expect("strict load should succeed after migrating legacy Nil schema");
   }
+
+  #[test]
+  fn edit_def_can_incrementally_migrate_one_of_two_legacy_nil_defs() {
+    let legacy_snapshot = r#"{} (:about |) (:package |app) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/first!) (:mode :native) (:reload-fn 'app.main/first!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'first! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn first! (x)
+            hint-fn $ Fn String (-> Nil)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Nil)
+        'second! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn second! (x)
+            hint-fn $ Fn String (-> Nil)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Nil)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let snapshot_path = temp_dir.path().join("calcit.cirru");
+    fs::write(&snapshot_path, legacy_snapshot).expect("write legacy snapshot");
+    let path_str = snapshot_path.to_string_lossy().to_string();
+
+    // Strict load rejects the legacy snapshot.
+    let parsed_before = super::read_snapshot_edn(&path_str).expect("parse legacy EDN");
+    let strict_err =
+      calcit_core::snapshot::load_snapshot_data(&parsed_before, &path_str).expect_err("strict load must reject legacy Nil definitions");
+    assert!(strict_err.contains(calcit_core::snapshot::NIL_TYPE_FORBIDDEN_ERROR));
+
+    // `edit def` on `first!` must succeed and save even while `second!` still has legacy `Nil` in schema & code.
+    let def_opts = super::EditDefCommand {
+      target: "app.main/first!".to_owned(),
+      code: Some("quote $ defn first! (x)\n  hint-fn $ Fn String (-> Unit)\n  , &unit".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Cirru,
+      overwrite: true,
+      allow_unknown_head: false,
+    };
+    super::handle_def(&def_opts, &path_str).expect("edit def must save incrementally while sibling def still has legacy Nil");
+
+    // `edit schema` on `first!` also succeeds while `second!` still has legacy `Nil`.
+    let migrate_first_schema = EditSchemaCommand {
+      target: "app.main/first!".to_owned(),
+      code: Some("quote $ Fn String (-> Unit)".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Auto,
+      clear: false,
+      add_feature: None,
+    };
+    handle_schema(&migrate_first_schema, &path_str)
+      .expect("edit schema must save incrementally while sibling def still has legacy Nil");
+
+    // Strict load still rejects the partially migrated snapshot until `second!` is also fixed.
+    let parsed_mid = super::read_snapshot_edn(&path_str).expect("parse partially migrated EDN");
+    let strict_mid_err = calcit_core::snapshot::load_snapshot_data(&parsed_mid, &path_str)
+      .expect_err("strict load must still reject remaining legacy Nil in second!");
+    assert!(strict_mid_err.contains(calcit_core::snapshot::NIL_TYPE_FORBIDDEN_ERROR));
+  }
 }

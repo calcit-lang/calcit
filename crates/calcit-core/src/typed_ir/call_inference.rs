@@ -129,11 +129,14 @@ pub(super) fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, a
     return fn_sig.return_type.clone();
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut present_in_args: HashSet<Arc<str>> = HashSet::new();
   for (expected, arg) in fn_sig.arg_types.iter().zip(args.iter()) {
+    collect_bare_type_var_names(expected, &mut present_in_args);
     collect_type_var_bindings(expected, &arg.ty, &mut bindings);
   }
   if let Some(rest_expected) = &fn_sig.rest_type {
     for arg in args.iter().skip(fn_sig.arg_types.len()) {
+      collect_bare_type_var_names(rest_expected, &mut present_in_args);
       collect_type_var_bindings(rest_expected, &arg.ty, &mut bindings);
     }
   }
@@ -153,7 +156,13 @@ pub(super) fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, a
       .or_else(|| bindings.get(&bare_key))
       .or_else(|| bindings.get(&ticked_key))
       .cloned()
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+      .unwrap_or_else(|| {
+        if present_in_args.contains(bare) {
+          DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(CalcitTypeAnnotation::Never)
+        }
+      });
     bindings.entry(generic.clone()).or_insert_with(|| bound.clone());
     bindings.entry(bare_key).or_insert_with(|| bound.clone());
     bindings.entry(ticked_key).or_insert_with(|| bound.clone());
@@ -936,7 +945,9 @@ fn infer_fs_read_dir_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation
 }
 
 /// Instantiate a generic proc return type from the synthesized argument types.
-/// Type variables that no argument binds (e.g. on empty collections) default to `Never`.
+/// Type variables that appear in passed argument templates but remain unbound
+/// (because `collect_type_var_bindings` skips `Dynamic`) preserve `Dynamic`,
+/// while return-only / absent-argument type variables default to `Never`.
 fn instantiate_proc_return_type(
   arg_templates: &[Arc<CalcitTypeAnnotation>],
   return_type: &Arc<CalcitTypeAnnotation>,
@@ -946,6 +957,7 @@ fn instantiate_proc_return_type(
     return return_type.clone();
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut present_in_args: HashSet<Arc<str>> = HashSet::new();
   for (idx, arg) in args.iter().enumerate() {
     let template = match arg_templates.get(idx) {
       Some(t) => t,
@@ -958,19 +970,34 @@ fn instantiate_proc_return_type(
       CalcitTypeAnnotation::Variadic(inner) => inner,
       _ => template,
     };
+    collect_bare_type_var_names(template, &mut present_in_args);
     collect_type_var_bindings(template, &arg.ty, &mut bindings);
   }
   let mut free = HashSet::new();
   collect_free_type_var_names(return_type, &mut free);
   for name in free {
-    let bare = name.trim_start_matches('\'');
+    let bare = crate::calcit::type_annotation::source_type_variable(&name).trim_start_matches('\'');
     if !bindings.contains_key(bare) {
-      let never = Arc::new(CalcitTypeAnnotation::Never);
-      bindings.insert(Arc::from(bare), never.clone());
-      bindings.insert(Arc::from(format!("'{bare}")), never);
+      let fallback = if present_in_args.contains(bare) {
+        DYNAMIC_TYPE.clone()
+      } else {
+        Arc::new(CalcitTypeAnnotation::Never)
+      };
+      bindings.insert(Arc::from(bare), fallback.clone());
+      bindings.insert(Arc::from(format!("'{bare}")), fallback);
     }
   }
   return_type.substitute_type_vars(&bindings)
+}
+
+fn collect_bare_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(name) = node {
+      let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+      out.insert(Arc::from(bare));
+    }
+    true
+  });
 }
 
 pub(super) fn collect_free_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
