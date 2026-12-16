@@ -1252,11 +1252,10 @@ pub(super) fn specialize_fn_sig_callbacks(
           .return_type
           .substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds),
       );
-      let ret_hint =
-        (!matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Dynamic) && !has_unresolved_callee_generic(&ret_ty)).then_some(&ret_ty);
+      let ret_hint = (!matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Dynamic) && !ret_ty.contains_type_var()).then_some(&ret_ty);
       if param_tys
         .iter()
-        .all(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic) && !has_unresolved_callee_generic(t))
+        .all(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic) && !t.contains_type_var())
       {
         specialize_callback_expr_arg(raw_arg, arg, &param_tys, ret_hint, scope, compiled);
       } else if has_unresolved_callee_generic(&arg.ty) {
