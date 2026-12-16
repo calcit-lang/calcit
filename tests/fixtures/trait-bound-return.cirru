@@ -88,14 +88,12 @@
               reset! OverrideTrace $ [] |start
               let
                   change $ fn (data)
-                    hint-fn $ Fn Dynamic $ -> Dynamic
-                    assoc data :n $ do
+                    hint-fn $ Fn OverrideItem (-> String) (:features :state)
+                    &trait-call Override :assoc data :n $ do
                       assert= ([] |start) @OverrideTrace
                       reset! OverrideTrace $ append @OverrideTrace |callback
                       , 1
-                assert= |rejected $ try
-                  change $ OverrideItem :n 0
-                  fn (message) (assert= "|assoc on a struct expected a struct result" message) |rejected
+                assert= |wrong $ change $ OverrideItem :n 0
                 assert= ([] |start |callback |method) @OverrideTrace
             :tags $ #{} :unit :update-method-contract
         'matching-body-contract $ %{} 'CodeEntry (:doc |)
@@ -125,20 +123,22 @@
             :code $ quote $ assert= ([]) (matching-empty-body-return)
             :tags $ #{} :body-hint-contract :unit
         'partial-body-rest $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn partial-body-rest (& values)
+          :code $ quote $ defn partial-body-rest (values)
             hint-fn $ {} $ :return
               quote $ List T
             , values
           :examples $ []
-          :schema $ quote $ Fn (& T)
+          :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
           :tests $ []
             %{} 'TestEntry (:name |numbers)
-              :code $ quote $ assert= ([] 1 2) (partial-body-rest 1 2)
+              :code $ quote $ assert= ([] 1 2)
+                partial-body-rest $ [] 1 2
               :tags $ #{} :body-hint-contract :unit
             %{} 'TestEntry (:name |strings)
-              :code $ quote $ assert= ([] |Ada |Bob) (partial-body-rest |Ada |Bob)
+              :code $ quote $ assert= ([] |Ada |Bob)
+                partial-body-rest $ [] |Ada |Bob
               :tags $ #{} :body-hint-contract :unit
         'partial-body-return $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn partial-body-return (value)
@@ -187,10 +187,10 @@
         'typed-rest-forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn typed-rest-forward (xs)
             let
-                sink $ fn (label & values)
-                  hint-fn $ Fn String & Number $ -> Number
+                sink $ fn (label values)
+                  hint-fn $ Fn String (List Number) (-> Number)
                   checked-count values
-              sink |numbers & xs
+              sink |numbers xs
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |nonempty-and-empty)

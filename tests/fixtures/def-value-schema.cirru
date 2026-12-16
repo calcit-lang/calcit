@@ -231,10 +231,10 @@
     'app.branch-call $ %{} 'FileEntry
       :defs $ {}
         'count-rest $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn count-rest (first-style & more) (count more)
+          :code $ quote $ defn count-rest (first-style more) (count more)
           :examples $ []
           :schema $ quote $ Fn (Map Tag Dynamic)
-            & $ Map Tag Dynamic
+            List $ Map Tag Dynamic
             -> Number
         'count-style $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn count-style (style) (count style)
@@ -257,7 +257,7 @@
           :code $ quote $ defn rest-count (flag)
             count-rest
               {} $ :padding |4px
-              if flag
+              [] $ if flag
                 {} $ :color |red
                 {}
           :examples $ []

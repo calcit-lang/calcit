@@ -28,11 +28,17 @@ function expectStatus(result, expected, label) {
 }
 
 // Function invocation methods must check the original callable before execution.
-for (const call of ["(f |bad)", "(.call f |bad)", "(.call-args f ([] |bad))", "(.call f)", "(f .call 1 2)", "(apply f ([] |bad))", "(apply f ([]))", "(let ((invoke apply)) (invoke f ([] |bad)))"]) {
+for (const call of ["(f |bad)", "(.call f |bad)", "(.call-args f ([] |bad))", "(.call f)", "(f .call 1 2)"]) {
   const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
   const rejected = run(["eval", source]);
   expectStatus(rejected, 1, call);
   assert.match(rejected.stderr, /E_LOCAL_FN_ARG_TYPE_MISMATCH/);
+}
+for (const call of ["(apply f ([] |bad))", "(apply f ([]))", "(let ((invoke apply)) (invoke f ([] |bad)))"]) {
+  const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
+  const rejected = run(["eval", source]);
+  expectStatus(rejected, 1, call);
+  assert.match(rejected.stderr, /E_REMOVED_CORE_FUNCTION/);
 }
 for (const call of ["(.call f 1)", "(.call-args f ([] 1))"]) {
   const rejected = run(["eval", `fn (f) (hint-fn (Fn AnyFn (-> Number) (:open :reflect))) ${call}`]);
@@ -41,8 +47,8 @@ for (const call of ["(.call f 1)", "(.call-args f ([] 1))"]) {
 }
 
 const aliasedApply = run(["eval", "let ((invoke apply)) (invoke &+ ([] |x |y))"]);
-expectStatus(aliasedApply, 1, "known apply alias with incompatible literal operands");
-assert.match(aliasedApply.stderr, /E_PROC_ARG_TYPE_MISMATCH/);
+expectStatus(aliasedApply, 1, "retired apply alias is rejected");
+assert.match(aliasedApply.stderr, /E_REMOVED_CORE_FUNCTION/);
 
 // Metadata must not silently discard a malformed contract or manufacture a callable.
 for (const [label, source, diagnostic] of [

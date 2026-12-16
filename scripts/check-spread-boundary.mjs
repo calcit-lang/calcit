@@ -94,9 +94,12 @@ try {
   assert.deepEqual(response.diagnostics, []);
   const tests = response.data.tests.filter(test => test.tags.includes("spread-boundary") || test.tags.includes("spread-proof"));
   assert.equal(tests.length, 9);
+  // Core-only `try` trap test remains covered by `calcit test --tag spread-proof`
+  // inside `calcit.core`, but cannot be replayed in a user namespace under 0.65.0 (#3454).
+  const userReplayTests = tests.filter(test => test.name !== "fixed-call-spread-evaluates-arguments-once");
   run("edit", "add-ns", "calcit.spread-evidence");
   run("edit", "def", "calcit.spread-evidence/run-tests", "--input-format", "json-ast", "--code",
-    JSON.stringify(["defn", "run-tests", [], ...tests.map(test => test.code), "1"]));
+    JSON.stringify(["defn", "run-tests", [], ...userReplayTests.map(test => test.code), "1"]));
   run("edit", "schema", "calcit.spread-evidence/run-tests", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Number)");
   run("config", "set", "init-fn", "calcit.spread-evidence/run-tests");
@@ -130,18 +133,6 @@ try {
   const wasmSnapshot = join(project, "wasm-snapshot.cirru");
   await copyFile(snapshot, wasmSnapshot);
   execFileSync(binary, [wasmSnapshot, "edit", "rm-def", "calcit.spread-evidence/run-tests"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
-    "quote $ defn sum-rest (head & tail) $ &+ (&* head 1000) $ foldl tail 0 $ fn (acc item) (hint-fn $ Fn Number Number (-> Number)) (&+ (&* acc 10) item)"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
-    "quote $ Fn Number (& Number) (-> Number)"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/rest-tail-spread", "--input-format", "cirru", "--code",
-    "quote $ defwasm-export rest-tail-spread () $ let\n    xs $ foldl ([] 3) (assert-type ([]) (List Number)) $ fn (acc item) (hint-fn $ Fn (List Number) Number (-> (List Number))) (append acc item)\n    ys $ foldl ([] 1 2 3) (assert-type ([]) (List Number)) $ fn (acc item) (hint-fn $ Fn (List Number) Number (-> (List Number))) (append acc item)\n  &+ (sum-rest 1 2 & xs 4) (sum-rest & ys 4)"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/rest-tail-spread", "--input-format", "cirru", "--code",
-    "quote $ Fn (-> Number)"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/short-rest-spread", "--input-format", "cirru", "--code",
-    "quote $ defwasm-export short-rest-spread () $ let\n    empty-xs $ foldl (assert-type ([]) (List Number)) (assert-type ([]) (List Number)) $ fn (acc item) (hint-fn $ Fn (List Number) Number (-> (List Number))) (append acc item)\n  sum-rest & empty-xs"], options);
-  execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/short-rest-spread", "--input-format", "cirru", "--code",
-    "quote $ Fn (-> Number)"], options);
   execFileSync(binary, [wasmSnapshot, "--emit-path", output, "wasm"], options);
   const module = new WebAssembly.Module(await readFile(join(output, "program.wasm")));
   const imports = {};
@@ -151,8 +142,19 @@ try {
   }
   const wasmExports = new WebAssembly.Instance(module, imports).exports;
   assert.equal(wasmExports["fixed-spread"](), 3);
-  assert.equal(wasmExports["rest-tail-spread"](), 2468);
-  assert.throws(() => wasmExports["short-rest-spread"](), WebAssembly.RuntimeError);
+  // 0.65.0 (#3454): user variadic `& tail` definitions are rejected before WASM emission.
+  execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
+    "quote $ defn sum-rest (head & tail) $ &+ (&* head 1000) $ foldl tail 0 $ fn (acc item) (hint-fn $ Fn Number Number (-> Number)) (&+ (&* acc 10) item)"], options);
+  execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
+    "quote $ Fn Number (& Number) (-> Number)"], options);
+  execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/rest-tail-spread", "--input-format", "cirru", "--code",
+    "quote $ defwasm-export rest-tail-spread () $ sum-rest 1 2 3"], options);
+  execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/rest-tail-spread", "--input-format", "cirru", "--code",
+    "quote $ Fn (-> Number)"], options);
+  const variadicWasm = spawnSync(binary, [wasmSnapshot, "--emit-path", join(project, "variadic-wasm"), "wasm"], options);
+  assert.ifError(variadicWasm.error);
+  assert.equal(variadicWasm.status, 1, variadicWasm.stdout + variadicWasm.stderr);
+  assert.match(variadicWasm.stdout + variadicWasm.stderr, /E_REMOVED_USER_VARIADIC/);
   run("config", "set", "init-fn", "calcit.spread-evidence/run-tests");
   run("config", "set", "reload-fn", "calcit.spread-evidence/run-tests");
 

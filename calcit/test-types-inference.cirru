@@ -647,25 +647,27 @@
             :code $ quote $ assert= true (infer-result-ok-predicate)
             :tags $ #{} :unit
         'inherited-rest-binders $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn inherited-rest-binders (head-value & others)
+          :code $ quote $ defn inherited-rest-binders (head-value others)
             hint-fn $ {}
-              :args $ [] 'T
-              :rest 'U
+              :args $ [] 'T $ :: 'List 'U
               :generics $ [] 'T 'U
             , others
           :examples $ []
-          :schema $ quote $ Fn C (& D)
+          :schema $ quote $ Fn C (List D)
             -> $ List D
             :generics D C
           :tests $ []
             %{} 'TestEntry (:name |inherits-string-rest)
-              :code $ quote $ assert= ([] |a |b) (inherited-rest-binders 17 |a |b)
+              :code $ quote $ assert= ([] |a |b)
+                inherited-rest-binders 17 $ [] |a |b
               :tags $ #{} :function-contract :generic :lexical-binder :unit
             %{} 'TestEntry (:name |inherits-number-rest)
-              :code $ quote $ assert= ([] 1 2) (inherited-rest-binders :ready 1 2)
+              :code $ quote $ assert= ([] 1 2)
+                inherited-rest-binders :ready $ [] 1 2
               :tags $ #{} :function-contract :generic :lexical-binder :unit
             %{} 'TestEntry (:name |preserves-empty-rest)
-              :code $ quote $ assert= ([]) (inherited-rest-binders 17)
+              :code $ quote $ assert= ([])
+                inherited-rest-binders 17 $ []
               :tags $ #{} :function-contract :generic :lexical-binder :unit
         'kept-members $ %{} 'CodeEntry
           :doc "|An empty loop accumulator takes its element type from the members recur appends."
@@ -1613,9 +1615,6 @@
                     + x $ match delta
                       (:some n) n
                       (:none) 0
-                  rest-values $ fn (x & values)
-                    hint-fn $ Fn Number & Number $ -> Number
-                    foldl values x $ fn (acc n) (&+ acc n)
                   invoke-one $ fn (callback)
                     hint-fn $ Fn
                       Fn Number $ -> Number
@@ -1639,19 +1638,9 @@
                     assert= 9 $ callback 7 $ Some 2
                     assert= 7 $ callback & $ [] 7
                     , &unit
-                  invoke-rest $ fn (callback values)
-                    hint-fn $ Fn
-                      Fn Number & Number $ -> Number
-                      List Number
-                      -> Unit
-                    assert= 7 $ callback 7
-                    assert= 24 $ callback 7 8 9
-                    assert= 24 $ callback 7 & values
-                    , &unit
                 assert= 8 $ invoke-one one
                 assert= 8 $ invoke-zero zero
                 invoke-optional optional
-                invoke-rest rest-values $ [] 8 9
               :tags $ #{} :callback-arity :unit
             %{} 'TestEntry (:name |known-callback-evaluation-and-open-transport)
               :code $ quote $ let
