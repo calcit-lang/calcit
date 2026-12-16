@@ -4365,3 +4365,85 @@ assert.equal(main_$x_(), 257);
     "expected strict rejection diagnostic, got:\n{strict_stderr}"
   );
 }
+
+#[test]
+fn typed_ir_js_struct_assoc_dynamic_tag_key_updates_field() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |struct-assoc-dynamic-key)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+        'set-field $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn set-field (p k v)
+            &struct:assoc p k v
+          :examples $ []
+          :schema $ quote $ Fn Point Tag Number (-> Point)
+        'set-two $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn set-two (p k1 v1 v2)
+            &struct:with p k1 v1 :y v2
+          :examples $ []
+          :schema $ quote $ Fn Point Tag Number Number (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p0 $ Point :x 1 :y 2
+                p1 $ set-field p0 :x 10
+                p2 $ set-field p1 :y 20
+                p3 $ set-two p0 :x 30 40
+              []
+                :x p0
+                :y p0
+                :x p1
+                :y p1
+                :x p2
+                :y p2
+                :x p3
+                :y p3
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation for dynamic &struct:assoc failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { main_$x_, set_field } from './demo.main.mjs';
+assert.deepEqual(main_$x_(), [1, 2, 10, 2, 10, 20, 30, 40]);
+const base = Object.freeze({ __struct: 'demo.main/Point', x: 1, y: 2 });
+assert.throws(() => set_field(base, Symbol.for(':missing'), 99), /invalid field :missing/);
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed under Node:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&node.stdout),
+    String::from_utf8_lossy(&node.stderr)
+  );
+}

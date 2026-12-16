@@ -881,6 +881,18 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     NativeEnumDefVariantArity => check_binary(proc, &emitted, ctx, |e, tag| format!("$enumDefVariantArity({e}, {tag})")),
     NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
+    NativeStructGet => check_binary(proc, &emitted, ctx, |s, k| format!("$structGet({s}, {k})")),
+    NativeStructAssoc => check_ternary(proc, &emitted, ctx, |s, k, v| format!("$structAssoc({s}, {k}, {v})")),
+    NativeStructWith => {
+      if emitted.len() < 3 || !(emitted.len() - 1).is_multiple_of(2) {
+        ctx.push_error(format!(
+          "proc `{proc}` expects a struct and one or more key/value pairs, got {} argument(s)",
+          emitted.len()
+        ));
+        return "undefined".to_owned();
+      }
+      format!("$structWith({})", emitted.join(", "))
+    }
     NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
     NativeStructTryToMap => check_unary(proc, &emitted, ctx, |s| format!("$tryStructToMap({s})")),
     NativeStructTryWith => {

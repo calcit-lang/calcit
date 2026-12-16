@@ -102,6 +102,38 @@ mod type_query_tests {
     assert!(code_entry_to_json(&entry).unwrap()["ffi"].is_null());
   }
 
+  #[test]
+  fn code_entry_to_json_serializes_test_expect_trap() {
+    let mut entry = snapshot::CodeEntry::from_code(vec!["def", "example", "nil"].into());
+    entry.tests = vec![
+      snapshot::TestEntry {
+        name: "normal".to_owned(),
+        code: vec!["assert=", "1", "1"].into(),
+        tags: vec![cirru_edn::EdnTag::new("unit")].into_iter().collect(),
+        expect_trap: None,
+      },
+      snapshot::TestEntry {
+        name: "any-trap".to_owned(),
+        code: vec!["raise", "|boom"].into(),
+        tags: Default::default(),
+        expect_trap: Some(String::new()),
+      },
+      snapshot::TestEntry {
+        name: "specific-trap".to_owned(),
+        code: vec!["raise", "|boom"].into(),
+        tags: vec![cirru_edn::EdnTag::new("trap")].into_iter().collect(),
+        expect_trap: Some("boom".to_owned()),
+      },
+    ];
+
+    let json = code_entry_to_json(&entry).unwrap();
+    let tests = json["tests"].as_array().expect("tests array");
+    assert_eq!(tests.len(), 3);
+    assert!(tests[0].get("expect_trap").is_none());
+    assert_eq!(tests[1]["expect_trap"], serde_json::json!(true));
+    assert_eq!(tests[2]["expect_trap"], serde_json::json!("boom"));
+  }
+
   fn on_cli_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
       .name("calcit-query-test".into())
