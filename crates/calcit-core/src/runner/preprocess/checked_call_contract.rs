@@ -744,7 +744,6 @@ fn resolve_checked_call_contract_inner(
   }
 }
 
-/// Returns an error description when an element type cannot produce a 2-element
 /// Returns an error description when a receiver is statically known not to be
 /// one of the runtime collection types (`List`, `Set`, `Map`, or `Tuple`)
 /// accepted by fold-based traversal helpers (`any?`, `every?`, `each`).
@@ -839,7 +838,7 @@ fn is_open_collection_update_receiver(receiver_type: &CalcitTypeAnnotation) -> b
 }
 
 /// Validate closed receivers, receiver-specific arities, and static Struct key kinds
-/// for `calcit.core/assoc`, `calcit.core/update`, and `calcit.core/dissoc`.
+/// for `calcit.core/assoc` and `calcit.core/dissoc`.
 /// Returns `true` when a blocking receiver/arity/key error was emitted so callers
 /// can skip redundant follow-up parameter diagnostics.
 pub(super) fn check_collection_update_call(
@@ -951,7 +950,7 @@ pub(super) fn check_collection_update_call(
     let actual_str = diagnostic_type_string(receiver_type.as_ref());
     gen_check_warning_code_at(
       format!(
-        "[Error] Function `calcit.core/{op}` arg 1 expects a List, Map, Struct, or Enum receiver, but got `{actual_str}` in call at {}/{}\n  Expression: `{}`",
+        "[Error] Function `calcit.core/assoc` arg 1 expects a List, Map, Struct, or Enum receiver, but got `{actual_str}` in call at {}/{}\n  Expression: `{}`",
         call_info.file_ns,
         call_info.def_name,
         expr_str(),
@@ -965,8 +964,7 @@ pub(super) fn check_collection_update_call(
   }
 
   // `assoc` on a plain Struct (without explicit `Associable` impl) requires a Tag or String field key at runtime (`&struct:assoc`).
-  if op == "assoc"
-    && is_struct
+  if is_struct
     && !has_custom_assoc
     && !has_unresolved_spread
     && let Some(key_arg) = args.get(1)

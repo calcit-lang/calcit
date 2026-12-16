@@ -321,31 +321,31 @@ pub(super) fn type_of_equality_predicate(
       _ => None,
     }
   };
+  const RUNTIME_TYPE_KINDS: &[&str] = &[
+    "bool",
+    "number",
+    "string",
+    "symbol",
+    "tag",
+    "list",
+    "map",
+    "set",
+    "fn",
+    "macro",
+    "nil",
+    "unit",
+    "ref",
+    "buffer",
+    "buf-list",
+    "cirru-quote",
+    "struct",
+    "struct-def",
+    "enum",
+    "enum-def",
+  ];
   let extract_kind_tag = |expr: &Calcit| -> Option<&'static str> {
     let Calcit::Tag(tag) = expr else { return None };
-    match tag.ref_str() {
-      "bool" => Some("bool"),
-      "number" => Some("number"),
-      "string" => Some("string"),
-      "symbol" => Some("symbol"),
-      "tag" => Some("tag"),
-      "list" => Some("list"),
-      "map" => Some("map"),
-      "set" => Some("set"),
-      "fn" => Some("fn"),
-      "macro" => Some("macro"),
-      "nil" => Some("nil"),
-      "unit" => Some("unit"),
-      "ref" => Some("ref"),
-      "buffer" => Some("buffer"),
-      "buf-list" => Some("buf-list"),
-      "cirru-quote" => Some("cirru-quote"),
-      "struct" => Some("struct"),
-      "struct-def" => Some("struct-def"),
-      "enum" => Some("enum"),
-      "enum-def" => Some("enum-def"),
-      _ => None,
-    }
+    RUNTIME_TYPE_KINDS.iter().copied().find(|&kind| kind == tag.ref_str())
   };
   let (left, right) = (left?, right?);
   match (extract_type_of_local(left), extract_kind_tag(right)) {

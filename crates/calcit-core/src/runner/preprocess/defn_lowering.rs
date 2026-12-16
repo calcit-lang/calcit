@@ -871,6 +871,197 @@ pub(super) fn checked_function_hint(
   ))
 }
 
+/// Validate type names, aliases, trait positions, and `dyn` object safety on a type annotation.
+pub(super) fn validate_annotation_types(
+  owner: &str,
+  position: &str,
+  annotation: &Arc<CalcitTypeAnnotation>,
+  file_ns: &str,
+  scope_types: &ScopeTypes,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  unknown_type_names::reject_unknown_type_names(owner, position, annotation, file_ns, call_stack, location.clone())?;
+  value_type_aliases::reject_value_type_aliases(owner, position, annotation, file_ns, call_stack, location.clone())?;
+  trait_type_names::reject_trait_type_names(owner, position, annotation, file_ns, call_stack, location.clone())?;
+  object_safety::reject_non_object_safe_dyn_traits(owner, position, annotation, file_ns, Some(scope_types), call_stack, location)
+}
+
+struct TraceCheckpoint {
+  expressions: Option<usize>,
+  usages: Option<usize>,
+  rewrites: Option<post_lowering::Checkpoint>,
+}
+
+impl TraceCheckpoint {
+  fn capture() -> Self {
+    Self {
+      expressions: SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().as_ref().map(|trace| trace.expressions.len())),
+      usages: RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.borrow().as_ref().map(Vec::len)),
+      rewrites: post_lowering::Scope::checkpoint(),
+    }
+  }
+
+  fn rollback(&mut self) {
+    if let Some(len) = self.expressions {
+      SOURCE_EXPRESSION_TRACE.with(|trace| {
+        if let Some(trace) = trace.borrow_mut().as_mut() {
+          trace.expressions.truncate(len);
+        }
+      });
+    }
+    if let Some(len) = self.usages {
+      RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
+        if let Some(trace) = trace.borrow_mut().as_mut() {
+          trace.truncate(len);
+        }
+      });
+    }
+    post_lowering::Scope::rollback(self.rewrites.take());
+  }
+}
+
+struct CaseTraceRestore(TraceCheckpoint);
+
+impl Drop for CaseTraceRestore {
+  fn drop(&mut self) {
+    self.0.rollback();
+  }
+}
+
+/// Bind `fn_annot` parameter and rest types into `body_types`, updating parameter nodes in `zs`
+/// and returning the resulting `recur` parameter types.
+fn bind_fn_parameters_in_scope(
+  fn_annot: Option<&CalcitFnTypeAnnotation>,
+  param_symbols: &[Arc<str>],
+  zs: &mut [Calcit],
+  body_types: &mut ScopeTypes,
+  file_ns: &str,
+) -> Vec<Arc<CalcitTypeAnnotation>> {
+  if let Some(fn_annot) = fn_annot {
+    let parameter_types = fn_annot
+      .arg_types
+      .iter()
+      .enumerate()
+      .map(|(idx, arg_type)| {
+        let positional = unwrap_named_body_parameter_type(arg_type.clone(), param_symbols.get(idx));
+        let local = resolve_local_type_refs_for_body(positional, body_types);
+        resolve_namespace_type_refs_for_body(local, file_ns)
+      })
+      .chain(fn_annot.rest_type.iter().map(|rest_type| {
+        let local = resolve_local_type_refs_for_body(rest_type.clone(), body_types);
+        // A rest contract describes each trailing call argument, while the
+        // source-level rest binding receives the collected arguments as a
+        // List. Keep Variadic in the callable schema, not in the body.
+        Arc::new(CalcitTypeAnnotation::List(resolve_namespace_type_refs_for_body(local, file_ns)))
+      }))
+      .collect::<Vec<_>>();
+    for (param_sym, arg_type) in param_symbols.iter().zip(parameter_types) {
+      // An explicit open parameter is part of the callable contract. Body
+      // usage cannot silently replace it with the capability it needs.
+      // Predicates may still narrow that parameter in their success branch.
+      body_types.bind_parameter(param_sym.to_owned(), arg_type);
+    }
+  }
+  // Keep the parameter nodes themselves typed as well, so expression-level inspection at the
+  // declaration path reports the same annotation as references in the body.
+  for param in zs.iter_mut() {
+    if let Calcit::Local(local) = param
+      && let Some(type_info) = body_types.get(&local.sym)
+    {
+      local.type_info = type_info.clone();
+    }
+    record_generic_source_local(param, body_types);
+  }
+  param_symbols
+    .iter()
+    .map(|symbol| body_types.get(symbol).cloned().unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()))
+    .collect()
+}
+
+/// Run the standard return-value checks for a preprocessed function body.
+#[allow(clippy::too_many_arguments)]
+fn check_fn_body_return(
+  processed_body: &[Calcit],
+  return_type_hint: &Arc<CalcitTypeAnnotation>,
+  checked_return_type: &Arc<CalcitTypeAnnotation>,
+  explicit_dynamic_return: bool,
+  is_async_invocation: bool,
+  body_types: &ScopeTypes,
+  recur_param_types: Option<&[Arc<CalcitTypeAnnotation>]>,
+  file_ns: &str,
+  def_name: &str,
+  definition_location: &NodeLocation,
+  call_location: Option<&NodeLocation>,
+  call_stack: &CallStackList,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+) -> Result<(), CalcitErr> {
+  let fallback_call_location = || call_location.cloned().or_else(|| Some(definition_location.clone()));
+  if let Some(returned_expr) = processed_body.last() {
+    reject_strict_bare_enum_constructor_value(
+      returned_expr,
+      return_type_hint,
+      body_types,
+      file_ns,
+      def_name,
+      call_stack,
+      fallback_call_location(),
+    )?;
+  }
+  check_function_return_nil_branch(
+    processed_body,
+    return_type_hint.as_ref(),
+    explicit_dynamic_return,
+    body_types,
+    file_ns,
+    call_stack,
+    Some(definition_location),
+  )?;
+  reject_strict_nil_for_unit_return(
+    processed_body,
+    return_type_hint,
+    body_types,
+    file_ns,
+    def_name,
+    call_stack,
+    fallback_call_location(),
+  )?;
+  check_function_return_type(
+    processed_body,
+    checked_return_type,
+    is_async_invocation,
+    body_types,
+    recur_param_types,
+    CallTypeCheckInfo {
+      file_ns,
+      def_name,
+      // A macro may place a caller-written expression in the generated
+      // return position; its proof debt belongs to that caller source,
+      // not to the template that produced the function head.
+      call_location: processed_body
+        .iter()
+        .rev()
+        .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
+        .and_then(Calcit::get_location)
+        .and_then(|returned| find_macro_location_in_def(call_stack, &returned.ns, &returned.def))
+        .or_else(|| find_preferred_macro_location(call_stack).filter(|location| location.def.as_ref() != GENERATED_DEF))
+        .or_else(|| call_location.cloned())
+        .or_else(|| {
+          call_stack
+            .0
+            .first()
+            .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
+        })
+        .or_else(|| Some(definition_location.clone())),
+    },
+    check_warnings,
+  )
+  .map_err(|mut error| {
+    error.stack = call_stack.clone();
+    error
+  })
+}
+
 /// Verify a `defn` body against every declared `:cases` specialization (#2736).
 ///
 /// Each case re-preprocesses the body with that case's parameter types, rest type,
@@ -894,46 +1085,10 @@ pub(super) fn verify_defn_cases(
   definition_location: &NodeLocation,
   ctx: &mut PreprocessContext,
 ) -> Result<(), CalcitErr> {
-  struct CaseTraceRestore {
-    expressions: Option<usize>,
-    usages: Option<usize>,
-    rewrites: Option<post_lowering::Checkpoint>,
-  }
-
-  impl CaseTraceRestore {
-    fn capture() -> Self {
-      Self {
-        expressions: SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().as_ref().map(|trace| trace.expressions.len())),
-        usages: RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.borrow().as_ref().map(Vec::len)),
-        rewrites: post_lowering::Scope::checkpoint(),
-      }
-    }
-  }
-
-  impl Drop for CaseTraceRestore {
-    fn drop(&mut self) {
-      if let Some(len) = self.expressions {
-        SOURCE_EXPRESSION_TRACE.with(|trace| {
-          if let Some(trace) = trace.borrow_mut().as_mut() {
-            trace.expressions.truncate(len);
-          }
-        });
-      }
-      if let Some(len) = self.usages {
-        RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
-          if let Some(trace) = trace.borrow_mut().as_mut() {
-            trace.truncate(len);
-          }
-        });
-      }
-      post_lowering::Scope::rollback(self.rewrites.take());
-    }
-  }
-
   let _case_mode = CaseBodyVerificationScope::enter();
 
   for (case_idx, raw_case) in base_signature.cases.iter().enumerate() {
-    let _restore = CaseTraceRestore::capture();
+    let _restore = CaseTraceRestore(TraceCheckpoint::capture());
     let case_label = format!(" (while verifying `:cases` #{} `{}`)", case_idx + 1, raw_case.describe());
     let mut case_fn = if raw_case.generics.is_empty() {
       raw_case.as_ref().clone()
@@ -952,37 +1107,9 @@ pub(super) fn verify_defn_cases(
     }
     case_body_types.bind_function_generics(&case_fn, ctx.file_ns);
 
-    let case_parameter_types = case_fn
-      .arg_types
-      .iter()
-      .enumerate()
-      .map(|(idx, arg_type)| {
-        let positional = unwrap_named_body_parameter_type(arg_type.clone(), param_symbols.get(idx));
-        let local = resolve_local_type_refs_for_body(positional, &case_body_types);
-        resolve_namespace_type_refs_for_body(local, ctx.file_ns)
-      })
-      .chain(case_fn.rest_type.iter().map(|rest_type| {
-        let local = resolve_local_type_refs_for_body(rest_type.clone(), &case_body_types);
-        Arc::new(CalcitTypeAnnotation::List(resolve_namespace_type_refs_for_body(local, ctx.file_ns)))
-      }))
-      .collect::<Vec<_>>();
-    for (param_sym, arg_type) in param_symbols.iter().zip(case_parameter_types) {
-      case_body_types.bind_parameter(param_sym.to_owned(), arg_type);
-    }
-
     let mut case_zs = zs.to_vec();
-    for param in &mut case_zs {
-      if let Calcit::Local(local) = param
-        && let Some(type_info) = case_body_types.get(&local.sym)
-      {
-        local.type_info = type_info.clone();
-      }
-      record_generic_source_local(param, &case_body_types);
-    }
-    let case_recur_param_types = param_symbols
-      .iter()
-      .map(|symbol| case_body_types.get(symbol).cloned().unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()))
-      .collect::<Vec<_>>();
+    let case_recur_param_types =
+      bind_fn_parameters_in_scope(Some(&case_fn), param_symbols, &mut case_zs, &mut case_body_types, ctx.file_ns);
     case_body_types.set_recur_parameters((!has_marked_args).then_some(case_recur_param_types.as_slice()));
     if info.at_ns.as_ref() == ctx.file_ns && info.at_def.as_ref() == def_name {
       case_body_types.mark_defn_parameters(param_symbols);
@@ -1025,70 +1152,24 @@ pub(super) fn verify_defn_cases(
         case_processed_body.push(form);
       }
 
-      if let Some(returned_expr) = case_processed_body.last() {
-        reject_strict_bare_enum_constructor_value(
-          returned_expr,
-          &case_return_type,
-          &case_body_types,
-          ctx.file_ns,
-          def_name,
-          ctx.call_stack,
-          ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
-        )?;
-      }
-      check_function_return_nil_branch(
+      check_fn_body_return(
         &case_processed_body,
-        case_return_type.as_ref(),
+        &case_return_type,
+        &case_return_type,
         matches!(
           CalcitTypeAnnotation::expand_value_type_aliases(&case_return_type).as_ref(),
           CalcitTypeAnnotation::Dynamic
         ),
-        &case_body_types,
-        ctx.file_ns,
-        ctx.call_stack,
-        Some(definition_location),
-      )?;
-      reject_strict_nil_for_unit_return(
-        &case_processed_body,
-        &case_return_type,
-        &case_body_types,
-        ctx.file_ns,
-        def_name,
-        ctx.call_stack,
-        ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
-      )?;
-      check_function_return_type(
-        &case_processed_body,
-        &case_return_type,
         case_fn.is_async_invocation(),
         &case_body_types,
         (!has_marked_args).then_some(case_recur_param_types.as_slice()),
-        CallTypeCheckInfo {
-          file_ns: ctx.file_ns,
-          def_name,
-          call_location: case_processed_body
-            .iter()
-            .rev()
-            .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
-            .and_then(Calcit::get_location)
-            .and_then(|returned| find_macro_location_in_def(ctx.call_stack, &returned.ns, &returned.def))
-            .or_else(|| find_preferred_macro_location(ctx.call_stack).filter(|location| location.def.as_ref() != GENERATED_DEF))
-            .or_else(|| ctx.call_location.clone())
-            .or_else(|| {
-              ctx
-                .call_stack
-                .0
-                .first()
-                .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
-            })
-            .or_else(|| Some(definition_location.clone())),
-        },
+        ctx.file_ns,
+        def_name,
+        definition_location,
+        ctx.call_location.as_ref(),
+        ctx.call_stack,
         &case_warnings,
       )
-      .map_err(|mut error| {
-        error.stack = ctx.call_stack.clone();
-        error
-      })
     })();
 
     let mut parent_warnings = ctx.check_warnings.borrow_mut();
@@ -1136,6 +1217,11 @@ pub fn preprocess_defn(
       let mut has_marked_args = false; // Track if function has & markers
       let source_owned = program::has_def_code(ctx.file_ns, def_name.as_ref());
       let generated_by_macro = call_stack_contains_macro(ctx.call_stack) && !source_owned;
+      let definition_location = NodeLocation::new(
+        info.at_ns.to_owned(),
+        info.at_def.to_owned(),
+        location.to_owned().unwrap_or_default(),
+      );
 
       if ys
         .iter()
@@ -1146,13 +1232,7 @@ pub fn preprocess_defn(
           "legacy `?` optional parameter syntax was removed in 0.48.0; remove `?`, declare trailing parameters as Option<T>, and omit trailing arguments or pass `Option :some value` / `Option :none` explicitly",
           "E_LEGACY_OPTIONAL_PARAM",
           ctx.call_stack,
-          find_preferred_macro_location(ctx.call_stack).or_else(|| {
-            Some(NodeLocation::new(
-              info.at_ns.to_owned(),
-              info.at_def.to_owned(),
-              location.to_owned().unwrap_or_default(),
-            ))
-          }),
+          find_preferred_macro_location(ctx.call_stack).or_else(|| Some(definition_location.clone())),
         ));
       }
 
@@ -1173,13 +1253,7 @@ pub fn preprocess_defn(
           | Calcit::Syntax(CalcitSyntax::MacroInterpolateSpread, _) => {
             has_marked_args = true; // Mark that this function has special args
             if matches!(head, CalcitSyntax::Defn) && matches!(y, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) {
-              let variadic_location = find_preferred_macro_location(ctx.call_stack).or_else(|| {
-                Some(NodeLocation::new(
-                  info.at_ns.to_owned(),
-                  info.at_def.to_owned(),
-                  location.to_owned().unwrap_or_default(),
-                ))
-              });
+              let variadic_location = find_preferred_macro_location(ctx.call_stack).or_else(|| Some(definition_location.clone()));
               note_removed_user_variadic_defn(def_name.as_ref(), variadic_location, ctx.file_ns);
             }
             zs.push(y.to_owned());
@@ -1273,20 +1347,11 @@ pub fn preprocess_defn(
             CalcitErrKind::Syntax,
             "defwasm-import expects exactly two literal strings for the WASM module and field name",
             ctx.call_stack,
-            Some(NodeLocation::new(
-              info.at_ns.to_owned(),
-              info.at_def.to_owned(),
-              location.to_owned().unwrap_or_default(),
-            )),
+            Some(definition_location.clone()),
           )
           .with_code("E_DEFWASM_IMPORT_ARGS"),
         );
       }
-      let definition_location = NodeLocation::new(
-        info.at_ns.to_owned(),
-        info.at_def.to_owned(),
-        location.to_owned().unwrap_or_default(),
-      );
       let lexical_generics = body_types.generic_names();
       let hint_signature = |form: &Calcit| {
         let annotation = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form_in_scope(form, &lexical_generics)?;
@@ -1348,48 +1413,19 @@ pub fn preprocess_defn(
           body_fn_hint_location,
         ));
       }
+      let owner_name = format!("{}/{}", ctx.file_ns, def_name);
       if let Some(signature) = &body_fn_hint {
-        unknown_type_names::reject_unknown_type_names(
-          &format!("{}/{}", ctx.file_ns, def_name),
+        let hint_annotation = Arc::new(CalcitTypeAnnotation::Fn(signature.clone()));
+        validate_annotation_types(
+          &owner_name,
           "hint-fn",
-          &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
+          &hint_annotation,
           ctx.file_ns,
+          ctx.scope_types,
           ctx.call_stack,
           body_fn_hint_location.clone(),
         )?;
-        value_type_aliases::reject_value_type_aliases(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "hint-fn",
-          &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
-          ctx.file_ns,
-          ctx.call_stack,
-          body_fn_hint_location.clone(),
-        )?;
-        trait_type_names::reject_trait_type_names(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "hint-fn",
-          &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
-          ctx.file_ns,
-          ctx.call_stack,
-          body_fn_hint_location.clone(),
-        )?;
-        object_safety::reject_non_object_safe_dyn_traits(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "hint-fn",
-          &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
-          ctx.file_ns,
-          Some(ctx.scope_types),
-          ctx.call_stack,
-          body_fn_hint_location.clone(),
-        )?;
-      }
-      if let Some(signature) = &body_fn_hint {
-        ensure_annotation_slot_representatives(
-          ctx.file_ns,
-          &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
-          ctx.check_warnings,
-          ctx.call_stack,
-        )?;
+        ensure_annotation_slot_representatives(ctx.file_ns, &hint_annotation, ctx.check_warnings, ctx.call_stack)?;
       }
       if matches!(head, CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport)
         && !crate::snapshot::schema_annotation_is_missing(&def_schema)
@@ -1446,36 +1482,12 @@ pub fn preprocess_defn(
           ctx.call_stack,
           Some(definition_location.clone()),
         )?;
-        unknown_type_names::reject_unknown_type_names(
-          &format!("{}/{}", ctx.file_ns, def_name),
+        validate_annotation_types(
+          &owner_name,
           "schema",
           &def_schema,
           ctx.file_ns,
-          ctx.call_stack,
-          Some(definition_location.clone()),
-        )?;
-        value_type_aliases::reject_value_type_aliases(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "schema",
-          &def_schema,
-          ctx.file_ns,
-          ctx.call_stack,
-          Some(definition_location.clone()),
-        )?;
-        trait_type_names::reject_trait_type_names(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "schema",
-          &def_schema,
-          ctx.file_ns,
-          ctx.call_stack,
-          Some(definition_location.clone()),
-        )?;
-        object_safety::reject_non_object_safe_dyn_traits(
-          &format!("{}/{}", ctx.file_ns, def_name),
-          "schema",
-          &def_schema,
-          ctx.file_ns,
-          Some(ctx.scope_types),
+          ctx.scope_types,
           ctx.call_stack,
           Some(definition_location.clone()),
         )?;
@@ -1664,13 +1676,7 @@ pub fn preprocess_defn(
           def_name.as_ref(),
           &def_schema,
           effective_fn_schema.as_ref(),
-          body_fn_hint_location.clone().or_else(|| {
-            Some(NodeLocation::new(
-              info.at_ns.to_owned(),
-              info.at_def.to_owned(),
-              location.to_owned().unwrap_or_default(),
-            ))
-          }),
+          body_fn_hint_location.clone().or_else(|| Some(definition_location.clone())),
           ctx.call_stack,
         )?;
       }
@@ -1715,45 +1721,15 @@ pub fn preprocess_defn(
         if let Some(aliases) = function_generic_aliases.as_ref() {
           body_types.bind_generic_aliases(aliases);
         }
-        let parameter_types = fn_annot
-          .arg_types
-          .iter()
-          .enumerate()
-          .map(|(idx, arg_type)| {
-            let positional = unwrap_named_body_parameter_type(arg_type.clone(), param_symbols.get(idx));
-            let local = resolve_local_type_refs_for_body(positional, &body_types);
-            resolve_namespace_type_refs_for_body(local, ctx.file_ns)
-          })
-          .chain(fn_annot.rest_type.iter().map(|rest_type| {
-            let local = resolve_local_type_refs_for_body(rest_type.clone(), &body_types);
-            // A rest contract describes each trailing call argument, while the
-            // source-level rest binding receives the collected arguments as a
-            // List. Keep Variadic in the callable schema, not in the body.
-            Arc::new(CalcitTypeAnnotation::List(resolve_namespace_type_refs_for_body(local, ctx.file_ns)))
-          }))
-          .collect::<Vec<_>>();
-        for (param_sym, arg_type) in param_symbols.iter().zip(parameter_types) {
-          // An explicit open parameter is part of the callable contract. Body
-          // usage cannot silently replace it with the capability it needs.
-          // Predicates may still narrow that parameter in their success branch.
-          body_types.bind_parameter(param_sym.to_owned(), arg_type);
-        }
       }
 
-      // Keep the parameter nodes themselves typed as well, so expression-level inspection at the
-      // declaration path reports the same annotation as references in the body.
-      for param in &mut zs {
-        if let Calcit::Local(local) = param
-          && let Some(type_info) = body_types.get(&local.sym)
-        {
-          local.type_info = type_info.clone();
-        }
-        record_generic_source_local(param, &body_types);
-      }
-      let mut recur_param_types = param_symbols
-        .iter()
-        .map(|symbol| body_types.get(symbol).cloned().unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()))
-        .collect::<Vec<_>>();
+      let mut recur_param_types = bind_fn_parameters_in_scope(
+        effective_fn_schema.as_deref(),
+        &param_symbols,
+        &mut zs,
+        &mut body_types,
+        ctx.file_ns,
+      );
       xs = xs.push_right(Calcit::from(zs.clone()));
 
       let mut to_skip = 2;
@@ -1909,11 +1885,9 @@ pub fn preprocess_defn(
       let initial_processed_body = borrows_capture_refinements.then(|| processed_body.clone());
       let initial_warnings = ctx.check_warnings.borrow().len();
       let initial_advisories = advisories_len();
-      let initial_expressions = SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().as_ref().map(|trace| trace.expressions.len()));
-      let initial_usages = RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.borrow().as_ref().map(Vec::len));
+      let mut initial_trace = TraceCheckpoint::capture();
       let initial_proof_errors =
         PROOF_ERROR_COLLECTOR.with(|collector| collector.borrow().as_ref().map(|collector| collector.errors.len()));
-      let initial_rewrites = post_lowering::Scope::checkpoint();
 
       // The declared result is what the last body form is expected to produce
       // (#2637, #2733).
@@ -2000,20 +1974,7 @@ pub fn preprocess_defn(
           retain
         });
         rollback_body_advisories(initial_advisories, info.at_ns.as_ref(), info.at_def.as_ref());
-        if let Some(len) = initial_expressions {
-          SOURCE_EXPRESSION_TRACE.with(|trace| {
-            if let Some(trace) = trace.borrow_mut().as_mut() {
-              trace.expressions.truncate(len);
-            }
-          });
-        }
-        if let Some(len) = initial_usages {
-          RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
-            if let Some(trace) = trace.borrow_mut().as_mut() {
-              trace.truncate(len);
-            }
-          });
-        }
+        initial_trace.rollback();
         if let Some(len) = initial_proof_errors {
           PROOF_ERROR_COLLECTOR.with(|collector| {
             if let Some(collector) = collector.borrow_mut().as_mut() {
@@ -2021,7 +1982,6 @@ pub fn preprocess_defn(
             }
           });
         }
-        post_lowering::Scope::rollback(initial_rewrites);
         invalidate_assignable_refinements(&mut initial_scope);
         body_types = initial_scope;
         xs = initial_forms.expect("borrowed capture scope retains its function header");
@@ -2359,78 +2319,29 @@ pub fn preprocess_defn(
         )?;
       }
       if !matches!(head, CalcitSyntax::DefWasmImport) {
-        if let Some(returned_expr) = processed_body.last() {
-          reject_strict_bare_enum_constructor_value(
-            returned_expr,
-            &return_type_hint,
-            &body_types,
-            ctx.file_ns,
-            def_name.as_ref(),
-            ctx.call_stack,
-            ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
-          )?;
-        }
         // A declared `-> Dynamic` return admits explicit `nil` joins (`if cond val nil`),
         // while 2-arg `if` (`MissingElse -> &unit`) and unannotated lambdas are rejected.
         let explicit_dynamic_return = matches!(
           CalcitTypeAnnotation::expand_value_type_aliases(&return_type_hint).as_ref(),
           CalcitTypeAnnotation::Dynamic
         ) && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
-        check_function_return_nil_branch(
-          &processed_body,
-          return_type_hint.as_ref(),
-          explicit_dynamic_return,
-          &body_types,
-          ctx.file_ns,
-          ctx.call_stack,
-          Some(&definition_location),
-        )?;
-        reject_strict_nil_for_unit_return(
+        check_fn_body_return(
           &processed_body,
           &return_type_hint,
-          &body_types,
-          ctx.file_ns,
-          def_name.as_ref(),
-          ctx.call_stack,
-          ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
-        )?;
-        check_function_return_type(
-          &processed_body,
           &checked_return_type,
+          explicit_dynamic_return,
           effective_fn_schema
             .as_ref()
             .is_some_and(|signature| signature.is_async_invocation()),
           &body_types,
           (!has_marked_args && !matches!(head, CalcitSyntax::Defmacro)).then_some(recur_param_types.as_slice()),
-          CallTypeCheckInfo {
-            file_ns: ctx.file_ns,
-            def_name: def_name.as_ref(),
-            // A macro may place a caller-written expression in the generated
-            // return position; its proof debt belongs to that caller source,
-            // not to the template that produced the function head.
-            call_location: processed_body
-              .iter()
-              .rev()
-              .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
-              .and_then(Calcit::get_location)
-              .and_then(|returned| find_macro_location_in_def(ctx.call_stack, &returned.ns, &returned.def))
-              .or_else(|| find_preferred_macro_location(ctx.call_stack).filter(|location| location.def.as_ref() != GENERATED_DEF))
-              .or_else(|| ctx.call_location.clone())
-              .or_else(|| {
-                ctx
-                  .call_stack
-                  .0
-                  .first()
-                  .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
-              })
-              .or_else(|| Some(definition_location.clone())),
-          },
+          ctx.file_ns,
+          def_name.as_ref(),
+          &definition_location,
+          ctx.call_location.as_ref(),
+          ctx.call_stack,
           ctx.check_warnings,
-        )
-        .map_err(|mut error| {
-          error.stack = ctx.call_stack.clone();
-          error
-        })?;
+        )?;
 
         if let Some(base_signature) = verify_cases_schema.as_ref() {
           verify_defn_cases(
