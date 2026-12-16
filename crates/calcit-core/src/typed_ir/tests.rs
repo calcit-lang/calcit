@@ -2197,3 +2197,116 @@ fn pads_omitted_trailing_option_args_in_direct_and_dynamic_calls() {
       "expected aliased call `f 3` to be padded with explicit Option :none"
     );
 }
+
+#[test]
+fn dynamic_collection_procs_and_narrowed_filter_map_kv_preserve_types_without_never_collapse() {
+  let snapshot_text = r#"
+{} (:about "|dynamic collection proc and narrowed HOF regression test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.dyn/main!) (:mode :native) (:reload-fn |demo.dyn/main!) (:version |0.0.1) (:modules $ [])
+  :files $ {}
+    |demo.dyn $ %{} 'FileEntry
+      :defs $ {}
+        'map-entries $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-entries (rules)
+            let
+                entries $ if (map? rules) (&map:to-list rules) (raise |expected-map)
+              &list:count entries
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :decode)
+        'struct-field-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn struct-field-get (state k)
+            match (try-struct->map state)
+              (:none) false
+              (:some fields-map)
+                match (&map:get fields-map k)
+                  (:none) false
+                  (:some _prev) true
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Tag (-> Bool) (:open :decode)
+        'check-open-collections $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn check-open-collections (v)
+            if (set? v)
+              every? (&set:to-list v)
+                fn (item) (string? item)
+              if (map? v)
+                every? (&map:to-list v)
+                  fn (pair)
+                    if (list? pair)
+                      &= (&list:count pair) 2
+                      , false
+                , false
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :decode)
+        'narrowed-filter-map-kv $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn narrowed-filter-map-kv (value)
+            if (map? value)
+              let
+                  kept $ filter-map-kv value
+                    fn (k v) (MapEntryDecision :keep k v)
+                &map:count kept
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              map-entries $ {} (:a 1)
+              struct-field-get ({} (:a 1)) :a
+              check-open-collections $ {} (:a |x)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dyn
+"#;
+  let defs = [
+    "map-entries",
+    "struct-field-get",
+    "check-open-collections",
+    "narrowed-filter-map-kv",
+    "main!",
+  ];
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.dyn", &defs);
+  let (_report, errors) = crate::typed_ir_lint::lint_typed_program_for_js(&ir);
+  assert!(
+    errors.is_empty(),
+    "Typed Core IR with dynamic collections and narrowed filter-map-kv must pass JS Core Lint, got: {errors:?}"
+  );
+
+  // Also verify empty collections still infer Never for generic procs while Dynamic stays Dynamic.
+  let empty_map = TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Never),
+      Arc::new(CalcitTypeAnnotation::Never),
+    )),
+    kind: TypedExprKind::MapLiteral {
+      key_ty: Arc::new(CalcitTypeAnnotation::Never),
+      val_ty: Arc::new(CalcitTypeAnnotation::Never),
+      entries: vec![],
+    },
+    location: None,
+  };
+  let dyn_map = TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone())),
+    kind: TypedExprKind::Local {
+      sym: Arc::from("m"),
+      idx: 0,
+    },
+    location: None,
+  };
+  assert_eq!(
+    call_inference::infer_proc_return_type(crate::CalcitProc::NativeMapToList, std::slice::from_ref(&empty_map)),
+    Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Never),
+      Arc::new(CalcitTypeAnnotation::Never),
+    ])))))
+  );
+  assert_eq!(
+    call_inference::infer_proc_return_type(crate::CalcitProc::NativeMapToList, std::slice::from_ref(&dyn_map)),
+    Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      DYNAMIC_TYPE.clone(),
+      DYNAMIC_TYPE.clone()
+    ])))))
+  );
+}

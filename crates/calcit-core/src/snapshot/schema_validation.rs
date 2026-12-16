@@ -229,7 +229,7 @@ pub(super) fn validate_schema_for_snapshot_write(owner: &str, schema: &Arc<Calci
     ));
   }
 
-  validate_schema_for_write(&schema_nodes[0])
+  validate_schema_for_write_inner(&schema_nodes[0], true)
     .map_err(|e| format!("{owner}: serialized `:schema` becomes invalid during snapshot write: {e}; schema={schema_text}"))
 }
 
@@ -263,7 +263,9 @@ pub(super) fn migrate_snapshot_code_for_write(snapshot: &Snapshot) -> Option<Sna
 
 pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Result<(), String> {
   legacy_optional_type_error(&collect_snapshot_legacy_optional_hits(&snapshot.files), "<snapshot>")?;
-  check_snapshot_code_type_syntax(&snapshot.files, "<snapshot>", true)?;
+  // Allow untouched legacy `Nil` annotations during incremental source-tool edits;
+  // compilation and `--check-only` still reject them via `load_snapshot_data`.
+  check_snapshot_code_type_syntax(&snapshot.files, "<snapshot>", false)?;
   for (ns_name, file_data) in &snapshot.files {
     if ns_name.ends_with(".$meta") {
       continue;
@@ -311,7 +313,7 @@ pub(super) fn validate_serialized_snapshot_content(content: &str) -> Result<(), 
       && head.as_ref() == "quote"
       && crate::calcit::type_expr::is_compact_payload(payload)
     {
-      return parse_schema_annotation_for_write(payload).map(|_| ());
+      return parse_schema_annotation_for_write_inner(payload, true).map(|_| ());
     }
     if let Cirru::List(items) = schema
       && let [Cirru::Leaf(head), Cirru::Leaf(name)] = items.as_slice()
@@ -323,12 +325,12 @@ pub(super) fn validate_serialized_snapshot_content(content: &str) -> Result<(), 
       return match CalcitTypeAnnotation::canonical_type_symbol_name(name) {
         Some(canonical) if canonical == name.as_ref() => Ok(()),
         _ if let Ok(quoted) = crate::calcit::type_expr::desugar_type_expr(&items[1]) => {
-          parse_schema_annotation_for_write(&quoted).map(|_| ())
+          parse_schema_annotation_for_write_inner(&quoted, true).map(|_| ())
         }
         _ => Err(format!("unknown type name `{name}` in quoted schema")),
       };
     }
-    validate_schema_for_write(schema)
+    validate_schema_for_write_inner(schema, true)
   }
 
   fn pairs(node: &Cirru) -> impl Iterator<Item = (usize, &[Cirru])> {
@@ -627,9 +629,11 @@ pub(super) fn check_no_legacy_data_type_names(schema: &Cirru) -> Result<(), Stri
   }
 }
 
-pub(super) fn validate_standalone_type_schema(schema: &Cirru) -> Result<(), String> {
+fn validate_standalone_type_schema_inner(schema: &Cirru, allow_legacy_nil: bool) -> Result<(), String> {
   parse_schema_data(schema)?;
-  check_no_nil_type(schema)?;
+  if !allow_legacy_nil {
+    check_no_nil_type(schema)?;
+  }
   check_no_excess_quotes(schema)?;
 
   if let Cirru::List(items) = schema
@@ -723,10 +727,17 @@ pub(super) fn parameterized_type_example(name: &str) -> &'static str {
 /// Runs on the canonical form that compact input desugars to, so its messages
 /// suggest the compact spelling.
 pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
+  validate_schema_for_write_inner(schema, false)
+}
+
+fn validate_schema_for_write_inner(schema: &Cirru, allow_legacy_nil: bool) -> Result<(), String> {
   check_no_legacy_data_type_names(schema)?;
   let raw_items = match schema {
     Cirru::List(items) => items,
     Cirru::Leaf(s) => {
+      if allow_legacy_nil && matches!(s.as_ref(), ":nil" | "'Nil" | "Nil") {
+        return Ok(());
+      }
       let tag_name = s.trim_start_matches(':');
       // `AnyFn`, `AnyStruct` and `AnyEnum` are complete types (#2594).
       if CalcitTypeAnnotation::open_family_type(s).is_some() {
@@ -797,7 +808,7 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
       .and_then(canonical_schema_symbol_from_cirru)
       .is_some_and(|name| matches!(name, "Fn" | "Macro"));
     if !is_function_schema {
-      return validate_standalone_type_schema(schema);
+      return validate_standalone_type_schema_inner(schema, allow_legacy_nil);
     }
     if raw_items.len() != 3 {
       return Err(
@@ -826,7 +837,7 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
         .to_owned(),
     );
   } else {
-    return validate_standalone_type_schema(schema);
+    return validate_standalone_type_schema_inner(schema, allow_legacy_nil);
   };
 
   for pair in items.iter().skip(1) {
@@ -849,7 +860,9 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
   }
 
   // Reject deprecated :nil type annotation
-  check_no_nil_type(schema)?;
+  if !allow_legacy_nil {
+    check_no_nil_type(schema)?;
+  }
 
   // Reject excess-quoted type variables like ''T.
   check_no_excess_quotes(schema)?;
@@ -1043,7 +1056,7 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
       return Err("`:cases` needs at least one `Fn` signature".to_owned());
     }
     for case_node in &case_items[start..] {
-      validate_schema_for_write(case_node)?;
+      validate_schema_for_write_inner(case_node, allow_legacy_nil)?;
     }
   }
 
@@ -1131,10 +1144,14 @@ pub fn reject_legacy_schema_input(schema: &Cirru) -> Result<(), String> {
 /// Cirru formatter requires a top-level expression, so they are converted
 /// directly into EDN before type parsing.
 pub fn parse_schema_annotation_for_write(schema: &Cirru) -> Result<Arc<CalcitTypeAnnotation>, String> {
+  parse_schema_annotation_for_write_inner(schema, false)
+}
+
+fn parse_schema_annotation_for_write_inner(schema: &Cirru, allow_legacy_nil: bool) -> Result<Arc<CalcitTypeAnnotation>, String> {
   // Compact `Fn Number (-> String)` input is surface syntax; storage keeps the canonical form.
   if crate::calcit::type_expr::is_compact_payload(schema) {
     let canonical = crate::calcit::type_expr::desugar_type_expr(schema).map_err(|e| format!("invalid compact type expression: {e}"))?;
-    return parse_schema_annotation_for_write(&canonical);
+    return parse_schema_annotation_for_write_inner(&canonical, allow_legacy_nil);
   }
   // A bare compact name such as `app.main/Person` (from `quote app.main/Person`).
   if let Cirru::Leaf(name) = schema
@@ -1142,9 +1159,9 @@ pub fn parse_schema_annotation_for_write(schema: &Cirru) -> Result<Arc<CalcitTyp
     && let Ok(quoted @ Cirru::Leaf(_)) = crate::calcit::type_expr::desugar_type_expr(schema)
     && quoted != *schema
   {
-    return parse_schema_annotation_for_write(&quoted);
+    return parse_schema_annotation_for_write_inner(&quoted, allow_legacy_nil);
   }
-  validate_schema_for_write(schema)?;
+  validate_schema_for_write_inner(schema, allow_legacy_nil)?;
   if !matches!(schema, Cirru::Leaf(_)) {
     parse_schema_data(schema)?;
   }

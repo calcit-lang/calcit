@@ -1201,6 +1201,39 @@ pub(super) fn specialize_fn_sig_callbacks(
       collect_type_var_bindings(expected, &arg.ty, &mut bindings);
     }
   }
+  let mut callee_generic_names: HashSet<String> = fn_sig
+    .generics
+    .iter()
+    .map(|g| {
+      crate::calcit::type_annotation::source_type_variable(g)
+        .trim_start_matches('\'')
+        .to_owned()
+    })
+    .collect();
+  for expected in fn_sig.arg_types.iter() {
+    expected.walk_components(&mut |node| {
+      if let CalcitTypeAnnotation::TypeVar(name) = node {
+        callee_generic_names.insert(
+          crate::calcit::type_annotation::source_type_variable(name)
+            .trim_start_matches('\'')
+            .to_owned(),
+        );
+      }
+      true
+    });
+  }
+  let unresolved_callee_generics: HashSet<String> = callee_generic_names
+    .into_iter()
+    .filter(|bare| !bindings.contains_key(bare.as_str()))
+    .collect();
+  let has_unresolved_callee_generic = |ty: &CalcitTypeAnnotation| -> bool {
+    ty.any_component(|node| {
+      matches!(node, CalcitTypeAnnotation::TypeVar(name) if {
+        let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+        unresolved_callee_generics.contains(bare)
+      })
+    })
+  };
   for (i, expected) in fn_sig.arg_types.iter().enumerate() {
     let Some(arg) = args.get_mut(i) else {
       break;
@@ -1219,12 +1252,25 @@ pub(super) fn specialize_fn_sig_callbacks(
           .return_type
           .substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds),
       );
-      let ret_hint = (!matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Dynamic) && !ret_ty.contains_type_var()).then_some(&ret_ty);
+      let ret_hint =
+        (!matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Dynamic) && !has_unresolved_callee_generic(&ret_ty)).then_some(&ret_ty);
       if param_tys
         .iter()
-        .all(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic) && !t.contains_type_var())
+        .all(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic) && !has_unresolved_callee_generic(t))
       {
         specialize_callback_expr_arg(raw_arg, arg, &param_tys, ret_hint, scope, compiled);
+      } else if has_unresolved_callee_generic(&arg.ty) {
+        let dyn_subst: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = unresolved_callee_generics
+          .iter()
+          .flat_map(|bare| {
+            [
+              (Arc::from(bare.as_str()), DYNAMIC_TYPE.clone()),
+              (Arc::from(format!("'{bare}")), DYNAMIC_TYPE.clone()),
+            ]
+          })
+          .collect();
+        let fallback_params: Vec<Arc<CalcitTypeAnnotation>> = param_tys.iter().map(|t| t.substitute_type_vars(&dyn_subst)).collect();
+        specialize_callback_expr_arg(raw_arg, arg, &fallback_params, ret_hint, scope, compiled);
       }
     }
   }
@@ -1397,7 +1443,11 @@ pub(super) fn specialize_callback_expr_arg_inner(
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
   compiled: &program::CompiledProgram,
 ) {
-  if expected_params.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic)) {
+  let lambda_has_type_var_param = matches!(
+    &arg.kind,
+    TypedExprKind::Lambda(lambda) if lambda.params.iter().any(|p| p.ty.contains_type_var())
+  );
+  if expected_params.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic)) && !lambda_has_type_var_param {
     return;
   }
   if let Calcit::List(let_items) = raw_arg

@@ -1448,17 +1448,28 @@ pub(super) fn infer_struct_construct_type(
     return Arc::new(CalcitTypeAnnotation::struct_type(struct_def.clone()));
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut present_generics: HashSet<Arc<str>> = HashSet::new();
   for (field_tag, expr) in fields {
     if let Some(idx) = struct_def.index_of(field_tag.ref_str())
       && let Some(expected_ty) = struct_def.field_types.get(idx)
     {
+      collect_type_var_names_in_template(expected_ty, &mut present_generics);
       collect_type_var_bindings(expected_ty, &expr.ty, &mut bindings);
     }
   }
   let applied_args: Vec<Arc<CalcitTypeAnnotation>> = struct_def
     .generics
     .iter()
-    .map(|g| bindings.get(g).cloned().unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never)))
+    .map(|g| {
+      bindings.get(g).cloned().unwrap_or_else(|| {
+        let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
+        if present_generics.contains(g) || present_generics.contains(bare) {
+          DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(CalcitTypeAnnotation::Never)
+        }
+      })
+    })
     .collect();
   Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), Arc::new(applied_args)))
 }
