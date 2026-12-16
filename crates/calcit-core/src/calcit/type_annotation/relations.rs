@@ -368,6 +368,11 @@ impl CallTypeProof {
       for actual in evidence.iter().skip(1) {
         if rigidly_proves(&candidate, actual) {
           candidate = actual.clone();
+        } else if let Some(joined) = CalcitTypeAnnotation::join_never_types(&candidate, actual)
+          && rigidly_proves(&candidate, &joined)
+          && rigidly_proves(actual, &joined)
+        {
+          candidate = joined;
         }
       }
       let definition_evidence: Vec<_> = evidence

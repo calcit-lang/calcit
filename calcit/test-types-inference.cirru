@@ -1390,6 +1390,48 @@
                     , &unit
                 run!
               :tags $ #{} :generic :unit
+            %{} 'TestEntry (:name |result-err-before-ok)
+              :code $ quote $ do
+                assert= false $ = (Result :err |bad) (Result :ok 1)
+                assert= false $ = (Result :ok 1) (Result :err |bad)
+                assert= true $ not= (Result :err |bad) (Result :ok 1)
+                assert= true $ not= (Result :ok 1) (Result :err |bad)
+                let
+                    selected $ same-type-second (Result :err |bad) (Result :ok 1)
+                    selected2 $ same-type-second (Result :ok 1) (Result :err |bad)
+                  assert= (Result :ok 1) selected
+                  assert= (Result :err |bad) selected2
+                  assert= 1 $ match selected
+                    (:ok n)
+                      do (assert-type n Number) n
+                    (:err s)
+                      do (assert-type s String) 0
+                  assert= |bad $ match selected2
+                    (:ok n)
+                      do (assert-type n Number) |unexpected
+                    (:err s)
+                      do (assert-type s String) s
+              :tags $ #{} :bottom :generic :unit
+            %{} 'TestEntry (:name |result-nested-containers-bottom-join)
+              :code $ quote $ do
+                assert= false $ =
+                  [] $ Result :err |bad
+                  [] $ Result :ok 1
+                assert= false $ =
+                  {} $ :a $ Result :ok 1
+                  {} $ :a $ Result :err |bad
+                assert= false $ =
+                  Result :ok $ []
+                  Result :ok $ [] 1
+                assert= false $ =
+                  Result :ok $ [] 1
+                  Result :ok $ []
+              :tags $ #{} :bottom :generic :unit
+            %{} 'TestEntry (:name |variadic-result-bottom-join)
+              :code $ quote $ do
+                assert= false $ = (Result :ok 1) (Result :err |bad) (Result :ok 2)
+                assert= false $ = (Result :err |bad) (Result :ok 1) (Result :err |other)
+              :tags $ #{} :bottom :generic :unit
         'slice-with-contract $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn slice-with-contract (value start end) (slice value start end)
           :examples $ []

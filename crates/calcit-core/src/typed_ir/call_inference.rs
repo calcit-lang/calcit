@@ -1311,12 +1311,40 @@ pub(super) fn merge_branch_never_type_args(
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::TypeRef(n1.clone(), Arc::new(merged)))
     }
-    (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2)) if s1 == s2 && a1.len() == a2.len() => {
+    (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2))
+      if (s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)) && a1.len() == a2.len() =>
+    {
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), Arc::new(merged)))
     }
+    (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::TypeRef(n2, a2))
+      if a1.len() == a2.len() && struct_def_matches_type_ref(s1, n2) =>
+    {
+      let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
+      Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), Arc::new(merged)))
+    }
+    (CalcitTypeAnnotation::TypeRef(n1, a1), CalcitTypeAnnotation::Struct(s2, a2))
+      if a1.len() == a2.len() && struct_def_matches_type_ref(s2, n1) =>
+    {
+      let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
+      Arc::new(CalcitTypeAnnotation::Struct(s2.clone(), Arc::new(merged)))
+    }
+    (CalcitTypeAnnotation::Nullable(a, o1), CalcitTypeAnnotation::Nullable(b, o2)) if o1 == o2 => {
+      Arc::new(CalcitTypeAnnotation::Nullable(merge_branch_never_type_args(a, b), *o1))
+    }
     _ => infer_homogeneous_type([left, right].into_iter()),
   }
+}
+
+fn struct_def_matches_type_ref(struct_def: &crate::calcit::CalcitStructDef, ref_name: &str) -> bool {
+  let clean_ref = ref_name.trim_start_matches('\'');
+  if let Some(def_ref) = struct_def.definition_ref.as_deref()
+    && clean_ref.contains('/')
+  {
+    return def_ref == clean_ref;
+  }
+  let short_ref = clean_ref.rsplit('/').next().unwrap_or(clean_ref);
+  struct_def.name.ref_str() == short_ref
 }
 
 fn enum_def_matches_type_ref(enum_def: &CalcitEnumDef, ref_name: &str) -> bool {
