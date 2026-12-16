@@ -1365,10 +1365,10 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
     .is_none()
   );
 
-  calcit::push_type_slot_override(
+  calcit::install_entry_type_slots(HashMap::from([(
     Arc::from("indexed-receiver"),
     Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
-  );
+  )]));
   let bound_list = generic_relation_test_local(
     "bound-list",
     Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("indexed-receiver"))),
@@ -1385,9 +1385,12 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
   .expect("a bound List slot should be accepted")
   .expect("a bound List slot should specialize checked optional access");
   assert!(bound_list_expansion.lisp_str().contains("&list:nth"));
-  calcit::pop_type_slot_override("indexed-receiver");
+  calcit::clear_type_slots();
 
-  calcit::push_type_slot_override(Arc::from("unsupported-receiver"), Arc::new(CalcitTypeAnnotation::Number));
+  calcit::install_entry_type_slots(HashMap::from([(
+    Arc::from("unsupported-receiver"),
+    Arc::new(CalcitTypeAnnotation::Number),
+  )]));
   let bound_number = generic_relation_test_local(
     "bound-number",
     Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("unsupported-receiver"))),
@@ -1403,6 +1406,7 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
   )
   .expect_err("a bound Number slot should be rejected as a concrete unsupported receiver");
   assert_eq!(bound_number_error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+  calcit::clear_type_slots();
 
   let call_loc = NodeLocation::new(Arc::from("tests.typed-access"), Arc::from("main"), Arc::from(vec![3]));
   let literal_error = try_expand_typed_optional_access_call_at(
@@ -3528,7 +3532,6 @@ fn assertion_audit_isolates_slot_declarations_and_preserves_bindings() {
   .unwrap();
   calcit::configure_entry_type_slots(&HashMap::from([("dispatch-op".to_owned(), "app.schema/Op".to_owned())])).unwrap();
   let binding = calcit::resolve_type_slot("dispatch-op").unwrap();
-  calcit::push_type_slot_override(Arc::from("dispatch-op"), Arc::new(CalcitTypeAnnotation::String));
   let warnings = RefCell::new(vec![]);
   let stack = CallStackList::default();
   ensure_ns_def_compiled(ns, "slot", &warnings, &stack).expect("ordinary declaration");
@@ -3538,10 +3541,7 @@ fn assertion_audit_isolates_slot_declarations_and_preserves_bindings() {
       with_assertion_proof(|| {
         ensure_ns_def_compiled(ns, "slot", &warnings, &stack).expect("replay ordinary declaration");
         with_assertion_proof(|| ensure_ns_def_compiled(ns, "slot", &warnings, &stack)).expect("nested audit shares declarations");
-        assert_eq!(
-          calcit::resolve_type_slot("dispatch-op").unwrap().as_ref(),
-          &CalcitTypeAnnotation::String
-        );
+        assert_eq!(calcit::resolve_type_slot("dispatch-op").unwrap(), binding);
         let duplicate = ensure_ns_def_compiled(ns, "duplicate", &warnings, &stack).expect_err("distinct duplicate must fail");
         assert!(duplicate.headline().contains("type slot already declared: dispatch-op"));
         calcit::register_type_slot(temporary.clone()).unwrap();
@@ -3561,7 +3561,6 @@ fn assertion_audit_isolates_slot_declarations_and_preserves_bindings() {
     // A fresh outer checkpoint must discard this ordinary declaration too.
     with_assertion_proof(|| calcit::register_type_slot(temporary.clone())).unwrap();
   }
-  calcit::pop_type_slot_override("dispatch-op");
   assert_eq!(calcit::resolve_type_slot("dispatch-op").unwrap(), binding);
   calcit::clear_type_slots();
 }
@@ -9159,24 +9158,23 @@ fn strict_types_reject_dynamic_values_crossing_into_nominal_arguments() {
     impls: vec![],
   });
   let person_type = Arc::new(CalcitTypeAnnotation::Struct(person_def, Arc::new(vec![])));
-  calcit::push_type_slot_override(Arc::from("payload"), person_type.clone());
+  calcit::install_entry_type_slots(HashMap::from([(Arc::from("payload"), person_type.clone())]));
   let nominal_slot = CalcitTypeAnnotation::TypeSlot(Arc::from("payload"));
   assert!(contains_nominal_contract(&nominal_slot));
   assert!(dynamic_erases_nominal_contract(&CalcitTypeAnnotation::Dynamic, &nominal_slot));
-  calcit::pop_type_slot_override("payload");
-  calcit::push_type_slot_override(
+  calcit::install_entry_type_slots(HashMap::from([(
     Arc::from("direct-cycle"),
     Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("direct-cycle"))),
-  );
+  )]));
   assert!(contains_nominal_contract(&CalcitTypeAnnotation::TypeSlot(Arc::from(
     "direct-cycle"
   ))));
-  calcit::pop_type_slot_override("direct-cycle");
-  calcit::push_type_slot_override(Arc::from("cycle-a"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-b"))));
-  calcit::push_type_slot_override(Arc::from("cycle-b"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-a"))));
+  calcit::install_entry_type_slots(HashMap::from([
+    (Arc::from("cycle-a"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-b")))),
+    (Arc::from("cycle-b"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-a")))),
+  ]));
   assert!(contains_nominal_contract(&CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-a"))));
-  calcit::pop_type_slot_override("cycle-b");
-  calcit::pop_type_slot_override("cycle-a");
+  calcit::clear_type_slots();
   let signature = generic_relation_test_signature(vec![person_type.clone()], Arc::new(CalcitTypeAnnotation::Unit), None);
   let dynamic = calcit::DYNAMIC_TYPE.clone();
   let open_value = generic_relation_test_local("open-value", dynamic.clone());
@@ -9366,7 +9364,7 @@ fn type_slot_struct_annotations_preserve_open_generic_arguments() {
       CalcitTypeAnnotation::Struct(_, args)
         if matches!(args.as_slice(), [argument] if matches!(argument.as_ref(), CalcitTypeAnnotation::Dynamic))
     ),
-    "a generic Struct value used by with-type-slot must retain its applied Dynamic argument: {inferred:?}"
+    "a generic Struct value used by entry type-slots must retain its applied Dynamic argument: {inferred:?}"
   );
 
   let expected_box = Arc::new(CalcitTypeAnnotation::Struct(box_def, Arc::new(vec![type_var])));

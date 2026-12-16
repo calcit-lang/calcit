@@ -122,7 +122,6 @@ const runtimePolymorphic = new Set([
   "ffi:task",
   "impl-traits",
   "unsafe-coerce",
-  "with-type-slot",
 ]);
 const openDataBoundaries = new Set([
   "&struct:try-to-map",

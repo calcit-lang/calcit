@@ -617,7 +617,6 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeStructWithAt => structs::struct_with_at(args),
     NativeStructExtendAs => structs::extend_as(args),
     DeftypeSlot => meta::deftype_slot(args),
-    WithTypeSlot => meta::with_type_slot_runtime(args),
   }
 }
 

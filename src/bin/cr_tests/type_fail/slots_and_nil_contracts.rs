@@ -40,35 +40,24 @@ fn data_definition_rejects_extra_parentheses_around_indented_forms() {
   });
 }
 
-fn contains_with_type_slot(value: &Calcit) -> bool {
-  match value {
-    Calcit::Proc(CalcitProc::WithTypeSlot) => true,
-    Calcit::List(items) => items.iter().any(contains_with_type_slot),
-    Calcit::Fn { info, .. } => info.body.iter().any(contains_with_type_slot),
-    Calcit::Macro { info, .. } => info.body.iter().any(contains_with_type_slot),
-    _ => false,
-  }
-}
-
 #[test]
-fn with_type_slot_multi_body_is_erased_before_runtime() {
+fn with_type_slot_is_rejected_as_removed_core_function() {
   run_with_large_stack(|| {
     let entries = load_fixture_entries("calcit/type-fail/type-slot-enum-invalid-variant.cirru");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let ns = entries.init_ns.as_ref();
     let def = "legacy-main!";
 
-    runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
-      .expect("legacy with-type-slot fixture should preprocess");
-    let compiled = program::lookup_compiled_def(ns, def).expect("legacy fixture should have compiled output");
+    let _ = runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default());
+    let collected = warnings.borrow();
     assert!(
-      !contains_with_type_slot(&compiled.preprocessed_code),
-      "with-type-slot must not escape preprocessing: {}",
-      compiled.preprocessed_code
+      collected.iter().any(|w| {
+        w.code() == Some("E_REMOVED_CORE_FUNCTION")
+          && w.message().contains("with-type-slot")
+          && w.message().contains("calcit config set-type-slot")
+      }),
+      "expected E_REMOVED_CORE_FUNCTION for retired with-type-slot, got: {collected:?}"
     );
-
-    let result = calcit::run_program(Arc::from(ns), Arc::from(def), &[]).expect("legacy fixture should run");
-    assert_eq!(result, Calcit::Number(2.0));
   });
 }
 
@@ -100,7 +89,7 @@ fn type_slot_bindings_are_scoped_to_selected_entry() {
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
 
       runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .expect("entry-scoped with-type-slot fixture should preprocess without duplicate slot errors");
+        .expect("entry-scoped type-slot fixture should preprocess without duplicate slot errors");
     }
   });
 }

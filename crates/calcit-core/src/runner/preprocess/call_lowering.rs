@@ -568,12 +568,6 @@ fn preprocess_list_call_at(
         .with_code("E_UNEXPECTED_PREPROCESS_DATA"),
       ),
 
-      // with-type-slot must be intercepted before the generic Proc arm so that its body
-      // args are preprocessed while the scoped type override is active.
-      Calcit::Proc(CalcitProc::WithTypeSlot) => {
-        preprocess_with_type_slot_block(&head_form, &args, scope_defs, scope_types, file_ns, check_warnings, call_stack)
-      }
-
       Calcit::Method(_, _)
       | Calcit::Proc(..)
       | Calcit::Local { .. }

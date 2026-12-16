@@ -1322,19 +1322,20 @@ mod tests {
   }
 
   #[test]
-  fn field_write_cache_tracks_scoped_type_slots_and_bounds_retention() {
+  fn field_write_cache_tracks_entry_type_slots_and_bounds_retention() {
     let _guard = program::lock_program_test_state();
     clear_local_field_write_shapes();
+    crate::calcit::clear_type_slots();
     let name: Arc<str> = Arc::from("field-write-cache-slot");
     let mut definition = CalcitStructDef::from_fields(EdnTag::new("SlotBox"), vec![EdnTag::new("item")]);
     definition.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeSlot(name.clone()))]);
-    super::super::push_type_slot_override(name.clone(), Arc::new(CalcitTypeAnnotation::Number));
+    crate::calcit::install_entry_type_slots(HashMap::from([(name.clone(), Arc::new(CalcitTypeAnnotation::Number))]));
     let number = field_write_shape(&definition, 0).expect("number slot");
-    super::super::push_type_slot_override(name.clone(), Arc::new(CalcitTypeAnnotation::String));
+    crate::calcit::install_entry_type_slots(HashMap::from([(name.clone(), Arc::new(CalcitTypeAnnotation::String))]));
     let string = field_write_shape(&definition, 0).expect("string slot");
-    super::super::pop_type_slot_override(&name);
+    crate::calcit::install_entry_type_slots(HashMap::from([(name, Arc::new(CalcitTypeAnnotation::Number))]));
     let restored = field_write_shape(&definition, 0).expect("restored number slot");
-    super::super::pop_type_slot_override(&name);
+    crate::calcit::clear_type_slots();
     assert_ne!(number.fingerprint(), string.fingerprint());
     assert_eq!(number.fingerprint(), restored.fingerprint());
     assert!(field_write_shape(&definition, 0).is_none());
@@ -1458,11 +1459,15 @@ mod tests {
 
   #[test]
   fn rejects_recursive_type_slots() {
+    crate::calcit::clear_type_slots();
     let name: Arc<str> = Arc::from("data-shape-recursive-slot");
-    super::super::push_type_slot_override(name.clone(), Arc::new(CalcitTypeAnnotation::TypeSlot(name.clone())));
-    let error = DataShapeGraph::build(&CalcitTypeAnnotation::TypeSlot(name.clone()), "tests.shape")
+    crate::calcit::install_entry_type_slots(HashMap::from([(
+      name.clone(),
+      Arc::new(CalcitTypeAnnotation::TypeSlot(name.clone())),
+    )]));
+    let error = DataShapeGraph::build(&CalcitTypeAnnotation::TypeSlot(name), "tests.shape")
       .expect_err("recursive slot must fail without overflowing the stack");
-    super::super::pop_type_slot_override(&name);
+    crate::calcit::clear_type_slots();
 
     assert!(error.to_string().contains("recursive type slot"), "unexpected error: {error}");
   }
@@ -1680,10 +1685,10 @@ mod tests {
       .insert(Arc::from("app.schema"), file);
 
     crate::calcit::clear_type_slots();
-    crate::calcit::push_type_slot_override(
+    crate::calcit::install_entry_type_slots(HashMap::from([(
       Arc::from("plugin-state"),
       Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("app.schema/PluginState"), Arc::new(vec![]))),
-    );
+    )]));
 
     let shape = DataShapeGraph::build_open(&CalcitTypeAnnotation::TypeSlot(Arc::from("plugin-state")), "alerts.core")
       .expect("bound TypeSlot targeting a deftype alias must build a decoder DataShapeGraph");

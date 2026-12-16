@@ -4338,9 +4338,10 @@ mod tests {
   use std::sync::Arc;
 
   use calcit_core::calcit::{
-    CalcitTypeAnnotation, MacroExpansionType, MacroSignature, MacroSyntaxType, clear_type_slots, push_type_slot_override,
+    CalcitTypeAnnotation, MacroExpansionType, MacroSignature, MacroSyntaxType, clear_type_slots, install_entry_type_slots,
   };
   use cirru_parser::Cirru;
+  use std::collections::HashMap;
 
   use super::{
     WeakTypeIntent, WeakTypeKind, classify_unsafe_coerce_source, defexternal_skeleton, entry_schema_issues, is_defexternal_member_name,
@@ -4601,12 +4602,12 @@ mod tests {
   #[test]
   fn nested_unresolved_slots_keep_unresolved_intent() {
     clear_type_slots();
-    push_type_slot_override(
+    install_entry_type_slots(HashMap::from([(
       Arc::from("outer"),
       Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from(
         "inner",
       ))))),
-    );
+    )]));
 
     let occurrences = scan(CalcitTypeAnnotation::TypeSlot(Arc::from("outer")));
 
@@ -4664,10 +4665,10 @@ mod tests {
   #[test]
   fn nested_js_nullish_dynamic_keeps_ffi_intent() {
     clear_type_slots();
-    push_type_slot_override(
+    install_entry_type_slots(HashMap::from([(
       Arc::from("outer"),
       Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Dynamic))),
-    );
+    )]));
 
     let occurrences = scan(CalcitTypeAnnotation::TypeSlot(Arc::from("outer")));
 
@@ -4685,7 +4686,7 @@ mod tests {
   #[test]
   fn resolved_dynamic_slots_receive_slot_intent() {
     clear_type_slots();
-    push_type_slot_override(Arc::from("slot"), Arc::new(CalcitTypeAnnotation::Dynamic));
+    install_entry_type_slots(HashMap::from([(Arc::from("slot"), Arc::new(CalcitTypeAnnotation::Dynamic))]));
 
     let occurrences = scan(CalcitTypeAnnotation::TypeSlot(Arc::from("slot")));
 

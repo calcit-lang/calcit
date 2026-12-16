@@ -3031,15 +3031,6 @@ pub fn deftype_slot(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::Unit)
 }
 
-/// `with-type-slot` runtime stub: type binding is handled entirely at preprocess time.
-/// Reaching it at runtime indicates a compiler preprocessing bug.
-pub fn with_type_slot_runtime(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  CalcitErr::err_str(
-    CalcitErrKind::Unexpected,
-    "internal compiler error: with-type-slot escaped preprocessing",
-  )
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -3807,13 +3798,6 @@ mod tests {
       );
       assert_eq!(assert_traits(&[inst_val.clone(), trait_val.clone()], &stack).unwrap(), *inst_val);
     }
-  }
-
-  #[test]
-  fn with_type_slot_runtime_rejects_unescaped_calls() {
-    let err = with_type_slot_runtime(&[Calcit::Number(1.0)]).expect_err("with-type-slot should not execute at runtime");
-    assert_eq!(err.kind, CalcitErrKind::Unexpected);
-    assert!(err.msg.contains("with-type-slot escaped preprocessing"), "{}", err.msg);
   }
 
   #[test]

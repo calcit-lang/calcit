@@ -1011,24 +1011,27 @@ fn erased_callable_parameters_stay_erased_through_bound_variables_and_slots() {
 
   // A long acyclic chain of slots that ends in a signature still proves.
   let slot_names: Vec<String> = (0..12).map(|index| format!("chain-slot-{index}")).collect();
+  let mut chain_bindings = HashMap::new();
   for (index, name) in slot_names.iter().enumerate() {
     let target = slot_names
       .get(index + 1)
       .map(|next| Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from(next.as_str()))))
       .unwrap_or_else(|| function(Arc::new(CalcitTypeAnnotation::Number)));
-    push_type_slot_override(Arc::from(name.as_str()), target);
+    chain_bindings.insert(Arc::from(name.as_str()), target);
   }
+  install_entry_type_slots(chain_bindings);
   let chained = Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from(slot_names[0].as_str())));
   let chained_proof = function(chained).prove_with_bindings(required.as_ref(), &mut TypeBindings::new());
-  for name in slot_names.iter().rev() {
-    pop_type_slot_override(name);
-  }
+  clear_type_slots();
   assert!(chained_proof.is_proven());
 
   // So is a slot that resolves to it.
-  push_type_slot_override(Arc::from("erased-callback"), Arc::new(CalcitTypeAnnotation::DynFn));
+  install_entry_type_slots(HashMap::from([(
+    Arc::from("erased-callback"),
+    Arc::new(CalcitTypeAnnotation::DynFn),
+  )]));
   let proof = function(slot).prove_with_bindings(required.as_ref(), &mut TypeBindings::new());
-  pop_type_slot_override("erased-callback");
+  clear_type_slots();
   assert!(!proof.is_proven());
 }
 
@@ -1491,7 +1494,7 @@ fn struct_and_enum_definitions_do_not_match_instance_types() {
 }
 
 #[test]
-fn entry_type_slots_are_global_defaults_but_scoped_overrides_still_win() {
+fn entry_type_slots_resolve_configured_bindings() {
   clear_type_slots();
   let bindings = HashMap::from([("dispatch-op".to_owned(), "app.schema/Op".to_owned())]);
   configure_entry_type_slots(&bindings).expect("configure entry type slots");
@@ -1503,15 +1506,8 @@ fn entry_type_slots_are_global_defaults_but_scoped_overrides_still_win() {
       Arc::new(vec![])
     )))
   );
-
-  push_type_slot_override(Arc::from("dispatch-op"), Arc::new(CalcitTypeAnnotation::String));
-  assert_eq!(resolve_type_slot("dispatch-op"), Some(Arc::new(CalcitTypeAnnotation::String)));
-  pop_type_slot_override("dispatch-op");
-  assert!(matches!(
-    resolve_type_slot("dispatch-op").as_deref(),
-    Some(CalcitTypeAnnotation::TypeRef(path, _)) if path.as_ref() == "app.schema/Op"
-  ));
   clear_type_slots();
+  assert!(resolve_type_slot("dispatch-op").is_none());
 }
 
 #[test]
@@ -2119,12 +2115,15 @@ fn relation_budget_rejects_oversized_shapes_without_dynamic_fallback() {
 
 #[test]
 fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
+  clear_type_slots();
   let left: Arc<str> = Arc::from("tests/Left");
   let right: Arc<str> = Arc::from("tests/Right");
-  push_type_slot_override(left.clone(), Arc::new(CalcitTypeAnnotation::TypeSlot(right.clone())));
-  push_type_slot_override(right.clone(), Arc::new(CalcitTypeAnnotation::TypeSlot(left.clone())));
+  install_entry_type_slots(HashMap::from([
+    (left.clone(), Arc::new(CalcitTypeAnnotation::TypeSlot(right.clone()))),
+    (right, Arc::new(CalcitTypeAnnotation::TypeSlot(left.clone()))),
+  ]));
 
-  let recursive = CalcitTypeAnnotation::TypeSlot(left.clone());
+  let recursive = CalcitTypeAnnotation::TypeSlot(left);
   assert!(!recursive.is_compatible_with(&CalcitTypeAnnotation::Number));
   assert_eq!(
     recursive.prove_with_bindings(&CalcitTypeAnnotation::Number, &mut TypeBindings::new()),
@@ -2142,8 +2141,7 @@ fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
     }
   }
 
-  pop_type_slot_override(&right);
-  pop_type_slot_override(&left);
+  clear_type_slots();
   assert!(recursive.is_compatible_with(&CalcitTypeAnnotation::Number));
 }
 
@@ -3176,16 +3174,17 @@ fn proof_distinguishes_legacy_compatibility_boundaries() {
 
 #[test]
 fn same_bound_slot_relation_preserves_resolved_evidence() {
+  clear_type_slots();
   let name: Arc<str> = Arc::from("tests/SameCallbackSlot");
   let slot = CalcitTypeAnnotation::TypeSlot(name.clone());
-  push_type_slot_override(name.clone(), Arc::new(CalcitTypeAnnotation::Number));
+  install_entry_type_slots(HashMap::from([(name.clone(), Arc::new(CalcitTypeAnnotation::Number))]));
   assert!(slot.is_compatible_with(&slot));
   assert_eq!(slot.prove_with_bindings(&slot, &mut TypeBindings::new()), TypeProof::Proven);
   let callback = CalcitTypeAnnotation::from_function_parts(vec![Arc::new(slot.clone())], Arc::new(CalcitTypeAnnotation::Unit));
   assert!(callback.is_compatible_with(&callback));
   assert_eq!(callback.prove_with_bindings(&callback, &mut TypeBindings::new()), TypeProof::Proven);
   assert!(!slot.is_proven_for(&CalcitTypeAnnotation::String));
-  pop_type_slot_override(&name);
+  clear_type_slots();
 
   let other_name: Arc<str> = Arc::from("tests/OtherCallbackSlot");
   let other = CalcitTypeAnnotation::TypeSlot(other_name.clone());
@@ -3193,31 +3192,32 @@ fn same_bound_slot_relation_preserves_resolved_evidence() {
     slot.prove_with_bindings(&other, &mut TypeBindings::new()),
     TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedTypeSlot)
   );
-  push_type_slot_override(name.clone(), Arc::new(CalcitTypeAnnotation::Number));
-  push_type_slot_override(other_name.clone(), Arc::new(CalcitTypeAnnotation::String));
+  install_entry_type_slots(HashMap::from([
+    (name.clone(), Arc::new(CalcitTypeAnnotation::Number)),
+    (other_name, Arc::new(CalcitTypeAnnotation::String)),
+  ]));
   assert_eq!(slot.prove_with_bindings(&other, &mut TypeBindings::new()), TypeProof::Mismatch);
-  pop_type_slot_override(&other_name);
-  pop_type_slot_override(&name);
+  clear_type_slots();
 
-  push_type_slot_override(name.clone(), crate::calcit::DYNAMIC_TYPE.clone());
+  install_entry_type_slots(HashMap::from([(name.clone(), crate::calcit::DYNAMIC_TYPE.clone())]));
   assert_eq!(slot.prove_with_bindings(&slot, &mut TypeBindings::new()), TypeProof::Proven);
   assert_eq!(
     slot.prove_with_bindings(&CalcitTypeAnnotation::Number, &mut TypeBindings::new()),
     TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
   );
-  pop_type_slot_override(&name);
+  clear_type_slots();
   assert_eq!(
     slot.prove_with_bindings(&slot, &mut TypeBindings::new()),
     TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedTypeSlot)
   );
 
-  push_type_slot_override(name.clone(), Arc::new(slot.clone()));
+  install_entry_type_slots(HashMap::from([(name, Arc::new(slot.clone()))]));
   assert!(!slot.is_compatible_with(&slot));
   assert_eq!(
     slot.prove_with_bindings(&slot, &mut TypeBindings::new()),
     TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeSlot)
   );
-  pop_type_slot_override(&name);
+  clear_type_slots();
 }
 
 #[test]
@@ -3228,11 +3228,11 @@ fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
     EdnTag::new("Point"),
     vec![EdnTag::new("x")],
   ))));
-  push_type_slot_override(slot_name.clone(), concrete_struct.clone());
+  install_entry_type_slots(HashMap::from([(slot_name.clone(), concrete_struct.clone())]));
 
   let mut bindings = TypeBindings::new();
   let anonymous = CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")));
-  let slot = CalcitTypeAnnotation::TypeSlot(slot_name.clone());
+  let slot = CalcitTypeAnnotation::TypeSlot(slot_name);
   let before = bindings.clone();
   assert_eq!(
     anonymous.prove_with_bindings(&slot, &mut bindings),
@@ -3245,7 +3245,6 @@ fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
   assert_eq!(bindings, before, "missing nominal evidence must not commit bindings");
   assert_eq!(concrete_struct.prove_with_bindings(&anonymous, &mut bindings), TypeProof::Proven);
 
-  pop_type_slot_override(&slot_name);
   clear_type_slots();
 }
 
@@ -3254,13 +3253,12 @@ fn compatibility_preserves_direction_when_the_expected_type_slot_resolves() {
   clear_type_slots();
   let slot_name: Arc<str> = Arc::from("maybe-count");
   let js_nullish_number = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)));
-  push_type_slot_override(slot_name.clone(), js_nullish_number);
-  let slot = CalcitTypeAnnotation::TypeSlot(slot_name.clone());
+  install_entry_type_slots(HashMap::from([(slot_name.clone(), js_nullish_number)]));
+  let slot = CalcitTypeAnnotation::TypeSlot(slot_name);
   let mut bindings = TypeBindings::new();
   // `Number` fits a slot bound to `JsNullish<Number>`, not the other way round.
   assert!(CalcitTypeAnnotation::Number.compatible_with_bindings(&slot, &mut bindings));
   assert!(!slot.compatible_with_bindings(&CalcitTypeAnnotation::Number, &mut bindings));
-  pop_type_slot_override(&slot_name);
   clear_type_slots();
 }
 

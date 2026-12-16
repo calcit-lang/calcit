@@ -605,8 +605,7 @@ fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram, v
 }
 
 /// Check whether `program`'s reachable definitions transitively reference any `TypeSlot`
-/// not bound to a resolved type in `program` (e.g. a lexically scoped `with-type-slot`
-/// override not yet lowered into `TypedProgram`). Unrelated external schemas outside the
+/// not bound to a resolved type in `program`. Unrelated external schemas outside the
 /// reachable closure are ignored.
 pub fn program_has_unresolved_type_slot(program: &TypedProgram) -> bool {
   let mut visited = HashSet::new();

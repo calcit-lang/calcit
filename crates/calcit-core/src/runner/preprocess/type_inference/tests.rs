@@ -940,11 +940,11 @@ fn optional_callable_heads_keep_their_absence_in_return_inference() {
   );
 
   let slot_name: Arc<str> = Arc::from("optional-callable-regression");
-  calcit::push_type_slot_override(slot_name.clone(), optional_callable);
-  let alias = Arc::new(CalcitTypeAnnotation::TypeSlot(slot_name.clone()));
+  calcit::install_entry_type_slots(std::collections::HashMap::from([(slot_name.clone(), optional_callable)]));
+  let alias = Arc::new(CalcitTypeAnnotation::TypeSlot(slot_name));
   let alias_call = Calcit::from(vec![local("maybe-aliased", alias.clone()), Calcit::Number(1.0)]);
   assert_eq!(infer_type_from_expr(&alias_call, &ScopeTypes::new()), Some(alias));
-  calcit::pop_type_slot_override(&slot_name);
+  calcit::clear_type_slots();
 }
 
 #[test]

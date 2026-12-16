@@ -6,7 +6,7 @@
     {} (:description |) (:init-fn 'test-types.main/main!) (:mode :native) (:reload-fn 'test-types.main/reload!)
       :feature-policy $ {}
       :modules $ []
-      :type-slots $ {}
+      :type-slots $ {} $ :callback 'test-types.main/Person
   :files $ {} $ 'test-types.main
     %{} 'FileEntry
       :defs $ {}
@@ -74,18 +74,17 @@
           :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |same-slot-callback)
-            :code $ quote $ with-type-slot (:callback Person)
-              let
-                  expected-value $ Person :name |Ada :age 42
-                  invoke $ fn (callback)
-                    hint-fn $ Fn
-                      Fn *callback $ -> Unit
-                      -> Unit
-                    callback expected-value
-                invoke $ fn (value)
-                  hint-fn $ Fn *callback $ -> Unit
-                  assert= expected-value value
-                  , &unit
+            :code $ quote $ let
+                expected-value $ Person :name |Ada :age 42
+                invoke $ fn (callback)
+                  hint-fn $ Fn
+                    Fn *callback $ -> Unit
+                    -> Unit
+                  callback expected-value
+              invoke $ fn (value)
+                hint-fn $ Fn *callback $ -> Unit
+                assert= expected-value value
+                , &unit
             :tags $ #{} :type-slot :unit
         'PersonGreeting $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait PersonGreeting
