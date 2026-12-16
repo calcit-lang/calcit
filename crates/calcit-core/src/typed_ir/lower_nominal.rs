@@ -217,7 +217,7 @@ pub(super) fn lower_struct_field_update_expr(
     }
     Some(Calcit::Proc(CalcitProc::NativeStructWith)) => {
       let rest: Vec<&Calcit> = items.iter().skip(2).collect();
-      if rest.len() >= 2 && rest.len().is_multiple_of(2) {
+      if rest.len().is_multiple_of(2) {
         for pair in rest.as_chunks::<2>().0 {
           if let Some(field) = extract_tag_from_calcit(pair[0]) {
             let field_index = struct_def.as_ref().and_then(|s| s.index_of(field.ref_str()));
@@ -237,7 +237,7 @@ pub(super) fn lower_struct_field_update_expr(
     }
     Some(Calcit::Proc(CalcitProc::NativeStructWithAt)) => {
       let rest: Vec<&Calcit> = items.iter().skip(2).collect();
-      if rest.len() >= 3 && rest.len().is_multiple_of(3) {
+      if rest.len().is_multiple_of(3) {
         for triple in rest.as_chunks::<3>().0 {
           if let (Calcit::Number(idx), Some(field)) = (triple[0], extract_tag_from_calcit(triple[1])) {
             updates.push(TypedStructFieldUpdate {
