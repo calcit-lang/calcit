@@ -4365,11 +4365,11 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
 }
 
 #[test]
-fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() {
+fn retired_dynamic_path_helpers_and_pairs_map_report_removal_errors() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   let initial = r#"
-{} (:about "|pairs-map input contract test") (:package |demo)
+{} (:about "|retired dynamic path helpers and pairs-map test") (:package |demo)
   :entries $ {}
     :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native) (:feature-policy $ {} (:dynamic :allow))
   :files $ {}
@@ -4378,34 +4378,7 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
       :defs $ {}
         |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn main! ()
-              let
-                  typed-pairs $ []
-                    assert-type ([] :a 1) (Tuple Tag Number)
-                    assert-type ([] :b 2) (Tuple Tag Number)
-                  from-fn $ pairs-map typed-pairs
-                  from-method $ .pairs-map typed-pairs
-                  from-postfix $ typed-pairs .pairs-map
-                  homogeneous $ pairs-map $ [] ([] 1 2) ([] 3 4)
-                  empty-m $ pairs-map $ []
-                  open-list $ assert-type ([] ([] :x 9)) (List Dynamic)
-                  open-m $ pairs-map open-list
-                  mixed-tuple $ assert-type ([] ([] :k 1) ([] |s true)) (Tuple (Tuple Tag Number) (Tuple String Bool))
-                  mixed-m $ .pairs-map mixed-tuple
-                  dup-nil $ pairs-map $ [] ([] :a 1) ([] :a 2) ([] :b &unit)
-                assert-type from-fn $ Map Tag Number
-                assert-type from-method $ Map Tag Number
-                assert-type from-postfix $ Map Tag Number
-                assert-type homogeneous $ Map Number Number
-                assert= ({} (:a 1) (:b 2)) from-fn
-                assert= ({} (:a 1) (:b 2)) from-method
-                assert= ({} (:a 1) (:b 2)) from-postfix
-                assert= ({} (1 2) (3 4)) homogeneous
-                assert= ({}) empty-m
-                assert= ({} (:x 9)) open-m
-                assert= ({} (:k 1) (|s true)) mixed-m
-                assert= ({} (:a 2) (:b &unit)) dup-nil
-                , &unit
+            defn main! () &unit
           :schema $ quote $ Fn (-> Unit)
         |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
@@ -4416,80 +4389,19 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
             defn probe () &unit
           :schema $ quote $ Fn (-> Unit)
 "#;
-  fs::write(&snapshot, initial).expect("write pairs-map test snapshot");
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "valid pairs-map cases must pass strict check",
-  );
-  assert_success(&run_calcit(&snapshot, &[]), "valid pairs-map cases must run cleanly");
+  fs::write(&snapshot, initial).expect("write retired helpers test snapshot");
 
-  // Plain `List<List<T>>` must NOT assume length 2 statically; runtime still checks per-item.
-  let open_list_probe = "quote $ defn probe () $ let ((short (assert-type ([] :a) (List Tag)))) (pairs-map ([] short)) &unit";
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "def", "demo.main/probe", "--overwrite", "--code", open_list_probe],
-    ),
-    "set open List<List<Tag>> probe",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["--init-fn", "demo.main/probe", "--reload-fn", "demo.main/reload!", "--check-only"],
-    ),
-    "plain List<List<Tag>> must stay statically open without assuming length 2",
-  );
-
-  // Open `List<Dynamic>` must stay statically open and fail at runtime when an item is malformed.
-  let open_dyn_probe = "quote $ defn probe () $ let ((xs (assert-type ([] 1) (List Dynamic)))) (assert= true (try (do (.pairs-map xs) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|expects pair for pairs-map\")))) &unit";
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "def", "demo.main/probe", "--overwrite", "--code", open_dyn_probe],
-    ),
-    "set open List<Dynamic> runtime catch probe",
-  );
-  assert_success(
-    &run_calcit(&snapshot, &["--init-fn", "demo.main/probe", "--reload-fn", "demo.main/reload!"]),
-    "open List<Dynamic> malformed item must remain catchable at runtime",
-  );
-
-  // Provably malformed inputs must fail at compile time for both `pairs-map` and `.pairs-map`
-  // (including when surrounded by an expected Map type).
   for (expr, expected_code) in [
-    ("pairs-map ([] 1 2)", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map ([] 1 2)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("([] 1 2) .pairs-map", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map ([] 1)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map ([] ([] :a))", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map ([] ([] :a))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map ([] ([] :a 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map ([] ([] :a 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map ([] ([] :a 1) 42)", "E_CALL_ARGUMENT_MISMATCH"),
-    (
-      "pairs-map (assert-type ([] ([] :a)) (List (Tuple Tag)))",
-      "E_CALL_ARGUMENT_MISMATCH",
-    ),
-    (
-      "pairs-map (assert-type ([] ([] :a 1 2)) (List (Tuple Tag Number Number)))",
-      "E_CALL_ARGUMENT_MISMATCH",
-    ),
-    ("pairs-map ([] (Option :some 1))", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map ([] (Option :some 1))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map (assert-type ([] 1 2) (Tuple Number Number))", "E_CALL_ARGUMENT_MISMATCH"),
-    (
-      ".pairs-map (assert-type ([] 1 2) (Tuple Number Number))",
-      "E_CALL_ARGUMENT_MISMATCH",
-    ),
-    (
-      "let ((m (assert-type (pairs-map ([] 1 2)) (Map Number Number)))) m",
-      "E_CALL_ARGUMENT_MISMATCH",
-    ),
-    ("pairs-map & ([] ([] 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
-    (".pairs-map & ([] ([] 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("pairs-map 42", "E_FN_ARG_TYPE_MISMATCH"),
-    (".pairs-map 42", "E_UNKNOWN_METHOD"),
-    ("42 .pairs-map", "E_UNKNOWN_METHOD"),
+    ("get-in ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
+    ("assoc-in ({} (:a 1)) ([] :a) 2", "E_REMOVED_CORE_FUNCTION"),
+    ("update-in ({} (:a 1)) ([] :a) (fn (v) 2)", "E_REMOVED_CORE_FUNCTION"),
+    ("dissoc-in ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
+    ("contains-in? ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
+    ("pairs-map ([] ([] :a 1))", "E_REMOVED_CORE_FUNCTION"),
+    (".get-in ({} (:a 1)) ([] :a)", "E_RETIRED_METHOD"),
+    (".get-in ([] 1 2) ([] 0)", "E_RETIRED_METHOD"),
+    (".pairs-map ([] ([] :a 1))", "E_RETIRED_METHOD"),
+    ("([] ([] :a 1)) .pairs-map", "E_RETIRED_METHOD"),
   ] {
     let form = format!("quote $ defn probe () $ {expr}");
     assert_success(
@@ -4518,6 +4430,10 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
       .find(|row| row["definition"] == "demo.main/probe")
       .unwrap();
     assert_eq!(row["diagnostics"][0]["code"], expected_code, "{expr}: {row}");
+    assert!(
+      row["diagnostics"][0]["message"].as_str().is_some_and(|msg| msg.contains("0.65.0")),
+      "expected 0.65.0 migration guidance for {expr}: {row}"
+    );
   }
 }
 
@@ -8006,20 +7922,6 @@ fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_
                 b $ apply + xs
               + a 1
           :schema $ quote $ Fn (List Number) (-> Number) (:open :reflect)
-        |use-paths $ %{} :CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn use-paths ()
-            let
-                m0 $ {} (:a $ {} (:b 1))
-                _r1 $ get-in m0 ([] :a :b)
-                _r2 $ .get-in m0 ([] :a :b)
-                _m1 $ assoc-in m0 ([] :a :b) 2
-                _m2 $ update-in m0 ([] :a :b) (fn (v) (+ 1 (.unwrap-or v 0)))
-                _m3 $ dissoc-in m0 ([] :a :b)
-                pairs $ [] ([] :x :a) ([] :y :b)
-                _p1 $ pairs-map pairs
-                _p2 $ .pairs-map pairs
-              , &unit
-          :schema $ quote $ Fn (-> Unit) (:open :reflect)
         |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             let
@@ -8028,7 +7930,7 @@ fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_
                 _c $ var-defn 1 2 3
                 _d $ use-var-fn
                 _e $ use-apply ([] 3 4)
-              use-paths
+              , &unit
           :schema $ quote $ Fn (-> Unit)
 "#,
   )
@@ -8059,43 +7961,28 @@ fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_
     has_advisory("app.main/use-apply", "W_DEPRECATED_DYNAMIC_APPLY", "apply"),
     "expected W_DEPRECATED_DYNAMIC_APPLY on app.main/use-apply, got: {advisories:#?}"
   );
-  for name in ["get-in", "assoc-in", "update-in", "dissoc-in", "pairs-map"] {
-    assert!(
-      has_advisory("app.main/use-paths", "W_DEPRECATED_CORE_CALL", name),
-      "expected W_DEPRECATED_CORE_CALL for `{name}` on app.main/use-paths, got: {advisories:#?}"
-    );
-  }
   assert!(
     !advisories.iter().any(|item| {
       matches!(item["definition"].as_str(), Some("app.main/my-macro" | "app.main/opt-ok"))
         && matches!(
           item["code"].as_str(),
-          Some("W_DEPRECATED_USER_VARIADIC" | "W_DEPRECATED_DYNAMIC_APPLY" | "W_DEPRECATED_CORE_CALL")
+          Some("W_DEPRECATED_USER_VARIADIC" | "W_DEPRECATED_DYNAMIC_APPLY")
         )
     }),
     "defmacro `& body` and Option<T> defn must not emit deprecation advisories: {advisories:#?}"
   );
 
-  // `analyze weak-types --only deprecated-call` surfaces all 6 deprecated core APIs.
+  // `analyze weak-types --only deprecated-call` surfaces deprecated core API `apply`.
   let audit = run_calcit(
     &snapshot,
     &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"],
   );
   assert_success(&audit, "analyze deprecated-call");
   let audit_json = String::from_utf8_lossy(&audit.stdout);
-  for target in [
-    "\"calcit.core/assoc-in\"",
-    "\"calcit.core/update-in\"",
-    "\"calcit.core/get-in\"",
-    "\"calcit.core/dissoc-in\"",
-    "\"calcit.core/pairs-map\"",
-    "\"calcit.core/apply\"",
-  ] {
-    assert!(
-      audit_json.contains(target),
-      "expected deprecated-call report to contain {target}, got:\n{audit_json}"
-    );
-  }
+  assert!(
+    audit_json.contains("\"calcit.core/apply\""),
+    "expected deprecated-call report to contain calcit.core/apply, got:\n{audit_json}"
+  );
 }
 
 #[test]

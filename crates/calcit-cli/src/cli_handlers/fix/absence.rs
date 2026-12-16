@@ -5,7 +5,6 @@
 
 use super::macro_context::{ContextSubject, MacroHeadCache, unstable_macro_context};
 use super::*;
-use calcit_core::calcit::NullableOrigin;
 
 #[derive(Clone, Copy)]
 enum Family {
@@ -24,7 +23,6 @@ enum Domain {
   Enum,
   Struct,
   Impl,
-  Traversal,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +43,6 @@ fn entry(name: &str) -> Option<Entry> {
     "&str:first" => ("first", 1, Domain::String, Family::Option),
     "&str:nth" => ("nth", 2, Domain::String, Family::Option),
     "&get-env" => ("get-env", 1, Domain::String, Family::Option),
-    "&get-in" => ("get-in", 2, Domain::Traversal, Family::Result),
     "&enum:definition" => ("enum-definition", 1, Domain::Enum, Family::Option),
     "&struct:definition" => ("struct-definition", 1, Domain::Struct, Family::Option),
     "&impl:origin" => ("impl-origin", 1, Domain::Impl, Family::Option),
@@ -364,27 +361,12 @@ fn check_call(
     | (Domain::Enum, CalcitTypeAnnotation::Enum(..))
     | (Domain::Struct, CalcitTypeAnnotation::Struct(..)) => true,
     (Domain::Impl, CalcitTypeAnnotation::Custom(value)) => matches!(value.as_ref(), Calcit::Impl(_)),
-    (Domain::Traversal, annotation) => traversal_proven(annotation, &items[2]),
     _ => false,
   });
   if !domain_proven {
-    if matches!(api.domain, Domain::Traversal) {
-      return Ok(Some(
-        "Review the traversal: prove a literal path with compatible lookup steps; Struct fields, open intermediate values and unproven indices cannot use public get-in automatically.".to_owned(),
-      ));
-    }
     return Ok(Some(
       "The original receiver domain is not proven; a wider public lookup must not hide an invalid input.".to_owned(),
     ));
-  }
-  if matches!(api.domain, Domain::Traversal) {
-    *argument_path.last_mut().expect("argument") = 2;
-    if !matches!(
-      inferred(source, namespace, definition, &argument_path, expressions).as_deref(),
-      Some(CalcitTypeAnnotation::List(_))
-    ) {
-      return Ok(Some("The traversal path does not prove the original List contract.".to_owned()));
-    }
   }
   if raw == "&str:nth"
     && !matches!(code_to_calcit(&items[2], namespace, definition, vec![]), Ok(Calcit::Number(index))
@@ -395,41 +377,6 @@ fn check_call(
     ));
   }
   Ok(None)
-}
-
-/// Public get-in rejects Struct hops, unlike the legacy raw traversal. Prove
-/// every receiver, not just the root: a Map/List may contain a Struct or an
-/// unknown intermediate value. A final payload is returned, not traversed.
-fn traversal_proven(base: &CalcitTypeAnnotation, path: &Cirru) -> bool {
-  let Cirru::List(items) = path else { return false };
-  if !matches!(items.first().and_then(leaf_value), Some("[]" | "calcit.core/[]")) {
-    return false;
-  }
-  let keys = &items[1..];
-  let mut current = base;
-  for (position, key) in keys.iter().enumerate() {
-    while let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = current {
-      current = inner;
-    }
-    let safe_index = || {
-      leaf_value(key)
-        .and_then(|value| value.parse::<f64>().ok())
-        .is_some_and(|value| value.is_finite() && value.fract() == 0.0 && value >= 0.0 && value <= f64::from(i32::MAX))
-    };
-    match current {
-      CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Never => return true,
-      CalcitTypeAnnotation::Map(_, inner) => current = inner,
-      CalcitTypeAnnotation::List(inner) if safe_index() => current = inner,
-      CalcitTypeAnnotation::String if safe_index() => {}
-      // The tag is always present. Other enum indices require variant/arity
-      // evidence because raw enum indexing can throw where public nth is None.
-      CalcitTypeAnnotation::Enum(..) => {
-        return position + 1 == keys.len() && leaf_value(key).and_then(|value| value.parse::<f64>().ok()) == Some(0.0);
-      }
-      _ => return false,
-    }
-  }
-  true
 }
 
 fn list(items: impl IntoIterator<Item = Cirru>) -> Cirru {

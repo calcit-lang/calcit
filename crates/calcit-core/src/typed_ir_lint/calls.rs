@@ -11,7 +11,7 @@ use super::defs::{FnVerifyCtx, push_err};
 use super::env::CoreLintEnv;
 use super::generics::{bind_generic_vars, check_where_bounds, extract_non_negative_int_literal, resolve_enum_homogeneous_slot_type};
 use super::methods::{check_fn_signature_call, join_homogeneous_elements, verify_method_call};
-use super::procs::{compute_dissoc_in_lint_type, verify_proc_call};
+use super::procs::verify_proc_call;
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::{
   contains_dynamic_type, core_option_type, fn_type_from_typed_fn, is_any_enum_type, is_any_fn_type, is_any_struct_type,
@@ -155,37 +155,6 @@ pub(super) fn verify_direct_call(
           CalcitTypeAnnotation::Nullable(inner, _) => core_option_type(inner.clone()),
           _ => core_option_type(arg_tys[0].clone()),
         });
-      }
-      "dissoc-in" if arg_tys.len() == 2 => {
-        if !ctx.allow_decode_dyn && (contains_dynamic_type(&arg_tys[0]) || contains_dynamic_type(&arg_tys[1])) {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::DynamicLeakage,
-            format!(
-              "`dissoc-in` operands (`{}`, `{}`) carry unsealed `Dynamic`",
-              arg_tys[0].to_brief_string(),
-              arg_tys[1].to_brief_string()
-            ),
-          );
-          return None;
-        }
-        let path_unfolded = ctx.env.unfold_type_alias(&arg_tys[1], ctx.ns);
-        if matches!(
-          path_unfolded.as_ref(),
-          CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
-        ) {
-          let lit_path_len = match raw_args.and_then(|rs| rs.get(1)).map(|e| &e.kind) {
-            Some(TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements }) => Some(elements.len()),
-            _ => match path_unfolded.as_ref() {
-              CalcitTypeAnnotation::Tuple(slots) => Some(slots.len()),
-              _ => None,
-            },
-          };
-          if let Some(ret_ty) = compute_dissoc_in_lint_type(ctx.env, &arg_tys[0], lit_path_len, ctx.ns) {
-            return Some(ret_ty);
-          }
-        }
       }
       "println" | "echo" | "eprintln" => {
         return Some(Arc::new(CalcitTypeAnnotation::Unit));
@@ -656,34 +625,6 @@ pub(super) fn verify_direct_call(
             format!(
               "`includes?` compares unsealed dynamic operands `{}` and `{}`",
               arg_tys[0].to_brief_string(),
-              arg_tys[1].to_brief_string()
-            ),
-          );
-        }
-        return Some(Arc::new(CalcitTypeAnnotation::Bool));
-      }
-      "contains-in?" if arg_tys.len() == 2 => {
-        if !ctx.allow_decode_dyn && contains_dynamic_type(&arg_tys[0]) {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::DynamicLeakage,
-            format!("`contains-in?` target has unsealed dynamic type `{}`", arg_tys[0].to_brief_string()),
-          );
-        }
-        let path = ctx.env.unfold_type_alias(&arg_tys[1], ctx.ns);
-        let path_ok = match path.as_ref() {
-          CalcitTypeAnnotation::List(item) => !contains_dynamic_type(item),
-          CalcitTypeAnnotation::Tuple(items) => items.iter().all(|t| !contains_dynamic_type(t)),
-          _ => false,
-        };
-        if !path_ok {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::TypeMismatch,
-            format!(
-              "`contains-in?` path must be a closed `List` or `Tuple`, got `{}`",
               arg_tys[1].to_brief_string()
             ),
           );

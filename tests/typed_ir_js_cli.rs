@@ -1505,12 +1505,12 @@ fn typed_ir_js_check_only_rejects_unsupported_proc_without_false_pass_banner() {
 }
 
 #[test]
-fn typed_ir_js_update_in_or_else_and_edn_symbol_parity() {
+fn typed_ir_js_or_else_and_edn_symbol_parity() {
   let root = tempfile::tempdir().expect("create temp workspace");
   let snapshot_path = root.path().join("calcit.cirru");
   let emit_path = root.path().join("js-out");
 
-  let snapshot = r#"{} (:package |typed-ir-update-in-parity)
+  let snapshot = r#"{} (:package |typed-ir-or-else-parity)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.nested/main!) (:mode :native) (:reload-fn 'demo.nested/main!)
       :feature-policy $ {}
@@ -1531,16 +1531,8 @@ fn typed_ir_js_update_in_or_else_and_edn_symbol_parity() {
             hint-fn $ Fn (-> Unit) (:features :io)
             let
                 tree $ &{} :a (&{} :b 10)
-                hit-res $ get-in tree ([] :a :b)
-                miss-res $ get-in tree ([] :a :missing)
-                updated1 $ update-in tree ([] :a :b)
-                  fn (opt)
-                    hint-fn $ Fn (Option Number) (-> Number)
-                    + (.unwrap-or opt 0) 5
-                updated2 $ update-in tree ([] :a :c)
-                  fn (opt)
-                    hint-fn $ Fn (Option Number) (-> Number)
-                    if (.none? opt) 99 0
+                hit-val $ lookup2 tree :a :b
+                miss-val $ lookup2 tree :a :missing
                 r-ok $ result:or-else
                   assert-type (Result :ok 7) (Result Number String)
                   fn ()
@@ -1562,10 +1554,8 @@ fn typed_ir_js_update_in_or_else_and_edn_symbol_parity() {
                   hint-fn $ Fn Bool (-> Bool)
                   if assert_bool true false
               println $ str |PARITY:
-                , (to-string (.unwrap-or hit-res -1))
-                , |: (to-string (.err? miss-res))
-                , |: (to-string (lookup2 updated1 :a :b))
-                , |: (to-string (lookup2 updated2 :a :c))
+                , (to-string hit-val)
+                , |: (to-string (= miss-val -1))
                 , |: (to-string (.unwrap-or r-ok -1))
                 , |: (to-string (.unwrap-or r-fallback -1))
                 , |: (to-string sym-as-str-rejected)
@@ -1607,7 +1597,7 @@ fn typed_ir_js_update_in_or_else_and_edn_symbol_parity() {
     String::from_utf8_lossy(&native_out.stderr)
   );
   let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
-  assert_eq!(native_lines, vec!["PARITY:10:true:15:99:7:42:true:true".to_owned()]);
+  assert_eq!(native_lines, vec!["PARITY:10:true:7:42:true:true".to_owned()]);
 
   let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
   assert!(
@@ -3037,20 +3027,6 @@ const symbolRejectingProxy = new Proxy({ ok: 1 }, {
 });
 if (rt.$isCirruQuote(symbolRejectingProxy) || rt.$isCalcitInternalObject(symbolRejectingProxy)) {
   throw new Error("symbol-rejecting host proxy must not be flagged as CirruQuote or Calcit internal object");
-}
-// 5b. `$dissocIn` rejects nonempty path into a Struct (direct and nested inside a Map):
-const sampleRow = Object.freeze({ __struct: "demo.cr3290/Row", items: [10, 20] });
-if (rt.$dissocIn(sampleRow, []) !== sampleRow) {
-  throw new Error("empty-path dissoc-in on Struct must be a no-op");
-}
-let structDissocThrew = false;
-try {
-  rt.$dissocIn(new Map([[Symbol.for(":row"), sampleRow]]), [Symbol.for(":row"), Symbol.for(":items"), 0]);
-} catch (_e) {
-  structDissocThrew = true;
-}
-if (!structDissocThrew) {
-  throw new Error("expected nonempty dissoc-in into nested Struct to throw");
 }
 // 5c. `JsonValue :object` decoded against `Row | Map<String, Number>` selects exact `Map` arm before fallback `Row`:
 const rowOrMapShape = JSON.stringify({

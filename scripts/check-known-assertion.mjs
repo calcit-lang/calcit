@@ -1500,34 +1500,18 @@ try {
         }
         assert.deepEqual(await readFile(snapshot), before);
       }
-      // #2046: an unknown path cannot promise its updater a concrete input.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--target", "calcit.core/update-in",
-        "--tag", "update-in-proof", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
     },
     async () => {
-      for (const [name, input, path, callback] of [
-        ["narrow-open-input", "'Dynamic", "path",
-          "fn (current) (hint-fn $ {} (:args $ [] (:: 'Option 'Number)) (:return 'Number)) (inc (current.unwrap))"],
-        ["unchecked-open-input", "'Dynamic", "path", "fn (current) $ inc $ current.unwrap"],
-        ["narrow-open-member", "(:: 'Map 'Tag 'Dynamic)", "([] :count)",
-          "fn (current) (hint-fn $ {} (:args $ [] (:: 'Option 'Number)) (:return 'Number)) (inc (current.unwrap))"],
-        ["wrong-known-member", "(:: 'Map 'Tag 'Number)", "([] :count)",
-          "fn (current) (hint-fn $ {} (:args $ [] (:: 'Option 'String)) (:return 'String)) (current.unwrap)"],
-        ["wrong-known-output", "(:: 'Map 'Tag 'Number)", "([] :count)", "fn (current) |wrong"],
-        ["declared-body-hint-input", "'Dynamic", "path", "fn (current) $ inc $ current.unwrap"],
+      for (const [name, input, callback] of [
+        ["declared-body-hint-input", "'Dynamic", "fn (current) $ inc $ current.unwrap"],
       ]) {
         await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
         run("edit", "add-ns", "app.update-in-proof");
-        if (name === "declared-body-hint-input") {
-          run("edit", "def", "app.update-in-proof/consume", "--input-format", "cirru", "--code",
-            "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data");
-          run("edit", "schema", "app.update-in-proof/consume", "--input-format", "cirru", "--code", "quote 'Dynamic");
-        }
-        const call = name === "declared-body-hint-input" ? "consume data" : `update-in data ${path}`;
+        run("edit", "def", "app.update-in-proof/consume", "--input-format", "cirru", "--code",
+          "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data");
+        run("edit", "schema", "app.update-in-proof/consume", "--input-format", "cirru", "--code", "quote 'Dynamic");
         run("edit", "def", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
-          `quote $ defn rejected (data path) (${call} $ ${callback})`);
+          `quote $ defn rejected (data path) (consume data $ ${callback})`);
         run("edit", "schema", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
           `quote $ :: 'Fn $ {} (:args $ [] ${input} (:: 'List 'Tag)) (:return 'Dynamic)`);
         const before = await readFile(snapshot);
@@ -1535,9 +1519,7 @@ try {
           "--ns", "app.update-in-proof", "--def", "rejected", "--format", "json"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}: reject an unproven updater contract\n${rejected.stdout}\n${rejected.stderr}`);
-        const expectedDiagnostic = name === "wrong-known-output"
-          ? /E_FN_RETURN_TYPE_MISMATCH/
-          : /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH|E_ERASED_GENERIC_RELATION/;
+        const expectedDiagnostic = /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH|E_ERASED_GENERIC_RELATION/;
         assert.match(`${rejected.stdout}\n${rejected.stderr}`, expectedDiagnostic);
         const checked = spawnSync(binary, [snapshot, "--init-fn", "app.update-in-proof/rejected",
           "--reload-fn", "app.update-in-proof/rejected", "--check-only"], options);
@@ -1832,27 +1814,6 @@ try {
       assert.deepEqual(await readFile(snapshot), enumGenericOriginal);
     },
     async () => {
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "pairs-map-proof", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const pairsMapOriginal = await readFile(snapshot);
-      for (const name of ["generic-pairs-map", "closed-homogeneous-pairs"]) {
-        for (const rule of ["concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-          const proof = JSON.parse(run("fix", "--rule", rule,
-            "--ns", "app.callback-origin", "--def", name, "--format", "json"));
-          assert.deepEqual(proof.diagnostics, []);
-        }
-      }
-      for (const name of ["closed-heterogeneous-pairs", "closed-wrong-member-pairs"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.callback-origin", "--def", name, "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_CALL_ARGUMENT_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_ERASED_GENERIC_RELATION/);
-      }
-      assert.deepEqual(await readFile(snapshot), pairsMapOriginal);
       // #1961: preprocessing proves the same nested literal spreads as lowering,
       // while a runtime list still cannot establish a fixed-arity call.
       execFileSync(process.execPath, [

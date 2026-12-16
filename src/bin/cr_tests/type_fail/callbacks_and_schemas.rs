@@ -516,7 +516,7 @@ fn reset_rejects_incompatible_inferred_reference_payloads() {
       "let ((state $ ref 1)) (reset! state 2) (+ @state 1)",
       "fn (state value)\n  hint-fn $ Fn (Ref T) T (-> Unit) (:features :state) (:generics T)\n  reset! state value\n  , &unit",
       "fn (state value)\n  hint-fn $ Fn\n    Ref $ List T\n    List T\n    -> Unit\n    :generics T\n    :features :state\n  reset! state value\n  , &unit",
-      "let ((state $ ref $ {} (:count 1))) (reset! state $ {} (:count 2)) (get-in @state $ [] :count)",
+      "let ((state $ ref $ {} (:count 1))) (reset! state $ {} (:count 2)) (get @state :count)",
       "fn (state)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  reset! state 2\n  , &unit",
       "fn (state)\n  hint-fn $ Fn (Ref Dynamic) (-> Unit) (:features :state)\n  reset! state |open-boundary\n  , &unit",
     ] {

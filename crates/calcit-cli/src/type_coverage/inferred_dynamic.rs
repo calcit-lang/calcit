@@ -108,7 +108,7 @@ fn is_field_read(node: &Calcit) -> bool {
     Calcit::Tag(_) => true,
     Calcit::Method(_, MethodKind::TagAccess) => true,
     Calcit::Proc(calcit_core::calcit::CalcitProc::NativeMapGet) => true,
-    Calcit::Import(import) => import.ns.as_ref() == calcit_core::calcit::CORE_NS && matches!(import.def.as_ref(), "get" | "get-in"),
+    Calcit::Import(import) => import.ns.as_ref() == calcit_core::calcit::CORE_NS && import.def.as_ref() == "get",
     _ => false,
   };
   items.first().is_some_and(head_is_field) || items.get(1).is_some_and(head_is_field)

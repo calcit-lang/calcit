@@ -16,7 +16,7 @@ use super::{
   LocatedWarning, REQUIRE_ASSERTION_PROOF, ScopeTypes, gen_check_warning_code_at, is_nil_bridge_head, should_emit_project_source_lint,
   strict_types_enabled,
   type_checking::{CallTypeCheckInfo, diagnostic_type_string, is_direct_struct_receiver},
-  type_inference::{extract_literal_list_items, nil_bridge_result_type, resolve_type_value},
+  type_inference::{nil_bridge_result_type, resolve_type_value},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,9 +196,8 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
     return None;
   }
   match fn_def {
-    "pairs-map" => Some(1),
     "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
-    "assoc-in" | "option:fold" | "update" | "update-in" | "zip-with" => Some(3),
+    "option:fold" | "update" | "zip-with" => Some(3),
     _ => None,
   }
 }
@@ -435,36 +434,6 @@ pub(crate) fn instantiate_fn_case_expected_types(
   )
 }
 
-/// A non-empty write retains every proven Map prefix above an open payload.
-/// This proves only the result shape on success: unknown descendants still
-/// use the public walker and retain its runtime checks and failure behavior.
-fn open_map_write_preserves_receiver(receiver_type: &Arc<CalcitTypeAnnotation>, path_arg: &Calcit, scope_types: &ScopeTypes) -> bool {
-  use CalcitTypeAnnotation as T;
-  let Some(path) = extract_literal_list_items(path_arg) else {
-    return false;
-  };
-  if path.is_empty() || !matches!(receiver_type.as_ref(), T::Map(_, _)) {
-    return false;
-  }
-  let mut current = receiver_type.clone();
-  for key in path {
-    match current.as_ref() {
-      T::Map(expected_key, member) => {
-        let Some(actual_key) = resolve_type_value(key, scope_types) else {
-          return false;
-        };
-        if !actual_key.is_proven_for(expected_key) {
-          return false;
-        }
-        current = member.clone();
-      }
-      T::Dynamic => return true,
-      _ => return false,
-    }
-  }
-  matches!(current.as_ref(), T::Dynamic)
-}
-
 /// Resolve one concrete collection contract from the receiver and current call
 /// scope. Returning `None` keeps Dynamic/open receivers on the compatibility
 /// path and never authorizes static lowering.
@@ -541,7 +510,6 @@ fn resolve_checked_call_contract_inner(
     T::Tuple(_) => receiver_type,
     _ => match CalcitTypeAnnotation::expand_schema_alias(&receiver_type) {
       expanded if matches!(expanded.as_ref(), T::Tuple(_)) => expanded,
-      expanded if matches!(expanded.as_ref(), T::List(_) | T::Map(_, _) | T::String) && fn_def == "pairs-map" => expanded,
       _ => receiver_type,
     },
   };
@@ -555,15 +523,6 @@ fn resolve_checked_call_contract_inner(
         Arc::new(T::List(item.clone()))
       }
       None => {
-        // A heterogeneous Tuple of valid pairs (e.g. mixed 2-tuples or Lists)
-        // remains a valid runtime List of pairs producing an open Map.
-        if fn_def == "pairs-map" && slots.iter().all(|slot| pairs_map_element_error(slot).is_none()) {
-          return Some(CheckedCallContract {
-            expected_types: Some(vec![receiver_type.clone()]),
-            return_type: Arc::new(T::Map(crate::calcit::DYNAMIC_TYPE.clone(), crate::calcit::DYNAMIC_TYPE.clone())),
-            lowering: None,
-          });
-        }
         let mut expected_types = vec![Arc::new(T::List(calcit::DYNAMIC_TYPE.clone()))];
         expected_types.resize(required_arity, calcit::DYNAMIC_TYPE.clone());
         return Some(CheckedCallContract {
@@ -575,102 +534,6 @@ fn resolve_checked_call_contract_inner(
     },
     _ => receiver_type,
   };
-  if matches!(fn_def, "assoc-in" | "update-in") {
-    let path_arg = args.get(1)?;
-    let path = extract_literal_list_items(path_arg)?;
-    let path_type = resolve_type_value(path_arg, scope_types).unwrap_or_else(|| Arc::new(T::List(calcit::DYNAMIC_TYPE.clone())));
-    if open_map_write_preserves_receiver(&receiver_type, path_arg, scope_types) {
-      let value_type = if fn_def == "assoc-in" {
-        calcit::DYNAMIC_TYPE.clone()
-      } else {
-        fn_type(
-          vec![core_type_ref("Option", vec![calcit::DYNAMIC_TYPE.clone()])],
-          mapper_output_type(
-            args.get(2)?,
-            scope_types,
-            &[core_type_ref("Option", vec![calcit::DYNAMIC_TYPE.clone()])],
-            "UpdateInOutput",
-          ),
-        )
-      };
-      return Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone(), path_type, value_type]),
-        return_type: receiver_type,
-        lowering: None,
-      });
-    }
-    if fn_def == "assoc-in" {
-      return None;
-    }
-    // An empty literal path passes the receiver itself. Its updater may
-    // change the result family without claiming a relationship to open data.
-    if path.is_empty() {
-      let output_type = mapper_output_type(
-        args.get(2)?,
-        scope_types,
-        &[core_type_ref("Option", vec![receiver_type.clone()])],
-        "UpdateInOutput",
-      );
-      return Some(CheckedCallContract {
-        expected_types: Some(vec![
-          receiver_type.clone(),
-          path_type,
-          fn_type(vec![core_type_ref("Option", vec![receiver_type])], output_type.clone()),
-        ]),
-        return_type: output_type,
-        lowering: None,
-      });
-    }
-    // Reuse the same bounded Map/List-path proof as reconstruction. Struct
-    // boundaries, unknown paths, and open/mixed containers keep the public contract.
-    let mut leaf_type = CalcitTypeAnnotation::expand_schema_alias(&receiver_type);
-    let mut seen_map = false;
-    let mut map_before_list = false;
-    for key in &path {
-      match leaf_type.as_ref() {
-        T::Map(key_ty, member) => {
-          seen_map = true;
-          let expanded_key = CalcitTypeAnnotation::expand_schema_alias(key_ty);
-          if !matches!(expanded_key.as_ref(), T::Dynamic | T::TypeVar(_)) {
-            let segment_ty = resolve_type_value(key, scope_types)?;
-            if !segment_ty.is_proven_for(key_ty) {
-              return None;
-            }
-          }
-          leaf_type = CalcitTypeAnnotation::expand_schema_alias(member);
-        }
-        T::List(member) => {
-          if seen_map {
-            map_before_list = true;
-          }
-          let segment_ty = resolve_type_value(key, scope_types)?;
-          if !segment_ty.is_proven_for(&T::Number) {
-            return None;
-          }
-          leaf_type = CalcitTypeAnnotation::expand_schema_alias(member);
-        }
-        _ => return None,
-      }
-    }
-    if matches!(leaf_type.as_ref(), T::Dynamic | T::DynFn) {
-      return None;
-    }
-    // Missing Map keys ahead of a List hop construct nested Maps instead of Lists.
-    let return_type = if map_before_list {
-      calcit::DYNAMIC_TYPE.clone()
-    } else {
-      receiver_type.clone()
-    };
-    return Some(CheckedCallContract {
-      expected_types: Some(vec![
-        receiver_type,
-        path_type,
-        fn_type(vec![core_type_ref("Option", vec![leaf_type.clone()])], leaf_type),
-      ]),
-      return_type,
-      lowering: None,
-    });
-  }
   if fn_def == "result:map" {
     let type_args = core_result_type_args(receiver_type.as_ref())?;
     let input_type = type_args[0].clone();
@@ -684,25 +547,6 @@ fn resolve_checked_call_contract_inner(
     });
   }
   match (fn_def, receiver_type.as_ref()) {
-    ("pairs-map", T::List(pair)) => {
-      let pair = CalcitTypeAnnotation::expand_value_type_aliases(pair);
-      let (key, val) = match pair.as_ref() {
-        T::Tuple(items) if items.len() == 2 => (items[0].clone(), items[1].clone()),
-        T::List(member) => (member.clone(), member.clone()),
-        _ => return None,
-      };
-      if is_syntax_member(&key) || is_syntax_member(&val) {
-        return None;
-      }
-      // The implementation checks every pair's length before reading it.
-      // Homogeneous list members and 2-tuples prove their positions; other lists
-      // retain Dynamic instead of inventing independent key/value variables.
-      Some(CheckedCallContract {
-        expected_types: Some(vec![receiver_type.clone()]),
-        return_type: Arc::new(T::Map(key, val)),
-        lowering: None,
-      })
-    }
     ("option:fold", T::TypeRef(_, type_args) | T::Enum(_, type_args))
       if receiver_type.is_option_type()
         || matches!(receiver_type.as_ref(), T::Enum(definition, args)
@@ -836,149 +680,6 @@ fn resolve_checked_call_contract_inner(
 }
 
 /// Returns an error description when an element type cannot produce a 2-element
-/// `List` or `Tuple` at runtime. Plain `List<T>` and open `Dynamic`/`Never`
-/// remain valid so unknown-length data keeps its per-item runtime check.
-fn pairs_map_element_error(element_type: &Arc<CalcitTypeAnnotation>) -> Option<String> {
-  use CalcitTypeAnnotation as T;
-  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(element_type);
-  if is_syntax_member(expanded.as_ref()) {
-    return None;
-  }
-  match expanded.as_ref() {
-    T::Tuple(items) if items.len() == 2 => None,
-    T::Tuple(items) => Some(format!(
-      "expects 2-element List or Tuple pair elements, but got fixed `{}` (length {})",
-      expanded.to_brief_string(),
-      items.len()
-    )),
-    T::List(_) | T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) => None,
-    T::TypeRef(..) => {
-      if let Some(union_def) = expanded.resolve_to_union() {
-        let Ok(members) = union_def.checked_members() else {
-          return None;
-        };
-        if !members.is_empty() && members.iter().all(|member| pairs_map_element_error(&member.annotation).is_some()) {
-          return Some(format!(
-            "expects 2-element List or Tuple pair elements, but got `{}`",
-            expanded.to_brief_string()
-          ));
-        }
-        None
-      } else if expanded.resolve_to_struct().is_some() || expanded.resolve_to_enum().is_some() {
-        Some(format!(
-          "expects 2-element List or Tuple pair elements, but got `{}`",
-          expanded.to_brief_string()
-        ))
-      } else {
-        None
-      }
-    }
-    T::Custom(_) if expanded.open_family_name().is_none() => None,
-    T::Macro(_) | T::Syntax(_) | T::Variadic(_) => None,
-    _ => Some(format!(
-      "expects 2-element List or Tuple pair elements, but got `{}`",
-      expanded.to_brief_string()
-    )),
-  }
-}
-
-fn check_literal_pairs_list_elements(items: &CalcitList, scope_types: &ScopeTypes) -> Option<(Option<NodeLocation>, String)> {
-  if !matches!(items.first(), Some(Calcit::Proc(calcit::CalcitProc::List))) {
-    return None;
-  }
-  if items
-    .iter()
-    .skip(1)
-    .any(|item| matches!(item, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
-  {
-    return None;
-  }
-  for item in items.iter().skip(1) {
-    if let Calcit::List(sub_items) = item
-      && matches!(sub_items.first(), Some(Calcit::Proc(calcit::CalcitProc::List)))
-    {
-      let has_spread = sub_items
-        .iter()
-        .skip(1)
-        .any(|sub| matches!(sub, Calcit::Syntax(CalcitSyntax::ArgSpread, _)));
-      if !has_spread && sub_items.len() - 1 != 2 {
-        return Some((
-          item.get_location(),
-          format!(
-            "expects 2-element List or Tuple pair elements, but got literal List of length {}",
-            sub_items.len() - 1
-          ),
-        ));
-      }
-      continue;
-    }
-    if let Some(item_ty) = resolve_type_value(item, scope_types)
-      && let Some(reason) = pairs_map_element_error(&item_ty)
-    {
-      return Some((item.get_location(), reason));
-    }
-  }
-  None
-}
-
-/// Reject `pairs-map` / `.pairs-map` calls whose argument statically proves
-/// non-pair elements or literal wrong-length pair elements, while preserving
-/// unknown-length `List<List<T>>`, `List<Dynamic>`, and empty `[]`.
-pub(super) fn reject_strict_malformed_pairs_map_input(
-  head: &Calcit,
-  arg: &Calcit,
-  scope_types: &ScopeTypes,
-  file_ns: &str,
-  call_stack: &CallStackList,
-  call_location: Option<NodeLocation>,
-) -> Result<(), CalcitErr> {
-  if !(strict_types_enabled() || REQUIRE_ASSERTION_PROOF.with(Cell::get)) || !should_emit_project_source_lint(file_ns) {
-    return Ok(());
-  }
-  if let Some(receiver_ty) = resolve_type_value(arg, scope_types) {
-    let receiver_ty = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_ty);
-    match receiver_ty.as_ref() {
-      CalcitTypeAnnotation::List(elem_ty) => {
-        if let Some(reason) = pairs_map_element_error(elem_ty) {
-          return Err(CalcitErr::use_msg_stack_location_with_code(
-            CalcitErrKind::Type,
-            format!("call to `{head}` {reason}"),
-            "E_CALL_ARGUMENT_MISMATCH",
-            call_stack,
-            arg.get_location().or(call_location),
-          ));
-        }
-      }
-      CalcitTypeAnnotation::Tuple(slots) => {
-        for slot in slots.iter() {
-          if let Some(reason) = pairs_map_element_error(slot) {
-            return Err(CalcitErr::use_msg_stack_location_with_code(
-              CalcitErrKind::Type,
-              format!("call to `{head}` {reason}"),
-              "E_CALL_ARGUMENT_MISMATCH",
-              call_stack,
-              arg.get_location().or(call_location),
-            ));
-          }
-        }
-      }
-      _ => {}
-    }
-  }
-  if let Calcit::List(items) = arg
-    && let Some((item_location, reason)) = check_literal_pairs_list_elements(items, scope_types)
-  {
-    return Err(CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Type,
-      format!("call to `{head}` {reason}"),
-      "E_CALL_ARGUMENT_MISMATCH",
-      call_stack,
-      item_location.or_else(|| arg.get_location()).or(call_location),
-    ));
-  }
-  Ok(())
-}
-
 /// Returns an error description when a receiver is statically known not to be
 /// one of the runtime collection types (`List`, `Set`, `Map`, or `Tuple`)
 /// accepted by fold-based traversal helpers (`any?`, `every?`, `each`).
@@ -1769,64 +1470,6 @@ mod tests {
       CalcitTypeAnnotation::project_associated_type(receiver, cirru_edn::EdnTag::new("Value")),
       optional_number,
       "lookup absence must not flatten a field payload that is already Option"
-    );
-  }
-
-  #[test]
-  fn pairs_map_preserves_tuple_key_and_value_types() {
-    let key = Arc::new(CalcitTypeAnnotation::String);
-    let val = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String)));
-    let tuple = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![key.clone(), val.clone()])));
-    let receiver = Arc::new(CalcitTypeAnnotation::List(tuple));
-    let args = CalcitList::from(&[local("pairs", receiver)] as &[Calcit]);
-
-    let contract = resolve_checked_call_contract(calcit::CORE_NS, "pairs-map", &args, &ScopeTypes::new())
-      .expect("pairs-map should resolve a checked call contract for List of Tuples");
-    assert_eq!(contract.return_type, Arc::new(CalcitTypeAnnotation::Map(key, val)));
-  }
-
-  #[test]
-  fn pairs_map_accepts_heterogeneous_valid_tuple_and_classifies_element_shapes() {
-    let tuple_pair_a = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-      Arc::new(CalcitTypeAnnotation::Tag),
-      Arc::new(CalcitTypeAnnotation::Number),
-    ])));
-    let tuple_pair_b = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-      Arc::new(CalcitTypeAnnotation::String),
-      Arc::new(CalcitTypeAnnotation::Bool),
-    ])));
-    let mixed_tuple = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tuple_pair_a.clone(), tuple_pair_b])));
-    let args = CalcitList::from(&[local("mixed", mixed_tuple)] as &[Calcit]);
-    let contract = resolve_checked_call_contract(calcit::CORE_NS, "pairs-map", &args, &ScopeTypes::new())
-      .expect("heterogeneous Tuple of 2-tuples should resolve an open Map contract");
-    assert_eq!(
-      contract.return_type,
-      Arc::new(CalcitTypeAnnotation::Map(
-        crate::calcit::DYNAMIC_TYPE.clone(),
-        crate::calcit::DYNAMIC_TYPE.clone()
-      ))
-    );
-
-    assert!(pairs_map_element_error(&tuple_pair_a).is_none());
-    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)))).is_none());
-    assert!(pairs_map_element_error(&crate::calcit::DYNAMIC_TYPE).is_none());
-    assert!(pairs_map_element_error(&crate::calcit::type_annotation::NEVER_TYPE).is_none());
-
-    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Number)).is_some());
-    assert!(pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::enum_type(result_enum(calcit::CORE_NS)))).is_some());
-    assert!(
-      pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(
-        CalcitTypeAnnotation::Tag
-      )]))))
-      .is_some()
-    );
-    assert!(
-      pairs_map_element_error(&Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-        Arc::new(CalcitTypeAnnotation::Tag),
-        Arc::new(CalcitTypeAnnotation::Number),
-        Arc::new(CalcitTypeAnnotation::Bool),
-      ]))))
-      .is_some()
     );
   }
 

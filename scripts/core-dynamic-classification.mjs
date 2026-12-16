@@ -146,18 +146,6 @@ const compilerSpecializedPositions = new Map([
     "检查器从已知的 enum 和路径 struct 定义推断目录结果。构造器不透明时保留开放结果，公开 FsPath 方法仍返回具体的 Result。",
   ],
   [
-    "assoc-in|schema.args.0",
-    "完整类型的字面量 Map 路径直接 lowering；已证明的 Map 前缀可在开放 payload 上保留结果类型，但未知遍历仍走公开 walker。",
-  ],
-  [
-    "assoc-in|schema.args.2",
-    "Typed literal Map paths validate the replacement against the recovered leaf type before direct reconstruction; dynamic paths cannot honestly relate this value in the public fallback schema.",
-  ],
-  [
-    "assoc-in|schema.return",
-    "字面量路径保留已证明的 Map 前缀；Dynamic 子节点仍开放，空/未知路径与不相容的 key/具体 leaf 不承诺原 receiver 类型。",
-  ],
-  [
     "assoc|schema.args.0",
     "#2187：旧门面跨 List、Map、Struct、Enum 分派，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:assoc`、`&map:assoc`、`&enum:assoc` 或 Struct 字段写入的精确合同，泛型接收者改用 `.assoc` 方法。",
   ],
@@ -186,44 +174,12 @@ const compilerSpecializedPositions = new Map([
     "#2187：旧门面只接受 List 或 Map，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:dissoc`、`&map:dissoc` 的精确合同，泛型接收者改用 `.dissoc` 方法。",
   ],
   [
-    "dissoc-in|schema.args.0",
-    "#2187：沿嵌套路径逐层读取并用 `assoc` / `dissoc` 重建，路径中途的容器类型无法由公开合同关联到输入；需要保留类型时对已知容器逐层使用 `.dissoc` / `.assoc` 方法。",
-  ],
-  [
-    "dissoc-in|schema.return",
-    "#2187 / #2506：已知 `Map<K,V>` 接收者配非空字面量路径、且每层载荷为 `Dynamic` 或同规则的 Map 时，预处理保留 `Map<K,V>`；其他接收者、空路径或动态路径的中间容器无法由公开合同关联到输入，需要保留类型时对已知容器逐层使用 `.dissoc` / `.assoc` 方法。",
-  ],
-  [
     "apply|schema.return",
     "Arbitrary callable arity is not representable in the schema; compatible homogeneous List calls recover the callable return type at preprocessing time, while unproved calls remain Dynamic.",
   ],
   [
     "&map:assoc|schema.rest",
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
-  ],
-  [
-    "get-in|schema.args.0",
-    "Fully typed receivers with known literal paths recover each lookup hop and the Result payload; dynamic paths remain an explicit open-data compatibility boundary and Struct traversal is rejected.",
-  ],
-  [
-    "contains-in?|schema.args.0",
-    "Each path hop descends into a value of a different Map, List, or Enum type, so one receiver type variable cannot describe the recursion; the open receiver is the reviewed boundary and Struct traversal is rejected.",
-  ],
-  [
-    "get-in|schema.return.type-arg.0",
-    "A statically typed receiver plus a fully known literal Map/List path recovers the Result payload at preprocessing time; dynamic paths and Struct traversal remain on the reviewed fallback.",
-  ],
-  [
-    "update-in|schema.args.0",
-    "完整类型的字面量 Map 路径直接 lowering；开放 payload 上的已证明 Map 前缀可保留结果类型，callback 输入仍需独立证明。",
-  ],
-  [
-    "update-in|schema.return",
-    "Typed literal Map paths pass Option<Leaf> to the updater and rebuild the concrete receiver type; the dynamic-path runtime fallback cannot expose that dependent relation in the current schema grammar.",
-  ],
-  [
-    "update-in|schema.args.2.args.0.type-arg.0",
-    "运行时 fallback 读取开放叶子并传递 Option<Dynamic>，独立输出不能证明输入。已证明的字面量 Map 路径保留成员类型，空路径保留整个接收者类型；开放 payload 在具体使用前校验。",
   ],
 ]);
 const reviewedCompatibilityPositions = new Map([
@@ -233,14 +189,6 @@ const reviewedCompatibilityPositions = new Map([
   ],
 ]);
 const reviewedPublicBoundaryPositions = new Map([
-  [
-    "pairs-map|schema.return.key",
-    "输入的异构两项 List 不能独立证明键类型；开放返回保留 Dynamic。已知 List<List<T>> 可由 receiver 合同保留 Map<T,T>，独立键值类型由 typed fold/assoc 构造。",
-  ],
-  [
-    "pairs-map|schema.return.value",
-    "输入的异构两项 List 不能独立证明值类型；开放返回保留 Dynamic。逐项长度校验、空输入、nil 和重复键最后值覆盖仍由原实现保证。",
-  ],
   [
     "&list:map-pair|schema.args.1.args.0",
     "The pair callback receives heterogeneous key/value slots from a homogeneous List; its key stays open while the callback result is preserved by generic R.",

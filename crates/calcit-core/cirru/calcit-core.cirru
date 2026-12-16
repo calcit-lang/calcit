@@ -1122,7 +1122,7 @@
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1162,7 +1162,7 @@
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -7412,159 +7412,6 @@
                   , result
                 assert= 3 @calls
               :tags $ #{} :core :empty-map :unit
-        'assoc-in $ %{} 'CodeEntry
-          :doc "|[Deprecated] Associates a value at a nested path in a data structure, creating intermediate maps if needed. Prefer nominal defstruct with .with / try-struct-assoc, or a typed recursive updater using .assoc / .get on Map<K, V>."
-          :code $ quote $ defn assoc-in (data path v)
-            &list-match-internal path v (p0 ps)
-              if (&struct? data)
-                raise "|assoc-in does not traverse Struct fields; use assoc with a direct field key"
-                if (nil? data)
-                  raise "|assoc-in does not work on nil; pass {} as the root map"
-                  &let
-                    updated $ assoc-in
-                      if (contains? data p0) (&get-raw data p0) (&{})
-                      , ps v
-                    cond
-                        map? data
-                        .assoc data p0 updated
-                      (list? data)
-                        if (number? p0) (.assoc data p0 updated) (raise "|assoc on a list expected a Number index")
-                      (enum? data)
-                        if (number? p0) (&enum:assoc data p0 updated) (raise "|assoc on an enum expected a Number index")
-                      true $ raise "|assoc expected a List, Map, Struct or Enum"
-          :examples $ []
-            quote $ assert=
-              &{} :a $ &{} :b 1
-              assoc-in (&{}) ([] :a :b) 1
-            quote $ assert=
-              &{} :a $ &{} :b 2
-              assoc-in
-                &{} :a $ &{} :b 1
-                [] :a :b
-                , 2
-            quote $ assert=
-              &{} :x $ &{} :y $ &{} :z 3
-              assoc-in (&{}) ([] :x :y :z) 3
-          :schema $ quote $ Fn Dynamic (List K) Dynamic (-> Dynamic) (:generics K) (:open :intrinsic)
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |assocs-nested-maps-lists-and-rejects-nil-base)
-              :code $ quote $ do
-                assert=
-                  &{} :a $ &{} :b 10
-                  assoc-in
-                    &{} :a $ &{} :b $ &{}
-                    [] :a :b
-                    , 10
-                assert=
-                  &{} :a $ [] 1 10 3
-                  assoc-in
-                    &{} :a $ [] 1 2 3
-                    [] :a 1
-                    , 10
-                assert= "|assoc-in does not work on nil; pass {} as the root map" $ try
-                  do
-                    assoc-in nil ([] :a :b :c) 10
-                    , |ok
-                  fn (message) message
-                assert= 9 $ assoc-in (&{}) ([]) 9
-                assert=
-                  &{} 7 $ &{} 0 42
-                  assoc-in
-                    assert-type ({})
-                      Map Number $ List Number
-                    [] 7 0
-                    , 42
-                assert=
-                  &{} 7 $ [] 42 20
-                  assoc-in
-                    assert-type
-                      &{} 7 $ [] 10 20
-                      Map Number $ List Number
-                    [] 7 0
-                    , 42
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |open-map-write-keeps-root-and-siblings)
-              :code $ quote $ let
-                  write $ fn (db)
-                    hint-fn $ Fn (Map Tag Dynamic)
-                      -> $ Map Tag Dynamic
-                    assoc-in db ([] :repo :current) |main
-                assert=
-                  {}
-                    :repo $ {} (:current |main) (:kept 7)
-                    :sibling 9
-                  write $ {}
-                    :repo $ {} (:current |old) (:kept 7)
-                    :sibling 9
-                assert=
-                  {} $ :repo $ {} (:current |main)
-                  write $ {}
-              :tags $ #{} :core :open-map-write :unit
-            %{} 'TestEntry (:name |open-map-write-keeps-nested-map-prefix)
-              :code $ quote $ let
-                  write $ fn (db)
-                    hint-fn $ Fn
-                      Map Tag $ Map String Dynamic
-                      -> $ Map Tag $ Map String Dynamic
-                    assoc-in db ([] :repo |branch :current) |main
-                assert=
-                  {} $ :repo $ {}
-                    |branch $ {} $ :current |main
-                    |kept 7
-                  write $ {} $ :repo
-                    {}
-                      |branch $ {} $ :current |old
-                      |kept 7
-              :tags $ #{} :core :open-map-write :unit
-            %{} 'TestEntry (:name |open-map-write-keeps-generic-keys)
-              :code $ quote $ let
-                  write $ fn (db key)
-                    hint-fn $ Fn (Map K Dynamic) K
-                      -> $ Map K Dynamic
-                      :generics K
-                    assoc-in db ([] key) |main
-                assert=
-                  {} $ :key |main
-                  write
-                    {} $ :key |old
-                    , :key
-                assert=
-                  {} $ |key |main
-                  write
-                    {} $ |key |old
-                    , |key
-                assert=
-                  {} $ 7 |main
-                  write
-                    {} $ 7 |old
-                    , 7
-              :tags $ #{} :core :open-map-write :unit
-            %{} 'TestEntry (:name |open-map-write-evaluates-operands-once)
-              :code $ quote $ let
-                  trace $ ref 0
-                  make-root $ fn ()
-                    hint-fn $ Fn $ -> (Map Tag Dynamic)
-                    assert= 0 @trace
-                    reset! trace 1
-                    {} $ :kept 7
-                  make-key $ fn ()
-                    hint-fn $ Fn $ -> Tag
-                    assert= 1 @trace
-                    reset! trace 2
-                    , :current
-                  make-value $ fn ()
-                    hint-fn $ Fn $ -> String
-                    assert= 2 @trace
-                    reset! trace 3
-                    , |main
-                assert=
-                  {} (:kept 7) (:current |main)
-                  assoc-in (make-root)
-                    [] $ make-key
-                    make-value
-                assert= 3 @trace
-              :tags $ #{} :core :open-map-write :unit
         'bit-and $ %{} 'CodeEntry
           :doc "|internal function for bitwise AND\nSyntax: (bit-and a b)\nParams: a (integer), b (integer)\nReturns: integer\nPerforms bitwise AND operation on two integers"
           :code $ quote &runtime-implementation
@@ -8216,93 +8063,6 @@
               assert= true $ &struct:contains? point |x
               assert= true $ &struct:contains? point 'x
             :tags $ #{} :core :naming-contract :unit
-        'contains-in? $ %{} 'CodeEntry
-          :doc "|Check whether every hop in a nested path exists across maps, enums, or lists. Struct fields are intentionally excluded; use direct field access instead."
-          :code $ quote $ defn contains-in? (xs path)
-            &list-match-internal path true (p0 ps)
-              cond
-                  list? xs
-                  if
-                    and (number? p0) (&list:contains? xs p0)
-                    recur (&list:nth xs p0) ps
-                    , false
-                (map? xs)
-                  match (&map:get xs p0)
-                    (:some value) (recur value ps)
-                    (:none) false
-                (&struct? xs)
-                  raise "|contains-in? does not traverse Struct fields; end the path before the Struct and use (:field value)"
-                (enum? xs)
-                  if
-                    if (number? p0)
-                      and (&>= p0 0)
-                        &< p0 $ &enum:count xs
-                      raise "|expects numbers for &>="
-                    recur (&enum:nth xs p0) ps
-                    , false
-                true false
-          :examples $ []
-            quote $ assert= true $ contains-in?
-              {} $ :profile $ {} (:name |calcit)
-              [] :profile :name
-            quote $ assert= false $ contains-in?
-              {} $ :profile $ {} (:name |calcit)
-              [] :profile :missing
-          :schema $ quote $ Fn Dynamic (List K) (-> Bool) (:generics K) (:open :intrinsic)
-          :tests $ []
-            %{} 'TestEntry (:name |traverses-maps-lists-tags-and-enums)
-              :code $ quote $ do
-                assert= true $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :a 1
-                assert= false $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :a 3
-                assert= false $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :b 1
-                assert= true $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 2 1
-                assert= false $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 2 2
-                assert= false $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 3 2
-                assert= true $ contains-in?
-                  &{} :a $ :: 'quote 1
-                  [] :a 1
-                assert= true $ contains-in?
-                  :: :a :b $ [] 1 2 3
-                  [] 2 2
-                assert= true $ contains-in? (&{}) ([])
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |traverses-maps-lists-tags-and-enums-portable)
-              :code $ quote $ do
-                assert= true $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :a 1
-                assert= false $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :a 3
-                assert= false $ contains-in?
-                  &{} :a $ [] 1 2 3
-                  [] :b 1
-                assert= true $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 2 1
-                assert= false $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 2 2
-                assert= false $ contains-in?
-                  [] 1 2 $ [] 3 4
-                  [] 3 2
-                assert= true $ contains-in?
-                  :: :a :b $ [] 1 2 3
-                  [] 2 2
-                assert= true $ contains-in? (&{}) ([])
-              :tags $ #{} :core :unit
         'contains-index? $ %{} 'CodeEntry
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)
@@ -10139,41 +9899,6 @@
                   assert= ([] 10 30) list-result
                   assert= 2 @list-calls
               :tags $ #{} :core :unit
-        'dissoc-in $ %{} 'CodeEntry
-          :doc "|[Deprecated] Remove a nested key or index; an empty path leaves the input unchanged. Prefer nominal defstruct with Option<T> fields or a typed recursive updater using .dissoc / .assoc on Map<K, V>."
-          :code $ quote $ defn dissoc-in (data path)
-            &list-match-internal path data (p0 ps)
-              if (&struct? data)
-                raise "|dissoc-in cannot remove declared Struct fields; use an optional field or convert the Struct to a map before removing keys"
-                if
-                  &= 1 $ &list:count path
-                  dissoc data p0
-                  if (contains? data p0)
-                    assoc data p0 $ dissoc-in (&get-raw data p0) ps
-                    , data
-          :examples $ []
-          :schema $ quote $ Fn Dynamic (List K) (-> Dynamic) (:generics K) (:open :intrinsic)
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |dissocs-nested-maps-and-list-indexes)
-              :code $ quote $ do
-                assert=
-                  &{} :a $ &{} :b $ &{}
-                  dissoc-in
-                    &{} :a $ &{} :b $ &{} :c 2
-                    [] :a :b :c
-                assert=
-                  &{} :a $ [] 1 3
-                  dissoc-in
-                    &{} :a $ [] 1 2 3
-                    [] :a 1
-                assert= (&{} :a 1)
-                  dissoc-in (&{} :a 1) ([])
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |ignores-missing-intermediate-map-key)
-              :code $ quote $ assert= (&{} :a 1)
-                dissoc-in (&{} :a 1) ([] :missing :nested)
-              :tags $ #{} :core :unit
         'distinct $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn distinct (x) (&list:distinct x)
           :examples $ []
@@ -11940,126 +11665,6 @@
                     (:none) |fallback
                   .unwrap-or value |fallback
               :tags $ #{} :core :env-proof :unit
-        'get-in $ %{} 'CodeEntry
-          :doc "|[Deprecated] Get a nested value as Result<Dynamic, PathError>. Prefer nominal defstruct field access ((:field value) / value.:field) or explicit .get / match chains on Map<K, V> / List<T>. A missing path or nil met during traversal gives (PathError :missing); an intermediate value that is not a map, list, string or enum gives (PathError :shape message). Struct fields are not traversed and raise."
-          :code $ quote $ defn get-in (base path)
-            if (nil? base)
-              Result :err $ PathError :missing
-              &list-match-internal path (Result :ok base) (y0 ys)
-                cond
-                    &struct? base
-                    raise "|get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type"
-                  (map? base)
-                    match (&map:get base y0)
-                      (:some value) (recur value ys)
-                      (:none)
-                        Result :err $ PathError :missing
-                  (list? base)
-                    match
-                      if (number? y0) (internal/&seq-list-nth base y0) None
-                      (:some value) (recur value ys)
-                      (:none)
-                        Result :err $ PathError :missing
-                  (string? base)
-                    match
-                      if (number? y0) (internal/&seq-str-nth base y0) None
-                      (:some value) (recur value ys)
-                      (:none)
-                        Result :err $ PathError :missing
-                  (enum? base)
-                    match
-                      if
-                        and (number? y0) (&>= y0 0)
-                          &< y0 $ &enum:count base
-                        Some $ &enum:nth base y0
-                        , None
-                      (:some value) (recur value ys)
-                      (:none)
-                        Result :err $ PathError :missing
-                  true $ Result :err $ PathError :shape
-                    str-spaced |get-in |expected |a |map |or |indexed |collection, |got: $ &type-of base
-          :examples $ []
-            quote $ assert= (Result :ok 1)
-              get-in
-                {} $ :a $ {} (:b 1)
-                [] :a :b
-            quote $ assert= (Result :ok 2)
-              get-in
-                [] ([] 1 2) ([] 3 4)
-                [] 0 1
-            quote $ assert=
-              Result :err $ PathError :missing
-              get-in
-                {} $ :x |value
-                [] :y
-            quote $ assert= 0 $ .unwrap-or
-              get-in
-                {} $ :a 1
-                [] :a :b
-              , 0
-          :schema $ quote $ Fn Dynamic (List K)
-            -> $ Result Dynamic PathError
-            :generics K
-            :open :intrinsic
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |returns-nested-map-value)
-              :code $ quote $ assert= (Result :ok 2)
-                get-in
-                  &{} :a $ &{} :b 2
-                  [] :a :b
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |reads-nested-open-map-payload)
-              :code $ quote $ let
-                  m $ assert-type
-                    {}
-                      :a $ {} $ :b 2
-                      :other |x
-                    Map Tag Dynamic
-                assert= (Result :ok 2)
-                  get-in m $ [] :a :b
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |handles-empty-path-and-nil-base)
-              :code $ quote $ do
-                assert= (Result :ok 9)
-                  get-in 9 $ []
-                assert=
-                  Result :err $ PathError :missing
-                  get-in nil $ []
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |presence-is-not-truthiness-or-path-existence)
-              :code $ quote $ let
-                  data $ {} (:nil nil) (:false false) (:zero 0) (:empty |)
-                assert= true $ contains-in? data $ [] :nil
-                assert= false $ .ok? $ get-in data ([] :nil)
-                assert= true $ .ok? $ get-in data ([] :false)
-                assert= true $ .ok? $ get-in data ([] :zero)
-                assert= true $ .ok? $ get-in data ([] :empty)
-                assert= false $ contains-in? data $ [] :missing
-                assert= false $ .ok? $ get-in data ([] :missing)
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |reports-shape-error-instead-of-raising)
-              :code $ quote $ let
-                  m $ assert-type
-                    {} $ :a 1
-                    Map Tag Dynamic
-                assert=
-                  Result :err $ PathError :missing
-                  get-in m $ [] :b :c
-                assert=
-                  Result :err $ PathError :shape "|get-in expected a map or indexed collection, got: :number"
-                  get-in m $ [] :a :b
-                assert= 0 $ .unwrap-or
-                  get-in m $ [] :a :b
-                  , 0
-                assert= true $ match
-                  get-in m $ [] :a :b
-                  (:ok _v) false
-                  (:err e)
-                    match e
-                      (:missing) false
-                      (:shape _message) true
-              :tags $ #{} :core :unit
         'group-by $ %{} 'CodeEntry
           :doc "|Group elements by the result of applying function f to each element"
           :code $ quote $ defn group-by (xs0 f)
@@ -14122,30 +13727,6 @@
             -> $ Map K V
             :generics K V
           :tests $ []
-            %{} 'TestEntry (:name |combines-maps-left-to-right)
-              :code $ quote $ do
-                assert=
-                  {,} :a nil :b 12 :c nil :d 14
-                  merge ({,} :a 1 :b 2 :c 3) ({,} :a nil :b 12) ({,} :c nil :d 14)
-                let
-                    read-input $ fn ()
-                      hint-fn $ Fn $ -> (Map Tag Dynamic)
-                      {} (:time 12) (:missing nil)
-                    input $ read-input
-                    defaults $ {} $ :done? false
-                  assert= (Some 12)
-                    get (merge defaults input) :time
-                  assert= (Some 12)
-                    get (merge input defaults) :time
-                  assert= (Some 12)
-                    get (.merge defaults input) :time
-                  assert= (Some 12)
-                    get (input .merge defaults) :time
-                  assert= (Some nil)
-                    get (merge defaults input) :missing
-                  assert= (Some false)
-                    get (merge input defaults) :done?
-              :tags $ #{} :core :unit
             %{} 'TestEntry
               :name |map-method-combination-preserves-overwrite-order
               :code $ quote $ do
@@ -14168,6 +13749,33 @@
                 assert= (Some 41) (get merged :a)
                 assert= (Some 7) (get merged :b)
                 assert= (Some true) (get merged :d)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |combines-maps-left-to-right)
+              :code $ quote $ do
+                assert=
+                  {,} :a nil :b 12 :c nil :d 14
+                  merge
+                    assert-type ({,} :a 1 :b 2 :c 3) (Map Tag Dynamic)
+                    {,} :a nil :b 12
+                    {,} :c nil :d 14
+                let
+                    read-input $ fn ()
+                      hint-fn $ Fn $ -> (Map Tag Dynamic)
+                      {} (:time 12) (:missing nil)
+                    input $ read-input
+                    defaults $ {} $ :done? false
+                  assert= (Some 12)
+                    get (merge defaults input) :time
+                  assert= (Some 12)
+                    get (merge input defaults) :time
+                  assert= (Some 12)
+                    get (.merge defaults input) :time
+                  assert= (Some 12)
+                    get (input .merge defaults) :time
+                  assert= (Some nil)
+                    get (merge defaults input) :missing
+                  assert= (Some false)
+                    get (merge input defaults) :done?
               :tags $ #{} :core :unit
         'min $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn min (xs)
@@ -15206,123 +14814,6 @@
                 assert= true $ or (miss) (hit)
                 assert= 3 $ deref effects
               :tags $ #{} :core :truthiness :unit
-        'pairs-map $ %{} 'CodeEntry
-          :doc "|[Deprecated] Build a Map from a list of 2-element pairs. Prefer typed foldl + .assoc (for example, foldl pairs init (fn (acc pair) ...)) with typed Tuple<K, V> entries."
-          :code $ quote $ defn pairs-map (xs)
-            reduce xs ({})
-              defn %pairs-map (acc pair)
-                hint-fn $ Fn (Map Dynamic Dynamic) P $ -> (Map Dynamic Dynamic)
-                assert "|expects pair for pairs-map" $ if (list? pair)
-                  &= 2 $ &list:count pair
-                  , false
-                if (list? pair)
-                  &map:assoc acc (&list:nth pair 0) (&list:nth pair 1)
-                  , acc
-          :examples $ []
-          :schema $ quote $ Fn (List P)
-            -> $ Map Dynamic Dynamic
-            :generics P
-            :open :intrinsic
-            :cases
-              Fn
-                List $ Tuple K V
-                -> $ Map K V
-                :generics K V
-              Fn
-                List $ List T
-                -> $ Map T T
-                :generics T
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |converts-list-pairs)
-              :code $ quote $ assert= (&{} :a 1 :b 2)
-                pairs-map $ [] ([] :a 1) ([] :b 2)
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |preserves-homogeneous-members)
-              :code $ quote $ let
-                  xs $ [] ([] 1 2) ([] 3 4)
-                  answer $ pairs-map xs
-                assert-type answer $ Map Number Number
-                assert=
-                  {} (1 2) (3 4)
-                  , answer
-                assert=
-                  {} (1 2) (3 4)
-                  .pairs-map xs
-              :tags $ #{} :core :pairs-map-proof :unit
-            %{} 'TestEntry (:name |preserves-empty-duplicate-and-nil-pairs)
-              :code $ quote $ do
-                assert= ({})
-                  pairs-map $ []
-                assert=
-                  {} (:a 2) (nil nil)
-                  pairs-map $ [] ([] :a 1) ([] :a 2) ([] nil nil)
-              :tags $ #{} :core :pairs-map-proof :unit
-            %{} 'TestEntry (:name |retains-malformed-pair-failure)
-              :code $ quote $ let
-                  bad-item $ assert-type 1 Dynamic
-                  short-pair $ assert-type ([] :a) (List Tag)
-                  long-pair $ assert-type ([] :a 1 2) (List Dynamic)
-                assert= true $ try
-                  do
-                    pairs-map $ [] bad-item
-                    , false
-                  fn (error)
-                    hint-fn $ Fn String $ -> Bool
-                    .includes? error "|expects pair for pairs-map"
-                assert= true $ try
-                  do
-                    .pairs-map $ [] bad-item
-                    , false
-                  fn (error)
-                    hint-fn $ Fn String $ -> Bool
-                    .includes? error "|expects pair for pairs-map"
-                assert= true $ try
-                  do
-                    pairs-map $ [] short-pair
-                    , false
-                  fn (error)
-                    hint-fn $ Fn String $ -> Bool
-                    .includes? error "|expects pair for pairs-map"
-                assert= true $ try
-                  do
-                    pairs-map $ [] long-pair
-                    , false
-                  fn (error)
-                    hint-fn $ Fn String $ -> Bool
-                    .includes? error "|expects pair for pairs-map"
-              :tags $ #{} :core :pairs-map-proof :unit
-            %{} 'TestEntry (:name |preserves-tuple-pairs)
-              :code $ quote $ let
-                  xs $ []
-                    [] |a $ [] |x
-                    [] |b $ [] |y |z
-                  answer $ pairs-map xs
-                  typed-pairs $ []
-                    assert-type ([] :a 1) (Tuple Tag Number)
-                    assert-type ([] :b 2) (Tuple Tag Number)
-                  typed-answer $ pairs-map typed-pairs
-                  typed-method-answer $ .pairs-map typed-pairs
-                assert-type answer $ Map String $ List String
-                assert-type typed-answer $ Map Tag Number
-                assert-type typed-method-answer $ Map Tag Number
-                assert=
-                  {}
-                    |a $ [] |x
-                    |b $ [] |y |z
-                  , answer
-                assert=
-                  {}
-                    |a $ [] |x
-                    |b $ [] |y |z
-                  .pairs-map xs
-                assert=
-                  {} (:a 1) (:b 2)
-                  , typed-answer
-                assert=
-                  {} (:a 1) (:b 2)
-                  , typed-method-answer
-              :tags $ #{} :core :pairs-map-proof :unit
         'parse-cirru $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru\nSyntax: (parse-cirru text)\nParams: text (string)\nReturns: list\nParses Cirru syntax text into nested list structure"
           :code $ quote &runtime-implementation
@@ -17526,224 +17017,6 @@
                     fn (x) x
                   fn (message) |rejected
               :tags $ #{} :core :unit
-        'update-in $ %{} 'CodeEntry
-          :doc "|[Deprecated] Walk a collection path and update its leaf. Prefer nominal defstruct with .with / try-struct-assoc, or a typed recursive updater using .assoc / .get on Map<K, V>. An open or unknown path supplies Option<Dynamic>; a proven nonempty homogeneous Map path requires Option<Leaf> input and Leaf output, retaining the Map type."
-          :code $ quote $ defn update-in (data path f)
-            &list-match-internal path
-              f $ Some data
-              p0 ps
-              if (&struct? data)
-                raise "|update-in does not traverse Struct fields; use update with a direct field key"
-                if (nil? data)
-                  raise "|update-in does not work on nil; pass {} as the root map"
-                  let
-                      current $ cond
-                          map? data
-                          &map:get data p0
-                        (list? data)
-                          if (number? p0) (internal/&seq-list-nth data p0) None
-                        (string? data)
-                          if (number? p0) (internal/&seq-str-nth data p0) None
-                        (enum? data)
-                          if
-                            and (number? p0) (&>= p0 0)
-                              &< p0 $ &enum:count data
-                            Some $ &enum:nth data p0
-                            , None
-                        true $ raise $ str-spaced |get |expected |a |map |or |indexed |collection, |got: data
-                    &let
-                      updated $ if (empty? ps) (f current)
-                        update-in
-                          option:unwrap-or current $ {}
-                          , ps f
-                      cond
-                          map? data
-                          .assoc data p0 updated
-                        (list? data)
-                          if (number? p0) (.assoc data p0 updated) (raise "|assoc on a list expected a Number index")
-                        (enum? data)
-                          if (number? p0) (&enum:assoc data p0 updated) (raise "|assoc on an enum expected a Number index")
-                        true $ raise "|assoc expected a List, Map, Struct or Enum"
-          :examples $ []
-            quote $ assert=
-              {} $ :a $ {} (:b 2)
-              update-in
-                {} $ :a $ {} (:b 1)
-                [] :a :b
-                fn (current)
-                  inc $ option:unwrap current
-            quote $ assert=
-              {} $ :profile $ {} (:visits 1)
-              update-in ({}) ([] :profile :visits)
-                fn (current)
-                  if (option:none? current) 1 $ raise |expected-missing-value
-            quote $ assert=
-              {} $ :x 10
-              update-in
-                {} $ :x 5
-                [] :x
-                fn (current)
-                  &* (option:unwrap current) 2
-          :schema $ quote $ Fn Dynamic (List K)
-            Fn (Option Dynamic) (-> R) (:features :pass)
-            -> Dynamic
-            :generics K R
-            :open :intrinsic
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |updates-existing-nested-leaf)
-              :code $ quote $ do
-                assert=
-                  &{} :a $ &{} :b 3
-                  update-in
-                    &{} :a $ &{} :b 1
-                    [] :a :b
-                    fn (value)
-                      + (option:unwrap value) 2
-                assert= 10 $ update-in 9 ([])
-                  fn (current)
-                    &+ (current .unwrap) 1
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |updates-collection-and-missing-paths)
-              :code $ quote $ do
-                assert=
-                  &{} :a $ &{} :b $ &{} :c 3
-                  update-in
-                    &{} :a $ &{} :b $ &{} :c 2
-                    [] :a :b :c
-                    fn (value)
-                      &+ (option:unwrap value) 1
-                assert=
-                  &{} :a $ [] 1 3 3
-                  update-in
-                    &{} :a $ [] 1 2 3
-                    [] :a 1
-                    fn (value)
-                      &+ (option:unwrap value) 1
-                assert=
-                  &{} :a $ &{} :b 1
-                  update-in (&{}) ([] :a :b)
-                    fn (value)
-                      if (option:none? value) 1 $ raise |expected-missing-value
-                assert= ([] nil)
-                  update-in ([] nil) ([] 0)
-                    fn (value)
-                      assert= (Some nil) value
-                      , nil
-                assert= (&{} :a nil)
-                  update-in (&{} :a nil) ([] :a)
-                    fn (value)
-                      assert= (Some nil) value
-                      , nil
-                assert=
-                  &{} 7 $ &{} 0 42
-                  update-in
-                    assert-type ({})
-                      Map Number $ List Number
-                    [] 7 0
-                    fn (value) (assert= None value) 42
-                assert= "|update-in does not work on nil; pass {} as the root map" $ try
-                  do
-                    update-in nil ([] :a)
-                      fn (value) value
-                    , |ok
-                  fn (message) message
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |checked-open-path-keeps-numeric-boundary)
-              :code $ quote $ let
-                  change $ fn (data path)
-                    hint-fn $ Fn Dynamic (List Tag) (-> Dynamic)
-                    update-in data path $ fn (current)
-                      hint-fn $ Fn (Option Dynamic) (-> Number)
-                      if (current.none?) 1 $ inc $ decode-map-as (current.unwrap) 'Number
-                assert=
-                  {} $ :count 2
-                  change
-                    {} $ :count 1
-                    [] :count
-                assert=
-                  {} $ :count 1
-                  change ({}) ([] :count)
-              :tags $ #{} :core :unit :update-in-proof
-            %{} 'TestEntry (:name |open-path-output-is-not-input-type)
-              :code $ quote $ let
-                  replace-leaf $ fn (data path)
-                    hint-fn $ Fn Dynamic (List Tag) (-> Dynamic)
-                    update-in data path $ fn (current)
-                      hint-fn $ Fn (Option Dynamic) (-> String)
-                      if (current.some?) |present |missing
-                assert=
-                  {} $ :value |present
-                  replace-leaf
-                    {} $ :value 42
-                    [] :value
-                assert=
-                  {} $ :value |missing
-                  replace-leaf ({}) ([] :value)
-              :tags $ #{} :core :unit :update-in-proof
-            %{} 'TestEntry (:name |literal-map-path-retains-callback-leaf-type)
-              :code $ quote $ let
-                  increment $ fn (data)
-                    hint-fn $ Fn
-                      Map Tag $ Map Tag Number
-                      -> $ Map Tag $ Map Tag Number
-                    update-in data ([] :nested :count)
-                      fn (current)
-                        inc $ current.unwrap-or 0
-                assert=
-                  {} $ :nested $ {} (:count 2)
-                  increment $ {} $ :nested
-                    {} $ :count 1
-              :tags $ #{} :core :unit :update-in-proof
-            %{} 'TestEntry
-              :name |empty-path-retains-input-with-independent-output
-              :code $ quote $ let
-                  classify $ fn (value)
-                    hint-fn $ Fn Number $ -> String
-                    update-in value ([])
-                      fn (current)
-                        if
-                          > (current.unwrap) 0
-                          , |positive |non-positive
-                assert= |positive $ classify 42
-                assert= |non-positive $ classify 0
-                assert= nil $ update-in nil ([])
-                  fn (current) (current.unwrap)
-              :tags $ #{} :core :unit :update-in-proof
-            %{} 'TestEntry (:name |empty-path-evaluates-receiver-and-updater-once)
-              :code $ quote $ let
-                  trace $ ref $ [] |start
-                  result $ update-in
-                    do
-                      reset! trace $ append @trace |receiver
-                      , 9
-                    []
-                    do
-                      reset! trace $ append @trace |updater
-                      fn (current)
-                        hint-fn $ Fn (Option Number) (-> String)
-                        reset! trace $ append @trace |callback
-                        to-string $ current.unwrap
-                assert= |9 result
-                assert= ([] |start |receiver |updater |callback) @trace
-              :tags $ #{} :core :unit :update-in-proof
-            %{} 'TestEntry (:name |open-map-update-keeps-root-and-siblings)
-              :code $ quote $ let
-                  write $ fn (db)
-                    hint-fn $ Fn (Map Tag Dynamic)
-                      -> $ Map Tag Dynamic
-                    update-in db ([] :repo :current)
-                      fn (value)
-                        hint-fn $ Fn (Option Dynamic) (-> String)
-                        identity |main
-                assert=
-                  {}
-                    :repo $ {} (:current |main) (:kept 7)
-                    :sibling 9
-                  write $ {}
-                    :repo $ {} (:current |old) (:kept 7)
-                    :sibling 9
-              :tags $ #{} :core :open-map-write :unit
         'wait-ms $ %{} 'CodeEntry
           :doc "|同步等待整数毫秒并返回 Result<Unit,String>；允许 0..4294967295，不做隐式舍入。"
           :code $ quote $ defn wait-ms (milliseconds)
@@ -18015,7 +17288,7 @@
               xs $ &list:filter body $ defn &{,} (x)
                 hint-fn $ Fn Syntax $ -> Bool
                 not $ &= x ',
-              quasiquote $ pairs-map $ chunks ([] ~@xs) 2
+              quasiquote $ &{} ~@xs
           :examples $ []
           :schema $ quote $ Macro (& Syntax)
             -> $ Expr $ Map K V

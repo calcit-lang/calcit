@@ -64,7 +64,6 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
                   trimmed $ dissoc scores :b
                   shorter $ dissoc ([] |x |y) 1
                   has-two $ includes? scores 2
-                  pm $ pairs-map ([] (assert-type ([] :k 9) (Tuple Tag Number)))
                 assert= 15 $ match n-opt
                   (:some n) (&+ n 5)
                   (:none) 0
@@ -78,7 +77,6 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
                 assert= ({} (:a 1)) trimmed
                 assert= ([] |x) shorter
                 assert= true has-two
-                assert= (Option :some 9) (get pm :k)
                 , &unit
           :schema $ quote $ Fn (-> Unit)
         |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])

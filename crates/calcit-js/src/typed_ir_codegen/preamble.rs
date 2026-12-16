@@ -52,7 +52,6 @@ export const _$L_ = $compatList;
 export const _$n__$M_ = $compatMap;
 export const _$n_map_$o_get = $mapGet;
 export const get = $get;
-export const assoc_in = $assocIn;
 export const count = $count;
 export const concat = $compatConcat;
 export const deref = $deref;

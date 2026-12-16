@@ -975,6 +975,12 @@ pub(super) fn retired_method_migration(receiver: &CalcitTypeAnnotation, method_n
     (T::String, "parse-cirru-edn") => Some(
       "`.parse-cirru-edn` returned open `Result<Dynamic, String>` and was removed in 0.62.0; use `edn:parse` (Result<EdnValue, String>) or typed `try-parse-cirru-edn-as` / `parse-cirru-edn-as`",
     ),
+    (T::List(_) | T::Map(_, _), "get-in") => Some(
+      "`.get-in` was removed in 0.65.0; prefer nominal `defstruct` field access (`(:field value)`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`",
+    ),
+    (T::List(_), "pairs-map") => Some(
+      "`.pairs-map` was removed in 0.65.0; prefer typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`) or `&list:to-map`",
+    ),
     _ => retired_core_struct_method_migration(receiver, method_name),
   }
 }
@@ -3130,27 +3136,6 @@ pub(super) fn public_contains_key_type(
       }
     }
   }
-}
-
-pub(super) fn method_resolves_to_core_fn(receiver_type: &CalcitTypeAnnotation, method_name: &str, scope_types: &ScopeTypes) -> bool {
-  if trait_list_for_receiver(receiver_type, scope_types).is_some() {
-    return false;
-  }
-  let Some(impls) = get_impls_from_type(receiver_type) else {
-    return false;
-  };
-  let Some(entry) = find_method_entry_for_type(receiver_type, &impls, method_name) else {
-    return false;
-  };
-  match entry {
-    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == method_name,
-    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == method_name,
-    _ => false,
-  }
-}
-
-pub(super) fn method_resolves_to_core_pairs_map(receiver_type: &CalcitTypeAnnotation, scope_types: &ScopeTypes) -> bool {
-  method_resolves_to_core_fn(receiver_type, "pairs-map", scope_types)
 }
 
 pub(super) fn find_method_entry_for_type<'a>(

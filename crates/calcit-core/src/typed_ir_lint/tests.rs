@@ -18,7 +18,6 @@ use super::env::CoreLintEnv;
 use super::expr::verify_expr;
 use super::methods::check_fn_signature_call;
 use super::narrowing::{find_union_member_by_kind, narrow_scopes_for_if};
-use super::procs::compute_dissoc_in_lint_type;
 use super::stdlib::{CORE_STDLIB_INDEX, MethodTargetMap, collect_core_method_targets};
 use super::subtype::{core_option_type, fn_type_from_typed_fn};
 use super::*;
@@ -2368,52 +2367,6 @@ fn coderabbit_pr3289_soundness_regressions() {
   }
   assert!(!rec_env.is_subtype(&wide_types[0], &wide_types[1], "test.lint"));
 
-  // 7b. `dissoc-in` deleting a slot from nested `Tuple<Number, Number>` must NOT retain stale `Tuple` arity.
-  let tup2_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()])));
-  let map_tup_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), tup2_ty));
-  let stale_dissoc_in = TypedExpr {
-    ty: map_tup_ty.clone(),
-    kind: TypedExprKind::CallDirect {
-      callee_ns: Arc::from(CORE_NS),
-      callee_def: Arc::from("dissoc-in"),
-      args: vec![
-        TypedExpr {
-          ty: map_tup_ty,
-          kind: TypedExprKind::MapLiteral {
-            key_ty: Arc::new(CalcitTypeAnnotation::Tag),
-            val_ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()]))),
-            entries: vec![],
-          },
-          location: None,
-        },
-        TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-            Arc::new(CalcitTypeAnnotation::Tag),
-            num_ty(),
-          ]))),
-          kind: TypedExprKind::TupleLiteral {
-            elements: vec![
-              TypedExpr {
-                ty: Arc::new(CalcitTypeAnnotation::Tag),
-                kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("a"))),
-                location: None,
-              },
-              num_lit(0.0),
-            ],
-          },
-          location: None,
-        },
-      ],
-    },
-    location: None,
-  };
-  let mut dissoc_in_errs = Vec::new();
-  let _ = verify_expr(&ctx, &stale_dissoc_in, &LocalScope::new(), &mut dummy_report, &mut dissoc_in_errs);
-  assert!(
-    !dissoc_in_errs.is_empty(),
-    "expected stale Tuple type after `dissoc-in` slot deletion to be rejected"
-  );
-
   // 7c. `&impl::new` with a `Number` head must be rejected by CoreLint.
   let bad_impl_new = TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
@@ -2686,30 +2639,6 @@ fn coderabbit_pr3289_soundness_regressions() {
   assert!(
     nil_fold_errs.is_empty(),
     "expected `foldl-shortcut` with `nil` init and `:: false x` continuation to infer `T = Number`, got: {nil_fold_errs:?}"
-  );
-
-  // 8d. `dissoc-in` with variable-length path on `List<Nullable<Tuple<Number, Number>>>` must NOT preserve nested Tuple arity.
-  let list_null_tup = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()]))),
-    crate::calcit::NullableOrigin::Inferred,
-  ))));
-  assert!(
-    compute_dissoc_in_lint_type(ctx.env, &list_null_tup, None, "test.lint").is_none(),
-    "unknown-length dissoc-in must not preserve nested Tuple behind Nullable"
-  );
-  let enum_prototype = CalcitStructDef::from_fields(EdnTag::from("Box"), vec![EdnTag::from("pair")]);
-  let tuple_type = CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()]));
-  let enum_def = CalcitEnumDef::from_struct(crate::calcit::CalcitStructValue::from_values(
-    Arc::new(enum_prototype),
-    vec![Calcit::from(vec![tuple_type.to_calcit()])],
-  ))
-  .expect("enum with tuple payload");
-  let boxed_tuple = Arc::new(CalcitTypeAnnotation::Enum(Arc::new(enum_def), Arc::new(vec![])));
-  let list_of_boxes = Arc::new(CalcitTypeAnnotation::List(boxed_tuple));
-  assert!(compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, None, "test.lint").is_none());
-  assert_eq!(
-    compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, Some(0), "test.lint"),
-    Some(list_of_boxes)
   );
 }
 

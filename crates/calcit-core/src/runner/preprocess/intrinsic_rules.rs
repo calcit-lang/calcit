@@ -20,26 +20,6 @@ const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
       "enum value, Number, payload -> the same enum",
     ],
   ),
-  (
-    "get-in",
-    &[
-      "nested Map / List / Struct with a literal path -> Result of the leaf type and PathError",
-      "otherwise -> Result Dynamic PathError",
-    ],
-  ),
-  (
-    "contains-in?",
-    &["nested Map / List / Struct, a path whose Struct steps are literal field tags -> Bool"],
-  ),
-  (
-    "assoc-in",
-    &["nested Map with a literal path, the leaf value type -> the same Map type"],
-  ),
-  (
-    "update-in",
-    &["nested Map with a literal path, (Fn (Option Leaf) (-> Leaf)) -> the same Map type"],
-  ),
-  ("dissoc-in", &["nested Map / List with a literal path -> the receiver's type"]),
   ("apply", &["(Fn A... (-> R)), a List literal or List of matching arguments -> R"]),
   (
     "&list:foldl-shortcut",
@@ -131,12 +111,12 @@ mod tests {
     // `any?`/`every?`/`each` graduated to `Iterable`; `filter` graduated to `Filterable`;
     // `includes?` graduated to `Searchable`; `update` graduated to `Updatable`;
     // `map` graduated to `Mappable` with GATs.)
-    for name in ["dissoc", "pairs-map", "&list:sort-by"] {
+    for name in ["dissoc", "&list:sort-by"] {
       assert!(marked.contains(name), "calcit.core/{name} should be marked `(:open :intrinsic)`");
       assert!(with_cases.contains(name), "calcit.core/{name} should declare `:cases`");
     }
     // Fully migrated defs no longer duplicate prose in `intrinsic_rule_summary`.
-    for name in ["dissoc", "pairs-map", "&list:sort-by"] {
+    for name in ["dissoc", "&list:sort-by"] {
       assert!(
         intrinsic_rule_summary(name).is_none(),
         "calcit.core/{name} is fully covered by `:cases` and should not duplicate prose in intrinsic_rule_summary"

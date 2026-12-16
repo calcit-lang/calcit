@@ -303,36 +303,6 @@ pub(super) fn check_struct_field_access(
       check_field_in_struct(struct_arg, field_arg, scope_types, file_ns, check_warnings);
       warn_on_raw_struct_field_access(struct_arg, field_arg, scope_types, file_ns, call_stack, check_warnings);
     }
-    if &**ns == calcit::CORE_NS
-      && matches!(&**def, "get-in" | "contains-in?" | "assoc-in" | "update-in" | "dissoc-in")
-      && args.len() >= 2
-      && let (Some(base_arg), Some(path_arg)) = (args.first(), args.get(1))
-      && let Some(base_type) = resolve_type_value(base_arg, scope_types)
-    {
-      let literal_path = extract_literal_list_items(path_arg);
-      let known_struct_with_dynamic_path =
-        literal_path.is_none() && (base_type.as_ref().resolve_to_struct().is_some() || is_anonymous_struct_type(base_type.as_ref()));
-      let struct_step = find_struct_lookup_in_literal_path(base_type.as_ref(), path_arg);
-
-      if known_struct_with_dynamic_path || struct_step.is_some() {
-        let (segment_text, location_text, location) = match struct_step {
-          Some((index, segment)) => (
-            format!("segment {} `{}`", index + 1, segment.lisp_str()),
-            "enters a Struct".to_owned(),
-            segment.get_location().or_else(|| path_arg.get_location()),
-          ),
-          None => (
-            "a dynamic path".to_owned(),
-            "starts from a Struct and cannot prove that the path is empty".to_owned(),
-            path_arg.get_location().or_else(|| base_arg.get_location()),
-          ),
-        };
-        let message = format!(
-          "[Error] `{def}` {location_text} at {segment_text} in {file_ns}. Collection path APIs do not traverse Struct fields. End the path before the Struct, unwrap/narrow the value, then use `(:field value)` for reads or `assoc`/`update` for declared field writes"
-        );
-        gen_check_warning_code_at(message, "E_STRUCT_PATH_OPERATION", file_ns, location, check_warnings);
-      }
-    }
   }
   // Check for Method(Access) which handles .-field syntax: (.-field struct_value)
   else if let Calcit::Method(field_name, calcit::MethodKind::Access) = head {

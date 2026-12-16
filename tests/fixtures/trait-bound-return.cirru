@@ -83,67 +83,21 @@
           :code $ quote $ defn main! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
-          :tests $ []
-            %{} 'TestEntry (:name |update-keeps-custom-struct-result-guard)
-              :code $ quote $ do
-                reset! OverrideTrace $ [] |start
-                let
-                    change $ fn (data)
-                      hint-fn $ Fn Dynamic $ -> Dynamic
-                      assoc data :n $ do
-                        assert= ([] |start) @OverrideTrace
-                        reset! OverrideTrace $ append @OverrideTrace |callback
-                        , 1
-                  assert= |rejected $ try
-                    change $ OverrideItem :n 0
-                    fn (message) (assert= "|assoc on a struct expected a struct result" message) |rejected
-                  assert= ([] |start |callback |method) @OverrideTrace
-              :tags $ #{} :unit :update-method-contract
-            %{} 'TestEntry
-              :name |nested-writes-keep-callback-errors-and-enum-values
-              :code $ quote $ let
-                  trace $ ref $ assert-type ([]) (List String)
-                  change $ fn (data key)
-                    hint-fn $ Fn Dynamic Dynamic $ -> Dynamic
-                    update-in data ([] key)
-                      fn (current)
-                        hint-fn $ Fn (Option Dynamic) (-> Number)
-                        reset! trace $ append @trace |callback
-                        , 4
-                  write $ fn (data key)
-                    hint-fn $ Fn Dynamic Dynamic $ -> Dynamic
-                    assoc-in data ([] key) 4
-                assert= "|assoc on a list expected a Number index" $ try
-                  change ([] 1) :bad
-                  fn (message) message
-                assert= ([] |callback) @trace
-                reset! trace $ []
-                assert= "|assoc on an enum expected a Number index" $ try
-                  change (Entry :entry 1) :bad
-                  fn (message) message
-                assert= ([] |callback) @trace
-                reset! trace $ []
-                assert= "|assoc expected a List, Map, Struct or Enum" $ try (change |abc 0)
-                  fn (message) message
-                assert= ([] |callback) @trace
-                reset! trace $ []
-                assert= (Entry :entry 4)
-                  change (Entry :entry 1) 1
-                assert= ([] |callback) @trace
-                assert= (Entry :entry 4)
-                  assoc-in (Entry :entry 1) ([] 1) 4
-                assert= "|contains? on a list expected a Number index" $ try
-                  write ([] 1) :bad
-                  fn (message) message
-                assert= "|assoc expected a List, Map, Struct or Enum" $ try (write |abc 0)
-                  fn (message) message
-                assert= "|assoc expected a List, Map, Struct or Enum" $ try
-                  write (#{} :present) :missing
-                  fn (message) message
-                assert= "|&get-raw expected a collection or struct" $ try
-                  write (#{} :present) :present
-                  fn (message) message
-              :tags $ #{} :nested-write-contract :unit :update-method-contract
+          :tests $ [] $ %{} 'TestEntry (:name |update-keeps-custom-struct-result-guard)
+            :code $ quote $ do
+              reset! OverrideTrace $ [] |start
+              let
+                  change $ fn (data)
+                    hint-fn $ Fn Dynamic $ -> Dynamic
+                    assoc data :n $ do
+                      assert= ([] |start) @OverrideTrace
+                      reset! OverrideTrace $ append @OverrideTrace |callback
+                      , 1
+                assert= |rejected $ try
+                  change $ OverrideItem :n 0
+                  fn (message) (assert= "|assoc on a struct expected a struct result" message) |rejected
+                assert= ([] |start |callback |method) @OverrideTrace
+            :tags $ #{} :unit :update-method-contract
         'matching-body-contract $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn matching-body-contract (value)
             hint-fn $ Fn T (-> String) (:generics T)

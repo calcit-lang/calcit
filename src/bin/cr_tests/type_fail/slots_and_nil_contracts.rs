@@ -1623,59 +1623,6 @@ fn strict_type_fail_union_rules_report_stable_codes() {
   });
 }
 
-#[test]
-fn proof_dissoc_in_keeps_known_map_root() {
-  run_with_large_stack(|| {
-    let _strict = StrictTypesReset::enabled();
-    // #2506 + bounded mixed path lowering: literal paths through Map/List
-    // containers preserve the declared Map root.
-    let kept = load_fixture_entries("calcit/type-fail/dissoc-in-map-root.cirru");
-    run_check_only(&kept).expect("dissoc-in on a known Map root proves the declared Map return");
-
-    let list_kept = load_fixture_entries("calcit/type-fail/dissoc-in-list-payload.cirru");
-    run_check_only(&list_kept).expect("dissoc-in over literal Map+List path proves the declared Map return");
-
-    // A dynamic path remains unexpanded and keeps the open public contract.
-    let mut open_file = snapshot::create_file_from_snippet(
-      "defn remove-dyn (data path)\n  dissoc-in data path\n\ndefn main! ()\n  remove-dyn ({} (:groups ([] 1 2))) ([] :groups :sub)\n  , &unit\n\ndefn reload! () &unit",
-    )
-    .expect("dynamic dissoc-in snippet should parse");
-    let fn_schema = |arg_types: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types,
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
-    let map_list_type = CalcitTypeAnnotation::Map(
-      Arc::new(CalcitTypeAnnotation::Tag),
-      Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
-    );
-    open_file.defs.get_mut("remove-dyn").expect("remove-dyn").schema = fn_schema(
-      vec![
-        Arc::new(map_list_type.clone()),
-        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Tag))),
-      ],
-      map_list_type,
-    );
-    open_file.defs.get_mut("main!").expect("main!").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
-    open_file.defs.get_mut("reload!").expect("reload!").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
-    let mut snapshot = snapshot::Snapshot::default();
-    snapshot.files.insert("app.main".to_owned(), open_file);
-    let open = prepare_snapshot_entries(snapshot);
-    let err = run_check_only(&open).expect_err("a dynamic path must not be claimed by the typed path rule");
-    assert!(err.contains("E_FN_RETURN_UNPROVEN"), "unexpected dissoc-in proof error: {err}");
-  });
-}
-
 /// #2566: a bare `Enum` / `Struct` schema slot names the type every checked
 /// call passes, lists several types, and stays unchanged without calls.
 #[test]
