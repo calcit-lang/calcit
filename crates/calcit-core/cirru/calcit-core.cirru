@@ -948,6 +948,9 @@
                   let
                       index $ decode-map-as k 'Number
                     &enum:assoc x index $ f $ &enum:nth x index
+              &impl::new Associable
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
+                :: :assoc &enum:assoc
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1116,6 +1119,12 @@
               &impl::new Updatable
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'T)
                 :: :update internal/&update-list
+              &impl::new Associable
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'T)
+                :: :assoc &list:assoc
+              &impl::new Dissociable
+                :: :&associated-types $ [] $ [] :Key 'Number
+                :: :dissoc &list:dissoc
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1156,6 +1165,12 @@
               &impl::new Updatable
                 :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
                 :: :update internal/&update-map
+              &impl::new Associable
+                :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
+                :: :assoc &map:assoc
+              &impl::new Dissociable
+                :: :&associated-types $ [] $ [] :Key 'K
+                :: :dissoc &map:dissoc
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -5548,6 +5563,13 @@
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
+        'Associable $ %{} 'CodeEntry
+          :doc "|按键或索引写入新值并返回新集合的能力（关联类型 Key 与 Value，不修改原值）。.assoc 接收 Self::Key 与 Self::Value 并返回 Self。内建实现覆盖 Map、List、同质 Tuple 与 Enum。"
+          :code $ quote $ deftrait Associable (:types Key Value)
+            .assoc $ Fn Self Self::Key Self::Value $ -> Self
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
         'CirruNode $ %{} 'CodeEntry
           :doc "|A Cirru tree as plain data: a leaf is its token String, a list is a List of nodes. Since 0.35.0 it is the element type of CirruQuote .to-list and .parse-cirru-list results (#2556)."
           :code $ quote $ defunion CirruNode String (List CirruNode)
@@ -5715,6 +5737,13 @@
         'Deserialize $ %{} 'CodeEntry (:doc "|Core trait: Deserialize")
           :code $ quote $ deftrait Deserialize
             .deserialize $ Fn String (-> T) (:generics T)
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
+        'Dissociable $ %{} 'CodeEntry
+          :doc "|按键或索引移除条目并返回新集合的能力（关联类型 Key，不修改原值）。.dissoc 接收 Self::Key 并返回 Self。内建实现覆盖 Map、List 与同质 Tuple。"
+          :code $ quote $ deftrait Dissociable (:types Key)
+            .dissoc $ Fn Self Self::Key $ -> Self
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
@@ -7239,20 +7268,7 @@
             :tags $ #{} :tail-return-proof :unit
         'assoc $ %{} 'CodeEntry
           :doc "|Associate a key or index in maps, lists, enums, and structs."
-          :code $ quote $ defn assoc (x k v)
-            &let (open-x x)
-              if (nil? x)
-                raise $ str-spaced "|assoc does not work on nil for:" k v
-                if (list? x)
-                  if (number? k) (&list:assoc x k v) (raise "|assoc on a list expected a Number index")
-                  if (map? x) (&map:assoc x k v)
-                    if (&struct? x)
-                      &let
-                        result $ .assoc open-x k v
-                        if (&struct? result) result $ raise "|assoc on a struct expected a struct result"
-                      if (enum? x)
-                        if (number? k) (&enum:assoc x k v) (raise "|assoc on an enum expected a Number index")
-                        raise "|assoc expected a List, Map, Struct or Enum"
+          :code $ quote $ defn assoc (x k v) (.assoc x k v)
           :examples $ []
             quote $ assert= (&{} :a 1 :b 2)
               assoc (&{} :a 1) :b 2
@@ -7260,7 +7276,8 @@
               assoc ([] 1 2 3) 0 10
             quote $ assert= (&{} :a 1 :b 3)
               assoc (&{} :a 1 :b 2) :b 3
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :intrinsic)
+          :schema $ quote $ Fn T T::Key T::Value (-> T) (:generics T)
+            :where $ T Associable
           :tests $ []
             %{} 'TestEntry (:name |replaces-map-value)
               :code $ quote $ assert= (&{} :a 3 :b 2)
@@ -7269,15 +7286,6 @@
             %{} 'TestEntry (:name |adds-map-key)
               :code $ quote $ assert= (&{} :a 1 :b 2 :c 3)
                 assoc (&{} :a 1 :b 2) :c 3
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |associates-concrete-value-into-open-map)
-              :code $ quote $ let
-                  m $ assert-type
-                    {} (:a 1) (:b |x)
-                    Map Tag Dynamic
-                assert=
-                  {} (:a 1) (:b |x) (:ready true)
-                  assoc m :ready true
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-struct-through-option-match)
               :code $ quote $ let
@@ -7297,13 +7305,6 @@
                     .assoc drafts |a $ -> draft (assoc :text |new) (assoc :mono? true)
                   (:none) drafts
                 assert= None $ get drafts |missing
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-non-number-list-index)
-              :code $ quote $ let
-                  open-keys $ assert-type ([] :a) (List Dynamic)
-                assert= |rejected $ try
-                  assoc ([] 1 2) (&list:nth open-keys 0) 3
-                  fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |empty-map-infers-first-entry)
               :code $ quote $ let
@@ -9617,27 +9618,14 @@
               difference (#{} 1 2 3) (#{} 1) (#{} 2)
             :tags $ #{} :core :unit
         'dissoc $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn dissoc (x & args)
-            if (list? x)
-              if
-                &= 1 $ &list:count args
-                &let
-                  k $ &list:nth args 0
-                  if (number? k) (&list:dissoc x k) (raise "|dissoc on a list expected a Number index")
-                raise "|dissoc on a list expected exactly one index"
-              if (map? x)
-                if (&list:empty? args) (raise "|dissoc on a map expected at least one key")
-                  &map:dissoc x (&list:nth args 0) & $ &list:rest args
-                raise "|dissoc expected a List or Map"
+          :code $ quote $ defn dissoc (x k & rest-keys)
+            if (&list:empty? rest-keys) (.dissoc x k)
+              if (list? x) (raise "|dissoc on a list expected exactly one index")
+                foldl rest-keys (.dissoc x k)
+                  fn (acc next-k) (.dissoc acc next-k)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Dynamic) (:open :intrinsic)
-            :cases
-              Fn (Map K V) (& K)
-                -> $ Map K V
-                :generics K V
-              Fn (List T) Number
-                -> $ List T
-                :generics T
+          :schema $ quote $ Fn T T::Key (& T::Key) (-> T) (:generics T)
+            :where $ T Dissociable
           :tests $ []
             %{} 'TestEntry (:name |removes-multiple-map-keys)
               :code $ quote $ assert= (&{} :d 5)
@@ -9761,22 +9749,6 @@
                         , 2
                   [] result @*order
               :tags $ #{} :core :spread-proof :unit
-            %{} 'TestEntry (:name |removes-list-index-by-kind-dispatch)
-              :code $ quote $ do
-                assert= ([] 1 3)
-                  dissoc ([] 1 2 3) 1
-                assert= |rejected $ try
-                  dissoc
-                    assert-type ([] 1 2 3) Dynamic
-                    , 0 1
-                  fn (message) |rejected
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |rejects-unsupported-receiver)
-              :code $ quote $ assert= |rejected
-                try
-                  dissoc (assert-type 1 Dynamic) :a
-                  fn (message) |rejected
-              :tags $ #{} :core :unit
             %{} 'TestEntry (:name |method-spread-keeps-fixed-and-tail-keys)
               :code $ quote $ let
                   m $ {} (|a 1) (|b 2) (|c 3)

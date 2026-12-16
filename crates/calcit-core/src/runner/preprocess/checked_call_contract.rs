@@ -197,7 +197,7 @@ pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<u
   }
   match fn_def {
     "map" | "map-indexed" | "map-list-kv" | "result:map" => Some(2),
-    "option:fold" | "update" | "zip-with" => Some(3),
+    "option:fold" | "update" | "assoc" | "zip-with" => Some(3),
     _ => None,
   }
 }
@@ -572,6 +572,71 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
+    // Plain structs do not implement `Associable` generically (because a generic
+    // `Value = Dynamic` contract would allow unsound writes to typed fields),
+    // so direct `assoc` on plain structs is checked here against the declared
+    // field type. Custom structs with an explicit `Associable` impl use their
+    // own trait associated types.
+    ("assoc", receiver)
+      if (super::type_checking::is_direct_struct_receiver(receiver)
+        && !receiver.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Associable")))
+        || receiver.open_family_name() == Some("AnyStruct") =>
+    {
+      let key_arg = args.get(1)?;
+      let key_expected = match key_arg {
+        Calcit::Tag(_) => Arc::new(T::Tag),
+        Calcit::Str(_) => Arc::new(T::String),
+        _ => calcit::DYNAMIC_TYPE.clone(),
+      };
+      let field_name = match key_arg {
+        Calcit::Tag(tag) => Some(tag.ref_str()),
+        Calcit::Str(text) => Some(text.as_ref()),
+        Calcit::Symbol { sym, .. } => Some(sym.as_ref()),
+        _ => None,
+      };
+      if super::type_checking::is_direct_struct_receiver(receiver)
+        && let Some(field_name) = field_name
+        && let Some(field_type) = super::type_inference::resolve_struct_field_type(receiver, field_name)
+      {
+        if field_type.contains_type_var() {
+          return None;
+        }
+        return Some(CheckedCallContract {
+          expected_types: Some(vec![receiver_type.clone(), key_expected, field_type]),
+          return_type: receiver_type,
+          lowering: None,
+        });
+      }
+      Some(CheckedCallContract {
+        expected_types: Some(vec![receiver_type.clone(), key_expected, calcit::DYNAMIC_TYPE.clone()]),
+        return_type: receiver_type,
+        lowering: None,
+      })
+    }
+    // Empty `Map Never Never` has no key/value evidence yet; infer the new
+    // map's key and value types from the inserted entry instead of projecting
+    // `Associable::Key` / `Associable::Value` to `Never`.
+    ("assoc", T::Map(key_type, value_type)) if matches!(key_type.as_ref(), T::Never) || matches!(value_type.as_ref(), T::Never) => {
+      let actual_key = if matches!(key_type.as_ref(), T::Never) {
+        resolve_type_value(args.get(1)?, scope_types)
+          .map(resolve_bound_type_slot_chain)
+          .unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocKey"))))
+      } else {
+        key_type.clone()
+      };
+      let actual_val = if matches!(value_type.as_ref(), T::Never) {
+        resolve_type_value(args.get(2)?, scope_types)
+          .map(resolve_bound_type_slot_chain)
+          .unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocValue"))))
+      } else {
+        value_type.clone()
+      };
+      Some(CheckedCallContract {
+        expected_types: Some(vec![receiver_type, actual_key.clone(), actual_val.clone()]),
+        return_type: Arc::new(T::Map(actual_key, actual_val)),
+        lowering: None,
+      })
+    }
     // A known Struct field gives the updater its declared type, so the
     // callback is checked as `Field -> Field` like a Map value (#2647).
     // Plain structs do not implement `Updatable` generically (because a generic
@@ -824,6 +889,9 @@ pub(super) fn check_collection_update_call(
   let receiver_location = || receiver.get_location().or_else(|| call_info.call_location.clone());
 
   if op == "dissoc" {
+    if receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Dissociable")) {
+      return false;
+    }
     if !is_list && !is_map {
       let actual_str = diagnostic_type_string(receiver_type.as_ref());
       gen_check_warning_code_at(
@@ -876,9 +944,10 @@ pub(super) fn check_collection_update_call(
   }
 
   let is_struct = is_direct_struct_receiver(receiver_type.as_ref()) || receiver_type.open_family_name() == Some("AnyStruct");
+  let has_custom_assoc = receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Associable"));
   let is_enum = matches!(receiver_type.as_ref(), T::Enum(..)) || receiver_type.resolve_to_enum().is_some();
 
-  if !is_list && !is_map && !is_struct && !is_enum {
+  if !is_list && !is_map && !is_struct && !is_enum && !has_custom_assoc {
     let actual_str = diagnostic_type_string(receiver_type.as_ref());
     gen_check_warning_code_at(
       format!(
@@ -895,9 +964,10 @@ pub(super) fn check_collection_update_call(
     return true;
   }
 
-  // `assoc` on a Struct requires a Tag or String field key at runtime (`&struct:assoc`).
+  // `assoc` on a plain Struct (without explicit `Associable` impl) requires a Tag or String field key at runtime (`&struct:assoc`).
   if op == "assoc"
     && is_struct
+    && !has_custom_assoc
     && !has_unresolved_spread
     && let Some(key_arg) = args.get(1)
     && !matches!(key_arg, Calcit::Tag(_) | Calcit::Str(_) | Calcit::Symbol { .. })

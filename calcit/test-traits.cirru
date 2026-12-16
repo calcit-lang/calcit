@@ -154,9 +154,25 @@
         'ScoreBoard $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct ScoreBoard
             :entries $ Map Tag Number
-            :impls Lookup Updatable
+            :impls Lookup Updatable Associable Dissociable
           :examples $ []
           :schema $ quote StructDef
+        'ScoreBoardAssociable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl ScoreBoard Associable
+            :types (Key Tag) (Value Number)
+            .assoc $ fn (self k v)
+              hint-fn $ Fn ScoreBoard Tag Number $ -> ScoreBoard
+              ScoreBoard :entries $ &map:assoc (:entries self) k v
+          :examples $ []
+          :schema $ quote Impl
+        'ScoreBoardDissociable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl ScoreBoard Dissociable
+            :types $ Key Tag
+            .dissoc $ fn (self k)
+              hint-fn $ Fn ScoreBoard Tag $ -> ScoreBoard
+              ScoreBoard :entries $ &map:dissoc (:entries self) k
+          :examples $ []
+          :schema $ quote Impl
         'ScoreBoardLookup $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ScoreBoard Lookup
             :types (Key Tag) (Value Number)
@@ -215,6 +231,38 @@
               WrapBox :value $ f $ :value self
           :examples $ []
           :schema $ quote Impl
+        'assoc-core-associable-dissociable-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-associable-dissociable-suite ()
+            let
+                board $ ScoreBoard :entries $ {} (:alice 10) (:bob 20)
+                nums $ [] 4 8 15
+                scores $ {} (:x 1) (:y 2)
+                board2 $ assoc-via-facade board :carol 30
+                board3 $ dissoc-via-facade board2 :alice
+                nums2 $ assoc-via-facade nums 1 99
+                nums3 $ dissoc-via-facade nums2 0
+                scores2 $ assoc-via-facade scores :z 3
+                scores3 $ dissoc-via-facade scores2 :x
+                scores4 $ dissoc scores2 :x :y
+              assert= (Some 30) (lookup-via-get board2 :carol)
+              assert= None $ lookup-via-get board3 :alice
+              assert= (Some 20) (lookup-via-get board3 :bob)
+              assert= ([] 4 99 15) nums2
+              assert= ([] 99 15) nums3
+              assert= (Some 3) (lookup-via-get scores2 :z)
+              assert= None $ lookup-via-get scores3 :x
+              assert= (Some 2) (lookup-via-get scores3 :y)
+              assert=
+                {} $ :z 3
+                , scores4
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry
+            :name |core-associable-dissociable-custom-struct-and-builtins
+            :code $ quote $ assert= 1
+              test-traits.assoc/assoc-core-associable-dissociable-suite
+            :tags $ #{} :struct-origin-portable :unit
         'assoc-core-filter-search-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-filter-search-suite ()
             let
@@ -412,6 +460,16 @@
           :tests $ [] $ %{} 'TestEntry (:name |assoc-types-portable-native-js-wasm)
             :code $ quote $ assert= 1 (test-traits.assoc/assoc-portable-suite)
             :tags $ #{} :struct-origin-portable :unit
+        'assoc-via-facade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-via-facade (coll k v) (assoc coll k v)
+          :examples $ []
+          :schema $ quote $ Fn T T::Key T::Value (-> T) (:generics T)
+            :where $ T Associable
+        'dissoc-via-facade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn dissoc-via-facade (coll k) (dissoc coll k)
+          :examples $ []
+          :schema $ quote $ Fn T T::Key (-> T) (:generics T)
+            :where $ T Dissociable
         'fetch-key $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn fetch-key (store k) (.lookup store k)
           :examples $ []
