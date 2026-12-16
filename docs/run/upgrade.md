@@ -24,6 +24,19 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.65.0
+
+### 破坏性变更与迁移
+
+- **物理移除动态深路径门面 `get-in`、`assoc-in`、`update-in`、`dissoc-in`、`contains-in?` 与 `pairs-map`（含 `.get-in` / `.pairs-map` 方法形式）**：
+  - 上述在 `0.64.0` 标记弃用的标准库函数已从 `calcit.core` 中移除，同时删除编译器内部 `path_lowering.rs` 及 JS/WASM 对应运行时代码（`{,}` 宏改为直接展开至 `&{}`）。
+  - 继续调用上述函数会在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）；继续调用 `.get-in`（`Map`/`List`）或 `.pairs-map`（`List`）方法会报 `E_RETIRED_METHOD`。
+  - 原 `W_DEPRECATED_CORE_CALL` 警告与 `E_STRUCT_PATH_OPERATION` 诊断一并退役。
+  - **迁移方式**：
+    - 固定字段业务数据定义名义 `defstruct`，读取使用 `(:field value)`，更新使用 `.with` / `try-struct-assoc`，可选字段使用 `Option<T>`；
+    - 嵌套 `Map<K, V>` / `List<T>` 改用显式 `.get` / `.contains-key?` / `match` 链与带类型的递归更新函数（`.assoc` / `.dissoc`）；
+    - `pairs-map` 改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）或 `&list:to-map`。
+
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 
 升级时将 Calcit CLI 与 `@calcit/procs` 一起固定为 `0.64.1`（npm 正式渠道 `latest`）。本版本在用户代码中进一步收紧 `nil` 用法、移除裸 `::` / `?{}` / 动态 `%{}` 构造并将 `foldr-shortcut` 收口至具名 `ControlFlow<U>`（标准库待迁移 Dynamic 位置清零），落地 Trait 关联类型并完成 `Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable` 核心集合门面收敛，新增编译期受控内容内嵌（`include-text` / `include-bytes`）、纯宏边界与展开缓存、二进制内嵌离线版本化文档（`calcit docs`）以及 WASM Component 受控 WIT `resource` 句柄支持，同时补齐动态深路径门面 / `pairs-map` / `try` / 用户侧变长参数的弃用提示，并统一单次发射诊断、6 分类诊断体系与 `--check-only` 目标感知校验。

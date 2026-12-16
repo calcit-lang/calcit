@@ -12,7 +12,7 @@ node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --target tes
 node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --tag struct-origin-portable --backend native,js,wasm
 node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --tag impl-origin-portable --backend native,wasm
 node scripts/run-core-tests.mjs --snapshot calcit/test-types-inference.cirru --target test-types-inference.main/same-type-second --target test-types-inference.main/same-nominal-absence-fields --target test-types-inference.main/write-nominal-absence-fields --target test-types-inference.shadow --backend native,js,wasm
-node scripts/run-core-tests.mjs --snapshot calcit/test-types-inference.cirru --target test-types-inference.main/read-state-metadata --target test-types-inference.main/first-rest-value --backend native,js
+node scripts/run-core-tests.mjs --snapshot calcit/test-types-inference.cirru --target test-types-inference.main/first-rest-value --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-types.cirru --tag type-slot --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-types.cirru --tag compact-type-expr --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-types.cirru --tag tuple --backend native,js

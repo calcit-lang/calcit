@@ -27,6 +27,10 @@
         :code $ quote $ ns app.main (:require)
     'app.migration $ %{} 'FileEntry
       :defs $ {}
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String)
+          :examples $ []
+          :schema $ quote StructDef
         'TraversalBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct TraversalBox (:value Number)
           :examples $ []
@@ -62,7 +66,7 @@
             :tags $ #{} :absence-migration
         'enum-probe $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn enum-probe ()
-            nil? $ &enum:definition $ Option :some 1
+            nil? $ &enum:definition $ Some 1
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
@@ -210,8 +214,7 @@
               :code $ quote $ let
                   run! $ fn ()
                     hint-fn $ Fn (-> Unit) (:open :host)
-                    assert= true
-                      nil? $ &map:get (&{} :k nil) :k
+                    assert= true $ nil? $ &map:get (&{} :k nil) :k
                     , &unit
                 run!
               :tags $ #{} :absence-migration
@@ -222,14 +225,6 @@
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= false (app.migration/map-zero)
-            :tags $ #{} :absence-migration
-        'nested-lookup $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn nested-lookup ()
-            nil? $ &get-in (&{} :k nil) ([] :k)
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:open :host)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/nested-lookup)
             :tags $ #{} :absence-migration
         'parse-either $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parse-either ()
@@ -254,21 +249,6 @@
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/parse-number)
-            :tags $ #{} :absence-migration
-        'public-struct-boundary $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn public-struct-boundary (base)
-            try
-              do
-                get-in base $ [] :value
-                , |unexpected-success
-              fn (message)
-                hint-fn $ Fn String $ -> String
-                , message
-          :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
-          :tests $ [] $ %{} 'TestEntry (:name |public-struct-error)
-            :code $ quote $ assert= "|get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type"
-              app.migration/public-struct-boundary $ TraversalBox :value 3
             :tags $ #{} :absence-migration
         'set-destruct $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn set-destruct ()
@@ -325,10 +305,6 @@
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= true (app.migration/string-outside)
             :tags $ #{} :absence-migration
-        'Person $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct Person $ :name String
-          :examples $ []
-          :schema $ quote StructDef
         'struct-probe $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn struct-probe ()
             nil? $ &struct:definition $ Person :name |Ada
@@ -336,68 +312,6 @@
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
             :code $ quote $ assert= false (app.migration/struct-probe)
-            :tags $ #{} :absence-migration
-        'traversal-empty-scalar $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-empty-scalar ()
-            non-nil? $ &get-in false $ []
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-empty-scalar)
-            :tags $ #{} :absence-migration
-        'traversal-list-map $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-list-map ()
-            nil? $ &get-in
-              [] $ &{} :k nil
-              [] 0 :k
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:open :host)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-list-map)
-            :tags $ #{} :absence-migration
-        'traversal-map-list $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-map-list ()
-            non-nil? $ &get-in
-              &{} :k $ [] $ &{} :value false
-              [] :k 0 :value
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-map-list)
-            :tags $ #{} :absence-migration
-        'traversal-nil $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-nil ()
-            nil? $ &get-in nil $ [] :k :value
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:open :host)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-nil)
-            :tags $ #{} :absence-migration
-        'traversal-string $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-string ()
-            non-nil? $ &get-in "|😀" $ [] 0
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-string)
-            :tags $ #{} :absence-migration
-        'traversal-struct-empty $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-struct-empty ()
-            non-nil? $ &get-in (TraversalBox :value 3) ([])
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-struct-empty)
-            :tags $ #{} :absence-migration
-        'traversal-struct-terminal $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn traversal-struct-terminal ()
-            non-nil? $ &get-in
-              &{} :box $ TraversalBox :value 3
-              [] :box
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |legacy-value)
-            :code $ quote $ assert= true (app.migration/traversal-struct-terminal)
             :tags $ #{} :absence-migration
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.migration

@@ -1097,74 +1097,6 @@
               assert= 9 $ option-recursive-count 2 $ Some 99
               , &unit
             :tags $ #{} :option-call-arity :unit
-        'read-state-metadata $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn read-state-metadata (states)
-            get-in states $ [] :data
-          :examples $ []
-          :schema $ quote $ Fn (Map K V)
-            -> $ Result V PathError
-            :generics K V
-          :tests $ []
-            %{} 'TestEntry (:name |present-payloads-preserve-values)
-              :code $ quote $ do
-                assert= (Result :ok false)
-                  read-state-metadata $ {} $ :data false
-                assert= (Result :ok 0)
-                  read-state-metadata $ {} $ :data 0
-                assert= (Result :ok |)
-                  read-state-metadata $ {} $ :data |
-                assert=
-                  Result :ok $ [] :root |board 7
-                  read-state-metadata $ {} $ :data ([] :root |board 7)
-                , &unit
-              :tags $ #{} :generic-metadata-path :unit
-            %{} 'TestEntry (:name |unrelated-keys-are-absent)
-              :code $ quote $ do
-                assert=
-                  Result :err $ PathError :missing
-                  read-state-metadata $ {} $ 1 |value
-                assert=
-                  Result :err $ PathError :missing
-                  read-state-metadata $ {} $ |data |value
-                assert=
-                  Result :err $ PathError :missing
-                  read-state-metadata $ {}
-                , &unit
-              :tags $ #{} :generic-metadata-path :unit
-            %{} 'TestEntry (:name |nil-path-payload-stays-absent)
-              :code $ quote $ let
-                  run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
-                    assert=
-                      Result :err $ PathError :missing
-                      read-state-metadata $ {} $ :data nil
-                    , &unit
-                run!
-              :tags $ #{} :generic-metadata-path :unit
-            %{} 'TestEntry (:name |generic-payload-remains-precise)
-              :code $ quote $ let
-                  value $ read-state-metadata $ {} (:data 7)
-                assert-type value $ Result Number PathError
-                assert= (Result :ok 7) value
-              :tags $ #{} :generic-metadata-path :unit
-            %{} 'TestEntry (:name |concrete-mismatching-path-is-absent)
-              :code $ quote $ assert=
-                Result :err $ PathError :missing
-                get-in
-                  {} $ 1 |value
-                  [] :data
-              :tags $ #{} :generic-metadata-path :unit
-            %{} 'TestEntry (:name |path-inputs-evaluate-once)
-              :code $ quote $ let
-                  calls $ ref 0
-                  base $ fn () (swap! calls inc)
-                    {} $ :data 7
-                  key $ fn () (swap! calls inc) :data
-                assert= (Result :ok 7)
-                  get-in (base)
-                    [] $ key
-                assert= 2 @calls
-              :tags $ #{} :generic-metadata-path :unit
         'read-tag-number-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn read-tag-number-map (m) (count m)
           :examples $ []
@@ -1459,7 +1391,7 @@
               :code $ quote $ let
                   run! $ fn ()
                     hint-fn $ Fn (-> Unit) (:open :host)
-                    assert= nil (same-type-second nil nil)
+                    assert= nil $ same-type-second nil nil
                     , &unit
                 run!
               :tags $ #{} :generic :unit
@@ -1916,27 +1848,6 @@
               &inspect-type string-hit
               &inspect-type map-hit
               &inspect-type map-miss
-            let
-                nested-hit $ get-in
-                  [] $ {} $ :a 1
-                  [] 0 :a
-                nested-miss $ get-in
-                  {} $ :p $ {} (:name |n)
-                  [] :p :age
-                nil-nested $ get-in ({}) $ [] :a
-              assert= (Result :ok 1) nested-hit
-              assert=
-                Result :err $ PathError :missing
-                , nested-miss
-              assert=
-                Result :err $ PathError :missing
-                , nil-nested
-              assert-type nested-hit $ Result Number PathError
-              assert-type nested-miss $ Result Dynamic PathError
-              assert-type nil-nested $ Result Dynamic PathError
-              &inspect-type nested-hit
-              &inspect-type nested-miss
-              &inspect-type nil-nested
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-list-inference $ %{} 'CodeEntry (:doc |)
@@ -2062,12 +1973,12 @@
                           include acc $ + i $ count doubled
                     via-option $ loop
                         i 0
-                        found $ Option :none
+                        found None
                       if (>= i 3) found $ let
                           next $ match found
                             (:some v)
-                              Option :some $ + v i
-                            (:none) (Option :some i)
+                              Some $ + v i
+                            (:none) (Some i)
                         recur (+ i 1) next
                   assert-type via-conj $ List Number
                   assert-type via-concat $ List Number
@@ -2080,7 +1991,7 @@
                     {} (0 |0) (1 |2) (2 |4)
                     , via-merge
                   assert= (#{} 0 2 4) via-include
-                  assert= (Option :some 3) via-option
+                  assert= (Some 3) via-option
               :tags $ #{} :types :unit
         'test-map-inference $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-map-inference ()
@@ -2233,18 +2144,6 @@
                 assert=
                   {} $ :number value
                   , changed-map
-              :tags $ #{} :unit
-            %{} 'TestEntry (:name |nested-collection-value)
-              :code $ quote $ let
-                  value $ Some 3
-                  mapping $ {} $ :number (Some 1)
-                  changed $ assoc-in
-                    {} $ :branch mapping
-                    [] :branch :number
-                    , value
-                assert=
-                  {} $ :branch $ {} (:number value)
-                  , changed
               :tags $ #{} :unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-types-inference.main

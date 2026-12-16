@@ -139,8 +139,7 @@
           :schema $ quote $ Fn (-> Bool) (:features :io :js-ffi :state)
         'query-search-node-kinds $ %{} 'CodeEntry
           :doc "|Fixture for machine-readable leaf and call search results"
-          :code $ quote $ def query-search-node-kinds
-            [] Option $ Option :none
+          :code $ quote $ def query-search-node-kinds ([] Option None)
           :examples $ []
           :schema $ quote $ List Dynamic
         'reload! $ %{} 'CodeEntry (:doc |)
@@ -279,15 +278,6 @@
             assert= &unit $ if-not (> 2 1) 2
             assert-detect identity $ /= 1 2
             assert-detect identity $ not= 1 2
-            assert= true $ .ok? $ get-in ({,} :a 1) ([] :a)
-            assert= false $ .ok? $ get-in ({,} :a 1) ([] :b)
-            assert= true $ .ok? $ get-in
-              {,} :a $ [] 1
-              [] :a 0
-            assert= false $ .ok? $ get-in
-              {,} :a $ [] 1
-              [] :a 1
-            assert= false $ .ok? $ get-in ([] 1 2 3) ([] :a)
             assert= 1 $ .unwrap $ Some 1
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
@@ -370,8 +360,6 @@
               assert=
                 Some $ [] 1 false true
                 get parsed :items
-              assert= (Result :ok false)
-                get-in parsed $ [] :meta :flag
             assert=
               .unwrap $ &try-parse-json Result $ json-stringify
                 {} (:status |ok)

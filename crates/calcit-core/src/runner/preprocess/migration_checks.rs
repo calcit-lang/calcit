@@ -97,31 +97,6 @@ const STATIC_LEGACY_CORE_ADVISORIES: &[(&str, &str, &str)] = &[
     "[Error] `%{} _` constructs an anonymous struct prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (`Struct :field value`)",
   ),
   (
-    "assoc-in",
-    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-    "[Warn] `assoc-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
-  ),
-  (
-    "update-in",
-    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-    "[Warn] `update-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
-  ),
-  (
-    "get-in",
-    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-    "[Warn] `get-in` is deprecated; prefer nominal `defstruct` field access (`(:field value)` / `value.:field`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`",
-  ),
-  (
-    "dissoc-in",
-    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-    "[Warn] `dissoc-in` is deprecated; prefer nominal `defstruct` with `Option<T>` fields or a typed recursive updater using `.dissoc` / `.assoc` on `Map<K, V>`",
-  ),
-  (
-    "pairs-map",
-    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-    "[Warn] `pairs-map` is deprecated; prefer typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`)",
-  ),
-  (
     "apply",
     crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING,
     "[Warn] dynamic `apply` is deprecated; pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission",

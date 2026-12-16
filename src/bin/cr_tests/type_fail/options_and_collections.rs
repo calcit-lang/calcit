@@ -102,7 +102,7 @@ fn direct_option_helper_calls_warn_but_core_macro_expansions_do_not() {
 fn option_migration_source_calls_fail_during_preprocessing() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "do\n  = |dev $ get-env |mode\n  let\n      x $ get-env |mode\n    non-nil? x\n  update-in ({} (:a ({}))) ([] :a) $ fn (x) do (assoc x :b 1)\n  let\n      op $ :: :session/connect\n      tag-name $ nth op 0\n    starts-with? tag-name :session/",
+      "do\n  = |dev $ get-env |mode\n  let\n      x $ get-env |mode\n    non-nil? x\n  assoc (get ({} (:a ({}))) :a) :b 1\n  let\n      op $ :: :session/connect\n      tag-name $ nth op 0\n    starts-with? tag-name :session/",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
 
@@ -551,40 +551,34 @@ fn removed_tag_match_reports_the_published_migration_path() {
 }
 
 #[test]
-fn collection_path_operations_do_not_traverse_struct_fields() {
+fn retired_collection_path_operations_report_removal_errors() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "defstruct Person (:name String)\ndefn main! ()\n  let\n      person $ %{} Person (:name |Ada)\n      people $ {} (:current person)\n    do\n      get-in person ([] :name)\n      get-in people ([] :current :name)\n      contains-in? person ([] :name)\n      assoc-in person ([] :name) |Grace\n      update-in person ([] :name) $ fn (current) (, current)\n      dissoc-in person ([] :name)",
+      "defstruct Person (:name String)\ndefn main! ()\n  let\n      person $ Person :name |Ada\n      people $ {} (:current person)\n    do\n      get-in person ([] :name)\n      get-in people ([] :current :name)\n      contains-in? person ([] :name)\n      assoc-in person ([] :name) |Grace\n      update-in person ([] :name) $ fn (current) (, current)\n      dissoc-in person ([] :name)",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
 
     runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("Struct path misuse should preprocess far enough to report every operation");
+      .expect("retired path operations should preprocess far enough to report every removal diagnostic");
 
     let warnings = warnings.borrow();
-    let path_warnings = warnings
+    let removed_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_STRUCT_PATH_OPERATION"))
+      .filter(|warning| warning.code() == Some("E_REMOVED_CORE_FUNCTION"))
       .collect::<Vec<_>>();
     assert_eq!(
-      path_warnings.len(),
+      removed_warnings.len(),
       6,
-      "every collection path operation that reaches a Struct should be rejected, got: {warnings:?}"
+      "every retired collection path operation should be rejected with E_REMOVED_CORE_FUNCTION, got: {warnings:?}"
     );
     for operation in ["get-in", "contains-in?", "assoc-in", "update-in", "dissoc-in"] {
       assert!(
-        path_warnings
+        removed_warnings
           .iter()
-          .any(|warning| warning.message().contains(&format!("`{operation}`"))),
-        "missing Struct path diagnostic for `{operation}`, got: {warnings:?}"
+          .any(|warning| warning.message().contains(&format!("`{operation}`")) && warning.message().contains("0.65.0")),
+        "missing 0.65.0 removal diagnostic for `{operation}`, got: {warnings:?}"
       );
     }
-    assert!(
-      path_warnings
-        .iter()
-        .all(|warning| warning.message().contains("use `(:field value)` for reads or `assoc`/`update`")),
-      "Struct path diagnostics should point AI edits back to typed field operations, got: {warnings:?}"
-    );
   });
 }
 

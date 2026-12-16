@@ -224,7 +224,7 @@
                 try-decode-map-as
                   :value $ retain-open $ Some |text
                   , 'String
-              assert= true $ nil? $ :value $ retain-open None
+              assert= true $ nil? $ :value (retain-open None)
             :tags $ #{} :open-match-payload
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.binding-proof
@@ -300,7 +300,7 @@
       :defs $ {}
         'Controller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Controller (:generics Op)
-            :dispatch $ Fn Op (-> Unit)
+            :dispatch $ Fn Op $ -> Unit
           :examples $ []
           :schema $ quote StructDef
         'RepeatedPayload $ %{} 'CodeEntry (:doc |)
@@ -352,24 +352,6 @@
               assert= 2 $ :n $ choose true
               assert= 3 $ :n $ choose false
             :tags $ #{} :nominal-callback-origin
-        'closed-heterogeneous-pairs $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn closed-heterogeneous-pairs ()
-            number-map-count $ pairs-map $ [] ([] :a 1)
-          :examples $ []
-          :schema $ quote $ Fn (-> Number)
-        'closed-homogeneous-pairs $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn closed-homogeneous-pairs ()
-            number-map-count $ pairs-map $ [] ([] 1 2) ([] 3 4)
-          :examples $ []
-          :schema $ quote $ Fn (-> Number)
-          :tests $ [] $ %{} 'TestEntry (:name |feeds-concrete-map-consumer)
-            :code $ quote $ assert= 2 (closed-homogeneous-pairs)
-            :tags $ #{} :pairs-map-proof
-        'closed-wrong-member-pairs $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn closed-wrong-member-pairs ()
-            number-map-count $ pairs-map $ [] ([] |key |value)
-          :examples $ []
-          :schema $ quote $ Fn (-> Number)
         'direct-controller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn direct-controller ()
             let
@@ -380,8 +362,7 @@
                   , &unit
                 controller $ Controller :dispatch dispatch!
               assert-type controller $ :: Controller Number
-              (:dispatch controller)
-                , 7
+              (:dispatch controller) 7
               deref received
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
@@ -391,11 +372,10 @@
               :tags $ #{} :ref-callback-inference
             %{} 'TestEntry (:name |empty-nominal-callback-input)
               :code $ quote $ let
-                  controller $ Controller :dispatch
-                    fn (items)
-                      hint-fn $ Fn (List left/Item) (-> Unit)
-                      assert= 0 $ count items
-                      , &unit
+                  controller $ Controller :dispatch $ fn (items)
+                    hint-fn $ Fn (List left/Item) (-> Unit)
+                    assert= 0 $ count items
+                    , &unit
                 assert= &unit $
                   :dispatch controller
                   []
@@ -501,8 +481,7 @@
             let
                 controller $ Controller :dispatch dispatch!
               assert-type controller $ :: Controller 'T
-              (:dispatch controller)
-                , op
+              (:dispatch controller) op
           :examples $ []
           :schema $ quote $ Fn
             Fn T $ -> Unit
@@ -518,18 +497,6 @@
                 , |after
               assert= |after $ deref received
             :tags $ #{} :ref-callback-inference
-        'generic-pairs-map $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn generic-pairs-map (xs) (pairs-map xs)
-          :examples $ []
-          :schema $ quote $ Fn
-            List $ List T
-            -> $ Map T T
-            :generics T
-          :tests $ [] $ %{} 'TestEntry (:name |preserves-caller-member-variable)
-            :code $ quote $ assert=
-              {} (1 2) (3 4)
-              generic-pairs-map $ [] ([] 1 2) ([] 3 4)
-            :tags $ #{} :pairs-map-proof
         'mixed-origin $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mixed-origin ()
             .fold (Some true)
@@ -656,8 +623,7 @@
                   hint-fn $ Fn Number $ -> Unit
                   , &unit
                 controller $ Controller :dispatch dispatch!
-              (:dispatch controller)
-                , |wrong
+              (:dispatch controller) |wrong
               , &unit
           :examples $ []
         'wrong-controller-write $ %{} 'CodeEntry (:doc |)

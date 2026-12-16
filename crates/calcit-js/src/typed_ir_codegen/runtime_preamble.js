@@ -386,7 +386,6 @@ function $callMethod(receiver, method, ...args) {
       case "empty?": return receiver.size === 0;
       case "empty": return new Map();
       case "get": return $mapGet(receiver, args[0]);
-      case "get-in": return $getIn(receiver, args[0]);
       case "contains?":
       case "contains-key?": return $mapHas(receiver, args[0]);
       case "includes?":
@@ -2354,113 +2353,6 @@ function $nativeGetIn(coll, path) {
     }
   }
   return $some(cur);
-}
-function $getIn(coll, path) {
-  if (!Array.isArray(path)) throw new Error(`expects path in a list, got: ${$toStr(path)}`);
-  const missingErr = () => $err(Object.freeze({ __enum: "calcit.core/PathError", tag: "missing", fields: [] }));
-  if (coll === null || coll === undefined) return missingErr();
-  let cur = coll;
-  for (const k of path) {
-    if (cur === null || cur === undefined) return missingErr();
-    if ($isStruct(cur)) {
-      throw new Error("get-in does not traverse Struct fields; use (:field value) so the checker can enforce the declared type");
-    }
-    if (cur instanceof Map || Array.isArray(cur) || typeof cur === "string" || $isEnum(cur)) {
-      const opt = $getPhysical(cur, k);
-      if (opt.tag === "none") return missingErr();
-      cur = opt.fields[0];
-    } else {
-      const ty = $typeOf(cur);
-      const tyText = typeof ty === "symbol" ? (Symbol.keyFor(ty) ?? String(ty)) : $toStr(ty);
-      return $err(Object.freeze({
-        __enum: "calcit.core/PathError",
-        tag: "shape",
-        fields: [`get-in expected a map or indexed collection, got: ${tyText}`],
-      }));
-    }
-  }
-  return $ok(cur);
-}
-function $containsIn(coll, path) {
-  if (path.length === 0) return true;
-  let cur = coll;
-  for (let i = 0; i < path.length; i++) {
-    const k = path[i];
-    if (cur instanceof Map) {
-      const hit = $mapFindKey(cur, k);
-      if (!hit.found) return false;
-      cur = cur.get(hit.key);
-    } else if (Array.isArray(cur)) {
-      if (!Number.isInteger(k) || k < 0 || k >= cur.length) return false;
-      cur = cur[k];
-    } else if ($isStruct(cur)) {
-      const name = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
-      if (!Object.prototype.hasOwnProperty.call(cur, name) || name === "__struct") return false;
-      cur = cur[name];
-    } else if ($isEnum(cur)) {
-      if (!Number.isInteger(k) || k < 0 || k > cur.fields.length) return false;
-      cur = k === 0 ? (cur.tagVal !== undefined ? cur.tagVal : Symbol.for(":" + cur.tag)) : cur.fields[k - 1];
-    } else {
-      return false;
-    }
-  }
-  return true;
-}
-function $assocInInner(coll, path, val) {
-  if (path.length === 0) return val;
-  const [head, ...rest] = path;
-  if (rest.length === 0) {
-    const base = coll === null || coll === undefined ? new Map() : coll;
-    return $assoc(base, head, val);
-  }
-  const base = coll === null || coll === undefined ? new Map() : coll;
-  let child = new Map();
-  if (base instanceof Map) {
-    const hit = $mapFindKey(base, head);
-    if (hit.found) child = base.get(hit.key);
-  } else if (Array.isArray(base)) {
-    child = base[head];
-  } else if ($isStruct(base)) {
-    const name = typeof head === "symbol" ? (Symbol.keyFor(head) ?? "").replace(/^:/, "") : String(head);
-    child = base[name];
-  }
-  return $assoc(base, head, $assocInInner(child, rest, val));
-}
-function $assocIn(coll, path, val) {
-  if (path.length === 0) return val;
-  if (coll === null || coll === undefined) {
-    throw new Error("assoc-in does not work on nil; pass {} as the root map");
-  }
-  return $assocInInner(coll, path, val);
-}
-function $dissocIn(coll, path) {
-  if (!Array.isArray(path)) throw new Error(`dissoc-in expected a list path, got ${$toStr(path)}`);
-  if (path.length === 0 || coll === null || coll === undefined) return coll;
-  if ($isStruct(coll)) {
-    throw new Error("dissoc-in cannot remove declared Struct fields; use an optional field or convert the Struct to a map before removing keys");
-  }
-  const [head, ...rest] = path;
-  if (rest.length === 0) return $dissoc(coll, head);
-  const childOpt = $getPhysical(coll, head);
-  if (childOpt.tag === "none") return coll;
-  const child = childOpt.fields[0];
-  if (child === null || child === undefined) return coll;
-  return $assoc(coll, head, $dissocIn(child, rest));
-}
-function $updateIn(coll, path, f) {
-  if (path.length === 0) return f($some(coll));
-  if ($isStruct(coll)) {
-    throw new Error("update-in does not traverse Struct fields; use update with a direct field key");
-  }
-  if (coll === null || coll === undefined) {
-    throw new Error("update-in does not work on nil; pass {} as the root map");
-  }
-  const [head, ...rest] = path;
-  const current = $getPhysical(coll, head);
-  const updated = rest.length === 0
-    ? f(current)
-    : $updateIn(current.tag === "some" ? current.fields[0] : new Map(), rest, f);
-  return $assoc(coll, head, updated);
 }
 function $foldWhile(xs, init, f) {
   let acc = init;

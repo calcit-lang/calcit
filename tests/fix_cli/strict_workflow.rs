@@ -312,7 +312,7 @@ fn strict_workflow_preserves_generic_metadata_path_contracts() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ defn read-state-metadata (states) $ get-in states $ [] :data",
+      "quote $ defn read-state-metadata (states) $ get states :data",
     ],
     vec![
       "edit",
@@ -321,7 +321,7 @@ fn strict_workflow_preserves_generic_metadata_path_contracts() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ Fn (Map K V) (-> $ Result V PathError) (:generics K V)",
+      "quote $ Fn (Map K V) (-> $ Option V) (:generics K V)",
     ],
     vec![
       "edit",
@@ -336,56 +336,6 @@ fn strict_workflow_preserves_generic_metadata_path_contracts() {
   ] {
     assert_success(&run_calcit(&snapshot, &args), "install generic metadata proof fixture");
   }
-  let before = fs::read(&snapshot).unwrap();
-  for args in [
-    vec![
-      "--rule",
-      "callable-contract-proof-v1",
-      "--ns",
-      "app.main",
-      "--def",
-      "read-state-metadata",
-      "--format",
-      "json",
-    ],
-    vec!["--workflow", "strict", "--verify", "--format", "json"],
-  ] {
-    let output = run_fix(&snapshot, &args);
-    assert_success(&output, "generic metadata read retains its independent path contract");
-    let report = parse_stdout(&output);
-    assert_eq!(report["diagnostics"], serde_json::json!([]));
-    if args[0] == "--workflow" {
-      assert_eq!(report["data"]["workflow"]["status"], "passed");
-      let results = report["data"]["workflow"]["verification"]["results"].as_array().unwrap();
-      assert!(!results.is_empty());
-      for result in results {
-        assert_eq!(result["status"], "passed");
-        assert_eq!(result["report"]["data"]["status"], "passed");
-        assert_eq!(result["report"]["diagnostics"], serde_json::json!([]));
-      }
-    }
-    assert_eq!(
-      fs::read(&snapshot).unwrap(),
-      before,
-      "proof and verification leave source unchanged"
-    );
-  }
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "app.main/read-state-metadata",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn read-state-metadata (states) $ get states :data",
-      ],
-    ),
-    "replace the path query with a direct, key-constrained lookup",
-  );
   let direct = run_fix(
     &snapshot,
     &[

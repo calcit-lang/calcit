@@ -2557,10 +2557,6 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      CoreCallIntrinsic::ContainsIn => {
-        self.expect_arity("contains-in?", args, 2)?;
-        self.emit_contains_in(&args[0], &args[1])
-      }
       CoreCallIntrinsic::Contains => {
         self.expect_arity("contains?", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
@@ -2758,10 +2754,6 @@ impl<'a> FnCodegen<'a> {
             format!("unsupported `reverse` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
-      }
-      CoreCallIntrinsic::PairsMap => {
-        self.expect_arity("pairs-map", args, 1)?;
-        self.emit_pairs_map(expr_ty, &args[0])
       }
       CoreCallIntrinsic::Slice => {
         if args.len() < 2 || args.len() > 3 {

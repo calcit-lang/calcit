@@ -249,11 +249,6 @@
               assert= ([] 10)
                 dissoc ([] 10 20) 1
               assert= true $ includes? m 2
-              assert=
-                {} (:x 1) (:y 2)
-                pairs-map $ []
-                  assert-type ([] :x 1) (Tuple Tag Number)
-                  assert-type ([] :y 2) (Tuple Tag Number)
         'process-string $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn process-string (s) (str s |!!!)
           :examples $ []

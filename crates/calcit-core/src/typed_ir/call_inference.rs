@@ -272,128 +272,6 @@ fn shortcut_reducer_payload_compatible(reducer: &TypedExpr, acc_ty: &Arc<CalcitT
   }
 }
 
-fn infer_dissoc_in_step_type(coll_ty: &Arc<CalcitTypeAnnotation>, steps: Option<usize>) -> Option<Arc<CalcitTypeAnnotation>> {
-  infer_dissoc_in_step_type_inner(coll_ty, steps, false)
-}
-
-fn infer_dissoc_in_step_type_inner(
-  coll_ty: &Arc<CalcitTypeAnnotation>,
-  steps: Option<usize>,
-  is_nested: bool,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  fn has_nested_tuple(ty: &Arc<CalcitTypeAnnotation>, active_refs: &mut HashSet<Arc<str>>, depth: usize) -> bool {
-    if depth > 32 {
-      return true;
-    }
-    if let CalcitTypeAnnotation::TypeRef(name, args) = ty.as_ref()
-      && args.is_empty()
-      && !active_refs.insert(name.clone())
-    {
-      return false;
-    }
-    let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
-    if let Some(enum_def) = resolve_enum_def_from_type(&expanded) {
-      let bindings = extract_enum_generic_bindings(&expanded, Some(&enum_def));
-      return enum_def.generics().len() != bindings.len()
-        || enum_def.variants().iter().any(|variant| {
-          variant.payload_types.iter().any(|payload| {
-            let templ = if let Some((declaring_ns, _)) = enum_def.definition_ref().and_then(|r| r.rsplit_once('/')) {
-              qualify_schema_type_refs_in_ns(payload, declaring_ns)
-            } else {
-              payload.clone()
-            };
-            has_nested_tuple(&templ.substitute_type_vars(&bindings), active_refs, depth + 1)
-          })
-        });
-    }
-    match expanded.as_ref() {
-      CalcitTypeAnnotation::Tuple(_) => true,
-      CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
-      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
-      _ => expanded
-        .resolve_to_union()
-        .is_some_and(|u| u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))),
-    }
-  }
-
-  let is_raising_leaf = |t: &CalcitTypeAnnotation| {
-    matches!(
-      t,
-      CalcitTypeAnnotation::Nil
-        | CalcitTypeAnnotation::Unit
-        | CalcitTypeAnnotation::Bool
-        | CalcitTypeAnnotation::Number
-        | CalcitTypeAnnotation::Numeric(_)
-        | CalcitTypeAnnotation::String
-        | CalcitTypeAnnotation::Symbol
-        | CalcitTypeAnnotation::Tag
-        | CalcitTypeAnnotation::Buffer
-        | CalcitTypeAnnotation::CirruQuote
-        | CalcitTypeAnnotation::Fn(_)
-        | CalcitTypeAnnotation::Struct(..)
-    ) || t.resolve_to_struct().is_some()
-  };
-
-  let expanded = CalcitTypeAnnotation::expand_schema_alias(coll_ty);
-  match steps {
-    Some(0) => Some(coll_ty.clone()),
-    Some(1) => match expanded.as_ref() {
-      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::TypeVar(_) => Some(coll_ty.clone()),
-      CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots)
-        .cloned()
-        .map(|elem| Arc::new(CalcitTypeAnnotation::List(elem))),
-      other if is_nested && is_raising_leaf(other) => Some(coll_ty.clone()),
-      _ => None,
-    },
-    Some(n) => match expanded.as_ref() {
-      CalcitTypeAnnotation::Map(k, v) => {
-        let next_v = infer_dissoc_in_step_type_inner(v, Some(n - 1), true)?;
-        if next_v == *v {
-          Some(coll_ty.clone())
-        } else {
-          Some(Arc::new(CalcitTypeAnnotation::Map(k.clone(), next_v)))
-        }
-      }
-      CalcitTypeAnnotation::List(elem) => {
-        let next_elem = infer_dissoc_in_step_type_inner(elem, Some(n - 1), true)?;
-        if next_elem == *elem {
-          Some(coll_ty.clone())
-        } else {
-          Some(Arc::new(CalcitTypeAnnotation::List(next_elem)))
-        }
-      }
-      CalcitTypeAnnotation::Tuple(slots) => {
-        let item = CalcitTypeAnnotation::homogeneous_tuple_item(slots)?;
-        let next_item = infer_dissoc_in_step_type_inner(item, Some(n - 1), true)?;
-        if next_item == *item {
-          Some(coll_ty.clone())
-        } else {
-          Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![next_item; slots.len()]))))
-        }
-      }
-      other if is_nested && is_raising_leaf(other) => Some(coll_ty.clone()),
-      _ => None,
-    },
-    None => match expanded.as_ref() {
-      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) if !has_nested_tuple(coll_ty, &mut HashSet::new(), 0) => {
-        Some(coll_ty.clone())
-      }
-      _ => None,
-    },
-  }
-}
-
-fn infer_dissoc_in_return_type(coll_ty: &Arc<CalcitTypeAnnotation>, path: &TypedExpr) -> Option<Arc<CalcitTypeAnnotation>> {
-  let steps = match &path.kind {
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => Some(elements.len()),
-    _ => match CalcitTypeAnnotation::expand_schema_alias(&path.ty).as_ref() {
-      CalcitTypeAnnotation::Tuple(slots) => Some(slots.len()),
-      _ => None,
-    },
-  };
-  infer_dissoc_in_step_type(coll_ty, steps)
-}
-
 fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<Arc<CalcitTypeAnnotation>> {
   match (def, args) {
     ("concat", []) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
@@ -473,11 +351,10 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
         _ => None,
       }
     }
-    ("dissoc-in", [coll, path]) => infer_dissoc_in_return_type(&coll.ty, path),
     (
       "reverse" | "merge" | "include" | "exclude" | "union" | "difference" | "intersection" | "intersperse" | "interpose" | "take"
-      | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "assoc-in" | "update-in" | "select-keys"
-      | "unselect-keys" | "conj" | "&list:sort-by" | "&map:filter-kv" | "&list:filter-pair" | "interleave",
+      | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "select-keys" | "unselect-keys" | "conj"
+      | "&list:sort-by" | "&map:filter-kv" | "&list:filter-pair" | "interleave",
       [coll, ..],
     ) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&coll.ty);
@@ -556,7 +433,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
         None
       }
     }
-    ("pairs-map" | "&list:to-map", [xs]) => match CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref() {
+    ("&list:to-map", [xs]) => match CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref() {
       CalcitTypeAnnotation::List(inner) => match CalcitTypeAnnotation::expand_schema_alias(inner).as_ref() {
         CalcitTypeAnnotation::Never => Some(Arc::new(CalcitTypeAnnotation::Map(
           Arc::new(CalcitTypeAnnotation::Never),

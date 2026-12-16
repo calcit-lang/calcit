@@ -236,7 +236,7 @@ fn schema_synthesis_audits_callbacks_with_the_strict_contextual_types() {
     ),
     (
       "pairs",
-      "quote $ defn pairs (xs) $ -> xs (map-indexed $ fn (idx x) ([] idx x)) (pairs-map)",
+      "quote $ defn pairs (xs) $ -> xs (map-indexed $ fn (idx x) ([] idx x)) (&list:to-map)",
       Some("quote $ Fn (List Dynamic) (-> Dynamic)"),
     ),
     (

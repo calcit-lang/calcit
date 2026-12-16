@@ -948,12 +948,9 @@ fn emits_single_eval_helpers_and_anonymous_tuple_and_try_parse_float() {
 }
 
 #[test]
-fn runtime_helpers_preserve_get_in_proto_safety_and_generate_id_bounds() {
+fn runtime_helpers_preserve_native_get_in_proto_safety_and_generate_id_bounds() {
   let driver = r#"
       const m = new Map([[Symbol.for(":a"), new Map([[Symbol.for(":b"), 42]])]]);
-      const gOk = $getIn(m, [Symbol.for(":a"), Symbol.for(":b")]);
-      const gMiss = $getIn(m, [Symbol.for(":a"), Symbol.for(":nope")]);
-      const gShape = $getIn(new Map([[Symbol.for(":a"), 7]]), [Symbol.for(":a"), Symbol.for(":b")]);
       const nOk = $nativeGetIn(m, [Symbol.for(":a"), Symbol.for(":b")]);
       const nMiss = $nativeGetIn(m, [Symbol.for(":a"), Symbol.for(":nope")]);
       const protoMap = new Map([["__proto__", new Map([["injected", 1]])]]);
@@ -966,9 +963,6 @@ fn runtime_helpers_preserve_get_in_proto_safety_and_generate_id_bounds() {
       let ffiEncErr = "";
       try { $encodeWithNode(123, 0, [{ k: "ffi_resource" }]); } catch (err) { ffiEncErr = String(err); }
       console.log(JSON.stringify({
-        gOk: gOk.__enum === "calcit.core/Result" && gOk.tag === "ok" && gOk.fields[0] === 42,
-        gMiss: gMiss.tag === "err" && gMiss.fields[0].__enum === "calcit.core/PathError" && gMiss.fields[0].tag === "missing",
-        gShape: gShape.tag === "err" && gShape.fields[0].__enum === "calcit.core/PathError" && gShape.fields[0].tag === "shape",
         nOk: nOk.__enum === "calcit.core/Option" && nOk.tag === "some" && nOk.fields[0] === 42,
         nMiss: nMiss.__enum === "calcit.core/Option" && nMiss.tag === "none",
         jsonProtoSafe: Object.prototype.hasOwnProperty.call(plainJson, "__proto__") && plainJson.injected === undefined,
@@ -981,7 +975,7 @@ fn runtime_helpers_preserve_get_in_proto_safety_and_generate_id_bounds() {
   if let Some(stdout) = run_in_node(RUNTIME_PREAMBLE, driver) {
     assert_eq!(
       stdout,
-      r#"{"gOk":true,"gMiss":true,"gShape":true,"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true,"ffiEncOk":true}"#
+      r#"{"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true,"ffiEncOk":true}"#
     );
   }
 }

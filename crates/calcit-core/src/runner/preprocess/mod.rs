@@ -19,7 +19,6 @@ mod method_resolution;
 mod migration_checks;
 mod native_macros;
 mod nominal_checks;
-mod path_lowering;
 mod post_lowering;
 mod proof_provenance;
 mod recur_tail;
@@ -42,7 +41,7 @@ mod value_type_aliases;
 #[allow(unused_imports)]
 use self::{
   call_lowering::*, control_flow::*, defn_lowering::*, method_resolution::*, migration_checks::*, native_macros::*, nominal_checks::*,
-  path_lowering::*, schema_validation::*, special_forms::*,
+  schema_validation::*, special_forms::*,
 };
 
 pub use self::control_flow::preprocess_each_items;
@@ -106,7 +105,7 @@ use crate::{
 
 use crate::calcit::type_annotation::{TypeBoundaryReason, TypeProof};
 use checked_call_contract::{
-  CheckedCallLowering, checked_call_contract_arity, instantiate_fn_case_expected_types, reject_strict_malformed_pairs_map_input,
+  CheckedCallLowering, checked_call_contract_arity, instantiate_fn_case_expected_types,
   reject_strict_unsupported_fold_collection_receiver, resolve_bound_type_slot_chain, resolve_checked_call_contract, select_fn_case,
 };
 use type_checking::{
@@ -115,10 +114,9 @@ use type_checking::{
 };
 pub use type_inference::expression_definitely_diverges;
 use type_inference::{
-  extract_literal_list_items, find_struct_lookup_in_literal_path, fully_typed_literal_assoc_path, fully_typed_literal_lookup_path,
-  infer_struct_field_type, infer_struct_value_annotation, infer_type_from_expr, is_pending_async_value, resolve_enum_payload_type,
-  resolve_enum_value, resolve_program_value_for_preprocess, resolve_struct_field_type_by_index, resolve_struct_value,
-  resolve_type_value,
+  extract_literal_list_items, infer_struct_field_type, infer_struct_value_annotation, infer_type_from_expr, is_pending_async_value,
+  resolve_enum_payload_type, resolve_enum_value, resolve_program_value_for_preprocess, resolve_struct_field_type_by_index,
+  resolve_struct_value, resolve_type_value,
 };
 pub use type_inference::{
   fixed_call_arguments_are_proven, infer_compiled_definition_implementation_type, infer_static_definition_type,
@@ -2206,6 +2204,30 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "use explicit pure updater functions, dispatch/update callbacks, and deterministic state projection instead of ref watchers",
     )),
     "defrecord" => Some(("0.63.0", "use `defstruct` instead")),
+    "get-in" => Some((
+      "0.65.0",
+      "use nominal `defstruct` field access (`(:field value)`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`",
+    )),
+    "assoc-in" => Some((
+      "0.65.0",
+      "use nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
+    )),
+    "update-in" => Some((
+      "0.65.0",
+      "use nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
+    )),
+    "dissoc-in" => Some((
+      "0.65.0",
+      "use nominal `defstruct` with `Option<T>` fields or a typed recursive updater using `.dissoc` / `.assoc` on `Map<K, V>`",
+    )),
+    "contains-in?" => Some((
+      "0.65.0",
+      "use nominal `defstruct` field access or explicit `.get` / `.contains-key?` / `match` chains on `Map<K, V>` / `List<T>`",
+    )),
+    "pairs-map" => Some((
+      "0.65.0",
+      "use typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`) or `&list:to-map`",
+    )),
     _ => None,
   }
 }

@@ -1423,168 +1423,6 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
 }
 
 #[test]
-fn expands_only_fully_typed_literal_path_calls() {
-  let _guard = lock_preprocess_test_state();
-  let number = Arc::new(CalcitTypeAnnotation::Number);
-  let nested_map = Arc::new(CalcitTypeAnnotation::Map(
-    Arc::new(CalcitTypeAnnotation::Tag),
-    Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), number)),
-  ));
-  let typed_base = Calcit::Local(CalcitLocal {
-    idx: CalcitLocal::track_sym(&Arc::from("typed-path-base")),
-    sym: Arc::from("typed-path-base"),
-    info: Arc::new(CalcitSymbolInfo {
-      at_ns: Arc::from("tests.typed-path"),
-      at_def: Arc::from("main"),
-    }),
-    location: None,
-    type_info: nested_map,
-  });
-  let literal_path = generated_call(vec![Calcit::Proc(CalcitProc::List), Calcit::tag("user"), Calcit::tag("score")]);
-  let stack = CallStackList::default();
-
-  let get_args = CalcitList::from(&[typed_base.to_owned(), literal_path.to_owned()] as &[Calcit]);
-  let expanded_get = try_expand_typed_literal_path_call(
-    &core_import("get-in", "tests.typed-path"),
-    &get_args,
-    &ScopeTypes::new(),
-    "tests.typed-path",
-    &stack,
-  )
-  .expect("build get-in expansion")
-  .expect("typed get-in expansion");
-  let get_code = expanded_get.lisp_str();
-  assert!(get_code.contains("match"));
-  assert!(get_code.contains("get-in does not traverse Struct fields"));
-  assert!(!get_code.contains("calcit.core/get-in"));
-  assert_eq!(get_code.matches("typed-path-base").count(), 1, "caller base is evaluated once");
-  assert_eq!(get_code.matches(":user").count(), 1, "first path expression is evaluated once");
-  assert_eq!(get_code.matches(":score").count(), 1, "second path expression is evaluated once");
-
-  let assoc_args = CalcitList::from(&[
-    typed_base.to_owned(),
-    literal_path.to_owned(),
-    generic_relation_test_local("typed-path-value-input", Arc::new(CalcitTypeAnnotation::Number)),
-  ] as &[Calcit]);
-  let expanded_assoc = try_expand_typed_literal_path_call(
-    &core_import("assoc-in", "tests.typed-path"),
-    &assoc_args,
-    &ScopeTypes::new(),
-    "tests.typed-path",
-    &stack,
-  )
-  .expect("build assoc-in expansion")
-  .expect("typed assoc-in expansion");
-  let assoc_code = expanded_assoc.lisp_str();
-  assert!(assoc_code.contains("&map:contains?"));
-  assert!(assoc_code.contains("assoc-in does not traverse Struct fields"));
-  assert!(!assoc_code.contains("calcit.core/assoc-in"));
-  assert_eq!(assoc_code.matches("typed-path-base").count(), 1, "caller base is evaluated once");
-  assert_eq!(assoc_code.matches(":user").count(), 1, "first path expression is evaluated once");
-  assert_eq!(assoc_code.matches(":score").count(), 1, "second path expression is evaluated once");
-  assert_eq!(
-    assoc_code.matches("typed-path-value-input").count(),
-    1,
-    "replacement is evaluated once"
-  );
-  assert!(
-    assoc_code.find(":score").expect("second path expression")
-      < assoc_code.find("typed-path-value-input").expect("replacement expression"),
-    "path expressions are evaluated before the replacement"
-  );
-  let changing_leaf_args =
-    CalcitList::from(&[typed_base.to_owned(), literal_path.to_owned(), Calcit::Str(Arc::from("new-family"))] as &[Calcit]);
-  assert!(
-    try_expand_typed_literal_path_call(
-      &core_import("assoc-in", "tests.typed-path"),
-      &changing_leaf_args,
-      &ScopeTypes::new(),
-      "tests.typed-path",
-      &stack,
-    )
-    .expect("changing a leaf family preserves the public path call")
-    .is_none()
-  );
-
-  let updater = Calcit::Local(CalcitLocal {
-    idx: CalcitLocal::track_sym(&Arc::from("typed-path-updater-input")),
-    sym: Arc::from("typed-path-updater-input"),
-    info: Arc::new(CalcitSymbolInfo {
-      at_ns: Arc::from("tests.typed-path"),
-      at_def: Arc::from("main"),
-    }),
-    location: None,
-    type_info: Arc::new(CalcitTypeAnnotation::DynFn),
-  });
-  let update_args = CalcitList::from(&[typed_base, literal_path.to_owned(), updater] as &[Calcit]);
-  let expanded_update = try_expand_typed_literal_path_call(
-    &core_import("update-in", "tests.typed-path"),
-    &update_args,
-    &ScopeTypes::new(),
-    "tests.typed-path",
-    &stack,
-  )
-  .expect("build update-in expansion")
-  .expect("typed update-in expansion");
-  let update_code = expanded_update.lisp_str();
-  assert!(update_code.contains("match"), "updater receives the Option-producing lookup result");
-  assert!(update_code.contains("&map:assoc"));
-  assert!(!update_code.contains("calcit.core/update-in"));
-  assert_eq!(update_code.matches("typed-path-base").count(), 1, "caller base is evaluated once");
-  assert_eq!(update_code.matches(":user").count(), 1, "first path expression is evaluated once");
-  assert_eq!(update_code.matches(":score").count(), 1, "second path expression is evaluated once");
-  assert_eq!(
-    update_code.matches("typed-path-updater-input").count(),
-    1,
-    "updater expression is evaluated once"
-  );
-  assert!(
-    update_code.find(":score").expect("second path expression")
-      < update_code.find("typed-path-updater-input").expect("updater expression"),
-    "path expressions are evaluated before the updater"
-  );
-
-  let dynamic_base = Calcit::Local(CalcitLocal {
-    idx: CalcitLocal::track_sym(&Arc::from("dynamic-path-base")),
-    sym: Arc::from("dynamic-path-base"),
-    info: Arc::new(CalcitSymbolInfo {
-      at_ns: Arc::from("tests.typed-path"),
-      at_def: Arc::from("main"),
-    }),
-    location: None,
-    type_info: calcit::DYNAMIC_TYPE.clone(),
-  });
-  let dynamic_args = CalcitList::from(&[dynamic_base, literal_path] as &[Calcit]);
-  assert!(
-    try_expand_typed_literal_path_call(
-      &core_import("get-in", "tests.typed-path"),
-      &dynamic_args,
-      &ScopeTypes::new(),
-      "tests.typed-path",
-      &stack,
-    )
-    .expect("dynamic path decision")
-    .is_none()
-  );
-  let dynamic_update_args = CalcitList::from(&[
-    dynamic_args.first().expect("dynamic base").to_owned(),
-    dynamic_args.get(1).expect("literal path").to_owned(),
-    test_symbol("dynamic-updater"),
-  ] as &[Calcit]);
-  assert!(
-    try_expand_typed_literal_path_call(
-      &core_import("update-in", "tests.typed-path"),
-      &dynamic_update_args,
-      &ScopeTypes::new(),
-      "tests.typed-path",
-      &stack,
-    )
-    .expect("dynamic update path decision")
-    .is_none()
-  );
-}
-
-#[test]
 fn generated_path_guards_suppress_only_their_synthetic_warnings() {
   let _guard = lock_preprocess_test_state();
   let _ = take_advisories();
@@ -12113,15 +11951,9 @@ fn macro_pre_expansion_soundness_covers_quasiquote_traits_patterns_generics_and_
 }
 
 #[test]
-fn deprecated_dynamic_path_facades_pairs_map_apply_and_variadic_advisories_stay_non_blocking() {
-  for (name, expected_code, expected_hint) in [
-    ("assoc-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "defstruct"),
-    ("update-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "defstruct"),
-    ("get-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, ".get"),
-    ("dissoc-in", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "Option<T>"),
-    ("pairs-map", crate::snapshot::DEPRECATED_CORE_CALL_WARNING, "foldl"),
-    ("apply", crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING, "List<T>"),
-  ] {
+fn deprecated_apply_and_variadic_advisories_stay_non_blocking_and_retired_path_helpers_report_065_migration() {
+  {
+    let (name, expected_code, expected_hint) = ("apply", crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING, "List<T>");
     let Some((code, msg)) = legacy_migration_advisory_for_core_name(name, false) else {
       panic!("expected deprecation advisory for `{name}`");
     };
@@ -12140,6 +11972,24 @@ fn deprecated_dynamic_path_facades_pairs_map_apply_and_variadic_advisories_stay_
     assert!(
       !is_blocking_advisory(&warning),
       "deprecation advisory `{code}` for `{name}` must remain non-blocking"
+    );
+  }
+
+  for (name, expected_hint) in [
+    ("assoc-in", "defstruct"),
+    ("update-in", "defstruct"),
+    ("get-in", ".get"),
+    ("dissoc-in", "Option<T>"),
+    ("contains-in?", ".contains-key?"),
+    ("pairs-map", "foldl"),
+  ] {
+    let Some((version, msg)) = retired_core_function_migration(name) else {
+      panic!("expected 0.65.0 removal migration for `{name}`");
+    };
+    assert_eq!(version, "0.65.0");
+    assert!(
+      msg.contains(expected_hint),
+      "expected `{expected_hint}` in removal migration for `{name}`: {msg}"
     );
   }
 
