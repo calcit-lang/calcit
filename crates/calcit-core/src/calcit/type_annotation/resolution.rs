@@ -1522,6 +1522,11 @@ impl CalcitTypeAnnotation {
       }
       Self::Tuple(slots) => {
         if let Some(elem) = Self::homogeneous_tuple_item(slots) {
+          if assoc.ref_str() == "Mapped"
+            && let [mapped_elem] = assoc_args.as_slice()
+          {
+            return Arc::new(Self::Tuple(Arc::new(vec![mapped_elem.clone(); slots.len()])));
+          }
           let generics = [Arc::from("T")];
           if let Some(found) = lookup_in_core_impl_list(
             "&core-list-impls",

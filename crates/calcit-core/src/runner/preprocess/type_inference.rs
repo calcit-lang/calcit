@@ -1296,6 +1296,17 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     // Lowered `&list:map` (homogeneous tuple length) and `&map:map` (closed
     // pair-tuple output) retain the checked `"map"` contract so pipelines keep
     // concrete output types.
+    if def == "&list:map"
+      && let Some(receiver) = args.first()
+      && let Some(receiver_type) = resolve_type_value(receiver, scope_types)
+      && let receiver_type = CalcitTypeAnnotation::expand_schema_alias(&receiver_type)
+      && let CalcitTypeAnnotation::Tuple(slots) = receiver_type.as_ref()
+      && CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some()
+      && let Some(mapped) = infer_return_type_from_compiled_callable(ns, "map", call_expr, scope_types)
+      && matches!(mapped.as_ref(), CalcitTypeAnnotation::Tuple(_))
+    {
+      return Some(mapped);
+    }
     if matches!(def, "&list:map" | "&map:map")
       && let Some(contract) = resolve_checked_call_contract(ns, "map", &args, scope_types)
       && contract_return_captures_only_inputs(&contract.return_type, args.iter(), scope_types)
@@ -2620,6 +2631,18 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
 
         // Direct Fn call: return the function's return type
         Calcit::Fn { info, .. } => {
+          if info.def_ns.as_ref() == calcit::CORE_NS
+            && info.name.as_ref() == "&list:map"
+            && let Some(receiver) = xs.get(1)
+            && let Some(receiver_type) = resolve_type_value(receiver, scope_types)
+            && let receiver_type = CalcitTypeAnnotation::expand_schema_alias(&receiver_type)
+            && let CalcitTypeAnnotation::Tuple(slots) = receiver_type.as_ref()
+            && CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some()
+            && let Some(mapped) = infer_return_type_from_compiled_callable(&info.def_ns, "map", xs, scope_types)
+            && matches!(mapped.as_ref(), CalcitTypeAnnotation::Tuple(_))
+          {
+            return Some(mapped);
+          }
           if info.def_ns.as_ref() == calcit::CORE_NS
             && let Some(contract) = resolve_checked_call_contract(&info.def_ns, &info.name, &xs.drop_left(), scope_types)
             && contract_return_captures_only_inputs(&contract.return_type, xs.iter().skip(1), scope_types)
