@@ -8,19 +8,15 @@
 //! execute at macro expansion time.
 //!
 //! Compile-time file reads (`read-file`, `fs-path:read-text`,
-//! `fs-path:read-bytes`) emit a non-blocking migration advisory
-//! (`W_MACRO_IMPURE_READ_FILE`) pointing users to `include-text` /
-//! `include-bytes`.
+//! `fs-path:read-bytes`) are rejected with `E_MACRO_IMPURE_READ_FILE`,
+//! pointing users to `include-text` / `include-bytes`.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
-use crate::calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitProc, CalcitSyntax, LocatedWarning, MethodKind, NodeLocation};
+use crate::calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitProc, CalcitSyntax, MethodKind, NodeLocation};
 use crate::call_stack::CallStackList;
 use crate::program;
 
 pub const MACRO_IMPURE_EFFECT_ERROR: &str = "E_MACRO_IMPURE_EFFECT";
-pub const MACRO_IMPURE_READ_FILE_WARNING: &str = "W_MACRO_IMPURE_READ_FILE";
+pub const MACRO_IMPURE_READ_FILE_ERROR: &str = "E_MACRO_IMPURE_READ_FILE";
 
 enum PurityFinding {
   Impure(String),
@@ -130,8 +126,6 @@ struct PurityScanner<'a> {
   def: &'a str,
   fallback_location: &'a NodeLocation,
   call_stack: &'a CallStackList,
-  advisories: Vec<LocatedWarning>,
-  seen_read_ops: HashSet<String>,
 }
 
 impl<'a> PurityScanner<'a> {
@@ -217,21 +211,22 @@ impl<'a> PurityScanner<'a> {
         Err(error)
       }
       PurityFinding::ReadFile(op) => {
-        if self.seen_read_ops.insert(op.clone()) {
-          self.advisories.push(LocatedWarning::new_with_detail(
-            format!(
-              "[Warn] defmacro `{}/{}` calls `{op}` at macro expansion time; prefer compile-time `include-text` / `include-bytes` for deterministic asset loading",
-              self.ns, self.def
-            ),
-            loc,
-            Some(MACRO_IMPURE_READ_FILE_WARNING.to_owned()),
-            Some(
-              "Migrate compile-time file reads inside macros to `include-text` or `include-bytes` so macro expansion stays pure and deterministic."
-                .to_owned(),
-            ),
-          ));
-        }
-        Ok(())
+        let mut error = CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Effect,
+          format!(
+            "defmacro `{}/{}` cannot call `{op}` at macro expansion time; use compile-time `include-text` or `include-bytes` for deterministic asset loading",
+            self.ns, self.def
+          ),
+          MACRO_IMPURE_READ_FILE_ERROR,
+          self.call_stack,
+          Some(loc),
+        );
+        error.hint = Some(
+          "Migrate compile-time file reads inside macros to `include-text` or `include-bytes` so macro expansion stays pure and deterministic."
+            .to_owned()
+            .into_boxed_str(),
+        );
+        Err(error)
       }
     }
   }
@@ -241,9 +236,9 @@ impl<'a> PurityScanner<'a> {
 /// expansion time.
 ///
 /// Rejects impure host IO, clock/env/randomness, global state mutation, and
-/// JS/Native FFI calls with `E_MACRO_IMPURE_EFFECT`. Emits a non-blocking
-/// `W_MACRO_IMPURE_READ_FILE` advisory for `read-file` / `fs-path:read-text` /
-/// `fs-path:read-bytes`.
+/// JS/Native FFI calls with `E_MACRO_IMPURE_EFFECT`, and rejects compile-time
+/// file reads (`read-file`, `fs-path:read-text`, `fs-path:read-bytes`) with
+/// `E_MACRO_IMPURE_READ_FILE`.
 pub(super) fn check_defmacro_body(
   ns: &str,
   def: &str,
@@ -259,14 +254,9 @@ pub(super) fn check_defmacro_body(
     def,
     fallback_location,
     call_stack,
-    advisories: vec![],
-    seen_read_ops: HashSet::new(),
   };
   for form in body {
     scanner.scan_exec(form)?;
-  }
-  for advisory in scanner.advisories {
-    super::push_advisory(advisory);
   }
   Ok(())
 }
@@ -391,43 +381,10 @@ pub(crate) fn classify_macro_body_cacheability(body: &[Calcit]) -> MacroCacheabi
   MacroCacheability::Pure
 }
 
-/// Collect `W_MACRO_IMPURE_READ_FILE` advisories for a preprocessed top-level
-/// `defmacro` definition (also invoked when a cached definition is re-checked).
-pub(super) fn collect_defmacro_read_file_advisories(ns: &str, def: &str, resolved: &Calcit) -> Vec<LocatedWarning> {
-  if calcit::is_bundled_core_ns(ns) {
-    return vec![];
-  }
-  let Calcit::List(items) = resolved else {
-    return vec![];
-  };
-  if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defmacro, _))) {
-    return vec![];
-  }
-  // Match `defn_lowering`'s `definition_location` (the macro name symbol at `@1`)
-  // so cold-compile `check_defmacro_body` and post-compile/cached
-  // `collect_defmacro_read_file_advisories` produce identical `NodeLocation`s
-  // and `push_advisory` deduplicates them to a single emission.
-  let fallback_location = items
-    .get(1)
-    .and_then(Calcit::get_location)
-    .unwrap_or_else(|| NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
-  let empty_stack = CallStackList::default();
-  let mut scanner = PurityScanner {
-    ns,
-    def,
-    fallback_location: &fallback_location,
-    call_stack: &empty_stack,
-    advisories: vec![],
-    seen_read_ops: HashSet::new(),
-  };
-  for form in items.iter().skip(3) {
-    let _ = scanner.scan_exec(form);
-  }
-  scanner.advisories
-}
-
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use super::*;
 
   fn loc() -> NodeLocation {
@@ -530,20 +487,59 @@ mod tests {
   }
 
   #[test]
-  fn advises_read_file_without_blocking() {
-    let _ = super::super::take_advisories();
+  fn rejects_read_file_variants_with_e_macro_impure_read_file() {
     let stack = CallStackList::default();
     let fallback = loc();
-    let read_form = call_list(vec![Calcit::Proc(CalcitProc::ReadFile), Calcit::Str("README.md".into())]);
+    let read_forms = vec![
+      call_list(vec![Calcit::Proc(CalcitProc::ReadFile), Calcit::Str("README.md".into())]),
+      call_list(vec![Calcit::Proc(CalcitProc::NativeFsReadText), Calcit::Str("README.md".into())]),
+      call_list(vec![Calcit::Proc(CalcitProc::NativeFsReadBytes), Calcit::Str("data.bin".into())]),
+      call_list(vec![
+        Calcit::Method(Arc::from("read-text"), MethodKind::Invoke(calcit::DYNAMIC_TYPE.clone())),
+        Calcit::Str("README.md".into()),
+      ]),
+      call_list(vec![
+        Calcit::Method(Arc::from("read-bytes"), MethodKind::Invoke(calcit::DYNAMIC_TYPE.clone())),
+        Calcit::Str("data.bin".into()),
+      ]),
+      call_list(vec![
+        Calcit::Syntax(CalcitSyntax::Quasiquote, Arc::from("app.macros")),
+        call_list(vec![
+          Calcit::Syntax(CalcitSyntax::MacroInterpolate, Arc::from("app.macros")),
+          call_list(vec![Calcit::Proc(CalcitProc::ReadFile), Calcit::Str("README.md".into())]),
+        ]),
+      ]),
+    ];
 
-    check_defmacro_body("app.macros", "load-doc", &[read_form], &stack, &fallback)
-      .expect("read-file in defmacro should emit non-blocking advisory");
-    let advisories = super::super::take_advisories();
-    assert!(
-      advisories
-        .iter()
-        .any(|w| w.code() == Some(MACRO_IMPURE_READ_FILE_WARNING) && w.message().contains("include-text")),
-      "expected W_MACRO_IMPURE_READ_FILE advisory, got: {advisories:?}"
-    );
+    for form in read_forms {
+      let err = check_defmacro_body("app.macros", "load-doc", &[form], &stack, &fallback)
+        .expect_err("read-file in defmacro must be rejected with E_MACRO_IMPURE_READ_FILE");
+      assert_eq!(err.code(), Some(MACRO_IMPURE_READ_FILE_ERROR));
+      assert!(err.msg.contains("include-text"), "{}", err.msg);
+      assert!(err.msg.contains("include-bytes"), "{}", err.msg);
+    }
+  }
+
+  #[test]
+  fn allows_read_file_inside_quote_and_quasiquote_templates() {
+    let stack = CallStackList::default();
+    let fallback = loc();
+    let quoted = call_list(vec![
+      Calcit::Syntax(CalcitSyntax::Quote, Arc::from("app.macros")),
+      call_list(vec![Calcit::Proc(CalcitProc::ReadFile), Calcit::Str("README.md".into())]),
+    ]);
+    let quasiquoted = call_list(vec![
+      Calcit::Syntax(CalcitSyntax::Quasiquote, Arc::from("app.macros")),
+      call_list(vec![
+        Calcit::Proc(CalcitProc::NativeFsReadText),
+        call_list(vec![
+          Calcit::Syntax(CalcitSyntax::MacroInterpolate, Arc::from("app.macros")),
+          Calcit::Str("README.md".into()),
+        ]),
+      ]),
+    ]);
+
+    check_defmacro_body("app.macros", "emit-read", &[quoted, quasiquoted], &stack, &fallback)
+      .expect("quoted runtime read-file templates must be allowed");
   }
 }

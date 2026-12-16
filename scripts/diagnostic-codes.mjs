@@ -274,13 +274,13 @@ const exactCategories = new Map([
   ["E_GLOBAL_STATE_POLICY", "effect"],
   ["E_IO_FEATURE_REQUIRED", "effect"],
   ["E_MACRO_IMPURE_EFFECT", "effect"],
+  ["E_MACRO_IMPURE_READ_FILE", "effect"],
   ["E_STATE_FEATURE_REQUIRED", "effect"],
   ["E_TODO", "effect"],
   ["E_TODO_ARGS", "effect"],
   ["W_DBG_IN_ENTRY", "effect"],
   ["W_GLOBAL_STATE_POLICY", "effect"],
   ["W_IO_FEATURE_REQUIRED", "effect"],
-  ["W_MACRO_IMPURE_READ_FILE", "effect"],
   ["W_STATE_FEATURE_REQUIRED", "effect"],
 
   // syntax

@@ -43,6 +43,9 @@ related:
   - **迁移方式**：
     - 业务可恢复错误改用 `Result<T, E>` 配合 `let?` / `match`；JS 宿主异常捕获改用 `try-js`（配合 `:features :js-ffi`）；预期运行时 trap 断言改用 definition `:tests` 与 `:expect-trap`；
     - 动态 `apply` 与用户侧 `& args` 改用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略。
+- **将 `defmacro` 编译期文件读取提示 `W_MACRO_IMPURE_READ_FILE` 升级为阻断错误 `E_MACRO_IMPURE_READ_FILE`**：
+  - 在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes`（含 `.read-text` / `.read-bytes` 方法形式以及 `quasiquote` 内的 `~` / `~@` 反引用表达式）现在会在预处理期直接报阻断错误 `E_MACRO_IMPURE_READ_FILE`；原 `0.64.x` 非阻断提示 `W_MACRO_IMPURE_READ_FILE` 同步退役。`quote` / `quasiquote` 生成的运行期模板代码不受影响。
+  - **迁移方式**：将宏体内的静态文件读取迁移至编译期受控特殊形式 `include-text`（返回静态 `String`）或 `include-bytes`（返回静态 `Buffer`）；需要在运行期动态读取文件的逻辑保留在 `quasiquote` 模板或普通运行期函数中。
 
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 

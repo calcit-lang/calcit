@@ -167,7 +167,9 @@ fn dynamic_methods_preserves_union_evidence_in_generic_callbacks() {
 fn incremental_entry_checks_replay_macros_with_external_inputs() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
-  let label = directory.0.join("label");
+  let marker_dir = directory.0.join("markers");
+  fs::create_dir_all(&marker_dir).unwrap();
+  let marker_file = marker_dir.join("ok");
   let source = r#"{}
   :package |scan
   :entries $ {} $ :default
@@ -180,22 +182,22 @@ fn incremental_entry_checks_replay_macros_with_external_inputs() {
       :defs $ {}
         'read-label $ %{} 'CodeEntry
           :code $ quote $ defmacro read-label ()
-            if (&= (read-file EXTERNAL_LABEL_PATH) |ok)
+            if (&= (count (read-dir EXTERNAL_DIR_PATH)) 1)
               quote 1
               raise "|bad external label"
           :schema $ quote $ Macro (-> (Expr Number)) (:capabilities :fs-read)
         'main! $ %{} 'CodeEntry
           :code $ quote $ defn main! () (read-label)
           :schema $ quote $ Fn (-> Number)"#;
-  let literal = serde_json::to_string(&format!("|{}", label.display())).unwrap();
-  fs::write(&snapshot, source.replace("EXTERNAL_LABEL_PATH", &literal)).unwrap();
-  fs::write(&label, "ok").unwrap();
+  let literal = serde_json::to_string(&format!("|{}", marker_dir.display())).unwrap();
+  fs::write(&snapshot, source.replace("EXTERNAL_DIR_PATH", &literal)).unwrap();
+  fs::write(&marker_file, "ok").unwrap();
   let report = dynamic_report(&snapshot, true);
   assert_eq!(report["data"]["cache"]["reason"], "effectful-macro:scan.main/read-label");
   let strict = incremental_check(&snapshot);
-  assert_success(&strict, "incremental check of a file-reading macro");
+  assert_success(&strict, "incremental check of an effectful macro");
   assert!(String::from_utf8_lossy(&strict.stdout).contains("status=bypassed"));
-  fs::write(label, "bad").unwrap();
+  fs::remove_file(&marker_file).unwrap();
   for args in [
     &[
       "analyze",
