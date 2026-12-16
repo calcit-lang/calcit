@@ -1,0 +1,1048 @@
+use super::data_shape::{build_fallback_enum_def, eval_encode_map_as_intrinsic};
+use super::evaluator::eval_tag_accessor;
+use super::*;
+use crate::builtins;
+use crate::calcit::{CORE_NS, Calcit, CalcitErrKind, CalcitLocal, CalcitScope, CalcitStructDef, CalcitTypeAnnotation};
+use crate::call_stack::CallStackList;
+use crate::program;
+use crate::typed_ir::{
+  TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedProgram,
+};
+use cirru_edn::EdnTag;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+fn test_param(sym: &str, idx: u16, ty: Arc<CalcitTypeAnnotation>) -> crate::typed_ir::TypedParam {
+  crate::typed_ir::TypedParam {
+    sym: Arc::from(sym),
+    idx,
+    ty,
+  }
+}
+
+use crate::calcit::CalcitProc;
+use crate::typed_ir::{TypedEffects, TypedMatchArm, TypedModule, TypedStructFieldUpdate};
+use std::collections::BTreeMap;
+
+fn num_ty() -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Number)
+}
+
+fn bool_ty() -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Bool)
+}
+
+fn str_ty() -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::String)
+}
+
+fn num_lit(n: f64) -> TypedExpr {
+  TypedExpr::new(num_ty(), TypedExprKind::Literal(TypedLiteral::Number(n)))
+}
+
+#[test]
+fn eval_literals_let_if_and_loop_recur() {
+  let idx_n = CalcitLocal::track_sym(&Arc::from("n"));
+  let idx_acc = CalcitLocal::track_sym(&Arc::from("acc"));
+  let idx_x = CalcitLocal::track_sym(&Arc::from("x"));
+
+  // (let ((x 5)) ((fn (n acc) (if (&= n 0) acc (recur (&- n 1) (&+ acc n)))) x 0))
+  let loop_fn = TypedFn {
+    params: vec![test_param("n", idx_n, num_ty()), test_param("acc", idx_acc, num_ty())],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::If {
+        cond: Box::new(TypedExpr::new(
+          bool_ty(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeEquals,
+            args: vec![
+              TypedExpr::new(
+                num_ty(),
+                TypedExprKind::Local {
+                  sym: Arc::from("n"),
+                  idx: idx_n,
+                },
+              ),
+              num_lit(0.0),
+            ],
+          },
+        )),
+        then_branch: Box::new(TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Local {
+            sym: Arc::from("acc"),
+            idx: idx_acc,
+          },
+        )),
+        else_branch: Box::new(TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Recur(vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeMinus,
+                args: vec![
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("n"),
+                      idx: idx_n,
+                    },
+                  ),
+                  num_lit(1.0),
+                ],
+              },
+            ),
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeAdd,
+                args: vec![
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("acc"),
+                      idx: idx_acc,
+                    },
+                  ),
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("n"),
+                      idx: idx_n,
+                    },
+                  ),
+                ],
+              },
+            ),
+          ]),
+        )),
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+
+  let body_expr = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::Let {
+      binding: test_param("x", idx_x, num_ty()),
+      init: Box::new(num_lit(5.0)),
+      body: vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDynamic {
+          callee: Box::new(TypedExpr::new(num_ty(), TypedExprKind::Lambda(loop_fn))),
+          args: vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: idx_x,
+              },
+            ),
+            num_lit(0.0),
+          ],
+        },
+      )],
+    },
+  );
+
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+  let result = eval
+    .eval_expr(
+      &body_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate loop/recur");
+  assert_eq!(result, Calcit::Number(15.0));
+}
+
+#[test]
+fn eval_struct_construct_field_get_and_update() {
+  let struct_def = Arc::new(CalcitStructDef {
+    definition_ref: None,
+    name: EdnTag::new("Point"),
+    fields: Arc::new(vec![EdnTag::new("x"), EdnTag::new("y")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![num_ty(), num_ty()]),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    field_defaults: Arc::new(vec![]),
+    impls: vec![],
+  });
+  let struct_ty = Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), Arc::new(vec![])));
+  let construct = TypedExpr::new(
+    struct_ty.clone(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(struct_def),
+      fields: vec![(EdnTag::new("y"), num_lit(20.0)), (EdnTag::new("x"), num_lit(10.0))],
+    },
+  );
+  let updated = TypedExpr::new(
+    struct_ty,
+    TypedExprKind::StructFieldUpdate {
+      target: Box::new(construct),
+      updates: vec![TypedStructFieldUpdate {
+        field: EdnTag::new("x"),
+        field_index: Some(0),
+        value: num_lit(42.0),
+      }],
+    },
+  );
+  let read_x = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructFieldGet {
+      target: Box::new(updated),
+      field: EdnTag::new("x"),
+      field_index: Some(0),
+    },
+  );
+
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+  let result = eval
+    .eval_expr(&read_x, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect("evaluate struct ops");
+  assert_eq!(result, Calcit::Number(42.0));
+}
+
+#[test]
+fn eval_enum_construct_match_and_collections() {
+  let idx_v = CalcitLocal::track_sym(&Arc::from("v"));
+  let scrutinee = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::EnumConstruct {
+      enum_def: None,
+      variant: EdnTag::new("ok"),
+      variant_index: Some(0),
+      payloads: vec![num_lit(99.0)],
+    },
+  );
+  let match_expr = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::Match {
+      scrutinee: Box::new(scrutinee),
+      enum_def: None,
+      arms: vec![
+        TypedMatchArm {
+          pattern: TypedMatchPattern::Variant {
+            tag: EdnTag::new("ok"),
+            variant_index: Some(0),
+            bindings: vec![test_param("v", idx_v, num_ty())],
+          },
+          body: TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallProc {
+              proc: CalcitProc::NativeAdd,
+              args: vec![
+                TypedExpr::new(
+                  num_ty(),
+                  TypedExprKind::Local {
+                    sym: Arc::from("v"),
+                    idx: idx_v,
+                  },
+                ),
+                num_lit(1.0),
+              ],
+            },
+          ),
+        },
+        TypedMatchArm {
+          pattern: TypedMatchPattern::Wildcard,
+          body: num_lit(0.0),
+        },
+      ],
+    },
+  );
+
+  let tuple_expr = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::TupleNth {
+      tuple: Box::new(TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), str_ty()]))),
+        TypedExprKind::TupleLiteral {
+          elements: vec![
+            match_expr,
+            TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("hi")))),
+          ],
+        },
+      )),
+      index: 0,
+    },
+  );
+
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+  let result = eval
+    .eval_expr(
+      &tuple_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate enum match & tuple");
+  assert_eq!(result, Calcit::Number(100.0));
+}
+
+#[test]
+fn eval_any_box_and_downcast_and_rejects_opaque() {
+  let _program_guard = program::lock_program_test_state();
+  let core = crate::core_snapshot().expect("load core snapshot");
+  let program_data = program::extract_program_data(core).expect("extract core program data");
+  *program::PROGRAM_CODE_DATA.write().expect("write core program data") = program_data;
+
+  let any_ty = Arc::new(CalcitTypeAnnotation::Any);
+  let key = Arc::from("Number");
+  let hash = crate::calcit::canonical_type_hash("Number");
+  let boxed = TypedExpr::new(
+    any_ty,
+    TypedExprKind::AnyBox {
+      value: Box::new(num_lit(7.0)),
+      type_key: Arc::clone(&key),
+      type_hash: hash,
+    },
+  );
+  let hit = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::AnyDowncast {
+      boxed: Box::new(boxed.clone()),
+      target_ty: num_ty(),
+      type_key: key,
+      type_hash: hash,
+    },
+  );
+  let miss = TypedExpr::new(
+    str_ty(),
+    TypedExprKind::AnyDowncast {
+      boxed: Box::new(boxed),
+      target_ty: str_ty(),
+      type_key: Arc::from("String"),
+      type_hash: crate::calcit::canonical_type_hash("String"),
+    },
+  );
+
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+  let hit_val = eval
+    .eval_expr(&hit, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect("downcast hit");
+  assert_eq!(
+    hit_val,
+    builtins::core_enum_value("Option", "some", vec![Calcit::Number(7.0)]).unwrap()
+  );
+
+  let miss_val = eval
+    .eval_expr(&miss, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect("downcast miss");
+  assert_eq!(miss_val, builtins::core_enum_value("Option", "none", vec![]).unwrap());
+
+  let opaque = TypedExpr::new(num_ty(), TypedExprKind::Opaque(Calcit::Nil));
+  let err = eval
+    .eval_expr(&opaque, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect_err("opaque must be rejected");
+  assert_eq!(err.code.as_deref(), Some(NATIVE_TYPED_IR_UNSUPPORTED_CODE));
+}
+
+#[test]
+fn eval_entry_calls_direct_typed_functions() {
+  let ns: Arc<str> = Arc::from("app.main");
+  let idx_a = CalcitLocal::track_sym(&Arc::from("a"));
+  let mut defs = BTreeMap::new();
+  defs.insert(
+    Arc::from("double"),
+    TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("double"),
+      schema: num_ty(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![test_param("a", idx_a, num_ty())],
+        rest_param: None,
+        return_ty: num_ty(),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeMultiply,
+            args: vec![
+              TypedExpr::new(
+                num_ty(),
+                TypedExprKind::Local {
+                  sym: Arc::from("a"),
+                  idx: idx_a,
+                },
+              ),
+              num_lit(2.0),
+            ],
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    },
+  );
+  defs.insert(
+    Arc::from("main!"),
+    TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("main!"),
+      schema: num_ty(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty(),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::CallDirect {
+            callee_ns: ns.clone(),
+            callee_def: Arc::from("double"),
+            args: vec![num_lit(21.0)],
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    },
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    external_schemas: BTreeMap::new(),
+  };
+
+  let mut eval = TypedIrEvaluator::new(&program);
+  let result = eval
+    .eval_entry("app.main", "main!", &[], &CallStackList::default())
+    .expect("eval_entry");
+  assert_eq!(result, Calcit::Number(42.0));
+}
+
+#[test]
+fn eval_try_catch_handles_success_lazily_and_catches_errors() {
+  let idx_err = CalcitLocal::track_sym(&Arc::from("err"));
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+
+  // Success path: handler expression raises if evaluated, proving lazy handler semantics.
+  let ok_thunk = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::Lambda(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty(),
+      body: vec![num_lit(99.0)],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  );
+  let poison_handler = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Raise,
+      args: vec![TypedExpr::new(
+        str_ty(),
+        TypedExprKind::Literal(TypedLiteral::Str(Arc::from("handler should not be evaluated"))),
+      )],
+    },
+  );
+  let ok_try = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&try-catch"),
+      args: vec![ok_thunk, poison_handler],
+    },
+  );
+  let ok_val = eval
+    .eval_expr(&ok_try, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect("try-catch success");
+  assert_eq!(ok_val, Calcit::Number(99.0));
+
+  // Error path: body raises and handler receives the error message string.
+  let err_thunk = TypedExpr::new(
+    str_ty(),
+    TypedExprKind::Lambda(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: str_ty(),
+      body: vec![TypedExpr::new(
+        str_ty(),
+        TypedExprKind::CallProc {
+          proc: CalcitProc::Raise,
+          args: vec![TypedExpr::new(
+            str_ty(),
+            TypedExprKind::Literal(TypedLiteral::Str(Arc::from("boom"))),
+          )],
+        },
+      )],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  );
+  let catch_handler = TypedExpr::new(
+    str_ty(),
+    TypedExprKind::Lambda(TypedFn {
+      params: vec![test_param("err", idx_err, str_ty())],
+      rest_param: None,
+      return_ty: str_ty(),
+      body: vec![TypedExpr::new(
+        str_ty(),
+        TypedExprKind::Local {
+          sym: Arc::from("err"),
+          idx: idx_err,
+        },
+      )],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    }),
+  );
+  let err_try = TypedExpr::new(
+    str_ty(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&try-catch"),
+      args: vec![err_thunk, catch_handler],
+    },
+  );
+  let caught = eval
+    .eval_expr(&err_try, &CalcitScope::default(), &Arc::from("test.ns"), &CallStackList::default())
+    .expect("try-catch recovery");
+  assert_eq!(caught, Calcit::Str(Arc::from("boom")));
+}
+
+#[test]
+fn eval_apply_proc_and_anonymous_struct_enum_semantics() {
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+
+  // `&apply-proc` with fixed prefix + spread list: `(&apply-proc "&list:concat" ([] 1) ([] ([] 2 3) ([] 4)))`
+  let spread_concat = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::List(num_ty())),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&apply-proc"),
+      args: vec![
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("&list:concat")))),
+        TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::List(num_ty())),
+          TypedExprKind::ListLiteral {
+            elem_ty: num_ty(),
+            elements: vec![num_lit(1.0)],
+          },
+        ),
+        TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::List(num_ty())))),
+          TypedExprKind::ListLiteral {
+            elem_ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
+            elements: vec![
+              TypedExpr::new(
+                Arc::new(CalcitTypeAnnotation::List(num_ty())),
+                TypedExprKind::ListLiteral {
+                  elem_ty: num_ty(),
+                  elements: vec![num_lit(2.0), num_lit(3.0)],
+                },
+              ),
+              TypedExpr::new(
+                Arc::new(CalcitTypeAnnotation::List(num_ty())),
+                TypedExprKind::ListLiteral {
+                  elem_ty: num_ty(),
+                  elements: vec![num_lit(4.0)],
+                },
+              ),
+            ],
+          },
+        ),
+      ],
+    },
+  );
+  let concat_val = eval
+    .eval_expr(
+      &spread_concat,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate &apply-proc");
+  assert_eq!(
+    concat_val,
+    Calcit::from(vec![
+      Calcit::Number(1.0),
+      Calcit::Number(2.0),
+      Calcit::Number(3.0),
+      Calcit::Number(4.0)
+    ])
+  );
+
+  // Anonymous struct with unsorted fields must sort fields so `.get` / binary search works.
+  let anon_struct = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::StructConstruct {
+      struct_def: None,
+      fields: vec![
+        (EdnTag::new("z"), num_lit(3.0)),
+        (EdnTag::new("a"), num_lit(1.0)),
+        (EdnTag::new("m"), num_lit(2.0)),
+      ],
+    },
+  );
+  let struct_val = eval
+    .eval_expr(
+      &anon_struct,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate anonymous struct");
+  let Calcit::Struct(sv) = struct_val else {
+    panic!("expected Struct, got {struct_val}");
+  };
+  assert_eq!(sv.get("a"), Some(&Calcit::Number(1.0)));
+  assert_eq!(sv.get("m"), Some(&Calcit::Number(2.0)));
+  assert_eq!(sv.get("z"), Some(&Calcit::Number(3.0)));
+
+  // `calcit.core/AnonymousEnum` must produce an anonymous runtime enum (`sum_type: None`).
+  let anon_enum_def =
+    Arc::new(build_fallback_enum_def("AnonymousEnum", Some((CORE_NS, "AnonymousEnum")), &[("pair", 1)]).expect("build AnonymousEnum"));
+  let anon_enum_expr = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::enum_type(anon_enum_def.clone())),
+    TypedExprKind::EnumConstruct {
+      enum_def: Some(anon_enum_def),
+      variant: EdnTag::new("pair"),
+      variant_index: Some(0),
+      payloads: vec![num_lit(7.0)],
+    },
+  );
+  let enum_val = eval
+    .eval_expr(
+      &anon_enum_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate AnonymousEnum");
+  let Calcit::Enum(ev) = enum_val else {
+    panic!("expected Enum, got {enum_val}");
+  };
+  assert!(ev.sum_type.is_none(), "AnonymousEnum must have sum_type == None");
+}
+
+#[test]
+fn eval_data_shape_codecs_roundtrip() {
+  let program = TypedProgram::default();
+  let mut eval = TypedIrEvaluator::new(&program);
+
+  // Shape for `List Number`: root = 1, nodes = [Number, List(0)]
+  let shape_json = r#"{"root":1,"nodes":[{"k":"number"},{"k":"list","inner":0}]}"#;
+  let parse_expr = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::List(num_ty())),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("parse-cirru-edn-as"),
+      args: vec![
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("[] 1 2 3")))),
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(shape_json)))),
+      ],
+    },
+  );
+  let parsed = eval
+    .eval_expr(
+      &parse_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("parse-cirru-edn-as");
+  assert_eq!(
+    parsed,
+    Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
+  );
+
+  // `parse-cirru-edn-as` on invalid input returns a type error.
+  let bad_parse = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::List(num_ty())),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("parse-cirru-edn-as"),
+      args: vec![
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("[] |oops")))),
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(shape_json)))),
+      ],
+    },
+  );
+  let err = eval
+    .eval_expr(
+      &bad_parse,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect_err("invalid EDN must fail parse-cirru-edn-as");
+  assert_eq!(err.kind, CalcitErrKind::Type);
+
+  // `encode-map-as` / `decode-map-as` roundtrip on a struct shape.
+  let struct_shape_json = r#"{"root":1,"nodes":[{"k":"number"},{"k":"struct","id":"test.ns/Box","name":"Box","fields":[["v",0]]}]}"#;
+  let map_input = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty())),
+    TypedExprKind::MapLiteral {
+      key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+      val_ty: num_ty(),
+      entries: vec![(
+        TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Tag),
+          TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("v"))),
+        ),
+        num_lit(42.0),
+      )],
+    },
+  );
+  let decode_expr = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("decode-map-as"),
+      args: vec![
+        map_input,
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from(struct_shape_json)))),
+      ],
+    },
+  );
+  let decoded = eval
+    .eval_expr(
+      &decode_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("decode-map-as");
+  let Calcit::Struct(ref sv) = decoded else {
+    panic!("expected decoded Struct, got {decoded}");
+  };
+  assert_eq!(sv.get("v"), Some(&Calcit::Number(42.0)));
+
+  let encoded = eval_encode_map_as_intrinsic(&[decoded, Calcit::Str(Arc::from(struct_shape_json))], &CallStackList::default())
+    .expect("encode-map-as");
+  let Calcit::Map(m) = encoded else {
+    panic!("expected encoded Map, got {encoded}");
+  };
+  assert_eq!(m.get(&Calcit::Tag(EdnTag::new("v"))), Some(&Calcit::Number(42.0)));
+}
+
+#[test]
+fn eval_call_spread_map_tag_method_enum_identity_and_try_recur() {
+  let program = TypedProgram {
+    modules: BTreeMap::new(),
+    external_schemas: BTreeMap::new(),
+  };
+  let mut eval = TypedIrEvaluator::new(&program);
+
+  // 1. `&call-spread` with fixed prefix + trailing spread list calling a typed lambda.
+  let idx_a = CalcitLocal::track_sym(&Arc::from("a"));
+  let idx_b = CalcitLocal::track_sym(&Arc::from("b"));
+  let idx_c = CalcitLocal::track_sym(&Arc::from("c"));
+  let sum3 = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::Lambda(TypedFn {
+      params: vec![
+        test_param("a", idx_a, num_ty()),
+        test_param("b", idx_b, num_ty()),
+        test_param("c", idx_c, num_ty()),
+      ],
+      rest_param: None,
+      return_ty: num_ty(),
+      body: vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeAdd,
+          args: vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeAdd,
+                args: vec![
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("a"),
+                      idx: idx_a,
+                    },
+                  ),
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("b"),
+                      idx: idx_b,
+                    },
+                  ),
+                ],
+              },
+            ),
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("c"),
+                idx: idx_c,
+              },
+            ),
+          ],
+        },
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  );
+  let call_spread = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&call-spread"),
+      args: vec![
+        sum3,
+        num_lit(10.0),
+        TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::List(num_ty())),
+          TypedExprKind::ListLiteral {
+            elem_ty: num_ty(),
+            elements: vec![num_lit(20.0), num_lit(12.0)],
+          },
+        ),
+      ],
+    },
+  );
+  let spread_res = eval
+    .eval_expr(
+      &call_spread,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate &call-spread");
+  assert_eq!(spread_res, Calcit::Number(42.0));
+
+  // 2. Map tag-access fallback helper (`dict.:alpha` and missing key -> `nil`).
+  let map_val = eval
+    .eval_expr(
+      &TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty())),
+        TypedExprKind::MapLiteral {
+          key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+          val_ty: num_ty(),
+          entries: vec![(
+            TypedExpr::new(
+              Arc::new(CalcitTypeAnnotation::Tag),
+              TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("alpha"))),
+            ),
+            num_lit(99.0),
+          )],
+        },
+      ),
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate map literal");
+  let tag_val = eval_tag_accessor(&EdnTag::new("alpha"), std::slice::from_ref(&map_val), &CallStackList::default())
+    .expect("map tag-access fallback");
+  assert_eq!(tag_val, Calcit::Number(99.0));
+  let missing_val =
+    eval_tag_accessor(&EdnTag::new("missing"), &[map_val], &CallStackList::default()).expect("missing map tag-access returns nil");
+  assert_eq!(missing_val, Calcit::Nil);
+
+  // 3. Separate 0-payload `EnumConstruct` evaluations have distinct reference identities (`identical?`).
+  let none_expr = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::EnumConstruct {
+      enum_def: None,
+      variant: EdnTag::new("none"),
+      variant_index: Some(0),
+      payloads: vec![],
+    },
+  );
+  let e1 = eval
+    .eval_expr(
+      &none_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("construct first none");
+  let e2 = eval
+    .eval_expr(
+      &none_expr,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("construct second none");
+  assert_eq!(e1, e2);
+  assert!(builtins::is_identical(&e1, &e1));
+  assert!(!builtins::is_identical(&e1, &e2));
+
+  // 4. Tail `recur` propagates through `&try-catch`'s 0-arg thunk to enclosing loop.
+  let idx_i = CalcitLocal::track_sym(&Arc::from("i"));
+  let idx_err = CalcitLocal::track_sym(&Arc::from("e"));
+  let loop_with_try = TypedFn {
+    params: vec![test_param("i", idx_i, num_ty())],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&try-catch"),
+        args: vec![
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Dynamic),
+            TypedExprKind::Lambda(TypedFn {
+              params: vec![],
+              rest_param: None,
+              return_ty: num_ty(),
+              body: vec![TypedExpr::new(
+                num_ty(),
+                TypedExprKind::If {
+                  cond: Box::new(TypedExpr::new(
+                    bool_ty(),
+                    TypedExprKind::CallProc {
+                      proc: CalcitProc::NativeGreaterThan,
+                      args: vec![
+                        TypedExpr::new(
+                          num_ty(),
+                          TypedExprKind::Local {
+                            sym: Arc::from("i"),
+                            idx: idx_i,
+                          },
+                        ),
+                        num_lit(3.0),
+                      ],
+                    },
+                  )),
+                  then_branch: Box::new(TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("i"),
+                      idx: idx_i,
+                    },
+                  )),
+                  else_branch: Box::new(TypedExpr::new(
+                    Arc::new(CalcitTypeAnnotation::Never),
+                    TypedExprKind::Recur(vec![TypedExpr::new(
+                      num_ty(),
+                      TypedExprKind::CallProc {
+                        proc: CalcitProc::NativeAdd,
+                        args: vec![
+                          TypedExpr::new(
+                            num_ty(),
+                            TypedExprKind::Local {
+                              sym: Arc::from("i"),
+                              idx: idx_i,
+                            },
+                          ),
+                          num_lit(1.0),
+                        ],
+                      },
+                    )]),
+                  )),
+                },
+              )],
+              is_async: false,
+              export_kind: TypedExportKind::Normal,
+            }),
+          ),
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Dynamic),
+            TypedExprKind::Lambda(TypedFn {
+              params: vec![test_param("e", idx_err, str_ty())],
+              rest_param: None,
+              return_ty: num_ty(),
+              body: vec![num_lit(0.0)],
+              is_async: false,
+              export_kind: TypedExportKind::Normal,
+            }),
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  let loop_call = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::CallDynamic {
+      callee: Box::new(TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Dynamic),
+        TypedExprKind::Lambda(loop_with_try),
+      )),
+      args: vec![num_lit(1.0)],
+    },
+  );
+  let recur_val = eval
+    .eval_expr(
+      &loop_call,
+      &CalcitScope::default(),
+      &Arc::from("test.ns"),
+      &CallStackList::default(),
+    )
+    .expect("evaluate tail recur inside &try-catch");
+  assert_eq!(recur_val, Calcit::Number(4.0));
+}
+
+#[test]
+fn fallback_lowering_preserves_data_shape_codec_callbacks_for_list_sort_by() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.sort/main!) (:reload-fn |demo.sort/main!)
+  :files $ {}
+    |demo.sort $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.sort
+      :defs $ {}
+        |Item $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:rank Number) (:name String)
+        |rank-of $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Map Tag Dynamic) (-> Number) (:open :decode)
+          :code $ quote $ defn rank-of (raw)
+            let
+                item $ decode-map-as raw Item
+              :rank item
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number)) (:open :decode)
+          :code $ quote $ defn main! ()
+            let
+                a $ {} (:rank 3) (:name |c)
+                b $ {} (:rank 1) (:name |a)
+                c $ {} (:rank 2) (:name |b)
+                sorted $ &list:sort-by ([] a b c) rank-of
+              map sorted rank-of
+"#;
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<sort-by-decode-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  crate::runner::preprocess::ensure_ns_def_compiled("demo.sort", "main!", &warnings, &stack).expect("preprocess main!");
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.sort".to_owned()]);
+  let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+  let result = evaluator
+    .eval_entry("demo.sort", "main!", &[], &stack)
+    .expect("TypedIrEvaluator should run &list:sort-by with decode-map-as callback");
+
+  assert_eq!(
+    result,
+    Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
+  );
+}
