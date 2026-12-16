@@ -11,10 +11,10 @@ use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
 
 use super::defs::{FnVerifyCtx, LocalScope};
 use super::env::def_owner_ns;
-use super::expr::{check_node_annotation, prefer_annotated_if_subtype, verify_expr};
+use super::expr::{check_node_annotation, check_recorded_index, prefer_annotated_if_subtype, qualify_and_subst, verify_expr};
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
-use super::subtype::{contains_dynamic_type, is_anonymous_enum_def, is_any_enum_type, same_enum_identity};
-use super::{CoreLintError, CoreLintErrorKind, CoreLintReport};
+use super::subtype::{contains_dynamic_type, same_enum_identity};
+use super::{CoreLintError, CoreLintReport};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn verify_match_expr(
@@ -45,7 +45,7 @@ pub(super) fn verify_match_expr(
     return Some(Arc::new(CalcitTypeAnnotation::Never));
   }
   let unfolded_scrut = env.unfold_type_alias(&scrut_ty, ns);
-  let is_open_enum_scrut = is_any_enum_type(&unfolded_scrut)
+  let is_open_enum_scrut = unfolded_scrut.is_any_enum_family()
     || matches!(
       unfolded_scrut.as_ref(),
       CalcitTypeAnnotation::TypeRef(name, args)
@@ -59,9 +59,8 @@ pub(super) fn verify_match_expr(
       (anon, vec![])
     })
   }) else {
-    ctx.err(
+    ctx.match_err(
       errors,
-      CoreLintErrorKind::InvalidMatch,
       format!(
         "`match` scrutinee must synthesize a nominal enum type, got `{}`",
         scrut_ty.to_brief_string()
@@ -72,11 +71,10 @@ pub(super) fn verify_match_expr(
 
   if let Some(explicit_def) = explicit_enum_def
     && !same_enum_identity(explicit_def, &resolved_enum)
-    && !(is_anonymous_enum_def(explicit_def) && is_anonymous_enum_def(&resolved_enum))
+    && !(CalcitTypeAnnotation::is_anonymous_enum_def(explicit_def) && CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum))
   {
-    ctx.err(
+    ctx.match_err(
       errors,
-      CoreLintErrorKind::InvalidMatch,
       format!(
         "`match` carries enum_def `{}`, which disagrees with scrutinee enum `{}`",
         explicit_def.name(),
@@ -86,18 +84,14 @@ pub(super) fn verify_match_expr(
   }
 
   if arms.is_empty() {
-    ctx.err(
-      errors,
-      CoreLintErrorKind::InvalidMatch,
-      format!("`match` on enum `{}` has zero arms", resolved_enum.name()),
-    );
+    ctx.match_err(errors, format!("`match` on enum `{}` has zero arms", resolved_enum.name()));
     return None;
   }
 
   let generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
     resolved_enum.generics().iter().cloned().zip(enum_type_args).collect();
 
-  let is_open_adhoc_enum = is_anonymous_enum_def(&resolved_enum);
+  let is_open_adhoc_enum = CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum);
 
   let mut covered_variants: HashSet<EdnTag> = HashSet::new();
   let mut covered_open_variants: HashSet<(EdnTag, usize)> = HashSet::new();
@@ -117,31 +111,25 @@ pub(super) fn verify_match_expr(
       } => {
         let known_idx = resolved_enum.variants().iter().position(|v| v.tag == *tag);
         if let Some(expected_idx) = known_idx.filter(|_| !is_open_adhoc_enum) {
-          if let Some(actual_idx) = variant_index
-            && *actual_idx != expected_idx
-          {
-            ctx.err(
-              errors,
-              CoreLintErrorKind::InvalidMatch,
-              format!(
-                "`match` arm #{arm_idx} variant `:{tag}` has index {expected_idx} on `{}`, but IR recorded {actual_idx}",
-                resolved_enum.name()
-              ),
-            );
-          }
+          check_recorded_index(
+            ctx,
+            super::CoreLintErrorKind::InvalidMatch,
+            &format!("`match` arm #{arm_idx} variant `:{tag}` on `{}`", resolved_enum.name()),
+            expected_idx,
+            *variant_index,
+            errors,
+          );
           if !covered_variants.insert(tag.clone()) {
-            ctx.err(
+            ctx.match_err(
               errors,
-              CoreLintErrorKind::InvalidMatch,
               format!("duplicate `match` arm for variant `:{tag}` on enum `{}`", resolved_enum.name()),
             );
           }
 
           let var_def = &resolved_enum.variants()[expected_idx];
           if bindings.len() != var_def.arity() {
-            ctx.err(
+            ctx.match_err(
               errors,
-              CoreLintErrorKind::InvalidMatch,
               format!(
                 "`match` arm `:{tag}` binds {} variable(s), but variant on `{}` carries {} payload(s)",
                 bindings.len(),
@@ -165,20 +153,14 @@ pub(super) fn verify_match_expr(
                 );
               }
             } else {
-              let qual_payload_ty = env.qualify_type_refs_in_ns(raw_payload_ty, enum_owner_ns);
-              let expected_b_ty = if generic_bindings.is_empty() {
-                qual_payload_ty
-              } else {
-                qual_payload_ty.substitute_type_vars(&generic_bindings)
-              };
+              let expected_b_ty = qualify_and_subst(env, enum_owner_ns, raw_payload_ty, &generic_bindings);
               // When matching an enum whose unused variant generic slot stayed `Never` (e.g. `Result<Number, Never>`),
               // `expected_b_ty` is `Never`, which is a subtype of any concrete `binding.ty`.
               if !matches!(expected_b_ty.as_ref(), CalcitTypeAnnotation::Never)
                 && !env.types_equivalent(&binding.ty, &expected_b_ty, ns)
               {
-                ctx.err(
+                ctx.match_err(
                   errors,
-                  CoreLintErrorKind::InvalidMatch,
                   format!(
                     "`match` arm `:{tag}` binding `{}` (#{b_idx}) has type `{}`, expected payload type `{}`",
                     binding.sym,
@@ -192,9 +174,8 @@ pub(super) fn verify_match_expr(
           }
         } else if is_open_adhoc_enum {
           if !covered_open_variants.insert((tag.clone(), bindings.len())) {
-            ctx.err(
+            ctx.match_err(
               errors,
-              CoreLintErrorKind::InvalidMatch,
               format!(
                 "duplicate `match` arm for variant `:{tag}` (arity {}) on enum `{}`",
                 bindings.len(),
@@ -219,9 +200,8 @@ pub(super) fn verify_match_expr(
             bind_fresh_local(&mut arm_scope, &binding.sym, binding.idx, binding.ty.clone());
           }
         } else {
-          ctx.err(
+          ctx.match_err(
             errors,
-            CoreLintErrorKind::InvalidMatch,
             format!(
               "`match` arm #{arm_idx} references unknown variant `:{tag}` on enum `{}`",
               resolved_enum.name()
@@ -261,9 +241,8 @@ pub(super) fn verify_match_expr(
       .map(|v| format!(":{}", v.tag))
       .collect();
     if !missing.is_empty() {
-      ctx.err(
+      ctx.match_err(
         errors,
-        CoreLintErrorKind::InvalidMatch,
         format!(
           "non-exhaustive `match` on enum `{}`: missing variant(s) {}",
           resolved_enum.name(),
