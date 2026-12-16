@@ -312,9 +312,9 @@ WASM/WASI/Component ABI、FFI Interface IR、Native Typed IR 与目标后端限�
 | `E_WASM_CAPABILITY` | `E_` | `crates/calcit-wasm/src/perceus_component/expr_hooks.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs`<br>`crates/calcit-wasm/src/perceus_component/validation.rs`<br>`crates/calcit-wasm/src/perceus_validation.rs` |
 | `E_WASM_EDN_CODEC` | `E_` | `crates/calcit-wasm/src/perceus_codecs/edn_parse.rs`<br>`crates/calcit-wasm/src/perceus_codecs/plan.rs` |
 | `E_WASM_EXPORT_COLLISION` | `E_` | `crates/calcit-wasm/src/perceus_component/validation.rs` |
-| `E_WASM_NIL_TYPE_EVIDENCE` | `E_` | `crates/calcit-wasm/src/perceus_codegen/builtins.rs`<br>`crates/calcit-wasm/src/perceus_codegen/prepare.rs`<br>`crates/calcit-wasm/src/perceus_codegen/rc_runtime.rs` |
+| `E_WASM_NIL_TYPE_EVIDENCE` | `E_` | `crates/calcit-wasm/src/perceus_codegen/builtins.rs`<br>`crates/calcit-wasm/src/perceus_codegen/prepare/core_intrinsics.rs`<br>`crates/calcit-wasm/src/perceus_codegen/rc_runtime/dispatch_eq.rs` |
 | `E_WASM_OUTPUT_PATH` | `E_` | `crates/calcit-wasm/src/wasm_cli.rs` |
-| `E_WASM_POLYMORPHIC_GROWTH` | `E_` | `crates/calcit-wasm/src/perceus_codegen/prepare.rs` |
+| `E_WASM_POLYMORPHIC_GROWTH` | `E_` | `crates/calcit-wasm/src/perceus_codegen/prepare/monomorphize.rs` |
 | `E_WASM_RESOURCE` | `E_` | `crates/calcit-wasm/src/perceus_component/cabi_types.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs` |
 | `E_WASM_TARGET` | `E_` | `crates/calcit-wasm/src/perceus_codegen/builtins.rs`<br>`crates/calcit-wasm/src/perceus_codegen/mod.rs`<br>`crates/calcit-wasm/src/perceus_component/mod.rs`<br>`crates/calcit-wasm/src/perceus_validation.rs`<br>`crates/calcit-wasm/src/target.rs` |
 | `E_WASM_TRAIT_TYPE_EVIDENCE` | `E_` | `crates/calcit-wasm/src/perceus_codegen/builtins.rs` |

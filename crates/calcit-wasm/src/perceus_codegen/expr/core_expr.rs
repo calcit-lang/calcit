@@ -1,0 +1,1292 @@
+//! Core expression, control-flow, reuse allocation, and closure lowering for [`FnCodegen`].
+
+use super::*;
+
+impl<'a> FnCodegen<'a> {
+  pub(in crate::perceus_codegen) fn static_bool_condition(&mut self, cond: &PerceusExpr) -> Option<bool> {
+    match &cond.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(b)) => Some(*b),
+      PerceusExprKind::CallProc { proc, args } if args.len() == 1 => {
+        let eff = self.effective_type(&args[0]);
+        let is_union = eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32;
+        match proc {
+          CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
+            Some(extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)))
+          }
+          CalcitProc::MapQuestion => Some(extract_map_kv_types(eff.as_ref()).is_some()),
+          CalcitProc::SetQuestion => Some(extract_set_elem_type(eff.as_ref()).is_some()),
+          CalcitProc::StringQuestion if !is_union => Some(matches!(eff.as_ref(), CalcitTypeAnnotation::String)),
+          CalcitProc::NumberQuestion if !is_union => Some(matches!(
+            eff.as_ref(),
+            CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+          )),
+          CalcitProc::BoolQuestion
+            if !is_union && !matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Bool))
+          }
+          CalcitProc::TagQuestion
+            if !is_union && !matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
+          }
+          CalcitProc::FnQuestion if !is_union => Some(eff.resolve_to_fn().is_some()),
+          CalcitProc::StructQuestion if !is_union => {
+            let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
+            Some(ok)
+          }
+          CalcitProc::EnumQuestion if !is_union => {
+            let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
+              || is_anonymous_enum_type_or_def(None, eff.as_ref())
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
+            Some(ok)
+          }
+          CalcitProc::NilQuestion
+            if !is_union
+              && !matches!(
+                eff.as_ref(),
+                CalcitTypeAnnotation::Nullable(_) | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic
+              ) =>
+          {
+            Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
+          }
+          _ => None,
+        }
+      }
+      _ => None,
+    }
+  }
+
+  pub(in crate::perceus_codegen) fn emit_option_none_alloc(&mut self, opt_layout: &EnumLayout) {
+    let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+    let ptr = self.emit_alloc_header(opt_layout.total_bytes, opt_layout.kind_and_size);
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(none_idx));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+  }
+
+  pub(in crate::perceus_codegen) fn emit_option_some_alloc(&mut self, opt_layout: &EnumLayout, val_local: u32, val_vt: ValType) {
+    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+    let ptr = self.emit_alloc_header(opt_layout.total_bytes, opt_layout.kind_and_size);
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(some_idx));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::LocalGet(val_local));
+    self.emit_store_slot(EnumLayout::payload_offset(0), val_vt);
+    self.emit(Instruction::LocalGet(ptr));
+  }
+
+  pub(in crate::perceus_codegen) fn emit_expr_coerced(
+    &mut self,
+    expr: &PerceusExpr,
+    expected_ty: &CalcitTypeAnnotation,
+  ) -> Result<(), PerceusCodegenError> {
+    let actual_ty = self.effective_type(expr);
+    if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Never) {
+      self.emit_expr(expr)?;
+      if wasm_val_type(expected_ty) != wasm_val_type(actual_ty.as_ref()) {
+        self.emit(Instruction::Drop);
+        self.emit(Instruction::Unreachable);
+      }
+      return Ok(());
+    }
+    if let CalcitTypeAnnotation::Nullable(inner) = expected_ty {
+      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nullable(_)) {
+        return self.emit_expr(expr);
+      }
+      let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+      let opt_layout = self.resolve_enum_layout(None, &opt_ty, None)?.clone();
+      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nil) {
+        self.emit_expr(expr)?;
+        self.emit(Instruction::Drop);
+        self.emit_option_none_alloc(&opt_layout);
+        return Ok(());
+      }
+      let val_vt = wasm_val_type(inner.as_ref());
+      let val_tmp = self.alloc_local(val_vt);
+      self.emit_expr(expr)?;
+      self.emit(Instruction::LocalSet(val_tmp));
+      self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
+      return Ok(());
+    }
+    self.emit_expr(expr)
+  }
+
+  pub(crate) fn emit_load_slot(&mut self, offset: u64, ty: ValType) {
+    match ty {
+      ValType::F64 => self.emit(Instruction::F64Load(mem_f64(offset))),
+      ValType::I32 => self.emit(Instruction::I32Load(mem_i32(offset))),
+      _ => unreachable!("only F64 and I32 value types are emitted"),
+    }
+  }
+
+  pub(crate) fn emit_store_slot(&mut self, offset: u64, ty: ValType) {
+    match ty {
+      ValType::F64 => self.emit(Instruction::F64Store(mem_f64(offset))),
+      ValType::I32 => {
+        self.emit(Instruction::I64ExtendI32U);
+        self.emit(Instruction::I64Store(mem_f64(offset)));
+      }
+      _ => unreachable!("only F64 and I32 value types are emitted"),
+    }
+  }
+
+  pub(crate) fn emit_expr(&mut self, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    match &expr.kind {
+      PerceusExprKind::Literal(lit) => match lit {
+        TypedLiteral::Number(n) => {
+          self.emit(Instruction::F64Const(Ieee64::from(*n)));
+          Ok(())
+        }
+        TypedLiteral::Bool(b) => {
+          self.emit(Instruction::I32Const(i32::from(*b)));
+          Ok(())
+        }
+        TypedLiteral::Unit | TypedLiteral::Nil => {
+          self.emit(Instruction::I32Const(0));
+          Ok(())
+        }
+        TypedLiteral::Tag(tag) => {
+          let id = self.registry.tag_ids.get(tag.ref_str()).copied().unwrap_or(0);
+          self.emit(Instruction::I32Const(id));
+          Ok(())
+        }
+        TypedLiteral::Str(s) => {
+          let (src_addr, byte_len) = self.registry.lookup_string(s.as_bytes());
+          self.emit(Instruction::I32Const(src_addr));
+          self.emit(Instruction::I32Const(byte_len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          Ok(())
+        }
+        TypedLiteral::Buffer(buf) => {
+          let (src_addr, byte_len) = self.registry.lookup_string(buf);
+          let len_local = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(byte_len));
+          self.emit(Instruction::LocalSet(len_local));
+          let dst = self.emit_alloc_bytes_of_len(len_local, DESC_BUFFER);
+          if byte_len > 0 {
+            self.emit(Instruction::LocalGet(dst));
+            self.emit(Instruction::I32Const(12));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::I32Const(src_addr));
+            self.emit(Instruction::I32Const(byte_len));
+            self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+          }
+          self.emit(Instruction::LocalGet(dst));
+          Ok(())
+        }
+      },
+
+      PerceusExprKind::Local { sym, idx } => {
+        let eff_ty = self.effective_type(expr);
+        if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Unreachable);
+          return Ok(());
+        }
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if let Some((native_idx, kind)) = self.lookup_native_local(&local) {
+          self.emit(Instruction::LocalGet(native_idx));
+          self.emit_native_to_f64(kind);
+          return Ok(());
+        }
+        let wasm_idx = self.lookup_local(&local)?;
+        self.emit(Instruction::LocalGet(wasm_idx));
+        Ok(())
+      }
+
+      PerceusExprKind::GlobalRef { ns, def, .. } => {
+        let key = (ns.to_string(), def.to_string());
+        if let Some(&wrapper_idx) = self.registry.global_wrapper_by_target.get(&key) {
+          let table_idx = self.registry.global_fn_wrappers[wrapper_idx].table_idx as i32;
+          let kind_and_size = (MIN_ALLOC_BYTES << 16) | (DESC_CLOSURE_SCALAR & 0xFFFF);
+          let ptr = self.emit_alloc_header(MIN_ALLOC_BYTES, kind_and_size);
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::I32Const(table_idx));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32Store(mem_i32(12)));
+          self.emit(Instruction::LocalGet(ptr));
+          Ok(())
+        } else if let Some(&g_idx) = self.registry.global_ref_by_key.get(&key) {
+          if let Some(init_idx) = self.init_globals_func_idx {
+            self.emit(Instruction::GlobalGet(GLOBAL_REFS_INITED));
+            self.emit(Instruction::I32Eqz);
+            self.emit(Instruction::If(BlockType::Empty));
+            self.block_depth += 1;
+            self.emit(Instruction::Call(init_idx));
+            self.emit(Instruction::End);
+            self.block_depth -= 1;
+          }
+          let cell_addr = self.registry.global_ref_base + self.registry.global_refs[g_idx].cell_offset;
+          self.emit(Instruction::I32Const(cell_addr));
+          self.emit(Instruction::Call(FN_RC_DUP));
+          self.emit(Instruction::I32Const(cell_addr));
+          Ok(())
+        } else if let Some(const_expr) = self.registry.consts.get(&key) {
+          self.emit_expr(const_expr)
+        } else {
+          let qualified = format!("{ns}/{def}");
+          if let Some(&s_id) = self.registry.struct_def_ids.get(&qualified) {
+            self.emit(Instruction::I32Const(s_id));
+            Ok(())
+          } else if let Some(s) = self
+            .registry
+            .named_structs
+            .get(&qualified)
+            .or_else(|| self.registry.named_structs.get(def.as_ref()))
+          {
+            let s_ns = self.registry.struct_namespaces.get(s.name.ref_str()).map(String::as_str);
+            let tmpl = StructTemplate::from_def(s, s_ns);
+            let s_id = self.registry.struct_def_ids.get(&tmpl.base_key).copied().unwrap_or(0);
+            self.emit(Instruction::I32Const(s_id));
+            Ok(())
+          } else if let Some(&e_id) = self.registry.enum_def_ids.get(&qualified) {
+            self.emit(Instruction::I32Const(e_id));
+            Ok(())
+          } else if let Some(e) = self
+            .registry
+            .named_enums
+            .get(&qualified)
+            .or_else(|| self.registry.named_enums.get(def.as_ref()))
+          {
+            let e_ns = self.registry.enum_namespaces.get(e.name().ref_str()).map(String::as_str);
+            let tmpl = EnumTemplate::from_def(e, e_ns);
+            let e_id = self.registry.enum_def_ids.get(&tmpl.base_key).copied().unwrap_or(0);
+            self.emit(Instruction::I32Const(e_id));
+            Ok(())
+          } else if ns.as_ref() == "calcit.core" && def.as_ref() == "None" {
+            let eff_ty = self.effective_type(expr);
+            let opt_layout = self.resolve_enum_layout(None, eff_ty.as_ref(), None)?;
+            let none_idx = opt_layout
+              .resolve_variant_index(&EdnTag::new("none"), Some(1))
+              .ok_or_else(|| PerceusCodegenError::new(self.owner, "Option layout missing `:none`"))?;
+            let ptr = self.emit_alloc_header(opt_layout.total_bytes, opt_layout.kind_and_size);
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::I32Const(none_idx as i32));
+            self.emit(Instruction::I32Store(mem_i32(8)));
+            self.emit(Instruction::LocalGet(ptr));
+            Ok(())
+          } else if (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "do" | "Result" | "Option"))
+            || matches!(
+              expr.ty.as_ref(),
+              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::Trait(_)
+            )
+            || self.registry.named_traits.contains_key(&qualified)
+            || self.registry.named_enums.contains_key(&qualified)
+            || self.registry.named_traits.contains_key(def.as_ref())
+            || self.registry.named_enums.contains_key(def.as_ref())
+          {
+            self.emit(Instruction::I32Const(0));
+            Ok(())
+          } else {
+            Err(PerceusCodegenError::new(
+              self.owner,
+              format!("unsupported first-class GlobalRef `{ns}/{def}` in Perceus RC WASM prototype backend"),
+            ))
+          }
+        }
+      }
+
+      PerceusExprKind::Dup { local, body, .. } => {
+        if self.lookup_native_local(local).is_none() {
+          let wasm_idx = self.lookup_local(local)?;
+          if self.local_wasm_type(wasm_idx) == ValType::I32 {
+            self.emit_dup_ptr(wasm_idx);
+          }
+        }
+        self.emit_expr(body)
+      }
+
+      PerceusExprKind::Drop { local, body, .. } => {
+        if self.lookup_native_local(local).is_none() {
+          let wasm_idx = self.lookup_local(local)?;
+          if self.local_wasm_type(wasm_idx) == ValType::I32 {
+            self.emit_drop_ptr(wasm_idx);
+          }
+        }
+        self.emit_expr(body)
+      }
+
+      PerceusExprKind::DropReuse { local, token, body, .. } => {
+        let src_local = self.lookup_local(local)?;
+        let reuse_ptr_local = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(src_local));
+        self.emit(Instruction::Call(FN_RC_DROP_REUSE));
+        self.emit(Instruction::LocalSet(reuse_ptr_local));
+
+        let prev = self.reuse_slots.insert(
+          *token,
+          ReuseSlot {
+            reuse_ptr_local,
+            src_local,
+          },
+        );
+        let res = self.emit_expr(body);
+        if let Some(old) = prev {
+          self.reuse_slots.insert(*token, old);
+        } else {
+          self.reuse_slots.remove(token);
+        }
+        res
+      }
+
+      PerceusExprKind::ReuseAlloc { token, layout, kind } => self.emit_reuse_alloc(*token, layout, kind),
+
+      PerceusExprKind::Let { binding, init, body } => {
+        let init_eff = self.effective_type(init);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
+        let init_val_ty = wasm_val_type(init_eff.as_ref());
+        let val_ty = wasm_val_type(bind_eff.as_ref());
+        let local = binding.local();
+        if init_val_ty == ValType::F64
+          && val_ty == ValType::F64
+          && let Some(kind) = NativeNumericKind::from_type(bind_eff.as_ref())
+        {
+          self.emit_native_numeric_expr(init, kind)?;
+          let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.emit(Instruction::LocalSet(native_idx));
+          let res = self.emit_sequence(body);
+          self.unbind_local(&local);
+          return res;
+        }
+        self.emit_expr(init)?;
+        if init_val_ty != val_ty {
+          match (init_val_ty, val_ty) {
+            (ValType::I32, ValType::F64) => {
+              if effective_ownership(init.ownership, init_eff.as_ref()).is_heap_managed() {
+                self.emit(Instruction::Call(FN_RC_DROP));
+              } else {
+                self.emit(Instruction::Drop);
+              }
+              self.emit(Instruction::F64Const(0.0.into()));
+            }
+            (ValType::F64, ValType::I32) => {
+              self.emit(Instruction::Drop);
+              self.emit(Instruction::I32Const(0));
+            }
+            _ => {}
+          }
+        }
+        let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+        self.emit(Instruction::LocalSet(wasm_idx));
+        let res = self.emit_sequence(body);
+        self.unbind_local(&local);
+        res
+      }
+
+      PerceusExprKind::Do(items) => self.emit_sequence(items),
+
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        let eff_ty = self.effective_type(expr);
+        if let Some(static_cond) = self.static_bool_condition(cond) {
+          self.emit_expr(cond)?;
+          self.emit(Instruction::Drop);
+          let live_branch = if static_cond { then_branch } else { else_branch };
+          self.emit_expr_coerced(live_branch, eff_ty.as_ref())?;
+          if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+            self.emit(Instruction::Drop);
+            self.emit(Instruction::Unreachable);
+          }
+          return Ok(());
+        }
+        self.emit_expr(cond)?;
+        let res_ty = wasm_val_type(eff_ty.as_ref());
+        self.emit(Instruction::If(BlockType::Result(res_ty)));
+        self.block_depth += 1;
+        self.emit_expr_coerced(then_branch, eff_ty.as_ref())?;
+        self.emit(Instruction::Else);
+        self.emit_expr_coerced(else_branch, eff_ty.as_ref())?;
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
+        }
+        Ok(())
+      }
+
+      PerceusExprKind::Recur(args) => {
+        let loop_depth = self
+          .recur_loop_depth
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, "Recur encountered outside a loop-wrapped function"))?;
+        if args.len() != self.param_count as usize {
+          return Err(PerceusCodegenError::new(
+            self.owner,
+            format!("Recur arity mismatch: expected {}, got {}", self.param_count, args.len()),
+          ));
+        }
+        // Evaluate all next-iteration arguments into temporaries first so later
+        // argument expressions can still read current parameter values.
+        let mut updates: Vec<(u32, u32)> = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+          if let Some((native_idx, kind)) = self.recur_native_params[i] {
+            self.emit_native_numeric_expr(arg, kind)?;
+            let tmp = self.alloc_local(kind.val_type());
+            self.emit(Instruction::LocalSet(tmp));
+            updates.push((tmp, native_idx));
+          } else {
+            self.emit_expr(arg)?;
+            let tmp = self.alloc_set(self.param_types[i]);
+            updates.push((tmp, self.param_base + (i as u32)));
+          }
+        }
+        for (tmp, dst) in updates {
+          self.emit(Instruction::LocalGet(tmp));
+          self.emit(Instruction::LocalSet(dst));
+        }
+        let relative_depth = self.block_depth - loop_depth;
+        self.emit(Instruction::Br(relative_depth));
+        Ok(())
+      }
+
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } => {
+        if let Some(info) = self.user_fns.get(&(callee_ns.to_string(), callee_def.to_string())) {
+          if args.len() != info.param_types.len() {
+            return Err(PerceusCodegenError::new(
+              self.owner,
+              format!(
+                "direct call `{callee_ns}/{callee_def}` arity mismatch: expected {}, got {}",
+                info.param_types.len(),
+                args.len()
+              ),
+            ));
+          }
+          for arg in args {
+            self.emit_expr(arg)?;
+          }
+          self.emit(Instruction::Call(info.func_idx));
+          Ok(())
+        } else if callee_ns.as_ref() == "calcit.core" {
+          let eff_ty = self.effective_type(expr);
+          self.emit_core_call(eff_ty.as_ref(), callee_def.as_ref(), args)
+        } else if callee_ns.as_ref() == "calcit.internal" {
+          let eff_ty = self.effective_type(expr);
+          match callee_def.as_ref() {
+            "&core-debug-value" => self.emit_call_proc(eff_ty.as_ref(), CalcitProc::NativeStr, args),
+            "&slice-string" => self.emit_str_slice(args),
+            "&slice-list" => self.emit_list_slice(args),
+            "&seq-list-nth" => {
+              self.expect_arity("&seq-list-nth", args, 2)?;
+              self.emit_list_nth_optional(eff_ty.as_ref(), &args[0], &args[1])
+            }
+            "&seq-str-nth" => {
+              self.expect_arity("&seq-str-nth", args, 2)?;
+              self.emit_str_nth_or_first(eff_ty.as_ref(), &args[0], Some(&args[1]))
+            }
+            "&seq-str-last" => {
+              self.expect_arity("&seq-str-last", args, 1)?;
+              self.emit_str_last(eff_ty.as_ref(), &args[0])
+            }
+            "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_collection_every_or_any(&args[0], &args[1], false)
+            }
+            "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_collection_every_or_any(&args[0], &args[1], true)
+            }
+            "&iter-list-each" | "&iter-set-each" | "&iter-map-each" => {
+              self.expect_arity(callee_def, args, 2)?;
+              self.emit_list_each(&args[0], &args[1])
+            }
+            _ => Err(PerceusCodegenError::new(
+              self.owner,
+              format!("direct call target `{callee_ns}/{callee_def}` not found in PerceusProgram"),
+            )),
+          }
+        } else {
+          Err(PerceusCodegenError::new(
+            self.owner,
+            format!("direct call target `{callee_ns}/{callee_def}` not found in PerceusProgram"),
+          ))
+        }
+      }
+
+      PerceusExprKind::CallProc { proc, args } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_call_proc(eff_ty.as_ref(), *proc, args)
+      }
+
+      PerceusExprKind::CallMethod { receiver, method, args } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_call_method(eff_ty.as_ref(), None, receiver, method.as_ref(), args)
+      }
+
+      PerceusExprKind::TraitCall {
+        trait_def,
+        trait_ref,
+        method,
+        receiver,
+        args,
+      } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_expr(trait_ref)?;
+        if trait_ref.ownership.is_heap_managed() {
+          self.emit(Instruction::Call(FN_RC_DROP));
+        } else {
+          self.emit(Instruction::Drop);
+        }
+        self.emit_call_method(eff_ty.as_ref(), trait_def.as_deref(), receiver, method.ref_str(), args)
+      }
+
+      PerceusExprKind::CallDynamic { callee, args } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_call_dynamic(eff_ty.as_ref(), callee, args)
+      }
+
+      PerceusExprKind::Lambda { captures, func } => self.emit_lambda_closure(captures, func),
+
+      PerceusExprKind::ListLiteral { elem_ty, elements } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_list_literal(eff_ty.as_ref(), Some(elem_ty.as_ref()), elements)
+      }
+
+      PerceusExprKind::SetLiteral { elem_ty, elements } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_set_literal(eff_ty.as_ref(), Some(elem_ty.as_ref()), elements)
+      }
+
+      PerceusExprKind::MapLiteral { key_ty, val_ty, entries } => {
+        let eff_ty = self.effective_type(expr);
+        let borrowed: Vec<(&PerceusExpr, &PerceusExpr)> = entries.iter().map(|(k, v)| (k, v)).collect();
+        self.emit_map_literal(eff_ty.as_ref(), key_ty.as_ref(), val_ty.as_ref(), &borrowed)
+      }
+
+      PerceusExprKind::StructConstruct { struct_def, fields } => {
+        let eff_ty = self.effective_type(expr);
+        let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
+          .iter()
+          .map(|(t, v)| {
+            let v_eff = self.effective_type(v);
+            (
+              t.clone(),
+              wasm_val_type(v_eff.as_ref()),
+              effective_ownership(v.ownership, v_eff.as_ref()),
+            )
+          })
+          .collect();
+        let layout = self.resolve_struct_layout(struct_def.as_ref(), eff_ty.as_ref(), Some(&overrides))?;
+        // Evaluate field values left-to-right before allocation.
+        let mut evaluated: Vec<(usize, u32, ValType)> = Vec::with_capacity(fields.len());
+        for (tag, val_expr) in fields {
+          let field_idx = layout
+            .resolve_field_index(tag, None)
+            .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown struct field `:{tag}` in StructConstruct")))?;
+          let f_ty = layout.fields[field_idx].val_type;
+          self.emit_expr(val_expr)?;
+          let tmp = self.alloc_set(f_ty);
+          evaluated.push((field_idx, tmp, f_ty));
+        }
+
+        let ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+
+        for (field_idx, tmp, f_ty) in evaluated {
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::LocalGet(tmp));
+          self.emit_store_slot(layout.field_offset(field_idx), f_ty);
+        }
+        self.emit(Instruction::LocalGet(ptr));
+        Ok(())
+      }
+
+      PerceusExprKind::StructFieldGet {
+        target,
+        field,
+        field_index,
+      } => {
+        let target_eff = self.effective_type(target);
+        let layout = self.resolve_struct_layout(None, target_eff.as_ref(), None)?;
+        let idx = layout
+          .resolve_field_index(field, *field_index)
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown struct field `:{field}` in StructFieldGet")))?;
+        let f_layout = &layout.fields[idx];
+        let offset = layout.field_offset(idx);
+
+        // Borrow optimization: reading a field from a HeapManaged local borrows it
+        // without dropping the target; non-local targets are consumed and dropped.
+        let borrowed_local = matches!(&target.kind, PerceusExprKind::Local { .. }) && target.ownership.is_heap_managed();
+        if borrowed_local {
+          self.emit_expr(target)?;
+          self.emit_load_slot(offset, f_layout.val_type);
+          if f_layout.ownership.is_heap_managed() {
+            let val_tmp = self.alloc_local(ValType::I32);
+            self.emit(Instruction::LocalTee(val_tmp));
+            self.emit(Instruction::Call(FN_RC_DUP));
+            self.emit(Instruction::LocalGet(val_tmp));
+          }
+        } else {
+          self.emit_expr(target)?;
+          let target_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalTee(target_tmp));
+          self.emit_load_slot(offset, f_layout.val_type);
+          let val_tmp = self.alloc_set(f_layout.val_type);
+          if f_layout.ownership.is_heap_managed() {
+            self.emit_dup_ptr(val_tmp);
+          }
+          if target.ownership.is_heap_managed() {
+            self.emit_drop_ptr(target_tmp);
+          }
+          self.emit(Instruction::LocalGet(val_tmp));
+        }
+        Ok(())
+      }
+
+      PerceusExprKind::StructFieldUpdate { target, updates } => {
+        let target_eff = self.effective_type(target);
+        let expr_eff = self.effective_type(expr);
+        let layout = self
+          .resolve_struct_layout(None, target_eff.as_ref(), None)
+          .or_else(|_| self.resolve_struct_layout(None, expr_eff.as_ref(), None))?;
+
+        // Evaluate target (consumed) and all update values left-to-right.
+        self.emit_expr(target)?;
+        let src_ptr = self.alloc_set(ValType::I32);
+
+        let mut upd_map: HashMap<usize, u32> = HashMap::with_capacity(updates.len());
+        for upd in updates {
+          let field_idx = layout.resolve_field_index(&upd.field, upd.field_index).ok_or_else(|| {
+            PerceusCodegenError::new(self.owner, format!("unknown struct field `:{}` in StructFieldUpdate", upd.field))
+          })?;
+          let f_ty = layout.fields[field_idx].val_type;
+          self.emit_expr(&upd.value)?;
+          let tmp = self.alloc_set(f_ty);
+          // If the same field is updated twice, drop the earlier superseded heap value.
+          if let Some(old_tmp) = upd_map.insert(field_idx, tmp)
+            && layout.fields[field_idx].ownership.is_heap_managed()
+          {
+            self.emit_drop_ptr(old_tmp);
+          }
+        }
+
+        // Allocate fresh struct copy.
+        let dst_ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+
+        for (i, field) in layout.fields.iter().enumerate() {
+          let offset = layout.field_offset(i);
+          if let Some(&val_tmp) = upd_map.get(&i) {
+            self.emit(Instruction::LocalGet(dst_ptr));
+            self.emit(Instruction::LocalGet(val_tmp));
+            self.emit_store_slot(offset, field.val_type);
+          } else {
+            self.emit(Instruction::LocalGet(dst_ptr));
+            self.emit(Instruction::LocalGet(src_ptr));
+            self.emit_load_slot(offset, field.val_type);
+            if field.ownership.is_heap_managed() {
+              let copy_tmp = self.alloc_local(ValType::I32);
+              self.emit(Instruction::LocalTee(copy_tmp));
+              self.emit(Instruction::Call(FN_RC_DUP));
+              self.emit(Instruction::LocalGet(copy_tmp));
+            }
+            self.emit_store_slot(offset, field.val_type);
+          }
+        }
+
+        // `StructFieldUpdate` consumes `target`.
+        self.emit_drop_ptr(src_ptr);
+
+        self.emit(Instruction::LocalGet(dst_ptr));
+        Ok(())
+      }
+
+      PerceusExprKind::EnumConstruct {
+        enum_def,
+        variant,
+        variant_index,
+        payloads,
+      } => {
+        let eff_ty = self.effective_type(expr);
+        if is_anonymous_enum_type_or_def(enum_def.as_ref(), eff_ty.as_ref()) {
+          return self.emit_anon_enum_construct(variant, payloads, None);
+        }
+        let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+          .iter()
+          .map(|p| {
+            let p_eff = self.effective_type(p);
+            (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+          })
+          .collect();
+        let layout = self.resolve_enum_layout(enum_def.as_ref(), eff_ty.as_ref(), Some((variant, *variant_index, &actual)))?;
+        let v_idx = layout
+          .resolve_variant_index(variant, *variant_index)
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown enum variant `:{variant}` in EnumConstruct")))?;
+        let v_layout = &layout.variants[v_idx];
+        if payloads.len() != v_layout.payloads.len() {
+          return Err(PerceusCodegenError::new(
+            self.owner,
+            format!(
+              "enum variant `:{variant}` arity mismatch: expected {}, got {}",
+              v_layout.payloads.len(),
+              payloads.len()
+            ),
+          ));
+        }
+
+        let mut payload_tmps = Vec::with_capacity(payloads.len());
+        for (j, (p_expr, &(p_ty, _))) in payloads.iter().zip(v_layout.payloads.iter()).enumerate() {
+          if let Some(expected_pt) = v_layout.payload_types.get(j) {
+            self.emit_expr_coerced(p_expr, expected_pt.as_ref())?;
+          } else {
+            self.emit_expr(p_expr)?;
+          }
+          let tmp = self.alloc_set(p_ty);
+          payload_tmps.push((tmp, p_ty));
+        }
+
+        let ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+
+        self.emit(Instruction::LocalGet(ptr));
+        self.emit(Instruction::I32Const(v_idx as i32));
+        self.emit(Instruction::I32Store(mem_i32(8)));
+
+        for (j, (tmp, p_ty)) in payload_tmps.into_iter().enumerate() {
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::LocalGet(tmp));
+          self.emit_store_slot(EnumLayout::payload_offset(j), p_ty);
+        }
+
+        self.emit(Instruction::LocalGet(ptr));
+        Ok(())
+      }
+
+      PerceusExprKind::Match { scrutinee, enum_def, arms } => {
+        let scrut_eff = self.effective_type(scrutinee);
+        let expr_eff = self.effective_type(expr);
+        if matches!(scrut_eff.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(scrutinee)?;
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
+          return Ok(());
+        }
+        if is_anonymous_enum_type_or_def(enum_def.as_ref(), scrut_eff.as_ref()) {
+          return self.emit_anon_enum_match(expr_eff.as_ref(), scrutinee, enum_def.as_ref(), arms);
+        }
+        let layout = self.resolve_enum_layout(enum_def.as_ref(), scrut_eff.as_ref(), None)?;
+        self.emit_expr(scrutinee)?;
+        let scrut_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalTee(scrut_ptr));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        let tag_local = self.alloc_set(ValType::I32);
+
+        let res_ty = wasm_val_type(expr_eff.as_ref());
+        let mut open_ifs = 0usize;
+        let mut saw_wildcard = false;
+
+        for arm in arms {
+          match &arm.pattern {
+            PerceusMatchPattern::Variant {
+              tag,
+              variant_index,
+              bindings,
+            } => {
+              let v_idx = layout
+                .resolve_variant_index(tag, *variant_index)
+                .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown enum variant `:{tag}` in Match")))?;
+              let v_layout = &layout.variants[v_idx];
+              if bindings.len() != v_layout.payloads.len() {
+                return Err(PerceusCodegenError::new(
+                  self.owner,
+                  format!(
+                    "match arm `:{tag}` binding count mismatch: expected {}, got {}",
+                    v_layout.payloads.len(),
+                    bindings.len()
+                  ),
+                ));
+              }
+
+              self.emit(Instruction::LocalGet(tag_local));
+              self.emit(Instruction::I32Const(v_idx as i32));
+              self.emit(Instruction::I32Eq);
+              self.emit(Instruction::If(BlockType::Result(res_ty)));
+              self.block_depth += 1;
+              open_ifs += 1;
+
+              // Extract variant payloads; heap-managed bindings receive an independent RC +1.
+              let mut bound_locals = Vec::with_capacity(bindings.len());
+              for (j, binding) in bindings.iter().enumerate() {
+                let b_eff = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_eff.as_ref(), tag, *variant_index, j)
+                  .map(|inst| merge_type_evidence(&binding.ty, &inst))
+                  .unwrap_or_else(|| binding.ty.clone());
+                let p_ty = if !matches!(
+                  b_eff.as_ref(),
+                  CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeVar(_)
+                ) {
+                  wasm_val_type(b_eff.as_ref())
+                } else {
+                  v_layout.payloads[j].0
+                };
+                let b_is_heap = (effective_ownership(binding.ownership, b_eff.as_ref()).is_heap_managed()
+                  || v_layout.payloads[j].1.is_heap_managed())
+                  && p_ty == ValType::I32;
+                let local_key = binding.local();
+                let b_wasm = self.bind_local_typed(local_key.clone(), p_ty, b_eff);
+                self.emit(Instruction::LocalGet(scrut_ptr));
+                self.emit_load_slot(EnumLayout::payload_offset(j), p_ty);
+                self.emit(Instruction::LocalSet(b_wasm));
+                if b_is_heap {
+                  self.emit_dup_ptr(b_wasm);
+                }
+                bound_locals.push(local_key);
+              }
+
+              let arm_res = self.emit_expr(&arm.body);
+              for local_key in &bound_locals {
+                self.unbind_local(local_key);
+              }
+              arm_res?;
+
+              self.emit(Instruction::Else);
+            }
+            PerceusMatchPattern::Wildcard => {
+              self.emit_expr(&arm.body)?;
+              saw_wildcard = true;
+              break;
+            }
+          }
+        }
+
+        if !saw_wildcard {
+          self.emit(Instruction::Unreachable);
+        }
+        for _ in 0..open_ifs {
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        }
+        if open_ifs > 0 && matches!(expr_eff.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
+        }
+        Ok(())
+      }
+
+      PerceusExprKind::TypeValue(tv) => {
+        if let TypedTypeValue::StructDef(s) = tv {
+          let s_ns = self.registry.struct_namespaces.get(s.name.ref_str()).map(String::as_str);
+          let tmpl = StructTemplate::from_def(s, s_ns);
+          let s_id = self.registry.struct_def_ids.get(&tmpl.base_key).copied().unwrap_or(0);
+          self.emit(Instruction::I32Const(s_id));
+        } else if let TypedTypeValue::EnumDef(e) = tv {
+          let e_ns = self.registry.enum_namespaces.get(e.name().ref_str()).map(String::as_str);
+          let tmpl = EnumTemplate::from_def(e, e_ns);
+          let e_id = self.registry.enum_def_ids.get(&tmpl.base_key).copied().unwrap_or(0);
+          self.emit(Instruction::I32Const(e_id));
+        } else {
+          self.emit(Instruction::I32Const(0));
+        }
+        Ok(())
+      }
+
+      PerceusExprKind::AnyBox { value, type_key, .. } => self.emit_any_box(value, type_key.as_ref()),
+
+      PerceusExprKind::AnyDowncast {
+        boxed,
+        target_ty,
+        type_key,
+        ..
+      } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_any_downcast(eff_ty.as_ref(), boxed, target_ty.as_ref(), type_key.as_ref())
+      }
+
+      PerceusExprKind::DynBox { value, trait_def } => self.emit_dyn_box(value, trait_def),
+
+      PerceusExprKind::ResetRef { target, value } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_reset_ref_parts(eff_ty.as_ref(), target, value)
+      }
+
+      other => Err(PerceusCodegenError::new(
+        self.owner,
+        format!(
+          "unsupported PerceusExprKind `{}` in Perceus RC WASM prototype backend",
+          expr_kind_name(other)
+        ),
+      )),
+    }
+  }
+
+  pub(in crate::perceus_codegen) fn emit_reuse_alloc(
+    &mut self,
+    token: ReuseToken,
+    layout: &ReuseLayout,
+    kind: &ReuseAllocKind,
+  ) -> Result<(), PerceusCodegenError> {
+    let slot = self
+      .reuse_slots
+      .get(&token)
+      .copied()
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("ReuseAlloc references unknown ReuseToken({})", token.0)))?;
+
+    match kind {
+      ReuseAllocKind::StructUpdate { updates } => {
+        let (struct_def, ty) = match layout {
+          ReuseLayout::Struct { struct_def, ty } => (struct_def.as_ref(), ty.as_ref()),
+          ReuseLayout::Enum { .. } => {
+            return Err(PerceusCodegenError::new(
+              self.owner,
+              "ReuseAlloc(StructUpdate) cannot target an Enum layout",
+            ));
+          }
+        };
+        let s_layout = self.resolve_struct_layout(struct_def, ty, None)?;
+
+        // Evaluate all update expressions left-to-right.
+        let mut upd_map: HashMap<usize, u32> = HashMap::with_capacity(updates.len());
+        for upd in updates {
+          let field_idx = s_layout.resolve_field_index(&upd.field, upd.field_index).ok_or_else(|| {
+            PerceusCodegenError::new(
+              self.owner,
+              format!("unknown struct field `:{}` in ReuseAlloc(StructUpdate)", upd.field),
+            )
+          })?;
+          let f_ty = s_layout.fields[field_idx].val_type;
+          self.emit_expr(&upd.value)?;
+          let tmp = self.alloc_set(f_ty);
+          if let Some(old_tmp) = upd_map.insert(field_idx, tmp)
+            && s_layout.fields[field_idx].ownership.is_heap_managed()
+          {
+            self.emit_drop_ptr(old_tmp);
+          }
+        }
+
+        let dst_ptr = self.alloc_local(ValType::I32);
+
+        // Fast path: reuse_ptr != 0 -> mutate in-place without allocating!
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.block_depth += 1;
+        {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::I32Const(s_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC_REUSE));
+          self.emit(Instruction::LocalSet(dst_ptr));
+
+          // Drop overwritten heap fields before writing new values.
+          let mut sorted_updates: Vec<(usize, u32)> = upd_map.iter().map(|(&i, &v)| (i, v)).collect();
+          sorted_updates.sort_by_key(|(i, _)| *i);
+          for (i, val_tmp) in sorted_updates {
+            let field = &s_layout.fields[i];
+            let offset = s_layout.field_offset(i);
+            if field.ownership.is_heap_managed() {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::I32Load(mem_i32(offset)));
+              self.emit(Instruction::Call(FN_RC_DROP));
+            }
+            self.emit(Instruction::LocalGet(dst_ptr));
+            self.emit(Instruction::LocalGet(val_tmp));
+            self.emit_store_slot(offset, field.val_type);
+          }
+          self.emit(Instruction::LocalGet(dst_ptr));
+        }
+        self.emit(Instruction::Else);
+        {
+          // Shared fallback (rc was > 1, already decremented by DropReuse):
+          // allocate fresh struct and copy unchanged fields from `slot.src_local`.
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32Const(s_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC_REUSE));
+          self.emit(Instruction::LocalTee(dst_ptr));
+          self.emit(Instruction::I32Const(s_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+
+          for (i, field) in s_layout.fields.iter().enumerate() {
+            let offset = s_layout.field_offset(i);
+            if let Some(&val_tmp) = upd_map.get(&i) {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::LocalGet(val_tmp));
+              self.emit_store_slot(offset, field.val_type);
+            } else {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::LocalGet(slot.src_local));
+              self.emit_load_slot(offset, field.val_type);
+              if field.ownership.is_heap_managed() {
+                let copy_tmp = self.alloc_local(ValType::I32);
+                self.emit(Instruction::LocalTee(copy_tmp));
+                self.emit(Instruction::Call(FN_RC_DUP));
+                self.emit(Instruction::LocalGet(copy_tmp));
+              }
+              self.emit_store_slot(offset, field.val_type);
+            }
+          }
+          self.emit(Instruction::LocalGet(dst_ptr));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        Ok(())
+      }
+
+      ReuseAllocKind::StructConstruct { struct_def, fields } => {
+        let ty = match layout {
+          ReuseLayout::Struct { ty, .. } | ReuseLayout::Enum { ty, .. } => ty.as_ref(),
+        };
+        let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
+          .iter()
+          .map(|(t, v)| {
+            let v_eff = self.effective_type(v);
+            (
+              t.clone(),
+              wasm_val_type(v_eff.as_ref()),
+              effective_ownership(v.ownership, v_eff.as_ref()),
+            )
+          })
+          .collect();
+        let s_layout = self.resolve_struct_layout(struct_def.as_ref(), ty, Some(&overrides))?;
+
+        let mut evaluated = Vec::with_capacity(fields.len());
+        for (tag, val_expr) in fields {
+          let field_idx = s_layout.resolve_field_index(tag, None).ok_or_else(|| {
+            PerceusCodegenError::new(self.owner, format!("unknown struct field `:{tag}` in ReuseAlloc(StructConstruct)"))
+          })?;
+          let f_ty = s_layout.fields[field_idx].val_type;
+          self.emit_expr(val_expr)?;
+          let tmp = self.alloc_set(f_ty);
+          evaluated.push((field_idx, tmp, f_ty));
+        }
+
+        // Drop old object's heap children before overwriting the reused cell.
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        let dst_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::I32Const(s_layout.total_bytes));
+        self.emit(Instruction::Call(FN_ALLOC_REUSE));
+        self.emit(Instruction::LocalTee(dst_ptr));
+        self.emit(Instruction::I32Const(s_layout.kind_and_size));
+        self.emit(Instruction::I32Store(mem_i32(4)));
+
+        for (field_idx, tmp, f_ty) in evaluated {
+          self.emit(Instruction::LocalGet(dst_ptr));
+          self.emit(Instruction::LocalGet(tmp));
+          self.emit_store_slot(s_layout.field_offset(field_idx), f_ty);
+        }
+        self.emit(Instruction::LocalGet(dst_ptr));
+        Ok(())
+      }
+
+      ReuseAllocKind::EnumConstruct {
+        enum_def,
+        variant,
+        variant_index,
+        payloads,
+      } => {
+        let ty = match layout {
+          ReuseLayout::Enum { ty, .. } | ReuseLayout::Struct { ty, .. } => ty.as_ref(),
+        };
+        if is_anonymous_enum_type_or_def(enum_def.as_ref(), ty) {
+          return self.emit_anon_enum_construct(variant, payloads, Some(slot.reuse_ptr_local));
+        }
+        let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+          .iter()
+          .map(|p| {
+            let p_eff = self.effective_type(p);
+            (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+          })
+          .collect();
+        let e_layout = self.resolve_enum_layout(enum_def.as_ref(), ty, Some((variant, *variant_index, &actual)))?;
+        let v_idx = e_layout.resolve_variant_index(variant, *variant_index).ok_or_else(|| {
+          PerceusCodegenError::new(
+            self.owner,
+            format!("unknown enum variant `:{variant}` in ReuseAlloc(EnumConstruct)"),
+          )
+        })?;
+        let v_layout = &e_layout.variants[v_idx];
+        if payloads.len() != v_layout.payloads.len() {
+          return Err(PerceusCodegenError::new(
+            self.owner,
+            format!(
+              "ReuseAlloc enum variant `:{variant}` arity mismatch: expected {}, got {}",
+              v_layout.payloads.len(),
+              payloads.len()
+            ),
+          ));
+        }
+
+        let mut payload_tmps = Vec::with_capacity(payloads.len());
+        for (j, (p_expr, &(p_ty, _))) in payloads.iter().zip(v_layout.payloads.iter()).enumerate() {
+          if let Some(expected_pt) = v_layout.payload_types.get(j) {
+            self.emit_expr_coerced(p_expr, expected_pt.as_ref())?;
+          } else {
+            self.emit_expr(p_expr)?;
+          }
+          let tmp = self.alloc_set(p_ty);
+          payload_tmps.push((tmp, p_ty));
+        }
+
+        // Drop old variant's heap children before overwriting the reused cell.
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        let dst_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+        self.emit(Instruction::I32Const(e_layout.total_bytes));
+        self.emit(Instruction::Call(FN_ALLOC_REUSE));
+        self.emit(Instruction::LocalTee(dst_ptr));
+        self.emit(Instruction::I32Const(e_layout.kind_and_size));
+        self.emit(Instruction::I32Store(mem_i32(4)));
+
+        self.emit(Instruction::LocalGet(dst_ptr));
+        self.emit(Instruction::I32Const(v_idx as i32));
+        self.emit(Instruction::I32Store(mem_i32(8)));
+
+        for (j, (tmp, p_ty)) in payload_tmps.into_iter().enumerate() {
+          self.emit(Instruction::LocalGet(dst_ptr));
+          self.emit(Instruction::LocalGet(tmp));
+          self.emit_store_slot(EnumLayout::payload_offset(j), p_ty);
+        }
+
+        self.emit(Instruction::LocalGet(dst_ptr));
+        Ok(())
+      }
+    }
+  }
+
+  pub(in crate::perceus_codegen) fn emit_lambda_closure(
+    &mut self,
+    captures: &[PerceusParam],
+    func: &PerceusFn,
+  ) -> Result<(), PerceusCodegenError> {
+    let func_ptr = std::ptr::from_ref(func) as usize;
+    let &lambda_idx = self
+      .registry
+      .lambda_by_ptr
+      .get(&func_ptr)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "unregistered Lambda closure encountered during codegen"))?;
+    let entry = &self.registry.lambdas[lambda_idx];
+    let c_layout = &self.registry.closures[entry.closure_layout_idx];
+
+    let ptr = self.emit_alloc_header(c_layout.total_bytes, c_layout.kind_and_size);
+
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(entry.table_idx as i32));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(captures.len() as i32));
+    self.emit(Instruction::I32Store(mem_i32(12)));
+
+    for (i, cap) in captures.iter().enumerate() {
+      let cap_local = cap.local();
+      let cap_val_ty = c_layout.captures[i].0;
+      self.emit(Instruction::LocalGet(ptr));
+      if let Some((native_idx, kind)) = self.lookup_native_local(&cap_local) {
+        self.emit(Instruction::LocalGet(native_idx));
+        self.emit_native_to_f64(kind);
+      } else {
+        let cap_wasm_idx = self.lookup_local(&cap_local)?;
+        self.emit(Instruction::LocalGet(cap_wasm_idx));
+      }
+      self.emit_store_slot(ClosureLayout::capture_offset(i), cap_val_ty);
+    }
+
+    self.emit(Instruction::LocalGet(ptr));
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_call_dynamic(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    callee: &PerceusExpr,
+    args: &[PerceusExpr],
+  ) -> Result<(), PerceusCodegenError> {
+    if args.len() == 1
+      && let Some(tag) = extract_literal_tag(callee)
+    {
+      let receiver = &args[0];
+      let receiver_ty = self.effective_type(receiver);
+      if extract_map_kv_types(receiver_ty.as_ref())
+        .is_some_and(|(key, _)| matches!(key.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Never))
+      {
+        return self.emit_map_tag_get_optional(expr_ty, receiver, tag.ref_str());
+      }
+      return self.emit_call_method(expr_ty, None, &args[0], tag.ref_str(), &[]);
+    }
+    let callee_eff = self.effective_type(callee);
+    let fn_sig = callee_eff.resolve_to_fn();
+    if let Some(sig) = &fn_sig
+      && sig.rest_type.is_some()
+    {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        "variadic indirect function calls are not yet supported in Perceus RC WASM prototype backend",
+      ));
+    }
+
+    self.emit_expr(callee)?;
+    let fn_tmp = self.alloc_set(ValType::I32);
+
+    let mut evaluated_args: Vec<(u32, ValType)> = Vec::with_capacity(args.len());
+    for (i, arg) in args.iter().enumerate() {
+      let arg_eff = self.effective_type(arg);
+      let merged_arg = if let Some(sig) = &fn_sig
+        && let Some(param_ty) = sig.arg_types.get(i)
+      {
+        merge_type_evidence(param_ty, &arg_eff)
+      } else {
+        arg_eff
+      };
+      let v_ty = wasm_val_type(merged_arg.as_ref());
+      self.emit_expr(arg)?;
+      let tmp = self.alloc_set(v_ty);
+      evaluated_args.push((tmp, v_ty));
+    }
+    if let Some(sig) = &fn_sig
+      && args.len() < sig.arg_types.len()
+      && sig.arg_types[args.len()..].iter().all(|t| t.is_option_type())
+    {
+      for opt_ty in &sig.arg_types[args.len()..] {
+        let opt_layout = self.resolve_enum_layout(None, opt_ty.as_ref(), None)?.clone();
+        self.emit_option_none_alloc(&opt_layout);
+        let tmp = self.alloc_set(ValType::I32);
+        evaluated_args.push((tmp, ValType::I32));
+      }
+    }
+
+    let ret_eff = if let Some(sig) = &fn_sig {
+      merge_type_evidence(&Arc::new(expr_ty.clone()), &sig.return_type)
+    } else {
+      Arc::new(expr_ty.clone())
+    };
+    let ret_val_ty = wasm_val_type(ret_eff.as_ref());
+
+    let mut sig_params = Vec::with_capacity(1 + evaluated_args.len());
+    sig_params.push(ValType::I32);
+    for &(_, v_ty) in &evaluated_args {
+      sig_params.push(v_ty);
+    }
+    let type_index = self.intern_sig(sig_params, vec![ret_val_ty]);
+
+    self.emit(Instruction::LocalGet(fn_tmp));
+    for &(arg_tmp, _) in &evaluated_args {
+      self.emit(Instruction::LocalGet(arg_tmp));
+    }
+    self.emit(Instruction::LocalGet(fn_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::CallIndirect {
+      type_index,
+      table_index: 0,
+    });
+    Ok(())
+  }
+}
