@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use super::{
   PreprocessContext, core_import, gen_check_warning_code, generated_call, generated_if, generated_let, generated_path_symbol,
-  preprocess_expr,
 };
 use crate::calcit::{
   self, Calcit, CalcitCallKind, CalcitErr, CalcitErrKind, CalcitImport, CalcitList, CalcitLocal, CalcitProc, CalcitTypeAnnotation,
@@ -254,7 +253,9 @@ pub(super) fn lower_union_match(
   value_form: &Calcit,
   args: &CalcitList,
   ctx: &mut PreprocessContext,
+  phase: &mut super::MacroSourcePhase,
 ) -> Result<Calcit, CalcitErr> {
+  let checking = matches!(phase, super::MacroSourcePhase::Check);
   let file_ns = ctx.file_ns;
   let def_name: Arc<str> = ctx
     .call_stack
@@ -378,7 +379,7 @@ pub(super) fn lower_union_match(
   }
 
   let covers_all = arms.len() == members.len();
-  if covers_all && wildcard.is_some() {
+  if checking && covers_all && wildcard.is_some() {
     gen_check_warning_code(
       format!("[Error] match on union {union_name} names every member, so the `_` branch is unreachable, at {file_ns}/{def_name}"),
       "E_MATCH_SHAPE",
@@ -459,13 +460,9 @@ pub(super) fn lower_union_match(
   }
 
   let lowered = generated_let(value_local.clone(), value_form.to_owned(), chain, file_ns);
-  preprocess_expr(
+  phase.process(
     &lowered,
-    ctx.scope_defs,
-    ctx.scope_types,
-    file_ns,
-    ctx.check_warnings,
-    ctx.call_stack,
+    PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
   )
 }
 
