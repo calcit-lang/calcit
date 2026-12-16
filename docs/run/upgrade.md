@@ -50,6 +50,10 @@ related:
   - `nil->option` 已从 `calcit.core` 及编译器/JS/WASM 特殊处理路径中物理移除；继续调用或引用 `nil->option` 在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）。
   - 编译器内部退役旧隐式 `nil` 推导分支表示 `NullableOrigin::Inferred`，`CalcitTypeAnnotation::Nullable` 收敛为单一的 JS 宿主可空边界类型 `JsNullish<T>`。
   - **迁移方式**：Calcit 内部缺失值直接构造 `Some` / `None`（`Option<T>`）；JS FFI 可空宿主边界使用 `js-nullish->option`（配合 `:features :js-ffi`）。
+- **物理移除遗留词法形式 `with-type-slot` 与局部覆盖栈（保留 `deftype-slot` 与入口级 `:type-slots`）**：
+  - `with-type-slot` 已从 `calcit.core` 与编译器预处理/运行时路径中物理移除，原 `E_WITH_TYPE_SLOT_BINDING` 诊断与词法 `type_slot_overrides` 覆盖栈一并退役；继续调用 `with-type-slot` 在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）。
+  - `deftype-slot` 声明与 entry 级 `:type-slots` 配置保持完整可用。
+  - **迁移方式**：移除函数体外的 `(with-type-slot (:slot-name Type) ...)` 包装，改为通过 `calcit config set-type-slot :slot-name ns/Type` 在对应 entry 的 `:type-slots` 中绑定名义类型。
 
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 

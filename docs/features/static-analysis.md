@@ -1146,8 +1146,8 @@ calcit --check-only --all-defs
 匿名代表值推断为开放 `Enum` 家族，不会证明某个 tag 的业务含义；该槽与
 `Fn Enum (-> Unit)` 按正常参数方差比较，两个方向的调用都保留检查。
 
-类型检查在使用槽注解时预处理对应代表值及其依赖，先遵循当前 `with-type-slot` 覆盖，
-不因未使用的入口绑定阻断局部覆盖，也不执行代表值的运行时初始化。它不是运行时惰性求值的
+类型检查在使用槽注解时预处理对应代表值及其依赖，遵循当前选中 entry 的 `:type-slots` 绑定，
+不执行代表值的运行时初始化。它不是运行时惰性求值的
 新承诺：JS 模块仍遵循原有初始化行为，代表值宜使用简单数据。推断不能把循环引用、
 未解析或 `Dynamic` 证据变成具体类型；不要用 `:dynamic` 代替缺少的类型证据。
 带有入口槽的增量源码变更先根据旧依赖关系失效受影响的运行时值，再重新构建编译证据，避免沿用旧值或旧代表值的类型。
@@ -1172,9 +1172,9 @@ calcit config type-slots
 calcit config rm-type-slot :dispatch-op
 ```
 
-### Compatibility Form
+### 历史兼容形式（已于 0.65.0 移除）
 
-`with-type-slot (:name TypeExpr) body...` remains available for older projects and local compatibility. It is a compile-time form and is always erased before runtime/code generation; one body, multiple bodies, and an explicit `do` have the same semantics. New application entry points should prefer `:type-slots`, which makes the build-wide choice visible and independent of lazy compilation order.
+旧的词法作用域覆盖形式 `with-type-slot (:name TypeExpr) body...` 已于 `0.65.0` 从 `calcit.core` 与预处理器中物理移除（继续调用在预处理期报 `E_REMOVED_CORE_FUNCTION`）。所有类型槽绑定统一通过 `calcit config set-type-slot :slot-name ns/Type` 写入 entry 的 `:type-slots` 配置，`deftype-slot` 与入口级 `:type-slots` 保持完整可用。
 
 ### Example: Detecting Wrong Dispatch Calls
 

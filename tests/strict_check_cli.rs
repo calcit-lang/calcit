@@ -895,26 +895,8 @@ fn entry_slot_preparation_respects_scope_dependencies_and_snapshot_reuse() {
       target,
     );
   };
-  edit("app.main/Broken", "quote $ def Broken $ missing-function 1");
-  edit("app.main/LocalOp", "quote $ defenum LocalOp (:sample)");
-  edit(
-    "app.main/main!",
-    "quote $ defn main! () $ with-type-slot (:dispatch-op LocalOp) $ forward (LocalOp :sample)",
-  );
-  // This callback uses the scoped slot but does not require anonymous Enum.
-  edit("app.main/forward", "quote $ defn forward (op) &unit");
-  assert_success(
-    &run_calcit(&snapshot, &["config", "set-type-slot", "dispatch-op", "app.main/Broken"]),
-    "bind unused broken representative",
-  );
-  for args in [vec!["--check-only"], vec![]] {
-    assert_success(
-      &run_calcit(&snapshot, &args),
-      "scoped override must precede entry evidence preparation",
-    );
-  }
-  // Restore the shared program to verify dependent representatives and JS
-  // inventory compilation through the same public entry points.
+  // Verify dependent representatives and JS inventory compilation through the
+  // same public entry points.
   fs::copy("tests/fixtures/enum-slot-alias.cirru", &snapshot).unwrap();
   edit(
     "app.main/ARepresentative",

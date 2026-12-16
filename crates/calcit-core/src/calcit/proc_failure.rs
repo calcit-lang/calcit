@@ -62,7 +62,6 @@ impl CalcitProc {
       | NativeInspectType
       | NativeGetCalcitBackend
       | RegisterCalcitBuiltinImpls
-      | WithTypeSlot
       | IsSpreadingMark => Total,
       FormatToCirru => Raises("the value is not a list of expressions"),
       GenerateId => Raises("the size is not a non-negative integer or the charset is empty"),

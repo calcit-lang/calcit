@@ -16985,12 +16985,6 @@
             -> $ Expr T
             :generics T
           :tags $ #{} :macro
-        'with-type-slot $ %{} 'CodeEntry
-          :doc "|Compatibility form for a local compile-time type-slot override. Syntax: (with-type-slot (:slot-name TypeExpr) body...). The form is always erased during preprocessing; it evaluates bodies in order and returns the last value. New entry points should prefer :type-slots configuration."
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :intrinsic)
-          :tags $ #{} :builtin :internal :meta :state :syntax
         'write-file $ %{} 'CodeEntry
           :doc "|internal function for writing files\nSyntax: (write-file filepath content)\nParams: filepath (string), content (string)\nReturns: &unit or error\nWrites string content to file"
           :code $ quote &runtime-implementation

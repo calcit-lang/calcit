@@ -88,9 +88,6 @@ thread_local! {
   static TYPE_SLOTS: RefCell<HashMap<Arc<str>, Option<Arc<CalcitTypeAnnotation>>>> = RefCell::new(HashMap::new());
   /// Entry-level type-slot bindings loaded from the selected `entries.<name>.type-slots` before preprocessing begins.
   static ENTRY_TYPE_SLOTS: RefCell<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>> = RefCell::new(HashMap::new());
-  /// Scoped type-slot overrides for `with-type-slot` blocks.
-  /// Each entry is a stack; the top value shadows the base `TYPE_SLOTS` binding within the scope.
-  static TYPE_SLOT_OVERRIDES: RefCell<HashMap<Arc<str>, Vec<Arc<CalcitTypeAnnotation>>>> = RefCell::new(HashMap::new());
 }
 
 pub fn with_type_annotation_warning_context<T>(label: impl Into<Arc<str>>, f: impl FnOnce() -> T) -> T {
@@ -172,18 +169,8 @@ pub fn install_entry_type_slots(bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnota
   super::data_shape::clear_local_field_write_shapes();
 }
 
-pub(crate) fn type_slot_is_overridden(name: &str) -> bool {
-  TYPE_SLOT_OVERRIDES.with(|overrides| overrides.borrow().get(name).is_some_and(|stack| !stack.is_empty()))
-}
-
-/// Look up the type bound to a slot.
-/// Scoped `with-type-slot` overrides take priority, followed by the selected entry configuration.
+/// Look up the type bound to a slot from the selected entry configuration.
 pub fn resolve_type_slot(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-  // Check scoped overrides first (innermost wins).
-  let override_val = TYPE_SLOT_OVERRIDES.with(|overrides| overrides.borrow().get(name).and_then(|stack| stack.last().cloned()));
-  if override_val.is_some() {
-    return override_val;
-  }
   let entry_value = ENTRY_TYPE_SLOTS.with(|slots| slots.borrow().get(name).cloned());
   if let Some(binding) = entry_value {
     // Keep nominal declarations and explicit aliases symbolic. Only a value
@@ -205,157 +192,16 @@ pub fn resolve_type_slot(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
   TYPE_SLOTS.with(|slots| slots.borrow().get(name).and_then(|v| v.clone()))
 }
 
-/// Push a scoped type override for `with-type-slot`. Must be paired with `pop_type_slot_override`.
-pub fn push_type_slot_override(name: Arc<str>, ty: Arc<CalcitTypeAnnotation>) {
-  super::data_shape::clear_local_field_write_shapes();
-  TYPE_SLOT_OVERRIDES.with(|overrides| {
-    overrides.borrow_mut().entry(name).or_default().push(ty);
-  });
-}
-
-/// Replace occurrences of `TypeSlot(slot_name)` inside `ty` with `replacement`.
-pub(crate) fn substitute_type_slot_in_annotation(
-  ty: &Arc<CalcitTypeAnnotation>,
-  slot_name: &str,
-  replacement: &Arc<CalcitTypeAnnotation>,
-) -> Arc<CalcitTypeAnnotation> {
-  let clean_target = slot_name.trim_start_matches('*').trim_start_matches(':');
-  match ty.as_ref() {
-    CalcitTypeAnnotation::TypeSlot(name) if name.trim_start_matches('*').trim_start_matches(':') == clean_target => replacement.clone(),
-    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
-      let next_base = substitute_type_slot_in_annotation(base, clean_target, replacement);
-      let next_args: Vec<Arc<CalcitTypeAnnotation>> = args
-        .iter()
-        .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-        .collect();
-      CalcitTypeAnnotation::project_associated_type_with_args(next_base, assoc.clone(), Arc::new(next_args))
-    }
-    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_type_slot_in_annotation(
-      inner,
-      clean_target,
-      replacement,
-    ))),
-    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(substitute_type_slot_in_annotation(
-      inner,
-      clean_target,
-      replacement,
-    ))),
-    CalcitTypeAnnotation::Ref(inner, origin) => Arc::new(CalcitTypeAnnotation::Ref(
-      substitute_type_slot_in_annotation(inner, clean_target, replacement),
-      *origin,
-    )),
-    CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(substitute_type_slot_in_annotation(
-      inner,
-      clean_target,
-      replacement,
-    ))),
-    CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(substitute_type_slot_in_annotation(
-      inner,
-      clean_target,
-      replacement,
-    ))),
-    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
-      substitute_type_slot_in_annotation(k, clean_target, replacement),
-      substitute_type_slot_in_annotation(v, clean_target, replacement),
-    )),
-    CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
-      items
-        .iter()
-        .map(|item| substitute_type_slot_in_annotation(item, clean_target, replacement))
-        .collect(),
-    ))),
-    CalcitTypeAnnotation::Struct(def, args) => Arc::new(CalcitTypeAnnotation::Struct(
-      def.clone(),
-      Arc::new(
-        args
-          .iter()
-          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-          .collect(),
-      ),
-    )),
-    CalcitTypeAnnotation::Enum(def, args) => Arc::new(CalcitTypeAnnotation::Enum(
-      def.clone(),
-      Arc::new(
-        args
-          .iter()
-          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-          .collect(),
-      ),
-    )),
-    CalcitTypeAnnotation::TypeRef(name, args) => Arc::new(CalcitTypeAnnotation::TypeRef(
-      name.clone(),
-      Arc::new(
-        args
-          .iter()
-          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-          .collect(),
-      ),
-    )),
-    CalcitTypeAnnotation::Fn(sig) => {
-      let mut updated = sig.as_ref().clone();
-      updated.arg_types = sig
-        .arg_types
-        .iter()
-        .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-        .collect();
-      updated.rest_type = sig
-        .rest_type
-        .as_ref()
-        .map(|rest| substitute_type_slot_in_annotation(rest, clean_target, replacement));
-      updated.return_type = substitute_type_slot_in_annotation(&sig.return_type, clean_target, replacement);
-      if !sig.cases.is_empty() {
-        updated.cases = Arc::new(
-          sig
-            .cases
-            .iter()
-            .map(|c| {
-              let mut c_upd = c.as_ref().clone();
-              c_upd.arg_types = c
-                .arg_types
-                .iter()
-                .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
-                .collect();
-              c_upd.rest_type = c
-                .rest_type
-                .as_ref()
-                .map(|rest| substitute_type_slot_in_annotation(rest, clean_target, replacement));
-              c_upd.return_type = substitute_type_slot_in_annotation(&c.return_type, clean_target, replacement);
-              Arc::new(c_upd)
-            })
-            .collect(),
-        );
-      }
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))
-    }
-    _ => ty.clone(),
-  }
-}
-
-/// Pop the innermost scoped override for `name`. Cleans up empty stacks.
-pub fn pop_type_slot_override(name: &str) {
-  super::data_shape::clear_local_field_write_shapes();
-  TYPE_SLOT_OVERRIDES.with(|overrides| {
-    let mut map = overrides.borrow_mut();
-    if let Some(stack) = map.get_mut(name) {
-      stack.pop();
-      if stack.is_empty() {
-        map.remove(name);
-      }
-    }
-  });
-}
-
 /// Clear all type slots. Called at program startup/shutdown to avoid stale state across runs.
 #[allow(dead_code)]
 pub fn clear_type_slots() {
   super::data_shape::clear_local_field_write_shapes();
   TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
   ENTRY_TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
-  TYPE_SLOT_OVERRIDES.with(|overrides| overrides.borrow_mut().clear());
 }
 
 /// Rebuild declarations during a source audit, then restore the ordinary registry.
-/// Entry bindings and lexical overrides remain active throughout the audit.
+/// Entry bindings remain active throughout the audit.
 pub(crate) fn checkpoint_type_slot_declarations() -> impl Drop {
   struct RestoreDeclarations(HashMap<Arc<str>, Option<Arc<CalcitTypeAnnotation>>>);
   impl Drop for RestoreDeclarations {

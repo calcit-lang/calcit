@@ -75,8 +75,7 @@ pub use type_annotation::{
   CalcitFnTypeAnnotation, CalcitGenericBound, CalcitNumericRefinement, CalcitTypeAnnotation, DYNAMIC_TYPE, FnOpenReason,
   FnOpenReasonNote, MacroCapability, MacroExpansionType, MacroSignature, MacroSyntaxType, PASS_EFFECTS_FEATURE, SchemaKind,
   brief_type_of_value, clear_type_slots, configure_entry_type_slots, declared_type_form, entry_type_slots, install_entry_type_slots,
-  pop_type_slot_override, push_type_slot_override, register_type_slot, resolve_type_slot, value_matches_type_annotation,
-  with_type_annotation_warning_context,
+  register_type_slot, resolve_type_slot, value_matches_type_annotation, with_type_annotation_warning_context,
 };
 pub use type_id::{CanonicalTypeIdError, CompiledAnyTypeId, canonical_type_hash, canonical_type_key};
 pub use union_def::{CalcitUnionDef, UnionMemberKind};

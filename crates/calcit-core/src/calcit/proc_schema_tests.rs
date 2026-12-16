@@ -24,7 +24,7 @@ fn proc_signatures_match_bundled_core_schemas() {
   for proc in CalcitProc::iter() {
     let Some(signature) = proc.get_type_signature() else {
       assert!(
-        matches!(proc, CalcitProc::Recur | CalcitProc::WithTypeSlot) || proc.is_compiler_internal(),
+        matches!(proc, CalcitProc::Recur) || proc.is_compiler_internal(),
         "{proc} has no runtime signature"
       );
       continue;

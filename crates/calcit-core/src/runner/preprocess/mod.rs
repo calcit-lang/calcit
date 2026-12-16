@@ -43,7 +43,6 @@ mod trait_type_names;
 mod type_checking;
 mod type_inference;
 mod type_rewriting;
-mod type_slot_blocks;
 mod union_types;
 mod unknown_type_names;
 mod value_type_aliases;
@@ -53,7 +52,6 @@ use self::{
   audit_tracing::*, call_lowering::*, constructor_lowering::*, contextual_typing::*, control_flow::*, defn_lowering::*,
   known_call_lowering::*, lexical_scopes::*, macro_expansion::*, method_resolution::*, migration_checks::*, native_macros::*,
   nominal_checks::*, optional_access::*, postfix_lowering::*, schema_validation::*, source_traits::*, special_forms::*,
-  type_slot_blocks::*,
 };
 
 pub use self::audit_tracing::{
@@ -116,7 +114,7 @@ use crate::{
     CalcitImport, CalcitList, CalcitLocal, CalcitMacro, CalcitNumberBinaryOp, CalcitProc, CalcitScope, CalcitSymbolInfo, CalcitSyntax,
     CalcitTrait, CalcitTraitMemberKind, CalcitTypeAnnotation, GENERATED_DEF, ImportInfo, LocatedWarning, MacroExpansionType,
     MacroSignature, MacroSyntaxType, NodeLocation, ParamShape, ParamShapeToken, RawCodeType, SchemaKind, brief_type_of_value,
-    pop_type_slot_override, push_type_slot_override, register_type_slot, validate_definition_schema_shape,
+    register_type_slot, validate_definition_schema_shape,
   },
   call_stack::{CallStackList, StackKind, find_macro_location_in_def, find_preferred_macro_location},
   ffi_boundary::is_js_syntax_procs,
@@ -133,10 +131,12 @@ use type_checking::{
   check_recur_arg_types, check_reset_arg_types, check_user_fn_arg_types, detect_return_type_hint_from_processed_body,
 };
 pub use type_inference::expression_definitely_diverges;
+#[cfg(test)]
+use type_inference::infer_struct_value_annotation;
 use type_inference::{
-  extract_literal_list_items, infer_struct_field_type, infer_struct_value_annotation, infer_type_from_expr, is_pending_async_value,
-  resolve_enum_payload_type, resolve_enum_value, resolve_program_value_for_preprocess, resolve_struct_field_type_by_index,
-  resolve_struct_value, resolve_type_value,
+  extract_literal_list_items, infer_struct_field_type, infer_type_from_expr, is_pending_async_value, resolve_enum_payload_type,
+  resolve_enum_value, resolve_program_value_for_preprocess, resolve_struct_field_type_by_index, resolve_struct_value,
+  resolve_type_value,
 };
 pub use type_inference::{
   fixed_call_arguments_are_proven, infer_compiled_definition_implementation_type, infer_static_definition_type,
@@ -280,6 +280,10 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
     "nil->option" => Some((
       "0.65.0",
       "construct `Option` with `Some` / `None` directly, or use `js-nullish->option` inside `:features :js-ffi` boundaries",
+    )),
+    "with-type-slot" => Some((
+      "0.65.0",
+      "bind type slots at the entry level via `calcit config set-type-slot :slot-name ns/Type` (`:type-slots` in `calcit.cirru`)",
     )),
     _ => None,
   }
@@ -630,9 +634,6 @@ fn ensure_annotation_slot_representatives(
   let mut names: Vec<_> = names.into_iter().collect();
   names.sort();
   for name in names {
-    if calcit::type_annotation::type_slot_is_overridden(&name) {
-      continue;
-    }
     if let Some(binding) = bindings.get(&name)
       && let CalcitTypeAnnotation::TypeRef(path, _) = binding.as_ref()
       && let Some((ns, def)) = path.rsplit_once('/')

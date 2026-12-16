@@ -34,10 +34,6 @@ const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
     ],
   ),
   (
-    "with-type-slot",
-    &["compile-time form: the slot override is erased; the body's type is the result"],
-  ),
-  (
     "defn",
     &["definition syntax: the compiler builds the function from its parameters and body"],
   ),

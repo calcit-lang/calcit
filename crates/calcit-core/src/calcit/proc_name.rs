@@ -524,8 +524,6 @@ pub enum CalcitProc {
   // type slots
   #[strum(serialize = "deftype-slot")]
   DeftypeSlot,
-  #[strum(serialize = "with-type-slot")]
-  WithTypeSlot,
 }
 
 use crate::CalcitTypeAnnotation;
@@ -679,7 +677,7 @@ impl CalcitProc {
   fn build_type_signature(&self, core: &crate::snapshot::FileInSnapShot) -> Option<ProcTypeSignature> {
     match self {
       // These forms are checked during preprocessing and do not carry public `calcit.core` schemas.
-      Self::Recur | Self::WithTypeSlot | Self::NativeNamedEnumNew | Self::NativeStructImplTraits | Self::NativeEnumImplTraits => None,
+      Self::Recur | Self::NativeNamedEnumNew | Self::NativeStructImplTraits | Self::NativeEnumImplTraits => None,
       _ => Some(self.signature_from_core(core)),
     }
   }
