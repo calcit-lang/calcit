@@ -9,7 +9,7 @@ use cirru_edn::EdnTag;
 use crate::calcit::{CalcitEnumDef, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
 
-use super::defs::{FnVerifyCtx, LocalScope, push_err};
+use super::defs::{FnVerifyCtx, LocalScope};
 use super::env::def_owner_ns;
 use super::expr::{check_node_annotation, prefer_annotated_if_subtype, verify_expr};
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
@@ -29,7 +29,6 @@ pub(super) fn verify_match_expr(
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let env = ctx.env;
   let ns = ctx.ns;
-  let owner = ctx.owner;
 
   let scrut_ty = verify_expr(ctx, scrutinee, scope, report, errors)?;
   // A diverging scrutinee (e.g. `raise` or an uninhabited payload) makes every arm unreachable.
@@ -60,9 +59,8 @@ pub(super) fn verify_match_expr(
       (anon, vec![])
     })
   }) else {
-    push_err(
+    ctx.err(
       errors,
-      owner,
       CoreLintErrorKind::InvalidMatch,
       format!(
         "`match` scrutinee must synthesize a nominal enum type, got `{}`",
@@ -76,9 +74,8 @@ pub(super) fn verify_match_expr(
     && !same_enum_identity(explicit_def, &resolved_enum)
     && !(is_anonymous_enum_def(explicit_def) && is_anonymous_enum_def(&resolved_enum))
   {
-    push_err(
+    ctx.err(
       errors,
-      owner,
       CoreLintErrorKind::InvalidMatch,
       format!(
         "`match` carries enum_def `{}`, which disagrees with scrutinee enum `{}`",
@@ -89,9 +86,8 @@ pub(super) fn verify_match_expr(
   }
 
   if arms.is_empty() {
-    push_err(
+    ctx.err(
       errors,
-      owner,
       CoreLintErrorKind::InvalidMatch,
       format!("`match` on enum `{}` has zero arms", resolved_enum.name()),
     );
@@ -124,9 +120,8 @@ pub(super) fn verify_match_expr(
           if let Some(actual_idx) = variant_index
             && *actual_idx != expected_idx
           {
-            push_err(
+            ctx.err(
               errors,
-              owner,
               CoreLintErrorKind::InvalidMatch,
               format!(
                 "`match` arm #{arm_idx} variant `:{tag}` has index {expected_idx} on `{}`, but IR recorded {actual_idx}",
@@ -135,9 +130,8 @@ pub(super) fn verify_match_expr(
             );
           }
           if !covered_variants.insert(tag.clone()) {
-            push_err(
+            ctx.err(
               errors,
-              owner,
               CoreLintErrorKind::InvalidMatch,
               format!("duplicate `match` arm for variant `:{tag}` on enum `{}`", resolved_enum.name()),
             );
@@ -145,9 +139,8 @@ pub(super) fn verify_match_expr(
 
           let var_def = &resolved_enum.variants()[expected_idx];
           if bindings.len() != var_def.arity() {
-            push_err(
+            ctx.err(
               errors,
-              owner,
               CoreLintErrorKind::InvalidMatch,
               format!(
                 "`match` arm `:{tag}` binds {} variable(s), but variant on `{}` carries {} payload(s)",
@@ -162,10 +155,8 @@ pub(super) fn verify_match_expr(
           for (b_idx, (binding, raw_payload_ty)) in bindings.iter().zip(var_def.payload_types().iter()).enumerate() {
             if contains_dynamic_type(&binding.ty) {
               if !ctx.allow_decode_dyn {
-                push_err(
+                ctx.dyn_err(
                   errors,
-                  owner,
-                  CoreLintErrorKind::DynamicLeakage,
                   format!(
                     "`match` arm `:{tag}` binding `{}` has unsealed dynamic type `{}`",
                     binding.sym,
@@ -185,9 +176,8 @@ pub(super) fn verify_match_expr(
               if !matches!(expected_b_ty.as_ref(), CalcitTypeAnnotation::Never)
                 && !env.types_equivalent(&binding.ty, &expected_b_ty, ns)
               {
-                push_err(
+                ctx.err(
                   errors,
-                  owner,
                   CoreLintErrorKind::InvalidMatch,
                   format!(
                     "`match` arm `:{tag}` binding `{}` (#{b_idx}) has type `{}`, expected payload type `{}`",
@@ -202,9 +192,8 @@ pub(super) fn verify_match_expr(
           }
         } else if is_open_adhoc_enum {
           if !covered_open_variants.insert((tag.clone(), bindings.len())) {
-            push_err(
+            ctx.err(
               errors,
-              owner,
               CoreLintErrorKind::InvalidMatch,
               format!(
                 "duplicate `match` arm for variant `:{tag}` (arity {}) on enum `{}`",
@@ -218,10 +207,8 @@ pub(super) fn verify_match_expr(
           }
           for binding in bindings {
             if !ctx.allow_decode_dyn && contains_dynamic_type(&binding.ty) {
-              push_err(
+              ctx.dyn_err(
                 errors,
-                owner,
-                CoreLintErrorKind::DynamicLeakage,
                 format!(
                   "`match` arm `:{tag}` binding `{}` has unsealed dynamic type `{}`",
                   binding.sym,
@@ -232,9 +219,8 @@ pub(super) fn verify_match_expr(
             bind_fresh_local(&mut arm_scope, &binding.sym, binding.idx, binding.ty.clone());
           }
         } else {
-          push_err(
+          ctx.err(
             errors,
-            owner,
             CoreLintErrorKind::InvalidMatch,
             format!(
               "`match` arm #{arm_idx} references unknown variant `:{tag}` on enum `{}`",
@@ -252,10 +238,8 @@ pub(super) fn verify_match_expr(
         Some(prev) => match join_branches_with_decode_fallback(ctx, &expr.ty, &prev, &arm_ty) {
           Some(next) => Some(next),
           None => {
-            push_err(
+            ctx.type_err(
               errors,
-              owner,
-              CoreLintErrorKind::TypeMismatch,
               format!(
                 "incompatible `match` arm types: previous arms synthesize `{}`, arm #{arm_idx} synthesizes `{}`",
                 prev.to_brief_string(),
@@ -277,9 +261,8 @@ pub(super) fn verify_match_expr(
       .map(|v| format!(":{}", v.tag))
       .collect();
     if !missing.is_empty() {
-      push_err(
+      ctx.err(
         errors,
-        owner,
         CoreLintErrorKind::InvalidMatch,
         format!(
           "non-exhaustive `match` on enum `{}`: missing variant(s) {}",

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::calcit::{CalcitEnumDef, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitProc, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern};
 
-use super::defs::{FnVerifyCtx, LocalScope, push_err};
+use super::defs::{FnVerifyCtx, LocalScope};
 use super::env::CoreLintEnv;
 use super::methods::join_homogeneous_elements;
 use super::subtype::{canonical_type_var_name, contains_dynamic_type, is_any_enum_type};
@@ -440,9 +440,8 @@ pub(super) fn check_where_bounds(
     };
     for req_trait in bound.traits.iter() {
       if !ctx.env.type_implements_trait(bound_ty, req_trait, ctx.ns, &ctx.type_var_bounds) {
-        push_err(
+        ctx.err(
           errors,
-          ctx.owner,
           CoreLintErrorKind::InvalidTraitOp,
           format!(
             "{label} type argument `{}` for `{}` does not satisfy `:where` bound `{}`",
@@ -549,29 +548,17 @@ pub(super) fn bind_generic_vars(
       }
       true
     }
-    CalcitTypeAnnotation::Struct(_, t_args) => env
-      .resolve_struct(&unfolded_actual, current_ns)
-      .filter(|(_, a_args)| t_args.len() == a_args.len())
-      .is_none_or(|(_, a_args)| {
-        t_args
-          .iter()
-          .zip(a_args.iter())
-          .all(|(t, a)| bind_generic_vars(env, t, a, generics, bindings, current_ns))
-      }),
-    CalcitTypeAnnotation::Enum(_, t_args) => env
-      .resolve_enum(&unfolded_actual, current_ns)
-      .filter(|(_, a_args)| t_args.len() == a_args.len())
-      .is_none_or(|(_, a_args)| {
-        t_args
-          .iter()
-          .zip(a_args.iter())
-          .all(|(t, a)| bind_generic_vars(env, t, a, generics, bindings, current_ns))
-      }),
-    CalcitTypeAnnotation::TypeRef(_, t_args) if !t_args.is_empty() => {
-      let resolved_args = env
-        .resolve_struct(&unfolded_actual, current_ns)
-        .map(|(_, a)| a)
-        .or_else(|| env.resolve_enum(&unfolded_actual, current_ns).map(|(_, a)| a));
+    CalcitTypeAnnotation::Struct(_, t_args) | CalcitTypeAnnotation::Enum(_, t_args) | CalcitTypeAnnotation::TypeRef(_, t_args)
+      if !t_args.is_empty() =>
+    {
+      let resolved_args = match unfolded_tmpl.as_ref() {
+        CalcitTypeAnnotation::Struct(_, _) => env.resolve_struct(&unfolded_actual, current_ns).map(|(_, a)| a),
+        CalcitTypeAnnotation::Enum(_, _) => env.resolve_enum(&unfolded_actual, current_ns).map(|(_, a)| a),
+        _ => env
+          .resolve_struct(&unfolded_actual, current_ns)
+          .map(|(_, a)| a)
+          .or_else(|| env.resolve_enum(&unfolded_actual, current_ns).map(|(_, a)| a)),
+      };
       resolved_args.filter(|a_args| t_args.len() == a_args.len()).is_none_or(|a_args| {
         t_args
           .iter()
@@ -695,33 +682,25 @@ pub(super) fn collect_buflist_pushes_for_lint(
   };
   match &expr.kind {
     TypedExprKind::CallProc {
-      proc: CalcitProc::NativeBufListPush,
+      proc: proc @ (CalcitProc::NativeBufListPush | CalcitProc::NativeBufListConcat),
       args,
     } => {
       if args.len() == 2
         && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if sym.as_ref() == target_sym && *idx == target_idx)
       {
-        let pushed_ty = resolve_expr_ty(&args[1], scope);
-        if !contains_dynamic_type(&pushed_ty) {
-          out.push(pushed_ty);
-        }
-      }
-      for a in args {
-        collect_buflist_pushes_for_lint(ctx, a, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::CallProc {
-      proc: CalcitProc::NativeBufListConcat,
-      args,
-    } => {
-      if args.len() == 2
-        && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if sym.as_ref() == target_sym && *idx == target_idx)
-      {
-        let list_ty = resolve_expr_ty(&args[1], scope);
-        if let CalcitTypeAnnotation::List(inner) = ctx.env.unfold_type_alias(&list_ty, ctx.ns).as_ref()
-          && !contains_dynamic_type(inner)
+        let arg_ty = resolve_expr_ty(&args[1], scope);
+        let elem = match proc {
+          CalcitProc::NativeBufListPush => Some(arg_ty),
+          CalcitProc::NativeBufListConcat => match ctx.env.unfold_type_alias(&arg_ty, ctx.ns).as_ref() {
+            CalcitTypeAnnotation::List(inner) => Some(inner.clone()),
+            _ => None,
+          },
+          _ => None,
+        };
+        if let Some(el) = elem
+          && !contains_dynamic_type(&el)
         {
-          out.push(inner.clone());
+          out.push(el);
         }
       }
       for a in args {
