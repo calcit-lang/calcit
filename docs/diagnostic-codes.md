@@ -47,7 +47,7 @@
 | `E_COND_MISSING_DEFAULT` | `E_` | `crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
 | `E_CONSTANT_TRUTHY_CONDITION` | `E_` | `crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
 | `E_CORE_FN_ARG_TYPE_MISMATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/type_checking.rs` |
-| `E_DUPLICATE_TRAIT_IMPL` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/program/impl_attach.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference.rs` |
+| `E_DUPLICATE_TRAIT_IMPL` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/program/impl_attach.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
 | `E_DYN_BOX_TYPE` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/builtins/syntax.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/typed_ir_eval.rs` |
 | `E_ENUM_CONSTRUCTOR_MISSING_TAG` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/type_rewriting.rs` |
 | `E_ENUM_PAYLOAD_ARITY` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
@@ -63,7 +63,7 @@
 | `E_GENERIC_WHERE_BOUND_MISMATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/type_checking.rs` |
 | `E_IMPL_CALLABLE_GENERATED_COLLISION` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution.rs` |
 | `E_IMPL_CALLABLE_SYMBOL_COLLISION` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution.rs` |
-| `E_IMPL_MISSING_REQUIRED_TRAIT` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference.rs` |
+| `E_IMPL_MISSING_REQUIRED_TRAIT` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
 | `E_INVALID_TRAIT_SCHEMA` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution.rs` |
 | `E_LOCAL_FN_ARG_TYPE_MISMATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/type_checking.rs` |
 | `E_MATCH_BRANCH_SHAPE` | `E_` | `crates/calcit-core/src/runner/preprocess/control_flow.rs` |
@@ -112,8 +112,8 @@
 | `E_STRUCT_UPDATE_FIELD_TYPE` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
 | `E_TAG_CALL_ARITY` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
 | `E_TRAIT_AS_TYPE` | `E_` | `crates/calcit-core/src/runner/preprocess/trait_type_names.rs` |
-| `E_TRAIT_ASSOC_TYPE_MISSING` | `E_` | `crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference.rs` |
-| `E_TRAIT_ASSOC_TYPE_UNKNOWN` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/trait_type_names.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference.rs` |
+| `E_TRAIT_ASSOC_TYPE_MISSING` | `E_` | `crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
+| `E_TRAIT_ASSOC_TYPE_UNKNOWN` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/trait_type_names.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
 | `E_TRAIT_CALL_ARITY` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
 | `E_TRAIT_CALL_IMPL_MISSING` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
 | `E_TRAIT_CALL_METHOD_MISSING` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks.rs` |
