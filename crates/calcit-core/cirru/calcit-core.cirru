@@ -12134,22 +12134,6 @@
             %{} 'TestEntry (:expect-trap |condition-failure) (:name |condition-and-selected-branch-errors-propagate)
               :code $ quote $ if (raise |condition-failure) |yes |no
               :tags $ #{} :core :truthiness :unit
-            %{} 'TestEntry (:name |narrows-non-nil-and-bool-predicates)
-              :code $ quote $ let
-                  describe-bool $ fn (x)
-                    hint-fn $ Fn Dynamic $ -> String
-                    if (bool? x) (if x |true |false) |other
-                  describe-text $ fn (flag)
-                    hint-fn $ Fn Bool $ -> String
-                    let
-                        maybe $ if flag |ok nil
-                      if (non-nil? maybe) (&str:concat maybe |!) |none
-                assert= |true $ describe-bool true
-                assert= |false $ describe-bool false
-                assert= |other $ describe-bool 0
-                assert= |ok! $ describe-text true
-                assert= |none $ describe-text false
-              :tags $ #{} :core :truthiness :unit
             %{} 'TestEntry (:name |rejects-non-bool-conditions-at-runtime)
               :code $ quote $ let
                   as-bool $ fn (v)
@@ -12181,6 +12165,22 @@
               :tags $ #{} :core :truthiness :unit
             %{} 'TestEntry (:expect-trap |else-failure) (:name |else-branch-error-propagates)
               :code $ quote $ if (&= 1 2) |yes (raise |else-failure)
+              :tags $ #{} :core :truthiness :unit
+            %{} 'TestEntry (:name |narrows-non-nil-and-bool-predicates)
+              :code $ quote $ let
+                  describe-bool $ fn (x)
+                    hint-fn $ Fn Dynamic $ -> String
+                    if (bool? x) (if x |true |false) |other
+                  describe-text $ fn (flag)
+                    hint-fn $ Fn Bool $ -> String
+                    let
+                        maybe $ if flag |ok nil
+                      if (js-present? maybe) (&str:concat maybe |!) |none
+                assert= |true $ describe-bool true
+                assert= |false $ describe-bool false
+                assert= |other $ describe-bool 0
+                assert= |ok! $ describe-text true
+                assert= |none $ describe-text false
               :tags $ #{} :core :truthiness :unit
         'if-let $ %{} 'CodeEntry
           :doc "|Consume Option<T>, bind its payload in the some branch, and evaluate the optional explicit none branch without calling unwrap. With 2 arguments, evaluates then for effects and returns &unit (Unit)."
