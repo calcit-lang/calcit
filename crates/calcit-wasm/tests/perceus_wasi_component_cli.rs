@@ -17,7 +17,6 @@ fn compile_snapshot_text_to_typed_program(
   defs: &[&str],
 ) -> (TypedProgram, program::ProgramTestStateGuard) {
   let guard = program::lock_program_test_state();
-  calcit_core::codegen::set_codegen_mode(true);
   let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
   let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
   let core = calcit_core::load_core_snapshot().expect("load core snapshot");
@@ -1307,7 +1306,6 @@ fn compile_multi_ns_perceus_snapshot(
       );
     }
   });
-  calcit_core::codegen::set_codegen_mode(true);
   let _ref_safe = preprocess::PerceusRefSafeModeGuard::enabled();
   let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
   let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");

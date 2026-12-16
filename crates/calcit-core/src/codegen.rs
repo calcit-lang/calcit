@@ -8,21 +8,9 @@ use crate::calcit::{self, Calcit, CalcitImport, CalcitLocal};
 pub mod gen_ir;
 pub mod ir_sources;
 
-/// switch whether in codegen mode
-static CODEGEN_MODE: AtomicBool = AtomicBool::new(true);
-
 static CODEGEN_SKIP_ARITY_CHECK: AtomicBool = AtomicBool::new(false);
 
 pub const COMPILE_ERRORS_FILE: &str = "calcit.build-errors";
-
-pub fn codegen_mode() -> bool {
-  CODEGEN_MODE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// defaults to `true``
-pub fn set_codegen_mode(b: bool) {
-  CODEGEN_MODE.store(b, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// whether to disable arity check in js codegen
 pub fn set_code_gen_skip_arity_check(b: bool) {

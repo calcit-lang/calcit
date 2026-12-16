@@ -547,7 +547,6 @@ fn run_cli() -> Result<(), String> {
 
   // Query/analyze commands may run preprocessing before the normal program-loading path.
   // Strict diagnostics are always on; `--strict-types` only restates them.
-  runner::preprocess::set_warn_dyn_method(true);
   runner::preprocess::set_strict_types(true);
   runner::preprocess::set_verbose_preprocess(cli_args.verbose);
   cli_handlers::set_verbose_mutation_output(cli_args.verbose);
@@ -2674,7 +2673,6 @@ fn run_strict_typed_ir_check_only(entries: &ProgramEntries) -> Result<(), String
 }
 
 fn run_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
-  codegen::set_codegen_mode(true);
   builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Js)?;
   let started_time = check_entries_before_banner(entries, true, true)?;
   validate_typed_js_check_only(entries)?;
@@ -2978,7 +2976,6 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, target: CodegenTarget,
     }
   };
   phase("codegen started");
-  codegen::set_codegen_mode(true);
 
   if matches!(target, CodegenTarget::Ir(_)) {
     builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Ir)?;

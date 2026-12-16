@@ -481,7 +481,7 @@ pub(crate) fn check_core_fn_arg_types(
           expected_type.as_ref(),
           actual_type.as_ref(),
         ),
-        "E_CORE_FN_ARG_TYPE_MISMATCH",
+        "E_FN_ARG_TYPE_MISMATCH",
         file_ns,
         warning_location,
         check_warnings,

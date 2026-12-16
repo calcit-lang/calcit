@@ -107,7 +107,7 @@ fn resolve_cli_public_check_context(snapshot: &snapshot::Snapshot) -> (Option<Pr
 
 fn error_diagnostic(error: &CalcitErr, definition_id: &str) -> Value {
   json!({
-    "code": error.code.as_deref().unwrap_or("E_PUBLIC_CHECK_PREPROCESS"),
+    "code": error.code.as_deref().unwrap_or("E_PREPROCESS"),
     "phase": "preprocess",
     "severity": "error",
     "definition": definition_id,
@@ -193,7 +193,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   }
   if !options.static_core && active_target.is_none() {
     diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_TARGET_REQUIRED",
+      "code": "E_PUBLIC_CHECK_INVALID_TARGET",
       "phase": "selection",
       "severity": "error",
       "message": format!("Entry `{}` has no :target; public checks require an explicit browser, node, native, or wasm target.", snapshot.active_entry_name()),
@@ -382,7 +382,6 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     let fallback_js_targets = crate::strict_check::collect_isolated_fallback_js_targets(snapshot, &non_js_set)?;
     Some(runner::preprocess::IsolatedJsFfiScopeConfig {
       base_target: active_target,
-      base_codegen_mode: calcit_core::codegen::codegen_mode(),
       base_feature_policy: active_feature_policy.clone(),
       non_js_reachable: non_js_set,
       fallback_js_targets,
@@ -569,7 +568,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let passed = complete && passed_count + intrinsic_count == selected_count && diagnostics.is_empty();
   if selected_count == 0 && diagnostics.is_empty() {
     diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_EMPTY_SCOPE",
+      "code": "E_PUBLIC_CHECK_EMPTY_NAMESPACE",
       "phase": "selection",
       "severity": "error",
       "message": "The selected public namespace scope contains no definitions; zero coverage is not a successful check.",

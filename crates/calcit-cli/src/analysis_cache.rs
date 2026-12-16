@@ -292,7 +292,6 @@ struct CachedStrictCheck {
   #[serde(default)]
   core_revision: String,
   strict_types: bool,
-  warn_dynamic_methods: bool,
   /// Records written before the default proof audit read as unaudited, so they rerun once.
   #[serde(default)]
   proof_audit: bool,
@@ -1083,7 +1082,6 @@ pub fn run_incremental_strict_check(
   let closure_revision = dependency_closure_revision(&cache, entries, snapshot);
   let core_revision = calcit_core::core_snapshot_revision();
   let strict_types = runner::preprocess::is_strict_types_enabled();
-  let warn_dynamic_methods = runner::preprocess::is_warn_dyn_method_enabled();
   let proof_audit = runner::preprocess::default_proof_enabled();
   let deny_migration_warnings = runner::preprocess::is_deny_migration_warnings_enabled();
 
@@ -1099,7 +1097,6 @@ pub fn run_incremental_strict_check(
           if cached.closure_revision == revision
             && cached.core_revision == core_revision
             && cached.strict_types == strict_types
-            && cached.warn_dynamic_methods == warn_dynamic_methods
             && cached.proof_audit == proof_audit
             && cached.deny_migration_warnings == deny_migration_warnings =>
         {
@@ -1115,7 +1112,6 @@ pub fn run_incremental_strict_check(
                 } else if cached.closure_revision != revision {
                   "dependency-closure-changed".to_owned()
                 } else if cached.strict_types != strict_types
-                  || cached.warn_dynamic_methods != warn_dynamic_methods
                   || cached.proof_audit != proof_audit
                   || cached.deny_migration_warnings != deny_migration_warnings
                 {
@@ -1130,7 +1126,6 @@ pub fn run_incremental_strict_check(
             closure_revision: revision,
             core_revision,
             strict_types,
-            warn_dynamic_methods,
             proof_audit,
             deny_migration_warnings,
           });

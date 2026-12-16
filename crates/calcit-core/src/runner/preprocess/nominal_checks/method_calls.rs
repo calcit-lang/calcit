@@ -724,10 +724,6 @@ pub(in super::super) fn reject_or_warn_on_dynamic_trait_call(
     ));
   }
 
-  if !warn_dyn_method_enabled() {
-    return Ok(());
-  }
-
   let message = format!(
     "[Warn] method `.{method_name}` cannot be statically specialized in {file_ns}/{def_name} because its receiver source is {}; {}",
     receiver_cause.label(),

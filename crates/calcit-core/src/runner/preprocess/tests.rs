@@ -2272,24 +2272,6 @@ fn strict_types_reject_implicit_option_and_result_stringification() {
   .expect("an unrelated application enum named Option must not be treated as calcit.core/Option");
 }
 
-struct WarnDynMethodGuard {
-  prev: bool,
-}
-
-impl WarnDynMethodGuard {
-  fn new(enabled: bool) -> Self {
-    let prev = warn_dyn_method_enabled();
-    set_warn_dyn_method(enabled);
-    Self { prev }
-  }
-}
-
-impl Drop for WarnDynMethodGuard {
-  fn drop(&mut self) {
-    set_warn_dyn_method(self.prev);
-  }
-}
-
 struct DenyMigrationWarningsGuard {
   prev: bool,
 }
@@ -2381,7 +2363,6 @@ fn preprocess_test_policies_are_thread_local() {
   use std::sync::Barrier;
 
   let _strict = StrictTypesGuard::new(false);
-  let _warn = WarnDynMethodGuard::new(false);
   let _project_namespaces = ProjectNamespacesGuard::new(&[]);
   let configured = Arc::new(Barrier::new(2));
   let inspected = Arc::new(Barrier::new(2));
@@ -2390,19 +2371,16 @@ fn preprocess_test_policies_are_thread_local() {
     let inspected = Arc::clone(&inspected);
     move || {
       set_strict_types(true);
-      set_warn_dyn_method(true);
       set_project_namespaces(&HashSet::from(["app.main".to_owned()]));
       configured.wait();
       inspected.wait();
       assert!(strict_types_enabled());
-      assert!(warn_dyn_method_enabled());
       assert!(!should_emit_project_source_lint("tests.struct"));
     }
   });
 
   configured.wait();
   assert!(!strict_types_enabled());
-  assert!(!warn_dyn_method_enabled());
   assert!(should_emit_project_source_lint("tests.struct"));
   inspected.wait();
   worker.join().expect("policy test worker should finish");
@@ -3231,7 +3209,6 @@ fn typed_builtin_method_precedence_stays_static_without_weakening_nominal_dispat
 fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
   let _guard = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(false);
-  let _warn = WarnDynMethodGuard::new(false);
   let left = source_trait("app.a", "Show", "render");
   let right = source_trait("app.b", "Show", "render");
   let make_impl = |name: &str, origin: Arc<CalcitTrait>| {
@@ -3856,7 +3833,6 @@ fn strict_edn_decode_retains_compiled_data_shape() {
 #[test]
 fn warns_on_dynamic_postfix_method_when_enabled() {
   let _lock = lock_preprocess_test_state();
-  let _warn_guard = WarnDynMethodGuard::new(true);
   let expr = Cirru::List(vec![Cirru::leaf("receiver"), Cirru::leaf(".show")]);
   let code = code_to_calcit(&expr, "tests.dynamic-postfix", "main", vec![]).expect("parse cirru");
   let mut scope_defs: HashSet<Arc<str>> = HashSet::new();
@@ -3927,7 +3903,6 @@ fn classifies_dynamic_dispatch_receiver_sources() {
 fn strict_types_reject_general_dynamic_dispatch_in_both_call_forms() {
   let _lock = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);
-  let _warn_guard = WarnDynMethodGuard::new(false);
 
   for (expr, expected_code) in [
     (
@@ -3970,7 +3945,6 @@ fn strict_types_reject_general_dynamic_dispatch_in_both_call_forms() {
 #[test]
 fn nominal_container_methods_warn_on_dynamic_receivers_without_opt_in() {
   let _lock = lock_preprocess_test_state();
-  let _warn_guard = WarnDynMethodGuard::new(false);
   let expr = Cirru::List(vec![Cirru::leaf("receiver"), Cirru::leaf(".unwrap-or"), Cirru::leaf("0")]);
   let code = code_to_calcit(&expr, "tests.dynamic-option", "main", vec![]).expect("parse cirru");
   let mut scope_defs: HashSet<Arc<str>> = HashSet::new();
@@ -4000,7 +3974,6 @@ fn nominal_container_methods_warn_on_dynamic_receivers_without_opt_in() {
 fn strict_types_reject_dynamic_nominal_method_dispatch_in_both_call_forms() {
   let _lock = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);
-  let _warn_guard = WarnDynMethodGuard::new(false);
 
   for (expr, expected_code) in [
     (
@@ -4044,7 +4017,6 @@ fn strict_types_reject_dynamic_nominal_method_dispatch_in_both_call_forms() {
 #[test]
 fn native_js_members_do_not_trigger_dynamic_nominal_method_warning() {
   let _lock = lock_preprocess_test_state();
-  let _warn_guard = WarnDynMethodGuard::new(false);
 
   for method in [".-unwrap-or", ".!unwrap-or"] {
     let expr = Cirru::List(vec![Cirru::leaf("receiver"), Cirru::leaf(method), Cirru::leaf("0")]);
@@ -4530,22 +4502,6 @@ impl Drop for JsFfiFeaturePolicyGuard {
   }
 }
 
-struct CodegenModeGuard(bool);
-
-impl CodegenModeGuard {
-  fn enabled() -> Self {
-    let previous = codegen::codegen_mode();
-    codegen::set_codegen_mode(true);
-    Self(previous)
-  }
-}
-
-impl Drop for CodegenModeGuard {
-  fn drop(&mut self) {
-    codegen::set_codegen_mode(self.0);
-  }
-}
-
 fn external_field_test_symbol(name: &str) -> Calcit {
   Calcit::Symbol {
     sym: Arc::from(name),
@@ -4604,7 +4560,6 @@ fn js_get_infers_external_trait_field_payload() {
 fn typed_js_field_rewrite_obeys_js_ffi_capability_policy() {
   let _guard = lock_preprocess_test_state();
   let _feature_policy = JsFfiFeaturePolicyGuard::require();
-  let _codegen_mode = CodegenModeGuard::enabled();
   let receiver = external_field_test_receiver(seed_external_field_trait(true));
   let rewritten = rewrite_typed_js_field_operation(
     &external_field_test_symbol("js-get"),
@@ -4633,7 +4588,6 @@ fn typed_js_field_rewrite_obeys_js_ffi_capability_policy() {
 fn unlowered_js_field_operations_still_require_js_ffi_capability() {
   let _guard = lock_preprocess_test_state();
   let _feature_policy = JsFfiFeaturePolicyGuard::require();
-  let _codegen_mode = CodegenModeGuard::enabled();
 
   for (operation, key) in [
     ("js-get", Calcit::Tag(EdnTag::new("missing"))),
@@ -4764,7 +4718,6 @@ fn js_set_error_policy_rejects_readonly_external_field() {
 fn js_ffi_error_policy_rejects_unmarked_host_operations() {
   let _guard = lock_preprocess_test_state();
   let _feature_policy = JsFfiFeaturePolicyGuard::require();
-  let _codegen_mode = CodegenModeGuard::enabled();
   let warnings = RefCell::new(vec![]);
   let error = require_js_ffi_feature(
     "raw JavaScript global `js/document`",
@@ -4798,7 +4751,6 @@ fn untyped_js_ffi_test_receiver() -> Calcit {
 #[test]
 fn warns_on_untyped_js_ffi_field_access_when_enabled() {
   let _lock = lock_preprocess_test_state();
-  let _warn_guard = WarnDynMethodGuard::new(true);
   let receiver = untyped_js_ffi_test_receiver();
   let head = Calcit::Method(Arc::from("value"), calcit::MethodKind::Access);
   let warnings = RefCell::new(vec![]);
@@ -4851,10 +4803,9 @@ fn strict_types_reject_all_untyped_js_object_method_access_with_a_static_field()
 }
 
 #[test]
-fn strict_types_keep_dependency_untyped_access_inventory_opt_in() {
+fn strict_types_report_dependency_untyped_access_as_warning() {
   let _lock = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);
-  let _warn_guard = WarnDynMethodGuard::new(false);
   let _project_namespaces = ProjectNamespacesGuard::new(&["app.main"]);
   let receiver = untyped_js_ffi_test_receiver();
   let head = Calcit::Method(Arc::from("value"), calcit::MethodKind::Access);
@@ -4871,33 +4822,15 @@ fn strict_types_keep_dependency_untyped_access_inventory_opt_in() {
   )
   .expect("strict dependency access stays outside project-source hard errors");
 
-  assert!(
-    warnings.borrow().is_empty(),
-    "dependency inventory remains behind --warn-dyn-method"
-  );
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1, "dependency inventory always records W_JS_FFI_UNTYPED_ACCESS");
+  assert_eq!(warnings[0].code(), Some("W_JS_FFI_UNTYPED_ACCESS"));
 }
 
 #[test]
-fn untyped_js_ffi_field_access_warning_is_opt_in_and_scoped() {
+fn untyped_js_ffi_field_access_warning_is_scoped() {
   let _lock = lock_preprocess_test_state();
   let receiver = untyped_js_ffi_test_receiver();
-  let head = Calcit::Method(Arc::from("value"), calcit::MethodKind::Access);
-
-  // Disabled by default: the flag must be explicitly turned on.
-  let disabled_warnings = RefCell::new(vec![]);
-  reject_or_warn_on_untyped_js_ffi_field_access(
-    &head,
-    &CalcitList::from(std::slice::from_ref(&receiver)),
-    &ScopeTypes::new(),
-    "tests.untyped-ffi",
-    "demo",
-    &disabled_warnings,
-    &CallStackList::default(),
-  )
-  .expect("disabled compatibility inventory should accept raw access");
-  assert!(disabled_warnings.borrow().is_empty());
-
-  let _warn_guard = WarnDynMethodGuard::new(true);
 
   // A dynamic (non-literal) key gives no actionable static field to suggest.
   let dynamic_key_warnings = RefCell::new(vec![]);
@@ -5481,7 +5414,6 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
 #[test]
 fn rejects_source_struct_index_access_in_generic_helpers() {
   let _lock = lock_preprocess_test_state();
-  let _warn = WarnDynMethodGuard::new(false);
   let expr = Cirru::List(vec![
     Cirru::leaf("&struct:nth"),
     Cirru::leaf("store"),
@@ -5518,7 +5450,6 @@ fn rejects_source_struct_index_access_in_generic_helpers() {
 fn accepts_persisted_struct_index_ir_with_matching_nominal_layout() {
   let _lock = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);
-  let _guard = WarnDynMethodGuard::new(false);
   let expr = Cirru::List(vec![
     Cirru::leaf("&struct:nth"),
     Cirru::leaf("store"),
@@ -7401,7 +7332,6 @@ fn validates_method_field_access() {
 #[test]
 fn rejects_legacy_trait_impl_method_tag_syntax() {
   let _lock = lock_preprocess_test_state();
-  let _warn_guard = WarnDynMethodGuard::new(true);
 
   let expr = Cirru::List(vec![
     Cirru::leaf("defimpl"),
@@ -8691,7 +8621,6 @@ fn checks_enum_payload_type() {
 #[test]
 fn warns_on_unspecialized_dynamic_method_call() {
   let _lock = lock_preprocess_test_state();
-  let _guard = WarnDynMethodGuard::new(true);
 
   let expr = Cirru::List(vec![Cirru::leaf(".greet"), Cirru::leaf("user")]);
   let code = code_to_calcit(&expr, "tests.trait", "demo", vec![]).expect("parse cirru");
@@ -10299,7 +10228,6 @@ fn get_impls_from_type_resolves_qualified_enum_typeref() {
 fn js_string_boundary_requires_js_ffi_and_js_target() {
   let _guard = lock_preprocess_test_state();
   let _feature_policy = JsFfiFeaturePolicyGuard::require();
-  let _codegen_mode = CodegenModeGuard::enabled();
 
   let js_string_head = Calcit::Import(CalcitImport {
     ns: Arc::from(calcit::CORE_NS),
@@ -10355,7 +10283,6 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
 fn js_callable_boundary_requires_js_ffi_and_js_target_and_rejects_direct_construction() {
   let _guard = lock_preprocess_test_state();
   let _feature_policy = JsFfiFeaturePolicyGuard::require();
-  let _codegen_mode = CodegenModeGuard::enabled();
 
   let js_callable_head = Calcit::Import(CalcitImport {
     ns: Arc::from(calcit::CORE_NS),

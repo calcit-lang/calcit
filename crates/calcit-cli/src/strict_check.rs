@@ -1167,7 +1167,6 @@ fn check_definitions(
   }
   let scope_config = runner::preprocess::IsolatedJsFfiScopeConfig {
     base_target: program::active_entry_target(),
-    base_codegen_mode: calcit_core::codegen::codegen_mode(),
     base_feature_policy: iso.base_feature_policy.clone(),
     non_js_reachable: expanded_reachable.clone(),
     fallback_js_targets,
@@ -2061,7 +2060,6 @@ where
       {
         Some(runner::preprocess::IsolatedJsFfiScopeConfig {
           base_target: ctx.target,
-          base_codegen_mode: calcit_core::codegen::codegen_mode(),
           base_feature_policy: ctx.feature_policy.clone(),
           non_js_reachable: reachability.all_non_js.clone(),
           fallback_js_targets: fallback_js_targets.clone(),
@@ -2096,7 +2094,6 @@ where
     {
       Some(runner::preprocess::IsolatedJsFfiScopeConfig {
         base_target,
-        base_codegen_mode: calcit_core::codegen::codegen_mode(),
         base_feature_policy: base_policy,
         non_js_reachable: reachability.all_non_js.clone(),
         fallback_js_targets,

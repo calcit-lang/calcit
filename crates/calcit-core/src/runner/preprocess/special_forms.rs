@@ -891,7 +891,7 @@ pub fn preprocess_hint_fn(
       ),
       ctx.call_stack,
       error_location,
-    ).with_code("E_HINT_FN_LEGACY_CLAUSES"));
+    ).with_code("E_HINT_FN_SHAPE"));
   }
   if args.len() == 2 {
     // The two-argument `(hint-fn f schema)` form was removed in 0.32.0 (#2378).
@@ -921,7 +921,7 @@ pub fn preprocess_hint_fn(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location),
       )
-      .with_code("E_HINT_FN_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 
@@ -980,7 +980,7 @@ pub(super) fn preprocess_assert_type_with_obligation(
         ctx.call_stack,
         args.first().and_then(|node| node.get_location()),
       )
-      .with_code("E_ASSERT_TYPE_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 
@@ -1490,7 +1490,7 @@ pub fn preprocess_unsafe_coerce(
         ctx.call_stack,
         args.first().and_then(|node| node.get_location()),
       )
-      .with_code("E_UNSAFE_COERCE_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 
@@ -1873,7 +1873,7 @@ pub fn preprocess_parse_cirru_edn_as(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location),
       )
-      .with_code("E_PARSE_CIRRU_EDN_AS_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 
@@ -1939,7 +1939,7 @@ pub fn preprocess_decode_map_as(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location),
       )
-      .with_code("E_DECODE_MAP_AS_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
   let value_form = preprocess_expr(
@@ -2008,7 +2008,7 @@ pub fn preprocess_encode_map_as(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location),
       )
-      .with_code("E_ENCODE_MAP_AS_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
   let value_form = preprocess_expr(
@@ -2101,7 +2101,7 @@ pub fn preprocess_any_box(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location).or_else(|| ctx.call_location.clone()),
       )
-      .with_code("E_ANY_BOX_ARITY"),
+      .with_code("E_ARITY"),
     );
   };
 
@@ -2163,7 +2163,7 @@ pub fn preprocess_any_downcast(
         ctx.call_stack,
         args.first().and_then(Calcit::get_location).or_else(|| ctx.call_location.clone()),
       )
-      .with_code("E_ANY_DOWNCAST_ARITY"),
+      .with_code("E_ARITY"),
     );
   };
 
@@ -2260,7 +2260,7 @@ pub fn preprocess_assert_traits(
         ctx.call_stack,
         args.first().and_then(|node| node.get_location()),
       )
-      .with_code("E_ASSERT_TRAITS_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 

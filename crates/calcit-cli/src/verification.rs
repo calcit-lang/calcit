@@ -740,7 +740,7 @@ fn infer_entry(snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<Strin
     Err(error) => EntryInference {
       warnings: (*error.warnings).clone(),
       error: Some(VerifyDiagnostic {
-        code: error.code.unwrap_or_else(|| "E_VERIFY_PREPROCESS".to_owned()),
+        code: error.code.unwrap_or_else(|| "E_PREPROCESS".to_owned()),
         phase: "preprocess".to_owned(),
         severity: "error".to_owned(),
         message: error.msg,
@@ -760,7 +760,7 @@ fn warning_diagnostics(warnings: &[LocatedWarning]) -> Vec<VerifyDiagnostic> {
       let is_error = warning
         .code()
         .map_or_else(|| warning.message().starts_with("[Error]"), |code| code.starts_with("E_"));
-      let fallback_code = if is_error { "E_VERIFY_PREPROCESS" } else { "W_VERIFY_PREPROCESS" };
+      let fallback_code = if is_error { "E_PREPROCESS" } else { "W_PREPROCESS" };
       VerifyDiagnostic {
         code: warning.code().unwrap_or(fallback_code).to_owned(),
         phase: "preprocess".to_owned(),

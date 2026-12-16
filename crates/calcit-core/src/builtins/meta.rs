@@ -1788,15 +1788,13 @@ pub fn invoke_method(name: &str, method_args: &[Calcit], call_stack: &CallStackL
     ));
   }
   let v0 = &method_args[0];
-  if runner::preprocess::is_warn_dyn_method_enabled() {
-    let value_type = type_of(std::slice::from_ref(v0))
-      .map(|t| t.lisp_str())
-      .unwrap_or_else(|_| "<unknown>".to_string());
-    eprintln!(
-      "[warn-dyn-method] runtime invoke-method lookup for .{name} on {value_type} {v0}",
-      v0 = v0.lisp_str()
-    );
-  }
+  let value_type = type_of(std::slice::from_ref(v0))
+    .map(|t| t.lisp_str())
+    .unwrap_or_else(|_| "<unknown>".to_string());
+  eprintln!(
+    "[warn-dyn-method] runtime invoke-method lookup for .{name} on {value_type} {v0}",
+    v0 = v0.lisp_str()
+  );
   use Calcit::*;
   match v0 {
     // User-defined values: multiple user candidates with the same method name are ambiguous.
