@@ -256,10 +256,10 @@ WASM/WASI/Component ABI、FFI Interface IR、Native Typed IR 与目标后端限�
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
 | `E_COMPONENT_ABI_UNSUPPORTED_TYPE` | `E_` | `crates/calcit-wasm/src/perceus_component/cabi_types.rs` |
-| `E_COMPONENT_IR_CONTRACT` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
+| `E_COMPONENT_IR_CONTRACT` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir/component.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/component.rs` |
 | `E_COMPONENT_STREAM_CONTRACT` | `E_` | `crates/calcit-wasm/src/perceus_component/expr_hooks.rs` |
-| `E_FFI_IR_DECLARATION` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
-| `E_FFI_IR_UNSUPPORTED_TYPE` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
+| `E_FFI_IR_DECLARATION` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir/lowering.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/ffi.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/types.rs` |
+| `E_FFI_IR_UNSUPPORTED_TYPE` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir/tests/component.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/ffi.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/types.rs` |
 | `E_JS_FFI_TARGET_MISMATCH` | `E_` | `crates/calcit-cli/src/public_api_check.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
 | `E_MODULE_TARGET_INCOMPATIBLE` | `E_` | `crates/calcit-core/src/snapshot.rs` |
 | `E_NATIVE_TYPED_IR` | `E_` | `crates/calcit-core/src/typed_ir_eval.rs` |
