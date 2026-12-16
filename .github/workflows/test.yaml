@@ -2,6 +2,7 @@ on:
   push:
     branches:
       - main
+      - release/0.64.2
   pull_request: {}
   # Manual full run on any branch.
   workflow_dispatch: {}
