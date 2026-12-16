@@ -196,6 +196,7 @@ impl CalcitTypeAnnotation {
     "Sequence",
     "Lookup",
     "Updatable",
+    "Associable",
   ];
 
   /// Shared builtin core trait names for heterogeneous tuples (used by both
@@ -217,6 +218,8 @@ impl CalcitTypeAnnotation {
     "Filterable",
     "Searchable",
     "Updatable",
+    "Associable",
+    "Dissociable",
   ];
 
   /// Builtin core trait names for a tuple, widening to sequence/mapping traits
@@ -278,6 +281,8 @@ impl CalcitTypeAnnotation {
         "Filterable",
         "Searchable",
         "Updatable",
+        "Associable",
+        "Dissociable",
       ],
       "&core-map-impls" => &[
         "Debug",
@@ -292,6 +297,8 @@ impl CalcitTypeAnnotation {
         "Filterable",
         "Searchable",
         "Updatable",
+        "Associable",
+        "Dissociable",
       ],
       "&core-set-impls" => &[
         "Debug",

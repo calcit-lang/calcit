@@ -1671,6 +1671,9 @@ function $get(coll, k) {
 function $assoc(coll, ...args) {
   if (coll instanceof Map) return $mapAssoc(coll, ...args);
   if (Array.isArray(coll) && args.length === 2) return $listAssoc(coll, args[0], args[1]);
+  if (($isStruct(coll) || $isEnum(coll)) && args.length === 2 && $hasAttachedMethod(coll, "assoc")) {
+    return $callMethod(coll, "assoc", args[0], args[1]);
+  }
   if ($isEnum(coll) && args.length === 2) return $enumAssoc(coll, args[0], args[1]);
   if ($isStruct(coll) && args.length === 2) {
     const k = args[0];
@@ -1688,6 +1691,11 @@ function $assoc(coll, ...args) {
 function $dissoc(coll, ...args) {
   if (coll instanceof Map) return $mapDissoc(coll, ...args);
   if (Array.isArray(coll) && args.length === 1) return $listDissoc(coll, args[0]);
+  if (($isStruct(coll) || $isEnum(coll)) && args.length >= 1 && $hasAttachedMethod(coll, "dissoc")) {
+    let acc = coll;
+    for (const k of args) acc = $callMethod(acc, "dissoc", k);
+    return acc;
+  }
   throw new Error("dissoc unsupported on receiver");
 }
 

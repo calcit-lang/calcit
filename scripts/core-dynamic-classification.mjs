@@ -146,34 +146,6 @@ const compilerSpecializedPositions = new Map([
     "检查器从已知的 enum 和路径 struct 定义推断目录结果。构造器不透明时保留开放结果，公开 FsPath 方法仍返回具体的 Result。",
   ],
   [
-    "assoc|schema.args.0",
-    "#2187：旧门面跨 List、Map、Struct、Enum 分派，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:assoc`、`&map:assoc`、`&enum:assoc` 或 Struct 字段写入的精确合同，泛型接收者改用 `.assoc` 方法。",
-  ],
-  [
-    "assoc|schema.args.1",
-    "#2187：旧门面跨 List、Map、Struct、Enum 分派，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:assoc`、`&map:assoc`、`&enum:assoc` 或 Struct 字段写入的精确合同，泛型接收者改用 `.assoc` 方法。",
-  ],
-  [
-    "assoc|schema.args.2",
-    "#2187：旧门面跨 List、Map、Struct、Enum 分派，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:assoc`、`&map:assoc`、`&enum:assoc` 或 Struct 字段写入的精确合同，泛型接收者改用 `.assoc` 方法。",
-  ],
-  [
-    "assoc|schema.return",
-    "#2187：旧门面跨 List、Map、Struct、Enum 分派，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:assoc`、`&map:assoc`、`&enum:assoc` 或 Struct 字段写入的精确合同，泛型接收者改用 `.assoc` 方法。",
-  ],
-  [
-    "dissoc|schema.args.0",
-    "#2187：旧门面只接受 List 或 Map，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:dissoc`、`&map:dissoc` 的精确合同，泛型接收者改用 `.dissoc` 方法。",
-  ],
-  [
-    "dissoc|schema.rest",
-    "#2187：旧门面只接受 List 或 Map，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:dissoc`、`&map:dissoc` 的精确合同，泛型接收者改用 `.dissoc` 方法。",
-  ],
-  [
-    "dissoc|schema.return",
-    "#2187：旧门面只接受 List 或 Map，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:dissoc`、`&map:dissoc` 的精确合同，泛型接收者改用 `.dissoc` 方法。",
-  ],
-  [
     "&map:assoc|schema.rest",
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],

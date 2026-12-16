@@ -2520,10 +2520,7 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Unreachable);
           Ok(())
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `assoc` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "assoc", &args[1..])
         }
       }
       CoreCallIntrinsic::Dissoc => {
@@ -2551,10 +2548,7 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Unreachable);
           Ok(())
         } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `dissoc` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
+          self.emit_call_method(expr_ty, None, &args[0], "dissoc", &args[1..])
         }
       }
       CoreCallIntrinsic::Contains => {

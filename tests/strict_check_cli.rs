@@ -5100,9 +5100,6 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                     do (assert= 7 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
                     do (assert= 8 @calls) (swap! calls inc) :a
                     do (assert= 9 @calls) (swap! calls inc) :b
-                  dyn-num $ assert-type 42 Dynamic
-                  dyn-map $ assert-type ({} (:a 1)) Dynamic
-                  dyn-list $ assert-type ([] 5 9) Dynamic
                 assert-type xs1 $ List Number
                 assert-type xs2 $ List Number
                 assert-type xs3 $ List Number
@@ -5127,21 +5124,8 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                 assert= ({} (:k 6)) order-update
                 assert= ({} (:c 3)) order-dissoc
                 assert= 10 @calls
-                assert= ({} (:a 1) (:b 2)) (assoc dyn-map :b 2)
                 , &unit
           :schema $ quote $ Fn (-> Unit)
-          :tests $ []
-            %{} 'TestEntry (:name |open-runtime-errors)
-              :code $ quote $ let
-                  dyn-num $ assert-type 42 Dynamic
-                  dyn-map $ assert-type ({} (:a 1)) Dynamic
-                  dyn-list $ assert-type ([] 5 9) Dynamic
-                assert= true $ try (do (assoc dyn-num :x 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|assoc expected a List, Map, Struct or Enum"))
-                assert= true $ try (do (dissoc dyn-num :x) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc expected a List or Map"))
-                assert= true $ try (do (dissoc dyn-map) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a map expected at least one key"))
-                assert= true $ try (do (dissoc dyn-list 0 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
-                assert= true $ try (do (dissoc dyn-list) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
-              :tags $ #{} :unit
         |js-main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn js-main! ()
@@ -5209,22 +5193,6 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
   );
   assert_success(&run_calcit(&snapshot, &[]), "valid collection updates must run cleanly on native");
 
-  assert_success(
-    &run_calcit(&snapshot, &["test", "demo.main/main!", "--require-match"]),
-    "open runtime error tests must pass in :tests",
-  );
-  let open_js_out = directory.0.join("open-js-out");
-  let open_js = run_calcit(&snapshot, &["--emit-path", open_js_out.to_str().unwrap(), "js"]);
-  assert!(
-    !open_js.status.success(),
-    "open Dynamic collection update cases must be rejected by Typed Core JS"
-  );
-  let open_js_stderr = String::from_utf8_lossy(&open_js.stderr);
-  assert!(
-    open_js_stderr.contains("dynamic-leakage") || open_js_stderr.contains("static-core audit rejected expression with Dynamic type"),
-    "{open_js_stderr}"
-  );
-
   let js_out = directory.0.join("js-out");
   assert_success(
     &run_calcit(
@@ -5256,6 +5224,11 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ("assoc 42 :x 1", "E_FN_ARG_TYPE_MISMATCH"),
     ("update 42 :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("dissoc 42 :x", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "let ((d (assert-type 42 Dynamic))) (assoc d :x 1)",
+      "E_GENERIC_WHERE_BOUND_MISMATCH",
+    ),
+    ("let ((d (assert-type 42 Dynamic))) (dissoc d :x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("dissoc ({} (:a 1))", "E_FN_ARITY"),
     ("dissoc ([] 5 9)", "E_FN_ARITY"),
     ("dissoc ([] 5 9) 0 1", "E_FN_ARITY"),

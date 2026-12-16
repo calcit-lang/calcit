@@ -130,22 +130,25 @@ fn is_core_tuple_nth_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &S
     })
 }
 
-fn is_direct_plain_struct_update_args(args: &CalcitList, scope_types: &ScopeTypes) -> bool {
+fn is_direct_plain_struct_update_args(op: &str, trait_ref: &str, args: &CalcitList, scope_types: &ScopeTypes) -> bool {
   args
     .first()
     .and_then(|arg| resolve_type_value(arg, scope_types))
     .map(super::checked_call_contract::resolve_bound_type_slot_chain)
     .is_some_and(|ty| {
-      is_direct_struct_receiver(ty.as_ref())
-        && !ty.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
+      (is_direct_struct_receiver(ty.as_ref()) && !ty.has_attached_trait_impl(&calcit::CalcitTrait::new_reference(trait_ref)))
+        || (op == "assoc" && ty.open_family_name() == Some("AnyStruct"))
     })
-    && resolve_checked_call_contract(calcit::CORE_NS, "update", args, scope_types).is_some()
+    && resolve_checked_call_contract(calcit::CORE_NS, op, args, scope_types).is_some()
 }
 
 fn is_core_direct_struct_update_call(fn_info: &CalcitFn, args: &CalcitList, scope_types: &ScopeTypes) -> bool {
   fn_info.def_ns.as_ref() == calcit::CORE_NS
-    && fn_info.name.as_ref() == "update"
-    && is_direct_plain_struct_update_args(args, scope_types)
+    && match fn_info.name.as_ref() {
+      "update" => is_direct_plain_struct_update_args("update", "calcit.core/Updatable", args, scope_types),
+      "assoc" => is_direct_plain_struct_update_args("assoc", "calcit.core/Associable", args, scope_types),
+      _ => false,
+    }
 }
 
 pub(super) fn check_fn_where_bounds(
@@ -335,14 +338,24 @@ fn check_generic_trait_bounds_with_proof_and_declared(
   {
     return;
   }
-  // Direct plain-Struct `update` is checked via its field-dependent contract in
-  // `checked_call_contract.rs` rather than a generic `Updatable` impl.
-  let is_core_update_head = match ctx.head_form {
-    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "update",
-    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "update",
-    _ => false,
+  // Direct plain-Struct `update` / `assoc` are checked via field-dependent contracts in
+  // `checked_call_contract.rs` rather than generic `Updatable` / `Associable` impls.
+  let core_struct_op = match ctx.head_form {
+    Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS => match import.def.as_ref() {
+      "update" => Some(("update", "calcit.core/Updatable")),
+      "assoc" => Some(("assoc", "calcit.core/Associable")),
+      _ => None,
+    },
+    Calcit::Fn { info, .. } if info.def_ns.as_ref() == calcit::CORE_NS => match info.name.as_ref() {
+      "update" => Some(("update", "calcit.core/Updatable")),
+      "assoc" => Some(("assoc", "calcit.core/Associable")),
+      _ => None,
+    },
+    _ => None,
   };
-  if is_core_update_head && is_direct_plain_struct_update_args(ctx.args, ctx.scope_types) {
+  if let Some((op, trait_ref)) = core_struct_op
+    && is_direct_plain_struct_update_args(op, trait_ref, ctx.args, ctx.scope_types)
+  {
     return;
   }
   let has_variadic = ctx

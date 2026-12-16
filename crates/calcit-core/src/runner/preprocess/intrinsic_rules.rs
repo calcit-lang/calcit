@@ -12,15 +12,6 @@
 /// rendered directly from the schema and omitted here.
 const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
   (
-    "assoc",
-    &[
-      "List T, Number, T -> List T",
-      "Map K V, K, V -> Map K V",
-      "Struct S, field tag, the field's type -> S",
-      "enum value, Number, payload -> the same enum",
-    ],
-  ),
-  (
     "&list:foldl-shortcut",
     &["List/Set/Map, initial Acc, default Acc, shortcut reducer -> inferred Acc"],
   ),
@@ -109,17 +100,15 @@ mod tests {
     // (`first`/`last`/`nth` graduated to `Sequence`; `get` graduated to `Lookup`;
     // `any?`/`every?`/`each` graduated to `Iterable`; `filter` graduated to `Filterable`;
     // `includes?` graduated to `Searchable`; `update` graduated to `Updatable`;
-    // `map` graduated to `Mappable` with GATs.)
-    for name in ["dissoc", "&list:sort-by"] {
-      assert!(marked.contains(name), "calcit.core/{name} should be marked `(:open :intrinsic)`");
-      assert!(with_cases.contains(name), "calcit.core/{name} should declare `:cases`");
-    }
+    // `map` graduated to `Mappable` with GATs; `assoc` graduated to `Associable`;
+    // `dissoc` graduated to `Dissociable`.)
+    let name = "&list:sort-by";
+    assert!(marked.contains(name), "calcit.core/{name} should be marked `(:open :intrinsic)`");
+    assert!(with_cases.contains(name), "calcit.core/{name} should declare `:cases`");
     // Fully migrated defs no longer duplicate prose in `intrinsic_rule_summary`.
-    for name in ["dissoc", "&list:sort-by"] {
-      assert!(
-        intrinsic_rule_summary(name).is_none(),
-        "calcit.core/{name} is fully covered by `:cases` and should not duplicate prose in intrinsic_rule_summary"
-      );
-    }
+    assert!(
+      intrinsic_rule_summary(name).is_none(),
+      "calcit.core/{name} is fully covered by `:cases` and should not duplicate prose in intrinsic_rule_summary"
+    );
   }
 }
