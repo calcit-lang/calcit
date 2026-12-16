@@ -68,6 +68,13 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
     let is_reachable = ctx
       .reachable_defs
       .is_none_or(|reached| reached.contains(&(def.ns.clone(), def.name.clone())));
+    if !is_reachable
+      && ctx
+        .skipped_unreachable_defs
+        .is_some_and(|skipped| skipped.contains(&(def.ns.clone(), def.name.clone())))
+    {
+      continue;
+    }
     let is_unreached_wasm_import = matches!(
       &def.kind,
       TypedDefKind::Function(f) if matches!(f.export_kind, TypedExportKind::WasmImport { .. })

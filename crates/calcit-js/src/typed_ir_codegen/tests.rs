@@ -2446,3 +2446,290 @@ fn recursive_union_decoder_and_nullable_union_subtype_in_typed_js() {
     assert_eq!(stdout, "6");
   }
 }
+
+#[test]
+fn check_and_emit_skips_unreachable_defs_referencing_omitted_ffi_exports() {
+  let _guard = program::lock_program_test_state();
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let fn0_num_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(calcit_core::calcit::CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: num_ty.clone(),
+    fn_kind: calcit_core::calcit::SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::new()),
+  })));
+
+  let make_num_fn = |ns: &str, name: &str, body: TypedExpr, export_kind: TypedExportKind| TypedDef {
+    ns: Arc::from(ns),
+    name: Arc::from(name),
+    schema: fn0_num_schema.clone(),
+    effects: Default::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![body],
+      is_async: false,
+      export_kind,
+    }),
+  };
+
+  let mut ffi_defs = BTreeMap::new();
+  ffi_defs.insert(
+    Arc::from("missing-file-ffi"),
+    make_num_fn(
+      "demo.ffi",
+      "missing-file-ffi",
+      TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(0.0))),
+      TypedExportKind::JsFfi {
+        source: calcit_core::js_ffi_source::JsFfiSource::File {
+          path: "nonexistent-dir/missing-path-join.js".to_owned(),
+        },
+        modules: vec![],
+        target: None,
+      },
+    ),
+  );
+  ffi_defs.insert(
+    Arc::from("inline-ok"),
+    make_num_fn(
+      "demo.ffi",
+      "inline-ok",
+      TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(42.0))),
+      TypedExportKind::Normal,
+    ),
+  );
+
+  let mut main_defs = BTreeMap::new();
+  main_defs.insert(
+    Arc::from("entry"),
+    make_num_fn(
+      "demo.main",
+      "entry",
+      TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0))),
+      TypedExportKind::Normal,
+    ),
+  );
+  main_defs.insert(
+    Arc::from("reload!"),
+    make_num_fn(
+      "demo.main",
+      "reload!",
+      TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(2.0))),
+      TypedExportKind::Normal,
+    ),
+  );
+  main_defs.insert(
+    Arc::from("unused-caller"),
+    make_num_fn(
+      "demo.main",
+      "unused-caller",
+      TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.ffi"),
+          callee_def: Arc::from("missing-file-ffi"),
+          args: vec![],
+        },
+      ),
+      TypedExportKind::Normal,
+    ),
+  );
+  main_defs.insert(
+    Arc::from("unused-outer"),
+    make_num_fn(
+      "demo.main",
+      "unused-outer",
+      TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.main"),
+          callee_def: Arc::from("unused-caller"),
+          args: vec![],
+        },
+      ),
+      TypedExportKind::Normal,
+    ),
+  );
+  main_defs.insert(
+    Arc::from("valid-helper"),
+    make_num_fn(
+      "demo.main",
+      "valid-helper",
+      TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.ffi"),
+          callee_def: Arc::from("inline-ok"),
+          args: vec![],
+        },
+      ),
+      TypedExportKind::Normal,
+    ),
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.ffi"),
+    TypedModule {
+      namespace: Arc::from("demo.ffi"),
+      defs: ffi_defs,
+    },
+  );
+  modules.insert(
+    Arc::from("demo.main"),
+    TypedModule {
+      namespace: Arc::from("demo.main"),
+      defs: main_defs,
+    },
+  );
+  let program = TypedProgram {
+    modules,
+    external_schemas: BTreeMap::new(),
+  };
+
+  check_typed_js_emission(&program, "demo.main", "entry", &TypedJsEmitOptions::default())
+    .expect("unreachable defs referencing omitted unreachable FFI exports must not fail check_typed_js_emission");
+
+  let out_dir = tempfile::tempdir().expect("create temp emit dir");
+  emit_typed_js_to_dir(&program, "demo.main", "entry", out_dir.path(), &TypedJsEmitOptions::default())
+    .expect("emit_typed_js_to_dir should succeed without dangling imports");
+
+  let main_js = std::fs::read_to_string(out_dir.path().join("demo.main.mjs")).expect("read demo.main.mjs");
+  assert!(main_js.contains("export function entry("), "expected entry export:\n{main_js}");
+  assert!(
+    main_js.contains("export function valid_helper("),
+    "expected unrelated valid unreachable export to be preserved:\n{main_js}"
+  );
+  assert!(
+    !main_js.contains("missing_file_ffi"),
+    "demo.main.mjs must not import omitted missing-file-ffi:\n{main_js}"
+  );
+  assert!(
+    !main_js.contains("unused_caller") && !main_js.contains("unused_outer"),
+    "demo.main.mjs must omit unreachable defs depending on omitted FFI exports:\n{main_js}"
+  );
+
+  let ffi_js = std::fs::read_to_string(out_dir.path().join("demo.ffi.mjs")).expect("read demo.ffi.mjs");
+  assert!(
+    ffi_js.contains("export function inline_ok("),
+    "expected valid FFI module export to be preserved:\n{ffi_js}"
+  );
+  assert!(
+    !ffi_js.contains("missing_file_ffi"),
+    "expected missing-file-ffi to remain omitted:\n{ffi_js}"
+  );
+}
+
+#[test]
+fn check_typed_js_emission_still_rejects_reachable_def_importing_omitted_ffi_export() {
+  struct TargetResetGuard(Option<calcit_core::snapshot::SnapshotTarget>);
+  impl Drop for TargetResetGuard {
+    fn drop(&mut self) {
+      program::configure_entry_target(self.0);
+    }
+  }
+
+  let _guard = program::lock_program_test_state();
+  let _target_guard = TargetResetGuard(program::active_entry_target());
+  program::configure_entry_target(Some(calcit_core::snapshot::SnapshotTarget::Node));
+
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let fn0_num_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(calcit_core::calcit::CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: num_ty.clone(),
+    fn_kind: calcit_core::calcit::SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::new()),
+  })));
+
+  let mut ffi_defs = BTreeMap::new();
+  ffi_defs.insert(
+    Arc::from("browser-only"),
+    TypedDef {
+      ns: Arc::from("demo.ffi"),
+      name: Arc::from("browser-only"),
+      schema: fn0_num_schema.clone(),
+      effects: Default::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        body: vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(7.0)))],
+        is_async: false,
+        export_kind: TypedExportKind::JsFfi {
+          source: calcit_core::js_ffi_source::JsFfiSource::Inline("() => 7".to_owned()),
+          modules: vec![],
+          target: Some(calcit_core::snapshot::SnapshotTarget::Browser),
+        },
+      }),
+    },
+  );
+
+  let mut main_defs = BTreeMap::new();
+  main_defs.insert(
+    Arc::from("main!"),
+    TypedDef {
+      ns: Arc::from("demo.main"),
+      name: Arc::from("main!"),
+      schema: fn0_num_schema,
+      effects: Default::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        body: vec![TypedExpr::new(
+          num_ty,
+          TypedExprKind::CallDirect {
+            callee_ns: Arc::from("demo.ffi"),
+            callee_def: Arc::from("browser-only"),
+            args: vec![],
+          },
+        )],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    },
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.ffi"),
+    TypedModule {
+      namespace: Arc::from("demo.ffi"),
+      defs: ffi_defs,
+    },
+  );
+  modules.insert(
+    Arc::from("demo.main"),
+    TypedModule {
+      namespace: Arc::from("demo.main"),
+      defs: main_defs,
+    },
+  );
+  let program = TypedProgram {
+    modules,
+    external_schemas: BTreeMap::new(),
+  };
+
+  let errs = check_typed_js_emission(&program, "demo.main", "main!", &TypedJsEmitOptions::default())
+    .expect_err("reachable def importing omitted target-mismatched FFI export must still fail");
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.contains("demo.main: imports `demo.ffi/browser-only` which was omitted by JavaScript target validation")),
+    "unexpected errors: {errs:?}"
+  );
+}
