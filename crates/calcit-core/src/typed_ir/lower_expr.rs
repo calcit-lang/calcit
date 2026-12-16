@@ -12,7 +12,7 @@ use crate::calcit::{
 use crate::program;
 
 use super::ast::{
-  TypedExportKind, TypedExpr, TypedExprKind, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedParam, TypedTypeValue,
+  TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedParam, TypedTypeValue,
   extract_expr_location,
 };
 use super::audit::is_dynamic_expr_type;
@@ -50,6 +50,141 @@ use super::lower_program::{
   peel_non_compact_quotes_in_data_def,
 };
 use super::{current_lowering_generics, normalize_lexical_type_vars};
+
+fn unit_literal_expr() -> TypedExpr {
+  TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Unit),
+    kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    location: None,
+  }
+}
+
+fn dynamic_nil_expr() -> TypedExpr {
+  TypedExpr {
+    ty: DYNAMIC_TYPE.clone(),
+    kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
+  }
+}
+
+fn lower_arg_or_nil(
+  items: &CalcitList,
+  idx: usize,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  items
+    .get(idx)
+    .map(|e| lower_expr(e, scope, compiled))
+    .unwrap_or_else(dynamic_nil_expr)
+}
+
+pub(super) fn parse_syntax_type_form(type_form: &Calcit, generics: &[Arc<str>]) -> Arc<CalcitTypeAnnotation> {
+  let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
+    .or_else(|| crate::calcit::type_expr::desugar_bare_form(type_form))
+    .and_then(Result::ok);
+  normalize_lexical_type_vars(&CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
+    desugared.as_ref().unwrap_or(type_form),
+    generics,
+  ))
+}
+
+fn lower_reset_ref_expr(target: TypedExpr, mut value: TypedExpr) -> TypedExpr {
+  let ref_inner = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
+    CalcitTypeAnnotation::Ref(inner, _) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) => Some(inner.clone()),
+    _ => None,
+  };
+  if let Some(inner) = &ref_inner {
+    coerce_expr_to_expected_type(&mut value, inner);
+  }
+  let reset_ty =
+    if matches!(target.ty.as_ref(), CalcitTypeAnnotation::Never) || matches!(value.ty.as_ref(), CalcitTypeAnnotation::Never) {
+      Arc::new(CalcitTypeAnnotation::Never)
+    } else if let Some(inner) = &ref_inner {
+      refine_never_type_slot(&value.ty, inner)
+    } else {
+      value.ty.clone()
+    };
+  TypedExpr {
+    ty: reset_ty,
+    kind: TypedExprKind::ResetRef {
+      target: Box::new(target),
+      value: Box::new(value),
+    },
+    location: None,
+  }
+}
+
+fn try_lower_tuple_nth(args: &mut Vec<TypedExpr>) -> Option<TypedExpr> {
+  if args.len() != 2 {
+    return None;
+  }
+  let (index, slot_ty) = {
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty);
+    let CalcitTypeAnnotation::Tuple(slots) = expanded.as_ref() else {
+      return None;
+    };
+    let TypedExprKind::Literal(TypedLiteral::Number(n)) = args[1].kind else {
+      return None;
+    };
+    if n < 0.0 || n.fract() != 0.0 {
+      return None;
+    }
+    let idx = n as usize;
+    (idx, slots.get(idx).cloned()?)
+  };
+  let tuple = args.drain(..1).next().expect("checked 2 args");
+  Some(TypedExpr {
+    ty: slot_ty,
+    kind: TypedExprKind::TupleNth {
+      tuple: Box::new(tuple),
+      index,
+    },
+    location: None,
+  })
+}
+
+fn finalize_inferred_local_lambda(mut lambda: TypedFn, asserted_fn: Arc<CalcitTypeAnnotation>) -> TypedExpr {
+  if is_dynamic_expr_type(&lambda.return_ty)
+    && let Some(last) = lambda.body.last()
+    && !is_dynamic_expr_type(&last.ty)
+  {
+    lambda.return_ty = last.ty.clone();
+  }
+  let fn_ty = if is_dynamic_expr_type(&asserted_fn) {
+    fn_type_from_typed_fn(&lambda)
+  } else {
+    asserted_fn
+  };
+  TypedExpr {
+    ty: fn_ty,
+    kind: TypedExprKind::Lambda(lambda),
+    location: None,
+  }
+}
+
+fn coerce_args_to_fn_sig(fn_sig: &crate::calcit::CalcitFnTypeAnnotation, args: &mut [TypedExpr]) {
+  for (idx, arg) in args.iter_mut().enumerate() {
+    if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
+      && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
+      && !expected.contains_type_var()
+    {
+      coerce_expr_to_expected_type(arg, expected);
+    }
+  }
+}
+
+fn wrap_numeric_assert(inner: TypedExpr, ty: Arc<CalcitTypeAnnotation>) -> TypedExpr {
+  TypedExpr {
+    ty,
+    kind: TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&assert-numeric"),
+      args: vec![inner],
+    },
+    location: None,
+  }
+}
 
 pub(super) fn lower_expr(
   expr: &Calcit,
@@ -171,15 +306,7 @@ fn lower_expr_inner(
             },
             location: None,
           };
-          return TypedExpr {
-            ty,
-            kind: TypedExprKind::CallDirect {
-              callee_ns: Arc::from(CORE_NS),
-              callee_def: Arc::from("&assert-numeric"),
-              args: vec![base_local],
-            },
-            location: None,
-          };
+          return wrap_numeric_assert(base_local, ty);
         }
       }
       TypedExpr {
@@ -417,11 +544,7 @@ fn lower_list_expr(
         idx: 0,
         ty: DYNAMIC_TYPE.clone(),
       };
-      let mut init = TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Unit),
-        kind: TypedExprKind::Literal(TypedLiteral::Unit),
-        location: None,
-      };
+      let mut init = unit_literal_expr();
       if let Some(Calcit::List(pair)) = items.get(1)
         && let (Some(Calcit::Local(local)), Some(raw_init)) = (pair.first(), pair.get(1))
       {
@@ -439,44 +562,14 @@ fn lower_list_expr(
               infer_local_lambda_fn_schema_from_calls(&local.sym, local.idx, fn_items, items.iter().skip(2), scope, compiled)
             })
           {
-            let mut lambda = lower_fn_form(fn_items, &asserted_fn, TypedExportKind::Normal, compiled);
-            if is_dynamic_expr_type(&lambda.return_ty)
-              && let Some(last) = lambda.body.last()
-              && !is_dynamic_expr_type(&last.ty)
-            {
-              lambda.return_ty = last.ty.clone();
-            }
-            let fn_ty = if is_dynamic_expr_type(&asserted_fn) {
-              fn_type_from_typed_fn(&lambda)
-            } else {
-              asserted_fn
-            };
-            TypedExpr {
-              ty: fn_ty,
-              kind: TypedExprKind::Lambda(lambda),
-              location: None,
-            }
+            let lambda = lower_fn_form(fn_items, &asserted_fn, TypedExportKind::Normal, compiled);
+            finalize_inferred_local_lambda(lambda, asserted_fn)
           } else if let Calcit::Fn { info, .. } = raw_init
             && let Some(asserted_fn) = find_assert_type_for_local(&local.sym, local.idx, items.iter().skip(2))
               .or_else(|| infer_local_runtime_fn_schema_from_calls(&local.sym, local.idx, info, items.iter().skip(2), scope, compiled))
           {
-            let mut lambda = lower_runtime_fn(info, Some(&asserted_fn), compiled);
-            if is_dynamic_expr_type(&lambda.return_ty)
-              && let Some(last) = lambda.body.last()
-              && !is_dynamic_expr_type(&last.ty)
-            {
-              lambda.return_ty = last.ty.clone();
-            }
-            let fn_ty = if is_dynamic_expr_type(&asserted_fn) {
-              fn_type_from_typed_fn(&lambda)
-            } else {
-              asserted_fn
-            };
-            TypedExpr {
-              ty: fn_ty,
-              kind: TypedExprKind::Lambda(lambda),
-              location: None,
-            }
+            let lambda = lower_runtime_fn(info, Some(&asserted_fn), compiled);
+            finalize_inferred_local_lambda(lambda, asserted_fn)
           } else {
             lower_expr(raw_init, scope, compiled)
           }
@@ -587,16 +680,14 @@ fn lower_list_expr(
         kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
         location: None,
       });
-      let then_branch = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Unit),
-        kind: TypedExprKind::Literal(TypedLiteral::Unit),
-        location: None,
-      });
-      let else_branch = items.get(3).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Unit),
-        kind: TypedExprKind::Literal(TypedLiteral::Unit),
-        location: None,
-      });
+      let then_branch = items
+        .get(2)
+        .map(|e| lower_expr(e, scope, compiled))
+        .unwrap_or_else(unit_literal_expr);
+      let else_branch = items
+        .get(3)
+        .map(|e| lower_expr(e, scope, compiled))
+        .unwrap_or_else(unit_literal_expr);
       let ty = merge_branch_never_type_args(&then_branch.ty, &else_branch.ty);
       TypedExpr {
         ty,
@@ -613,20 +704,10 @@ fn lower_list_expr(
     Calcit::Syntax(CalcitSyntax::AnyBox, _) => lower_any_box_expr(items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::AnyDowncast, _) => lower_any_downcast_expr(items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::AssertType, _) => {
-      let mut inner = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      });
+      let mut inner = lower_arg_or_nil(items, 1, scope, compiled);
       if let Some(type_form) = items.get(2) {
-        let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
-          .or_else(|| crate::calcit::type_expr::desugar_bare_form(type_form))
-          .and_then(Result::ok);
         let active_generics = current_lowering_generics();
-        let parsed = normalize_lexical_type_vars(&CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
-          desugared.as_ref().unwrap_or(type_form),
-          &active_generics,
-        ));
+        let parsed = parse_syntax_type_form(type_form, &active_generics);
         if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic)
           && (!is_dynamic_expr_type(&parsed) || is_dynamic_expr_type(&inner.ty))
         {
@@ -644,15 +725,7 @@ fn lower_list_expr(
               (TypedExprKind::Literal(TypedLiteral::Number(n)), CalcitTypeAnnotation::Numeric(r)) if r.accepts(*n)
             )
           {
-            return TypedExpr {
-              ty: parsed,
-              kind: TypedExprKind::CallDirect {
-                callee_ns: Arc::from(CORE_NS),
-                callee_def: Arc::from("&assert-numeric"),
-                args: vec![inner],
-              },
-              location: None,
-            };
+            return wrap_numeric_assert(inner, parsed);
           }
           inner.ty = parsed;
         }
@@ -660,20 +733,10 @@ fn lower_list_expr(
       inner
     }
     Calcit::Syntax(CalcitSyntax::UnsafeCoerce, _) => {
-      let mut inner = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      });
+      let mut inner = lower_arg_or_nil(items, 1, scope, compiled);
       if let Some(type_form) = items.get(2) {
-        let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
-          .or_else(|| crate::calcit::type_expr::desugar_bare_form(type_form))
-          .and_then(Result::ok);
         let active_generics = current_lowering_generics();
-        let parsed = normalize_lexical_type_vars(&CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
-          desugared.as_ref().unwrap_or(type_form),
-          &active_generics,
-        ));
+        let parsed = parse_syntax_type_form(type_form, &active_generics);
         if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic) && !parsed.contains_type_var() {
           coerce_expr_to_expected_type(&mut inner, &parsed);
           if inner.ty != parsed {
@@ -699,13 +762,7 @@ fn lower_list_expr(
       | CalcitSyntax::EncodeMapAs),
       _,
     ) => lower_data_shape_syntax_expr(*syntax, items, scope, compiled),
-    Calcit::Syntax(CalcitSyntax::AssertTraits, _) => {
-      items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      })
-    }
+    Calcit::Syntax(CalcitSyntax::AssertTraits, _) => lower_arg_or_nil(items, 1, scope, compiled),
     Calcit::Proc(CalcitProc::Recur) => {
       let args = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
       TypedExpr {
@@ -715,39 +772,12 @@ fn lower_list_expr(
       }
     }
     Calcit::Syntax(CalcitSyntax::Reset, _) => {
-      let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      });
-      let mut value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Unit),
-        kind: TypedExprKind::Literal(TypedLiteral::Unit),
-        location: None,
-      });
-      let ref_inner = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
-        CalcitTypeAnnotation::Ref(inner, _) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) => Some(inner.clone()),
-        _ => None,
-      };
-      if let Some(inner) = &ref_inner {
-        coerce_expr_to_expected_type(&mut value, inner);
-      }
-      let reset_ty =
-        if matches!(target.ty.as_ref(), CalcitTypeAnnotation::Never) || matches!(value.ty.as_ref(), CalcitTypeAnnotation::Never) {
-          Arc::new(CalcitTypeAnnotation::Never)
-        } else if let Some(inner) = &ref_inner {
-          refine_never_type_slot(&value.ty, inner)
-        } else {
-          value.ty.clone()
-        };
-      TypedExpr {
-        ty: reset_ty,
-        kind: TypedExprKind::ResetRef {
-          target: Box::new(target),
-          value: Box::new(value),
-        },
-        location: None,
-      }
+      let target = lower_arg_or_nil(items, 1, scope, compiled);
+      let value = items
+        .get(2)
+        .map(|e| lower_expr(e, scope, compiled))
+        .unwrap_or_else(unit_literal_expr);
+      lower_reset_ref_expr(target, value)
     }
     Calcit::Syntax(CalcitSyntax::Defn, _) => {
       let embedded = extract_embedded_hint_fn_schema(items);
@@ -781,11 +811,7 @@ fn lower_list_expr(
         location: None,
       }
     }
-    Calcit::Syntax(CalcitSyntax::HintFn, _) => TypedExpr {
-      ty: Arc::new(CalcitTypeAnnotation::Unit),
-      kind: TypedExprKind::Literal(TypedLiteral::Unit),
-      location: None,
-    },
+    Calcit::Syntax(CalcitSyntax::HintFn, _) => unit_literal_expr(),
     Calcit::Syntax(CalcitSyntax::JsCast, _) => lower_js_cast_expr(false, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJsCast, _) => lower_js_cast_expr(true, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJs, _) => lower_try_js_expr(items, scope, compiled),
@@ -870,47 +896,40 @@ fn lower_list_expr(
         location: None,
       }
     }
-    Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits) => {
+    Calcit::Proc(
+      proc @ (CalcitProc::NativeStructNew
+      | CalcitProc::NativeStructImplTraits
+      | CalcitProc::NativeEnumNew
+      | CalcitProc::NativeEnumImplTraits),
+    ) => {
+      let is_struct = matches!(proc, CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits);
       if !data_def_args_need_runtime_eval(items)
-        && let Some(Calcit::StructDef(def)) =
+        && let Some(resolved) =
           crate::calcit::type_annotation::resolve_type_def_from_code(&peel_non_compact_quotes_in_data_def(items, Some(compiled)))
       {
-        return TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::StructDef(def.clone())),
-          kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(def)),
-          location: None,
-        };
+        match (is_struct, resolved) {
+          (true, Calcit::StructDef(def)) => {
+            return TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::StructDef(def.clone())),
+              kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(def)),
+              location: None,
+            };
+          }
+          (false, Calcit::EnumDef(def)) => {
+            return TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::EnumDef(def.clone())),
+              kind: TypedExprKind::TypeValue(TypedTypeValue::EnumDef(def)),
+              location: None,
+            };
+          }
+          _ => {}
+        }
       }
-      let proc = match head {
-        Calcit::Proc(p) => *p,
-        _ => unreachable!(),
-      };
       let args = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+      let tag_name = if is_struct { "struct-def" } else { "enum-def" };
       TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def")))),
-        kind: TypedExprKind::CallProc { proc, args },
-        location: None,
-      }
-    }
-    Calcit::Proc(CalcitProc::NativeEnumNew | CalcitProc::NativeEnumImplTraits) => {
-      if !data_def_args_need_runtime_eval(items)
-        && let Some(Calcit::EnumDef(def)) =
-          crate::calcit::type_annotation::resolve_type_def_from_code(&peel_non_compact_quotes_in_data_def(items, Some(compiled)))
-      {
-        return TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::EnumDef(def.clone())),
-          kind: TypedExprKind::TypeValue(TypedTypeValue::EnumDef(def)),
-          location: None,
-        };
-      }
-      let proc = match head {
-        Calcit::Proc(p) => *p,
-        _ => unreachable!(),
-      };
-      let args = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
-      TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def")))),
-        kind: TypedExprKind::CallProc { proc, args },
+        ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag(tag_name)))),
+        kind: TypedExprKind::CallProc { proc: *proc, args },
         location: None,
       }
     }
@@ -993,23 +1012,9 @@ fn lower_list_expr(
         };
       }
       if *proc == CalcitProc::NativeListNth
-        && args.len() == 2
-        && let CalcitTypeAnnotation::Tuple(slots) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref()
-        && let TypedExprKind::Literal(TypedLiteral::Number(n)) = args[1].kind
-        && n >= 0.0
-        && n.fract() == 0.0
-        && let Some(slot_ty) = slots.get(n as usize).cloned()
+        && let Some(tuple_nth) = try_lower_tuple_nth(&mut args)
       {
-        let mut iter = args.into_iter();
-        let tuple = iter.next().expect("checked 2 args");
-        return TypedExpr {
-          ty: slot_ty,
-          kind: TypedExprKind::TupleNth {
-            tuple: Box::new(tuple),
-            index: n as usize,
-          },
-          location: None,
-        };
+        return tuple_nth;
       }
       specialize_proc_hof_callbacks(*proc, &raw_args, &mut args, scope, compiled);
       let ty = infer_proc_return_type(*proc, &args);
@@ -1090,50 +1095,14 @@ fn lower_list_expr(
       if import.ns.as_ref() == CORE_NS && import.def.as_ref() == "reset!" && args.len() == 2 {
         let mut iter = args.into_iter();
         let target = iter.next().expect("checked 2 args");
-        let mut value = iter.next().expect("checked 2 args");
-        let ref_inner = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
-          CalcitTypeAnnotation::Ref(inner, _) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) => Some(inner.clone()),
-          _ => None,
-        };
-        if let Some(inner) = &ref_inner {
-          coerce_expr_to_expected_type(&mut value, inner);
-        }
-        let reset_ty =
-          if matches!(target.ty.as_ref(), CalcitTypeAnnotation::Never) || matches!(value.ty.as_ref(), CalcitTypeAnnotation::Never) {
-            Arc::new(CalcitTypeAnnotation::Never)
-          } else if let Some(inner) = &ref_inner {
-            refine_never_type_slot(&value.ty, inner)
-          } else {
-            value.ty.clone()
-          };
-        return TypedExpr {
-          ty: reset_ty,
-          kind: TypedExprKind::ResetRef {
-            target: Box::new(target),
-            value: Box::new(value),
-          },
-          location: None,
-        };
+        let value = iter.next().expect("checked 2 args");
+        return lower_reset_ref_expr(target, value);
       }
       if import.ns.as_ref() == CORE_NS
         && import.def.as_ref() == "nth"
-        && args.len() == 2
-        && let CalcitTypeAnnotation::Tuple(slots) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref()
-        && let TypedExprKind::Literal(TypedLiteral::Number(n)) = args[1].kind
-        && n >= 0.0
-        && n.fract() == 0.0
-        && let Some(slot_ty) = slots.get(n as usize).cloned()
+        && let Some(tuple_nth) = try_lower_tuple_nth(&mut args)
       {
-        let mut iter = args.into_iter();
-        let tuple = iter.next().expect("checked 2 args");
-        return TypedExpr {
-          ty: slot_ty,
-          kind: TypedExprKind::TupleNth {
-            tuple: Box::new(tuple),
-            index: n as usize,
-          },
-          location: None,
-        };
+        return tuple_nth;
       }
       if let Some(js_expr) = try_lower_core_js_ffi_import_call(import, items, &raw_args, &mut args, scope, compiled) {
         return js_expr;
@@ -1141,14 +1110,7 @@ fn lower_list_expr(
       let callee_ty = normalize_lexical_type_vars(&lookup_import_type(import, compiled));
       specialize_import_hof_callbacks(import, &callee_ty, &raw_args, &mut args, scope, compiled);
       if let Some(fn_sig) = callee_ty.resolve_to_fn() {
-        for (idx, arg) in args.iter_mut().enumerate() {
-          if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
-            && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
-            && !expected.contains_type_var()
-          {
-            coerce_expr_to_expected_type(arg, expected);
-          }
-        }
+        coerce_args_to_fn_sig(&fn_sig, &mut args);
       }
       let ty = normalize_lexical_type_vars(&infer_import_call_return_type(import, &callee_ty, &args));
       TypedExpr {
@@ -1204,11 +1166,7 @@ fn lower_list_expr(
       | MethodKind::ExternalInvoke(_)),
     ) => lower_js_method_expr(name, kind, items, scope, compiled),
     Calcit::Method(field_name, MethodKind::TagAccess) => {
-      let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      });
+      let target = lower_arg_or_nil(items, 1, scope, compiled);
       if let Some((field_index, field_ty)) = resolve_struct_field_by_name(&target.ty, field_name.as_ref()) {
         return TypedExpr {
           ty: field_ty,
@@ -1252,11 +1210,7 @@ fn lower_list_expr(
       }
     }
     Calcit::Method(method, MethodKind::Invoke(receiver_hint)) => {
-      let mut receiver = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
-        ty: DYNAMIC_TYPE.clone(),
-        kind: TypedExprKind::Literal(TypedLiteral::Nil),
-        location: None,
-      });
+      let mut receiver = lower_arg_or_nil(items, 1, scope, compiled);
       let (mut args, spread_indices, raw_args) = lower_args_with_spread(items.iter().skip(2), scope, compiled);
       if spread_indices.is_empty()
         && method.as_ref() == "map"
@@ -1332,14 +1286,7 @@ fn lower_list_expr(
       }
       if let Some(fn_sig) = callee.ty.resolve_to_fn() {
         specialize_fn_sig_callbacks(&fn_sig, &raw_args, &mut args, scope, compiled);
-        for (idx, arg) in args.iter_mut().enumerate() {
-          if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
-            && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
-            && !expected.contains_type_var()
-          {
-            coerce_expr_to_expected_type(arg, expected);
-          }
-        }
+        coerce_args_to_fn_sig(&fn_sig, &mut args);
       }
       let ty = if let TypedExprKind::Local { sym, idx } = &callee.kind
         && scope.contains_key(&(Arc::from(format!("#never_return:{sym}")), *idx))

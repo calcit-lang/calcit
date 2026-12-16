@@ -1,5 +1,148 @@
 use super::*;
 
+const NOMINAL_ENUM_TYPE_PREDICATE_OPS: &[&str] = &[
+  "list?",
+  "map?",
+  "set?",
+  "tag?",
+  "number?",
+  "string?",
+  "keyword?",
+  "symbol?",
+  "fn?",
+  "bool?",
+  "buffer?",
+  "cirru-quote?",
+  "ref?",
+  "macro?",
+  "syntax?",
+  "enum?",
+  "struct?",
+  "struct-def?",
+  "enum-def?",
+];
+
+const NOMINAL_ENUM_ABSENCE_EXTRA_OPS: &[&str] = &[
+  "nil?",
+  "non-nil?",
+  "get",
+  "nth",
+  "first",
+  "last",
+  "count",
+  "empty?",
+  "contains?",
+  "includes?",
+  "assoc",
+  "assoc-in",
+  "dissoc",
+  "dissoc-in",
+  "merge",
+  "update",
+  "update-in",
+  "=",
+  "&=",
+  "&compare",
+];
+
+const OPTION_HELPER_METHODS: &[(&str, &str)] = &[
+  ("option:some?", ".some?"),
+  ("option:none?", ".none?"),
+  ("option:unwrap", ".unwrap"),
+  ("option:unwrap-or", ".unwrap-or"),
+  ("option:map", ".map"),
+  ("option:and-then", ".and-then"),
+  ("option:or-else", ".or-else"),
+  ("option:fold", ".fold"),
+];
+
+const RUNTIME_TYPE_PREDICATES: &[&str] = &[
+  "type-of",
+  "&type-of",
+  "data-view",
+  "bool?",
+  "number?",
+  "string?",
+  "tag?",
+  "symbol?",
+  "list?",
+  "map?",
+  "set?",
+  "fn?",
+  "struct?",
+  "&struct?",
+  "enum?",
+  "tuple?",
+  "buffer?",
+  "buf-list?",
+  "ref?",
+  "struct-def?",
+  "enum-def?",
+];
+
+const STATIC_LEGACY_CORE_ADVISORIES: &[(&str, &str, &str)] = &[
+  (
+    "::",
+    crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
+    "[Error] bare `::` constructs an anonymous enum value and is banned in user code; define a nominal `defenum` and use direct constructor syntax (e.g. `Enum :tag value` or `Result :ok value`)",
+  ),
+  (
+    "?{}",
+    crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
+    "[Error] `?{}` constructs an anonymous struct value and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (e.g. `Struct :field value`)",
+  ),
+  (
+    "%{} _",
+    crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
+    "[Error] `%{} _` constructs an anonymous struct prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (`Struct :field value`)",
+  ),
+  (
+    "assoc-in",
+    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+    "[Warn] `assoc-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
+  ),
+  (
+    "update-in",
+    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+    "[Warn] `update-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`",
+  ),
+  (
+    "get-in",
+    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+    "[Warn] `get-in` is deprecated; prefer nominal `defstruct` field access (`(:field value)` / `value.:field`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`",
+  ),
+  (
+    "dissoc-in",
+    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+    "[Warn] `dissoc-in` is deprecated; prefer nominal `defstruct` with `Option<T>` fields or a typed recursive updater using `.dissoc` / `.assoc` on `Map<K, V>`",
+  ),
+  (
+    "pairs-map",
+    crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
+    "[Warn] `pairs-map` is deprecated; prefer typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`)",
+  ),
+  (
+    "apply",
+    crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING,
+    "[Warn] dynamic `apply` is deprecated; pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission",
+  ),
+];
+
+fn project_advisory_location(file_ns: &str, location: Option<NodeLocation>) -> Option<NodeLocation> {
+  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
+    || in_case_body_verification()
+    || is_core_or_replay_ns(file_ns)
+    || !should_emit_project_source_lint(file_ns)
+  {
+    return None;
+  }
+  location.filter(|loc| loc.ns.as_ref() == file_ns && loc.def.as_ref() != GENERATED_DEF)
+}
+
+fn push_coded_advisory(message: String, location: NodeLocation, code: &str) {
+  push_advisory(LocatedWarning::new_with_detail(message, location, Some(code.to_owned()), None));
+}
+
 pub(super) fn canonical_absence_operation_name(head: &Calcit) -> Option<&str> {
   match head {
     Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS => Some(def.as_ref()),
@@ -218,46 +361,8 @@ pub(super) fn warn_on_nominal_enum_legacy_absence_use_at(
   let Some(operation) = canonical_absence_operation_name(head) else {
     return;
   };
-  if !matches!(
-    operation,
-    "nil?"
-      | "non-nil?"
-      | "list?"
-      | "map?"
-      | "set?"
-      | "tag?"
-      | "number?"
-      | "string?"
-      | "keyword?"
-      | "symbol?"
-      | "fn?"
-      | "bool?"
-      | "buffer?"
-      | "cirru-quote?"
-      | "ref?"
-      | "macro?"
-      | "syntax?"
-      | "enum?"
-      | "struct?"
-      | "get"
-      | "nth"
-      | "first"
-      | "last"
-      | "count"
-      | "empty?"
-      | "contains?"
-      | "includes?"
-      | "assoc"
-      | "assoc-in"
-      | "dissoc"
-      | "dissoc-in"
-      | "merge"
-      | "update"
-      | "update-in"
-      | "="
-      | "&="
-      | "&compare"
-  ) {
+  let is_type_predicate = NOMINAL_ENUM_TYPE_PREDICATE_OPS.contains(&operation) && !matches!(operation, "struct-def?" | "enum-def?");
+  if !is_type_predicate && !NOMINAL_ENUM_ABSENCE_EXTRA_OPS.contains(&operation) {
     return;
   }
 
@@ -314,22 +419,20 @@ pub(super) fn warn_on_nominal_enum_legacy_absence_use_at(
     return;
   }
 
-  let guidance = match operation {
-    "nil?" | "non-nil?" if enum_name == "Option" => "use `.none?` / `.some?` instead of nullable-value predicates".to_owned(),
-    "nil?" | "non-nil?" => "use native `match` to inspect the nominal enum variant".to_owned(),
-    "=" | "&=" if enum_name == "Option" => {
-      "compare Option values only with other Options, or unwrap/pattern-match before comparing a payload".to_owned()
+  let guidance = if NOMINAL_ENUM_TYPE_PREDICATE_OPS.contains(&operation) {
+    "pattern-match the nominal enum before applying a payload type predicate"
+  } else {
+    match operation {
+      "nil?" | "non-nil?" if enum_name == "Option" => "use `.none?` / `.some?` instead of nullable-value predicates",
+      "nil?" | "non-nil?" => "use native `match` to inspect the nominal enum variant",
+      "=" | "&=" if enum_name == "Option" => {
+        "compare Option values only with other Options, or unwrap/pattern-match before comparing a payload"
+      }
+      "=" | "&=" => "compare values of the same nominal enum, or pattern-match before comparing a payload",
+      "&compare" if enum_name == "Option" => "unwrap or pattern-match the Option before comparing its payload",
+      _ if enum_name == "Option" => "use `if-let`/`match` for branches or an Option method such as `.unwrap-or` to access the payload",
+      _ => "use native `match` instead of positional access on the nominal enum",
     }
-    "=" | "&=" => "compare values of the same nominal enum, or pattern-match before comparing a payload".to_owned(),
-    "&compare" if enum_name == "Option" => "unwrap or pattern-match the Option before comparing its payload".to_owned(),
-    "list?" | "map?" | "set?" | "struct?" | "enum?" | "struct-def?" | "enum-def?" | "tag?" | "number?" | "string?" | "keyword?"
-    | "symbol?" | "fn?" | "bool?" | "buffer?" | "cirru-quote?" | "ref?" | "macro?" | "syntax?" => {
-      "pattern-match the nominal enum before applying a payload type predicate".to_owned()
-    }
-    _ if enum_name == "Option" => {
-      "use `if-let`/`match` for branches or an Option method such as `.unwrap-or` to access the payload".to_owned()
-    }
-    _ => "use native `match` instead of positional access on the nominal enum".to_owned(),
   };
   // Prefer a source coordinate over a gensym local's `gen%` one, so a nil
   // check expanded from `either` points at the written call.
@@ -372,11 +475,7 @@ pub(super) fn warn_on_nominal_enum_legacy_absence_use_at(
   let message = format!(
     "[Error] `{operation}` consumes nominal enum `{enum_name}` value `{value}` in {file_ns}/{def_name}; this often indicates a nullable-returning API migrated to a nominal type; {guidance}"
   );
-  if let Some(location) = location {
-    gen_check_warning_with_location_code(message, "E_NOMINAL_ENUM_LEGACY_USE", location, check_warnings);
-  } else {
-    gen_check_warning_code(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, check_warnings);
-  }
+  gen_check_warning_code_at(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, location, check_warnings);
 }
 
 /// `.unwrap-or X nil` turns an Option back into the nil it replaced: callers see
@@ -435,17 +534,9 @@ pub(super) fn warn_on_option_erased_to_nil(
 /// Method spelling of each core `option:*` helper. The helpers stay as the
 /// implementations behind those methods; application code calls the method.
 pub(super) fn option_helper_method(def: &str) -> Option<&'static str> {
-  Some(match def {
-    "option:some?" => ".some?",
-    "option:none?" => ".none?",
-    "option:unwrap" => ".unwrap",
-    "option:unwrap-or" => ".unwrap-or",
-    "option:map" => ".map",
-    "option:and-then" => ".and-then",
-    "option:or-else" => ".or-else",
-    "option:fold" => ".fold",
-    _ => return None,
-  })
+  OPTION_HELPER_METHODS
+    .iter()
+    .find_map(|&(helper, method)| (helper == def).then_some(method))
 }
 
 /// `%{} Point (:x 1) (:y 2)` and dynamic `%{} proto (:x 1)` written in project
@@ -460,21 +551,12 @@ pub(super) fn note_percent_struct_literal(
   scope_defs: &HashSet<Arc<str>>,
   file_ns: &str,
 ) {
-  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
-    || in_case_body_verification()
-    || info.def_ns.as_ref() != calcit::CORE_NS
-    || info.name.as_ref() != "%{}"
-    || is_core_or_replay_ns(file_ns)
-    || !should_emit_project_source_lint(file_ns)
-  {
+  if info.def_ns.as_ref() != calcit::CORE_NS || info.name.as_ref() != "%{}" {
     return;
   }
-  let Some(location) = head.get_location() else {
+  let Some(location) = project_advisory_location(file_ns, head.get_location()) else {
     return;
   };
-  if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
-    return;
-  }
   if matches!(args.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "_") {
     return;
   }
@@ -521,136 +603,74 @@ pub(super) fn note_percent_struct_literal(
     "[Error] dynamic `%{}` constructs a struct from a non-nominal prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (e.g. `Struct :field value`)"
       .to_owned()
   };
-  push_advisory(LocatedWarning::new_with_detail(
-    message,
-    location,
-    Some(crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR.to_owned()),
-    None,
-  ));
+  push_coded_advisory(message, location, crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR);
 }
 
 pub(super) fn legacy_migration_advisory_for_core_name(
   name: &str,
   allow_runtime_predicate_warning: bool,
 ) -> Option<(&'static str, String)> {
-  match name {
-    "nil->option" => {
-      if current_function_allows_nil_bridge() {
-        None
-      } else {
-        Some((
-          crate::snapshot::LEGACY_NIL_USAGE_ERROR,
-          "[Error] `nil->option` is forbidden in ordinary user code (0.64.0); construct `Option` with `Some` / `None` directly, use `js-nullish->option` inside `:features :js-ffi` boundaries, or declare `(:open :host)` / `(:open :decode)` on an intentional open boundary"
-            .to_owned(),
-        ))
-      }
-    }
-    "nil?" | "non-nil?" => {
-      if allow_runtime_predicate_warning {
-        Some((
-          crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
-          format!(
-            "[Warn] runtime nil check `{name}` is a legacy dynamic pattern kept on an `(:open ...)` boundary; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`) or `js-nullish?` at JS FFI boundaries"
-          ),
-        ))
-      } else {
-        Some((
-          crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
-          format!(
-            "[Error] runtime nil check `{name}` is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`), use `js-nullish?` at JS FFI boundaries, or annotate the open boundary with `(:open :reflect)`/`(:open :decode)`"
-          ),
-        ))
-      }
-    }
-    "type-of" | "&type-of" | "data-view" | "bool?" | "number?" | "string?" | "tag?" | "symbol?" | "list?" | "map?" | "set?" | "fn?"
-    | "struct?" | "&struct?" | "enum?" | "tuple?" | "buffer?" | "buf-list?" | "ref?" | "struct-def?" | "enum-def?" => {
-      if allow_runtime_predicate_warning {
-        Some((
-          crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
-          format!(
-            "[Warn] runtime type check `{name}` relies on dynamic inspection on an `(:open ...)` boundary; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`"
-          ),
-        ))
-      } else {
-        Some((
-          crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
-          format!(
-            "[Error] runtime type check `{name}` relies on dynamic inspection and is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`, or declare `(:open :reflect)`/`(:open :decode)` on an intentional open boundary"
-          ),
-        ))
-      }
-    }
-    "::" => Some((
-      crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
-      "[Error] bare `::` constructs an anonymous enum value and is banned in user code; define a nominal `defenum` and use direct constructor syntax (e.g. `Enum :tag value` or `Result :ok value`)"
-        .to_owned(),
-    )),
-    "?{}" => Some((
-      crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
-      "[Error] `?{}` constructs an anonymous struct value and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (e.g. `Struct :field value`)"
-        .to_owned(),
-    )),
-    "%{} _" => Some((
-      crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
-      "[Error] `%{} _` constructs an anonymous struct prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (`Struct :field value`)"
-        .to_owned(),
-    )),
-    "assoc-in" => Some((
-      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-      "[Warn] `assoc-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`"
-        .to_owned(),
-    )),
-    "update-in" => Some((
-      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-      "[Warn] `update-in` is deprecated; prefer nominal `defstruct` with `.with` / `try-struct-assoc` or a typed recursive updater using `.assoc` / `.get` on `Map<K, V>`"
-        .to_owned(),
-    )),
-    "get-in" => Some((
-      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-      "[Warn] `get-in` is deprecated; prefer nominal `defstruct` field access (`(:field value)` / `value.:field`) or explicit `.get` / `match` chains on `Map<K, V>` / `List<T>`"
-        .to_owned(),
-    )),
-    "dissoc-in" => Some((
-      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-      "[Warn] `dissoc-in` is deprecated; prefer nominal `defstruct` with `Option<T>` fields or a typed recursive updater using `.dissoc` / `.assoc` on `Map<K, V>`"
-        .to_owned(),
-    )),
-    "pairs-map" => Some((
-      crate::snapshot::DEPRECATED_CORE_CALL_WARNING,
-      "[Warn] `pairs-map` is deprecated; prefer typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`)"
-        .to_owned(),
-    )),
-    "apply" => Some((
-      crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING,
-      "[Warn] dynamic `apply` is deprecated; pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission"
-        .to_owned(),
-    )),
-    _ => None,
+  if let Some(&(entry_name, code, message)) = STATIC_LEGACY_CORE_ADVISORIES.iter().find(|&&(k, _, _)| k == name) {
+    let _ = entry_name;
+    return Some((code, message.to_owned()));
   }
+  if name == "nil->option" {
+    return (!current_function_allows_nil_bridge()).then(|| {
+      (
+        crate::snapshot::LEGACY_NIL_USAGE_ERROR,
+        "[Error] `nil->option` is forbidden in ordinary user code (0.64.0); construct `Option` with `Some` / `None` directly, use `js-nullish->option` inside `:features :js-ffi` boundaries, or declare `(:open :host)` / `(:open :decode)` on an intentional open boundary"
+          .to_owned(),
+      )
+    });
+  }
+  if matches!(name, "nil?" | "non-nil?") {
+    return Some(if allow_runtime_predicate_warning {
+      (
+        crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
+        format!(
+          "[Warn] runtime nil check `{name}` is a legacy dynamic pattern kept on an `(:open ...)` boundary; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`) or `js-nullish?` at JS FFI boundaries"
+        ),
+      )
+    } else {
+      (
+        crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
+        format!(
+          "[Error] runtime nil check `{name}` is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`), use `js-nullish?` at JS FFI boundaries, or annotate the open boundary with `(:open :reflect)`/`(:open :decode)`"
+        ),
+      )
+    });
+  }
+  if RUNTIME_TYPE_PREDICATES.contains(&name) {
+    return Some(if allow_runtime_predicate_warning {
+      (
+        crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
+        format!(
+          "[Warn] runtime type check `{name}` relies on dynamic inspection on an `(:open ...)` boundary; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`"
+        ),
+      )
+    } else {
+      (
+        crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
+        format!(
+          "[Error] runtime type check `{name}` relies on dynamic inspection and is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`, or declare `(:open :reflect)`/`(:open :decode)` on an intentional open boundary"
+        ),
+      )
+    });
+  }
+  None
 }
 
 pub(super) fn note_deprecated_user_variadic_defn(def_name: &str, location: Option<NodeLocation>, file_ns: &str) {
-  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
-    || in_case_body_verification()
-    || is_core_or_replay_ns(file_ns)
-    || !should_emit_project_source_lint(file_ns)
-  {
-    return;
-  }
-  let Some(location) = location else {
+  let Some(location) = project_advisory_location(file_ns, location) else {
     return;
   };
-  if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
-    return;
-  }
-  push_advisory(LocatedWarning::new_with_detail(
+  push_coded_advisory(
     format!(
       "[Warn] variadic `& args` in `{def_name}` is deprecated for user functions; prefer an explicit `List<T>` parameter or trailing `Option<T>` omission (`defmacro` variadic `& args` remains supported)"
     ),
     location,
-    Some(crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING.to_owned()),
-    None,
-  ));
+    crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING,
+  );
 }
 
 pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, visited_unions: &mut HashSet<String>) -> bool {
@@ -685,12 +705,9 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::Any => true,
     CalcitTypeAnnotation::Custom(value) => {
       matches!(value.as_ref(), Calcit::Trait(_) | Calcit::Impl(_))
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "struct")
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "struct-def")
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "enum-def")
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "union-def")
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "trait")
-        || CalcitTypeAnnotation::custom_keyword_matches(value, "impl")
+        || ["struct", "struct-def", "enum-def", "union-def", "trait", "impl"]
+          .iter()
+          .any(|kw| CalcitTypeAnnotation::custom_keyword_matches(value, kw))
     }
     CalcitTypeAnnotation::Never
     | CalcitTypeAnnotation::Dynamic
@@ -766,19 +783,9 @@ pub(super) fn note_legacy_nil_predicate_migration(
   location: Option<NodeLocation>,
   file_ns: &str,
 ) {
-  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
-    || in_case_body_verification()
-    || is_core_or_replay_ns(file_ns)
-    || !should_emit_project_source_lint(file_ns)
-  {
-    return;
-  }
-  let Some(location) = location else {
+  let Some(location) = project_advisory_location(file_ns, location) else {
     return;
   };
-  if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
-    return;
-  }
   match classify_nil_predicate_target(arg, scope_types) {
     NilPredicateTarget::AlreadyHandledBySpecificDiagnostic => {}
     NilPredicateTarget::ConcreteNonNullable(ty) => {
@@ -787,12 +794,7 @@ pub(super) fn note_legacy_nil_predicate_migration(
         "[Error] `{name}` on non-nullable type `{}` is always {always_result}; remove the dead nil check or model absence with `Option<T>`",
         ty.to_brief_string()
       );
-      push_advisory(LocatedWarning::new_with_detail(
-        message,
-        location,
-        Some(crate::snapshot::LEGACY_NIL_USAGE_ERROR.to_owned()),
-        None,
-      ));
+      push_coded_advisory(message, location, crate::snapshot::LEGACY_NIL_USAGE_ERROR);
     }
     NilPredicateTarget::OpenOrNullable => {
       note_legacy_migration_core_call(calcit::CORE_NS, name, Some(location), file_ns);
@@ -827,25 +829,17 @@ pub(super) fn note_legacy_fn_migration(
 }
 
 pub(super) fn note_legacy_migration_core_call(def_ns: &str, name: &str, location: Option<NodeLocation>, file_ns: &str) {
-  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
-    || in_case_body_verification()
-    || def_ns != calcit::CORE_NS
-    || is_core_or_replay_ns(file_ns)
-    || !should_emit_project_source_lint(file_ns)
-  {
+  if def_ns != calcit::CORE_NS {
     return;
   }
-  let Some(location) = location else {
+  let Some(location) = project_advisory_location(file_ns, location) else {
     return;
   };
-  if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
-    return;
-  }
   let allow_runtime_predicate_warning = current_function_allows_runtime_type_predicates();
   let Some((code, message)) = legacy_migration_advisory_for_core_name(name, allow_runtime_predicate_warning) else {
     return;
   };
-  push_advisory(LocatedWarning::new_with_detail(message, location, Some(code.to_owned()), None));
+  push_coded_advisory(message, location, code);
 }
 
 pub(super) fn lookup_calcit_at_coord<'a>(root: &'a Calcit, coord: &[u16]) -> Option<&'a Calcit> {
@@ -1385,6 +1379,35 @@ pub(super) fn report_macro_option_erased_to_nil(shape: &str, origin: MacroErasur
   }
 }
 
+fn report_nominal_enum_condition(
+  enum_name: &str,
+  value: &Calcit,
+  option_fallback_loc: Option<NodeLocation>,
+  warning_loc: Option<NodeLocation>,
+  file_ns: &str,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+) {
+  if enum_name == "Option"
+    && should_emit_project_source_lint(file_ns)
+    && let Some(location) = option_check_location(value).or(option_fallback_loc)
+  {
+    report_option_nil_check(
+      format!("an Option value is used as a condition (`if` / `when` / `or` / `and`) in {file_ns} and is always truthy"),
+      location,
+    );
+    return;
+  }
+  let guidance = if enum_name == "Option" {
+    "use `.some?`, `.none?`, or native `match`; `None` is a truthy nominal value"
+  } else {
+    "use native `match` to select a nominal enum variant explicitly"
+  };
+  let message = format!(
+    "[Error] nominal enum `{enum_name}` is used directly as an `if` condition in {file_ns}; this can silently select the truthy branch; {guidance}"
+  );
+  gen_check_warning_code_at(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, warning_loc, check_warnings);
+}
+
 /// `source_location` is the condition as written, used when the processed
 /// value has no coordinate of its own (for example a lowered `(get m k)`).
 #[cfg(test)]
@@ -1404,30 +1427,7 @@ pub(super) fn warn_on_nominal_enum_truthiness(
   let Some(enum_name) = nominal_enum_type_name(value_type.as_ref()) else {
     return;
   };
-
-  if enum_name == "Option"
-    && should_emit_project_source_lint(file_ns)
-    && let Some(location) = option_check_location(value).or(source_location)
-  {
-    report_option_nil_check(
-      format!("an Option value is used as a condition (`if` / `when` / `or` / `and`) in {file_ns} and is always truthy"),
-      location,
-    );
-    return;
-  }
-  let guidance = if enum_name == "Option" {
-    "use `.some?`, `.none?`, or native `match`; `None` is a truthy nominal value"
-  } else {
-    "use native `match` to select a nominal enum variant explicitly"
-  };
-  let message = format!(
-    "[Error] nominal enum `{enum_name}` is used directly as an `if` condition in {file_ns}; this can silently select the truthy branch; {guidance}"
-  );
-  if let Some(location) = value.get_location() {
-    gen_check_warning_with_location_code(message, "E_NOMINAL_ENUM_LEGACY_USE", location, check_warnings);
-  } else {
-    gen_check_warning_code(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, check_warnings);
-  }
+  report_nominal_enum_condition(&enum_name, value, source_location, value.get_location(), file_ns, check_warnings);
 }
 
 /// Short label for a condition type that can never be nil or false, so an
@@ -1480,25 +1480,7 @@ pub(super) fn check_if_condition_is_bool(
     .and_then(nominal_enum_type_name)
     .or_else(|| expanded_type.as_deref().and_then(nominal_enum_type_name))
   {
-    if enum_name == "Option"
-      && should_emit_project_source_lint(file_ns)
-      && let Some(location) = option_check_location(cond_form).or_else(|| best_location.clone())
-    {
-      report_option_nil_check(
-        format!("an Option value is used as a condition (`if` / `when` / `or` / `and`) in {file_ns} and is always truthy"),
-        location,
-      );
-      return;
-    }
-    let guidance = if enum_name == "Option" {
-      "use `.some?`, `.none?`, or native `match`; `None` is a truthy nominal value"
-    } else {
-      "use native `match` to select a nominal enum variant explicitly"
-    };
-    let message = format!(
-      "[Error] nominal enum `{enum_name}` is used directly as an `if` condition in {file_ns}; this can silently select the truthy branch; {guidance}"
-    );
-    gen_check_warning_code_at(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, best_location, check_warnings);
+    report_nominal_enum_condition(&enum_name, cond_form, best_location.clone(), best_location, file_ns, check_warnings);
     return;
   }
 
@@ -1765,32 +1747,21 @@ pub(super) fn resolve_defimpl_self_type(
       .collect()
   };
   let ref_name: Arc<str> = Arc::from(format!("{target_ns}/{target_def}"));
+  let make_target = |generics: &[Arc<str>], where_bounds: &[crate::calcit::CalcitGenericBound]| DefimplSelfTarget {
+    self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), generic_vars(generics))),
+    generics: generics.to_vec(),
+    where_bounds: qualify_bounds(where_bounds),
+  };
   let base_ref = CalcitTypeAnnotation::TypeRef(ref_name.clone(), Arc::new(vec![]));
   if let Some(sd) = base_ref.resolve_to_struct() {
-    return Some(DefimplSelfTarget {
-      self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name, generic_vars(&sd.generics))),
-      generics: sd.generics.as_ref().clone(),
-      where_bounds: qualify_bounds(&sd.where_bounds),
-    });
+    return Some(make_target(&sd.generics, &sd.where_bounds));
   }
   if let Some(ed) = base_ref.resolve_to_enum() {
-    return Some(DefimplSelfTarget {
-      self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name, generic_vars(ed.generics()))),
-      generics: ed.generics().to_vec(),
-      where_bounds: qualify_bounds(ed.where_bounds()),
-    });
+    return Some(make_target(ed.generics(), ed.where_bounds()));
   }
   match resolve_program_value_for_preprocess(&target_ns, &target_def, None) {
-    Some(Calcit::StructDef(sd)) => Some(DefimplSelfTarget {
-      self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name, generic_vars(&sd.generics))),
-      generics: sd.generics.as_ref().clone(),
-      where_bounds: qualify_bounds(&sd.where_bounds),
-    }),
-    Some(Calcit::EnumDef(ed)) => Some(DefimplSelfTarget {
-      self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name, generic_vars(ed.generics()))),
-      generics: ed.generics().to_vec(),
-      where_bounds: qualify_bounds(ed.where_bounds()),
-    }),
+    Some(Calcit::StructDef(sd)) => Some(make_target(&sd.generics, &sd.where_bounds)),
+    Some(Calcit::EnumDef(ed)) => Some(make_target(ed.generics(), ed.where_bounds())),
     _ if program::names_nominal_type_definition(&target_ns, &target_def) => Some(DefimplSelfTarget {
       self_type: Arc::new(CalcitTypeAnnotation::TypeRef(ref_name, Arc::new(vec![]))),
       generics: vec![],
@@ -2003,21 +1974,12 @@ pub(super) fn trait_definition_is_external_object(file_ns: &str, def_name: &str)
 }
 
 pub(super) fn extract_hint_fn_legacy_clause_name(form: &Calcit) -> Option<&str> {
-  match form {
-    Calcit::Symbol { sym, .. } => match sym.as_ref() {
-      "return-type" => Some("return-type"),
-      "generics" => Some("generics"),
-      "type-vars" => Some("type-vars"),
-      _ => None,
-    },
-    Calcit::Import(CalcitImport { def, .. }) => match def.as_ref() {
-      "return-type" => Some("return-type"),
-      "generics" => Some("generics"),
-      "type-vars" => Some("type-vars"),
-      _ => None,
-    },
-    _ => None,
-  }
+  let name = match form {
+    Calcit::Symbol { sym, .. } => sym.as_ref(),
+    Calcit::Import(CalcitImport { def, .. }) => def.as_ref(),
+    _ => return None,
+  };
+  matches!(name, "return-type" | "generics" | "type-vars").then_some(name)
 }
 
 pub(super) fn warn_on_method_name_conflict(
@@ -2054,11 +2016,8 @@ pub(super) fn warn_on_method_name_conflict(
         .collect::<Vec<_>>(),
       TraitMethodResolution::Invalid(error) => {
         let message = format!("[Error] method `.{method_name}` cannot use invalid trait metadata in {file_ns}/{def_name}: {error}");
-        if let Some(loc) = head.get_location().or_else(|| receiver.get_location()) {
-          gen_check_warning_with_location_code(message, "E_TRAIT_METADATA_INVALID", loc, check_warnings);
-        } else {
-          gen_check_warning_code(message, "E_TRAIT_METADATA_INVALID", file_ns, check_warnings);
-        }
+        let loc = head.get_location().or_else(|| receiver.get_location());
+        gen_check_warning_code_at(message, "E_TRAIT_METADATA_INVALID", file_ns, loc, check_warnings);
         return;
       }
       _ => return,
@@ -2081,9 +2040,6 @@ pub(super) fn warn_on_method_name_conflict(
     def_name,
   );
 
-  if let Some(loc) = head.get_location().or_else(|| receiver.get_location()) {
-    gen_check_warning_with_location_code(message, "E_AMBIGUOUS_METHOD_DISPATCH", loc, check_warnings);
-  } else {
-    gen_check_warning_code(message, "E_AMBIGUOUS_METHOD_DISPATCH", file_ns, check_warnings);
-  }
+  let loc = head.get_location().or_else(|| receiver.get_location());
+  gen_check_warning_code_at(message, "E_AMBIGUOUS_METHOD_DISPATCH", file_ns, loc, check_warnings);
 }

@@ -197,93 +197,15 @@ fn collect_type_slots_in_type(ty: &CalcitTypeAnnotation, out: &mut BTreeSet<Arc<
 fn collect_type_slots_in_expr(expr: &TypedExpr, out: &mut BTreeSet<Arc<str>>) {
   collect_type_slots_in_type(&expr.ty, out);
   match &expr.kind {
-    TypedExprKind::Let { binding, init, body } => {
-      collect_type_slots_in_type(&binding.ty, out);
-      collect_type_slots_in_expr(init, out);
-      for b in body {
-        collect_type_slots_in_expr(b, out);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_type_slots_in_expr(cond, out);
-      collect_type_slots_in_expr(then_branch, out);
-      collect_type_slots_in_expr(else_branch, out);
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallDirect { args: xs, .. }
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_type_slots_in_expr(x, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_type_slots_in_expr(callee, out);
-      for a in args {
-        collect_type_slots_in_expr(a, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_type_slots_in_expr(receiver, out);
-      for a in args {
-        collect_type_slots_in_expr(a, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_type_slots_in_expr(trait_ref, out);
-      collect_type_slots_in_expr(receiver, out);
-      for a in args {
-        collect_type_slots_in_expr(a, out);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        collect_type_slots_in_expr(v, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. } => collect_type_slots_in_expr(target, out),
-    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
-      collect_type_slots_in_type(target_ty, out);
-      collect_type_slots_in_expr(boxed, out);
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_type_slots_in_expr(target, out);
-      for u in updates {
-        collect_type_slots_in_expr(&u.value, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        collect_type_slots_in_expr(p, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_type_slots_in_expr(scrutinee, out);
+    TypedExprKind::Let { binding, .. } => collect_type_slots_in_type(&binding.ty, out),
+    TypedExprKind::AnyDowncast { target_ty, .. } => collect_type_slots_in_type(target_ty, out),
+    TypedExprKind::Match { arms, .. } => {
       for arm in arms {
         if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
           for b in bindings {
             collect_type_slots_in_type(&b.ty, out);
           }
         }
-        collect_type_slots_in_expr(&arm.body, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_type_slots_in_expr(k, out);
-        collect_type_slots_in_expr(v, out);
       }
     }
     TypedExprKind::Lambda(f) => {
@@ -294,21 +216,10 @@ fn collect_type_slots_in_expr(expr: &TypedExpr, out: &mut BTreeSet<Arc<str>>) {
         collect_type_slots_in_type(&rp.ty, out);
       }
       collect_type_slots_in_type(&f.return_ty, out);
-      for item in &f.body {
-        collect_type_slots_in_expr(item, out);
-      }
     }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_type_slots_in_expr(target, out);
-      collect_type_slots_in_expr(value, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => op.for_each_child(|c| collect_type_slots_in_expr(c, out)),
-    TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Opaque(_) => {}
+    _ => {}
   }
+  expr.for_each_child(|child| collect_type_slots_in_expr(child, out));
 }
 
 /// Lower a compiled program snapshot into [`TypedProgram`].
@@ -542,26 +453,8 @@ pub fn lower_compiled_program(
             collect_type_slots_in_type(&rp.ty, &mut referenced_slots);
           }
           collect_type_slots_in_type(&f.return_ty, &mut referenced_slots);
-          for expr in &f.body {
-            collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
-            collect_type_slots_in_expr(expr, &mut referenced_slots);
-          }
         }
-        TypedDefKind::GlobalRef { init, value_ty } => {
-          collect_type_slots_in_type(value_ty, &mut referenced_slots);
-          collect_external_targets_in_expr(init, &modules, &mut referenced_externals);
-          collect_type_slots_in_expr(init, &mut referenced_slots);
-        }
-        TypedDefKind::ImplDef(imp) => {
-          for (_, expr) in &imp.methods {
-            collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
-            collect_type_slots_in_expr(expr, &mut referenced_slots);
-          }
-        }
-        TypedDefKind::Const(expr) => {
-          collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
-          collect_type_slots_in_expr(expr, &mut referenced_slots);
-        }
+        TypedDefKind::GlobalRef { value_ty, .. } => collect_type_slots_in_type(value_ty, &mut referenced_slots),
         TypedDefKind::StructDef(s) => {
           for ft in s.field_types.iter() {
             collect_type_slots_in_type(ft, &mut referenced_slots);
@@ -579,7 +472,12 @@ pub fn lower_compiled_program(
             collect_type_slots_in_type(mt, &mut referenced_slots);
           }
         }
+        TypedDefKind::ImplDef(_) | TypedDefKind::Const(_) => {}
       }
+      def.for_each_root_expr(|expr| {
+        collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+        collect_type_slots_in_expr(expr, &mut referenced_slots);
+      });
     }
   }
   for ext_ty in external_schemas.values() {
@@ -612,6 +510,33 @@ pub fn lower_compiled_program(
 type TrailingOptionParamMap = HashMap<(Arc<str>, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>;
 type CoreTrailingOptionCache = HashMap<Arc<str>, Option<Vec<Arc<CalcitTypeAnnotation>>>>;
 
+fn fixed_fn_param_types_with_options(tf: &TypedFn, schema: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if tf.rest_param.is_some() {
+    return None;
+  }
+  let schema_args = schema
+    .resolve_to_fn()
+    .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == tf.params.len())
+    .map(|sig| sig.arg_types.clone());
+  Some(
+    tf.params
+      .iter()
+      .enumerate()
+      .map(|(i, p)| {
+        if p.ty.is_option_type() {
+          p.ty.clone()
+        } else if let Some(s_ty) = schema_args.as_ref().and_then(|v| v.get(i))
+          && s_ty.is_option_type()
+        {
+          s_ty.clone()
+        } else {
+          p.ty.clone()
+        }
+      })
+      .collect(),
+  )
+}
+
 fn pad_trailing_option_calls_in_program(program: &mut TypedProgram, compiled: &program::CompiledProgram) {
   let option_enum = program::lookup_runtime_ready(CORE_NS, "Option").and_then(|v| match v {
     Calcit::EnumDef(e) => Some(e),
@@ -623,32 +548,10 @@ fn pad_trailing_option_calls_in_program(program: &mut TypedProgram, compiled: &p
   for (ns, module) in &program.modules {
     for (def_name, def) in &module.defs {
       if let TypedDefKind::Function(tf) = &def.kind
-        && tf.rest_param.is_none()
+        && let Some(param_types) = fixed_fn_param_types_with_options(tf, &def.schema)
+        && crate::calcit::trailing_option_arg_count(&param_types, param_types.len()) > 0
       {
-        let schema_args = def
-          .schema
-          .resolve_to_fn()
-          .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == tf.params.len())
-          .map(|sig| sig.arg_types.clone());
-        let param_types: Vec<Arc<CalcitTypeAnnotation>> = tf
-          .params
-          .iter()
-          .enumerate()
-          .map(|(i, p)| {
-            if p.ty.is_option_type() {
-              p.ty.clone()
-            } else if let Some(s_ty) = schema_args.as_ref().and_then(|v| v.get(i))
-              && s_ty.is_option_type()
-            {
-              s_ty.clone()
-            } else {
-              p.ty.clone()
-            }
-          })
-          .collect();
-        if crate::calcit::trailing_option_arg_count(&param_types, param_types.len()) > 0 {
-          fn_param_map.insert((ns.clone(), def_name.clone()), param_types);
-        }
+        fn_param_map.insert((ns.clone(), def_name.clone()), param_types);
       }
     }
   }
@@ -669,32 +572,7 @@ fn pad_trailing_option_calls_in_program(program: &mut TypedProgram, compiled: &p
     for def in module.defs.values_mut() {
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
-          let recur_params = if tf.rest_param.is_none() {
-            let schema_args = def
-              .schema
-              .resolve_to_fn()
-              .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == tf.params.len())
-              .map(|sig| sig.arg_types.clone());
-            let pts: Vec<Arc<CalcitTypeAnnotation>> = tf
-              .params
-              .iter()
-              .enumerate()
-              .map(|(i, p)| {
-                if p.ty.is_option_type() {
-                  p.ty.clone()
-                } else if let Some(s_ty) = schema_args.as_ref().and_then(|v| v.get(i))
-                  && s_ty.is_option_type()
-                {
-                  s_ty.clone()
-                } else {
-                  p.ty.clone()
-                }
-              })
-              .collect();
-            Some(pts)
-          } else {
-            None
-          };
+          let recur_params = fixed_fn_param_types_with_options(tf, &def.schema);
           for expr in &mut tf.body {
             pad_trailing_option_calls_in_expr(
               expr,
@@ -821,39 +699,13 @@ fn pad_trailing_option_calls_in_expr(
         }
       }
     }
-    TypedExprKind::CallProc { args, .. } => {
-      for a in args {
-        pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
-      }
-    }
     TypedExprKind::CallDynamic { callee, args } => {
       pad_trailing_option_calls_in_expr(callee, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       for a in args.iter_mut() {
         pad_trailing_option_calls_in_expr(a, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
       if let TypedExprKind::Lambda(lfn) = &callee.kind {
-        if lfn.rest_param.is_none() {
-          let sig_args = callee
-            .ty
-            .resolve_to_fn()
-            .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == lfn.params.len())
-            .map(|sig| sig.arg_types.clone());
-          let pts: Vec<Arc<CalcitTypeAnnotation>> = lfn
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-              if p.ty.is_option_type() {
-                p.ty.clone()
-              } else if let Some(s_ty) = sig_args.as_ref().and_then(|v| v.get(i))
-                && s_ty.is_option_type()
-              {
-                s_ty.clone()
-              } else {
-                p.ty.clone()
-              }
-            })
-            .collect();
+        if let Some(pts) = fixed_fn_param_types_with_options(lfn, &callee.ty) {
           pad_args_with_trailing_option_none(args, &pts, option_enum);
         }
       } else if let Some(sig) = callee.ty.resolve_to_fn()
@@ -895,7 +747,11 @@ fn pad_trailing_option_calls_in_expr(
         pad_trailing_option_calls_in_expr(v, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
     }
-    TypedExprKind::StructFieldGet { target, .. } => {
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
       pad_trailing_option_calls_in_expr(target, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
@@ -904,18 +760,15 @@ fn pad_trailing_option_calls_in_expr(
         pad_trailing_option_calls_in_expr(&mut u.value, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
     }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        pad_trailing_option_calls_in_expr(p, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
-      }
-    }
     TypedExprKind::Match { scrutinee, arms, .. } => {
       pad_trailing_option_calls_in_expr(scrutinee, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       for arm in arms {
         pad_trailing_option_calls_in_expr(&mut arm.body, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
     }
-    TypedExprKind::ListLiteral { elements, .. }
+    TypedExprKind::CallProc { args: elements, .. }
+    | TypedExprKind::EnumConstruct { payloads: elements, .. }
+    | TypedExprKind::ListLiteral { elements, .. }
     | TypedExprKind::TupleLiteral { elements }
     | TypedExprKind::SetLiteral { elements, .. }
     | TypedExprKind::Do(elements) => {
@@ -923,48 +776,14 @@ fn pad_trailing_option_calls_in_expr(
         pad_trailing_option_calls_in_expr(e, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
     }
-    TypedExprKind::TupleNth { tuple, .. } => {
-      pad_trailing_option_calls_in_expr(tuple, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
-    }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
         pad_trailing_option_calls_in_expr(k, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
         pad_trailing_option_calls_in_expr(v, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
       }
     }
-    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
-      pad_trailing_option_calls_in_expr(value, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
-    }
-    TypedExprKind::AnyDowncast { boxed, .. } => {
-      pad_trailing_option_calls_in_expr(boxed, recur_params, fn_param_map, core_schema_cache, compiled, option_enum);
-    }
     TypedExprKind::Lambda(lfn) => {
-      let inner_recur = if lfn.rest_param.is_none() {
-        let sig_args = expr
-          .ty
-          .resolve_to_fn()
-          .filter(|sig| sig.rest_type.is_none() && sig.arg_types.len() == lfn.params.len())
-          .map(|sig| sig.arg_types.clone());
-        let pts: Vec<Arc<CalcitTypeAnnotation>> = lfn
-          .params
-          .iter()
-          .enumerate()
-          .map(|(i, p)| {
-            if p.ty.is_option_type() {
-              p.ty.clone()
-            } else if let Some(s_ty) = sig_args.as_ref().and_then(|v| v.get(i))
-              && s_ty.is_option_type()
-            {
-              s_ty.clone()
-            } else {
-              p.ty.clone()
-            }
-          })
-          .collect();
-        Some(pts)
-      } else {
-        None
-      };
+      let inner_recur = fixed_fn_param_types_with_options(lfn, &expr.ty);
       for e in &mut lfn.body {
         pad_trailing_option_calls_in_expr(e, inner_recur.as_deref(), fn_param_map, core_schema_cache, compiled, option_enum);
       }
@@ -986,114 +805,19 @@ fn collect_external_targets_in_expr(
   modules: &BTreeMap<Arc<str>, TypedModule>,
   out: &mut BTreeSet<(Arc<str>, Arc<str>)>,
 ) {
-  let mut record = |ns: &Arc<str>, def: &Arc<str>| {
-    if !modules.contains_key(ns.as_ref()) && !crate::calcit::is_bundled_core_ns(ns.as_ref()) && ns.as_ref() != CALCIT_INTERNAL_NS {
-      out.insert((ns.clone(), def.clone()));
-    }
+  let target = match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => Some((ns, def)),
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. } => Some((callee_ns, callee_def)),
+    _ => None,
   };
-  match &expr.kind {
-    TypedExprKind::GlobalRef { ns, def, .. } => record(ns, def),
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } => {
-      record(callee_ns, callee_def);
-      for a in args {
-        collect_external_targets_in_expr(a, modules, out);
-      }
-    }
-    TypedExprKind::Let { init, body, .. } => {
-      collect_external_targets_in_expr(init, modules, out);
-      for b in body {
-        collect_external_targets_in_expr(b, modules, out);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_external_targets_in_expr(cond, modules, out);
-      collect_external_targets_in_expr(then_branch, modules, out);
-      collect_external_targets_in_expr(else_branch, modules, out);
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_external_targets_in_expr(x, modules, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_external_targets_in_expr(callee, modules, out);
-      for a in args {
-        collect_external_targets_in_expr(a, modules, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_external_targets_in_expr(receiver, modules, out);
-      for a in args {
-        collect_external_targets_in_expr(a, modules, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_external_targets_in_expr(trait_ref, modules, out);
-      collect_external_targets_in_expr(receiver, modules, out);
-      for a in args {
-        collect_external_targets_in_expr(a, modules, out);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        collect_external_targets_in_expr(v, modules, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_external_targets_in_expr(target, modules, out),
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_external_targets_in_expr(target, modules, out);
-      for u in updates {
-        collect_external_targets_in_expr(&u.value, modules, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        collect_external_targets_in_expr(p, modules, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_external_targets_in_expr(scrutinee, modules, out);
-      for arm in arms {
-        collect_external_targets_in_expr(&arm.body, modules, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_external_targets_in_expr(k, modules, out);
-        collect_external_targets_in_expr(v, modules, out);
-      }
-    }
-    TypedExprKind::Lambda(f) => {
-      for item in &f.body {
-        collect_external_targets_in_expr(item, modules, out);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_external_targets_in_expr(target, modules, out);
-      collect_external_targets_in_expr(value, modules, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => op.for_each_child(|c| collect_external_targets_in_expr(c, modules, out)),
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  if let Some((ns, def)) = target
+    && !modules.contains_key(ns.as_ref())
+    && !crate::calcit::is_bundled_core_ns(ns.as_ref())
+    && ns.as_ref() != CALCIT_INTERNAL_NS
+  {
+    out.insert((ns.clone(), def.clone()));
   }
+  expr.for_each_child(|child| collect_external_targets_in_expr(child, modules, out));
 }
 
 fn is_self_or_unresolved_impl_ty(ty: &CalcitTypeAnnotation) -> bool {
@@ -1120,62 +844,6 @@ fn find_concrete_local_type_in_typed_expr(expr: &TypedExpr, target_sym: &str, ta
           .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
       }
     }),
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => find_concrete_local_type_in_typed_expr(cond, target_sym, target_idx)
-      .or_else(|| find_concrete_local_type_in_typed_expr(then_branch, target_sym, target_idx))
-      .or_else(|| find_concrete_local_type_in_typed_expr(else_branch, target_sym, target_idx)),
-    TypedExprKind::Recur(items)
-    | TypedExprKind::Do(items)
-    | TypedExprKind::ListLiteral { elements: items, .. }
-    | TypedExprKind::TupleLiteral { elements: items }
-    | TypedExprKind::SetLiteral { elements: items, .. } => items
-      .iter()
-      .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx)),
-    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => args
-      .iter()
-      .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx)),
-    TypedExprKind::CallDynamic { callee, args } => {
-      find_concrete_local_type_in_typed_expr(callee, target_sym, target_idx).or_else(|| {
-        args
-          .iter()
-          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
-      })
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => find_concrete_local_type_in_typed_expr(receiver, target_sym, target_idx)
-      .or_else(|| {
-        args
-          .iter()
-          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
-      }),
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => find_concrete_local_type_in_typed_expr(trait_ref, target_sym, target_idx)
-      .or_else(|| find_concrete_local_type_in_typed_expr(receiver, target_sym, target_idx))
-      .or_else(|| {
-        args
-          .iter()
-          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
-      }),
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx),
-    TypedExprKind::StructFieldUpdate { target, updates } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx)
-      .or_else(|| {
-        updates
-          .iter()
-          .find_map(|u| find_concrete_local_type_in_typed_expr(&u.value, target_sym, target_idx))
-      }),
-    TypedExprKind::StructConstruct { fields, .. } => fields
-      .iter()
-      .find_map(|(_, v)| find_concrete_local_type_in_typed_expr(v, target_sym, target_idx)),
-    TypedExprKind::EnumConstruct { payloads, .. } => payloads
-      .iter()
-      .find_map(|p| find_concrete_local_type_in_typed_expr(p, target_sym, target_idx)),
     TypedExprKind::Match { scrutinee, arms, .. } => {
       find_concrete_local_type_in_typed_expr(scrutinee, target_sym, target_idx).or_else(|| {
         arms.iter().find_map(|a| {
@@ -1192,10 +860,6 @@ fn find_concrete_local_type_in_typed_expr(expr: &TypedExpr, target_sym: &str, ta
         })
       })
     }
-    TypedExprKind::MapLiteral { entries, .. } => entries.iter().find_map(|(k, v)| {
-      find_concrete_local_type_in_typed_expr(k, target_sym, target_idx)
-        .or_else(|| find_concrete_local_type_in_typed_expr(v, target_sym, target_idx))
-    }),
     TypedExprKind::Lambda(f) => {
       let shadowed = f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx)
         || f
@@ -1210,18 +874,15 @@ fn find_concrete_local_type_in_typed_expr(expr: &TypedExpr, target_sym: &str, ta
           .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
       }
     }
-    TypedExprKind::ResetRef { target, value } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx)
-      .or_else(|| find_concrete_local_type_in_typed_expr(value, target_sym, target_idx)),
-    TypedExprKind::JsHostBoundary(op) => {
+    _ => {
       let mut hit = None;
-      op.for_each_child(|c| {
+      expr.for_each_child(|c| {
         if hit.is_none() {
           hit = find_concrete_local_type_in_typed_expr(c, target_sym, target_idx);
         }
       });
       hit
     }
-    _ => None,
   }
 }
 
@@ -1257,6 +918,35 @@ fn resolve_synthetic_impl_receiver_from_meta(
     }
   }
   None
+}
+
+fn substitute_self_type(
+  ty: &Arc<CalcitTypeAnnotation>,
+  sub: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  concrete_self: &Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  let after_vars = ty.substitute_type_vars(sub);
+  crate::calcit::type_refs::map_type_references(after_vars, &|ref_name, ref_args| {
+    if ref_args.is_empty() && ref_name.trim_start_matches('\'').trim_start_matches(':') == "Self" {
+      concrete_self.clone()
+    } else {
+      Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
+    }
+  })
+}
+
+fn substitute_self_in_typed_fn(
+  typed_fn: &mut TypedFn,
+  sub: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  concrete_self: &Arc<CalcitTypeAnnotation>,
+) {
+  for p in &mut typed_fn.params {
+    p.ty = substitute_self_type(&p.ty, sub, concrete_self);
+  }
+  if let Some(rp) = &mut typed_fn.rest_param {
+    rp.ty = substitute_self_type(&rp.ty, sub, concrete_self);
+  }
+  typed_fn.return_ty = substitute_self_type(&typed_fn.return_ty, sub, concrete_self);
 }
 
 fn specialize_synthetic_impl_fn(
@@ -1297,24 +987,8 @@ fn specialize_synthetic_impl_fn(
     sub.insert(Arc::from(format!("'{canon}")), qualified_self.clone());
     bound_recv_canon = Some(canon);
   }
-  let sub_type_refs_too = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
-    let after_vars = ty.substitute_type_vars(&sub);
-    crate::calcit::type_refs::map_type_references(after_vars, &|ref_name, ref_args| {
-      if ref_args.is_empty() && ref_name.trim_start_matches('\'').trim_start_matches(':') == "Self" {
-        qualified_self.clone()
-      } else {
-        Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
-      }
-    })
-  };
 
-  for p in &mut typed_fn.params {
-    p.ty = sub_type_refs_too(&p.ty);
-  }
-  if let Some(rp) = &mut typed_fn.rest_param {
-    rp.ty = sub_type_refs_too(&rp.ty);
-  }
-  typed_fn.return_ty = sub_type_refs_too(&typed_fn.return_ty);
+  substitute_self_in_typed_fn(typed_fn, &sub, &qualified_self);
 
   if let Some(sig) = schema.resolve_to_fn() {
     let mut next_sig = sig.as_ref().clone();
@@ -1336,9 +1010,13 @@ fn specialize_synthetic_impl_fn(
           .collect(),
       );
     }
-    next_sig.arg_types = sig.arg_types.iter().map(sub_type_refs_too).collect();
-    next_sig.rest_type = sig.rest_type.as_ref().map(sub_type_refs_too);
-    next_sig.return_type = sub_type_refs_too(&sig.return_type);
+    next_sig.arg_types = sig
+      .arg_types
+      .iter()
+      .map(|t| substitute_self_type(t, &sub, &qualified_self))
+      .collect();
+    next_sig.rest_type = sig.rest_type.as_ref().map(|t| substitute_self_type(t, &sub, &qualified_self));
+    next_sig.return_type = substitute_self_type(&sig.return_type, &sub, &qualified_self);
     *schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(next_sig)));
   }
 }
@@ -1479,31 +1157,15 @@ pub fn lower_definition(
         }
       }
       Some(Calcit::Proc(CalcitProc::NativeImplNew)) => TypedDefKind::ImplDef(lower_impl_new_form(ns, name, items, compiled)),
-      _ => {
-        let mut scope = HashMap::new();
-        let mut lowered_const = lower_expr(code, &mut scope, compiled);
-        if !matches!(schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          coerce_expr_to_expected_type(&mut lowered_const, &schema);
-        } else if !matches!(lowered_const.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          schema = lowered_const.ty.clone();
-        }
-        TypedDefKind::Const(lowered_const)
-      }
+      _ => lower_const_def_with_schema(code, &mut schema, compiled),
     },
-    _ => {
-      let mut scope = HashMap::new();
-      let mut lowered_const = lower_expr(code, &mut scope, compiled);
-      if !matches!(schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
-        coerce_expr_to_expected_type(&mut lowered_const, &schema);
-      } else if !matches!(lowered_const.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-        schema = lowered_const.ty.clone();
-      }
-      TypedDefKind::Const(lowered_const)
-    }
+    _ => lower_const_def_with_schema(code, &mut schema, compiled),
   };
 
   // JS external-object host traits (`:ffi {:backend :js :kind :external-object}`) belong to `:js-ffi`.
-  if matches!(kind, TypedDefKind::TraitDef(_)) && program::lookup_def_ffi(ns, name).is_some_and(|ffi| ffi_marks_js_host_trait(&ffi)) {
+  if matches!(kind, TypedDefKind::TraitDef(_))
+    && program::lookup_def_ffi(ns, name).is_some_and(|ffi| crate::snapshot::ffi_metadata_is_external_object(&ffi))
+  {
     effects.js_ffi = true;
   }
 
@@ -1516,8 +1178,19 @@ pub fn lower_definition(
   })
 }
 
-fn ffi_marks_js_host_trait(ffi: &cirru_edn::Edn) -> bool {
-  crate::snapshot::ffi_metadata_is_external_object(ffi)
+fn lower_const_def_with_schema(
+  code: &Calcit,
+  schema: &mut Arc<CalcitTypeAnnotation>,
+  compiled: &program::CompiledProgram,
+) -> TypedDefKind {
+  let mut scope = HashMap::new();
+  let mut lowered_const = lower_expr(code, &mut scope, compiled);
+  if !matches!(schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    coerce_expr_to_expected_type(&mut lowered_const, schema);
+  } else if !matches!(lowered_const.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    *schema = lowered_const.ty.clone();
+  }
+  TypedDefKind::Const(lowered_const)
 }
 
 fn extract_effects(schema: &CalcitTypeAnnotation) -> TypedEffects {
@@ -1824,24 +1497,8 @@ fn specialize_impl_method_self(method: &mut TypedExpr) {
   let mut sub: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   sub.insert(Arc::from("Self"), concrete.clone());
   sub.insert(Arc::from("'Self"), concrete.clone());
-  let replace_self = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
-    let after_vars = ty.substitute_type_vars(&sub);
-    crate::calcit::type_refs::map_type_references(after_vars, &|ref_name, ref_args| {
-      if ref_args.is_empty() && ref_name.trim_start_matches('\'').trim_start_matches(':') == "Self" {
-        concrete.clone()
-      } else {
-        Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
-      }
-    })
-  };
-  for p in &mut typed_fn.params {
-    p.ty = replace_self(&p.ty);
-  }
-  if let Some(rp) = &mut typed_fn.rest_param {
-    rp.ty = replace_self(&rp.ty);
-  }
-  typed_fn.return_ty = replace_self(&typed_fn.return_ty);
-  method.ty = replace_self(&method.ty);
+  substitute_self_in_typed_fn(typed_fn, &sub, &concrete);
+  method.ty = substitute_self_type(&method.ty, &sub, &concrete);
 }
 
 fn lower_impl_new_form(ns: &str, name: &str, items: &CalcitList, compiled: &program::CompiledProgram) -> TypedImplDef {
@@ -1958,6 +1615,32 @@ fn implicit_id_generics_for_lambda(lambda: &TypedFn) -> Vec<Arc<str>> {
   out
 }
 
+#[allow(clippy::rc_buffer)]
+fn build_typed_fn_type(
+  lambda: &TypedFn,
+  generics: Vec<Arc<str>>,
+  where_bounds: Arc<Vec<crate::calcit::CalcitGenericBound>>,
+  features: Arc<HashSet<EdnTag>>,
+  open_reason: crate::calcit::FnOpenReasonNote,
+) -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason,
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(generics),
+    where_bounds,
+    arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
+    return_type: lambda.return_ty.clone(),
+    fn_kind: crate::calcit::SchemaKind::Fn,
+    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
+      CalcitTypeAnnotation::List(inner) => inner.clone(),
+      _ => p.ty.clone(),
+    }),
+    features,
+  })))
+}
+
 pub(super) fn fn_type_from_typed_fn_with_hint(lambda: &TypedFn, hint: Option<&CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   let (mut generics_vec, where_bounds, features, open_reason) = hint
     .and_then(|s| s.resolve_to_fn())
@@ -1976,23 +1659,7 @@ pub(super) fn fn_type_from_typed_fn_with_hint(lambda: &TypedFn, hint: Option<&Ca
   if generics_vec.is_empty() {
     generics_vec = implicit_id_generics_for_lambda(lambda);
   }
-  let generics = Arc::new(generics_vec);
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason,
-    cases: Default::default(),
-    guard: None,
-    runtime_arity: None,
-    generics,
-    where_bounds,
-    arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
-    return_type: lambda.return_ty.clone(),
-    fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
-      CalcitTypeAnnotation::List(inner) => inner.clone(),
-      _ => p.ty.clone(),
-    }),
-    features,
-  })))
+  build_typed_fn_type(lambda, generics_vec, where_bounds, features, open_reason)
 }
 
 pub(super) fn fn_type_from_typed_fn_full(
@@ -2000,23 +1667,13 @@ pub(super) fn fn_type_from_typed_fn_full(
   features: Arc<HashSet<EdnTag>>,
   open_reason: crate::calcit::FnOpenReasonNote,
 ) -> Arc<CalcitTypeAnnotation> {
-  let generics = Arc::new(implicit_id_generics_for_lambda(lambda));
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason,
-    cases: Default::default(),
-    guard: None,
-    runtime_arity: None,
-    generics,
-    where_bounds: Arc::new(vec![]),
-    arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
-    return_type: lambda.return_ty.clone(),
-    fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
-      CalcitTypeAnnotation::List(inner) => inner.clone(),
-      _ => p.ty.clone(),
-    }),
+  build_typed_fn_type(
+    lambda,
+    implicit_id_generics_for_lambda(lambda),
+    Arc::new(vec![]),
     features,
-  })))
+    open_reason,
+  )
 }
 
 pub(super) fn extract_embedded_hint_fn_schema(items: &CalcitList) -> Option<Arc<CalcitTypeAnnotation>> {
@@ -2034,37 +1691,13 @@ pub(super) fn extract_embedded_hint_fn_schema(items: &CalcitList) -> Option<Arc<
 pub(super) fn expr_has_direct_await(expr: &TypedExpr) -> bool {
   match &expr.kind {
     TypedExprKind::JsHostBoundary(TypedJsHostOp::Await(_) | TypedJsHostOp::ForAwait { .. }) => true,
-    TypedExprKind::JsHostBoundary(op) => {
-      let mut hit = false;
-      op.for_each_child(|c| hit = hit || expr_has_direct_await(c));
-      hit
-    }
-    TypedExprKind::Lambda(_)
-    | TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Opaque(_) => false,
-    TypedExprKind::Let { init, body, .. } => expr_has_direct_await(init) || body.iter().any(expr_has_direct_await),
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => expr_has_direct_await(cond) || expr_has_direct_await(then_branch) || expr_has_direct_await(else_branch),
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => xs.iter().any(expr_has_direct_await),
+    TypedExprKind::Lambda(_) => false,
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
       args,
-    } => {
-      if callee_ns.as_ref() == CORE_NS
-        && callee_def.as_ref() == "&try-catch"
-        && let [thunk, handler] = args.as_slice()
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" => {
+      if let [thunk, handler] = args.as_slice()
         && let TypedExprKind::Lambda(f) = &thunk.kind
         && f.params.is_empty()
       {
@@ -2073,26 +1706,11 @@ pub(super) fn expr_has_direct_await(expr: &TypedExpr) -> bool {
         args.iter().any(expr_has_direct_await)
       }
     }
-    TypedExprKind::CallDynamic { callee, args } => expr_has_direct_await(callee) || args.iter().any(expr_has_direct_await),
-    TypedExprKind::CallMethod { receiver, args, .. } => expr_has_direct_await(receiver) || args.iter().any(expr_has_direct_await),
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => expr_has_direct_await(trait_ref) || expr_has_direct_await(receiver) || args.iter().any(expr_has_direct_await),
-    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_has_direct_await(v)),
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => expr_has_direct_await(target),
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      expr_has_direct_await(target) || updates.iter().any(|u| expr_has_direct_await(&u.value))
+    _ => {
+      let mut hit = false;
+      expr.for_each_child(|c| hit = hit || expr_has_direct_await(c));
+      hit
     }
-    TypedExprKind::EnumConstruct { payloads, .. } => payloads.iter().any(expr_has_direct_await),
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      expr_has_direct_await(scrutinee) || arms.iter().any(|a| expr_has_direct_await(&a.body))
-    }
-    TypedExprKind::MapLiteral { entries, .. } => entries.iter().any(|(k, v)| expr_has_direct_await(k) || expr_has_direct_await(v)),
-    TypedExprKind::ResetRef { target, value } => expr_has_direct_await(target) || expr_has_direct_await(value),
   }
 }
 
