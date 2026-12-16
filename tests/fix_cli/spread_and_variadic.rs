@@ -471,33 +471,24 @@ fn selected_trait_rest_contract_survives_explicit_spread() {
     assert_success(&result, "selected method arguments and result remain proven");
     let report = parse_stdout(&result);
     assert!(report["diagnostics"].as_array().unwrap().is_empty(), "{report}");
-    if rule == "spread-call-proof-v1" {
-      // The explicit primitive still lacks a unique source-call mapping;
-      // a successful type proof must not fabricate source rewrite identity.
-      let suggestions = report["data"]["suggestions"].as_array().unwrap();
-      assert_eq!(suggestions.len(), 1, "{report}");
-      assert_eq!(suggestions[0]["applicability"], "requires-review", "{report}");
-      assert!(suggestions[0]["replacement"].is_null(), "{report}");
-    } else {
-      assert!(report["data"]["suggestions"].as_array().unwrap().is_empty(), "{report}");
-    }
+    assert!(report["data"]["suggestions"].as_array().unwrap().is_empty(), "{report}");
   }
   for (name, call, element, diagnostic) in [
     (
       "wrong-explicit-rest",
-      "&trait-call RestBoxOps :sum box |numbers & items",
+      "&trait-call RestBoxOps :sum box |numbers items",
       "String",
       "E_METHOD_ARG_TYPE_MISMATCH",
     ),
     (
       "wrong-method-rest",
-      ".sum box |numbers & items",
+      ".sum box |numbers items",
       "String",
       "E_METHOD_ARG_TYPE_MISMATCH",
     ),
     (
       "wrong-explicit-prefix",
-      "&trait-call RestBoxOps :sum box 1 & items",
+      "&trait-call RestBoxOps :sum box 1 items",
       "Number",
       "E_METHOD_ARG_TYPE_MISMATCH",
     ),

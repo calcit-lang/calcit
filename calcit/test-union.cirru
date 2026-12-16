@@ -497,7 +497,7 @@
             assert= |auto $ css-text $ :width (Style :width |auto)
             assert= |12px $ patch-text $ StylePatch :width 12
             assert= ([] |present |absent "|circle 2")
-              describe-maybe (Point :x 1 :y 1) None $ Some $ Shape :circle 2
+              describe-maybe $ [] (Point :x 1 :y 1) None $ Some (Shape :circle 2)
             assert= 10 $ tree-total $ [] 1 ([] 2 3)
               [] $ [] 4
             assert= 5 $ json-size $ [] |a ([] 1 false)
