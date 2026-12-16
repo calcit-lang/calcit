@@ -10641,6 +10641,8 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
   let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(t.clone()));
   let u_var = Arc::new(CalcitTypeAnnotation::TypeVar(u.clone()));
   let empty_bindings = HashMap::new();
+  let empty_defs = HashSet::new();
+  let empty_types = ScopeTypes::default();
   let concrete = Calcit::Number(1.0);
   let tag_red = Calcit::tag("red");
   let tag_blue = Calcit::tag("blue");
@@ -10653,6 +10655,8 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
     Some(&t_var),
     &empty_bindings,
     true,
+    &empty_defs,
+    &empty_types,
   );
   assert_eq!(order, vec![1, 0]);
   assert!(reordered);
@@ -10665,6 +10669,8 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
     Some(&t_var),
     &empty_bindings,
     true,
+    &empty_defs,
+    &empty_types,
   );
   assert_eq!(order, vec![0, 1]);
   assert!(!reordered);
@@ -10677,6 +10683,8 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
     Some(&t_var),
     &empty_bindings,
     true,
+    &empty_defs,
+    &empty_types,
   );
   assert_eq!(order, vec![0, 1]);
   assert!(!reordered);
@@ -10689,6 +10697,8 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
     None,
     &empty_bindings,
     true,
+    &empty_defs,
+    &empty_types,
   );
   assert_eq!(order, vec![2, 0, 1]);
   assert!(reordered);
@@ -10705,9 +10715,103 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
     None,
     &empty_bindings,
     true,
+    &empty_defs,
+    &empty_types,
   );
   assert_eq!(order, vec![0, 1, 2]);
   assert!(!reordered);
+}
+
+#[test]
+fn generic_arg_preprocess_order_defers_generic_constructors_with_contextual_payloads() {
+  let t: Arc<str> = Arc::from("T");
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(t.clone()));
+  let empty_bindings = HashMap::new();
+  let sym = |name: &str| Calcit::Symbol {
+    sym: Arc::from(name),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.ctor-order"),
+      at_def: Arc::from("demo"),
+    }),
+    location: None,
+  };
+
+  let parse_enum = |src: &str| {
+    let parsed = cirru_parser::parse(src).expect("parse enum");
+    let code = code_to_calcit(&parsed[0], "tests.ctor-order", "demo", vec![]).expect("to calcit");
+    match calcit::type_annotation::resolve_type_def_from_code(&code).expect("enum def") {
+      Calcit::EnumDef(def) => def,
+      other => panic!("expected EnumDef, got {other:?}"),
+    }
+  };
+  let color_enum = parse_enum("defenum Color (:red) (:green)");
+  let box_enum = parse_enum("defenum BoxEnum (:generics T) (:val T) (:empty)");
+  let mut box_struct_def = CalcitStructDef::from_fields(EdnTag::new("Box"), vec![EdnTag::new("val")]);
+  box_struct_def.field_types = Arc::new(vec![t_var.clone()]);
+  box_struct_def.generics = Arc::new(vec![t.clone()]);
+  let box_struct = Arc::new(box_struct_def);
+
+  let mut swatch_struct_def = CalcitStructDef::from_fields(EdnTag::new("Swatch"), vec![EdnTag::new("color")]);
+  swatch_struct_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Enum(color_enum.clone(), Arc::new(vec![])))]);
+  let swatch_struct = Arc::new(swatch_struct_def);
+
+  let mut scope_defs = HashSet::new();
+  let mut scope_types = ScopeTypes::default();
+  for (name, ty) in [
+    ("Color", Arc::new(CalcitTypeAnnotation::EnumDef(color_enum))),
+    ("BoxEnum", Arc::new(CalcitTypeAnnotation::EnumDef(box_enum))),
+    ("Box", Arc::new(CalcitTypeAnnotation::StructDef(box_struct))),
+    ("Swatch", Arc::new(CalcitTypeAnnotation::StructDef(swatch_struct))),
+  ] {
+    let key: Arc<str> = Arc::from(name);
+    scope_defs.insert(key.clone());
+    scope_types.insert(key, ty);
+  }
+
+  let color_red = Calcit::from(vec![sym("Color"), Calcit::tag("red")]);
+  let some_tag = Calcit::from(vec![sym("Some"), Calcit::tag("red")]);
+  let some_color = Calcit::from(vec![sym("Some"), color_red.clone()]);
+  let result_ok_tag = Calcit::from(vec![sym("Result"), Calcit::tag("ok"), Calcit::tag("red")]);
+  let result_ok_color = Calcit::from(vec![sym("Result"), Calcit::tag("ok"), color_red.clone()]);
+  let result_err_tag = Calcit::from(vec![sym("Result"), Calcit::tag("err"), Calcit::tag("red")]);
+  let result_err_color = Calcit::from(vec![sym("Result"), Calcit::tag("err"), color_red.clone()]);
+  let option_none = Calcit::from(vec![sym("Option"), Calcit::tag("none")]);
+  let some_empty_list = Calcit::from(vec![sym("Some"), Calcit::from(vec![sym("[]")])]);
+  let some_color_list = Calcit::from(vec![sym("Some"), Calcit::from(vec![sym("[]"), color_red.clone()])]);
+  let box_enum_tag = Calcit::from(vec![sym("BoxEnum"), Calcit::tag("val"), Calcit::tag("red")]);
+  let box_enum_color = Calcit::from(vec![sym("BoxEnum"), Calcit::tag("val"), color_red.clone()]);
+  let box_struct_tag = Calcit::from(vec![sym("Box"), Calcit::tag("val"), Calcit::tag("red")]);
+  let box_struct_color = Calcit::from(vec![sym("Box"), Calcit::tag("val"), color_red.clone()]);
+  let swatch_tag = Calcit::from(vec![sym("Swatch"), Calcit::tag("color"), Calcit::tag("red")]);
+
+  for (lhs, rhs, expected_order, expected_reordered) in [
+    (some_tag.clone(), some_color.clone(), vec![1, 0], true),
+    (some_color.clone(), some_tag.clone(), vec![0, 1], false),
+    (some_tag.clone(), some_tag, vec![0, 1], false),
+    (result_ok_tag, result_ok_color, vec![1, 0], true),
+    (result_err_tag, result_err_color, vec![1, 0], true),
+    (option_none, some_color.clone(), vec![1, 0], true),
+    (sym("None"), some_color, vec![1, 0], true),
+    (some_empty_list, some_color_list, vec![1, 0], true),
+    (box_enum_tag, box_enum_color, vec![1, 0], true),
+    (box_struct_tag, box_struct_color, vec![1, 0], true),
+    // Non-generic constructors already know their own payload/field types and are not deferred.
+    (swatch_tag.clone(), swatch_tag, vec![0, 1], false),
+    (color_red, Calcit::tag("red"), vec![0, 1], false),
+  ] {
+    let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+      &CalcitList::from(&[lhs, rhs] as &[Calcit]),
+      std::slice::from_ref(&t),
+      std::slice::from_ref(&t_var),
+      Some(&t_var),
+      &empty_bindings,
+      true,
+      &scope_defs,
+      &scope_types,
+    );
+    assert_eq!(order, expected_order);
+    assert_eq!(reordered, expected_reordered);
+  }
 }
 
 #[test]

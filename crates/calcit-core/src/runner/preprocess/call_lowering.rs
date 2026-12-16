@@ -763,6 +763,8 @@ fn preprocess_list_call_at(
               signature.rest_type.as_ref(),
               &callable_bindings,
               contextual_generic_typing_enabled(),
+              scope_defs,
+              scope_types,
             )
           } else {
             ((0..args.len()).collect(), false)

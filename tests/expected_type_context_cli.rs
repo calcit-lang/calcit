@@ -14,6 +14,7 @@ use std::process::Command;
 
 const FIXTURE: &str = "tests/fixtures/expected-type-context.cirru";
 const COLLECTION_ALIASES: &str = "tests/fixtures/expected-collection-aliases.cirru";
+const GENERIC_CTOR_CONTEXT: &str = "tests/fixtures/generic-ctor-context.cirru";
 
 fn check(source: &str, label: &str) -> (bool, String) {
   let dir = std::env::temp_dir().join(format!("calcit-expected-type-context-{label}-{}", std::process::id()));
@@ -355,4 +356,106 @@ fn union_slot_literal_constructs_the_same_nominal_event_in_native_and_js() {
     .expect("node should run");
   assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
   assert!(String::from_utf8_lossy(&run.stdout).contains("union-nominal-ok"));
+}
+
+#[test]
+fn generic_constructor_context_propagates_order_independently() {
+  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args([
+      "--tips-level",
+      "none",
+      GENERIC_CTOR_CONTEXT,
+      "test",
+      "--tag",
+      "unit",
+      "--require-match",
+    ])
+    .output()
+    .expect("calcit command should run");
+  assert!(
+    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("10 passed; 0 failed"),
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let base = fs::read_to_string(GENERIC_CTOR_CONTEXT).unwrap();
+  let (ok, text) = check(&base, "generic-ctor-pass");
+  assert!(ok, "{text}");
+
+  for (from, to, label, code, detail) in [
+    (
+      "= (Some :red)\n              Some $ Color :red",
+      "= (Some :rde)\n              Some $ Color :red",
+      "some-lhs-typo",
+      "E_ENUM_TAG_UNKNOWN",
+      "variant payload",
+    ),
+    (
+      "= (Some :red)\n              Some $ Color :red",
+      "= (Some :rgb)\n              Some $ Color :red",
+      "some-lhs-needs-payload",
+      "E_ENUM_TAG_NEEDS_PAYLOAD",
+      "variant payload",
+    ),
+    (
+      "= (Result :ok :red)\n              Result :ok $ Color :red",
+      "= (Result :ok :rde)\n              Result :ok $ Color :red",
+      "result-ok-lhs-typo",
+      "E_ENUM_TAG_UNKNOWN",
+      "variant payload",
+    ),
+    (
+      "= (Result :err :red)\n              Result :err $ Color :red",
+      "= (Result :err :rde)\n              Result :err $ Color :red",
+      "result-err-lhs-typo",
+      "E_ENUM_TAG_UNKNOWN",
+      "variant payload",
+    ),
+    (
+      "= (BoxEnum :val :red)\n              BoxEnum :val $ Color :red",
+      "= (BoxEnum :val :rde)\n              BoxEnum :val $ Color :red",
+      "generic-enum-lhs-typo",
+      "E_ENUM_TAG_UNKNOWN",
+      "variant payload",
+    ),
+    (
+      "= (Box :val :red)\n              Box :val $ Color :red",
+      "= (Box :val :rde)\n              Box :val $ Color :red",
+      "generic-struct-lhs-typo",
+      "E_ENUM_TAG_UNKNOWN",
+      "field `:val` of struct `Box`",
+    ),
+    (
+      "= (Some :red)\n              Some $ Color :red",
+      "= (Some :red)\n              Some 42",
+      "some-tag-vs-number",
+      "arg 2 expects type `enum Option<:tag>`, but got `enum Option<:number>`",
+      "calcit.core/=",
+    ),
+    (
+      "= (Result :ok :red)\n              Result :ok $ Color :red",
+      "= (Result :ok :red)\n              Some $ Color :red",
+      "result-vs-option",
+      "arg 2 expects type `enum Result<:tag, :never>`, but got `enum Option<enum Color>`",
+      "calcit.core/=",
+    ),
+    (
+      "defn same? (a b) (= a b)",
+      "defn same? (a b) (= (Some :red) (Some a))",
+      "rigid-generic-param",
+      "demo.main/same?",
+      "Option :some :red",
+    ),
+  ] {
+    assert!(base.contains(from), "fixture should contain `{from}` for `{label}`");
+    let mutated = base.replacen(from, to, 1);
+    let (ok, text) = check(&mutated, label);
+    assert!(!ok, "{label} should fail:\n{text}");
+    assert!(
+      text.contains(code) && text.contains(detail),
+      "{label} expected `{code}` and `{detail}`, got:\n{text}"
+    );
+  }
 }

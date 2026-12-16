@@ -315,37 +315,231 @@ pub(super) fn expected_param_type_at(
   })
 }
 
-/// Returns true when an unpreprocessed expression contains a bare tag literal in
-/// value position whose typing/coercion depends on an expected enum type from
-/// context (e.g. `:red`, `([] :red)`, `(if c :red :blue)`, `(&let (...) :red)`).
-pub(super) fn expr_needs_generic_context(expr: &Calcit) -> bool {
+enum UnpreprocessedConstructorHead {
+  CoreSome,
+  Enum(Arc<calcit::CalcitEnumDef>),
+  Struct(Arc<calcit::CalcitStructDef>),
+  /// Fallback for well-known core generic enum constructors (`Option`, `Result`)
+  /// when core source is not loaded (e.g. isolated unit tests).
+  GenericEnumFallback,
+}
+
+fn resolve_type_def_from_ns_def(ns: &str, def: &str) -> Option<UnpreprocessedConstructorHead> {
+  let code = program::lookup_def_code(ns, def)?;
+  match calcit::type_annotation::resolve_type_def_from_code(&code)? {
+    Calcit::EnumDef(enum_def) => Some(UnpreprocessedConstructorHead::Enum(enum_def)),
+    Calcit::StructDef(struct_def) => Some(UnpreprocessedConstructorHead::Struct(struct_def)),
+    _ => None,
+  }
+}
+
+fn resolve_unpreprocessed_constructor_head(
+  head: &Calcit,
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &ScopeTypes,
+) -> Option<UnpreprocessedConstructorHead> {
+  match head {
+    Calcit::EnumDef(enum_def) => Some(UnpreprocessedConstructorHead::Enum(enum_def.clone())),
+    Calcit::StructDef(struct_def) => Some(UnpreprocessedConstructorHead::Struct(struct_def.clone())),
+    Calcit::Import(CalcitImport { ns, def, .. }) => {
+      if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "Some" {
+        return Some(UnpreprocessedConstructorHead::CoreSome);
+      }
+      resolve_type_def_from_ns_def(ns, def).or_else(|| {
+        (ns.as_ref() == calcit::CORE_NS && matches!(def.as_ref(), "Option" | "Result"))
+          .then_some(UnpreprocessedConstructorHead::GenericEnumFallback)
+      })
+    }
+    Calcit::Local(local) => match scope_types.get(&local.sym).map(Arc::as_ref) {
+      Some(CalcitTypeAnnotation::EnumDef(enum_def)) => Some(UnpreprocessedConstructorHead::Enum(enum_def.clone())),
+      Some(CalcitTypeAnnotation::StructDef(struct_def)) => Some(UnpreprocessedConstructorHead::Struct(struct_def.clone())),
+      _ => None,
+    },
+    Calcit::Symbol { sym, info, .. } => {
+      if scope_defs.contains(sym) {
+        return match scope_types.get(sym).map(Arc::as_ref) {
+          Some(CalcitTypeAnnotation::EnumDef(enum_def)) => Some(UnpreprocessedConstructorHead::Enum(enum_def.clone())),
+          Some(CalcitTypeAnnotation::StructDef(struct_def)) => Some(UnpreprocessedConstructorHead::Struct(struct_def.clone())),
+          _ => None,
+        };
+      }
+      if let Some((ns_alias, def_part)) = sym.split_once('/') {
+        let target_ns = program::lookup_ns_target_in_import(&info.at_ns, ns_alias).unwrap_or_else(|| Arc::from(ns_alias));
+        if target_ns.as_ref() == calcit::CORE_NS && def_part == "Some" {
+          return Some(UnpreprocessedConstructorHead::CoreSome);
+        }
+        return resolve_type_def_from_ns_def(&target_ns, def_part).or_else(|| {
+          (target_ns.as_ref() == calcit::CORE_NS && matches!(def_part, "Option" | "Result"))
+            .then_some(UnpreprocessedConstructorHead::GenericEnumFallback)
+        });
+      }
+      if sym.as_ref() == "Some" && !program::has_def_code(&info.at_ns, "Some") {
+        return Some(UnpreprocessedConstructorHead::CoreSome);
+      }
+      resolve_type_def_from_ns_def(calcit::CORE_NS, sym)
+        .or_else(|| resolve_type_def_from_ns_def(&info.at_ns, sym))
+        .or_else(|| {
+          program::lookup_def_target_in_import(&info.at_ns, sym).and_then(|target_ns| resolve_type_def_from_ns_def(&target_ns, sym))
+        })
+        .or_else(|| {
+          (!program::has_def_code(&info.at_ns, sym) && matches!(sym.as_ref(), "Option" | "Result"))
+            .then_some(UnpreprocessedConstructorHead::GenericEnumFallback)
+        })
+    }
+    _ => None,
+  }
+}
+
+fn enum_constructor_needs_generic_context(
+  enum_def: &calcit::CalcitEnumDef,
+  tag_arg: Option<&Calcit>,
+  payloads: &[Calcit],
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &ScopeTypes,
+) -> bool {
+  if enum_def.generics().is_empty() {
+    return false;
+  }
+  let Some(Calcit::Tag(tag)) = tag_arg else {
+    return false;
+  };
+  let Some(variant) = enum_def.find_variant(tag) else {
+    return false;
+  };
+  if variant.payload_types().is_empty() && payloads.is_empty() {
+    return true;
+  }
+  payloads.iter().enumerate().any(|(idx, payload)| {
+    variant.payload_types().get(idx).is_some_and(|ty| ty.contains_type_var())
+      && expr_needs_generic_context(payload, scope_defs, scope_types)
+  })
+}
+
+fn struct_constructor_needs_generic_context<'a>(
+  struct_def: &calcit::CalcitStructDef,
+  pairs: impl Iterator<Item = (&'a Calcit, &'a Calcit)>,
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &ScopeTypes,
+) -> bool {
+  if struct_def.generics.is_empty() {
+    return false;
+  }
+  pairs.into_iter().any(|(key_expr, val_expr)| {
+    let Calcit::Tag(key) = key_expr else {
+      return false;
+    };
+    let Some(idx) = struct_def.fields.iter().position(|f| f == key) else {
+      return false;
+    };
+    struct_def.field_types.get(idx).is_some_and(|ty| ty.contains_type_var())
+      && expr_needs_generic_context(val_expr, scope_defs, scope_types)
+  })
+}
+
+fn constructor_call_needs_generic_context(
+  head: &Calcit,
+  args: &[&Calcit],
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &ScopeTypes,
+) -> bool {
+  let recurse = |sub: &Calcit| expr_needs_generic_context(sub, scope_defs, scope_types);
+  match resolve_unpreprocessed_constructor_head(head, scope_defs, scope_types) {
+    Some(UnpreprocessedConstructorHead::CoreSome) => args.len() == 1 && recurse(args[0]),
+    Some(UnpreprocessedConstructorHead::Enum(enum_def)) => {
+      let payloads: Vec<Calcit> = args.iter().skip(1).map(|item| (*item).clone()).collect();
+      enum_constructor_needs_generic_context(&enum_def, args.first().copied(), &payloads, scope_defs, scope_types)
+    }
+    Some(UnpreprocessedConstructorHead::GenericEnumFallback) => {
+      matches!(args.first(), Some(Calcit::Tag(_))) && (args.len() == 1 || args.iter().skip(1).any(|item| recurse(item)))
+    }
+    Some(UnpreprocessedConstructorHead::Struct(struct_def)) => {
+      let (chunks, _) = args.as_chunks::<2>();
+      let pairs = chunks.iter().map(|&[key, val]| (key, val));
+      struct_constructor_needs_generic_context(&struct_def, pairs, scope_defs, scope_types)
+    }
+    None => false,
+  }
+}
+
+/// Returns true when an unpreprocessed expression depends on an expected type
+/// from outer generic context (e.g. bare tags `:red`, empty containers `([])`,
+/// `None`, generic enum/struct constructors like `(Some :red)`,
+/// `(Result :ok :red)`, `(Box :val :red)`, or control-flow/container forms
+/// wrapping them).
+pub(super) fn expr_needs_generic_context(expr: &Calcit, scope_defs: &HashSet<Arc<str>>, scope_types: &ScopeTypes) -> bool {
   match expr {
     Calcit::Tag(_) => true,
-    Calcit::List(items) => match items.first() {
-      Some(Calcit::Symbol { sym, .. }) => match sym.as_ref() {
-        "[]" | "#{}" => items.iter().skip(1).any(expr_needs_generic_context),
-        "{}" => items.iter().skip(1).any(|pair| match pair {
-          Calcit::List(kv) => kv.get(1).is_some_and(expr_needs_generic_context),
-          _ => false,
-        }),
-        "&{}" => items.iter().skip(2).step_by(2).any(expr_needs_generic_context),
-        "if" => items.get(2).is_some_and(expr_needs_generic_context) || items.get(3).is_some_and(expr_needs_generic_context),
-        "either" | "when" => items.iter().skip(2).any(expr_needs_generic_context),
-        "let" | "&let" | "do" => items.iter().last().is_some_and(expr_needs_generic_context),
-        "match" | "case" => items.iter().skip(2).any(|arm| match arm {
-          Calcit::List(arm_items) => arm_items.iter().last().is_some_and(expr_needs_generic_context),
-          other => expr_needs_generic_context(other),
-        }),
-        _ => false,
-      },
-      Some(Calcit::Proc(CalcitProc::List | CalcitProc::Set)) => items.iter().skip(1).any(expr_needs_generic_context),
-      Some(Calcit::Proc(CalcitProc::NativeMap)) => items.iter().skip(2).step_by(2).any(expr_needs_generic_context),
-      Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
-        items.get(2).is_some_and(expr_needs_generic_context) || items.get(3).is_some_and(expr_needs_generic_context)
+    Calcit::Symbol { sym, .. } if sym.as_ref() == "None" && !scope_defs.contains("None") => true,
+    Calcit::Map(m) => m.is_empty(),
+    Calcit::Set(s) => s.is_empty(),
+    Calcit::List(items) if items.is_empty() => true,
+    Calcit::List(items) => {
+      let Some(head) = items.first() else {
+        return true;
+      };
+      let recurse = |sub: &Calcit| expr_needs_generic_context(sub, scope_defs, scope_types);
+      match head {
+        Calcit::Symbol { sym, .. } if !scope_defs.contains(sym) => match sym.as_ref() {
+          "[]" | "#{}" => items.len() == 1 || items.iter().skip(1).any(recurse),
+          "{}" => {
+            items.len() == 1
+              || items.iter().skip(1).any(|pair| match pair {
+                Calcit::List(kv) => kv.get(1).is_some_and(recurse),
+                _ => false,
+              })
+          }
+          "&{}" => items.len() == 1 || items.iter().skip(2).step_by(2).any(recurse),
+          "if" => items.get(2).is_some_and(recurse) || items.get(3).is_some_and(recurse),
+          "either" | "when" => items.iter().skip(2).any(recurse),
+          "let" | "&let" | "do" => items.iter().last().is_some_and(recurse),
+          "match" | "case" => items.iter().skip(2).any(|arm| match arm {
+            Calcit::List(arm_items) => arm_items.iter().last().is_some_and(recurse),
+            other => recurse(other),
+          }),
+          "%::" => {
+            let Some(target) = items.get(1) else {
+              return false;
+            };
+            let rest: Vec<&Calcit> = items.iter().skip(2).collect();
+            constructor_call_needs_generic_context(target, &rest, scope_defs, scope_types)
+          }
+          "%{}" => {
+            let Some(target) = items.get(1) else {
+              return false;
+            };
+            let Some(UnpreprocessedConstructorHead::Struct(struct_def)) =
+              resolve_unpreprocessed_constructor_head(target, scope_defs, scope_types)
+            else {
+              return false;
+            };
+            let pairs = items.iter().skip(2).filter_map(|entry| match entry {
+              Calcit::List(kv) if kv.len() == 2 => Some((&kv[0], &kv[1])),
+              _ => None,
+            });
+            struct_constructor_needs_generic_context(&struct_def, pairs, scope_defs, scope_types)
+          }
+          _ => {
+            let rest: Vec<&Calcit> = items.iter().skip(1).collect();
+            constructor_call_needs_generic_context(head, &rest, scope_defs, scope_types)
+          }
+        },
+        Calcit::Proc(CalcitProc::List | CalcitProc::Set) => items.len() == 1 || items.iter().skip(1).any(recurse),
+        Calcit::Proc(CalcitProc::NativeMap) => items.len() == 1 || items.iter().skip(2).step_by(2).any(recurse),
+        Calcit::Proc(CalcitProc::NativeNamedEnumNew | CalcitProc::NativeStruct) => {
+          let Some(target) = items.get(1) else {
+            return false;
+          };
+          let rest: Vec<&Calcit> = items.iter().skip(2).collect();
+          constructor_call_needs_generic_context(target, &rest, scope_defs, scope_types)
+        }
+        Calcit::Syntax(CalcitSyntax::If, _) => items.get(2).is_some_and(recurse) || items.get(3).is_some_and(recurse),
+        Calcit::Syntax(CalcitSyntax::CoreLet, _) => items.iter().last().is_some_and(recurse),
+        _ => {
+          let rest: Vec<&Calcit> = items.iter().skip(1).collect();
+          constructor_call_needs_generic_context(head, &rest, scope_defs, scope_types)
+        }
       }
-      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items.iter().last().is_some_and(expr_needs_generic_context),
-      _ => false,
-    },
+    }
     _ => false,
   }
 }
@@ -353,8 +547,9 @@ pub(super) fn expr_needs_generic_context(expr: &Calcit) -> bool {
 /// Order call arguments into two passes when contextual generic typing is active:
 /// Pass 1 preprocesses independently typed arguments first so they establish
 /// concrete type-variable bindings; Pass 2 preprocesses contextual arguments
-/// (such as bare tag literals at generic positions) with those bindings already
-/// resolved, regardless of operand order (#3179).
+/// (such as bare tag literals or generic constructors with contextual payloads)
+/// with those bindings already resolved, regardless of operand order (#3179).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_generic_arg_preprocess_order(
   args: &CalcitList,
   generics: &[Arc<str>],
@@ -362,6 +557,8 @@ pub(super) fn compute_generic_arg_preprocess_order(
   rest_type: Option<&Arc<CalcitTypeAnnotation>>,
   pre_bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
   contextual_enabled: bool,
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &ScopeTypes,
 ) -> (Vec<usize>, bool) {
   let default_order: Vec<usize> = (0..args.len()).collect();
   if !contextual_enabled
@@ -392,7 +589,7 @@ pub(super) fn compute_generic_arg_preprocess_order(
     if vars.is_empty() {
       continue;
     }
-    if expr_needs_generic_context(arg) {
+    if expr_needs_generic_context(arg, scope_defs, scope_types) {
       candidate_deferred[idx] = true;
       candidate_vars[idx] = vars;
     } else if !expected.any_component(|part| part.resolve_to_nonoptional_fn().is_some()) {
@@ -534,6 +731,8 @@ pub(super) fn preprocess_known_function_call(
     info.rest_type.as_ref(),
     &preprocessing_type_bindings,
     contextual_generic_typing_enabled(),
+    scope_defs,
+    scope_types,
   );
   let mut processed_args: Vec<Option<Calcit>> = vec![None; args.len()];
   for arg_idx in arg_order {
