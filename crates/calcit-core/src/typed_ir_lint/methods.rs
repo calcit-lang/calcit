@@ -10,13 +10,65 @@ use crate::calcit::{
 
 use super::calls::{CallLintArgs, verify_direct_call};
 use super::defs::{FnVerifyCtx, push_err};
-use super::generics::{bind_generic_vars, check_where_bounds, instantiate_poly_fn_against};
+use super::generics::{
+  bind_generic_vars, check_where_bounds, insert_type_var_binding, instantiate_poly_fn_against, substitute_fn_sig_types,
+};
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::{
   builtin_primitive_traits, builtin_trait_names_for_enum, builtin_trait_names_for_struct, canonical_type_var_name,
   contains_dynamic_type, primitive_methods_symbol, same_enum_identity, same_struct_identity, specialize_trait_method_sig,
 };
 use super::{CoreLintError, CoreLintErrorKind};
+
+fn prepend_receiver(recv_ty: &Arc<CalcitTypeAnnotation>, arg_tys: &[Arc<CalcitTypeAnnotation>]) -> Vec<Arc<CalcitTypeAnnotation>> {
+  let mut full_args = Vec::with_capacity(1 + arg_tys.len());
+  full_args.push(recv_ty.clone());
+  full_args.extend(arg_tys.iter().cloned());
+  full_args
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_verify_core_method_table_call(
+  ctx: &FnVerifyCtx<'_, '_>,
+  methods_sym: &str,
+  recv_ty: &Arc<CalcitTypeAnnotation>,
+  clean_method: &str,
+  arg_tys: &[Arc<CalcitTypeAnnotation>],
+  expected_ret_hint: &Arc<CalcitTypeAnnotation>,
+  label: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Option<Arc<CalcitTypeAnnotation>>> {
+  let (target_ns, target_def) = CORE_STDLIB_INDEX
+    .method_targets
+    .get(&(methods_sym.to_owned(), clean_method.to_owned()))?;
+  let full_args = prepend_receiver(recv_ty, arg_tys);
+  let empty_scope = HashMap::new();
+  Some(verify_direct_call(
+    ctx,
+    target_ns,
+    target_def,
+    CallLintArgs {
+      raw_args: None,
+      arg_tys: &full_args,
+      scope: &empty_scope,
+    },
+    expected_ret_hint,
+    label,
+    errors,
+  ))
+}
+
+fn expected_arg_template(fn_sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<&Arc<CalcitTypeAnnotation>> {
+  fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
+}
+
+fn unsolved_generic_names(generics: &[Arc<str>], bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>) -> HashSet<String> {
+  generics
+    .iter()
+    .map(|g| canonical_type_var_name(g).to_owned())
+    .filter(|bare| !bindings.contains_key(bare.as_str()) && !bindings.contains_key(format!("'{bare}").as_str()))
+    .collect()
+}
 
 pub(super) fn verify_method_call(
   ctx: &FnVerifyCtx<'_, '_>,
@@ -51,9 +103,7 @@ pub(super) fn verify_method_call(
     if let Some(method_ty) = lookup_trait_method_type(t, clean_method)
       && let Some(method_sig) = ctx.env.resolve_to_fn(&method_ty, ctx.ns)
     {
-      let mut full_args = Vec::with_capacity(1 + arg_tys.len());
-      full_args.push(recv_ty.clone());
-      full_args.extend(arg_tys.iter().cloned());
+      let full_args = prepend_receiver(recv_ty, arg_tys);
       let mut specialized_sig = specialize_trait_method_sig(&method_sig, recv_ty);
       if !specialized_sig.arg_types.is_empty() {
         specialized_sig.arg_types[0] = recv_ty.clone();
@@ -102,54 +152,20 @@ pub(super) fn verify_method_call(
         _ => None,
       };
       if let Some(methods_sym) = core_enum_methods
-        && let Some((target_ns, target_def)) = CORE_STDLIB_INDEX
-          .method_targets
-          .get(&(methods_sym.to_owned(), clean_method.to_owned()))
+        && let Some(result) =
+          try_verify_core_method_table_call(ctx, methods_sym, recv_ty, clean_method, arg_tys, expected_ret_hint, &label, errors)
       {
-        let mut full_args = Vec::with_capacity(1 + arg_tys.len());
-        full_args.push(recv_ty.clone());
-        full_args.extend(arg_tys.iter().cloned());
-        let empty_scope = HashMap::new();
-        return verify_direct_call(
-          ctx,
-          target_ns,
-          target_def,
-          CallLintArgs {
-            raw_args: None,
-            arg_tys: &full_args,
-            scope: &empty_scope,
-          },
-          expected_ret_hint,
-          &label,
-          errors,
-        );
+        return result;
       }
     }
   }
 
   // 4. Built-in primitive & collection methods from `core_snapshot`.
   if let Some(methods_sym) = primitive_methods_symbol(&unfolded_recv)
-    && let Some((target_ns, target_def)) = CORE_STDLIB_INDEX
-      .method_targets
-      .get(&(methods_sym.to_owned(), clean_method.to_owned()))
+    && let Some(result) =
+      try_verify_core_method_table_call(ctx, methods_sym, recv_ty, clean_method, arg_tys, expected_ret_hint, &label, errors)
   {
-    let mut full_args = Vec::with_capacity(1 + arg_tys.len());
-    full_args.push(recv_ty.clone());
-    full_args.extend(arg_tys.iter().cloned());
-    let empty_scope = HashMap::new();
-    return verify_direct_call(
-      ctx,
-      target_ns,
-      target_def,
-      CallLintArgs {
-        raw_args: None,
-        arg_tys: &full_args,
-        scope: &empty_scope,
-      },
-      expected_ret_hint,
-      &label,
-      errors,
-    );
+    return result;
   }
 
   // 5. Built-in core trait methods (`ToString .to-string`, `Len .len`, `Countable .count`, `Emptyable .empty`).
@@ -165,9 +181,7 @@ pub(super) fn verify_method_call(
       && let Some(method_ty) = lookup_trait_method_type(core_trait, clean_method)
       && let Some(method_sig) = ctx.env.resolve_to_fn(&method_ty, CORE_NS)
     {
-      let mut full_args = Vec::with_capacity(1 + arg_tys.len());
-      full_args.push(recv_ty.clone());
-      full_args.extend(arg_tys.iter().cloned());
+      let full_args = prepend_receiver(recv_ty, arg_tys);
       let specialized_sig = specialize_trait_method_sig(&method_sig, recv_ty);
       return check_fn_signature_call(ctx, &specialized_sig, None, true, &full_args, expected_ret_hint, &label, errors);
     }
@@ -198,9 +212,7 @@ pub(super) fn try_resolve_nominal_impl_method(
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let mut full_args = Vec::with_capacity(1 + arg_tys.len());
-  full_args.push(recv_ty.clone());
-  full_args.extend(arg_tys.iter().cloned());
+  let full_args = prepend_receiver(recv_ty, arg_tys);
 
   for imp in attached_impls {
     if let Some(origin) = imp.origin()
@@ -408,9 +420,7 @@ pub(super) fn check_single_fn_case(
       let fresh_name: Arc<str> = Arc::from(format!("#callee_gen_{gi}_{bare}"));
       let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
       fresh_generics.push(fresh_name);
-      fresh_map.insert(g.clone(), fresh_tv.clone());
-      fresh_map.insert(Arc::from(bare), fresh_tv.clone());
-      fresh_map.insert(Arc::from(format!("'{bare}")), fresh_tv.clone());
+      insert_type_var_binding(&mut fresh_map, g, fresh_tv.clone());
       for raw_v in &raw_sig_vars {
         if canonical_type_var_name(raw_v) == bare {
           fresh_map.insert(raw_v.clone(), fresh_tv.clone());
@@ -429,11 +439,8 @@ pub(super) fn check_single_fn_case(
       cloned_wb.name = mapped_name;
       fresh_bounds.push(cloned_wb);
     }
-    let mut freshened = fn_sig.clone();
+    let mut freshened = substitute_fn_sig_types(fn_sig, &fresh_map, true);
     freshened.generics = Arc::new(fresh_generics);
-    freshened.arg_types = fn_sig.arg_types.iter().map(|t| t.substitute_free_type_vars(&fresh_map)).collect();
-    freshened.return_type = fn_sig.return_type.substitute_free_type_vars(&fresh_map);
-    freshened.rest_type = fn_sig.rest_type.as_ref().map(|r| r.substitute_free_type_vars(&fresh_map));
     freshened.where_bounds = Arc::new(fresh_bounds);
     Some(freshened)
   } else {
@@ -443,7 +450,6 @@ pub(super) fn check_single_fn_case(
   let generics: &[Arc<str>] = fn_sig.generics.as_slice();
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
 
-  let fixed_count = fn_sig.arg_types.len();
   let is_deferred_poly_callback = |a: &Arc<CalcitTypeAnnotation>, expected_tmpl: &Arc<CalcitTypeAnnotation>| {
     !generics.is_empty()
       && ctx.env.resolve_to_fn(expected_tmpl, ctx.ns).is_some()
@@ -460,16 +466,10 @@ pub(super) fn check_single_fn_case(
     for (hi, g) in ret_fn.generics.iter().enumerate() {
       let bare = canonical_type_var_name(g);
       let fresh_hint: Arc<str> = Arc::from(format!("#hint_gen_{hi}_{bare}"));
-      let tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_hint));
-      hint_map.insert(g.clone(), tv.clone());
-      hint_map.insert(Arc::from(bare), tv.clone());
-      hint_map.insert(Arc::from(format!("'{bare}")), tv);
+      insert_type_var_binding(&mut hint_map, g, Arc::new(CalcitTypeAnnotation::TypeVar(fresh_hint)));
     }
-    let mut stripped = ret_fn.as_ref().clone();
+    let mut stripped = substitute_fn_sig_types(&ret_fn, &hint_map, true);
     stripped.generics = Arc::new(vec![]);
-    stripped.arg_types = stripped.arg_types.iter().map(|t| t.substitute_free_type_vars(&hint_map)).collect();
-    stripped.return_type = stripped.return_type.substitute_free_type_vars(&hint_map);
-    stripped.rest_type = stripped.rest_type.as_ref().map(|r| r.substitute_free_type_vars(&hint_map));
     Arc::new(CalcitTypeAnnotation::Fn(Arc::new(stripped)))
   } else {
     expected_ret_hint.clone()
@@ -479,11 +479,7 @@ pub(super) fn check_single_fn_case(
   // polymorphic callback passed to an expected `Fn` slot carries its own type variables, which
   // must be instantiated in Phase 2 instead of leaking into the callee's bindings.
   for (idx, actual_arg) in arg_tys.iter().enumerate() {
-    let expected_tmpl = if idx < fixed_count {
-      &fn_sig.arg_types[idx]
-    } else if let Some(rest_ty) = &fn_sig.rest_type {
-      rest_ty
-    } else {
+    let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
       break;
     };
     if is_deferred_poly_callback(actual_arg, expected_tmpl) {
@@ -530,21 +526,13 @@ pub(super) fn check_single_fn_case(
       let prev_len = bindings.len();
       let prev_snapshot: Vec<(Arc<str>, Arc<CalcitTypeAnnotation>)> = bindings.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
       for (idx, actual_arg) in arg_tys.iter().enumerate() {
-        let expected_tmpl = if idx < fixed_count {
-          &fn_sig.arg_types[idx]
-        } else if let Some(rest_ty) = &fn_sig.rest_type {
-          rest_ty
-        } else {
+        let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
           break;
         };
         if !is_deferred_poly_callback(actual_arg, expected_tmpl) {
           continue;
         }
-        let unsolved_callee: HashSet<String> = generics
-          .iter()
-          .map(|g| canonical_type_var_name(g).to_owned())
-          .filter(|bare| !bindings.contains_key(bare.as_str()) && !bindings.contains_key(format!("'{bare}").as_str()))
-          .collect();
+        let unsolved_callee = unsolved_generic_names(generics, &bindings);
         let partial = expected_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds);
         if let (Some(poly_sig), Some(expected_sig)) =
           (ctx.env.resolve_to_fn(actual_arg, ctx.ns), ctx.env.resolve_to_fn(&partial, ctx.ns))
@@ -571,21 +559,13 @@ pub(super) fn check_single_fn_case(
 
   // Validate deferred polymorphic callbacks against the settled final bindings.
   for (idx, actual_arg) in arg_tys.iter().enumerate() {
-    let expected_tmpl = if idx < fixed_count {
-      &fn_sig.arg_types[idx]
-    } else if let Some(rest_ty) = &fn_sig.rest_type {
-      rest_ty
-    } else {
+    let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
       break;
     };
     if !is_deferred_poly_callback(actual_arg, expected_tmpl) {
       continue;
     }
-    let unsolved_callee: HashSet<String> = generics
-      .iter()
-      .map(|g| canonical_type_var_name(g).to_owned())
-      .filter(|bare| !bindings.contains_key(bare.as_str()) && !bindings.contains_key(format!("'{bare}").as_str()))
-      .collect();
+    let unsolved_callee = unsolved_generic_names(generics, &bindings);
     let partial = expected_tmpl.substitute_type_vars(&bindings);
     if let (Some(poly_sig), Some(expected_sig)) = (ctx.env.resolve_to_fn(actual_arg, ctx.ns), ctx.env.resolve_to_fn(&partial, ctx.ns))
       && let Some(inst_sig) = instantiate_poly_fn_against(ctx, &poly_sig, &expected_sig, &unsolved_callee, idx, true)
@@ -608,11 +588,7 @@ pub(super) fn check_single_fn_case(
   }
 
   for (idx, actual_arg) in arg_tys.iter().enumerate() {
-    let expected_tmpl = if idx < fixed_count {
-      &fn_sig.arg_types[idx]
-    } else if let Some(rest_ty) = &fn_sig.rest_type {
-      rest_ty
-    } else {
+    let Some(expected_tmpl) = expected_arg_template(fn_sig, idx) else {
       break;
     };
     let expected_ty = if bindings.is_empty() {

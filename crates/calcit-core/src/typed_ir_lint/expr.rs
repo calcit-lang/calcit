@@ -11,11 +11,11 @@ use crate::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedType
 
 use super::calls::{CallLintArgs, lookup_global_value_type, proc_forwarder_arity, verify_direct_call};
 use super::defs::{FnVerifyCtx, LocalScope, push_err, verify_typed_fn};
-use super::env::CoreLintEnv;
+use super::env::{CoreLintEnv, def_owner_ns};
 use super::generics::{bind_generic_vars, check_where_bounds, infer_buflist_elem_ty_for_lint};
 use super::match_check::verify_match_expr;
 use super::methods::{check_fn_signature_call, lookup_trait_method_type, verify_method_call};
-use super::narrowing::{join_branches_with_decode_fallback, narrow_scopes_for_if};
+use super::narrowing::{bind_fresh_local, canonical_type_predicate_call, join_branches_with_decode_fallback, narrow_scopes_for_if};
 use super::procs::verify_proc_call;
 use super::subtype::{
   canonical_type_var_name, contains_dynamic_type, core_option_type, extract_core_option_payload, fn_has_static_decode_boundary,
@@ -56,16 +56,13 @@ pub(super) fn eval_static_type_predicate(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
       }
       None
     }
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } if callee_ns.as_ref() == CORE_NS && args.len() == 1 => {
-      let TypedExprKind::Local { sym, idx } = &args[0].kind else {
+    _ => {
+      let (pred_name, target_expr) = canonical_type_predicate_call(cond)?;
+      let TypedExprKind::Local { sym, idx } = &target_expr.kind else {
         return None;
       };
       let bound_ty = scope.get(&(sym.clone(), *idx))?;
-      let tag = match callee_def.as_ref() {
+      let tag = match pred_name {
         "list?" => "list",
         "string?" => "string",
         "number?" => "number",
@@ -80,27 +77,6 @@ pub(super) fn eval_static_type_predicate(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
       };
       static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag)
     }
-    TypedExprKind::CallProc { proc, args } if args.len() == 1 => {
-      let TypedExprKind::Local { sym, idx } = &args[0].kind else {
-        return None;
-      };
-      let bound_ty = scope.get(&(sym.clone(), *idx))?;
-      let tag = match proc {
-        CalcitProc::ListQuestion => "list",
-        CalcitProc::StringQuestion => "string",
-        CalcitProc::NumberQuestion => "number",
-        CalcitProc::MapQuestion => "map",
-        CalcitProc::SetQuestion => "set",
-        CalcitProc::NilQuestion => "nil",
-        CalcitProc::BoolQuestion => "bool",
-        CalcitProc::TagQuestion => "tag",
-        CalcitProc::SymbolQuestion => "symbol",
-        CalcitProc::FnQuestion => "fn",
-        _ => return None,
-      };
-      static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag)
-    }
-    _ => None,
   }
 }
 
@@ -310,10 +286,6 @@ pub(super) fn verify_expr_inner(
       }
 
       let mut inner_scope = scope.clone();
-      inner_scope.remove(&(Arc::from(format!("#narrowed:{}", binding.sym)), binding.idx));
-      inner_scope.remove(&(Arc::from(format!("#narrowed_open_fn:{}", binding.sym)), binding.idx));
-      let excl_prefix = format!("#union_excluded:{}:", binding.sym);
-      inner_scope.retain(|(k, i), _| !(*i == binding.idx && k.starts_with(&excl_prefix)));
       let proven_diverging_fn = init_ty
         .as_ref()
         .and_then(|ty| env.resolve_to_fn(ty, ns))
@@ -334,7 +306,7 @@ pub(super) fn verify_expr_inner(
       } else {
         binding.ty.clone()
       };
-      inner_scope.insert((binding.sym.clone(), binding.idx), scope_binding_ty);
+      bind_fresh_local(&mut inner_scope, &binding.sym, binding.idx, scope_binding_ty);
       if let TypedExprKind::CallProc {
         proc: CalcitProc::NativeBufListNew,
         args: init_args,
@@ -407,11 +379,7 @@ pub(super) fn verify_expr_inner(
         return None;
       };
       check_node_annotation(ctx, "`if` expression", &expr.ty, &joined, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&joined, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(joined)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, joined))
     }
 
     TypedExprKind::Recur(args) => {
@@ -693,11 +661,7 @@ pub(super) fn verify_expr_inner(
         return None;
       };
 
-      let struct_owner_ns = def
-        .definition_ref
-        .as_deref()
-        .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
-        .unwrap_or("");
+      let struct_owner_ns = def_owner_ns(def.definition_ref.as_deref());
       let mut seen_fields: HashSet<EdnTag> = HashSet::new();
       let mut generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
 
@@ -833,11 +797,7 @@ pub(super) fn verify_expr_inner(
         );
       }
 
-      let struct_owner_ns = struct_def
-        .definition_ref
-        .as_deref()
-        .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
-        .unwrap_or("");
+      let struct_owner_ns = def_owner_ns(struct_def.definition_ref.as_deref());
       let raw_field_ty = env.qualify_type_refs_in_ns(struct_def.field_types.get(expected_idx)?, struct_owner_ns);
       let synth = if struct_def.generics.is_empty() || type_args.is_empty() {
         raw_field_ty
@@ -905,11 +865,7 @@ pub(super) fn verify_expr_inner(
           );
         }
         if let (Some(raw_field_ty), Some(actual_val_ty)) = (struct_def.field_types.get(expected_idx), val_ty) {
-          let struct_owner_ns = struct_def
-            .definition_ref
-            .as_deref()
-            .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
-            .unwrap_or("");
+          let struct_owner_ns = def_owner_ns(struct_def.definition_ref.as_deref());
           let qual_field_ty = env.qualify_type_refs_in_ns(raw_field_ty, struct_owner_ns);
           let expected_ty = if bindings.is_empty() {
             qual_field_ty
@@ -1028,11 +984,7 @@ pub(super) fn verify_expr_inner(
         return None;
       }
 
-      let enum_owner_ns = def
-        .definition_ref()
-        .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
-        .unwrap_or("")
-        .to_owned();
+      let enum_owner_ns = def_owner_ns(def.definition_ref().map(AsRef::as_ref)).to_owned();
       let resolved_payloads: Vec<Arc<CalcitTypeAnnotation>> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
       let generic_names: Vec<Arc<str>> = def.generics().to_vec();
       let mut generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
@@ -1092,11 +1044,7 @@ pub(super) fn verify_expr_inner(
         errors,
       );
       // If `expr.ty` supplies concrete arguments for unconstrained `Never` slots (e.g. via `assert-type`), propagate `expr.ty`.
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(synth)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
     }
 
     TypedExprKind::Match { scrutinee, enum_def, arms } => {
@@ -1143,11 +1091,7 @@ pub(super) fn verify_expr_inner(
       }
       let synth = Arc::new(CalcitTypeAnnotation::List(elem_ty.clone()));
       check_node_annotation(ctx, "list literal", &expr.ty, &synth, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(synth)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
     }
 
     TypedExprKind::TupleLiteral { elements } => {
@@ -1157,11 +1101,7 @@ pub(super) fn verify_expr_inner(
       }
       let synth = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys)));
       check_node_annotation(ctx, "tuple literal", &expr.ty, &synth, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(synth)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
     }
 
     TypedExprKind::TupleNth { tuple, index } => {
@@ -1221,11 +1161,7 @@ pub(super) fn verify_expr_inner(
       }
       let synth = Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone()));
       check_node_annotation(ctx, "set literal", &expr.ty, &synth, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(synth)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
     }
 
     TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
@@ -1275,11 +1211,7 @@ pub(super) fn verify_expr_inner(
       }
       let synth = Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()));
       check_node_annotation(ctx, "map literal", &expr.ty, &synth, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(synth)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
     }
 
     TypedExprKind::DynBox { value, trait_def } => {
@@ -1323,43 +1255,7 @@ pub(super) fn verify_expr_inner(
       } else {
         &val_ty
       };
-      match env.canonical_type_key(effective_val_ty, ns) {
-        Err(err) => {
-          push_err(
-            errors,
-            owner,
-            CoreLintErrorKind::InvalidAnyOp,
-            format!("`any:box` requires a closed monomorphic `Typeable` operand: {}", err.message),
-          );
-        }
-        Ok(expected_key) => {
-          if type_key.is_empty() {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              "`any:box` is missing compile-time canonical `type_key`",
-            );
-          } else if type_key.as_ref() != expected_key {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              format!("`any:box` type_key `{type_key}` disagrees with operand canonical key `{expected_key}`"),
-            );
-          } else if canonical_type_hash(type_key) != *type_hash {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              format!(
-                "`any:box` type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({:#x})",
-                canonical_type_hash(type_key)
-              ),
-            );
-          }
-        }
-      }
+      verify_any_type_key_and_hash(ctx, "`any:box`", "operand", effective_val_ty, type_key, *type_hash, errors);
 
       if !matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Any) {
         push_err(
@@ -1396,47 +1292,7 @@ pub(super) fn verify_expr_inner(
         );
       }
 
-      match env.canonical_type_key(target_ty, ns) {
-        Err(err) => {
-          push_err(
-            errors,
-            owner,
-            CoreLintErrorKind::InvalidAnyOp,
-            format!(
-              "`any:downcast` target type `{}` is not closed/monomorphic: {}",
-              target_ty.to_brief_string(),
-              err.message
-            ),
-          );
-        }
-        Ok(expected_key) => {
-          if type_key.is_empty() {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              "`any:downcast` is missing compile-time canonical `type_key`",
-            );
-          } else if type_key.as_ref() != expected_key {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              format!("`any:downcast` type_key `{type_key}` disagrees with target canonical key `{expected_key}`"),
-            );
-          } else if canonical_type_hash(type_key) != *type_hash {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::InvalidAnyOp,
-              format!(
-                "`any:downcast` type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({:#x})",
-                canonical_type_hash(type_key)
-              ),
-            );
-          }
-        }
-      }
+      verify_any_type_key_and_hash(ctx, "`any:downcast`", "target", target_ty, type_key, *type_hash, errors);
 
       match extract_core_option_payload(env, &expr.ty, ns) {
         None => {
@@ -1564,11 +1420,7 @@ pub(super) fn verify_expr_inner(
         }
       }
       check_node_annotation(ctx, "`reset!`", &expr.ty, &val_ty, true, errors);
-      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&val_ty, &expr.ty, ns) {
-        Some(expr.ty.clone())
-      } else {
-        Some(val_ty)
-      }
+      Some(prefer_annotated_if_subtype(ctx, &expr.ty, val_ty))
     }
 
     TypedExprKind::JsHostBoundary(op) => {
@@ -1587,6 +1439,70 @@ pub(super) fn verify_expr_inner(
         Some(expr.ty.clone())
       } else {
         None
+      }
+    }
+  }
+}
+
+pub(super) fn prefer_annotated_if_subtype(
+  ctx: &FnVerifyCtx<'_, '_>,
+  annotated: &Arc<CalcitTypeAnnotation>,
+  synth: Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  if !contains_dynamic_type(annotated) && ctx.env.is_subtype(&synth, annotated, ctx.ns) {
+    annotated.clone()
+  } else {
+    synth
+  }
+}
+
+fn verify_any_type_key_and_hash(
+  ctx: &FnVerifyCtx<'_, '_>,
+  op_name: &str,
+  role: &str,
+  ty: &Arc<CalcitTypeAnnotation>,
+  type_key: &str,
+  type_hash: u64,
+  errors: &mut Vec<CoreLintError>,
+) {
+  match ctx.env.canonical_type_key(ty, ctx.ns) {
+    Err(err) => {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::InvalidAnyOp,
+        format!(
+          "{op_name} {role} type `{}` is not closed/monomorphic: {}",
+          ty.to_brief_string(),
+          err.message
+        ),
+      );
+    }
+    Ok(expected_key) => {
+      if type_key.is_empty() {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::InvalidAnyOp,
+          format!("{op_name} is missing compile-time canonical `type_key`"),
+        );
+      } else if type_key != expected_key {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::InvalidAnyOp,
+          format!("{op_name} type_key `{type_key}` disagrees with {role} canonical key `{expected_key}`"),
+        );
+      } else if canonical_type_hash(type_key) != type_hash {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::InvalidAnyOp,
+          format!(
+            "{op_name} type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({:#x})",
+            canonical_type_hash(type_key)
+          ),
+        );
       }
     }
   }
@@ -1661,92 +1577,67 @@ pub(super) fn check_recur_args(
   errors: &mut Vec<CoreLintError>,
 ) {
   let fixed = target_fn.params.len();
-  match &target_fn.rest_param {
-    None => {
-      if arg_tys.len() != fixed {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::ArityMismatch,
-          format!("`recur` expects {fixed} argument(s), got {}", arg_tys.len()),
-        );
-        return;
-      }
-      for (idx, (maybe_arg, param)) in arg_tys.iter().zip(target_fn.params.iter()).enumerate() {
-        if let Some(arg_ty) = maybe_arg
-          && !contains_dynamic_type(&param.ty)
-          && !ctx.env.is_subtype(arg_ty, &param.ty, ctx.ns)
-        {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::TypeMismatch,
-            format!(
-              "`recur` argument #{idx} synthesizes `{}`, expected parameter `{}` type `{}`",
-              arg_ty.to_brief_string(),
-              param.sym,
-              param.ty.to_brief_string()
-            ),
-          );
-        }
-      }
+  let arity_ok = match &target_fn.rest_param {
+    None => arg_tys.len() == fixed,
+    Some(_) => arg_tys.len() >= fixed,
+  };
+  if !arity_ok {
+    let qualifier = if target_fn.rest_param.is_some() { "at least " } else { "" };
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::ArityMismatch,
+      format!("`recur` expects {qualifier}{fixed} argument(s), got {}", arg_tys.len()),
+    );
+    return;
+  }
+  for (idx, (maybe_arg, param)) in arg_tys[..fixed].iter().zip(target_fn.params.iter()).enumerate() {
+    if let Some(arg_ty) = maybe_arg
+      && !contains_dynamic_type(&param.ty)
+      && !ctx.env.is_subtype(arg_ty, &param.ty, ctx.ns)
+    {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::TypeMismatch,
+        format!(
+          "`recur` argument #{idx} synthesizes `{}`, expected parameter `{}` type `{}`",
+          arg_ty.to_brief_string(),
+          param.sym,
+          param.ty.to_brief_string()
+        ),
+      );
     }
-    Some(rest_param) => {
-      if arg_tys.len() < fixed {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::ArityMismatch,
-          format!("`recur` expects at least {fixed} argument(s), got {}", arg_tys.len()),
-        );
-        return;
-      }
-      for (idx, (maybe_arg, param)) in arg_tys[..fixed].iter().zip(target_fn.params.iter()).enumerate() {
-        if let Some(arg_ty) = maybe_arg
-          && !contains_dynamic_type(&param.ty)
-          && !ctx.env.is_subtype(arg_ty, &param.ty, ctx.ns)
-        {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::TypeMismatch,
-            format!(
-              "`recur` argument #{idx} synthesizes `{}`, expected parameter `{}` type `{}`",
-              arg_ty.to_brief_string(),
-              param.sym,
-              param.ty.to_brief_string()
-            ),
-          );
-        }
-      }
-      let rest_elem = match rest_param.ty.as_ref() {
-        CalcitTypeAnnotation::List(inner) => inner.as_ref(),
-        other => other,
-      };
-      if arg_tys.len() == fixed + 1
-        && let Some(single_rest) = &arg_tys[fixed]
-        && ctx.env.is_subtype(single_rest, &rest_param.ty, ctx.ns)
-      {
-        return;
-      }
-      for (offset, maybe_extra) in arg_tys[fixed..].iter().enumerate() {
-        if let Some(extra_ty) = maybe_extra
-          && !contains_dynamic_type(rest_elem)
-          && !ctx.env.is_subtype(extra_ty, rest_elem, ctx.ns)
-        {
-          push_err(
-            errors,
-            ctx.owner,
-            CoreLintErrorKind::TypeMismatch,
-            format!(
-              "`recur` variadic argument #{} synthesizes `{}`, expected `{}`",
-              fixed + offset,
-              extra_ty.to_brief_string(),
-              rest_elem.to_brief_string()
-            ),
-          );
-        }
-      }
+  }
+  let Some(rest_param) = &target_fn.rest_param else {
+    return;
+  };
+  let rest_elem = match rest_param.ty.as_ref() {
+    CalcitTypeAnnotation::List(inner) => inner.as_ref(),
+    other => other,
+  };
+  if arg_tys.len() == fixed + 1
+    && let Some(single_rest) = &arg_tys[fixed]
+    && ctx.env.is_subtype(single_rest, &rest_param.ty, ctx.ns)
+  {
+    return;
+  }
+  for (offset, maybe_extra) in arg_tys[fixed..].iter().enumerate() {
+    if let Some(extra_ty) = maybe_extra
+      && !contains_dynamic_type(rest_elem)
+      && !ctx.env.is_subtype(extra_ty, rest_elem, ctx.ns)
+    {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::TypeMismatch,
+        format!(
+          "`recur` variadic argument #{} synthesizes `{}`, expected `{}`",
+          fixed + offset,
+          extra_ty.to_brief_string(),
+          rest_elem.to_brief_string()
+        ),
+      );
     }
   }
 }
