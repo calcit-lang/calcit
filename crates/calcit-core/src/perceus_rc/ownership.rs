@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{Calcit, CalcitEnumDef, CalcitStructDef, CalcitTypeAnnotation, resolve_type_slot};
+use crate::calcit::{Calcit, CalcitEnumDef, CalcitStructDef, CalcitTypeAnnotation};
 
 use super::ir::{PerceusDefKind, PerceusProgram};
 
@@ -47,10 +47,6 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
       RcOwnershipClass::UnboxedScalar
     }
 
-    CalcitTypeAnnotation::TypeSlot(slot_name) => resolve_type_slot(slot_name.as_ref())
-      .map(|resolved| classify_ownership(resolved.as_ref()))
-      .unwrap_or(RcOwnershipClass::HeapManaged),
-
     CalcitTypeAnnotation::AssocType(base, assoc, args) => {
       let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
       if projected.as_ref() == ty {
@@ -82,6 +78,7 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Struct(_, _)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::TypeVar(_)
+    | CalcitTypeAnnotation::TypeSlot(_)
     | CalcitTypeAnnotation::Trait(_)
     | CalcitTypeAnnotation::TraitSet(_)
     | CalcitTypeAnnotation::DynTrait(_)
@@ -270,18 +267,7 @@ fn ref_payload_cycle_violation_inner(
       .iter()
       .find_map(|item| ref_payload_cycle_violation_inner(item.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
 
-    CalcitTypeAnnotation::TypeSlot(slot_name) => {
-      let slot_key = format!("slot:{slot_name}");
-      if !visiting_aliases.insert(slot_key.clone()) {
-        return Some(format!("cyclic type slot `{slot_name}`"));
-      }
-      let res = match resolve_type_slot(slot_name.as_ref()) {
-        Some(resolved) => ref_payload_cycle_violation_inner(resolved.as_ref(), program_ctx, visited_nominals, visiting_aliases),
-        None => Some(format!("unresolved type slot `{slot_name}`")),
-      };
-      visiting_aliases.remove(&slot_key);
-      res
-    }
+    CalcitTypeAnnotation::TypeSlot(slot_name) => Some(format!("unresolved type slot `{slot_name}`")),
 
     CalcitTypeAnnotation::Struct(struct_def, args) => {
       check_struct_def_ref_safe(struct_def, args, program_ctx, visited_nominals, visiting_aliases)

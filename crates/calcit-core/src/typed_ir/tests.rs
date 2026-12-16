@@ -2310,3 +2310,297 @@ fn dynamic_collection_procs_and_narrowed_filter_map_kv_preserve_types_without_ne
     ])))))
   );
 }
+
+fn type_contains_any_type_slot(ty: &CalcitTypeAnnotation, depth: usize) -> bool {
+  if depth > 64 {
+    return false;
+  }
+  match ty {
+    CalcitTypeAnnotation::TypeSlot(_) => true,
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner) => type_contains_any_type_slot(inner, depth + 1),
+    CalcitTypeAnnotation::Map(k, v) => type_contains_any_type_slot(k, depth + 1) || type_contains_any_type_slot(v, depth + 1),
+    CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::TypeRef(_, items) => {
+      items.iter().any(|item| type_contains_any_type_slot(item, depth + 1))
+    }
+    CalcitTypeAnnotation::Struct(s, items) => {
+      s.field_types.iter().any(|ft| type_contains_any_type_slot(ft, depth + 1))
+        || items.iter().any(|item| type_contains_any_type_slot(item, depth + 1))
+    }
+    CalcitTypeAnnotation::Enum(e, items) => {
+      e.variants()
+        .iter()
+        .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, depth + 1)))
+        || items.iter().any(|item| type_contains_any_type_slot(item, depth + 1))
+    }
+    CalcitTypeAnnotation::StructDef(s) => s.field_types.iter().any(|ft| type_contains_any_type_slot(ft, depth + 1)),
+    CalcitTypeAnnotation::EnumDef(e) => e
+      .variants()
+      .iter()
+      .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, depth + 1))),
+    CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
+      t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, depth + 1))
+    }
+    CalcitTypeAnnotation::TraitSet(ts) => ts
+      .iter()
+      .any(|t| t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, depth + 1))),
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.arg_types.iter().any(|a| type_contains_any_type_slot(a, depth + 1))
+        || sig.rest_type.as_deref().is_some_and(|r| type_contains_any_type_slot(r, depth + 1))
+        || type_contains_any_type_slot(&sig.return_type, depth + 1)
+        || sig
+          .cases
+          .iter()
+          .any(|c| type_contains_any_type_slot(&CalcitTypeAnnotation::Fn(c.clone()), depth + 1))
+    }
+    CalcitTypeAnnotation::AssocType(base, _, args) => {
+      type_contains_any_type_slot(base, depth + 1) || args.iter().any(|a| type_contains_any_type_slot(a, depth + 1))
+    }
+    _ => false,
+  }
+}
+
+fn expr_contains_any_type_slot(expr: &TypedExpr) -> bool {
+  if type_contains_any_type_slot(&expr.ty, 0) {
+    return true;
+  }
+  let own_hit = match &expr.kind {
+    TypedExprKind::Let { binding, .. } => type_contains_any_type_slot(&binding.ty, 0),
+    TypedExprKind::TraitCall { trait_def, .. } => trait_def
+      .as_ref()
+      .is_some_and(|t| t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0))),
+    TypedExprKind::StructConstruct { struct_def, .. } => struct_def
+      .as_ref()
+      .is_some_and(|s| s.field_types.iter().any(|ft| type_contains_any_type_slot(ft, 0))),
+    TypedExprKind::EnumConstruct { enum_def, .. } => enum_def.as_ref().is_some_and(|e| {
+      e.variants()
+        .iter()
+        .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, 0)))
+    }),
+    TypedExprKind::Match { enum_def, arms, .. } => {
+      enum_def.as_ref().is_some_and(|e| {
+        e.variants()
+          .iter()
+          .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, 0)))
+      }) || arms.iter().any(|arm| match &arm.pattern {
+        TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| type_contains_any_type_slot(&b.ty, 0)),
+        TypedMatchPattern::Wildcard => false,
+      })
+    }
+    TypedExprKind::ListLiteral { elem_ty, .. } | TypedExprKind::SetLiteral { elem_ty, .. } => type_contains_any_type_slot(elem_ty, 0),
+    TypedExprKind::MapLiteral { key_ty, val_ty, .. } => {
+      type_contains_any_type_slot(key_ty, 0) || type_contains_any_type_slot(val_ty, 0)
+    }
+    TypedExprKind::TypeValue(tv) => match tv {
+      TypedTypeValue::StructDef(s) => s.field_types.iter().any(|ft| type_contains_any_type_slot(ft, 0)),
+      TypedTypeValue::EnumDef(e) => e
+        .variants()
+        .iter()
+        .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, 0))),
+      TypedTypeValue::Trait(t) => t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0)),
+      TypedTypeValue::Impl(i) => {
+        i.origin
+          .as_ref()
+          .is_some_and(|t| t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0)))
+          || i.associated_types.iter().any(|b| type_contains_any_type_slot(&b.ty, 0))
+      }
+    },
+    TypedExprKind::DynBox { trait_def, .. } => trait_def.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0)),
+    TypedExprKind::AnyDowncast { target_ty, .. } => type_contains_any_type_slot(target_ty, 0),
+    TypedExprKind::Lambda(f) => {
+      f.params.iter().any(|p| type_contains_any_type_slot(&p.ty, 0))
+        || f.rest_param.as_ref().is_some_and(|rp| type_contains_any_type_slot(&rp.ty, 0))
+        || type_contains_any_type_slot(&f.return_ty, 0)
+    }
+    TypedExprKind::JsHostBoundary(op) => match op {
+      TypedJsHostOp::JsCast { trait_def, .. } | TypedJsHostOp::TryJsCast { trait_def, .. } => {
+        trait_def.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0))
+      }
+      TypedJsHostOp::JsCastFn { fn_sig, .. } => type_contains_any_type_slot(&CalcitTypeAnnotation::Fn(fn_sig.clone()), 0),
+      _ => false,
+    },
+    _ => false,
+  };
+  if own_hit {
+    return true;
+  }
+  let mut child_hit = false;
+  expr.for_each_child(|child| {
+    if !child_hit && expr_contains_any_type_slot(child) {
+      child_hit = true;
+    }
+  });
+  child_hit
+}
+
+fn program_contains_any_type_slot(program: &TypedProgram) -> bool {
+  for ext_ty in program.external_schemas.values() {
+    if type_contains_any_type_slot(ext_ty, 0) {
+      return true;
+    }
+  }
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if type_contains_any_type_slot(&def.schema, 0) {
+        return true;
+      }
+      let kind_hit = match &def.kind {
+        TypedDefKind::Function(f) => {
+          f.params.iter().any(|p| type_contains_any_type_slot(&p.ty, 0))
+            || f.rest_param.as_ref().is_some_and(|rp| type_contains_any_type_slot(&rp.ty, 0))
+            || type_contains_any_type_slot(&f.return_ty, 0)
+        }
+        TypedDefKind::GlobalRef { value_ty, .. } => type_contains_any_type_slot(value_ty, 0),
+        TypedDefKind::StructDef(s) => s.field_types.iter().any(|ft| type_contains_any_type_slot(ft, 0)),
+        TypedDefKind::EnumDef(e) => e
+          .variants()
+          .iter()
+          .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, 0))),
+        TypedDefKind::TraitDef(t) => t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0)),
+        TypedDefKind::ImplDef(imp) => imp
+          .origin
+          .as_ref()
+          .is_some_and(|t| t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, 0))),
+        TypedDefKind::Const(_) => false,
+      };
+      if kind_hit {
+        return true;
+      }
+      let mut expr_hit = false;
+      def.for_each_root_expr(|expr| {
+        if !expr_hit && expr_contains_any_type_slot(expr) {
+          expr_hit = true;
+        }
+      });
+      if expr_hit {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+#[test]
+fn eager_type_slot_resolution_eliminates_bound_slots_from_typed_program() {
+  let _guard = program::lock_program_test_state();
+  crate::calcit::clear_type_slots();
+
+  let snapshot = r#"{} (:package |slot-eager-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.slot/main!) (:mode :native) (:reload-fn 'demo.slot/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+        :dispatch-op 'demo.slot/AppOp
+  :files $ {} $ 'demo.slot
+    %{} 'FileEntry
+      :defs $ {}
+        '*dispatch-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype-slot :dispatch-op
+          :examples $ []
+          :schema $ quote Dynamic
+        'AppOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct AppOp (:kind Tag) (:amount Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'Envelope $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Envelope (:op *dispatch-op) (:history (List *dispatch-op))
+          :examples $ []
+          :schema $ quote StructDef
+        'Event $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Event (:dispatch *dispatch-op) (:idle)
+          :examples $ []
+          :schema $ quote EnumDef
+        'OpPair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype OpPair (Tuple *dispatch-op Number)
+          :examples $ []
+          :schema $ quote Dynamic
+        'handle-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle-op (ev)
+            match ev
+              (:dispatch op) (:amount op)
+              (:idle) 0
+          :examples $ []
+          :schema $ quote $ Fn Event (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                op $ AppOp :kind :inc :amount 42
+                env $ Envelope :op op :history ([] op)
+                ev $ Event :dispatch (:op env)
+              handle-op ev
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns demo.slot
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+
+  let edn = cirru_edn::parse(snapshot).expect("parse snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  crate::program::configure_active_entry_type_slots(&snap).expect("configure entry type slots");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.slot".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    crate::calcit::CORE_NS,
+    crate::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["*dispatch-op", "AppOp", "Envelope", "Event", "OpPair", "handle-op", "main!"] {
+    preprocess::ensure_ns_def_compiled("demo.slot", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess demo.slot/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let lowered = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+
+  // Clear global slot table immediately after lowering to prove TypedProgram is self-contained.
+  crate::calcit::clear_type_slots();
+
+  assert!(
+    !program_contains_any_type_slot(&lowered),
+    "lowered TypedProgram must contain zero CalcitTypeAnnotation::TypeSlot nodes when all slots are bound"
+  );
+  assert!(
+    !lowered.external_schemas.keys().any(|(ns, _)| ns.as_ref() == "#type-slot"),
+    "TypedProgram.external_schemas must not carry legacy #type-slot side-table entries"
+  );
+  assert!(
+    !crate::typed_ir_eval::program_has_unresolved_type_slot(&lowered),
+    "bound TypedProgram must report zero unresolved type slots"
+  );
+  crate::typed_ir_lint::verify_typed_program(&lowered).unwrap_or_else(|errs| {
+    panic!("CoreLint must pass after clear_type_slots(): {errs:#?}");
+  });
+
+  // Verify cycle safety and unbound slot preservation in `resolve_bound_type_slots_in_type`.
+  let unbound = Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("unbound-slot")));
+  assert_eq!(resolve_bound_type_slots_in_type(&unbound), unbound);
+
+  crate::calcit::install_entry_type_slots(HashMap::from([
+    (Arc::from("cycle-a"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-b")))),
+    (Arc::from("cycle-b"), Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-a")))),
+  ]));
+  let cyclic = Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("cycle-a")));
+  let resolved_cyclic = resolve_bound_type_slots_in_type(&cyclic);
+  assert!(
+    matches!(resolved_cyclic.as_ref(), CalcitTypeAnnotation::TypeSlot(_)),
+    "cyclic slot binding must terminate safely without infinite recursion"
+  );
+  crate::calcit::clear_type_slots();
+}

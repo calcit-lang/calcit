@@ -795,11 +795,6 @@ pub(super) fn is_numeric_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return is_numeric_str_format_target(expanded.as_ref());
   }
-  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-  {
-    return is_numeric_str_format_target(resolved.as_ref());
-  }
   match ty {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => true,
     CalcitTypeAnnotation::Nullable(inner) => is_numeric_str_format_target(inner.as_ref()),
@@ -810,11 +805,6 @@ pub(super) fn is_numeric_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
 pub(super) fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return is_compound_str_format_target(expanded.as_ref());
-  }
-  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-  {
-    return is_compound_str_format_target(resolved.as_ref());
   }
   matches!(
     ty,

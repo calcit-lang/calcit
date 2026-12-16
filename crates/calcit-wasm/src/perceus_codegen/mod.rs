@@ -24,7 +24,7 @@ use std::sync::{Arc, LazyLock};
 
 use calcit_core::calcit::{
   CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitNumericRefinement, CalcitProc, CalcitStructDef, CalcitTrait,
-  CalcitTypeAnnotation, resolve_type_slot, type_annotation::resolve_type_def_from_code,
+  CalcitTypeAnnotation, type_annotation::resolve_type_def_from_code,
 };
 use calcit_core::perceus_rc::{
   PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,

@@ -3496,11 +3496,6 @@ pub(super) fn build_rt_dispatch_eq_borrow(
       OtherI32,
     }
     fn classify_enum_payload_eq(ty: &CalcitTypeAnnotation, vt: ValType, own: RcOwnershipClass) -> EnumPayloadEqClass {
-      if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-        && let Some(resolved) = resolve_type_slot(slot.as_ref())
-      {
-        return classify_enum_payload_eq(resolved.as_ref(), vt, own);
-      }
       if let Some(expanded) = unwrap_schema_alias(ty) {
         return classify_enum_payload_eq(expanded.as_ref(), vt, own);
       }

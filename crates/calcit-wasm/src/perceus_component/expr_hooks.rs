@@ -54,12 +54,7 @@ pub(crate) fn emit_component_raise_spread_stderr(
       ctx.emit(Instruction::I32Const(sp_addr));
       ctx.emit(Instruction::I32Const(sp_len));
       ctx.emit_raw(Instruction::Call(write_fn));
-      let mut norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
-      if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
-        && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-      {
-        norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
-      }
+      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
       let is_scalar = matches!(
         norm.as_ref(),
         CalcitTypeAnnotation::String
@@ -119,12 +114,7 @@ pub(crate) fn emit_component_raise_spread_stderr(
       _ => ctx.emit(Instruction::I32Load(mem_i32(16))),
     }
     ctx.emit(Instruction::LocalSet(elem_loc));
-    let mut norm = unwrap_schema_alias(elem_ty.as_ref()).unwrap_or_else(|| elem_ty.clone());
-    if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
-      && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-    {
-      norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
-    }
+    let norm = unwrap_schema_alias(elem_ty.as_ref()).unwrap_or_else(|| elem_ty.clone());
     let is_scalar = matches!(
       norm.as_ref(),
       CalcitTypeAnnotation::String
@@ -204,12 +194,7 @@ pub(crate) fn emit_component_raise_stderr(ctx: &mut PerceusWasmCtx<'_>, args: &[
       ctx.emit(Instruction::I32Const(sp_addr));
       ctx.emit(Instruction::I32Const(sp_len));
       ctx.emit_raw(Instruction::Call(write_fn));
-      let mut norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
-      if let CalcitTypeAnnotation::TypeSlot(slot) = norm.as_ref()
-        && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
-      {
-        norm = unwrap_schema_alias(resolved.as_ref()).unwrap_or(resolved);
-      }
+      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
       let is_scalar = matches!(
         norm.as_ref(),
         CalcitTypeAnnotation::String

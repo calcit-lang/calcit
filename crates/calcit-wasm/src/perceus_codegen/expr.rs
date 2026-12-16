@@ -1361,11 +1361,6 @@ impl<'a> FnCodegen<'a> {
         "exceeded maximum structural equality nesting depth",
       ));
     }
-    if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-      && let Some(resolved) = resolve_type_slot(slot.as_ref())
-    {
-      return self.emit_borrowed_equals(resolved.as_ref(), a_local, b_local, depth + 1);
-    }
     if let Some(expanded) = unwrap_schema_alias(ty) {
       return self.emit_borrowed_equals(expanded.as_ref(), a_local, b_local, depth + 1);
     }
@@ -1813,11 +1808,6 @@ impl<'a> FnCodegen<'a> {
     if depth > 16 {
       self.emit(Instruction::I32Const(0));
       return Ok(());
-    }
-    if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-      && let Some(resolved) = resolve_type_slot(slot.as_ref())
-    {
-      return self.emit_borrowed_hash(resolved.as_ref(), val_local, depth + 1);
     }
     if let Some(expanded) = unwrap_schema_alias(ty) {
       return self.emit_borrowed_hash(expanded.as_ref(), val_local, depth + 1);
@@ -5558,11 +5548,6 @@ impl<'a> FnCodegen<'a> {
   }
 
   pub(super) fn emit_edn_value_for_type(&mut self, edn_val: &Edn, target_ty: &CalcitTypeAnnotation) -> Result<(), PerceusCodegenError> {
-    if let CalcitTypeAnnotation::TypeSlot(slot) = target_ty
-      && let Some(resolved) = resolve_type_slot(slot.as_ref())
-    {
-      return self.emit_edn_value_for_type(edn_val, resolved.as_ref());
-    }
     if let Some(expanded) = unwrap_schema_alias(target_ty) {
       return self.emit_edn_value_for_type(edn_val, expanded.as_ref());
     }

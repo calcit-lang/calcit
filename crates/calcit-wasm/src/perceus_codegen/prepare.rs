@@ -1687,9 +1687,6 @@ pub(super) fn ty_contains_fn(ty: &CalcitTypeAnnotation) -> bool {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return ty_contains_fn(expanded.as_ref());
   }
-  if let CalcitTypeAnnotation::TypeSlot(slot) = ty {
-    return resolve_type_slot(slot.as_ref()).is_some_and(|resolved| ty_contains_fn(resolved.as_ref()));
-  }
   match ty {
     CalcitTypeAnnotation::Fn(_) => true,
     CalcitTypeAnnotation::List(inner)

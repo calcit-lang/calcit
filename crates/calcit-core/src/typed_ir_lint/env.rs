@@ -48,7 +48,6 @@ pub(super) struct CoreLintEnv<'a> {
   pub(super) enums: HashMap<String, Arc<CalcitEnumDef>>,
   pub(super) unions: HashMap<String, Vec<Arc<CalcitTypeAnnotation>>>,
   pub(super) type_aliases: TypeAliasMap,
-  pub(super) type_slots: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
   pub(super) traits: HashMap<String, Arc<CalcitTrait>>,
   pub(super) impls: Vec<(&'a str, &'a TypedImplDef)>,
 }
@@ -62,7 +61,6 @@ impl<'a> CoreLintEnv<'a> {
       enums: HashMap::new(),
       unions: HashMap::new(),
       type_aliases: HashMap::new(),
-      type_slots: HashMap::new(),
       traits: HashMap::new(),
       impls: Vec::new(),
     };
@@ -84,11 +82,6 @@ impl<'a> CoreLintEnv<'a> {
           }
           env.unions.insert(ext_name.to_string(), members.to_vec());
         }
-        continue;
-      }
-      if ext_ns.as_ref() == "#type-slot" {
-        env.harvest_type(ext_ty, "");
-        env.type_slots.insert(ext_name.clone(), ext_ty.clone());
         continue;
       }
       let full_key = format!("{ext_ns}/{ext_name}");
@@ -490,23 +483,6 @@ impl<'a> CoreLintEnv<'a> {
         let (mut current, mut active_ns, mut pushed) = (ty.clone(), current_ns.to_owned(), Vec::new());
         let cycle_key: Option<String> = loop {
           match current.as_ref() {
-            CalcitTypeAnnotation::TypeSlot(slot) => {
-              let clean = slot.trim_start_matches('*').trim_start_matches(':');
-              let Some(bound) = self.env.type_slots.get(clean).cloned() else {
-                break None;
-              };
-              let k = format!("slot:{clean}");
-              if !self.active.insert(k.clone()) {
-                break Some(format!("rec<{k}>"));
-              }
-              if depth >= MAX_DEPTH || self.budget == 0 {
-                self.active.remove(&k);
-                break Some(Self::limit("unfold_limit", &current, &active_ns));
-              }
-              depth += 1;
-              pushed.push(k);
-              current = bound;
-            }
             CalcitTypeAnnotation::TypeRef(name, args) => {
               let Some((alias_key, (generics, body))) = self.env.lookup_type_alias(name, &active_ns) else {
                 break None;
@@ -793,7 +769,7 @@ impl<'a> CoreLintEnv<'a> {
     }
   }
 
-  /// Unfold `TypeSlot` bindings and `deftype` / non-constructor value-schema `TypeRef` aliases
+  /// Unfold `deftype` / non-constructor value-schema `TypeRef` aliases
   /// without consulting `PROGRAM_CODE_DATA`, stopping at concrete types or nominal `Struct`/`Enum`/`Union`/`Trait`.
   pub(super) fn unfold_type_alias(&self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> Arc<CalcitTypeAnnotation> {
     let mut current = ty.clone();
@@ -802,18 +778,6 @@ impl<'a> CoreLintEnv<'a> {
 
     for _ in 0..64 {
       match current.as_ref() {
-        CalcitTypeAnnotation::TypeSlot(slot) => {
-          let clean = slot.trim_start_matches('*').trim_start_matches(':');
-          let key = format!("slot:{clean}");
-          if visited.contains(&key) {
-            return current;
-          }
-          let Some(bound) = self.type_slots.get(clean) else {
-            return current;
-          };
-          visited.push(key);
-          current = bound.clone();
-        }
         CalcitTypeAnnotation::TypeRef(name, args) => {
           if let Some((alias_key, (generics, body))) = self.lookup_type_alias(name, &active_ns) {
             if generics.len() != args.len() {
@@ -883,9 +847,7 @@ impl<'a> CoreLintEnv<'a> {
 
   pub(super) fn unfold_raw(&self, ty: &CalcitTypeAnnotation, current_ns: &str) -> Arc<CalcitTypeAnnotation> {
     match ty {
-      CalcitTypeAnnotation::TypeSlot(_) | CalcitTypeAnnotation::TypeRef(_, _) => {
-        self.unfold_type_alias(&Arc::new(ty.clone()), current_ns)
-      }
+      CalcitTypeAnnotation::TypeRef(_, _) => self.unfold_type_alias(&Arc::new(ty.clone()), current_ns),
       _ => Arc::new(ty.clone()),
     }
   }

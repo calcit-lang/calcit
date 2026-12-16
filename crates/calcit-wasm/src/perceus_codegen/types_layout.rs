@@ -162,7 +162,7 @@ pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<Calci
   let arc_ty = Arc::new(ty.clone());
   let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&arc_ty);
   if !Arc::ptr_eq(&expanded, &arc_ty) && expanded.as_ref() != ty {
-    return Some(expanded);
+    return Some(calcit_core::typed_ir::resolve_bound_type_slots_in_type(&expanded));
   }
   let stripped = name.trim_start_matches('\'').trim_start_matches(':');
   if !stripped.contains('/') && !matches!(stripped, "Option" | "Result") {
@@ -171,7 +171,7 @@ pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<Calci
         let qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{stripped}")), args.clone()));
         let q_exp = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
         if !Arc::ptr_eq(&q_exp, &qualified) && q_exp.as_ref() != qualified.as_ref() {
-          return Some(q_exp);
+          return Some(calcit_core::typed_ir::resolve_bound_type_slots_in_type(&q_exp));
         }
       }
       None
@@ -251,9 +251,6 @@ pub(crate) fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => ValType::F64,
     CalcitTypeAnnotation::TypeRef(..) | CalcitTypeAnnotation::AssocType(..) => unwrap_schema_alias(ty)
       .map(|expanded| wasm_val_type(expanded.as_ref()))
-      .unwrap_or(ValType::I32),
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref())
-      .map(|resolved| wasm_val_type(resolved.as_ref()))
       .unwrap_or(ValType::I32),
     _ => ValType::I32,
   }
@@ -554,9 +551,6 @@ pub(crate) fn extract_applied_type_args(ty: &CalcitTypeAnnotation) -> Vec<Arc<Ca
     CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
       args.as_ref().clone()
     }
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref())
-      .map(|resolved| extract_applied_type_args(resolved.as_ref()))
-      .unwrap_or_default(),
     _ => Vec::new(),
   }
 }
@@ -566,7 +560,6 @@ pub(crate) fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<Ca
     CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
     CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned(),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_list_elem_type(r.as_ref())),
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_list_elem_type(r.as_ref())),
     _ => None,
   }
 }
@@ -575,7 +568,6 @@ pub(crate) fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<Cal
   match ty {
     CalcitTypeAnnotation::Set(elem) => Some(elem.clone()),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_set_elem_type(r.as_ref())),
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_set_elem_type(r.as_ref())),
     _ => None,
   }
 }
@@ -584,7 +576,6 @@ pub(crate) fn extract_map_kv_types(ty: &CalcitTypeAnnotation) -> Option<(Arc<Cal
   match ty {
     CalcitTypeAnnotation::Map(k, v) => Some((k.clone(), v.clone())),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_map_kv_types(r.as_ref())),
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_map_kv_types(r.as_ref())),
     _ => None,
   }
 }
@@ -593,7 +584,6 @@ pub(super) fn extract_ref_payload_type(ty: &CalcitTypeAnnotation) -> Option<Arc<
   match ty {
     CalcitTypeAnnotation::Ref(inner, _) => Some(inner.clone()),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_ref_payload_type(r.as_ref())),
-    CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_ref_payload_type(r.as_ref())),
     _ => None,
   }
 }
@@ -710,11 +700,6 @@ pub(crate) type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnota
 pub(crate) fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return classify_ownership(expanded.as_ref());
-  }
-  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-    && let Some(resolved) = resolve_type_slot(slot.as_ref())
-  {
-    return classify_ownership(resolved.as_ref());
   }
   raw_classify_ownership(ty)
 }
@@ -1283,14 +1268,10 @@ impl TypeRegistry {
       let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
       return Some(StructTemplate::from_def(def, ns));
     }
-    if let Some(def) = ty.resolve_to_struct() {
-      let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
-      return Some(StructTemplate::from_def(&def, ns));
-    }
     match ty {
-      CalcitTypeAnnotation::StructDef(def) => {
+      CalcitTypeAnnotation::Struct(def, _) | CalcitTypeAnnotation::StructDef(def) => {
         let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
-        Some(StructTemplate::from_def(def, ns))
+        return Some(StructTemplate::from_def(def, ns));
       }
       CalcitTypeAnnotation::TypeRef(name, _) => {
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
@@ -1307,13 +1288,16 @@ impl TypeRegistry {
           let ns = self.struct_namespaces.get(short).map(String::as_str);
           return Some(StructTemplate::from_def(def, ns));
         }
-        StructTemplate::builtin_core_struct(stripped)
+        if let Some(builtin) = StructTemplate::builtin_core_struct(stripped) {
+          return Some(builtin);
+        }
       }
-      CalcitTypeAnnotation::TypeSlot(slot) => {
-        resolve_type_slot(slot.as_ref()).and_then(|resolved| self.resolve_struct_template(None, resolved.as_ref()))
-      }
-      _ => None,
+      _ => {}
     }
+    ty.resolve_to_struct().map(|def| {
+      let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
+      StructTemplate::from_def(&def, ns)
+    })
   }
 
   pub(crate) fn resolve_enum_template(&self, enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> Option<EnumTemplate> {
@@ -1327,11 +1311,11 @@ impl TypeRegistry {
       let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
       return Some(EnumTemplate::from_def(def, ns));
     }
-    if let Some(def) = ty.resolve_to_enum() {
-      let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
-      return Some(EnumTemplate::from_def(&def, ns));
-    }
     match ty {
+      CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumDef(def) => {
+        let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
+        return Some(EnumTemplate::from_def(def, ns));
+      }
       CalcitTypeAnnotation::TypeRef(name, _) => {
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
         if let Some(def) = self.named_enums.get(stripped) {
@@ -1347,13 +1331,16 @@ impl TypeRegistry {
           let ns = self.enum_namespaces.get(short).map(String::as_str);
           return Some(EnumTemplate::from_def(def, ns));
         }
-        EnumTemplate::builtin_core_enum(stripped)
+        if let Some(builtin) = EnumTemplate::builtin_core_enum(stripped) {
+          return Some(builtin);
+        }
       }
-      CalcitTypeAnnotation::TypeSlot(slot) => {
-        resolve_type_slot(slot.as_ref()).and_then(|resolved| self.resolve_enum_template(None, resolved.as_ref()))
-      }
-      _ => None,
+      _ => {}
     }
+    ty.resolve_to_enum().map(|def| {
+      let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
+      EnumTemplate::from_def(&def, ns)
+    })
   }
 
   pub(super) fn compute_struct_spec(
@@ -1467,11 +1454,6 @@ impl TypeRegistry {
               "nullable"
             } else if vt == ValType::I32 && !own.is_heap_managed() {
               fn scalar_i32_sig(ty: &CalcitTypeAnnotation) -> &'static str {
-                if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-                  && let Some(resolved) = resolve_type_slot(slot.as_ref())
-                {
-                  return scalar_i32_sig(resolved.as_ref());
-                }
                 if let Some(expanded) = unwrap_schema_alias(ty) {
                   return scalar_i32_sig(expanded.as_ref());
                 }
@@ -1658,9 +1640,6 @@ impl TypeRegistry {
     }
     if let Some(expanded) = unwrap_schema_alias(ty) {
       return self.monomorphized_type_key(expanded.as_ref(), depth + 1);
-    }
-    if let CalcitTypeAnnotation::TypeSlot(slot) = ty {
-      return resolve_type_slot(slot.as_ref()).and_then(|resolved| self.monomorphized_type_key(resolved.as_ref(), depth + 1));
     }
     match ty {
       CalcitTypeAnnotation::Never => Some("never".to_owned()),
@@ -2455,11 +2434,6 @@ impl TypeRegistry {
           self.collect_type(arg.as_ref());
         }
         self.collect_type(sig.return_type.as_ref());
-      }
-      CalcitTypeAnnotation::TypeSlot(slot) => {
-        if let Some(resolved) = resolve_type_slot(slot.as_ref()) {
-          self.collect_type(resolved.as_ref());
-        }
       }
       CalcitTypeAnnotation::Any => {
         self.uses_any_box = true;

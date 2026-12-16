@@ -13,11 +13,6 @@ impl<'a> FnCodegen<'a> {
     if let Some(expanded) = unwrap_schema_alias(ty) {
       return self.emit_local_to_str(val_local, expanded.as_ref(), tag_with_colon, allow_nil_and_unit);
     }
-    if let CalcitTypeAnnotation::TypeSlot(slot) = ty
-      && let Some(resolved) = resolve_type_slot(slot.as_ref())
-    {
-      return self.emit_local_to_str(val_local, resolved.as_ref(), tag_with_colon, allow_nil_and_unit);
-    }
 
     match ty {
       CalcitTypeAnnotation::String => Ok(val_local),
