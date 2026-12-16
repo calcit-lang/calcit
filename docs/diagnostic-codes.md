@@ -6,9 +6,9 @@
 | 前缀 | 含义 |
 | --- | --- |
 | `E_` | Error：阻断检查、运行、测试与 codegen |
-| `W_` | Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--warn-dyn-method` 打开的 `W_`（如 `W_JS_FFI_UNTYPED_ACCESS`）在该模式下会让检查失败 |
+| `W_` | Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--deny-migration-warnings` 可将降级迁移警告升格为阻断错误，且被引用依赖触发的 `W_JS_FFI_UNTYPED_ACCESS` 在常规检查中也会直接阻断 |
 | `I_` | Info：报告与证据，不影响检查结果 |
-| `P_` | 按需分析：只在 `--warn-dyn-method` 或 `analyze weak-types --only dynamic-method` 下报告 |
+| `P_` | 按需/依赖动态方法分析：在 `analyze weak-types --only dynamic-method` 只读盘点以及常规检查（如被引用依赖触发的 `P_DYNAMIC_POSTFIX_METHOD` 会作为错误阻断）中报告 |
 
 同名的 `E_` / `W_` 成对编码表示同一检查在不同策略下的两种结果（例如 feature policy 为 `:error` 与 `:warn`）。消息正文在源码中，本表按分类列出编码及其所在生产源文件，方便按领域与编码检索。
 

@@ -369,15 +369,7 @@ pub fn collect_deprecated_api_rows(
 ) -> Result<Vec<DeprecatedApiRow>, String> {
   let targets = deprecated_targets(snapshot);
   let program_data = program::extract_program_data(snapshot)?;
-  struct ResolutionGuard(bool);
-  impl Drop for ResolutionGuard {
-    fn drop(&mut self) {
-      calcit_core::runner::preprocess::set_strict_types(self.0);
-      let _ = program::clear_runtime_caches_for_reload(Arc::from("analyze.deprecated"), Arc::from("analyze.deprecated"), true);
-    }
-  }
-  let _guard = ResolutionGuard(calcit_core::runner::preprocess::is_strict_types_enabled());
-  calcit_core::runner::preprocess::set_strict_types(false);
+  let _guard = crate::StrictTypesGuard::with_cache_clear(false, "analyze.deprecated");
   // Prepared on first need so an unaffected project never compiles its call graph.
   let mut resolver_state: Option<bool> = None;
   let mut resolver_ready = |needed: bool| -> bool {

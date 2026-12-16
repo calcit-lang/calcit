@@ -128,14 +128,7 @@ fn run_weak_types(
     return type_coverage::inferred_dynamic::run(options, snapshot);
   }
   if options.schema_evidence {
-    struct StrictTypesGuard(bool);
-    impl Drop for StrictTypesGuard {
-      fn drop(&mut self) {
-        runner::preprocess::set_strict_types(self.0);
-      }
-    }
-    let guard = StrictTypesGuard(runner::preprocess::is_strict_types_enabled());
-    runner::preprocess::set_strict_types(false);
+    let guard = calcit_cli::StrictTypesGuard::new(false);
     let package_prefix = format!("{}.", snapshot.package);
     let warnings = RefCell::new(Vec::new());
     let mut definitions = snapshot
@@ -527,6 +520,9 @@ fn run_cli() -> Result<(), String> {
     && (!cli_args.check_only || !cli_args.summary_only || !keep_going || public_check_scope || cli_args.subcommand.is_some())
   {
     return Err("`--failures-only` requires direct `--check-only --summary-only` with `--all-defs` or `--keep-going`.".to_owned());
+  }
+  if cli_args.root_cause_only && (!cli_args.check_only || !keep_going || public_check_scope || cli_args.subcommand.is_some()) {
+    return Err("`--root-cause-only` requires direct `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
@@ -1153,6 +1149,7 @@ fn run_cli() -> Result<(), String> {
         all_defs_scope.as_ref(),
         cli_args.summary_only,
         cli_args.failures_only,
+        cli_args.root_cause_only,
       )
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
       run_js_check_only(&entries).inspect(|_| print_open_family_summary())

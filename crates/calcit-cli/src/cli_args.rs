@@ -40,6 +40,9 @@ pub struct ToplevelCalcit {
   /// with --check-only --summary-only and --all-defs or --keep-going, omit blocked rows while retaining counts and failures
   #[argh(switch, long = "failures-only")]
   pub failures_only: bool,
+  /// with --check-only and --all-defs or --keep-going, report only root-cause failures and grouped diagnostics while suppressing downstream blocked/cascaded rows
+  #[argh(switch, long = "root-cause-only")]
+  pub root_cause_only: bool,
   /// check-only report format: human, edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
@@ -49,9 +52,6 @@ pub struct ToplevelCalcit {
   /// skip arity check in js codegen
   #[argh(switch)]
   pub skip_arity_check: bool,
-  /// warn on dynamic method calls that cannot be monomorphized
-  #[argh(switch)]
-  pub warn_dyn_method: bool,
   /// keep strict diagnostics but skip the default assertion-proof audit
   #[argh(switch)]
   pub no_proof_audit: bool,

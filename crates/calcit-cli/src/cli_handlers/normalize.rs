@@ -218,6 +218,25 @@ fn subcommand_position(args: &[String]) -> Option<usize> {
   None
 }
 
+fn has_top_level_switch(top_level: &[String], switch: &str) -> bool {
+  let mut index = 0;
+  while index < top_level.len() {
+    let arg = top_level[index].as_str();
+    if arg == "--" {
+      break;
+    }
+    if TOP_LEVEL_VALUE_OPTIONS.contains(&arg) {
+      index += 2;
+      continue;
+    }
+    if arg == switch {
+      return true;
+    }
+    index += 1;
+  }
+  false
+}
+
 /// Explains a command line that uses an entry removed in 0.31.0 or 0.41.0, before argument
 /// parsing reports it as an unknown command. `args` includes the program name.
 /// Only the subcommand path (the first subcommand token after the top-level options
@@ -226,15 +245,21 @@ fn subcommand_position(args: &[String]) -> Option<usize> {
 pub fn removed_command_error(args: &[String]) -> Option<String> {
   // Top-level switches come before the subcommand, so a value after it is never mistaken for one.
   let top_level = &args[1.min(args.len())..subcommand_position(args).unwrap_or(args.len())];
-  if top_level.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--compat-types") {
+  if has_top_level_switch(top_level, "--compat-types") {
     return Some(
       "`--compat-types` was removed in 0.41.0 and has no replacement; fix the reported type diagnostics instead. See docs/run/upgrade.md."
         .to_owned(),
     );
   }
-  if top_level.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--strict-types") {
+  if has_top_level_switch(top_level, "--strict-types") {
     return Some(
       "`--strict-types` was removed in 0.52.0; strict diagnostics are always enabled (use `--check-only` to pre-check the entry). See docs/run/upgrade.md."
+        .to_owned(),
+    );
+  }
+  if has_top_level_switch(top_level, "--warn-dyn-method") {
+    return Some(
+      "`--warn-dyn-method` was removed in 0.65.0; dynamic method diagnostics are always enabled (use `calcit analyze weak-types --only dynamic-method` for an on-demand inventory). See docs/run/cli-options.md."
         .to_owned(),
     );
   }
@@ -670,6 +695,19 @@ mod tests {
       .expect("--strict-types should report its 0.52.0 removal");
     assert!(error.contains("was removed in 0.52.0"), "{error}");
     assert!(error.contains("--check-only"), "{error}");
+  }
+
+  #[test]
+  fn removed_warn_dyn_method_flag_reports_migration_guidance() {
+    let error = super::removed_command_error(&args(&["--warn-dyn-method", "--check-only"]))
+      .expect("--warn-dyn-method should report its 0.65.0 removal");
+    assert!(error.contains("was removed in 0.65.0"), "{error}");
+    assert!(error.contains("analyze weak-types --only dynamic-method"), "{error}");
+    assert_eq!(
+      super::removed_command_error(&args(&["--emit-path", "--warn-dyn-method", "js"])),
+      None,
+      "option values matching a retired switch name must not be rejected"
+    );
   }
 
   #[test]
