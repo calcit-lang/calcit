@@ -1210,9 +1210,9 @@ pub(super) fn process_match(
   // can be specialized instead of falling back to Dynamic.
   let inferred_match_type = infer_type_from_expr(&value_form, ctx.scope_types);
   if let Some(union_def) = inferred_match_type.as_deref().and_then(union_types::union_of_type) {
-    // The lowered `&let` / `if` chain passes the offer on to each branch body.
-    let _tail = tail_context::TailScope::offer(expected);
-    return union_types::lower_union_match(&union_def, &value_form, args, ctx, &mut phase);
+    // Pass `expected` directly into `phase.process_expected` so the lowered
+    // `&let` / `if` chain forwards the offer to each branch body in Check mode.
+    return union_types::lower_union_match(&union_def, &value_form, args, ctx, &mut phase, expected);
   }
   if union_types::has_type_pattern(args) {
     return Err(CalcitErr::use_msg_stack_location_with_code(
