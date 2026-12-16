@@ -32,7 +32,7 @@
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
 | `E_AMBIGUOUS_METHOD_DISPATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/audit_tracing.rs`<br>`crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
-| `E_AMBIGUOUS_TRAIT_METHOD` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/contracts.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/dispatch.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/validation.rs` |
+| `E_AMBIGUOUS_TRAIT_METHOD` | `E_` | `crates/calcit-core/src/builtins/meta/methods.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/contracts.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/dispatch.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/validation.rs` |
 | `E_ARITY` | `E_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/checked_call_contract.rs`<br>`crates/calcit-core/src/runner/preprocess/control_flow.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs`<br>`crates/calcit-core/src/runner/preprocess/known_call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/diagnostics.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs`<br>`crates/calcit-core/src/runner/preprocess/type_checking/call_checks.rs` |
 | `E_ASSERT_TYPE_MISMATCH` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/compiler_review.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs` |
 | `E_ASSERT_TYPE_UNPROVEN` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs` |
@@ -44,8 +44,8 @@
 | `E_CALL_NON_FUNCTION` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/validation.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs` |
 | `E_COND_MISSING_DEFAULT` | `E_` | `crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
 | `E_CONSTANT_TRUTHY_CONDITION` | `E_` | `crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
-| `E_DUPLICATE_TRAIT_IMPL` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/program/impl_attach.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/dispatch.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
-| `E_DYN_BOX_TYPE` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/builtins/syntax.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/typed_ir_eval.rs` |
+| `E_DUPLICATE_TRAIT_IMPL` | `E_` | `crates/calcit-core/src/builtins/meta/methods.rs`<br>`crates/calcit-core/src/builtins/meta/traits.rs`<br>`crates/calcit-core/src/program/impl_attach.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/dispatch.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
+| `E_DYN_BOX_TYPE` | `E_` | `crates/calcit-core/src/builtins/meta/methods.rs`<br>`crates/calcit-core/src/builtins/syntax.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs`<br>`crates/calcit-core/src/typed_ir_eval/evaluator.rs` |
 | `E_ENUM_PAYLOAD_ARITY` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/struct_enum.rs`<br>`crates/calcit-core/src/runner/preprocess/type_rewriting.rs` |
 | `E_ENUM_PAYLOAD_TYPE` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/struct_enum.rs` |
 | `E_ENUM_TAG_UNKNOWN` | `E_` | `crates/calcit-core/src/runner/preprocess/constructor_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/control_flow.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/struct_enum.rs`<br>`crates/calcit-core/src/runner/preprocess/type_rewriting.rs` |
@@ -55,7 +55,7 @@
 | `E_FN_RETURN_UNPROVEN` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/compiler_review.rs`<br>`crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/type_checking/returns.rs` |
 | `E_GENERIC_WHERE_BOUND_MISMATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/type_checking/bounds.rs` |
 | `E_IMPL_CALLABLE_COLLISION` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution/inlining.rs` |
-| `E_IMPL_MISSING_REQUIRED_TRAIT` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
+| `E_IMPL_MISSING_REQUIRED_TRAIT` | `E_` | `crates/calcit-core/src/builtins/meta/traits.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
 | `E_INVALID_TRAIT_SCHEMA` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution/contracts.rs`<br>`crates/calcit-core/src/runner/preprocess/method_resolution/validation.rs` |
 | `E_LOCAL_FN_ARG_TYPE_MISMATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/type_checking/call_checks.rs` |
 | `E_MATCH_NOT_EXHAUSTIVE` | `E_` | `crates/calcit-core/src/runner/preprocess/control_flow.rs`<br>`crates/calcit-core/src/runner/preprocess/union_types.rs` |
@@ -93,11 +93,11 @@
 | `E_STRUCT_UPDATE_FIELD_TYPE` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/struct_enum.rs` |
 | `E_TRAIT_AS_TYPE` | `E_` | `crates/calcit-core/src/runner/preprocess/trait_type_names.rs` |
 | `E_TRAIT_ASSOC_TYPE_MISSING` | `E_` | `crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
-| `E_TRAIT_ASSOC_TYPE_UNKNOWN` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/trait_type_names.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
+| `E_TRAIT_ASSOC_TYPE_UNKNOWN` | `E_` | `crates/calcit-core/src/builtins/meta/traits.rs`<br>`crates/calcit-core/src/builtins/structs.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs`<br>`crates/calcit-core/src/runner/preprocess/trait_type_names.rs`<br>`crates/calcit-core/src/runner/preprocess/type_inference/traits.rs` |
 | `E_TRAIT_METADATA_INVALID` | `E_` | `crates/calcit-core/src/runner/preprocess/audit_tracing.rs`<br>`crates/calcit-core/src/runner/preprocess/migration_checks.rs` |
 | `E_TRAIT_METHOD_SIGNATURE` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
-| `E_TRAIT_NOT_OBJECT_SAFE` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs` |
-| `E_TRAIT_REQUIRES` | `E_` | `crates/calcit-core/src/builtins/meta.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
+| `E_TRAIT_NOT_OBJECT_SAFE` | `E_` | `crates/calcit-core/src/builtins/meta/methods.rs`<br>`crates/calcit-core/src/runner/preprocess/object_safety.rs` |
+| `E_TRAIT_REQUIRES` | `E_` | `crates/calcit-core/src/builtins/meta/traits.rs`<br>`crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
 | `E_TRAIT_SELF_RECEIVER` | `E_` | `crates/calcit-core/src/runner/preprocess/trait_type_names.rs` |
 | `E_TUPLE_INDEX` | `E_` | `crates/calcit-core/src/runner/preprocess/optional_access.rs`<br>`crates/calcit-core/src/runner/preprocess/type_checking/call_checks.rs` |
 | `E_TYPE` | `E_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
@@ -142,7 +142,7 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
-| `E_ANY_DOWNCAST_RECEIVER` | `E_` | `crates/calcit-core/src/builtins/syntax.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs`<br>`crates/calcit-core/src/typed_ir_eval.rs` |
+| `E_ANY_DOWNCAST_RECEIVER` | `E_` | `crates/calcit-core/src/builtins/syntax.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms.rs`<br>`crates/calcit-core/src/typed_ir_eval/evaluator.rs` |
 | `E_ANY_OPEN_TYPE` | `E_` | `crates/calcit-core/src/calcit/type_id.rs` |
 | `E_BROAD_TYPE` | `E_` | `crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `E_DECODE_BOUNDARY_SHAPE` | `E_` | `crates/calcit-core/src/runner/preprocess/defn_lowering.rs` |
@@ -262,7 +262,7 @@ WASM/WASI/Component ABI、FFI Interface IR、Native Typed IR 与目标后端限�
 | `E_FFI_IR_UNSUPPORTED_TYPE` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
 | `E_JS_FFI_TARGET_MISMATCH` | `E_` | `crates/calcit-cli/src/public_api_check.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
 | `E_MODULE_TARGET_INCOMPATIBLE` | `E_` | `crates/calcit-core/src/snapshot.rs` |
-| `E_NATIVE_TYPED_IR` | `E_` | `crates/calcit-core/src/typed_ir_eval.rs` |
+| `E_NATIVE_TYPED_IR` | `E_` | `crates/calcit-core/src/typed_ir_eval/mod.rs` |
 | `E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/type_safety.rs` |
 | `E_WASI_COMMAND` | `E_` | `crates/calcit-wasm/src/perceus_component/expr_hooks.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs`<br>`crates/calcit-wasm/src/perceus_validation.rs`<br>`crates/calcit-wasm/src/wasm_cli.rs` |
 | `E_WASI_HTTP` | `E_` | `crates/calcit-wasm/src/http_outgoing.rs`<br>`crates/calcit-wasm/src/perceus_component/expr_hooks.rs`<br>`crates/calcit-wasm/src/perceus_component/mod.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs`<br>`crates/calcit-wasm/src/perceus_component/validation.rs` |
