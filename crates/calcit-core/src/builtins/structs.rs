@@ -56,26 +56,40 @@ pub(crate) fn parse_impl_associated_type_form(form: &Calcit, generics: &[Arc<str
   }
 }
 
-/// Substitute `Self::Assoc` projections inside `annotation` using concrete or generic
-/// associated type bindings from a `defimpl` block.
+/// Substitute `Self::Assoc` / `Self::Assoc<Args...>` projections inside `annotation`
+/// using concrete or generic associated type bindings from a `defimpl` block.
 pub(crate) fn substitute_self_assoc_types(
   annotation: &Arc<CalcitTypeAnnotation>,
-  bindings: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+  bindings: &[crate::calcit::CalcitAssociatedTypeBinding],
 ) -> Arc<CalcitTypeAnnotation> {
   if bindings.is_empty() {
     return annotation.clone();
   }
   match annotation.as_ref() {
-    CalcitTypeAnnotation::AssocType(base, assoc) if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(v) if crate::calcit::type_annotation::source_type_variable(v) == "Self") => {
-      if let Some((_, bound)) = bindings.iter().find(|(tag, _)| tag.ref_str() == assoc.ref_str()) {
-        bound.clone()
-      } else {
-        annotation.clone()
+    CalcitTypeAnnotation::AssocType(base, assoc, args) if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(v) if crate::calcit::type_annotation::source_type_variable(v) == "Self") =>
+    {
+      let next_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect();
+      if let Some(binding) = bindings.iter().find(|b| b.name.ref_str() == assoc.ref_str())
+        && binding.params.len() == next_args.len()
+      {
+        if binding.params.is_empty() {
+          return binding.ty.clone();
+        }
+        let mut subst = crate::calcit::type_annotation::TypeBindings::new();
+        for (param, arg) in binding.params.iter().zip(next_args.iter()) {
+          subst.insert(param.clone(), arg.clone());
+          let stripped = crate::calcit::type_annotation::source_type_variable(param.trim_start_matches('\''));
+          subst.insert(Arc::from(stripped), arg.clone());
+          subst.insert(Arc::from(format!("'{stripped}")), arg.clone());
+        }
+        return binding.ty.substitute_type_vars(&subst);
       }
+      Arc::new(CalcitTypeAnnotation::AssocType(base.clone(), assoc.clone(), Arc::new(next_args)))
     }
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
       let next_base = substitute_self_assoc_types(base, bindings);
-      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
+      let next_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| substitute_self_assoc_types(a, bindings)).collect();
+      CalcitTypeAnnotation::project_associated_type_with_args(next_base, assoc.clone(), Arc::new(next_args))
     }
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_self_assoc_types(inner, bindings))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(substitute_self_assoc_types(inner, bindings))),
@@ -118,13 +132,13 @@ pub(crate) fn substitute_self_assoc_types(
 
 pub(crate) fn validate_trait_impl_associated_types(
   trait_def: &crate::calcit::CalcitTrait,
-  associated_types: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+  associated_types: &[crate::calcit::CalcitAssociatedTypeBinding],
 ) -> Result<(), CalcitErr> {
   let missing: Vec<&str> = trait_def
     .associated_types
     .iter()
-    .filter(|req| !associated_types.iter().any(|(name, _)| name.ref_str() == req.ref_str()))
-    .map(EdnTag::ref_str)
+    .filter(|req| !associated_types.iter().any(|b| b.name.ref_str() == req.name.ref_str()))
+    .map(|req| req.name.ref_str())
     .collect();
   if !missing.is_empty() {
     let mut error = CalcitErr::use_str(
@@ -140,8 +154,8 @@ pub(crate) fn validate_trait_impl_associated_types(
   }
   let unexpected: Vec<&str> = associated_types
     .iter()
-    .filter(|(name, _)| !trait_def.has_associated_type(name.ref_str()))
-    .map(|(name, _)| name.ref_str())
+    .filter(|b| !trait_def.has_associated_type(b.name.ref_str()))
+    .map(|b| b.name.ref_str())
     .collect();
   if !unexpected.is_empty() {
     let mut error = CalcitErr::use_str(
@@ -155,13 +169,31 @@ pub(crate) fn validate_trait_impl_associated_types(
     error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
     return Err(error);
   }
+  for binding in associated_types {
+    if let Some(decl) = trait_def.associated_type_decl(binding.name.ref_str())
+      && binding.arity() != decl.arity()
+    {
+      let mut error = CalcitErr::use_str(
+        CalcitErrKind::Type,
+        format!(
+          "&impl::new associated type `{}` for trait {} expects {} type parameter(s), got {}",
+          binding.name.ref_str(),
+          trait_def.name,
+          decl.arity(),
+          binding.arity()
+        ),
+      );
+      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+      return Err(error);
+    }
+  }
   Ok(())
 }
 
 fn validate_trait_impl_entries(
   trait_def: &crate::calcit::CalcitTrait,
   entries: &[(EdnTag, Calcit)],
-  associated_types: &[(EdnTag, Arc<CalcitTypeAnnotation>)],
+  associated_types: &[crate::calcit::CalcitAssociatedTypeBinding],
 ) -> Result<(), CalcitErr> {
   validate_trait_impl_associated_types(trait_def, associated_types)?;
   let missing = trait_def
@@ -338,7 +370,7 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   };
 
   let mut entries: Vec<(EdnTag, Calcit)> = Vec::with_capacity(xs.len().saturating_sub(1));
-  let mut associated_types: Vec<(EdnTag, Arc<CalcitTypeAnnotation>)> = Vec::new();
+  let mut associated_types: Vec<crate::calcit::CalcitAssociatedTypeBinding> = Vec::new();
   let items: Vec<Calcit> = if let [_, Calcit::Impl(source)] = xs {
     associated_types.extend(source.associated_types.iter().cloned());
     source
@@ -405,24 +437,55 @@ pub fn new_impl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
             format!("&impl::new :&associated-types expects (name type) pairs, got: {binding}"),
           );
         }
-        let assoc_name = match pair.first().unwrap() {
-          Calcit::Tag(tag) => tag.to_owned(),
-          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+        let (assoc_name, assoc_params) = match pair.first().unwrap() {
+          Calcit::Tag(tag) => (tag.to_owned(), vec![]),
+          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => (EdnTag::new(sym.trim_start_matches('\'')), vec![]),
+          Calcit::List(header) if header.len() >= 2 => {
+            let head_name = match header.first().unwrap() {
+              Calcit::Tag(tag) => tag.to_owned(),
+              Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+              other => {
+                return CalcitErr::err_str(
+                  CalcitErrKind::Type,
+                  format!("&impl::new GAT associated type name expects tag/symbol, got: {other}"),
+                );
+              }
+            };
+            let mut params = Vec::with_capacity(header.len() - 1);
+            for p in header.iter().skip(1) {
+              let param_name = match p {
+                Calcit::Tag(tag) => tag.ref_str().to_owned(),
+                Calcit::Symbol { sym, .. } | Calcit::Str(sym) => sym.trim_start_matches('\'').to_owned(),
+                other => {
+                  return CalcitErr::err_str(
+                    CalcitErrKind::Type,
+                    format!("&impl::new GAT associated type parameter expects tag/symbol, got: {other}"),
+                  );
+                }
+              };
+              params.push(Arc::from(param_name));
+            }
+            (head_name, params)
+          }
           other => {
             return CalcitErr::err_str(
               CalcitErrKind::Type,
-              format!("&impl::new associated type name expects tag/symbol, got: {other}"),
+              format!("&impl::new associated type name expects tag/symbol or (Name Param...), got: {other}"),
             );
           }
         };
-        if associated_types.iter().any(|(existing, _)| existing == &assoc_name) {
+        if associated_types.iter().any(|existing| existing.name == assoc_name) {
           return CalcitErr::err_str(
             CalcitErrKind::Type,
             format!("&impl::new duplicated associated type: {}", assoc_name.ref_str()),
           );
         }
         let assoc_ty = parse_impl_associated_type_form(pair.get(1).unwrap(), &[]);
-        associated_types.push((assoc_name, assoc_ty));
+        associated_types.push(crate::calcit::CalcitAssociatedTypeBinding::generic(
+          assoc_name,
+          assoc_params,
+          assoc_ty,
+        ));
       }
       continue;
     }

@@ -575,7 +575,7 @@ impl CalcitTypeAnnotation {
     if matches!(expected, Self::Never) {
       return false;
     }
-    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+    if matches!(self, Self::AssocType(_, _, _)) || matches!(expected, Self::AssocType(_, _, _)) {
       let actual_proj = self.substitute_type_vars(bindings);
       let expected_proj = expected.substitute_type_vars(bindings);
       if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
@@ -656,7 +656,7 @@ impl CalcitTypeAnnotation {
   }
 
   pub(super) fn compatible_one_with_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> bool {
-    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+    if matches!(self, Self::AssocType(_, _, _)) || matches!(expected, Self::AssocType(_, _, _)) {
       let actual_proj = self.substitute_type_vars(bindings);
       let expected_proj = expected.substitute_type_vars(bindings);
       if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
@@ -1049,15 +1049,21 @@ impl CalcitTypeAnnotation {
         }
         true
       }
-      (Self::AssocType(actual_base, actual_assoc), Self::AssocType(expected_base, expected_assoc)) => {
+      (Self::AssocType(actual_base, actual_assoc, actual_args), Self::AssocType(expected_base, expected_assoc, expected_args)) => {
         let actual_proj = self.substitute_type_vars(bindings);
         let expected_proj = expected.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
           return actual_proj.compatible_with_bindings(expected_proj.as_ref(), bindings);
         }
-        actual_assoc == expected_assoc && actual_base.compatible_with_bindings(expected_base.as_ref(), bindings)
+        actual_assoc == expected_assoc
+          && actual_args.len() == expected_args.len()
+          && actual_base.compatible_with_bindings(expected_base.as_ref(), bindings)
+          && actual_args
+            .iter()
+            .zip(expected_args.iter())
+            .all(|(a, e)| a.compatible_with_bindings(e.as_ref(), bindings))
       }
-      (Self::AssocType(_, _), other) => {
+      (Self::AssocType(_, _, _), other) => {
         let actual_proj = self.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self {
           actual_proj.compatible_with_bindings(other, bindings)
@@ -1065,7 +1071,7 @@ impl CalcitTypeAnnotation {
           false
         }
       }
-      (other, Self::AssocType(_, _)) => {
+      (other, Self::AssocType(_, _, _)) => {
         let expected_proj = expected.substitute_type_vars(bindings);
         if expected_proj.as_ref() != expected {
           other.compatible_with_bindings(expected_proj.as_ref(), bindings)
@@ -1179,7 +1185,7 @@ impl CalcitTypeAnnotation {
       }
       return Proven;
     }
-    if matches!(self, Self::AssocType(_, _)) || matches!(expected, Self::AssocType(_, _)) {
+    if matches!(self, Self::AssocType(_, _, _)) || matches!(expected, Self::AssocType(_, _, _)) {
       let actual_proj = self.substitute_type_vars(bindings);
       let expected_proj = expected.substitute_type_vars(bindings);
       if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
@@ -1501,19 +1507,28 @@ impl CalcitTypeAnnotation {
         .unwrap_or(NeedsBoundary(Boundary::RecursiveTypeSlot)),
         None => NeedsBoundary(Boundary::UnresolvedTypeSlot),
       },
-      (Self::AssocType(actual_base, actual_assoc), Self::AssocType(expected_base, expected_assoc)) => {
+      (Self::AssocType(actual_base, actual_assoc, actual_args), Self::AssocType(expected_base, expected_assoc, expected_args)) => {
         let actual_proj = self.substitute_type_vars(bindings);
         let expected_proj = expected.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
           return actual_proj.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars);
         }
-        if actual_assoc == expected_assoc {
-          actual_base.prove_with_staged_bindings_in_fresh(expected_base.as_ref(), bindings, bind_never_vars)
+        if actual_assoc == expected_assoc && actual_args.len() == expected_args.len() {
+          let mut result = actual_base.prove_with_staged_bindings_in_fresh(expected_base.as_ref(), bindings, bind_never_vars);
+          for (a, e) in actual_args.iter().zip(expected_args.iter()) {
+            let next = a.prove_with_staged_bindings_in_fresh(e.as_ref(), bindings, bind_never_vars);
+            result = match (result, next) {
+              (Mismatch, _) | (_, Mismatch) => return Mismatch,
+              (NeedsBoundary(b), _) | (_, NeedsBoundary(b)) => NeedsBoundary(b),
+              (Proven, Proven) => Proven,
+            };
+          }
+          result
         } else {
           Mismatch
         }
       }
-      (Self::AssocType(_, _), other) => {
+      (Self::AssocType(_, _, _), other) => {
         let actual_proj = self.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self {
           actual_proj.prove_with_staged_bindings_in_fresh(other, bindings, bind_never_vars)
@@ -1521,7 +1536,7 @@ impl CalcitTypeAnnotation {
           Mismatch
         }
       }
-      (other, Self::AssocType(_, _)) => {
+      (other, Self::AssocType(_, _, _)) => {
         let expected_proj = expected.substitute_type_vars(bindings);
         if expected_proj.as_ref() != expected {
           other.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars)

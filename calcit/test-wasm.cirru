@@ -455,9 +455,10 @@
                 buf $ &buf-list:new
               &buf-list:concat buf $ [] 1 2 3
               &list:count $ map (&buf-list:to-list buf)
-                fn (x) (&* x 2)
+                fn (x)
+                  if (number? x) (&* x 2) 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-buf-list-push $ %{} 'CodeEntry (:doc "||buf-list push 3 items, count=3")
           :code $ quote $ defwasm-export test-buf-list-push ()
             let

@@ -126,7 +126,7 @@ pub(super) fn reject_unknown_assoc_type_projections(
     if bad.is_some() {
       return false;
     }
-    if let CalcitTypeAnnotation::AssocType(base, assoc) = node
+    if let CalcitTypeAnnotation::AssocType(base, assoc, _) = node
       && let CalcitTypeAnnotation::TypeVar(var) = base.as_ref()
     {
       let clean_var = crate::calcit::type_annotation::source_type_variable(var);

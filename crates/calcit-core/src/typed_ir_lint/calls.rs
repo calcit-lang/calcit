@@ -1042,7 +1042,7 @@ pub(super) fn verify_call_spread_direct_call(
           let expected_ty = if bindings.is_empty() {
             tmpl.clone()
           } else {
-            tmpl.substitute_type_vars(&bindings)
+            tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
           };
           if !ctx.env.is_subtype(actual_arg, &expected_ty, ctx.ns) {
             push_err(
@@ -1063,7 +1063,7 @@ pub(super) fn verify_call_spread_direct_call(
           let expected_ty = if bindings.is_empty() {
             rem_tmpl.clone()
           } else {
-            rem_tmpl.substitute_type_vars(&bindings)
+            rem_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
           };
           if !ctx.env.is_subtype(spread_elem, &expected_ty, ctx.ns) {
             push_err(
@@ -1082,7 +1082,7 @@ pub(super) fn verify_call_spread_direct_call(
           let expected_rest = if bindings.is_empty() {
             rest_tmpl.clone()
           } else {
-            rest_tmpl.substitute_type_vars(&bindings)
+            rest_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
           };
           if !ctx.env.is_subtype(spread_elem, &expected_rest, ctx.ns) {
             push_err(
@@ -1102,7 +1102,9 @@ pub(super) fn verify_call_spread_direct_call(
       Some(if bindings.is_empty() {
         fn_sig.return_type.clone()
       } else {
-        fn_sig.return_type.substitute_type_vars(&bindings)
+        fn_sig
+          .return_type
+          .substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
       })
     }
     _ => {

@@ -1118,7 +1118,7 @@ where
       } else if expected_type.contains_type_var() || actual_type.contains_type_var() {
         let mut candidate = bindings.clone();
         let expected_for_compat = if !ctx.where_bounds.is_empty()
-          && expected_type.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _)))
+          && expected_type.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _, _)))
         {
           expected_type.substitute_type_vars_with_where_bounds(&candidate, ctx.where_bounds)
         } else {
@@ -3641,13 +3641,10 @@ mod tests {
         make_local("items", Arc::new(receiver)),
         make_local("mapper", Arc::new(CalcitTypeAnnotation::DynFn)),
       ]);
-      let specialized = specialize_core_expected_types(&fn_info, &args, &ScopeTypes::new(), &fn_info.arg_types)
-        .expect("list and set mappers should specialize");
-      let CalcitTypeAnnotation::Fn(mapper) = specialized[1].as_ref() else {
-        panic!("collection mapper should be a function");
-      };
-      assert!(matches!(mapper.arg_types.as_slice(), [arg] if arg == &number));
-      assert!(matches!(mapper.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "MapOutput"));
+      assert!(
+        specialize_core_expected_types(&fn_info, &args, &ScopeTypes::new(), &fn_info.arg_types).is_none(),
+        "list and set map now resolve through Mappable GAT instead of hardcoded checked_call_contract"
+      );
     }
 
     let map_args = CalcitList::from(&[

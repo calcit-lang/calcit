@@ -652,8 +652,8 @@ pub(super) fn find_unproven_generic_argument(
         || matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic))
         || !generics.is_empty() && matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::UnknownCallable))))
     .then(|| {
-      let display_expected = if expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _))) {
-        call_proof.result(expected).unwrap_or_else(|| expected.clone())
+      let display_expected = if expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _, _))) {
+        call_proof.display_expected(expected)
       } else {
         expected.clone()
       };

@@ -2995,7 +2995,7 @@ pub(super) fn preprocess_known_function_call(
           candidate.resolve_to_fn().is_some_and(|signature| {
             signature.arg_types.iter().chain(signature.rest_type.iter()).any(|input| {
               input.any_component(|node| {
-                matches!(node, CalcitTypeAnnotation::AssocType(base, _)
+                matches!(node, CalcitTypeAnnotation::AssocType(base, _, _)
                 if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(name)
                   if info.generics.iter().any(|g| {
                     crate::calcit::type_annotation::source_type_variable(g)

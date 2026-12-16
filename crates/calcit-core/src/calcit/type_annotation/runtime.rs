@@ -175,9 +175,9 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
         true // unbound slot: permissive like Dynamic
       }
     }
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
-      let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
-      if matches!(projected.as_ref(), CalcitTypeAnnotation::AssocType(_, _)) {
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
+      if matches!(projected.as_ref(), CalcitTypeAnnotation::AssocType(_, _, _)) {
         true
       } else {
         value_matches_type_annotation(value, &projected)

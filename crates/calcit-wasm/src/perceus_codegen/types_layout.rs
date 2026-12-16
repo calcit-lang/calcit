@@ -149,8 +149,8 @@ pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<Calci
       Arc::new(Vec::new()),
     )));
   }
-  if let CalcitTypeAnnotation::AssocType(base, assoc) = ty {
-    let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+  if let CalcitTypeAnnotation::AssocType(base, assoc, args) = ty {
+    let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
     if projected.as_ref() != ty {
       return Some(unwrap_schema_alias(projected.as_ref()).unwrap_or(projected));
     }
@@ -626,7 +626,7 @@ pub(super) fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<Cal
       CalcitTypeAnnotation::Never
       | CalcitTypeAnnotation::Dynamic
       | CalcitTypeAnnotation::TypeVar(_)
-      | CalcitTypeAnnotation::AssocType(_, _),
+      | CalcitTypeAnnotation::AssocType(_, _, _),
       _,
     ) => rhs.clone(),
     (
@@ -634,7 +634,7 @@ pub(super) fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<Cal
       CalcitTypeAnnotation::Never
       | CalcitTypeAnnotation::Dynamic
       | CalcitTypeAnnotation::TypeVar(_)
-      | CalcitTypeAnnotation::AssocType(_, _),
+      | CalcitTypeAnnotation::AssocType(_, _, _),
     ) => lhs.clone(),
     (CalcitTypeAnnotation::List(_), CalcitTypeAnnotation::Tuple(_)) => rhs.clone(),
     (CalcitTypeAnnotation::Tuple(_), CalcitTypeAnnotation::List(_)) => lhs.clone(),

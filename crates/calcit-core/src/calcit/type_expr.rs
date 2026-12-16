@@ -142,7 +142,7 @@ pub(crate) fn is_bare_compact_payload(payload: &Cirru) -> bool {
     return false;
   };
   let name = head.rsplit_once('/').map_or_else(|| head.as_ref(), |(_, def)| def);
-  is_compact_payload(payload) && is_uppercase_name(name)
+  is_compact_payload(payload) && (is_uppercase_name(name) || is_assoc_type_name(head))
 }
 
 /// Shared by the quoted and bare spellings: expand a compact payload list into
@@ -184,7 +184,7 @@ pub(crate) fn unquoted_compact_form(form: &Calcit) -> Option<String> {
     return None;
   };
   let name = sym.rsplit_once('/').map_or_else(|| sym.as_ref(), |(_, def)| def);
-  if !is_uppercase_name(name) {
+  if !is_uppercase_name(name) && !is_assoc_type_name(sym) {
     return None;
   }
   let cirru = crate::data::cirru::calcit_to_cirru(form).ok()?;

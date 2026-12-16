@@ -67,6 +67,32 @@ fn hash_default_impl<H: Hasher>(default_impl: &Option<Arc<CalcitFn>>, state: &mu
   }
 }
 
+/// Associated type declaration on a trait, supporting optional GAT parameters
+/// (e.g. `Item` with `params = []`, or `(Mapped B)` with `params = ["B"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CalcitAssociatedTypeDecl {
+  pub name: EdnTag,
+  pub params: Vec<Arc<str>>,
+}
+
+impl CalcitAssociatedTypeDecl {
+  pub fn simple(name: EdnTag) -> Self {
+    Self { name, params: vec![] }
+  }
+
+  pub fn generic(name: EdnTag, params: Vec<Arc<str>>) -> Self {
+    Self { name, params }
+  }
+
+  pub fn arity(&self) -> usize {
+    self.params.len()
+  }
+
+  pub fn ref_str(&self) -> &str {
+    self.name.ref_str()
+  }
+}
+
 /// A Trait definition in Calcit
 /// Traits define a set of method signatures that types can implement
 /// Similar to Rust traits or Haskell type classes
@@ -89,8 +115,8 @@ pub struct CalcitTrait {
   pub method_types: Arc<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Source shape for each member, parallel to `methods` and `method_types`.
   pub member_kinds: Arc<Vec<CalcitTraitMemberKind>>,
-  /// Associated type names declared by this trait (e.g. `Item`, `Key`, `Value`).
-  pub associated_types: Arc<Vec<EdnTag>>,
+  /// Associated type names declared by this trait (e.g. `Item`, `(Mapped B)`).
+  pub associated_types: Arc<Vec<CalcitAssociatedTypeDecl>>,
   /// Required traits (trait inheritance/composition)
   pub requires: Arc<Vec<Arc<CalcitTrait>>>,
 }
@@ -176,15 +202,26 @@ impl CalcitTrait {
   }
 
   /// Attach associated type declarations after checking for duplicates.
-  pub fn with_associated_types(mut self, associated_types: Vec<EdnTag>) -> Result<Self, String> {
+  pub fn with_associated_types(mut self, associated_types: Vec<CalcitAssociatedTypeDecl>) -> Result<Self, String> {
     let mut seen = std::collections::HashSet::with_capacity(associated_types.len());
-    for name in &associated_types {
-      if !seen.insert(name.ref_str()) {
+    for decl in &associated_types {
+      if !seen.insert(decl.name.ref_str()) {
         return Err(format!(
           "trait {} declares duplicate associated type `{}`",
           self.origin_label(),
-          name.ref_str()
+          decl.name.ref_str()
         ));
+      }
+      let mut seen_params = std::collections::HashSet::with_capacity(decl.params.len());
+      for param in &decl.params {
+        if !seen_params.insert(param.as_ref()) {
+          return Err(format!(
+            "trait {} associated type `{}` declares duplicate type parameter `{}`",
+            self.origin_label(),
+            decl.name.ref_str(),
+            param
+          ));
+        }
       }
     }
     self.associated_types = Arc::new(associated_types);
@@ -220,13 +257,14 @@ impl CalcitTrait {
         owners.push((member, label.clone()));
       }
       for assoc in trait_def.associated_types.iter() {
-        if let Some((_, owner)) = assoc_owners.iter().find(|(name, owner)| *name == assoc && *owner != label) {
+        if let Some((_, owner)) = assoc_owners.iter().find(|(name, owner)| *name == &assoc.name && *owner != label) {
           return Err(format!(
-            "associated type `{assoc}` is declared by both {owner} and {}; keep it on one trait",
+            "associated type `{}` is declared by both {owner} and {}; keep it on one trait",
+            assoc.name,
             trait_def.origin_label()
           ));
         }
-        assoc_owners.push((assoc, label.clone()));
+        assoc_owners.push((&assoc.name, label.clone()));
       }
     }
     Ok(())
@@ -411,19 +449,31 @@ impl CalcitTrait {
       .position(|(m, kind)| *kind == CalcitTraitMemberKind::Field && m.ref_str() == name)
   }
 
+  /// Look up an associated type declaration directly on this trait.
+  pub fn associated_type_decl(&self, name: &str) -> Option<&CalcitAssociatedTypeDecl> {
+    self.associated_types.iter().find(|item| item.name.ref_str() == name)
+  }
+
+  /// Look up an associated type declaration on this trait or any transitive `requires` parent.
+  pub fn reachable_associated_type_decl(&self, name: &str) -> Option<CalcitAssociatedTypeDecl> {
+    if let Some(decl) = self.associated_type_decl(name) {
+      return Some(decl.clone());
+    }
+    self
+      .normalized_reachable_traits()
+      .ok()?
+      .into_iter()
+      .find_map(|t| t.associated_type_decl(name).cloned())
+  }
+
   /// Check if this trait directly declares an associated type with the given name.
   pub fn has_associated_type(&self, name: &str) -> bool {
-    self.associated_types.iter().any(|item| item.ref_str() == name)
+    self.associated_type_decl(name).is_some()
   }
 
   /// Check if this trait or any transitive `requires` parent declares an associated type.
   pub fn has_reachable_associated_type(&self, name: &str) -> bool {
-    if self.has_associated_type(name) {
-      return true;
-    }
-    self
-      .normalized_reachable_traits()
-      .is_ok_and(|traits| traits.iter().any(|t| t.has_associated_type(name)))
+    self.reachable_associated_type_decl(name).is_some()
   }
 
   /// Get the default implementation for a method

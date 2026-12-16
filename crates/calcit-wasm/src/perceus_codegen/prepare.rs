@@ -1722,7 +1722,9 @@ pub(super) fn ty_has_poly_or_any_enum(ty: &CalcitTypeAnnotation) -> bool {
   }
   match ty {
     CalcitTypeAnnotation::TypeVar(_) => true,
-    CalcitTypeAnnotation::AssocType(base, _) => ty_has_poly_or_any_enum(base.as_ref()),
+    CalcitTypeAnnotation::AssocType(base, _, args) => {
+      ty_has_poly_or_any_enum(base.as_ref()) || args.iter().any(|a| ty_has_poly_or_any_enum(a.as_ref()))
+    }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
@@ -1838,9 +1840,10 @@ pub(super) fn sub_mono_ty(
       let clean = clean_type_var_name(name);
       bindings.get(clean).cloned().unwrap_or_else(|| ty.clone())
     }
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
       let next_base = sub_mono_ty(base, bindings);
-      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
+      let next_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| sub_mono_ty(a, bindings)).collect();
+      CalcitTypeAnnotation::project_associated_type_with_args(next_base, assoc.clone(), Arc::new(next_args))
     }
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(sub_mono_ty(inner, bindings))),
@@ -2353,8 +2356,11 @@ pub(super) fn lambda_captures_unshadowed(
   true
 }
 
+type PolyImplMethodMap = HashMap<(String, String), (Arc<str>, Arc<str>)>;
+
 pub(super) struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
+  poly_impl_methods: &'a PolyImplMethodMap,
   specialized: BTreeMap<(Arc<str>, Arc<str>), TypedDef>,
   worklist: Vec<(Arc<str>, Arc<str>)>,
   active_stack: Vec<(Arc<str>, Arc<str>, usize)>,
@@ -2364,7 +2370,42 @@ pub(super) struct MonoState<'a> {
   overflow_error: Option<PerceusCodegenError>,
 }
 
+fn nominal_base_keys_for_ty(ty: &CalcitTypeAnnotation) -> Vec<String> {
+  let mut keys = Vec::new();
+  match ty {
+    CalcitTypeAnnotation::Struct(s, _) => {
+      if let Some(def_ref) = &s.definition_ref {
+        keys.push(def_ref.to_string());
+      }
+      keys.push(s.name.ref_str().to_owned());
+    }
+    CalcitTypeAnnotation::Enum(e, _) => {
+      if let Some(def_ref) = e.definition_ref() {
+        keys.push(def_ref.to_string());
+      }
+      keys.push(e.name().ref_str().to_owned());
+    }
+    CalcitTypeAnnotation::TypeRef(name, _) => {
+      let clean = name.trim_start_matches('\'');
+      keys.push(clean.to_owned());
+      if let Some((_, short)) = clean.rsplit_once('/') {
+        keys.push(short.to_owned());
+      }
+    }
+    _ => {}
+  }
+  keys
+}
+
 impl<'a> MonoState<'a> {
+  fn lookup_poly_impl_method(&self, recv_ty: &CalcitTypeAnnotation, clean_method: &str) -> Option<(Arc<str>, Arc<str>)> {
+    for key in nominal_base_keys_for_ty(recv_ty) {
+      if let Some(found) = self.poly_impl_methods.get(&(key, clean_method.to_owned())) {
+        return Some(found.clone());
+      }
+    }
+    None
+  }
   fn instantiate_call(
     &mut self,
     callee_ns: &Arc<str>,
@@ -2979,10 +3020,29 @@ impl<'a> MonoState<'a> {
           self.rewrite_expr(callee, bindings, local_env, self_owner);
         }
       }
-      TypedExprKind::CallMethod { receiver, args, .. } => {
+      TypedExprKind::CallMethod { receiver, method, args } => {
         self.rewrite_expr(receiver, bindings, local_env, self_owner);
         for a in args.iter_mut() {
           self.rewrite_expr(a, bindings, local_env, self_owner);
+        }
+        let clean = method.trim_start_matches('.').trim_start_matches(':');
+        if let Some((impl_ns, tmpl_def)) = self.lookup_poly_impl_method(&receiver.ty, clean) {
+          let mut all_arg_tys = Vec::with_capacity(args.len() + 1);
+          all_arg_tys.push(receiver.ty.clone());
+          for a in args.iter() {
+            all_arg_tys.push(a.ty.clone());
+          }
+          if let Some((spec_def, spec_ret)) = self.instantiate_call(&impl_ns, &tmpl_def, self_owner, &all_arg_tys) {
+            let mut call_args = Vec::with_capacity(args.len() + 1);
+            call_args.push((**receiver).clone());
+            call_args.extend(args.iter().cloned());
+            expr.kind = TypedExprKind::CallDirect {
+              callee_ns: impl_ns,
+              callee_def: spec_def,
+              args: call_args,
+            };
+            expr.ty = merge_type_evidence(&expr.ty, &spec_ret);
+          }
         }
       }
       TypedExprKind::TraitCall {
@@ -3093,7 +3153,16 @@ impl<'a> MonoState<'a> {
           }
         }
         let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| a.ty.clone()).collect();
-        if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
+        if callee_ns.as_ref() == "calcit.core"
+          && callee_def.as_ref() == "map"
+          && args.len() == 2
+          && let Some((impl_ns, tmpl_def)) = self.lookup_poly_impl_method(&args[0].ty, "map")
+          && let Some((spec_def, spec_ret)) = self.instantiate_call(&impl_ns, &tmpl_def, self_owner, &arg_tys)
+        {
+          *callee_ns = impl_ns;
+          *callee_def = spec_def;
+          expr.ty = merge_type_evidence(&expr.ty, &spec_ret);
+        } else if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
           if let Some(spec_entry) = self.specialized.get(&(callee_ns.clone(), spec_def.clone())).cloned()
             && let TypedDefKind::Function(spec_fn) = &spec_entry.kind
           {
@@ -4021,20 +4090,53 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   canonicalize_variadic_fn_types_in_program(&mut out);
   eta_expand_core_fn_global_refs_in_program(&mut out);
 
-  // Phase 2: Call-site monomorphization of `:generics` / `TypeVar` / `AnyEnum` helper functions.
+  // Phase 2: Call-site monomorphization of `:generics` / `TypeVar` / `AnyEnum` helper functions
+  // and polymorphic `defimpl` methods (such as GAT `Mappable` on generic structs).
   let mut templates: HashMap<(Arc<str>, Arc<str>), TypedDef> = HashMap::new();
+  let mut poly_impl_methods: PolyImplMethodMap = HashMap::new();
   for (ns, module) in &out.modules {
     for (def_name, def) in &module.defs {
-      if let TypedDefKind::Function(tf) = &def.kind
-        && is_polymorphic_template_def(def, tf)
-      {
-        templates.insert((ns.clone(), def_name.clone()), def.clone());
+      match &def.kind {
+        TypedDefKind::Function(tf) if is_polymorphic_template_def(def, tf) => {
+          templates.insert((ns.clone(), def_name.clone()), def.clone());
+        }
+        TypedDefKind::ImplDef(impl_def) => {
+          for (m_tag, m_expr) in &impl_def.methods {
+            if let TypedExprKind::Lambda(lfn) = &m_expr.kind {
+              let synth_name: Arc<str> = Arc::from(format!("&impl_method:{def_name}:{}", m_tag.ref_str()));
+              let synth_def = TypedDef {
+                ns: ns.clone(),
+                name: synth_name.clone(),
+                schema: m_expr.ty.clone(),
+                effects: def.effects,
+                kind: TypedDefKind::Function((*lfn).clone()),
+              };
+              if is_polymorphic_template_def(&synth_def, lfn)
+                && let Some(first_param) = lfn.params.first()
+              {
+                let clean_method = m_tag.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+                let keys = nominal_base_keys_for_ty(first_param.ty.as_ref());
+                if !keys.is_empty() {
+                  for key in keys {
+                    poly_impl_methods.insert((key.clone(), clean_method.clone()), (ns.clone(), synth_name.clone()));
+                    if !key.contains('/') {
+                      poly_impl_methods.insert((format!("{ns}/{key}"), clean_method.clone()), (ns.clone(), synth_name.clone()));
+                    }
+                  }
+                  templates.insert((ns.clone(), synth_name), synth_def);
+                }
+              }
+            }
+          }
+        }
+        _ => {}
       }
     }
   }
   let empty_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   let mut mono = MonoState {
     templates: &templates,
+    poly_impl_methods: &poly_impl_methods,
     specialized: BTreeMap::new(),
     worklist: Vec::new(),
     active_stack: Vec::new(),

@@ -1172,7 +1172,7 @@ fn resolve_generic_return_type_parts_with_where_bounds<'a>(
           other.any_component(|node| {
             matches!(
               node,
-              CalcitTypeAnnotation::AssocType(base, _)
+              CalcitTypeAnnotation::AssocType(base, _, _)
                 if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(b) if b == var)
             )
           })
@@ -2544,7 +2544,19 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
             && info.def_ns.as_ref() == calcit::CORE_NS
             && matches!(
               info.name.as_ref(),
-              "get" | "nth" | "first" | "last" | "filter" | "includes?" | "any?" | "every?" | "each" | "assoc" | "update" | "dissoc"
+              "get"
+                | "nth"
+                | "first"
+                | "last"
+                | "filter"
+                | "map"
+                | "includes?"
+                | "any?"
+                | "every?"
+                | "each"
+                | "assoc"
+                | "update"
+                | "dissoc"
             )
             && let Some(inferred) = infer_return_type_from_compiled_callable(&info.def_ns, &info.name, xs, scope_types)
           {
@@ -3699,7 +3711,7 @@ pub(crate) fn check_impl_attachment_coherence(args: &CalcitList, scope_types: &S
   None
 }
 
-fn extract_impl_associated_types(form: &Calcit) -> Option<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>> {
+fn extract_impl_associated_types(form: &Calcit) -> Option<Vec<crate::calcit::CalcitAssociatedTypeBinding>> {
   let Calcit::List(bindings_list) = form else {
     return None;
   };
@@ -3711,10 +3723,26 @@ fn extract_impl_associated_types(form: &Calcit) -> Option<Vec<(EdnTag, Arc<Calci
     let (Some(raw_name), Some(raw_type)) = (pair.get(offset), pair.get(offset + 1)) else {
       return None;
     };
-    let assoc_name = extract_impl_field_name(raw_name)?;
+    let (assoc_name, assoc_params) = if let Calcit::List(header) = raw_name {
+      let header_offset = usize::from(header.first().is_some_and(is_list_constructor));
+      let head_name = extract_impl_field_name(header.get(header_offset)?)?;
+      let mut params = Vec::new();
+      for p in header.iter().skip(header_offset + 1) {
+        let unwrapped = normalize_static_metadata_form(p);
+        let param_tag = extract_impl_field_name(&unwrapped)?;
+        params.push(Arc::from(param_tag.ref_str()));
+      }
+      (head_name, params)
+    } else {
+      (extract_impl_field_name(raw_name)?, vec![])
+    };
     let normalized_type = normalize_static_metadata_form(raw_type);
     let assoc_ty = crate::builtins::structs::parse_impl_associated_type_form(&normalized_type, &[]);
-    out.push((assoc_name, assoc_ty));
+    out.push(crate::calcit::CalcitAssociatedTypeBinding::generic(
+      assoc_name,
+      assoc_params,
+      assoc_ty,
+    ));
   }
   Some(out)
 }
@@ -6975,25 +7003,28 @@ mod tests {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     let string = Arc::new(CalcitTypeAnnotation::String);
     let list_type = Arc::new(CalcitTypeAnnotation::List(number.clone()));
-    let mapper_type = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number], string.clone()));
-    let map_call = CalcitList::from(&[symbol("map"), local("items", list_type), local("render", mapper_type)] as &[Calcit]);
+    let mapper_type = Arc::new(CalcitTypeAnnotation::from_function_parts(
+      vec![number.clone(), number],
+      string.clone(),
+    ));
+    let map_call = CalcitList::from(&[symbol("map-indexed"), local("items", list_type), local("render", mapper_type)] as &[Calcit]);
     assert_eq!(
-      infer_return_type_from_compiled_callable(calcit::CORE_NS, "map", &map_call, &ScopeTypes::new()),
+      infer_return_type_from_compiled_callable(calcit::CORE_NS, "map-indexed", &map_call, &ScopeTypes::new()),
       Some(Arc::new(CalcitTypeAnnotation::List(string)))
     );
 
     // A provisional mapper output is not the same binder as a caller with
     // the same spelling; equality of the resulting shapes is insufficient.
     let caller_list = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(
-      "MapOutput",
+      "MapIndexedOutput",
     )))));
     let unknown_map = CalcitList::from(&[
-      symbol("map"),
+      symbol("map-indexed"),
       local("items", caller_list.clone()),
       local("unknown-mapper", Arc::new(CalcitTypeAnnotation::DynFn)),
     ] as &[Calcit]);
     assert_ne!(
-      infer_return_type_from_compiled_callable(calcit::CORE_NS, "map", &unknown_map, &ScopeTypes::new()),
+      infer_return_type_from_compiled_callable(calcit::CORE_NS, "map-indexed", &unknown_map, &ScopeTypes::new()),
       Some(caller_list),
       "unknown mapper output cannot borrow a same-named caller variable"
     );

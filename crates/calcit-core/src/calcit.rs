@@ -51,9 +51,9 @@ pub fn compact_type_syntax_error(form: &Calcit) -> Option<String> {
   }
 }
 
-pub use calcit_impl::CalcitImpl;
+pub use calcit_impl::{CalcitAssociatedTypeBinding, CalcitImpl};
 pub use calcit_struct::{CalcitStructDef, struct_field_default_code, struct_field_default_from_code};
-pub use calcit_trait::{CalcitTrait, CalcitTraitMemberKind};
+pub use calcit_trait::{CalcitAssociatedTypeDecl, CalcitTrait, CalcitTraitMemberKind};
 pub use enum_value::{CalcitEnumValue, empty_enum_extra};
 pub use fns::trailing_option_arg_count;
 pub use fns::{CalcitArgLabel, CalcitFn, CalcitFnArgs, CalcitFnCallShape, CalcitFnDefRef, CalcitFnUsageMeta, CalcitMacro, CalcitScope};

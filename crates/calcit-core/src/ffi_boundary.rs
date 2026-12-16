@@ -187,7 +187,7 @@ impl CalcitTypeAnnotation {
       | Self::EnumDef(_)
       | Self::TypeVar(_)
       | Self::TypeRef(_, _)
-      | Self::AssocType(_, _)
+      | Self::AssocType(_, _, _)
       | Self::Trait(_)
       | Self::DynTrait(_)
       | Self::TraitSet(_)

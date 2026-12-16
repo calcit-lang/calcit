@@ -315,6 +315,23 @@ pub(super) fn check_fn_signature_call(
         return Some(matched_ret);
       }
     }
+    if fn_sig.open_reason.0.is_none() && !contains_dynamic_type(&fn_sig.return_type) {
+      let mut primary_errors = Vec::new();
+      if let Some(matched_ret) = check_single_fn_case(
+        ctx,
+        fn_sig,
+        override_arity,
+        allow_stdlib_open_params,
+        arg_tys,
+        expected_ret_hint,
+        label,
+        &mut primary_errors,
+      ) && primary_errors.is_empty()
+        && (!contains_dynamic_type(&matched_ret) || ctx.allow_decode_dyn)
+      {
+        return Some(matched_ret);
+      }
+    }
     push_err(
       errors,
       ctx.owner,
@@ -528,7 +545,7 @@ pub(super) fn check_single_fn_case(
           .map(|g| canonical_type_var_name(g).to_owned())
           .filter(|bare| !bindings.contains_key(bare.as_str()) && !bindings.contains_key(format!("'{bare}").as_str()))
           .collect();
-        let partial = expected_tmpl.substitute_type_vars(&bindings);
+        let partial = expected_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds);
         if let (Some(poly_sig), Some(expected_sig)) =
           (ctx.env.resolve_to_fn(actual_arg, ctx.ns), ctx.env.resolve_to_fn(&partial, ctx.ns))
           && let Some(inst_sig) = instantiate_poly_fn_against(ctx, &poly_sig, &expected_sig, &unsolved_callee, idx, allow_skolems)
@@ -601,7 +618,7 @@ pub(super) fn check_single_fn_case(
     let expected_ty = if bindings.is_empty() {
       expected_tmpl.clone()
     } else {
-      expected_tmpl.substitute_type_vars(&bindings)
+      expected_tmpl.substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
     };
     if (allow_stdlib_open_params || ctx.allow_decode_dyn || (ctx.js_target_mode && fn_sig.open_reason.0 == Some(FnOpenReason::Decode)))
       && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
@@ -633,7 +650,9 @@ pub(super) fn check_single_fn_case(
   let mut ret_ty = if bindings.is_empty() {
     fn_sig.return_type.clone()
   } else {
-    fn_sig.return_type.substitute_type_vars(&bindings)
+    fn_sig
+      .return_type
+      .substitute_type_vars_with_where_bounds(&bindings, &fn_sig.where_bounds)
   };
   if !generics.is_empty()
     && let CalcitTypeAnnotation::Fn(ret_fn) = ret_ty.as_ref()

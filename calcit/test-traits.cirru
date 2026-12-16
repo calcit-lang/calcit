@@ -199,6 +199,22 @@
               :text self
           :examples $ []
           :schema $ quote Impl
+        'WrapBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WrapBox (:generics T) (:value T) (:impls Mappable)
+          :examples $ []
+          :schema $ quote StructDef
+        'WrapBoxMappable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl WrapBox Mappable
+            :types (Item T)
+              (Mapped B) (WrapBox B)
+            .map $ fn (self f)
+              hint-fn $ Fn (WrapBox T)
+                Fn T (-> B) (:features :pass)
+                -> $ WrapBox B
+                :generics T B
+              WrapBox :value $ f $ :value self
+          :examples $ []
+          :schema $ quote Impl
         'assoc-core-filter-search-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-filter-search-suite ()
             let
@@ -282,6 +298,45 @@
             :name |core-lookup-updatable-custom-struct-and-builtins
             :code $ quote $ assert= 1
               test-traits.assoc/assoc-core-lookup-updatable-suite
+            :tags $ #{} :struct-origin-portable :unit
+        'assoc-core-mappable-gat-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-core-mappable-gat-suite ()
+            let
+                box-num $ WrapBox :value 10
+                box-str $ map-via-facade box-num $ fn (n) (str |v: n)
+                box-len $ map box-str $ fn (s) (count s)
+                nums $ [] 1 2 3
+                strs $ map-via-facade nums $ fn (n) (str |n: n)
+                opt-some $ map-via-facade (Some 5)
+                  fn (n) (str |o: n)
+                opt-none $ map-via-facade
+                  assert-type None $ Option Number
+                  fn (n) (str |o: n)
+                res-ok $ map-via-facade
+                  assert-type (Result :ok 7) (Result Number String)
+                  fn (n) (str |r: n)
+                res-err $ map-via-facade
+                  assert-type (Result :err |bad) (Result Number String)
+                  fn (n) (str |r: n)
+              assert-type box-str $ WrapBox String
+              assert-type box-len $ WrapBox Number
+              assert-type strs $ List String
+              assert-type opt-some $ Option String
+              assert-type opt-none $ Option String
+              assert-type res-ok $ Result String String
+              assert-type res-err $ Result String String
+              assert= |v:10 $ :value box-str
+              assert= 4 $ :value box-len
+              assert= ([] |n:1 |n:2 |n:3) strs
+              assert= (Some |o:5) opt-some
+              assert= None opt-none
+              assert= (Result :ok |r:7) res-ok
+              assert= (Result :err |bad) res-err
+              , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |core-mappable-gat-custom-struct-and-builtins)
+            :code $ quote $ assert= 1 (test-traits.assoc/assoc-core-mappable-gat-suite)
             :tags $ #{} :struct-origin-portable :unit
         'assoc-core-sequence-suite $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assoc-core-sequence-suite ()
@@ -407,6 +462,14 @@
             -> $ Option T::Value
             :generics T
             :where $ T Lookup
+        'map-via-facade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-via-facade (coll f) (map coll f)
+          :examples $ []
+          :schema $ quote $ Fn C
+            Fn C::Item (-> B) (:features :pass)
+            -> $ C::Mapped B
+            :generics C B
+            :where $ C Mappable
         'search-has? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn search-has? (coll target) (includes? coll target)
           :examples $ []

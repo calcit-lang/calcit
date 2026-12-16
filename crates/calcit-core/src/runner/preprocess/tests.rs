@@ -12313,6 +12313,55 @@ fn trait_associated_types_negative_compile_errors() {
   .expect_err("(Dyn Container) with associated types must fail object safety");
   assert_eq!(dyn_err.code(), Some("E_TRAIT_NOT_OBJECT_SAFE"), "err: {dyn_err}");
 
+  // 6. GAT arity mismatch in deftrait Self::Mapped projection -> E_TRAIT_ASSOC_TYPE_UNKNOWN
+  let gat_self_arity_err = run_case(
+    "assoc-neg.gat-self-arity",
+    r#"        'BadMapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait BadMapper
+            :types Item (Mapped B)
+            .map-one $ Fn Self (-> Self::Mapped)
+          :examples $ []
+          :schema $ quote Trait"#,
+    "BadMapper",
+  )
+  .expect_err("GAT projection with missing type argument must fail");
+  assert_eq!(
+    gat_self_arity_err.code(),
+    Some("E_TRAIT_ASSOC_TYPE_UNKNOWN"),
+    "err: {gat_self_arity_err}"
+  );
+
+  // 7. GAT parameter arity mismatch in defimpl binding -> E_TRAIT_ASSOC_TYPE_UNKNOWN
+  let gat_impl_arity_err = run_case(
+    "assoc-neg.gat-impl-arity",
+    r#"        'Mapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Mapper
+            :types Item (Mapped B)
+            .map-one $ Fn Self
+              Fn Self::Item (-> B) (:features :pass)
+              -> $ Self::Mapped B
+              :generics B
+          :examples $ []
+          :schema $ quote Trait
+        'IntBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IntBox (:value Number) (:impls Mapper)
+          :examples $ []
+          :schema $ quote StructDef
+        'IntBoxMapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IntBox Mapper
+            :types (Item Number) ((Mapped A B) (List A))
+            .map-one $ fn (self f) ([] (f (:value self)))
+          :examples $ []
+          :schema $ quote Impl"#,
+    "IntBoxMapper",
+  )
+  .expect_err("GAT impl binding with wrong parameter count must fail");
+  assert_eq!(
+    gat_impl_arity_err.code(),
+    Some("E_TRAIT_ASSOC_TYPE_UNKNOWN"),
+    "err: {gat_impl_arity_err}"
+  );
+
   // 6. Type mismatch against projected T::Key argument -> E_FN_ARG_TYPE warning
   let arg_warnings = run_case(
     "assoc-neg.arg-mismatch",

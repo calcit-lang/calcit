@@ -610,6 +610,24 @@ pub(super) fn bind_generic_vars(
         .all(|(t, a)| bind_generic_vars(env, t, a, generics, bindings, current_ns)),
       _ => true,
     },
+    CalcitTypeAnnotation::AssocType(base, assoc, t_args) => {
+      let resolved_base = base.substitute_type_vars(bindings);
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(resolved_base, assoc.clone(), t_args.clone());
+      if projected.as_ref() != unfolded_tmpl.as_ref() {
+        return bind_generic_vars(env, &projected, actual, generics, bindings, current_ns);
+      }
+      if let CalcitTypeAnnotation::AssocType(a_base, a_assoc, a_args) = unfolded_actual.as_ref()
+        && assoc == a_assoc
+        && t_args.len() == a_args.len()
+      {
+        return bind_generic_vars(env, base, a_base, generics, bindings, current_ns)
+          && t_args
+            .iter()
+            .zip(a_args.iter())
+            .all(|(t, a)| bind_generic_vars(env, t, a, generics, bindings, current_ns));
+      }
+      true
+    }
     CalcitTypeAnnotation::Struct(_, t_args) => {
       if let Some((_, a_args)) = env.resolve_struct(&unfolded_actual, current_ns)
         && t_args.len() == a_args.len()

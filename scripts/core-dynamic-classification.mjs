@@ -214,10 +214,6 @@ const compilerSpecializedPositions = new Map([
     "A statically typed receiver plus a fully known literal Map/List path recovers the Result payload at preprocessing time; dynamic paths and Struct traversal remain on the reviewed fallback.",
   ],
   [
-    "map|schema.return",
-    "Known List, Set, and Map receivers select typed native implementations whose result follows the callback and receiver family; the public Mappable trait currently cannot express an associated output constructor.",
-  ],
-  [
     "update-in|schema.args.0",
     "完整类型的字面量 Map 路径直接 lowering；开放 payload 上的已证明 Map 前缀可保留结果类型，callback 输入仍需独立证明。",
   ],

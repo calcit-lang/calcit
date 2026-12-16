@@ -114,12 +114,20 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
     T::Never => "[1, \"Never\"]".to_owned(),
     T::DynFn => "[3]".to_owned(),
     T::TypeVar(v) => format!("[4, {}]", js_string(v)),
-    T::AssocType(base, assoc) => {
-      let projected = T::project_associated_type(base.clone(), assoc.clone());
+    T::AssocType(base, assoc, args) => {
+      let projected = T::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
       if projected.as_ref() != ty {
         type_cmp_key_js(projected.as_ref(), depth + 1)
-      } else {
+      } else if args.is_empty() {
         format!("[24, {}, {}]", type_cmp_key_js(base, depth + 1), js_string(assoc.ref_str()))
+      } else {
+        let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
+        format!(
+          "[24, {}, {}, [{}]]",
+          type_cmp_key_js(base, depth + 1),
+          js_string(assoc.ref_str()),
+          items.join(", ")
+        )
       }
     }
     T::List(inner) => format!("[5, {}]", type_cmp_key_js(inner, depth + 1)),

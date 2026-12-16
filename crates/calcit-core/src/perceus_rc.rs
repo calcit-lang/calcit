@@ -77,8 +77,8 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
       .map(|resolved| classify_ownership(resolved.as_ref()))
       .unwrap_or(RcOwnershipClass::HeapManaged),
 
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
-      let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
       if projected.as_ref() == ty {
         RcOwnershipClass::HeapManaged
       } else {

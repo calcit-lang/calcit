@@ -2639,7 +2639,7 @@ impl<'a> FnCodegen<'a> {
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_map(expr_ty, &args[0], &args[1])
-        } else if name == "map" && (recv_eff.is_option_type() || is_result_type_annotation(recv_eff.as_ref())) {
+        } else if name == "map" {
           self.emit_call_method(expr_ty, None, &args[0], "map", &args[1..])
         } else {
           Err(PerceusCodegenError::new(

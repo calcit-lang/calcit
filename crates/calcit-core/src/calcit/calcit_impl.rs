@@ -4,14 +4,37 @@ use cirru_edn::EdnTag;
 
 use super::{Calcit, CalcitTrait, CalcitTypeAnnotation};
 
+/// Associated type binding on a trait implementation, supporting optional GAT parameters
+/// (e.g. `(Item T)` with `params = []`, or `((Mapped B) (List B))` with `params = ["B"]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalcitAssociatedTypeBinding {
+  pub name: EdnTag,
+  pub params: Vec<Arc<str>>,
+  pub ty: Arc<CalcitTypeAnnotation>,
+}
+
+impl CalcitAssociatedTypeBinding {
+  pub fn simple(name: EdnTag, ty: Arc<CalcitTypeAnnotation>) -> Self {
+    Self { name, params: vec![], ty }
+  }
+
+  pub fn generic(name: EdnTag, params: Vec<Arc<str>>, ty: Arc<CalcitTypeAnnotation>) -> Self {
+    Self { name, params, ty }
+  }
+
+  pub fn arity(&self) -> usize {
+    self.params.len()
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct CalcitImpl {
   pub name: EdnTag,
   pub origin: Option<Arc<CalcitTrait>>,
   pub fields: Arc<Vec<EdnTag>>,
   pub values: Arc<Vec<Calcit>>,
-  /// Associated type bindings for this trait implementation, e.g. `(Item, Number)`.
-  pub associated_types: Arc<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>>,
+  /// Associated type bindings for this trait implementation, e.g. `(Item, Number)` or `((Mapped B), (List B))`.
+  pub associated_types: Arc<Vec<CalcitAssociatedTypeBinding>>,
 }
 
 impl CalcitImpl {
@@ -54,12 +77,8 @@ impl CalcitImpl {
   }
 
   /// Look up a bound associated type by name on this impl.
-  pub fn associated_type(&self, name: &str) -> Option<&Arc<CalcitTypeAnnotation>> {
-    self
-      .associated_types
-      .iter()
-      .find(|(tag, _)| tag.ref_str() == name)
-      .map(|(_, ty)| ty)
+  pub fn associated_type(&self, name: &str) -> Option<&CalcitAssociatedTypeBinding> {
+    self.associated_types.iter().find(|binding| binding.name.ref_str() == name)
   }
 
   pub fn get(&self, name: &str) -> Option<&Calcit> {

@@ -297,11 +297,22 @@ impl CalcitTypeAnnotation {
         sum_type: None,
       }),
       Self::TraitSet(_) => Calcit::Nil,
-      Self::AssocType(base, assoc) => Self::quote_symbol(&Arc::from(format!(
-        "{}::{}",
-        base.to_brief_string().trim_start_matches('\''),
-        assoc.ref_str()
-      ))),
+      Self::AssocType(base, assoc, args) => {
+        let head = Self::quote_symbol(&Arc::from(format!(
+          "{}::{}",
+          base.to_brief_string().trim_start_matches('\''),
+          assoc.ref_str()
+        )));
+        if args.is_empty() {
+          head
+        } else {
+          Calcit::Enum(CalcitEnumValue {
+            tag: Arc::new(head),
+            extra: args.iter().map(|arg| arg.to_calcit()).collect::<Vec<_>>().into(),
+            sum_type: None,
+          })
+        }
+      }
       Self::Syntax(_) => Self::quote_symbol(&Arc::from("Syntax")),
       Self::Dynamic => Calcit::Tag(EdnTag::from("dynamic")),
       _ => Calcit::Nil,
@@ -323,7 +334,7 @@ impl CalcitTypeAnnotation {
         None => Self::Enum(definition.clone(), arguments(args)),
       },
       Self::TypeRef(name, args) => Self::TypeRef(name.clone(), arguments(args)),
-      Self::AssocType(base, assoc) => Self::AssocType(mapped(base), assoc.clone()),
+      Self::AssocType(base, assoc, args) => Self::AssocType(mapped(base), assoc.clone(), arguments(args)),
       Self::List(inner) => Self::List(mapped(inner)),
       Self::Tuple(items) => Self::Tuple(arguments(items)),
       Self::Map(key, value) => Self::Map(mapped(key), mapped(value)),
@@ -488,11 +499,14 @@ impl CalcitTypeAnnotation {
         ))],
       ),
       Self::TypeSlot(name) => Edn::Symbol(Arc::from(format!("*{name}"))),
-      Self::AssocType(base, assoc) => Edn::Symbol(Arc::from(format!(
-        "{}::{}",
-        base.to_brief_string().trim_start_matches('\''),
-        assoc.ref_str()
-      ))),
+      Self::AssocType(base, assoc, args) => {
+        let head = format!("{}::{}", base.to_brief_string().trim_start_matches('\''), assoc.ref_str());
+        if args.is_empty() {
+          Edn::Symbol(Arc::from(head))
+        } else {
+          Edn::enum_value(head, args.iter().map(|arg| arg.to_type_edn()).collect())
+        }
+      }
       Self::Syntax(contract) => match contract.as_ref() {
         MacroSyntaxType::Syntax => Edn::Symbol(Arc::from("Syntax")),
         MacroSyntaxType::SyntaxSymbol => Edn::Symbol(Arc::from("SyntaxSymbol")),
@@ -643,7 +657,19 @@ impl CalcitTypeAnnotation {
       Self::DynTrait(trait_def) => format!("dyn {}", trait_def.name),
       Self::Dynamic => "dynamic".to_string(),
       Self::TypeSlot(name) => format!("type-slot({name})"),
-      Self::AssocType(base, assoc) => format!("{}::{}", base.describe_bounded(depth + 1, remaining), assoc.ref_str()),
+      Self::AssocType(base, assoc, args) => {
+        let head = format!("{}::{}", base.describe_bounded(depth + 1, remaining), assoc.ref_str());
+        if args.is_empty() {
+          head
+        } else {
+          let rendered = args
+            .iter()
+            .map(|arg| arg.describe_bounded(depth + 1, remaining))
+            .collect::<Vec<_>>()
+            .join(", ");
+          format!("{head}<{rendered}>")
+        }
+      }
       _ => "unknown".to_string(),
     }
   }
@@ -685,7 +711,7 @@ impl CalcitTypeAnnotation {
       Self::FfiResource => 41,
       Self::Any => 42,
       Self::TypeSlot(_) => 32,
-      Self::AssocType(_, _) => 44,
+      Self::AssocType(_, _, _) => 44,
       Self::StructDef(_) => 33,
       Self::EnumDef(_) => 34,
       Self::Macro(_) => 35,

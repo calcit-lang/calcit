@@ -1625,7 +1625,7 @@ impl CalcitTypeAnnotation {
     } else {
       Arc::new(Self::TypeVar(Arc::from(base_name)))
     };
-    Some(Arc::new(Self::AssocType(base, EdnTag::new(assoc_name))))
+    Some(Arc::new(Self::AssocType(base, EdnTag::new(assoc_name), Arc::new(vec![]))))
   }
 
   pub(super) fn parse_type_annotation_form_inner(
@@ -1908,6 +1908,13 @@ impl CalcitTypeAnnotation {
         CalcitTypeAnnotation::TypeRef(name, _) if strict_named_refs || name.contains('/') => {
           return Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args)));
         }
+        CalcitTypeAnnotation::AssocType(assoc_base, assoc_name, existing_args) if existing_args.is_empty() && !args.is_empty() => {
+          return Arc::new(CalcitTypeAnnotation::AssocType(
+            assoc_base.clone(),
+            assoc_name.clone(),
+            Arc::new(args),
+          ));
+        }
         _ if args.is_empty() && !matches!(base.as_ref(), CalcitTypeAnnotation::Dynamic) => {
           return base;
         }
@@ -2149,6 +2156,13 @@ impl CalcitTypeAnnotation {
             }
             CalcitTypeAnnotation::TypeRef(name, _) if strict_named_refs || name.contains('/') => {
               return Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args)));
+            }
+            CalcitTypeAnnotation::AssocType(assoc_base, assoc_name, existing_args) if existing_args.is_empty() && !args.is_empty() => {
+              return Arc::new(CalcitTypeAnnotation::AssocType(
+                assoc_base.clone(),
+                assoc_name.clone(),
+                Arc::new(args),
+              ));
             }
             // In an unscoped assertion, a quoted leaf is historically parsed as a TypeVar.
             // Type variables are not higher-kinded in Calcit, so applying arguments to one is
