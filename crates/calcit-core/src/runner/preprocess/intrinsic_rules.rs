@@ -20,7 +20,6 @@ const INTRINSIC_RULE_SUMMARIES: &[(&str, &[&str])] = &[
       "enum value, Number, payload -> the same enum",
     ],
   ),
-  ("apply", &["(Fn A... (-> R)), a List literal or List of matching arguments -> R"]),
   (
     "&list:foldl-shortcut",
     &["List/Set/Map, initial Acc, default Acc, shortcut reducer -> inferred Acc"],

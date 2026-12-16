@@ -956,7 +956,7 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
 }
 
 #[test]
-fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
+fn perceus_closures_traits_first_class_and_fixed_spread_zero_leaks() {
   let snapshot = r#"{} (:package |variadic-perceus-test)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
@@ -968,7 +968,7 @@ fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
       :defs $ {}
         'VarFormatter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait VarFormatter
-            .join-tagged $ Fn Self String (& String) (-> String)
+            .join-tagged $ Fn Self String (List String) (-> String)
           :examples $ []
           :schema nil
         'PrefixBox $ %{} 'CodeEntry (:doc |)
@@ -977,82 +977,61 @@ fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
           :schema nil
         'PrefixBox:VarFormatter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl PrefixBox VarFormatter
-            .join-tagged $ fn (self head & rest-parts)
-              hint-fn $ Fn PrefixBox String (& String) (-> String)
+            .join-tagged $ fn (self head rest-parts)
+              hint-fn $ Fn PrefixBox String (List String) (-> String)
               str (:tag self) |: head |# (count rest-parts) |: (.join-string rest-parts |,)
           :examples $ []
           :schema nil
         'join-words $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn join-words (sep & words)
+          :code $ quote $ defn join-words (sep words)
             .join-string words sep
           :examples $ []
-          :schema $ quote $ Fn String (& String) (-> String)
+          :schema $ quote $ Fn String (List String) (-> String)
         'sum2-plus $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn sum2-plus (a b & more)
+          :code $ quote $ defn sum2-plus (a b more)
             let
                 tail-sum $ foldl more 0 $ fn (acc x)
                   hint-fn $ Fn Number Number (-> Number)
                   &+ acc x
               &+ (&* a 100) (&+ (&* b 10) tail-sum)
           :examples $ []
-          :schema $ quote $ Fn Number Number (& Number) (-> Number)
+          :schema $ quote $ Fn Number Number (List Number) (-> Number)
         'poly-tail-len $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn poly-tail-len (head & tail)
+          :code $ quote $ defn poly-tail-len (head tail)
             let
                 _keep head
               &+ 1 (count tail)
           :examples $ []
-          :schema $ quote $ Fn T (& T) (:generics T) (-> Number)
+          :schema $ quote $ Fn T (List T) (:generics T) (-> Number)
         'invoke-str-var $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn invoke-str-var (f)
-            str (f |- |x |y |z) || (f |+)
+            str (f |- ([] |x |y |z)) || (f |+ (assert-type ([]) (List String)))
           :examples $ []
           :schema $ quote $ Fn
-            Fn String (& String) (-> String)
+            Fn String (List String) (-> String)
             -> String
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
                 captured-prefix $ str |cap- |hdr
-                closure-join $ fn (sep & items)
-                  hint-fn $ Fn String (& String) (-> String)
+                closure-join $ fn (sep items)
+                  hint-fn $ Fn String (List String) (-> String)
                   str captured-prefix |: (.join-string items sep)
-                closure-recur $ fn (acc & nums)
-                  hint-fn $ Fn Number (& Number) (-> Number)
-                  if (empty? nums) acc
-                    if (= (count nums) 3)
-                      recur (&+ acc (&list:nth nums 0)) (&list:nth nums 1) (&list:nth nums 2)
-                      if (= (count nums) 2)
-                        recur (&+ acc (&list:nth nums 0)) (&list:nth nums 1)
-                        recur (&+ acc (&list:nth nums 0))
-                c1 $ if (= (closure-join |/ |a |b |c) |cap-hdr:a/b/c) 1 0
-                c2 $ if (= (closure-join |/) |cap-hdr:) 2 0
-                c3 $ if (= (closure-recur 10 5 6 7) 28) 4 0
+                c1 $ if (= (closure-join |/ ([] |a |b |c)) |cap-hdr:a/b/c) 1 0
+                c2 $ if (= (closure-join |/ (assert-type ([]) (List String))) |cap-hdr:) 2 0
                 c4 $ if (= (invoke-str-var join-words) |x-y-z|) 8 0
                 pbox $ PrefixBox :tag (str |box |1)
-                c5 $ if (= (.join-tagged pbox |h |p |q) |box1:h#2:p,q) 16 0
-                c6 $ if (= (&trait-call VarFormatter :join-tagged pbox |solo) |box1:solo#0:) 32 0
-                c7 $ if (and (= (poly-tail-len |only) 1) (= (poly-tail-len |a |b |c) 3) (= (poly-tail-len 10 20) 2)) 64 0
-                s-lt-exact $ apply sum2-plus ([] 3 4)
-                s-lt-more $ apply sum2-plus ([] 3 4 5 6)
-                s-lt-one $ &call-spread sum2-plus 3 & ([] 4 5)
-                s-eq $ &call-spread sum2-plus 3 4 & ([] 5 6)
-                s-gt $ &call-spread sum2-plus 3 4 5 & ([] 6 7)
+                c5 $ if (= (.join-tagged pbox |h ([] |p |q)) |box1:h#2:p,q) 16 0
+                c6 $ if (= (&trait-call VarFormatter :join-tagged pbox |solo (assert-type ([]) (List String))) |box1:solo#0:) 32 0
+                c7 $ if (and (= (poly-tail-len |only (assert-type ([]) (List String))) 1) (= (poly-tail-len |a ([] |b |c)) 3) (= (poly-tail-len 10 ([] 20)) 2)) 64 0
                 c8 $ if
-                  and (= s-lt-exact 340) (= s-lt-more 351) (= s-lt-one 345) (= s-eq 351) (= s-gt 358)
+                  and (= (sum2-plus 3 4 (assert-type ([]) (List Number))) 340) (= (sum2-plus 3 4 ([] 5 6)) 351)
                   , 128 0
-                dyn-var closure-join
-                d-lt $ apply dyn-var ([] |: |m |n)
-                d-eq $ &call-spread dyn-var |: & ([] |m |n)
-                d-gt $ &call-spread dyn-var |: |m & ([] |n |o)
-                c9 $ if
-                  and (= d-lt |cap-hdr:m:n) (= d-eq |cap-hdr:m:n) (= d-gt |cap-hdr:m:n:o)
-                  , 256 0
                 dyn-fixed $ fn (a b c)
                   hint-fn $ Fn String String String (-> String)
                   str a |- b |- c
                 c10 $ if (= (&call-spread dyn-fixed |u & ([] |v |w)) |u-v-w) 512 0
-              &+ c1 (&+ c2 (&+ c3 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 (&+ c9 c10))))))))
+              &+ c1 (&+ c2 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 c10))))))
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
@@ -1080,26 +1059,26 @@ fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
       ..Default::default()
     },
   )
-  .expect("emit Perceus variadic test module");
+  .expect("emit Perceus closure/trait/spread test module");
 
   let engine = Engine::default();
-  let module = Module::new(&engine, &wasm_bytes).expect("compile variadic module");
+  let module = Module::new(&engine, &wasm_bytes).expect("compile module");
   let mut store = Store::new(&engine, ());
-  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate variadic module");
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate module");
   let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
   let live_allocs = instance
     .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
     .expect("__perceus_live_allocs");
 
-  let mask = main_fn.call(&mut store, ()).expect("execute variadic checks");
+  let mask = main_fn.call(&mut store, ()).expect("execute checks");
   assert_eq!(
-    mask, 1023.0,
-    "all 10 Perceus variadic closure/trait/first-class/polymorphic/apply checks must pass (got mask {mask})"
+    mask, 763.0,
+    "all Perceus closure/trait/first-class/polymorphic/fixed-spread checks must pass (got mask {mask})"
   );
   assert_eq!(
     live_allocs.call(&mut store, ()).expect("live_allocs"),
     0,
-    "Perceus variadic packing, closures, trait methods, and dynamic apply must leave 0 live allocations"
+    "Perceus closures, trait methods, and fixed spread must leave 0 live allocations"
   );
 }
 
@@ -1120,7 +1099,7 @@ fn perceus_variadic_and_enum_float_regressions() {
           :schema $ quote $ Ref Number
         'VarLenTrait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait VarLenTrait
-            .len $ Fn Self (& Number) (-> Number)
+            .len $ Fn Self (List Number) (-> Number)
           :examples $ []
           :schema nil
         'DummyBox $ %{} 'CodeEntry (:doc |)
@@ -1129,8 +1108,8 @@ fn perceus_variadic_and_enum_float_regressions() {
           :schema nil
         'DummyBox:VarLenTrait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl DummyBox VarLenTrait
-            .len $ fn (self & xs)
-              hint-fn $ Fn DummyBox (& Number) (-> Number)
+            .len $ fn (self xs)
+              hint-fn $ Fn DummyBox (List Number) (-> Number)
               &+ (:v self) (count xs)
           :examples $ []
           :schema nil
@@ -1140,7 +1119,7 @@ fn perceus_variadic_and_enum_float_regressions() {
           :schema $ quote $ Fn Number (-> Number)
         'call-unary-spread $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn call-unary-spread (xs)
-            apply unary-inc xs
+            unary-inc & xs
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Number)
         'unary-fn-val $ %{} 'CodeEntry (:doc |)
@@ -1159,23 +1138,9 @@ fn perceus_variadic_and_enum_float_regressions() {
           :code $ quote $ defn add-three (a b c) (&+ a (&+ b c))
           :examples $ []
           :schema $ quote $ Fn Number Number Number (-> Number)
-        'var-three-sum $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn var-three-sum (a b c & more)
-            let
-                tail-sum $ foldl more 0 $ fn (acc x)
-                  hint-fn $ Fn Number Number (-> Number)
-                  &+ acc x
-              &+ a (&+ b (&+ c tail-sum))
-          :examples $ []
-          :schema $ quote $ Fn Number Number Number (& Number) (-> Number)
         'call-ord-fixed $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn call-ord-fixed ()
             &call-spread add-three @*ord-cell & (do (swap! *ord-cell inc) ([] 5 6))
-          :examples $ []
-          :schema $ quote $ Fn (-> Number) (:features :state)
-        'call-ord-var $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn call-ord-var ()
-            &call-spread var-three-sum @*ord-cell & (do (swap! *ord-cell inc) ([] 7 8 9))
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
         'LoopState $ %{} 'CodeEntry (:doc |)
@@ -1212,52 +1177,28 @@ fn perceus_variadic_and_enum_float_regressions() {
           :code $ quote $ defn main! ()
             let
                 box $ DummyBox :v 1
-                _keep-impl $ .len box 2 3
+                _keep-impl $ .len box ([] 2 3)
                 xs $ [] 10 20 30
                 c-list-len $ if (= (.len xs) 3) 1 0
-                recur-rest-list $ fn (step & items)
-                  hint-fn $ Fn Number (& (List Number)) (-> Number)
-                  if (= step 0)
-                    count items
-                    recur 0 ([] 1 2)
-                c-recur $ if (= (recur-rest-list 1 ([] 9)) 1) 2 0
                 s-unary $ call-unary-spread ([] 10)
                 s-zero-empty $ call-zero-empty
                 c-spread-ok $ if (and (= s-unary 11) (= s-zero-empty 41)) 4 0
                 _reset $ reset! *ord-cell 10
                 ord-fixed $ call-ord-fixed
-                ord-var $ call-ord-var
-                c-order $ if (and (= ord-fixed 21) (= ord-var 35) (= @*ord-cell 12)) 8 0
-                var-fn $ fn (sep & parts)
-                  hint-fn $ Fn String (& String) (-> String)
-                  .join-string parts sep
-                boxed-var $ any:box var-fn
-                downcasted $ any:downcast boxed-var (Fn String (& String) (-> String))
-                c-any $ match downcasted
-                  (:some f) (if (= (f |- |a |b) |a-b) 16 0)
-                  (:none) 0
+                c-order $ if (and (= ord-fixed 21) (= @*ord-cell 11)) 8 0
                 fixed-list-fn $ fn (xs)
                   hint-fn $ Fn (List Number) (-> Number)
                   foldl xs 0 $ fn (a x)
                     hint-fn $ Fn Number Number (-> Number)
                     &+ a x
-                var-num-fn $ fn (& xs)
-                  hint-fn $ Fn (& Number) (-> Number)
-                  foldl xs 0 $ fn (a x)
-                    hint-fn $ Fn Number Number (-> Number)
-                    &+ a x
                 boxed-fixed $ any:box fixed-list-fn
-                boxed-var-num $ any:box var-num-fn
                 cross-fixed-to-var $ match (any:downcast boxed-fixed (Fn (& Number) (-> Number)))
                   (:some _) false
                   (:none) true
-                cross-var-to-fixed $ match (any:downcast boxed-var-num (Fn (List Number) (-> Number)))
-                  (:some _) false
-                  (:none) true
-                same-var-call $ match (any:downcast boxed-var-num (Fn (& Number) (-> Number)))
-                  (:some f) (= (f 10 20 30) 60)
+                same-fixed-call $ match (any:downcast boxed-fixed (Fn (List Number) (-> Number)))
+                  (:some f) (= (f ([] 10 20 30)) 60)
                   (:none) false
-                c-any-fn-tag $ if (and cross-fixed-to-var cross-var-to-fixed same-var-call) 128 0
+                c-any-fn-tag $ if (and cross-fixed-to-var same-fixed-call) 128 0
                 c-anon $ if (= (anon-match-never-loop 3) 3) 32 0
                 pos-inf $ &/ 1 0
                 nan-v $ &/ 0 0
@@ -1272,7 +1213,7 @@ fn perceus_variadic_and_enum_float_regressions() {
                   result:err? (number->float32 1e300)
                   result:err? (number->float32 nan-v)
                 c-float $ if (and f64-ok f32-ok) 64 0
-              &+ c-list-len (&+ c-recur (&+ c-spread-ok (&+ c-order (&+ c-any (&+ c-any-fn-tag (&+ c-anon c-float))))))
+              &+ c-list-len (&+ c-spread-ok (&+ c-order (&+ c-any-fn-tag (&+ c-anon c-float))))
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
       :ns $ %{} 'NsEntry (:doc |)
@@ -1292,9 +1233,7 @@ fn perceus_variadic_and_enum_float_regressions() {
       "unary-fn-val",
       "call-zero-empty",
       "add-three",
-      "var-three-sum",
       "call-ord-fixed",
-      "call-ord-var",
       "anon-match-never-loop",
       "trap-fixed-surplus",
       "trap-fixed-zero-needed-nonempty",
@@ -1308,7 +1247,7 @@ fn perceus_variadic_and_enum_float_regressions() {
       ..Default::default()
     },
   )
-  .expect("emit Perceus variadic/enum/float regression module");
+  .expect("emit Perceus spread/enum/float regression module");
 
   let engine = Engine::default();
   let module = Module::new(&engine, &wasm_bytes).expect("compile regression module");
@@ -1316,7 +1255,7 @@ fn perceus_variadic_and_enum_float_regressions() {
   let instance = Instance::new(&mut store, &module, &[]).expect("instantiate regression module");
   let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
   let mask = main_fn.call(&mut store, ()).expect("execute regression main");
-  assert_eq!(mask, 255.0, "expected all 8 regression bits to pass, got {mask}");
+  assert_eq!(mask, 237.0, "expected all 6 regression bits to pass, got {mask}");
 
   let drop_globals = instance
     .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")

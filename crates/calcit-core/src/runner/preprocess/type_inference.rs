@@ -1334,12 +1334,6 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     }
   }
   if ns == calcit::CORE_NS
-    && def == "apply"
-    && let Some(inferred) = infer_core_apply_return_type(call_expr, scope_types)
-  {
-    return Some(inferred);
-  }
-  if ns == calcit::CORE_NS
     && let Some(inferred) = infer_core_nominal_absence_return_type(def, call_expr, scope_types)
   {
     return Some(inferred);
@@ -1704,56 +1698,6 @@ fn enrich_declared_struct_return_with_impls(
     }
     _ => None,
   }
-}
-
-/// Recover the result of `apply f args` from the concrete callable contract.
-///
-/// A homogeneous `List<T>` can satisfy the spread only when `T` matches every
-/// fixed/rest input in the callable. If that proof is unavailable, keep the
-/// public compatibility schema's Dynamic return instead of guessing.
-fn infer_core_apply_return_type(call_expr: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
-  let callable_type = call_expr.get(1).and_then(|callable| resolve_type_value(callable, scope_types))?;
-  let arguments = call_expr.get(2)?;
-  let arguments_type = resolve_type_value(arguments, scope_types)?;
-  let signature = callable_type.resolve_to_nonoptional_fn()?;
-  let CalcitTypeAnnotation::List(item_type) = arguments_type.as_ref() else {
-    return None;
-  };
-  if !signature.where_bounds.is_empty() || matches!(item_type.as_ref(), CalcitTypeAnnotation::Dynamic) {
-    return None;
-  }
-
-  let known_length = match arguments {
-    Calcit::List(items) if items.first().is_some_and(is_list_constructor) => Some(items.len().saturating_sub(1)),
-    _ => None,
-  };
-  match (&signature.rest_type, known_length) {
-    (None, Some(length)) if length == signature.arg_types.len() => {}
-    (None, _) => return None,
-    (Some(_), Some(length)) if length >= signature.arg_types.len() => {}
-    (Some(_), None) if signature.arg_types.is_empty() => {}
-    (Some(_), _) => return None,
-  }
-
-  let mut bindings = HashMap::new();
-  for expected in signature.arg_types.iter().chain(signature.rest_type.iter()) {
-    let mut candidate = bindings.clone();
-    if !item_type
-      .as_ref()
-      .prove_with_bindings(expected.as_ref(), &mut candidate)
-      .is_proven()
-    {
-      return None;
-    }
-    bindings = candidate;
-  }
-  for generic in signature.generics.iter() {
-    bindings.entry(generic.clone()).or_insert_with(|| calcit::DYNAMIC_TYPE.clone());
-  }
-  let resolved = signature
-    .return_type
-    .substitute_type_vars_with_where_bounds(&bindings, &signature.where_bounds);
-  (!resolved.contains_type_var()).then(|| invocation_return_type(signature.as_ref(), resolved, false))
 }
 
 fn core_type_ref(name: &str, args: Vec<Arc<CalcitTypeAnnotation>>) -> Arc<CalcitTypeAnnotation> {
@@ -6405,42 +6349,6 @@ mod tests {
   }
 
   #[test]
-  fn apply_recovers_a_compatible_callable_return_type() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let callable = local(
-      "combine",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(
-        vec![number.clone(), number],
-        Arc::new(CalcitTypeAnnotation::String),
-      )),
-    );
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Number(1.0), Calcit::Number(2.0)]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(matches!(
-      infer_core_apply_return_type(&call, &ScopeTypes::new()).as_deref(),
-      Some(CalcitTypeAnnotation::String)
-    ));
-  }
-
-  #[test]
-  fn apply_does_not_infer_a_return_for_an_optional_callable() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let signature = Arc::new(CalcitTypeAnnotation::from_function_parts(
-      vec![number],
-      Arc::new(CalcitTypeAnnotation::String),
-    ));
-    let callable = local(
-      "maybe-format",
-      Arc::new(CalcitTypeAnnotation::Nullable(signature, NullableOrigin::Inferred)),
-    );
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Number(1.0)]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(infer_core_apply_return_type(&call, &ScopeTypes::new()).is_none());
-  }
-
-  #[test]
   fn optional_callable_heads_keep_their_absence_in_return_inference() {
     let signature = Arc::new(CalcitTypeAnnotation::from_function_parts(
       vec![Arc::new(CalcitTypeAnnotation::Number)],
@@ -6469,139 +6377,6 @@ mod tests {
     let alias_call = Calcit::from(vec![local("maybe-aliased", alias.clone()), Calcit::Number(1.0)]);
     assert_eq!(infer_type_from_expr(&alias_call, &ScopeTypes::new()), Some(alias));
     calcit::pop_type_slot_override(&slot_name);
-  }
-
-  #[test]
-  fn apply_preserves_an_async_callable_pending_result() {
-    let signature = CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![Arc::new(CalcitTypeAnnotation::String)],
-      return_type: Arc::new(CalcitTypeAnnotation::String),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    }
-    .with_async_invocation();
-    let callable = local("load-text", Arc::new(CalcitTypeAnnotation::Fn(Arc::new(signature))));
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Str(Arc::from("notes.txt"))]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    let inferred = infer_core_apply_return_type(&call, &ScopeTypes::new()).expect("async apply result");
-    assert!(is_pending_async_value(inferred.as_ref()));
-  }
-
-  #[test]
-  fn apply_binds_a_generic_callable_return_from_the_list_member() {
-    let type_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let callable = local(
-      "identity",
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![Arc::from("T")]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![type_var.clone()],
-        return_type: type_var,
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      }))),
-    );
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Number(1.0)]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(matches!(
-      infer_core_apply_return_type(&call, &ScopeTypes::new()).as_deref(),
-      Some(CalcitTypeAnnotation::Number)
-    ));
-  }
-
-  #[test]
-  fn apply_keeps_dynamic_when_a_homogeneous_list_cannot_satisfy_every_parameter() {
-    let callable = local(
-      "mixed",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(
-        vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)],
-        Arc::new(CalcitTypeAnnotation::Bool),
-      )),
-    );
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Number(1.0), Calcit::Number(2.0)]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(infer_core_apply_return_type(&call, &ScopeTypes::new()).is_none());
-  }
-
-  #[test]
-  fn apply_keeps_dynamic_for_a_list_without_concrete_member_evidence() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let callable = local(
-      "combine",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(
-        vec![number.clone(), number],
-        Arc::new(CalcitTypeAnnotation::String),
-      )),
-    );
-    let arguments = proc_call(CalcitProc::List, vec![Calcit::Number(1.0), Calcit::Str(Arc::from("two"))]);
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(infer_core_apply_return_type(&call, &ScopeTypes::new()).is_none());
-  }
-
-  #[test]
-  fn apply_keeps_dynamic_when_fixed_arity_cannot_be_proven() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let callable = local(
-      "combine",
-      Arc::new(CalcitTypeAnnotation::from_function_parts(
-        vec![number.clone(), number.clone()],
-        Arc::new(CalcitTypeAnnotation::String),
-      )),
-    );
-    let unknown_length = local("arguments", Arc::new(CalcitTypeAnnotation::List(number)));
-    let too_short = proc_call(CalcitProc::List, vec![Calcit::Number(1.0)]);
-
-    for arguments in [unknown_length, too_short] {
-      let call = CalcitList::from(&[symbol("apply"), callable.clone(), arguments][..]);
-      assert!(infer_core_apply_return_type(&call, &ScopeTypes::new()).is_none());
-    }
-  }
-
-  #[test]
-  fn apply_allows_unknown_length_for_a_rest_only_callable() {
-    let type_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let callable = local(
-      "collect",
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![Arc::from("T")]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![],
-        return_type: Arc::new(CalcitTypeAnnotation::List(type_var.clone())),
-        fn_kind: SchemaKind::Fn,
-        rest_type: Some(type_var),
-        features: Arc::new(HashSet::new()),
-      }))),
-    );
-    let arguments = local(
-      "arguments",
-      Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
-    );
-    let call = CalcitList::from(&[symbol("apply"), callable, arguments][..]);
-
-    assert!(matches!(
-      infer_core_apply_return_type(&call, &ScopeTypes::new()).as_deref(),
-      Some(CalcitTypeAnnotation::List(item)) if matches!(item.as_ref(), CalcitTypeAnnotation::Number)
-    ));
   }
 
   #[test]

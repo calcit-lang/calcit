@@ -345,7 +345,7 @@ fn recur_outside_tail_position_is_rejected_by_the_check() {
       .expect("run non-tail recur fixture")
   };
 
-  for target in ["app.main/ok-loop", "app.main/ok-in-try", "app.main/ok-in-match"] {
+  for target in ["app.main/ok-loop", "app.main/ok-in-match"] {
     let ok = run(target);
     assert!(
       ok.status.success(),
@@ -359,7 +359,6 @@ fn recur_outside_tail_position_is_rejected_by_the_check() {
     "app.main/bad-in-list",
     "app.main/bad-in-str",
     "app.main/bad-before-tail",
-    "app.main/bad-in-try",
     "app.main/bad-in-match",
     "app.main/bad-alias",
     "app.main/bad-from-macro",

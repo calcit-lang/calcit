@@ -537,46 +537,6 @@ fn preprocess_list_call_at(
     }
     args
   };
-  // A literal argument list has exact positional evidence. Reuse the
-  // ordinary call path for the core helper and its proven local aliases.
-  let is_core_apply = match &head_form {
-    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "apply",
-    Calcit::Local(local) => matches!(explicit_open::static_callee(local, scope_types),
-      Some(Calcit::Fn { info, .. }) if info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "apply"),
-    _ => false,
-  };
-  if is_core_apply
-    && args.len() == 2
-    && let Some(items) = literal_invocation_args(&args[1], scope_defs)
-    && (resolve_type_value(&args[0], scope_types).is_some_and(|ty| ty.resolve_to_nonoptional_fn().is_some())
-      || matches!(&args[0], Calcit::List(definition) if
-        matches!(definition.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)))
-          || matches!(definition.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" || sym.as_ref() == "defn"))
-      || {
-        let silent_warnings = RefCell::new(Vec::new());
-        preprocess_expr(&args[0], scope_defs, scope_types, file_ns, &silent_warnings, call_stack)
-          .ok()
-          .and_then(|callee| resolve_type_value(&callee, scope_types))
-          .is_some_and(|ty| ty.resolve_to_nonoptional_fn().is_some())
-      })
-  {
-    note_legacy_migration_core_call(
-      calcit::CORE_NS,
-      "apply",
-      call_location.clone().or_else(|| head.get_location()),
-      file_ns,
-    );
-    explicit_open::note_callee_use(&head_form);
-    return preprocess_list_call_at(
-      &Arc::new(items.push_left(args[0].clone())),
-      scope_defs,
-      scope_types,
-      file_ns,
-      check_warnings,
-      call_stack,
-      call_location,
-    );
-  }
   let mut def_name = grab_def_name(head);
   if def_name.as_ref() == "??"
     && direct_method_call

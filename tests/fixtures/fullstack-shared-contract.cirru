@@ -112,8 +112,8 @@
         'post-order-json $ %{} 'CodeEntry
           :doc "|Send JSON request over typed TransportClientHost and narrow response text."
           :code $ quote $ defn post-order-json (raw-client endpoint body-json)
-            try
-              let
+            match
+              try-js $ let
                   client $ js-cast raw-client TransportClientHost
                   raw-resp $ calcit.js/js-await $ client .post-json endpoint body-json
                   resp $ js-cast raw-resp TransportResponseHost
@@ -127,7 +127,8 @@
                       or (< status 200) (>= status 500)
                       Result :err $ contract/AppError :transport-error text
                       Result :ok text
-              fn (err-msg)
+              (:ok res) res
+              (:err err-msg)
                 Result :err $ contract/AppError :transport-error err-msg
           :examples $ []
           :schema $ quote $ Fn JsObject String String

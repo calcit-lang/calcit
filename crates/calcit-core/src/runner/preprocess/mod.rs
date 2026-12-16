@@ -72,8 +72,8 @@ pub use self::special_forms::{
 pub use intrinsic_rules::intrinsic_rule_summary;
 pub use redundant_hint::{RedundantHintSite, clear_redundant_hint_sites, redundant_hint_sites};
 pub use static_core::{
-  ApiLayer, DYNAMIC_BOUNDARY_ERROR, DYNAMIC_BOUNDARY_WARNING, DYNAMIC_POLICY, STATIC_CORE_BOUNDARY_ERROR, StaticCoreModeGuard,
-  classify_code_entry, classify_special_builtin, set_static_core_mode, static_core_mode,
+  ApiLayer, DYNAMIC_BOUNDARY_ERROR, DYNAMIC_BOUNDARY_WARNING, DYNAMIC_POLICY, REMOVED_TRY_ERROR, STATIC_CORE_BOUNDARY_ERROR,
+  StaticCoreModeGuard, classify_code_entry, classify_special_builtin, set_static_core_mode, static_core_mode,
 };
 
 use crate::calcit::NullableOrigin;
@@ -1380,12 +1380,14 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::OPEN_WITHOUT_REASON_ERROR
         | crate::snapshot::LEGACY_NIL_USAGE_ERROR
         | crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR
+        | crate::snapshot::REMOVED_USER_VARIADIC_ERROR
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
         | "E_STRUCT_INDEX_RAW_ACCESS"
         | "E_AMBIGUOUS_METHOD_DISPATCH"
         | "E_TRAIT_METADATA_INVALID"
         | static_core::DYNAMIC_BOUNDARY_ERROR
+        | static_core::REMOVED_TRY_ERROR
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)
@@ -2228,6 +2230,10 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.65.0",
       "use typed `foldl` + `.assoc` (e.g. `foldl pairs init (fn (acc pair) ...)` with typed `Tuple<K, V>`) or `&list:to-map`",
     )),
+    "apply" => Some((
+      "0.65.0",
+      "pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission",
+    )),
     _ => None,
   }
 }
@@ -2604,7 +2610,7 @@ fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_c
   for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }
-  for advisory in static_core::check_deprecated_try_advisory(ns, def, code, resolved_code) {
+  for advisory in static_core::check_removed_try_error(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }
 }

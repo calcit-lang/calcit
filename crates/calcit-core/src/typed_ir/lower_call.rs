@@ -1138,6 +1138,9 @@ pub(super) fn lower_call_spread_expr(
   let mut callee = lower_expr(raw_callee, scope, compiled);
   let resolve_fn_return = |callee_ty: &CalcitTypeAnnotation| {
     callee_ty.resolve_to_fn().map(|sig| {
+      if !all_fixed_slots && sig.rest_type.is_none() && synth_args.len() < sig.arg_types.len() && sig.return_type.contains_type_var() {
+        return DYNAMIC_TYPE.clone();
+      }
       let args_have_never = synth_args.iter().any(|a| matches!(a.ty.as_ref(), CalcitTypeAnnotation::Never));
       normalize_lexical_type_vars(
         &instantiate_matching_fn_case(&sig, &synth_args, args_have_never)
@@ -1145,7 +1148,14 @@ pub(super) fn lower_call_spread_expr(
       )
     })
   };
-  let base_ty = if let Calcit::Import(imp) = raw_callee {
+  let unproved_fixed_arity_generic = !all_fixed_slots
+    && callee
+      .ty
+      .resolve_to_fn()
+      .is_some_and(|sig| sig.rest_type.is_none() && synth_args.len() < sig.arg_types.len() && sig.return_type.contains_type_var());
+  let base_ty = if unproved_fixed_arity_generic {
+    DYNAMIC_TYPE.clone()
+  } else if let Calcit::Import(imp) = raw_callee {
     let imported_ret = infer_import_call_return_type(imp, &callee.ty, &synth_args);
     if !matches!(imported_ret.as_ref(), CalcitTypeAnnotation::Dynamic) {
       imported_ret
@@ -1174,30 +1184,18 @@ pub(super) fn lower_call_spread_expr(
   } else {
     base_ty
   };
-  if fixed_prefix_args.is_empty() {
-    TypedExpr {
-      ty,
-      kind: TypedExprKind::CallDirect {
-        callee_ns: Arc::from(CORE_NS),
-        callee_def: Arc::from("apply"),
-        args: vec![callee, tail_args_list],
-      },
-      location: None,
-    }
-  } else {
-    let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
-    call_args.push(callee);
-    call_args.extend(fixed_prefix_args);
-    call_args.push(tail_args_list);
-    TypedExpr {
-      ty,
-      kind: TypedExprKind::CallDirect {
-        callee_ns: Arc::from(CORE_NS),
-        callee_def: Arc::from("&call-spread"),
-        args: call_args,
-      },
-      location: None,
-    }
+  let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
+  call_args.push(callee);
+  call_args.extend(fixed_prefix_args);
+  call_args.push(tail_args_list);
+  TypedExpr {
+    ty,
+    kind: TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("&call-spread"),
+      args: call_args,
+    },
+    location: None,
   }
 }
 pub(super) fn lower_cirru_quote_literal(node: &cirru_parser::Cirru) -> TypedExpr {

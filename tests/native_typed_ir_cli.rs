@@ -1103,9 +1103,9 @@ fn strict_typed_ir_handles_try_catch_spread_codecs_and_escaping_hof_callbacks() 
           :code $ quote
             defn compute ()
               let
-                  recovered $ try
-                    do (raise |boom) 0
-                    fn (msg)
+                  recovered $ match (assert-type (Result :err |boom) (Result Number String))
+                    (:ok _) 0
+                    (:err msg)
                       if (= msg |boom) 10 0
                   extra-lists $ [] ([] 2) ([] 3)
                   joined $ &list:concat ([] 0) & extra-lists
@@ -1215,15 +1215,15 @@ fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold
       :defs $ {}
         'sum-rest $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
-            defn sum-rest (base & xs)
+            defn sum-rest (base xs)
               foldl xs base $ fn (acc x) (&+ acc x)
-          :schema $ quote $ Fn Number (& Number) (-> Number)
+          :schema $ quote $ Fn Number (List Number) (-> Number)
         'compute $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn compute ()
               let
                   extras $ [] 2 3 4
-                  spread-sum $ sum-rest 1 & extras
+                  spread-sum $ sum-rest 1 extras
                   dict $ {} (:a 10)
                   postfix-v $ match (.get dict :a)
                     (:some v) v
@@ -1231,9 +1231,7 @@ fn strict_typed_ir_core_parity_spread_postfix_identity_try_recur_and_option_fold
                   distinct-none $ if (identical? None None) 0 5
                   loop-val $ loop
                       i 1
-                    try
-                      if (&> i 3) i $ recur (&+ i 1)
-                      fn (_e) 0
+                    if (&> i 3) i $ recur (&+ i 1)
                   folded $ (Some 7) .fold
                     fn () 0
                     fn (v) (&+ v 1)

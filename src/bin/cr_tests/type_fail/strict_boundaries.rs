@@ -970,12 +970,7 @@ fn strict_callback_parameters_are_contravariant_at_the_nominal_boundary() {
     let _strict = StrictTypesReset::enabled();
     injection::inject_platform_apis();
     run_check_only(&load_fixture_entries(fixture)).expect("open fixed and rest callbacks must satisfy FsPath callback slots");
-    for (entry, detail) in [
-      ("reverse", "`fn(dynamic) -> unit`"),
-      ("result", "-> dynamic` data"),
-      ("reverse-rest", "`fn(& dynamic) -> unit`"),
-      ("rest-for-fixed", "`fn(& type calcit.core/FsPath) -> unit` data"),
-    ] {
+    for (entry, detail) in [("reverse", "`fn(dynamic) -> unit`"), ("result", "-> dynamic` data")] {
       let err = run_check_only(&load_fixture_entries_with_entry(fixture, Some(entry)))
         .expect_err(&format!("{entry} must fail strict check-only"));
       assert!(err.contains("E_DYNAMIC_NOMINAL_ARGUMENT"), "{entry}: unexpected error: {err}");

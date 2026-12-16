@@ -164,13 +164,9 @@
           :code $ quote $ defn dynamic-boundary-checks (a b)
             let
                 eq-ab $ &= a b
-                rejected? $ try
-                  do
-                    decode-map-as
-                      {} (:x a) (:y 2)
-                      , Point
-                    , false
-                  fn (_msg) true
+                rejected? $ .err? $ try-decode-map-as
+                  {} (:x a) (:y 2)
+                  , Point
               [] eq-ab rejected?
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic

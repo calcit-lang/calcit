@@ -109,7 +109,6 @@
             test-fn
             test-macro/main!
             test-arguments
-            test-try
             test-fn-eq
             test-refs
             test-method
@@ -311,10 +310,8 @@
             &let
               empty-f $ fn $
               assert= &unit $ empty-f
-            &let
-              coll-f $ fn (& xs) xs
-              assert= ([] 1 2 3 4 5)
-                coll-f 1 & ([] 2 3 4) 5
+            assert= ([] 1 2 3 4 5)
+              [] 1 & ([] 2 3 4) 5
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-fn-eq $ %{} 'CodeEntry (:doc |)
@@ -329,25 +326,12 @@
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-if $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing if with nil")
-            let
-                as-bool $ fn (v)
-                  hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)
-                  unsafe-coerce v Bool
+            let ()
               assert= 1 $ if true 1 2
               assert= 2 $ if false 1 2
               assert= &unit $ if false 1
               assert= &unit $ if-not true 1
               assert= 2 $ if-not true 1 2
-              assert= true $ try
-                &let ()
-                  if (as-bool &unit) 1 2
-                  , false
-                fn (_e) true
-              assert= true $ try
-                &let ()
-                  not $ as-bool &unit
-                  , false
-                fn (_e) true
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-json $ %{} 'CodeEntry (:doc |)
@@ -430,19 +414,6 @@
               .map
                 [] $ &{} :a 1
                 , :a
-          :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-try $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn test-try ()
-            assert= false $ try
-              do (println "|inside false try")
-                raise "|error intented" $ [] :demo
-                , :true
-              fn (error)
-                do (println "|Caught error:" error) false
-            assert= |:a $ loop () $ try (raise |false)
-              fn (error) (str :a)
-            println "|Finished testing try"
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
       :ns $ %{} 'NsEntry (:doc |)

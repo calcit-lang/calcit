@@ -11951,31 +11951,9 @@ fn macro_pre_expansion_soundness_covers_quasiquote_traits_patterns_generics_and_
 }
 
 #[test]
-fn deprecated_apply_and_variadic_advisories_stay_non_blocking_and_retired_path_helpers_report_065_migration() {
-  {
-    let (name, expected_code, expected_hint) = ("apply", crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING, "List<T>");
-    let Some((code, msg)) = legacy_migration_advisory_for_core_name(name, false) else {
-      panic!("expected deprecation advisory for `{name}`");
-    };
-    assert_eq!(code, expected_code, "unexpected advisory code for `{name}`");
-    assert!(
-      msg.contains(expected_hint),
-      "expected `{expected_hint}` in advisory for `{name}`: {msg}"
-    );
-
-    let warning = LocatedWarning::new_with_detail(
-      msg,
-      NodeLocation::new(Arc::from("app.main"), Arc::from("demo"), Arc::from(vec![0u16])),
-      Some(code.to_owned()),
-      None,
-    );
-    assert!(
-      !is_blocking_advisory(&warning),
-      "deprecation advisory `{code}` for `{name}` must remain non-blocking"
-    );
-  }
-
+fn retired_065_core_functions_and_user_variadic_are_blocking_errors() {
   for (name, expected_hint) in [
+    ("apply", "List<T>"),
     ("assoc-in", "defstruct"),
     ("update-in", "defstruct"),
     ("get-in", ".get"),
@@ -11993,15 +11971,15 @@ fn deprecated_apply_and_variadic_advisories_stay_non_blocking_and_retired_path_h
     );
   }
 
-  let variadic_warning = LocatedWarning::new_with_detail(
-    "[Warn] variadic `& args` in `demo` is deprecated".to_owned(),
+  let variadic_error = LocatedWarning::new_with_detail(
+    "[Error] variadic `& args` in `demo` was removed for user functions in 0.65.0".to_owned(),
     NodeLocation::new(Arc::from("app.main"), Arc::from("demo"), Arc::from(vec![0u16])),
-    Some(crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING.to_owned()),
+    Some(crate::snapshot::REMOVED_USER_VARIADIC_ERROR.to_owned()),
     None,
   );
   assert!(
-    !is_blocking_advisory(&variadic_warning),
-    "W_DEPRECATED_USER_VARIADIC must remain non-blocking"
+    is_blocking_advisory(&variadic_error),
+    "E_REMOVED_USER_VARIADIC must be a blocking compile-time error"
   );
 }
 

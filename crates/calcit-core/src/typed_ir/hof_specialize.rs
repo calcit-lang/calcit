@@ -295,15 +295,6 @@ pub(super) fn specialize_import_hof_callbacks(
         let (coll_ty, init_ty, default_ty) = (args[0].ty.clone(), args[1].ty.clone(), args[2].ty.clone());
         specialize_foldl_shortcut_callback(&coll_ty, &init_ty, &default_ty, raw_args[3], &mut args[3], scope, compiled);
       }
-      ("apply", 2) => {
-        if let Some(fn_sig) = args[0].ty.resolve_to_fn()
-          && fn_sig.rest_type.is_none()
-          && fn_sig.arg_types.iter().all(|t| !is_dynamic_expr_type(t) && !t.contains_type_var())
-        {
-          let tuple_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(fn_sig.arg_types.clone())));
-          coerce_expr_to_expected_type(&mut args[1], &tuple_ty);
-        }
-      }
       _ => {}
     }
   }

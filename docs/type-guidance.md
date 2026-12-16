@@ -182,7 +182,7 @@ schema 写 `Fn (List Task) (-> (Set String))` 即可通过，不需要 `assert-t
 
 `(.call-args f ([] x y))` 可以使用列表字面量中各个位置的证据；长度未知的参数包和含展开标记的列表沿用原有分派。接收者是名义对象时，其同名方法仍按对象自己的合同检查。
 
-`apply f ([] x y)` 和能确定指向 core `apply` 的局部别名会按各个实参位置检查已知函数的参数与返回值。自 `0.64.0` 起，动态 `apply`（`W_DEPRECATED_DYNAMIC_APPLY`）与用户侧 `defn`/`fn` 变长参数 `& args`（`W_DEPRECATED_USER_VARIADIC`）已弃用（计划 `0.65.0` 移除）；新代码优先使用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 参数省略（`defmacro` 的 `& args` 不受影响）。
+动态 `apply`（`E_REMOVED_CORE_FUNCTION`）与用户侧 `defn`/`fn` 变长参数 `& args`（`E_REMOVED_USER_VARIADIC`）已于 `0.65.0` 移除；新代码统一使用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 参数省略（`defmacro` 的 `& args` 不受影响）。
 
 类型化方法的接收者关系先由实际接收者证明，再用于检查其余参数与推导结果。
 trait 方法中的隐式接收者变量与普通泛型代换复用同一关系，不会因为未写在

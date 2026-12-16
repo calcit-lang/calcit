@@ -1543,13 +1543,7 @@ fn typed_ir_js_or_else_and_edn_symbol_parity() {
                   fn ()
                     hint-fn $ Fn (-> (Result Number String))
                     Result :ok 42
-                sym-as-str-rejected $ try
-                  do
-                    parse-cirru-edn-as "|'hello" String
-                    , false
-                  fn (_err)
-                    hint-fn $ Fn String (-> Bool)
-                    , true
+                sym-as-str-rejected $ .err? $ try-parse-cirru-edn-as "|'hello" String
                 assert_bool $ fn (assert_bool)
                   hint-fn $ Fn Bool (-> Bool)
                   if assert_bool true false
@@ -2661,19 +2655,19 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
           :schema $ quote StructDef
         'RestBoxOps $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ deftrait RestBoxOps
-            .sum $ Fn Self String (& Number) (-> String)
+            .sum $ Fn Self String (List Number) (-> String)
             .pair-tag $ Fn Self Number Number (-> String)
           :examples $ []
           :schema $ quote Trait
         'AltBoxOps $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ deftrait AltBoxOps
-            .sum $ Fn Self String (& Number) (-> String)
+            .sum $ Fn Self String (List Number) (-> String)
             .__proto__ $ Fn Self (-> Number)
           :examples $ []
           :schema $ quote Trait
         'BoxVal:RestBoxOps $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxVal RestBoxOps
-            .sum $ fn (self tag & xs)
+            .sum $ fn (self tag xs)
               str tag |: (:base self) |: (foldl xs 0 &+)
             .pair-tag $ fn (self n m)
               str (:label self) |: n |: m
@@ -2681,7 +2675,7 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
           :schema $ quote Impl
         'BoxVal:AltBoxOps $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxVal AltBoxOps
-            .sum $ fn (self tag & _xs)
+            .sum $ fn (self tag _xs)
               str |ALT: tag |: (:label self)
             .__proto__ $ fn (self) (:__proto__ self)
           :examples $ []
@@ -2761,14 +2755,14 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
             let
                 bv $ BoxVal :label |box :base 10 :__def 42 :__proto__ 99
                 tup-pair $ assert-type ([] 7 8) (Tuple Number Number)
-                tup-res $ &trait-call RestBoxOps :sum bv |tup & tup-pair
+                tup-res $ &trait-call RestBoxOps :sum bv |tup ([] 7 8)
                 ord-ref $ ref 0
-                mk-ord-tup $ fn () (hint-fn $ Fn (-> (Tuple Number Number))) (assert-type ([] (deref ord-ref) 9) (Tuple Number Number))
-                ord-tup-res $ &trait-call RestBoxOps :sum (do (reset! ord-ref 1) bv) |ord & (mk-ord-tup)
+                mk-ord-tup $ fn () (hint-fn $ Fn (-> (List Number))) ([] (deref ord-ref) 9)
+                ord-tup-res $ &trait-call RestBoxOps :sum (do (reset! ord-ref 1) bv) |ord (mk-ord-tup)
                 str-method-res $ &trait-call RestBoxOps |pair-tag bv 8 9 & ([])
                 nums $ [] 1 2 3
-                rest-sum $ &trait-call RestBoxOps :sum bv |numbers & nums
-                alt-sum $ &trait-call AltBoxOps :sum bv |numbers & nums
+                rest-sum $ &trait-call RestBoxOps :sum bv |numbers nums
+                alt-sum $ &trait-call AltBoxOps :sum bv |numbers nums
                 proto-m $ &trait-call AltBoxOps :__proto__ bv
                 dyn-reader $ dyn:box (CustomReader :payload |ok) WireCustom
                 custom-wire $ read-custom-wire dyn-reader
@@ -3198,7 +3192,7 @@ if (!rejectedDupWireSet) {
 }
 "#;
   let ambig_out = Command::new("node")
-    .args(["--input-type=module", "-e", ambig_check_script, "--"])
+    .args(["--stack-size=4096", "--input-type=module", "-e", ambig_check_script, "--"])
     .arg(&runtime_mjs_path)
     .arg(&mod_mjs_path)
     .output()

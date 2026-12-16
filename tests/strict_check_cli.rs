@@ -2892,11 +2892,17 @@ fn incremental_check_reports_snapshot_level_diagnostics() {
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
   // Outside the entry closure, so a warm cache stays warm after it changes.
-  edit_definition(&snapshot, "spread", "quote $ defn spread (& xs) (count xs)", false);
+  edit_definition(&snapshot, "spread", "quote $ defn spread (f) (f 1)", false);
   assert_success(
     &run_calcit(
       &snapshot,
-      &["edit", "schema", "app.main/spread", "--code", "quote $ Fn (& Number) (-> Number)"],
+      &[
+        "edit",
+        "schema",
+        "app.main/spread",
+        "--code",
+        "quote $ Fn (Fn (& Number) (-> Number)) (-> Number)",
+      ],
     ),
     "edit spread schema",
   );
@@ -3298,6 +3304,7 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
     assert_eq!(diagnostic["code"], code, "{expr}: {row}");
     assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
   }
+  // User variadic `& probes` in a trait impl is rejected at compile time (0.65.0).
   for (name, code) in [
     (
       "CustomContains",
@@ -3317,22 +3324,16 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
       "set variadic method contract",
     );
   }
-  for (key, valid) in [("42", true), (":bad", false)] {
-    let form = format!("quote $ defn test-qualified-contains-boundary () $ contains? (ContainsBox :value :real) {key}");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
-      "set variadic predicate call",
-    );
-    let result = run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]);
-    if valid {
-      assert_success(&result, "numeric rest key");
-    } else {
-      assert!(
-        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_FN_ARG_TYPE_MISMATCH"),
-        "{result:?}"
-      );
-    }
-  }
+  let form = "quote $ defn test-qualified-contains-boundary () $ contains? (ContainsBox :value :real) 42";
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", form]),
+    "set variadic predicate call",
+  );
+  let result = run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]);
+  assert!(
+    !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_REMOVED_USER_VARIADIC"),
+    "user variadic trait impl must fail with E_REMOVED_USER_VARIADIC: {result:?}"
+  );
 }
 
 #[test]
@@ -4869,7 +4870,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
   );
 
   // Dynamic spreads stay on the existing spread proof/runtime boundary rather than failing E_UNSUPPORTED_INDEXED_RECEIVER.
-  let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4))) (dyn-bad ([] 42))) (do (assert= (Some 4) (first & dyn-good)) (assert= true (try (do (first & dyn-bad) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|calcit.core/Sequence\")))) &unit)";
+  let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4)))) (do (assert= (Some 4) (first & dyn-good)) &unit)";
   assert_success(
     &run_calcit(
       &snapshot,
@@ -5126,13 +5127,21 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                 assert= ({} (:k 6)) order-update
                 assert= ({} (:c 3)) order-dissoc
                 assert= 10 @calls
+                assert= ({} (:a 1) (:b 2)) (assoc dyn-map :b 2)
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+          :tests $ []
+            %{} 'TestEntry (:name |open-runtime-errors)
+              :code $ quote $ let
+                  dyn-num $ assert-type 42 Dynamic
+                  dyn-map $ assert-type ({} (:a 1)) Dynamic
+                  dyn-list $ assert-type ([] 5 9) Dynamic
                 assert= true $ try (do (assoc dyn-num :x 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|assoc expected a List, Map, Struct or Enum"))
                 assert= true $ try (do (dissoc dyn-num :x) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc expected a List or Map"))
                 assert= true $ try (do (dissoc dyn-map) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a map expected at least one key"))
                 assert= true $ try (do (dissoc dyn-list 0 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
                 assert= true $ try (do (dissoc dyn-list) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
-                , &unit
-          :schema $ quote $ Fn (-> Unit)
+              :tags $ #{} :unit
         |js-main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn js-main! ()
@@ -5200,16 +5209,20 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
   );
   assert_success(&run_calcit(&snapshot, &[]), "valid collection updates must run cleanly on native");
 
+  assert_success(
+    &run_calcit(&snapshot, &["test", "demo.main/main!", "--require-match"]),
+    "open runtime error tests must pass in :tests",
+  );
   let open_js_out = directory.0.join("open-js-out");
   let open_js = run_calcit(&snapshot, &["--emit-path", open_js_out.to_str().unwrap(), "js"]);
   assert!(
     !open_js.status.success(),
     "open Dynamic collection update cases must be rejected by Typed Core JS"
   );
+  let open_js_stderr = String::from_utf8_lossy(&open_js.stderr);
   assert!(
-    String::from_utf8_lossy(&open_js.stderr).contains("static-core audit rejected expression with Dynamic type"),
-    "{}",
-    String::from_utf8_lossy(&open_js.stderr)
+    open_js_stderr.contains("dynamic-leakage") || open_js_stderr.contains("static-core audit rejected expression with Dynamic type"),
+    "{open_js_stderr}"
   );
 
   let js_out = directory.0.join("js-out");
@@ -8049,7 +8062,7 @@ fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
 }
 
 #[test]
-fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_advisories() {
+fn retired_try_apply_and_user_variadic_fail_with_compile_time_errors() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
 
@@ -8093,67 +8106,65 @@ fn deprecated_dynamic_paths_pairs_map_apply_and_user_variadic_emit_non_blocking_
                 b $ apply + xs
               + a 1
           :schema $ quote $ Fn (List Number) (-> Number) (:open :reflect)
+        |use-try $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-try ()
+            try (+ 1 2)
+              fn (_err) 0
+          :schema $ quote $ Fn (-> Number)
         |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             let
                 _a $ my-macro 1 2
                 _b $ opt-ok 1
-                _c $ var-defn 1 2 3
-                _d $ use-var-fn
-                _e $ use-apply ([] 3 4)
               , &unit
           :schema $ quote $ Fn (-> Unit)
 "#,
   )
-  .expect("write deprecation advisories snapshot");
+  .expect("write retired 0.65.0 features snapshot");
 
-  let check = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
-  assert_success(&check, "deprecation advisories must remain non-blocking");
+  let check = run_calcit(&snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert!(
+    !check.status.success(),
+    "retired try, apply, and user variadics must fail check-only"
+  );
   let report: serde_json::Value = serde_json::from_slice(&check.stdout).expect("parse check-only json");
-  let advisories = report["data"]["advisories"].as_array().expect("advisories array");
+  let definitions = report["data"]["definitions"].as_array().expect("definitions array");
 
-  let has_advisory = |def: &str, code: &str, needle: &str| {
-    advisories.iter().any(|item| {
-      item["definition"].as_str() == Some(def)
-        && item["code"].as_str() == Some(code)
-        && item["message"].as_str().is_some_and(|msg| msg.contains(needle))
+  let has_diag = |def: &str, code: &str, needle: &str| {
+    definitions.iter().any(|row| {
+      row["definition"].as_str() == Some(def)
+        && row["status"].as_str() == Some("failed")
+        && row["diagnostics"].as_array().is_some_and(|diags| {
+          diags
+            .iter()
+            .any(|item| item["code"].as_str() == Some(code) && item["message"].as_str().is_some_and(|msg| msg.contains(needle)))
+        })
     })
   };
 
   assert!(
-    has_advisory("app.main/var-defn", "W_DEPRECATED_USER_VARIADIC", "var-defn"),
-    "expected W_DEPRECATED_USER_VARIADIC on app.main/var-defn, got: {advisories:#?}"
+    has_diag("app.main/var-defn", "E_REMOVED_USER_VARIADIC", "var-defn"),
+    "expected E_REMOVED_USER_VARIADIC on app.main/var-defn, got: {definitions:#?}"
   );
   assert!(
-    has_advisory("app.main/use-var-fn", "W_DEPRECATED_USER_VARIADIC", "& args"),
-    "expected W_DEPRECATED_USER_VARIADIC on app.main/use-var-fn, got: {advisories:#?}"
+    has_diag("app.main/use-var-fn", "E_REMOVED_USER_VARIADIC", "& args"),
+    "expected E_REMOVED_USER_VARIADIC on app.main/use-var-fn, got: {definitions:#?}"
   );
   assert!(
-    has_advisory("app.main/use-apply", "W_DEPRECATED_DYNAMIC_APPLY", "apply"),
-    "expected W_DEPRECATED_DYNAMIC_APPLY on app.main/use-apply, got: {advisories:#?}"
+    has_diag("app.main/use-apply", "E_REMOVED_CORE_FUNCTION", "apply"),
+    "expected E_REMOVED_CORE_FUNCTION on app.main/use-apply, got: {definitions:#?}"
   );
   assert!(
-    !advisories.iter().any(|item| {
-      matches!(item["definition"].as_str(), Some("app.main/my-macro" | "app.main/opt-ok"))
-        && matches!(
-          item["code"].as_str(),
-          Some("W_DEPRECATED_USER_VARIADIC" | "W_DEPRECATED_DYNAMIC_APPLY")
-        )
-    }),
-    "defmacro `& body` and Option<T> defn must not emit deprecation advisories: {advisories:#?}"
+    has_diag("app.main/use-try", "E_REMOVED_TRY", "Result<T, E>"),
+    "expected E_REMOVED_TRY on app.main/use-try, got: {definitions:#?}"
   );
-
-  // `analyze weak-types --only deprecated-call` surfaces deprecated core API `apply`.
-  let audit = run_calcit(
-    &snapshot,
-    &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"],
-  );
-  assert_success(&audit, "analyze deprecated-call");
-  let audit_json = String::from_utf8_lossy(&audit.stdout);
-  assert!(
-    audit_json.contains("\"calcit.core/apply\""),
-    "expected deprecated-call report to contain calcit.core/apply, got:\n{audit_json}"
-  );
+  for ok_def in ["app.main/my-macro", "app.main/opt-ok", "app.main/main!"] {
+    let row = definitions
+      .iter()
+      .find(|row| row["definition"].as_str() == Some(ok_def))
+      .unwrap_or_else(|| panic!("missing definition row for {ok_def}"));
+    assert_eq!(row["status"].as_str(), Some("passed"), "{ok_def} must remain passing: {row:#?}");
+  }
 }
 
 #[test]

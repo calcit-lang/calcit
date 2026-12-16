@@ -2348,13 +2348,12 @@ fn builtin_core_templates_load_from_calcit_core_snapshot() {
 #[test]
 fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
   // Non-intrinsic type/macro defs must not be listed in `is_perceus_core_intrinsic`.
-  for stale in ["Option", "Result", "do"] {
+  for stale in ["Option", "Result", "do", "apply"] {
     assert!(!is_perceus_core_intrinsic(stale), "`{stale}` should not be a core intrinsic");
   }
   // Previously drifted handlers across core, codec, and WASI lowering must all be recognized.
   for handled in [
     "nil->option",
-    "apply",
     "&call-spread",
     "number->uint64",
     "try-struct-assoc",

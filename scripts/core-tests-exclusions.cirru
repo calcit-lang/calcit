@@ -423,8 +423,6 @@
       |calcit.core/&map:filter#visits-original-pairs-once-in-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/and#short-circuits-side-effects "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/any?#short-circuits-list-set-and-map "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
-      |calcit.core/apply#preserves-evaluation-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
-      |calcit.core/apply#preserves-statement-evaluation-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/assoc#empty-map-arguments-evaluated-once-in-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/case#literal-match-evaluates-once "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/dbg#evaluates-once "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"

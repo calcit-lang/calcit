@@ -2879,10 +2879,6 @@ function $applyProc(procName, ...parts) {
   }
 }
 
-function $apply(f, xs) {
-  return f(...xs);
-}
-
 function $listApply(xs, fs) {
   const out = [];
   for (const f of fs) {
