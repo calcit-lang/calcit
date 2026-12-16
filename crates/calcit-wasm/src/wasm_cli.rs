@@ -1207,7 +1207,7 @@ where
   normalize_typed_program_for_perceus(&mut typed_program);
 
   let wasi_dep_prefix = if is_wasi && options.world == WasiWorld::Command {
-    "E_WASI_COMMAND_DEPENDENCY: "
+    "E_WASI_COMMAND: "
   } else {
     ""
   };

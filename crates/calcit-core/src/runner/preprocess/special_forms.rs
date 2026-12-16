@@ -656,7 +656,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
         "`{form_name}` expects exactly 1 static string literal path argument, got {}",
         args.len()
       ),
-      "E_INCLUDE_PATH_INVALID",
+      "E_INCLUDE_RESOURCE",
       ctx.call_stack,
       error_location,
     ));
@@ -668,7 +668,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
       return Err(CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Syntax,
         format!("`{form_name}` requires a static string literal path argument (dynamic expressions are not allowed), got `{other}`"),
-        "E_INCLUDE_PATH_INVALID",
+        "E_INCLUDE_RESOURCE",
         ctx.call_stack,
         other.get_location().or(error_location),
       ));
@@ -680,7 +680,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Syntax,
       format!("`{form_name}` invalid path: {reason}"),
-      "E_INCLUDE_PATH_INVALID",
+      "E_INCLUDE_RESOURCE",
       ctx.call_stack,
       error_location,
     ));
@@ -692,7 +692,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
       CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Syntax,
         format!("`{form_name}` failed to determine project root directory: {err}"),
-        "E_INCLUDE_FILE_READ",
+        "E_INCLUDE_RESOURCE",
         ctx.call_stack,
         error_location.clone(),
       )
@@ -706,7 +706,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
         "`{form_name}` failed to resolve project root directory `{}`: {err}",
         base_dir.display()
       ),
-      "E_INCLUDE_FILE_READ",
+      "E_INCLUDE_RESOURCE",
       ctx.call_stack,
       error_location.clone(),
     )
@@ -723,7 +723,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
       return Err(CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Syntax,
         format!("`{form_name}` failed to locate `{rel_path}` under `{}`: {err}", base_dir.display()),
-        "E_INCLUDE_FILE_READ",
+        "E_INCLUDE_RESOURCE",
         ctx.call_stack,
         error_location,
       ));
@@ -737,7 +737,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
         "`{form_name}` resolved path `{rel_path}` escapes the project root directory `{}`",
         base_dir.display()
       ),
-      "E_INCLUDE_PATH_INVALID",
+      "E_INCLUDE_RESOURCE",
       ctx.call_stack,
       error_location,
     ));
@@ -751,7 +751,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
         CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Syntax,
           format!("`{form_name}` failed to read UTF-8 text file `{rel_path}`: {err}"),
-          "E_INCLUDE_FILE_READ",
+          "E_INCLUDE_RESOURCE",
           ctx.call_stack,
           error_location,
         )
@@ -763,7 +763,7 @@ pub fn preprocess_include_file(head: &CalcitSyntax, args: &CalcitList, ctx: &Pre
         CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Syntax,
           format!("`{form_name}` failed to read binary file `{rel_path}`: {err}"),
-          "E_INCLUDE_FILE_READ",
+          "E_INCLUDE_RESOURCE",
           ctx.call_stack,
           error_location,
         )

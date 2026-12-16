@@ -526,9 +526,9 @@ fn component_file_capabilities_check_only_without_writing_an_artifact() {
   assert!(!output.path().join("program.wasm").exists());
 
   for (entry, diagnostic) in [
-    ("app.main/main-unsupported!", "E_WASI_COMMAND_DEPENDENCY"),
-    ("app.main/main-unsupported-alias!", "E_WASI_COMMAND_DEPENDENCY"),
-    ("app.main/main-dynamic-unsupported!", "E_WASI_COMMAND_DEPENDENCY"),
+    ("app.main/main-unsupported!", "E_WASI_COMMAND"),
+    ("app.main/main-unsupported-alias!", "E_WASI_COMMAND"),
+    ("app.main/main-dynamic-unsupported!", "E_WASI_COMMAND"),
   ] {
     let checked = calcit(
       &["--init-fn", entry, "tests/fixtures/wasi-command-03.cirru", "--check-only"],
@@ -721,7 +721,7 @@ fn generic_component_exports_do_not_silently_disappear() {
   );
   assert!(!result.status.success());
   assert!(
-    String::from_utf8_lossy(&result.stderr).contains("E_WASI_COMMAND_EXPORT"),
+    String::from_utf8_lossy(&result.stderr).contains("E_WASI_COMMAND"),
     "{}",
     String::from_utf8_lossy(&result.stderr)
   );
@@ -1725,7 +1725,7 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
   assert!(!http_err.status.success(), "WASI HTTP must reject reachable local mutable ref");
   let http_stderr = String::from_utf8_lossy(&http_err.stderr);
   assert!(
-    http_stderr.contains("E_WASI_COMMAND_DEPENDENCY") && http_stderr.contains("local mutable `ref`"),
+    http_stderr.contains("E_WASI_COMMAND") && http_stderr.contains("local mutable `ref`"),
     "{http_stderr}"
   );
 }

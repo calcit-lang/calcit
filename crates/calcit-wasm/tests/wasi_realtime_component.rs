@@ -303,7 +303,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
   // 2. Custom import rejected without --emit-core, accepted with --emit-core
   let with_import = realtime_snapshot("import", "Result :ok &unit", true, false);
   let err_import = check_err("import.cirru", &with_import, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_import.contains("E_WASI_REALTIME_IMPORT"), "unexpected error: {err_import}");
+  assert!(err_import.contains("E_WASI_REALTIME"), "unexpected error: {err_import}");
 
   check_err("import.cirru", &with_import, WasmBoundary::Component, true)
     .expect("--emit-core allows custom imports in --world realtime");
@@ -318,21 +318,21 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
   // 3. Extra export rejected without --emit-core
   let extra = realtime_snapshot("extra", "Result :ok &unit", false, true);
   let err_extra = check_err("extra.cirru", &extra, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_extra.contains("E_WASI_REALTIME_EXPORT"), "unexpected error: {err_extra}");
+  assert!(err_extra.contains("E_WASI_REALTIME"), "unexpected error: {err_extra}");
 
-  // 4. Reachable println rejected with E_WASI_REALTIME_CAPABILITY
+  // 4. Reachable println rejected with E_WASI_REALTIME
   let with_print = realtime_snapshot("print", "do (println |nope) (Result :ok &unit)", false, false);
   let err_print = check_err("print.cirru", &with_print, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_print.contains("E_WASI_REALTIME_CAPABILITY"), "unexpected error: {err_print}");
+  assert!(err_print.contains("E_WASI_REALTIME"), "unexpected error: {err_print}");
 
-  // 5. Missing required export rejected with E_WASI_REALTIME_EXPORT
+  // 5. Missing required export rejected with E_WASI_REALTIME
   let missing_export =
     realtime_snapshot("missing", "Result :ok &unit", false, false).replace("defwasm-export export-snapshot", "defn export-snapshot");
   let err_missing = check_err("missing.cirru", &missing_export, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_missing.contains("E_WASI_REALTIME_EXPORT"), "unexpected error: {err_missing}");
+  assert!(err_missing.contains("E_WASI_REALTIME"), "unexpected error: {err_missing}");
   assert!(err_missing.contains("export-snapshot"), "unexpected error: {err_missing}");
 
-  // 6. Reordered StepResult fields rejected with E_WASI_REALTIME_SIGNATURE
+  // 6. Reordered StepResult fields rejected with E_WASI_REALTIME
   let bad_order = realtime_snapshot("order", "Result :ok &unit", false, false).replace(
     r#"        'StepResult $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct StepResult
@@ -346,7 +346,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
             :reel-length UInt32"#,
   );
   let err_order = check_err("order.cirru", &bad_order, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_order.contains("E_WASI_REALTIME_SIGNATURE"), "unexpected error: {err_order}");
+  assert!(err_order.contains("E_WASI_REALTIME"), "unexpected error: {err_order}");
 
   // 7. Foreign module namespaces with defwasm-export / defwasm-import must be ignored in --world realtime
   let foreign_probe = r#"

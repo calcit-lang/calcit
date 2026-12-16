@@ -401,7 +401,7 @@ fn declared_host_requirement_fails_before_external_gate_without_guessing_other_t
       .as_array()
       .expect("preflight diagnostics should be an array")
       .iter()
-      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_HOST_VERSION")
+      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_MISMATCH")
   );
   let tools = preflight["tools"].as_array().expect("preflight tools should be an array");
   assert!(tools.iter().any(|tool| tool["tool"] == "node" && tool["status"] == "mismatch"));
@@ -616,8 +616,8 @@ fn preflight_enforces_procs_version_when_snapshot_ffi_imports_calcit_procs() {
       .as_array()
       .expect("preflight diagnostics should be an array")
       .iter()
-      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_PROCS_VERSION"),
-    "expected E_PREFLIGHT_PROCS_VERSION in {value}"
+      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_MISMATCH"),
+    "expected E_PREFLIGHT_MISMATCH in {value}"
   );
 }
 
@@ -640,7 +640,7 @@ fn preflight_ignores_plain_string_literals_mentioning_calcit_procs() {
   let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
   assert!(
     output.status.success(),
-    "ordinary string literals or comments mentioning @calcit/procs must not trigger E_PREFLIGHT_PROCS_VERSION:\nstdout:\n{}\nstderr:\n{}",
+    "ordinary string literals or comments mentioning @calcit/procs must not trigger E_PREFLIGHT_MISMATCH:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
@@ -672,7 +672,7 @@ fn preflight_enforces_procs_version_when_host_js_imports_calcit_procs() {
       .as_array()
       .expect("preflight diagnostics should be an array")
       .iter()
-      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_PROCS_VERSION"),
-    "expected E_PREFLIGHT_PROCS_VERSION when host JS imports @calcit/procs, got {value}"
+      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_MISMATCH"),
+    "expected E_PREFLIGHT_MISMATCH when host JS imports @calcit/procs, got {value}"
   );
 }

@@ -430,7 +430,7 @@ fn gensym_macro_never_collides_across_repeated_expansions() {
 
 #[test]
 fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagnostics() {
-  // 1. Arity violation fails fast at call site with E_MACRO_INPUT_ARITY.
+  // 1. Arity violation fails fast at call site with E_MACRO_INPUT_CONTRACT.
   let dir = TestDir::create();
   let snapshot = dir.write_snapshot(
     r#"        'pair-add $ %{} 'CodeEntry (:doc |)
@@ -452,8 +452,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output.stderr)
   );
   assert!(
-    combined.contains("E_MACRO_INPUT_ARITY"),
-    "expected E_MACRO_INPUT_ARITY, got:\n{combined}"
+    combined.contains("E_MACRO_INPUT_CONTRACT"),
+    "expected E_MACRO_INPUT_CONTRACT, got:\n{combined}"
   );
   assert!(
     combined.contains("app.main/pair-add"),
@@ -461,7 +461,7 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
   );
   assert!(combined.contains("app.main/main!"), "expected call-site location, got:\n{combined}");
 
-  // 2. SyntaxSymbol shape violation fails fast with E_MACRO_INPUT_SYNTAX.
+  // 2. SyntaxSymbol shape violation fails fast with E_MACRO_INPUT_CONTRACT.
   let dir2 = TestDir::create();
   let snapshot2 = dir2.write_snapshot(
     r#"        'bind-one $ %{} 'CodeEntry (:doc |)
@@ -483,8 +483,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output2.stderr)
   );
   assert!(
-    combined2.contains("E_MACRO_INPUT_SYNTAX"),
-    "expected E_MACRO_INPUT_SYNTAX, got:\n{combined2}"
+    combined2.contains("E_MACRO_INPUT_CONTRACT"),
+    "expected E_MACRO_INPUT_CONTRACT, got:\n{combined2}"
   );
   assert!(
     combined2.contains("app.main/bind-one"),
@@ -517,8 +517,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output3.stderr)
   );
   assert!(
-    combined3.contains("E_MACRO_EXPANSION_EXPR_TYPE"),
-    "expected E_MACRO_EXPANSION_EXPR_TYPE, got:\n{combined3}"
+    combined3.contains("E_MACRO_EXPANSION_CONTRACT"),
+    "expected E_MACRO_EXPANSION_CONTRACT, got:\n{combined3}"
   );
   assert!(
     combined3.contains("expanded from macro `app.main/wrong-return`"),

@@ -118,7 +118,7 @@ pub(in super::super) fn validate_macro_args_arity(
         "macro input-syntax violation in `{display_name}`: expected {expected} argument(s), got {}",
         args.len()
       ),
-      "E_MACRO_INPUT_ARITY",
+      "E_MACRO_INPUT_CONTRACT",
       call_stack,
       call_location,
     );
@@ -158,7 +158,7 @@ pub(in super::super) fn validate_macro_call_inputs(
         "macro input-syntax violation in `{display_name}`: expected {expected} argument(s), got {}",
         args.len()
       ),
-      "E_MACRO_INPUT_ARITY",
+      "E_MACRO_INPUT_CONTRACT",
       call_stack,
       call_location,
     );
@@ -184,7 +184,7 @@ pub(in super::super) fn validate_macro_call_inputs(
           macro_syntax_contract_label(contract),
           brief_type_of_value(arg)
         ),
-        "E_MACRO_INPUT_SYNTAX",
+        "E_MACRO_INPUT_CONTRACT",
         call_stack,
         arg.get_location().or_else(|| call_location.clone()),
       );
@@ -215,7 +215,7 @@ pub(in super::super) fn validate_macro_call_inputs(
           expected.to_brief_string(),
           actual.to_brief_string()
         ),
-        "E_MACRO_INPUT_EXPR_TYPE",
+        "E_MACRO_INPUT_CONTRACT",
         call_stack,
         arg.get_location().or_else(|| call_location.clone()),
       );
@@ -269,7 +269,7 @@ pub(in super::super) fn validate_macro_expansion_result(
         Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           format!("macro expansion-result violation in `{macro_name}`: expected Declarations, got `{raw_expansion}`"),
-          "E_MACRO_EXPANSION_DECLARATIONS",
+          "E_MACRO_EXPANSION_CONTRACT",
           call_stack,
           raw_expansion.get_location().or(call_location),
         ))
@@ -283,7 +283,7 @@ pub(in super::super) fn validate_macro_expansion_result(
             "macro expansion-result violation in `{macro_name}`: expected Definition<{}>",
             expected.to_brief_string()
           ),
-          "E_MACRO_EXPANSION_DEFINITION",
+          "E_MACRO_EXPANSION_CONTRACT",
           call_stack,
           raw_expansion.get_location().or(call_location),
         ));
@@ -299,7 +299,7 @@ pub(in super::super) fn validate_macro_expansion_result(
             expected.to_brief_string(),
             actual.to_brief_string()
           ),
-          "E_MACRO_EXPANSION_DEFINITION_TYPE",
+          "E_MACRO_EXPANSION_CONTRACT",
           call_stack,
           raw_expansion.get_location().or(call_location),
         ));
@@ -323,7 +323,7 @@ pub(in super::super) fn validate_macro_expansion_result(
             rendered_expected.to_brief_string(),
             actual.to_brief_string()
           ),
-          "E_MACRO_EXPANSION_EXPR_TYPE",
+          "E_MACRO_EXPANSION_CONTRACT",
           call_stack,
           raw_expansion.get_location().or(call_location),
         ))

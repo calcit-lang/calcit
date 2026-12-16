@@ -344,7 +344,7 @@ pub(crate) fn validate_reachable_wasm_runtime_constructs(
         return Err(format!("E_WASM_TARGET: imported value `{ns}/{def_name}` cannot compile: {err}"));
       }
       let code = if target == WasmTarget::Wasi {
-        "E_WASI_COMMAND_DEPENDENCY"
+        "E_WASI_COMMAND"
       } else {
         "E_WASM_TARGET"
       };

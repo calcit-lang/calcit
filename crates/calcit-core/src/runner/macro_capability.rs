@@ -151,15 +151,11 @@ fn check_policy(policy: CapabilityPolicy, operation: &str, call_stack: &CallStac
     return Ok(());
   };
   let capability = policy.capability();
-  let (code, reason) = match policy {
-    CapabilityPolicy::Forbidden(_) => (
-      "E_MACRO_CAPABILITY_DISALLOWED",
-      format!("compile-time capability :{} is disallowed by policy", capability.as_str()),
-    ),
-    CapabilityPolicy::Requires(_) if !context.declared.contains(&capability) => (
-      "E_MACRO_CAPABILITY_MISSING",
-      format!("compile-time capability :{} was not declared", capability.as_str()),
-    ),
+  let reason = match policy {
+    CapabilityPolicy::Forbidden(_) => format!("compile-time capability :{} is disallowed by policy", capability.as_str()),
+    CapabilityPolicy::Requires(_) if !context.declared.contains(&capability) => {
+      format!("compile-time capability :{} was not declared", capability.as_str())
+    }
     CapabilityPolicy::Requires(_) => return Ok(()),
   };
   let message = format!(
@@ -167,7 +163,13 @@ fn check_policy(policy: CapabilityPolicy, operation: &str, call_stack: &CallStac
     context.macro_name,
     helper_chain(call_stack)
   );
-  let mut error = CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Effect, message, code, call_stack, context.call_location);
+  let mut error = CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Effect,
+    message,
+    "E_MACRO_CAPABILITY",
+    call_stack,
+    context.call_location,
+  );
   error.hint = Some(
     if capability.is_allowed() {
       format!(
@@ -234,7 +236,7 @@ mod tests {
       check_proc(CalcitProc::GetEnv, &CallStackList::default())
     })
     .expect_err("env read must need a declaration");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_MISSING"));
+    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
     assert!(error.msg.contains(":env-read"));
   }
 
@@ -254,7 +256,7 @@ mod tests {
         check_registered(alias, &CallStackList::default())
       })
       .expect_err("compile-time console output must need a declaration");
-      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_MISSING"));
+      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
       assert!(error.msg.contains(":log"));
 
       let declared = Arc::new(HashSet::from([MacroCapability::Log]));
@@ -272,7 +274,7 @@ mod tests {
       check_registered("custom-host-proc", &CallStackList::default())
     })
     .expect_err("log capability must not permit arbitrary registered procedures");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_DISALLOWED"));
+    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
     assert!(error.msg.contains(":host-ffi"));
   }
 
@@ -287,7 +289,7 @@ mod tests {
         check_proc(proc, &CallStackList::default())
       })
       .expect_err("mutable BufList procedures must need a declaration");
-      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_MISSING"));
+      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
       assert!(error.msg.contains(":mutable-state"));
     }
   }
@@ -299,13 +301,13 @@ mod tests {
       check_proc(CalcitProc::WriteFile, &CallStackList::default())
     })
     .expect_err("file writes are not an opt-in escape hatch");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_DISALLOWED"));
+    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
     let declared = Arc::new(HashSet::from([MacroCapability::Process]));
     let error = with_macro_context(Arc::from("app/read-input"), declared, None, || {
       check_proc(CalcitProc::NativeReadStdinText, &CallStackList::default())
     })
     .expect_err("macro expansion must never consume runtime stdin");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_DISALLOWED"));
+    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
   }
 
   #[test]

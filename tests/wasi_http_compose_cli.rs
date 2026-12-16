@@ -467,7 +467,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   );
   assert!(!async_http_err.status.success());
   let async_http_stderr = String::from_utf8_lossy(&async_http_err.stderr);
-  assert!(async_http_stderr.contains("E_WASI_HTTP_IMPORT"), "{async_http_stderr}");
+  assert!(async_http_stderr.contains("E_WASI_HTTP"), "{async_http_stderr}");
 
   let reserved_http = tmp.path().join("reserved-http.cirru");
   fs::write(
@@ -500,7 +500,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   );
   assert!(!reserved_http_err.status.success());
   let reserved_http_stderr = String::from_utf8_lossy(&reserved_http_err.stderr);
-  assert!(reserved_http_stderr.contains("E_WASI_HTTP_IMPORT"), "{reserved_http_stderr}");
+  assert!(reserved_http_stderr.contains("E_WASI_HTTP"), "{reserved_http_stderr}");
 
   // 5. Command world: rejects custom import without --emit-core, rejects reserved wasi:cli/* with --emit-core,
   //    and emits valid stackful core module for async custom defwasm-import with --emit-core.
@@ -569,7 +569,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   let cmd_reserved_err = calcit_emit(&[cmd_reserved.to_str().unwrap(), "wasi", "--emit-core"], tmp.path());
   assert!(!cmd_reserved_err.status.success());
   let cmd_reserved_stderr = String::from_utf8_lossy(&cmd_reserved_err.stderr);
-  assert!(cmd_reserved_stderr.contains("E_WASI_COMMAND_IMPORT"), "{cmd_reserved_stderr}");
+  assert!(cmd_reserved_stderr.contains("E_WASI_COMMAND"), "{cmd_reserved_stderr}");
 
   let cmd_reserved_export = tmp.path().join("cmd-reserved-export.cirru");
   fs::write(
@@ -598,7 +598,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   assert!(!cmd_reserved_export_err.status.success());
   let cmd_reserved_export_stderr = String::from_utf8_lossy(&cmd_reserved_export_err.stderr);
   assert!(
-    cmd_reserved_export_stderr.contains("E_WASI_COMMAND_IMPORT"),
+    cmd_reserved_export_stderr.contains("E_WASI_COMMAND"),
     "{cmd_reserved_export_stderr}"
   );
 }

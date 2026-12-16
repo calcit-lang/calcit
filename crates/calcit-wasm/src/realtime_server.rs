@@ -16,7 +16,7 @@ pub(crate) fn package_realtime_component(mut core: Vec<u8>) -> Result<Vec<u8>, S
     data: include_bytes!("realtime-server.section").as_slice().into(),
   }
   .append_to(&mut core);
-  let err = |e| format!("E_WASI_REALTIME_PACKAGE: core module does not implement the {MODULE} realtime world Canonical ABI: {e:#}");
+  let err = |e| format!("E_WASI_REALTIME: core module does not implement the {MODULE} realtime world Canonical ABI: {e:#}");
   wit_component::ComponentEncoder::default()
     .module(&core)
     .map_err(err)?

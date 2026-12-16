@@ -266,7 +266,7 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(err.contains("E_WASM_CAPABILITY"), "{err}");
 
-  // Unknown symbol inside calcit:db/sql@0.1.0 must fail with E_WASI_HTTP_DB_IMPORT.
+  // Unknown symbol inside calcit:db/sql@0.1.0 must fail with E_WASI_HTTP.
   let unknown_sym = make_minimal_copy("unknown-symbol.cirru");
   edit_def(
     &unknown_sym,
@@ -277,10 +277,10 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   let res = calcit(&[unknown_sym.to_str().unwrap(), "wasi", "--world", "http"], out.path());
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_DB_IMPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
   assert!(!out.path().join("program.wasm").exists());
 
-  // Wrong parameter schema on calcit:db/sql@0.1.0 query must fail with E_WASI_HTTP_DB_IMPORT.
+  // Wrong parameter schema on calcit:db/sql@0.1.0 query must fail with E_WASI_HTTP.
   let bad_params = make_minimal_copy("bad-params.cirru");
   edit_def(
     &bad_params,
@@ -294,9 +294,9 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_DB_IMPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
-  // Async invocation schema on calcit:db/sql@0.1.0 query must fail with E_WASI_HTTP_DB_IMPORT.
+  // Async invocation schema on calcit:db/sql@0.1.0 query must fail with E_WASI_HTTP.
   let async_db = make_minimal_copy("async-db.cirru");
   edit_def(
     &async_db,
@@ -307,9 +307,9 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   let res = calcit(&[async_db.to_str().unwrap(), "wasi", "--world", "http", "--check-only"], out.path());
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_DB_IMPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
-  // Drifted DbError enum variants must fail with E_WASI_HTTP_DB_IMPORT.
+  // Drifted DbError enum variants must fail with E_WASI_HTTP.
   let drifted_err = make_minimal_copy("drifted-error.cirru");
   edit_def(
     &drifted_err,
@@ -323,9 +323,9 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_DB_IMPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
-  // Drifted DbQueryResult struct fields must fail with E_WASI_HTTP_DB_IMPORT.
+  // Drifted DbQueryResult struct fields must fail with E_WASI_HTTP.
   let drifted_query = make_minimal_copy("drifted-query-result.cirru");
   edit_def(
     &drifted_query,
@@ -339,10 +339,10 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_DB_IMPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
   // Unsupported Component ABI type (e.g. Map) on a recognized DB import must still report
-  // E_WASI_HTTP_DB_IMPORT while preserving the underlying E_COMPONENT_ABI_* detail.
+  // E_WASI_HTTP while preserving the underlying E_COMPONENT_ABI_* detail.
   let unsupported_db_type = make_minimal_copy("unsupported-db-type.cirru");
   edit_def(
     &unsupported_db_type,
@@ -357,7 +357,7 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_WASI_HTTP_DB_IMPORT") && err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
+    err.contains("E_WASI_HTTP") && err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
     "{err}"
   );
 }

@@ -436,7 +436,7 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   let dir = tempfile::tempdir().expect("temp dir");
   let out = tempfile::tempdir().expect("out dir");
 
-  // 1. Invalid 2-arg schema (second param is String, not ReadableByteStream) -> E_WASI_HTTP_ENTRY.
+  // 1. Invalid 2-arg schema (second param is String, not ReadableByteStream) -> E_WASI_HTTP.
   let bad_second_param = r#"
 {}
   :about "|Invalid streaming schema fixture"
@@ -471,9 +471,9 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_ENTRY"), "expected E_WASI_HTTP_ENTRY, got:\n{err}");
+  assert!(err.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{err}");
 
-  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_STREAM_LITERAL_BOUND.
+  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_STREAM_BOUND.
   let bad_zero_bound = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 0 4 on-chunk",
@@ -484,11 +484,11 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_LITERAL_BOUND"),
-    "expected E_COMPONENT_STREAM_LITERAL_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_BOUND"),
+    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
   );
 
-  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_STREAM_BOUND_ORDER.
+  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_STREAM_BOUND.
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 8 16 on-chunk",
@@ -499,8 +499,8 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND_ORDER"),
-    "expected E_COMPONENT_STREAM_BOUND_ORDER, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_BOUND"),
+    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
   );
 }
 
@@ -667,7 +667,7 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_ENTRY"), "expected E_WASI_HTTP_ENTRY, got:\n{err}");
+  assert!(err.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{err}");
 
   let bad_zero_bound = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
@@ -682,8 +682,8 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_LITERAL_BOUND"),
-    "expected E_COMPONENT_STREAM_LITERAL_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_BOUND"),
+    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
   );
 
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
@@ -699,8 +699,8 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND_ORDER"),
-    "expected E_COMPONENT_STREAM_BOUND_ORDER, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_BOUND"),
+    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
   );
 }
 

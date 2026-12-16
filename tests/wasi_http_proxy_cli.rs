@@ -455,7 +455,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   assert!(native_http_err.contains("E_WASI_WORLD"), "{native_http_err}");
   assert!(!out.path().join("program.wasm").exists());
 
-  // --world http --boundary native --check-only on a zero-arg command entry must report E_WASI_WORLD, not E_WASI_HTTP_ENTRY.
+  // --world http --boundary native --check-only on a zero-arg command entry must report E_WASI_WORLD, not E_WASI_HTTP.
   let native_check_cmd = calcit(
     &[
       "tests/fixtures/wasi-command-03.cirru",
@@ -471,7 +471,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   assert!(!native_check_cmd.status.success());
   let native_check_cmd_err = String::from_utf8_lossy(&native_check_cmd.stderr);
   assert!(native_check_cmd_err.contains("E_WASI_WORLD"), "{native_check_cmd_err}");
-  assert!(!native_check_cmd_err.contains("E_WASI_HTTP_ENTRY"), "{native_check_cmd_err}");
+  assert!(!native_check_cmd_err.contains("E_WASI_HTTP"), "{native_check_cmd_err}");
 
   let dir = tempfile::tempdir().expect("temp fixture directory");
 
@@ -492,7 +492,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   let res = calcit(&[zero_arg.to_str().unwrap(), "wasi", "--world", "http"], out.path());
   assert!(!res.status.success());
-  assert!(String::from_utf8_lossy(&res.stderr).contains("E_WASI_HTTP_ENTRY"));
+  assert!(String::from_utf8_lossy(&res.stderr).contains("E_WASI_HTTP"));
   assert!(!out.path().join("program.wasm").exists());
 
   // Missing handler schema (strict mode rejects cleared schema before HTTP proxy entry check)
@@ -506,7 +506,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA") || err.contains("E_WASI_HTTP_ENTRY"),
+    err.contains("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA") || err.contains("E_WASI_HTTP"),
     "{err}"
   );
 
@@ -524,7 +524,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_ENTRY"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
   // Wrong return type
   let wrong_ret = copy_entry("wrong-ret.cirru");
@@ -540,9 +540,9 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_ENTRY"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
 
-  // Generic defwasm-export must fail with E_WASI_HTTP_EXPORT
+  // Generic defwasm-export must fail with E_WASI_HTTP
   let with_export = copy_entry("with-export.cirru");
   edit_def(
     &with_export,
@@ -553,7 +553,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   let res = calcit(&[with_export.to_str().unwrap(), "wasi", "--world", "http"], out.path());
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(err.contains("E_WASI_HTTP_EXPORT"), "{err}");
+  assert!(err.contains("E_WASI_HTTP"), "{err}");
   assert!(!out.path().join("program.wasm").exists());
 
   // Custom defwasm-import must fail with E_WASM_CAPABILITY
@@ -572,7 +572,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(err.contains("E_WASM_CAPABILITY"), "{err}");
 
-  // Reachable command-only capabilities must fail with E_WASI_HTTP_CAPABILITY
+  // Reachable command-only capabilities must fail with E_WASI_HTTP
   let cases = [
     (
       "get-args",
@@ -618,7 +618,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
     let res = calcit(&[cap_file.to_str().unwrap(), "wasi", "--world", "http"], out.path());
     assert!(!res.status.success(), "{label} must fail on --world http");
     let err = String::from_utf8_lossy(&res.stderr);
-    assert!(err.contains("E_WASI_HTTP_CAPABILITY"), "{label}: {err}");
+    assert!(err.contains("E_WASI_HTTP"), "{label}: {err}");
     assert!(!out.path().join("program.wasm").exists(), "{label} must not write program.wasm");
   }
 }
@@ -2181,7 +2181,7 @@ fn wasi_http_upstream_send_with_headers_forwards_custom_headers_and_rejects_forb
     );
   }
 
-  // Negative signature validation: wrong headers element type must fail with E_WASI_HTTP_UPSTREAM.
+  // Negative signature validation: wrong headers element type must fail with E_WASI_HTTP.
   let bad_schema = calcit_raw(&[
     src.to_str().unwrap(),
     "edit",
@@ -2215,10 +2215,7 @@ fn wasi_http_upstream_send_with_headers_forwards_custom_headers_and_rejects_forb
   );
   assert!(!bad_build.status.success(), "malformed send-with-headers schema must fail");
   let bad_stderr = String::from_utf8_lossy(&bad_build.stderr);
-  assert!(
-    bad_stderr.contains("E_WASI_HTTP_UPSTREAM"),
-    "expected E_WASI_HTTP_UPSTREAM, got:\n{bad_stderr}"
-  );
+  assert!(bad_stderr.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{bad_stderr}");
 }
 
 #[test]
@@ -2491,7 +2488,7 @@ fn wasi_http_upstream_send_to_routes_to_allowlisted_upstreams_and_rejects_unlist
     );
   }
 
-  // Negative signature validation: wrong upstream parameter type must fail with E_WASI_HTTP_UPSTREAM.
+  // Negative signature validation: wrong upstream parameter type must fail with E_WASI_HTTP.
   let bad_schema = calcit_raw(&[
     src.to_str().unwrap(),
     "edit",
@@ -2525,8 +2522,5 @@ fn wasi_http_upstream_send_to_routes_to_allowlisted_upstreams_and_rejects_unlist
   );
   assert!(!bad_build.status.success(), "malformed send-to schema must fail");
   let bad_stderr = String::from_utf8_lossy(&bad_build.stderr);
-  assert!(
-    bad_stderr.contains("E_WASI_HTTP_UPSTREAM"),
-    "expected E_WASI_HTTP_UPSTREAM, got:\n{bad_stderr}"
-  );
+  assert!(bad_stderr.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{bad_stderr}");
 }

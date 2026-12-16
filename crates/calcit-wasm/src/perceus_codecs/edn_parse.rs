@@ -1011,8 +1011,8 @@ pub(super) fn build_fn_edn_decode_entry(
   let root_ty = &spec.node_types[spec.graph.root];
   let root_fn = spec.node_fn_indices[spec.graph.root];
   let validation_err: &[u8] = match &spec.graph.nodes[spec.graph.root] {
-    ShapeNode::Enum { .. } => b"E_WASM_EDN_ENUM: Cirru EDN enum type, variant, or payload does not match the requested type",
-    ShapeNode::Struct { .. } => b"E_WASM_EDN_STRUCT: Cirru EDN struct type or fields do not match the requested type",
+    ShapeNode::Enum { .. } => b"E_WASM_EDN_CODEC: Cirru EDN enum type, variant, or payload does not match the requested type",
+    ShapeNode::Struct { .. } => b"E_WASM_EDN_CODEC: Cirru EDN struct type or fields do not match the requested type",
     _ => b"Cirru EDN failed DataShape validation",
   };
   build_cirru_try_entry_wrapper(plan, env, root_ty, root_fn, b"invalid Cirru EDN syntax", validation_err)

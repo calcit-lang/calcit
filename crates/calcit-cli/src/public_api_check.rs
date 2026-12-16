@@ -185,7 +185,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
 
   if requested_namespaces.is_empty() {
     diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_SCOPE_REQUIRED",
+      "code": "E_PUBLIC_CHECK_INVALID",
       "phase": "selection",
       "severity": "error",
       "message": "check-public requires at least one --ns namespace.",
@@ -193,7 +193,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   }
   if !options.static_core && active_target.is_none() {
     diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_INVALID_TARGET",
+      "code": "E_PUBLIC_CHECK_INVALID",
       "phase": "selection",
       "severity": "error",
       "message": format!("Entry `{}` has no :target; public checks require an explicit browser, node, native, or wasm target.", snapshot.active_entry_name()),
@@ -203,7 +203,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   for namespace in &requested_namespaces {
     let Some(file) = snapshot.files.get(namespace) else {
       diagnostics.push(json!({
-        "code": "E_PUBLIC_CHECK_NAMESPACE_NOT_FOUND",
+        "code": "E_PUBLIC_CHECK_INVALID",
         "phase": "selection",
         "severity": "error",
         "namespace": namespace,
@@ -213,7 +213,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     };
     if !options.deps && !project_namespaces.contains(namespace) {
       diagnostics.push(json!({
-        "code": "E_PUBLIC_CHECK_DEPENDENCY_SCOPE",
+        "code": "E_PUBLIC_CHECK_INVALID",
         "phase": "selection",
         "severity": "error",
         "namespace": namespace,
@@ -223,7 +223,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     }
     if file.defs.is_empty() {
       diagnostics.push(json!({
-        "code": "E_PUBLIC_CHECK_EMPTY_NAMESPACE",
+        "code": "E_PUBLIC_CHECK_INVALID",
         "phase": "selection",
         "severity": "error",
         "namespace": namespace,
@@ -278,7 +278,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
         Ok(value) => value,
         Err(message) => {
           diagnostics.push(json!({
-            "code": "E_PUBLIC_CHECK_INVALID_TARGET",
+            "code": "E_PUBLIC_CHECK_INVALID",
             "phase": "target",
             "severity": "error",
             "definition": id,
@@ -568,7 +568,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let passed = complete && passed_count + intrinsic_count == selected_count && diagnostics.is_empty();
   if selected_count == 0 && diagnostics.is_empty() {
     diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_EMPTY_NAMESPACE",
+      "code": "E_PUBLIC_CHECK_INVALID",
       "phase": "selection",
       "severity": "error",
       "message": "The selected public namespace scope contains no definitions; zero coverage is not a successful check.",

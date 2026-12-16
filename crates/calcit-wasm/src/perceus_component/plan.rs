@@ -91,7 +91,7 @@ pub(crate) fn prepare_component_for_program(
         PerceusDefKind::Function(pf) => Some(pf),
         _ => None,
       })
-      .ok_or_else(|| PerceusCodegenError::new(&entry_owner, "E_WASI_HTTP_ENTRY: HTTP handler entry function was not compiled"))?;
+      .ok_or_else(|| PerceusCodegenError::new(&entry_owner, "E_WASI_HTTP: HTTP handler entry function was not compiled"))?;
     plan.is_http_streaming = validate_http_entry_signature(&entry_owner, entry_pf)?;
   }
 
@@ -128,14 +128,14 @@ pub(crate) fn prepare_component_for_program(
                   return Err(PerceusCodegenError::new(
                     &owner,
                     format!(
-                      "E_WASI_COMMAND_EXPORT: `{owner}` declares a generic Component export; `calcit wasi --boundary component` only exports `wasi:cli/run@0.3.1`"
+                      "E_WASI_COMMAND: `{owner}` declares a generic Component export; `calcit wasi --boundary component` only exports `wasi:cli/run@0.3.1`"
                     ),
                   ));
                 }
                 if options.wasi && options.world == WasiWorld::Http {
                   return Err(PerceusCodegenError::new(
                     &owner,
-                    "E_WASI_HTTP_EXPORT: `calcit wasi --world http --perceus` only exports `wasi:http/incoming-handler@0.2.12`",
+                    "E_WASI_HTTP: `calcit wasi --world http --perceus` only exports `wasi:http/incoming-handler@0.2.12`",
                   ));
                 }
                 let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
@@ -143,14 +143,14 @@ pub(crate) fn prepare_component_for_program(
                   return Err(PerceusCodegenError::new(
                     &owner,
                     format!(
-                      "E_WASI_REALTIME_SIGNATURE: `{owner}` in `--world realtime` (`{}`) must be synchronous",
+                      "E_WASI_REALTIME: `{owner}` in `--world realtime` (`{}`) must be synchronous",
                       crate::realtime_server::MODULE
                     ),
                   ));
                 }
                 let export_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
                   Some(ffi) => calcit_core::snapshot::parse_wasm_export_binding(&ffi, &owner)
-                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE_OWN_PARAM: {e}")))?
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE: {e}")))?
                     .map(|b| b.own_params)
                     .unwrap_or_default(),
                   None => Vec::new(),
@@ -160,7 +160,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        "E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
                         pf.params.len()
                       ),
                     ));
@@ -177,7 +177,7 @@ pub(crate) fn prepare_component_for_program(
                     if is_owned_param && !cabi_contains_resource(&resolved.0) {
                       return Err(PerceusCodegenError::new(
                         &owner,
-                        format!("E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                        format!("E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
                       ));
                     }
                     params.push(resolved);
@@ -238,7 +238,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASI_COMMAND_IMPORT: `{owner}` declares reserved WASI command import `{resolved_module}`; compiler-managed WASI interfaces cannot be overridden"
+                        "E_WASI_COMMAND: `{owner}` declares reserved WASI command import `{resolved_module}`; compiler-managed WASI interfaces cannot be overridden"
                       ),
                     ));
                   }
@@ -252,7 +252,7 @@ pub(crate) fn prepare_component_for_program(
                     PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASI_HTTP_DB_IMPORT: `{owner} ({resolved_module}.{resolved_symbol})` violates the pinned `calcit:db@0.1.0` contract: {}",
+                        "E_WASI_HTTP: `{owner} ({resolved_module}.{resolved_symbol})` violates the pinned `calcit:db@0.1.0` contract: {}",
                         err.message
                       ),
                     )
@@ -262,7 +262,7 @@ pub(crate) fn prepare_component_for_program(
                 };
                 let import_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
                   Some(ffi) => calcit_core::snapshot::parse_wasm_import_binding(&ffi, &owner)
-                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE_OWN_PARAM: {e}")))?
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE: {e}")))?
                     .map(|b| b.own_params)
                     .unwrap_or_default(),
                   None => Vec::new(),
@@ -272,7 +272,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        "E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
                         pf.params.len()
                       ),
                     ));
@@ -281,7 +281,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE_OWN_PARAM: `{owner}` (`{resolved_symbol}`) cannot mark method receiver parameter 0 as `own`; WIT resource methods always borrow `self`"
+                        "E_WASM_RESOURCE: `{owner}` (`{resolved_symbol}`) cannot mark method receiver parameter 0 as `own`; WIT resource methods always borrow `self`"
                       ),
                     ));
                   }
@@ -293,7 +293,7 @@ pub(crate) fn prepare_component_for_program(
                   if is_owned_param && !cabi_contains_resource(&resolved.0) {
                     return Err(PerceusCodegenError::new(
                       &owner,
-                      format!("E_WASM_RESOURCE_OWN_PARAM: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                      format!("E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
                     ));
                   }
                   params.push(resolved);
@@ -1039,7 +1039,7 @@ fn scan_expr_wasi_usage(
               return Err(PerceusCodegenError::new(
                 owner,
                 format!(
-                  "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
+                  "E_WASI_REALTIME: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
                   crate::realtime_server::MODULE
                 ),
               ));
@@ -1053,7 +1053,7 @@ fn scan_expr_wasi_usage(
               return Err(PerceusCodegenError::new(
                 owner,
                 format!(
-                  "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
+                  "E_WASI_REALTIME: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
                   crate::realtime_server::MODULE
                 ),
               ));
@@ -1098,14 +1098,14 @@ fn scan_expr_wasi_usage(
             if options.world == WasiWorld::Http {
               return Err(PerceusCodegenError::new(
                 owner,
-                "E_WASI_HTTP_CAPABILITY: `quit!` is not supported in `--world http`",
+                "E_WASI_HTTP: `quit!` is not supported in `--world http`",
               ));
             }
             if options.world == WasiWorld::Realtime {
               return Err(PerceusCodegenError::new(
                 owner,
                 format!(
-                  "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
+                  "E_WASI_REALTIME: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
                   crate::realtime_server::MODULE
                 ),
               ));
@@ -1229,14 +1229,14 @@ fn scan_expr_wasi_usage(
           if options.world == WasiWorld::Http {
             return Err(PerceusCodegenError::new(
               owner,
-              "E_WASI_HTTP_CAPABILITY: `quit!` is not supported in `--world http`",
+              "E_WASI_HTTP: `quit!` is not supported in `--world http`",
             ));
           }
           if options.world == WasiWorld::Realtime {
             return Err(PerceusCodegenError::new(
               owner,
               format!(
-                "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
+                "E_WASI_REALTIME: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
                 crate::realtime_server::MODULE
               ),
             ));
