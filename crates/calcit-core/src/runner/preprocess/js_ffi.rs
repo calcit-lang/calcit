@@ -355,7 +355,7 @@ pub(super) fn require_js_ffi_feature(
       .is_some_and(|features| features.contains(&EdnTag::new("js-ffi")))
   }) || program::lookup_def_schema(file_ns, def_name)
     .as_ref()
-    .as_fn()
+    .as_function()
     .is_some_and(|fn_annot| fn_annot.features.contains(&EdnTag::new("js-ffi")));
 
   if has_ffi {

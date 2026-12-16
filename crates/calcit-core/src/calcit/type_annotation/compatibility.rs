@@ -806,18 +806,8 @@ impl CalcitTypeAnnotation {
       (Self::Set(a), Self::Set(b)) => a.compatible_with_bindings(b, bindings),
       (Self::Ref(a, _), Self::Ref(b, _)) => a.compatible_with_bindings(b, bindings),
       (Self::TypeRef(name, args), Self::Struct(base, other_args)) | (Self::Struct(base, other_args), Self::TypeRef(name, args)) => {
-        if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.resolve_non_constructor_type_alias() {
-            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
-              return false;
-            };
-            return actual.compatible_with_bindings(expected, bindings);
-          }
-        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
-            return false;
-          };
-          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        if let Some(result) = self.compatible_via_non_constructor_alias(name, expected, bindings) {
+          return result;
         }
         // Structs are structurally map-like (field name -> value), so procs typed as
         // accepting a generic "map" (e.g. `to-pairs`/`keys`) should also accept structs,
@@ -828,64 +818,30 @@ impl CalcitTypeAnnotation {
         let nominal_matches = Self::type_ref_matches_struct_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name.ref_str()) || Self::type_ref_resolves_to_struct_name(name, base.name.ref_str())
         });
-        if !nominal_matches {
-          return false;
-        }
-        let (actual_args, expected_args) = if matches!(self, Self::TypeRef(_, _)) {
-          (args, other_args)
-        } else {
-          (other_args, args)
-        };
-        match (args.is_empty(), other_args.is_empty()) {
-          (true, true) => true,
-          (false, false) => {
-            args.len() == other_args.len()
-              && actual_args
-                .iter()
-                .zip(expected_args.iter())
-                .all(|(x, y)| x.compatible_with_bindings(y, bindings))
-          }
-          (true, false) => Self::bind_declared_generics_from_applied_args(base.generics.as_ref(), other_args.as_ref(), bindings),
-          (false, true) => Self::bind_declared_generics_from_applied_args(base.generics.as_ref(), args.as_ref(), bindings),
-        }
+        Self::compatible_nominal_applied_args(
+          nominal_matches,
+          base.generics.as_ref(),
+          matches!(self, Self::TypeRef(_, _)),
+          args,
+          other_args,
+          bindings,
+        )
       }
       (Self::TypeRef(name, args), Self::Enum(base, other_args)) | (Self::Enum(base, other_args), Self::TypeRef(name, args)) => {
-        if matches!(self, Self::TypeRef(_, _)) {
-          if let Some(actual) = self.resolve_non_constructor_type_alias() {
-            let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
-              return false;
-            };
-            return actual.compatible_with_bindings(expected, bindings);
-          }
-        } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
-            return false;
-          };
-          return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
+        if let Some(result) = self.compatible_via_non_constructor_alias(name, expected, bindings) {
+          return result;
         }
         let nominal_matches = Self::type_ref_matches_enum_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name().ref_str()) || Self::type_ref_resolves_to_enum_name(name, base.name().ref_str())
         });
-        if !nominal_matches {
-          return false;
-        }
-        let (actual_args, expected_args) = if matches!(self, Self::TypeRef(_, _)) {
-          (args, other_args)
-        } else {
-          (other_args, args)
-        };
-        match (args.is_empty(), other_args.is_empty()) {
-          (true, true) => true,
-          (false, false) => {
-            args.len() == other_args.len()
-              && actual_args
-                .iter()
-                .zip(expected_args.iter())
-                .all(|(x, y)| x.compatible_with_bindings(y, bindings))
-          }
-          (true, false) => Self::bind_declared_generics_from_applied_args(base.generics(), other_args.as_ref(), bindings),
-          (false, true) => Self::bind_declared_generics_from_applied_args(base.generics(), args.as_ref(), bindings),
-        }
+        Self::compatible_nominal_applied_args(
+          nominal_matches,
+          base.generics(),
+          matches!(self, Self::TypeRef(_, _)),
+          args,
+          other_args,
+          bindings,
+        )
       }
       (Self::Struct(a, a_args), Self::Struct(b, b_args)) => {
         if !Self::struct_nominal_match(a, b).unwrap_or_else(|| a.name == b.name) {
@@ -947,16 +903,8 @@ impl CalcitTypeAnnotation {
       }),
       (actual, Self::Trait(expected)) => actual.satisfies_trait_bound(expected.as_ref()),
       (actual, Self::TraitSet(expected)) => actual.satisfies_trait_bounds(expected.as_ref()),
-      (Self::Struct(_, _), Self::Custom(expected))
-        if Self::custom_keyword_matches(expected, "struct") || Self::custom_keyword_matches(expected, "record") =>
-      {
-        true
-      }
-      (Self::Enum(_, _), Self::Custom(expected))
-        if Self::custom_keyword_matches(expected, "enum") || Self::custom_keyword_matches(expected, "tuple") =>
-      {
-        true
-      }
+      (Self::Struct(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => true,
+      (Self::Enum(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "enum") => true,
       (Self::TypeRef(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct-def") => {
         self.resolve_to_struct().is_some()
       }
@@ -995,7 +943,7 @@ impl CalcitTypeAnnotation {
       }
       (Self::Custom(a), Self::Custom(b)) => a.as_ref() == b.as_ref(),
       (type_ref @ Self::TypeRef(_, _), Self::Custom(expected)) | (Self::Custom(expected), type_ref @ Self::TypeRef(_, _))
-        if Self::custom_keyword_matches(expected, "record") || Self::custom_keyword_matches(expected, "struct") =>
+        if Self::custom_keyword_matches(expected, "struct") =>
       {
         type_ref.resolve_to_struct().is_some()
       }
@@ -1257,20 +1205,14 @@ impl CalcitTypeAnnotation {
       // A broad runtime family does not contradict a particular nominal
       // identity, but it cannot prove that identity without a checked boundary.
       (Self::Custom(actual), expected)
-        if (Self::custom_keyword_matches(actual, "struct") || Self::custom_keyword_matches(actual, "record"))
+        if Self::custom_keyword_matches(actual, "struct")
           && matches!(expected, Self::Struct(_, _) | Self::TypeRef(_, _))
           && expected.resolve_to_struct().is_some() =>
       {
         NeedsBoundary(Boundary::UnresolvedNominalIdentity)
       }
-      (Self::Struct(_, _), Self::Custom(expected))
-        if Self::custom_keyword_matches(expected, "struct") || Self::custom_keyword_matches(expected, "record") =>
-      {
-        Proven
-      }
-      (actual @ Self::TypeRef(_, _), Self::Custom(expected))
-        if Self::custom_keyword_matches(expected, "struct") || Self::custom_keyword_matches(expected, "record") =>
-      {
+      (Self::Struct(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => Proven,
+      (actual @ Self::TypeRef(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => {
         if actual.resolve_to_struct().is_some() {
           Proven
         } else {
@@ -1328,76 +1270,52 @@ impl CalcitTypeAnnotation {
         Self::prove_slices_in_fresh(a_args, b_args, bindings, bind_never_vars)
       }
       (Self::TypeRef(name, actual_args), Self::Struct(base, expected_args)) => {
-        if let Some(actual) = self.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, true, bindings, bind_never_vars) {
+          return proof;
         }
-        match Self::type_ref_matches_struct_definition(name, base) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        match (actual_args.is_empty(), expected_args.is_empty()) {
-          (true, true) => Proven,
-          (false, false) => Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars),
-          _ => NeedsBoundary(Boundary::ErasedTypeArguments),
-        }
+        Self::prove_nominal_applied_args(
+          Self::type_ref_matches_struct_definition(name, base),
+          actual_args,
+          expected_args,
+          bindings,
+          bind_never_vars,
+        )
       }
       (Self::Struct(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, false, bindings, bind_never_vars) {
+          return proof;
         }
-        match Self::type_ref_matches_struct_definition(name, base) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        match (actual_args.is_empty(), expected_args.is_empty()) {
-          (true, true) => Proven,
-          (false, false) => Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars),
-          _ => NeedsBoundary(Boundary::ErasedTypeArguments),
-        }
+        Self::prove_nominal_applied_args(
+          Self::type_ref_matches_struct_definition(name, base),
+          actual_args,
+          expected_args,
+          bindings,
+          bind_never_vars,
+        )
       }
       (Self::TypeRef(name, actual_args), Self::Enum(base, expected_args)) => {
-        if let Some(actual) = self.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
+        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, true, bindings, bind_never_vars) {
+          return proof;
         }
-        match Self::type_ref_matches_enum_definition(name, base) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        match (actual_args.is_empty(), expected_args.is_empty()) {
-          (true, true) => Proven,
-          (false, false) => Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars),
-          _ => NeedsBoundary(Boundary::ErasedTypeArguments),
-        }
+        Self::prove_nominal_applied_args(
+          Self::type_ref_matches_enum_definition(name, base),
+          actual_args,
+          expected_args,
+          bindings,
+          bind_never_vars,
+        )
       }
       (Self::Enum(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-          let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
-            return NeedsBoundary(Boundary::RecursiveTypeAlias);
-          };
-          return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
+        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, false, bindings, bind_never_vars) {
+          return proof;
         }
-        match Self::type_ref_matches_enum_definition(name, base) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        match (actual_args.is_empty(), expected_args.is_empty()) {
-          (true, true) => Proven,
-          (false, false) => Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars),
-          _ => NeedsBoundary(Boundary::ErasedTypeArguments),
-        }
+        Self::prove_nominal_applied_args(
+          Self::type_ref_matches_enum_definition(name, base),
+          actual_args,
+          expected_args,
+          bindings,
+          bind_never_vars,
+        )
       }
       (Self::List(actual), Self::List(expected))
       | (Self::Set(actual), Self::Set(expected))
@@ -1422,30 +1340,20 @@ impl CalcitTypeAnnotation {
       (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => actual_key
         .prove_with_staged_bindings_in_fresh(expected_key, bindings, bind_never_vars)
         .and(actual_value.prove_with_staged_bindings_in_fresh(expected_value, bindings, bind_never_vars)),
-      (Self::Struct(actual, actual_args), Self::Struct(expected, expected_args)) => {
-        match Self::struct_nominal_match(actual, expected) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        if actual_args.is_empty() != expected_args.is_empty() {
-          NeedsBoundary(Boundary::ErasedTypeArguments)
-        } else {
-          Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars)
-        }
-      }
-      (Self::Enum(actual, actual_args), Self::Enum(expected, expected_args)) => {
-        match Self::enum_nominal_match(actual, expected) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        if actual_args.is_empty() != expected_args.is_empty() {
-          NeedsBoundary(Boundary::ErasedTypeArguments)
-        } else {
-          Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars)
-        }
-      }
+      (Self::Struct(actual, actual_args), Self::Struct(expected, expected_args)) => Self::prove_nominal_applied_args(
+        Self::struct_nominal_match(actual, expected),
+        actual_args,
+        expected_args,
+        bindings,
+        bind_never_vars,
+      ),
+      (Self::Enum(actual, actual_args), Self::Enum(expected, expected_args)) => Self::prove_nominal_applied_args(
+        Self::enum_nominal_match(actual, expected),
+        actual_args,
+        expected_args,
+        bindings,
+        bind_never_vars,
+      ),
       (Self::StructDef(actual), Self::StructDef(expected)) => match Self::struct_nominal_match(actual, expected) {
         Some(true) => Proven,
         Some(false) => Mismatch,
@@ -1641,5 +1549,90 @@ impl CalcitTypeAnnotation {
     actual.iter().zip(expected).fold(TypeProof::Proven, |result, (actual, expected)| {
       result.and(actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars))
     })
+  }
+
+  fn compatible_via_non_constructor_alias(&self, name: &Arc<str>, expected: &Self, bindings: &mut TypeBindings) -> Option<bool> {
+    if matches!(self, Self::TypeRef(_, _)) {
+      if let Some(actual) = self.resolve_non_constructor_type_alias() {
+        let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
+          return Some(false);
+        };
+        return Some(actual.compatible_with_bindings(expected, bindings));
+      }
+    } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
+      let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
+        return Some(false);
+      };
+      return Some(self.compatible_with_bindings(expected_expanded.as_ref(), bindings));
+    }
+    None
+  }
+
+  fn compatible_nominal_applied_args(
+    nominal_matches: bool,
+    generics: &[Arc<str>],
+    self_is_type_ref: bool,
+    args: &[Arc<CalcitTypeAnnotation>],
+    other_args: &[Arc<CalcitTypeAnnotation>],
+    bindings: &mut TypeBindings,
+  ) -> bool {
+    if !nominal_matches {
+      return false;
+    }
+    let (actual_args, expected_args) = if self_is_type_ref { (args, other_args) } else { (other_args, args) };
+    match (args.is_empty(), other_args.is_empty()) {
+      (true, true) => true,
+      (false, false) => {
+        args.len() == other_args.len()
+          && actual_args
+            .iter()
+            .zip(expected_args.iter())
+            .all(|(x, y)| x.compatible_with_bindings(y, bindings))
+      }
+      (true, false) => Self::bind_declared_generics_from_applied_args(generics, other_args, bindings),
+      (false, true) => Self::bind_declared_generics_from_applied_args(generics, args, bindings),
+    }
+  }
+
+  fn prove_via_non_constructor_alias(
+    &self,
+    name: &Arc<str>,
+    expected: &Self,
+    self_is_type_ref: bool,
+    bindings: &mut TypeBindings,
+    bind_never_vars: Option<&HashSet<Arc<str>>>,
+  ) -> Option<TypeProof> {
+    if self_is_type_ref {
+      let actual = self.resolve_non_constructor_type_alias()?;
+      let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
+        return Some(TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias));
+      };
+      Some(actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars))
+    } else {
+      let expected_expanded = expected.resolve_non_constructor_type_alias()?;
+      let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
+        return Some(TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias));
+      };
+      Some(self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars))
+    }
+  }
+
+  fn prove_nominal_applied_args(
+    nominal_match: Option<bool>,
+    actual_args: &[Arc<CalcitTypeAnnotation>],
+    expected_args: &[Arc<CalcitTypeAnnotation>],
+    bindings: &mut TypeBindings,
+    bind_never_vars: Option<&HashSet<Arc<str>>>,
+  ) -> TypeProof {
+    match nominal_match {
+      Some(true) => {}
+      Some(false) => return TypeProof::Mismatch,
+      None => return TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedNominalIdentity),
+    }
+    if actual_args.is_empty() != expected_args.is_empty() {
+      TypeProof::NeedsBoundary(TypeBoundaryReason::ErasedTypeArguments)
+    } else {
+      Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars)
+    }
   }
 }
