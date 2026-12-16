@@ -94,10 +94,7 @@ pub(crate) fn substitute_self_assoc_types(
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_self_assoc_types(inner, bindings))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(substitute_self_assoc_types(inner, bindings))),
     CalcitTypeAnnotation::Ref(inner, open) => Arc::new(CalcitTypeAnnotation::Ref(substitute_self_assoc_types(inner, bindings), *open)),
-    CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
-      substitute_self_assoc_types(inner, bindings),
-      *origin,
-    )),
+    CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(substitute_self_assoc_types(inner, bindings))),
     CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(substitute_self_assoc_types(inner, bindings))),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
       substitute_self_assoc_types(k, bindings),
@@ -1650,7 +1647,7 @@ fn scalar_field_write_evidence(value: &Calcit, expected: &CalcitTypeAnnotation) 
     T::Custom(family) if matches!(family.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       Some(value_matches_type_annotation(value, expected))
     }
-    T::Nullable(inner, _) => {
+    T::Nullable(inner) => {
       if matches!(value, Calcit::Nil) {
         Some(true)
       } else {

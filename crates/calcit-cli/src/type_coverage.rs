@@ -1,7 +1,6 @@
 //! Type coverage and weak-type analysis for `calcit analyze`.
 #![allow(dead_code)]
 
-use calcit_core::calcit::NullableOrigin;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -964,19 +963,18 @@ fn scan_schema_dynamic_annotation(
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => {
+    | CalcitTypeAnnotation::Nullable(inner) => {
       let segment = match annotation {
         CalcitTypeAnnotation::List(_) => "list-item",
         CalcitTypeAnnotation::Set(_) => "set-item",
         CalcitTypeAnnotation::Variadic(_) => "variadic-item",
-        CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => "nil-join-item",
-        CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => "js-nullish-item",
+        CalcitTypeAnnotation::Nullable(_) => "js-nullish-item",
         _ => unreachable!("composite item annotation should be covered by the match arm"),
       };
       let nested_detail = extend_schema_dynamic_detail(detail, segment);
       let occurrence_start = occurrences.len();
       scan_schema_dynamic_annotation(inner, &format!("{path}.item"), &nested_detail, occurrences);
-      if matches!(annotation, CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost)) {
+      if matches!(annotation, CalcitTypeAnnotation::Nullable(_)) {
         for occurrence in &mut occurrences[occurrence_start..] {
           if occurrence.kind == WeakTypeKind::SchemaDynamic && occurrence.intent == WeakTypeIntent::Unresolved {
             occurrence.intent = WeakTypeIntent::IntentionalJsFfi;
@@ -1339,7 +1337,7 @@ fn nil_return_intent(annotation: &CalcitTypeAnnotation) -> WeakTypeIntent {
   };
   match return_type {
     CalcitTypeAnnotation::Unit => WeakTypeIntent::DeclaredUnit,
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => WeakTypeIntent::IntentionalJsFfi,
+    CalcitTypeAnnotation::Nullable(_) => WeakTypeIntent::IntentionalJsFfi,
     _ => WeakTypeIntent::Unresolved,
   }
 }
@@ -4618,10 +4616,9 @@ mod tests {
     clear_type_slots();
     push_type_slot_override(
       Arc::from("outer"),
-      Arc::new(CalcitTypeAnnotation::Nullable(
-        Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("inner"))),
-        calcit_core::calcit::NullableOrigin::JsHost,
-      )),
+      Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from(
+        "inner",
+      ))))),
     );
 
     let occurrences = scan(CalcitTypeAnnotation::TypeSlot(Arc::from("outer")));
@@ -4682,10 +4679,7 @@ mod tests {
     clear_type_slots();
     push_type_slot_override(
       Arc::from("outer"),
-      Arc::new(CalcitTypeAnnotation::Nullable(
-        Arc::new(CalcitTypeAnnotation::Dynamic),
-        calcit_core::calcit::NullableOrigin::JsHost,
-      )),
+      Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Dynamic))),
     );
 
     let occurrences = scan(CalcitTypeAnnotation::TypeSlot(Arc::from("outer")));

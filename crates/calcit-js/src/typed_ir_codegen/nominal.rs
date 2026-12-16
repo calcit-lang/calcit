@@ -90,7 +90,7 @@ pub(super) fn default_val_cmp_key_js(v: &Option<calcit_core::calcit::Calcit>) ->
 }
 
 pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, depth: usize) -> String {
-  use calcit_core::calcit::{CalcitTypeAnnotation as T, NullableOrigin, SchemaKind};
+  use calcit_core::calcit::{CalcitTypeAnnotation as T, SchemaKind};
   if depth > 12 {
     return "[99]".to_owned();
   }
@@ -139,13 +139,7 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
     }
     T::Ref(inner, _) => format!("[9, {}]", type_cmp_key_js(inner, depth + 1)),
     T::Variadic(inner) => format!("[10, {}]", type_cmp_key_js(inner, depth + 1)),
-    T::Nullable(inner, origin) => {
-      let tag = match origin {
-        NullableOrigin::JsHost => "js-host",
-        NullableOrigin::Inferred => "inferred",
-      };
-      format!("[11, {}, {}]", js_string(tag), type_cmp_key_js(inner, depth + 1))
-    }
+    T::Nullable(inner) => format!("[11, \"js-host\", {}]", type_cmp_key_js(inner, depth + 1)),
     T::Custom(c) => format!("[12, {}]", js_string(&c.lisp_str())),
     T::Struct(s, args) => {
       let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();

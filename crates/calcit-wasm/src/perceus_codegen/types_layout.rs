@@ -692,7 +692,7 @@ pub(super) fn contains_incomplete_type_slot(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _) => contains_incomplete_type_slot(inner.as_ref()),
+    | CalcitTypeAnnotation::Nullable(inner) => contains_incomplete_type_slot(inner.as_ref()),
     CalcitTypeAnnotation::Map(k, v) => contains_incomplete_type_slot(k.as_ref()) || contains_incomplete_type_slot(v.as_ref()),
     CalcitTypeAnnotation::Enum(_, args)
     | CalcitTypeAnnotation::Struct(_, args)
@@ -1445,7 +1445,7 @@ impl TypeRegistry {
         && variants[idx].payloads.len() == ov_payloads.len()
       {
         for (j, ov_slot) in ov_payloads.iter().enumerate() {
-          if !matches!(variants[idx].payload_types[j].as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+          if !matches!(variants[idx].payload_types[j].as_ref(), CalcitTypeAnnotation::Nullable(_)) {
             variants[idx].payloads[j] = *ov_slot;
           }
         }
@@ -1462,7 +1462,7 @@ impl TypeRegistry {
             if v
               .payload_types
               .get(i)
-              .is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nullable(_, _)))
+              .is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nullable(_)))
             {
               "nullable"
             } else if vt == ValType::I32 && !own.is_heap_managed() {
@@ -1706,7 +1706,7 @@ impl TypeRegistry {
         let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
         Some(format!("ref<{inner}>"))
       }
-      CalcitTypeAnnotation::Nullable(elem, _) => {
+      CalcitTypeAnnotation::Nullable(elem) => {
         let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
         Some(format!("nullable<{inner}>"))
       }
@@ -2412,7 +2412,7 @@ impl TypeRegistry {
         }
         self.collect_type(elem.as_ref());
       }
-      CalcitTypeAnnotation::Nullable(elem, _) => {
+      CalcitTypeAnnotation::Nullable(elem) => {
         self.collect_type(elem.as_ref());
         let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![elem.clone()]));
         self.register_enum_spec(None, &opt_ty, None);

@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::calcit::{CalcitSyntax, CalcitTypeAnnotation, MethodKind, NullableOrigin};
+use crate::calcit::{CalcitSyntax, CalcitTypeAnnotation, MethodKind};
 
 /// Host runtime target that owns a platform-specific syntax, method, or type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -180,7 +180,7 @@ impl CalcitTypeAnnotation {
       | Self::Variadic(_)
       | Self::Custom(_)
       | Self::Dynamic
-      | Self::Nullable(_, NullableOrigin::Inferred | NullableOrigin::JsHost)
+      | Self::Nullable(_)
       | Self::Struct(_, _)
       | Self::Enum(_, _)
       | Self::StructDef(_)
@@ -282,8 +282,8 @@ mod tests {
       CalcitTypeAnnotation::Method,
       CalcitTypeAnnotation::Any,
       CalcitTypeAnnotation::Dynamic,
-      CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject), NullableOrigin::JsHost),
-      CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number), NullableOrigin::Inferred),
+      CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject)),
+      CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)),
       CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone()),
     ];
     for ty in &core_types {

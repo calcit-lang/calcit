@@ -361,7 +361,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
         // falling back to `Dynamic` generic arguments on `(:open :decode|:reflect)` boundaries.
         env.lookup_enum_by_name(&full, ns).and_then(|e| {
           let candidate_bound = match env.unfold_type_alias(bound_ty, ns).as_ref() {
-            CalcitTypeAnnotation::Nullable(inner, _) => inner.clone(),
+            CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
             _ => bound_ty.clone(),
           };
           if let Some((existing_e, existing_args)) = env.resolve_enum(&candidate_bound, ns)
@@ -392,7 +392,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
   if let TypedExprKind::JsHostBoundary(crate::typed_ir::TypedJsHostOp::NullishCheck { value, negate }) = &cond.kind
     && let TypedExprKind::Local { sym, idx } = &value.kind
     && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
-    && let CalcitTypeAnnotation::Nullable(inner, _) = env.unfold_type_alias(bound_ty, ns).as_ref()
+    && let CalcitTypeAnnotation::Nullable(inner) = env.unfold_type_alias(bound_ty, ns).as_ref()
   {
     if *negate {
       set_narrowed_local(&mut then_scope, sym, *idx, inner.clone());
@@ -478,16 +478,6 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
   {
     let unfolded_bound = env.unfold_type_alias(bound_ty, ns);
     match pred_name {
-      "nil?" => {
-        if let CalcitTypeAnnotation::Nullable(inner, crate::calcit::NullableOrigin::Inferred) = unfolded_bound.as_ref() {
-          set_narrowed_local(&mut else_scope, sym, *idx, inner.clone());
-        }
-      }
-      "some?" => {
-        if let CalcitTypeAnnotation::Nullable(inner, crate::calcit::NullableOrigin::Inferred) = unfolded_bound.as_ref() {
-          set_narrowed_local(&mut then_scope, sym, *idx, inner.clone());
-        }
-      }
       "ref?" => {
         if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Ref(_, _))) {
           set_narrowed_local(&mut then_scope, sym, *idx, m);

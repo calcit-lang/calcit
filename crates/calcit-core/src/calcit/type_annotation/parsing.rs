@@ -1449,12 +1449,10 @@ impl CalcitTypeAnnotation {
   ) {
     fn is_trait_annotation(ann: &CalcitTypeAnnotation) -> bool {
       matches!(ann, CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_))
-        || matches!(ann, CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_trait_annotation(inner.as_ref()))
     }
 
     fn is_dynamic_annotation(ann: &CalcitTypeAnnotation) -> bool {
       matches!(ann, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::DynFn)
-        || matches!(ann, CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_dynamic_annotation(inner.as_ref()))
     }
 
     fn is_concrete_annotation(ann: &CalcitTypeAnnotation) -> bool {
@@ -1764,7 +1762,7 @@ impl CalcitTypeAnnotation {
           return Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(args))));
         }
         "JsNullish" if args.len() == 1 => {
-          return Some(Arc::new(CalcitTypeAnnotation::Nullable(args[0].clone(), NullableOrigin::JsHost)));
+          return Some(Arc::new(CalcitTypeAnnotation::Nullable(args[0].clone())));
         }
         "Variadic" if args.len() == 1 => return Some(Arc::new(CalcitTypeAnnotation::Variadic(args[0].clone()))),
         "List" => {

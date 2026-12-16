@@ -6,7 +6,7 @@ use cirru_parser::Cirru;
 
 use super::super::js_ffi::trait_is_external_object;
 use super::*;
-use crate::calcit::{self, Calcit, CalcitTypeAnnotation, NullableOrigin};
+use crate::calcit::{self, Calcit, CalcitTypeAnnotation};
 use crate::ffi_boundary::is_js_syntax_procs;
 use crate::program;
 use crate::snapshot::{self, CodeEntry, SnapshotTarget};
@@ -123,7 +123,6 @@ pub(super) enum TypeBoundaryHit<'a> {
   DynFn,
   AnyStructCustom,
   JsObject,
-  NullableInferred,
   NullableJsHost,
   FfiResource,
   JsFfiFeature,
@@ -171,17 +170,13 @@ pub(super) fn scan_type_boundary<T>(
   }
   match annotation {
     CalcitTypeAnnotation::JsObject => on_hit(TypeBoundaryHit::JsObject),
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => on_hit(TypeBoundaryHit::NullableJsHost),
+    CalcitTypeAnnotation::Nullable(_) => on_hit(TypeBoundaryHit::NullableJsHost),
     CalcitTypeAnnotation::FfiResource => on_hit(TypeBoundaryHit::FfiResource),
     CalcitTypeAnnotation::Dynamic => on_hit(TypeBoundaryHit::Dynamic),
     CalcitTypeAnnotation::Nil => on_hit(TypeBoundaryHit::Nil),
     CalcitTypeAnnotation::DynFn => on_hit(TypeBoundaryHit::DynFn),
     CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       on_hit(TypeBoundaryHit::AnyStructCustom)
-    }
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
-      on_hit(TypeBoundaryHit::NullableInferred)?;
-      scan_type_boundary(inner.as_ref(), visited, on_hit)
     }
     CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
       scan_trait_boundary(trait_def.as_ref(), visited, on_hit)
@@ -333,7 +328,6 @@ pub(super) fn classify_schema_boundary(
       | TypeBoundaryHit::Dynamic
       | TypeBoundaryHit::Nil
       | TypeBoundaryHit::DynFn
-      | TypeBoundaryHit::NullableInferred
       | TypeBoundaryHit::OpenReason(_)
       | TypeBoundaryHit::WeakTypeRefToken
         if include_dynamic =>

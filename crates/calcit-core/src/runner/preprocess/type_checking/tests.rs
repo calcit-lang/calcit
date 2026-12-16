@@ -1,6 +1,6 @@
 use super::super::{resolve_type_value, tag_annotation};
 use super::*;
-use crate::calcit::{self, CalcitFn, CalcitLocal, CalcitProc, CalcitStructDef, CalcitSymbolInfo, NullableOrigin};
+use crate::calcit::{self, CalcitFn, CalcitLocal, CalcitProc, CalcitStructDef, CalcitSymbolInfo};
 use cirru_edn::EdnTag;
 use std::collections::HashMap;
 
@@ -45,7 +45,7 @@ fn make_core_fn(name: &str, arg_types: Vec<Arc<CalcitTypeAnnotation>>) -> Calcit
 fn js_nullish_exit_proof_keeps_generic_payload_rigid() {
   let payload = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U")));
   let other = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let expected = CalcitTypeAnnotation::Nullable(payload.clone(), NullableOrigin::JsHost);
+  let expected = CalcitTypeAnnotation::Nullable(payload.clone());
   let scope = ScopeTypes::new();
   assert!(expression_is_proven_for(&Calcit::Nil, &expected, &scope, false));
   assert!(expression_is_proven_for(&make_local("payload", payload), &expected, &scope, false));
@@ -58,7 +58,7 @@ fn js_ffi_mismatches_include_boundary_guidance() {
   let message = append_js_ffi_type_hint(
     "type mismatch".to_owned(),
     &CalcitTypeAnnotation::Number,
-    &CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject), NullableOrigin::JsHost),
+    &CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject)),
   );
   assert!(message.contains("stay opaque after JsNullish checks"));
   assert!(message.contains("unsafe-coerce"));
@@ -628,10 +628,9 @@ fn specialize_assoc_uses_collection_key_and_value_types() {
   let optional_struct_args = CalcitList::from(&[
     make_local(
       "maybe-task",
-      Arc::new(CalcitTypeAnnotation::Nullable(
-        Arc::new(CalcitTypeAnnotation::struct_type(task_struct)),
-        NullableOrigin::Inferred,
-      )),
+      Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::struct_type(
+        task_struct,
+      )))),
     ),
     Calcit::Tag(EdnTag::new("done?")),
     Calcit::Bool(false),

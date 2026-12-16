@@ -728,7 +728,7 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NilQuestion => {
         self.expect_arity("nil?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        if let CalcitTypeAnnotation::Nullable(inner, _) = eff.as_ref() {
+        if let CalcitTypeAnnotation::Nullable(inner) = eff.as_ref() {
           let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
           let opt_layout = self.resolve_enum_layout(None, &opt_ty, None)?;
           let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;

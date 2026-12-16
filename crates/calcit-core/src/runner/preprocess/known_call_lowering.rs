@@ -34,7 +34,7 @@ pub(super) fn has_bound_generic_callback_input(
 pub(super) fn expand_offered_container_target(annotation: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   let expanded = CalcitTypeAnnotation::expand_value_type_aliases(annotation);
   match expanded.as_ref() {
-    CalcitTypeAnnotation::Nullable(inner, _) => CalcitTypeAnnotation::expand_value_type_aliases(inner),
+    CalcitTypeAnnotation::Nullable(inner) => CalcitTypeAnnotation::expand_value_type_aliases(inner),
     _ => expanded,
   }
 }
@@ -222,7 +222,7 @@ pub(super) fn stage_contextual_bindings(
     (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(p))
     | (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(p))
     | (CalcitTypeAnnotation::Ref(a, _), CalcitTypeAnnotation::Ref(p, _))
-    | (CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(p, _)) => stage_contextual_bindings(a, p, bindings),
+    | (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(p)) => stage_contextual_bindings(a, p, bindings),
     (CalcitTypeAnnotation::Map(ak, av), CalcitTypeAnnotation::Map(pk, pv)) => {
       stage_contextual_bindings(ak, pk, bindings) && stage_contextual_bindings(av, pv, bindings)
     }
@@ -1052,12 +1052,11 @@ pub(super) fn preprocess_known_function_call(
       }
       None => form,
     };
-    // `nil->option` and parameters that declare nullability admit an explicit
+    // Parameters that declare nullability (`JsNullish<T>`) admit an explicit
     // nil join (`if cond val nil`), never an else-less `if`/`when` (`&unit`).
-    let nil_policy = if is_nil_bridge_head(&head_form)
-      || expected_type
-        .as_ref()
-        .is_some_and(|expected| matches!(expected.as_ref(), CalcitTypeAnnotation::Nullable(_, _)))
+    let nil_policy = if expected_type
+      .as_ref()
+      .is_some_and(|expected| matches!(expected.as_ref(), CalcitTypeAnnotation::Nullable(_)))
     {
       NilBranchPolicy::AllowNilJoinOnly
     } else {

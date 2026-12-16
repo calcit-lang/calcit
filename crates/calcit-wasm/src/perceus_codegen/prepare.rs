@@ -1492,9 +1492,7 @@ pub(super) fn canonicalize_variadic_fn_ty(ty: &Arc<CalcitTypeAnnotation>) -> Arc
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(canonicalize_variadic_fn_ty(inner))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(canonicalize_variadic_fn_ty(inner))),
     CalcitTypeAnnotation::Ref(inner, note) => Arc::new(CalcitTypeAnnotation::Ref(canonicalize_variadic_fn_ty(inner), *note)),
-    CalcitTypeAnnotation::Nullable(inner, origin) => {
-      Arc::new(CalcitTypeAnnotation::Nullable(canonicalize_variadic_fn_ty(inner), *origin))
-    }
+    CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(canonicalize_variadic_fn_ty(inner))),
     CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(canonicalize_variadic_fn_ty(inner))),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
       canonicalize_variadic_fn_ty(k),
@@ -1697,7 +1695,7 @@ pub(super) fn ty_contains_fn(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => ty_contains_fn(inner.as_ref()),
     CalcitTypeAnnotation::Map(k, v) => ty_contains_fn(k.as_ref()) || ty_contains_fn(v.as_ref()),
     CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::TypeRef(_, items) => {
@@ -1728,7 +1726,7 @@ pub(super) fn ty_has_poly_or_any_enum(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => ty_has_poly_or_any_enum(inner.as_ref()),
     CalcitTypeAnnotation::Map(k, v) => ty_has_poly_or_any_enum(k.as_ref()) || ty_has_poly_or_any_enum(v.as_ref()),
     CalcitTypeAnnotation::Tuple(items)
@@ -1848,7 +1846,7 @@ pub(super) fn sub_mono_ty(
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Ref(inner, note) => Arc::new(CalcitTypeAnnotation::Ref(sub_mono_ty(inner, bindings), *note)),
-    CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(sub_mono_ty(inner, bindings), *origin)),
+    CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(sub_mono_ty(inner, bindings))),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(sub_mono_ty(k, bindings), sub_mono_ty(v, bindings))),
     CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
@@ -1896,7 +1894,7 @@ pub(super) fn mono_type_nesting_depth(ty: &CalcitTypeAnnotation) -> usize {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => 1 + mono_type_nesting_depth(inner),
     CalcitTypeAnnotation::Map(k, v) => 1 + mono_type_nesting_depth(k).max(mono_type_nesting_depth(v)),
     CalcitTypeAnnotation::Tuple(items) => 1 + items.iter().map(|i| mono_type_nesting_depth(i)).max().unwrap_or(0),
@@ -3556,9 +3554,8 @@ impl CoreCallIntrinsic {
 
 pub(super) fn is_perceus_core_intrinsic(name: &str) -> bool {
   // Pre-pass / CallDirect-dispatch intrinsics handled outside `emit_core_call`:
-  // - `nil->option`: lowered directly in `CallDirect` dispatch before `user_fns`
   // - `&call-spread`: rewritten in `rewrite_variadic_calls_in_expr`
-  matches!(name, "nil->option" | "&call-spread")
+  matches!(name, "&call-spread")
     || CoreCallIntrinsic::from_name(name).is_some()
     || crate::perceus_codecs::is_codec_core_intrinsic(name)
     || crate::perceus_component::is_wasi_core_intrinsic(name)

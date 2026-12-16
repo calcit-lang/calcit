@@ -2,7 +2,6 @@
 
 use calcit_core::builtins;
 use calcit_core::calcit::CalcitTypeAnnotation;
-use calcit_core::calcit::NullableOrigin;
 use calcit_core::calcit::{Calcit, CalcitFnArgs, CalcitLocal, CalcitProc, CalcitStructDef, CalcitSyntax, MethodKind};
 use calcit_core::program::{
   ImportRule, PROGRAM_CODE_DATA, lookup_codegen_type_hint, lookup_def_code, lookup_def_schema, lookup_ns_target_in_import,
@@ -1272,12 +1271,7 @@ fn format_schema_annotation(schema: &std::sync::Arc<CalcitTypeAnnotation>, conte
       Some(format!("map<{k},{v}>"))
     }
     CalcitTypeAnnotation::List(inner) => format_schema_annotation(inner, context_ns, depth - 1).map(|t| format!("list<{t}>")),
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
-      format_schema_annotation(inner, context_ns, depth - 1).map(|t| format!("{t}?"))
-    }
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => {
-      format_schema_annotation(inner, context_ns, depth - 1).map(|t| format!("js-nullish<{t}>"))
-    }
+    CalcitTypeAnnotation::Nullable(inner) => format_schema_annotation(inner, context_ns, depth - 1).map(|t| format!("js-nullish<{t}>")),
     _ => {
       if let Some(st) = schema.resolve_to_struct() {
         return Some(format_struct_fields(&st, context_ns, depth));

@@ -32,7 +32,7 @@ pub(in crate::runner) fn find_schema_annotation_with<T>(
     CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner, _) => {
       find_schema_annotation_with(inner, &format!("{path}.item"), predicate, skip_descend)
     }
-    CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::Nullable(inner, _) => {
+    CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::Nullable(inner) => {
       find_schema_annotation_with(inner, path, predicate, skip_descend)
     }
     CalcitTypeAnnotation::Map(key, value) => find_schema_annotation_with(key, &format!("{path}.key"), predicate, skip_descend)
@@ -272,9 +272,6 @@ pub(super) fn widened_fold_accumulator(
 }
 
 pub(super) fn empty_container_has_no_type_evidence(arg: &Calcit, expected: &CalcitTypeAnnotation) -> bool {
-  if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = expected {
-    return empty_container_has_no_type_evidence(arg, inner);
-  }
   let expects_generic = matches!(expected, CalcitTypeAnnotation::TypeVar(_));
   match (arg, expected) {
     (Calcit::List(values), _) if expects_generic && values.is_empty() => true,
@@ -781,13 +778,7 @@ pub fn typed_rest_spread_call_is_proven(processed: &Calcit) -> bool {
     };
     signature
   };
-  if signature.fn_kind != SchemaKind::Fn
-    || !signature.where_bounds.is_empty()
-    || signature
-      .arg_types
-      .iter()
-      .any(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)))
-  {
+  if signature.fn_kind != SchemaKind::Fn || !signature.where_bounds.is_empty() {
     return false;
   }
   let Some((projected, contract)) = typed_rest_spread_contract(&signature, &CalcitList::from(arguments.as_slice())) else {
@@ -1088,7 +1079,7 @@ pub(super) fn contains_nominal_contract(annotation: &CalcitTypeAnnotation) -> bo
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
-      | CalcitTypeAnnotation::Nullable(inner, _)
+      | CalcitTypeAnnotation::Nullable(inner)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner.as_ref(), resolving_slots),
       CalcitTypeAnnotation::Map(key, value) => walk(key.as_ref(), resolving_slots) || walk(value.as_ref(), resolving_slots),
       CalcitTypeAnnotation::TypeRef(_, args) => args.iter().any(|arg| walk(arg.as_ref(), resolving_slots)),
@@ -1115,14 +1106,7 @@ pub(super) fn dynamic_erases_nominal_contract(actual: &CalcitTypeAnnotation, exp
     (CalcitTypeAnnotation::List(actual), CalcitTypeAnnotation::List(expected))
     | (CalcitTypeAnnotation::Set(actual), CalcitTypeAnnotation::Set(expected))
     | (CalcitTypeAnnotation::Ref(actual, _), CalcitTypeAnnotation::Ref(expected, _))
-    | (
-      CalcitTypeAnnotation::Nullable(actual, NullableOrigin::Inferred),
-      CalcitTypeAnnotation::Nullable(expected, NullableOrigin::Inferred),
-    )
-    | (
-      CalcitTypeAnnotation::Nullable(actual, NullableOrigin::JsHost),
-      CalcitTypeAnnotation::Nullable(expected, NullableOrigin::JsHost),
-    )
+    | (CalcitTypeAnnotation::Nullable(actual), CalcitTypeAnnotation::Nullable(expected))
     | (CalcitTypeAnnotation::Variadic(actual), CalcitTypeAnnotation::Variadic(expected)) => {
       dynamic_erases_nominal_contract(actual.as_ref(), expected.as_ref())
     }
@@ -1370,7 +1354,7 @@ pub(super) fn type_contains_dynamic_resolving_aliases(
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => type_contains_dynamic_resolving_aliases(inner, visited),
     CalcitTypeAnnotation::Map(key, value) => {
       type_contains_dynamic_resolving_aliases(key, visited) || type_contains_dynamic_resolving_aliases(value, visited)

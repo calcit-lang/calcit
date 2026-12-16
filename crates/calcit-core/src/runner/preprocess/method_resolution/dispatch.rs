@@ -127,7 +127,7 @@ pub fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, tr
       | CalcitTypeAnnotation::TypeSlot(_)
       | CalcitTypeAnnotation::Trait(_)
       | CalcitTypeAnnotation::TraitSet(_)
-      | CalcitTypeAnnotation::Nullable(_, _)
+      | CalcitTypeAnnotation::Nullable(_)
   ) || receiver_type.contains_type_var()
   {
     return false;
@@ -144,7 +144,6 @@ pub(in super::super) fn trait_list_from_type(type_value: &CalcitTypeAnnotation) 
   match type_value {
     CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => Some(vec![trait_def.to_owned()]),
     CalcitTypeAnnotation::TraitSet(traits) => Some(traits.as_ref().to_owned()),
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => trait_list_from_type(inner.as_ref()),
     _ => None,
   }
 }
@@ -159,17 +158,10 @@ pub(in super::super) fn trait_list_for_receiver(
 
 pub(in super::super) fn is_trait_annotation(type_value: &CalcitTypeAnnotation) -> bool {
   matches!(type_value, CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_))
-    || matches!(type_value, CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_trait_annotation(inner.as_ref()))
 }
 
 pub(in super::super) fn is_dynamic_annotation(type_value: &CalcitTypeAnnotation) -> bool {
   matches!(type_value, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::DynFn)
-    || matches!(type_value, CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_dynamic_annotation(inner.as_ref()))
-}
-
-pub(in super::super) fn is_nil_joined_dynamic_payload(type_value: &CalcitTypeAnnotation) -> bool {
-  matches!(type_value, CalcitTypeAnnotation::Dynamic)
-    || matches!(type_value, CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_nil_joined_dynamic_payload(inner.as_ref()))
 }
 
 #[derive(Debug, PartialEq)]
@@ -177,7 +169,6 @@ pub(in super::super) enum DynamicDispatchReceiverCause {
   MissingSchema,
   DynamicSchema,
   DynamicCallable,
-  NilJoinedDynamic,
   UnboundGeneric(Arc<str>),
   UnboundTypeSlot(Arc<str>),
   ExplicitJsFfiBoundary,
@@ -189,7 +180,6 @@ impl DynamicDispatchReceiverCause {
       Self::MissingSchema => "a missing static receiver schema".to_owned(),
       Self::DynamicSchema => "a receiver schema that resolves to Dynamic".to_owned(),
       Self::DynamicCallable => "a receiver schema that resolves to a dynamic callable".to_owned(),
-      Self::NilJoinedDynamic => "an inferred nil join whose payload is Dynamic".to_owned(),
       Self::UnboundGeneric(name) => format!(
         "unbound generic `'{}` without a trait constraint",
         crate::calcit::type_annotation::source_type_variable(name)
@@ -202,7 +192,7 @@ impl DynamicDispatchReceiverCause {
   pub(in super::super) fn migration(&self) -> &'static str {
     match self {
       Self::MissingSchema => "add a structured receiver schema or infer a concrete nominal type before method syntax",
-      Self::DynamicSchema | Self::DynamicCallable | Self::NilJoinedDynamic => {
+      Self::DynamicSchema | Self::DynamicCallable => {
         "narrow or validate the receiver before method syntax, or isolate runtime lookup in a typed adapter"
       }
       Self::UnboundGeneric(_) => "add a trait `:where` bound or replace the erased generic with a concrete nominal type",
@@ -225,12 +215,6 @@ pub(in super::super) fn classify_dynamic_dispatch_receiver(
     CalcitTypeAnnotation::Dynamic if inside_js_ffi_boundary => Some(DynamicDispatchReceiverCause::ExplicitJsFfiBoundary),
     CalcitTypeAnnotation::Dynamic => Some(DynamicDispatchReceiverCause::DynamicSchema),
     CalcitTypeAnnotation::DynFn => Some(DynamicDispatchReceiverCause::DynamicCallable),
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) if is_nil_joined_dynamic_payload(inner) => {
-      Some(DynamicDispatchReceiverCause::NilJoinedDynamic)
-    }
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
-      classify_dynamic_dispatch_receiver(Some(inner), inside_js_ffi_boundary)
-    }
     CalcitTypeAnnotation::TypeVar(name) => Some(DynamicDispatchReceiverCause::UnboundGeneric(name.clone())),
     CalcitTypeAnnotation::TypeSlot(name) => match calcit::resolve_type_slot(name) {
       Some(resolved) => classify_dynamic_dispatch_receiver(Some(resolved.as_ref()), inside_js_ffi_boundary),
@@ -259,7 +243,6 @@ pub(in super::super) fn annotation_dynamic_weight(type_value: &CalcitTypeAnnotat
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
     | CalcitTypeAnnotation::Variadic(inner) => annotation_dynamic_weight(inner),
     CalcitTypeAnnotation::Map(key, value) => annotation_dynamic_weight(key) + annotation_dynamic_weight(value),
     CalcitTypeAnnotation::Fn(signature) => {

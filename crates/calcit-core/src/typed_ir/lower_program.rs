@@ -159,7 +159,7 @@ fn collect_type_slots_in_type(ty: &CalcitTypeAnnotation, out: &mut BTreeSet<Arc<
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_slots_in_type(inner, out),
+    | CalcitTypeAnnotation::Nullable(inner) => collect_type_slots_in_type(inner, out),
     CalcitTypeAnnotation::Map(k, v) => {
       collect_type_slots_in_type(k, out);
       collect_type_slots_in_type(v, out);
@@ -1589,7 +1589,7 @@ fn collect_synthetic_id_generics(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<st
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => collect_synthetic_id_generics(inner, out),
+    | CalcitTypeAnnotation::Nullable(inner) => collect_synthetic_id_generics(inner, out),
     CalcitTypeAnnotation::Map(k, v) => {
       collect_synthetic_id_generics(k, out);
       collect_synthetic_id_generics(v, out);

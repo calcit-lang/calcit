@@ -384,7 +384,6 @@ pub(in super::super) fn validate_method_call(
 pub(in super::super) fn is_callable_type(type_ann: &CalcitTypeAnnotation) -> bool {
   match type_ann {
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => true,
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => false,
     CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::TypeRef(_, _) | CalcitTypeAnnotation::TypeSlot(_) => type_ann.resolve_to_nonoptional_fn().is_some(),
     _ => false,

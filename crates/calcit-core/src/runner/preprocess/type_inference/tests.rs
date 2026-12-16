@@ -5,7 +5,7 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::{
   self, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitImpl, CalcitImport, CalcitList, CalcitProc, CalcitStructDef,
-  CalcitStructValue, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation, ImportInfo, NullableOrigin, SchemaKind,
+  CalcitStructValue, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation, ImportInfo, SchemaKind,
 };
 
 use super::super::{ScopeTypes, checked_call_contract::resolve_checked_call_contract, tag_annotation};
@@ -328,7 +328,7 @@ fn local(name: &str, type_info: Arc<CalcitTypeAnnotation>) -> Calcit {
 fn assert_js_nullish_host_value(value: Option<Arc<CalcitTypeAnnotation>>) {
   assert!(matches!(
     value.as_deref(),
-    Some(CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost)) if matches!(inner.as_ref(), CalcitTypeAnnotation::JsObject)
+    Some(CalcitTypeAnnotation::Nullable(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::JsObject)
   ));
 }
 
@@ -553,7 +553,7 @@ fn generalized_nominal_branch_joins_refine_never_and_reject_unsound_option_coerc
 
   // Raw payload joined with nominal Option<T> must be rejected (unlike internal Nullable(T, Inferred)).
   assert!(merge_if_branch_types(number.clone(), option(number.clone())).is_none());
-  let optional_number = Arc::new(CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::Inferred));
+  let optional_number = Arc::new(CalcitTypeAnnotation::Nullable(number.clone()));
   assert_eq!(
     merge_if_branch_types(number.clone(), optional_number.clone()),
     Some(optional_number)
@@ -922,7 +922,7 @@ fn optional_callable_heads_keep_their_absence_in_return_inference() {
     vec![Arc::new(CalcitTypeAnnotation::Number)],
     Arc::new(CalcitTypeAnnotation::String),
   ));
-  let optional_callable = Arc::new(CalcitTypeAnnotation::Nullable(signature, NullableOrigin::Inferred));
+  let optional_callable = Arc::new(CalcitTypeAnnotation::Nullable(signature));
   let direct_call = Calcit::from(vec![local("maybe-format", optional_callable.clone()), Calcit::Number(1.0)]);
   assert_eq!(
     infer_type_from_expr(&direct_call, &ScopeTypes::new()),
@@ -1163,10 +1163,7 @@ fn common_get_does_not_specialize_struct_fields() {
   let user_args = CalcitList::from(&[local("user", Arc::new(user_type.clone())), key.clone()] as &[Calcit]);
   assert!(resolve_checked_call_contract(calcit::CORE_NS, "get", &user_args, &ScopeTypes::new()).is_none());
   let optional_args = CalcitList::from(&[
-    local(
-      "maybe-user",
-      Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(user_type), NullableOrigin::Inferred)),
-    ),
+    local("maybe-user", Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(user_type)))),
     key,
   ] as &[Calcit]);
   assert!(
@@ -1422,10 +1419,7 @@ fn enum_constructor_keeps_nominal_type_without_payload_evidence() {
     infer_type_from_expr(&expression, &ScopeTypes::new()).and_then(|t| t.option_payload()).as_deref(),
     Some(CalcitTypeAnnotation::EnumDef(definition)) if definition.name() == enum_def.name()
   ));
-  for open in [
-    Arc::new(CalcitTypeAnnotation::Nullable(nominal, NullableOrigin::Inferred)),
-    calcit::DYNAMIC_TYPE.clone(),
-  ] {
+  for open in [Arc::new(CalcitTypeAnnotation::Nullable(nominal)), calcit::DYNAMIC_TYPE.clone()] {
     let expression = proc_call(CalcitProc::NativeEnumDefinition, vec![local("value", open)]);
     assert!(
       infer_type_from_expr(&expression, &ScopeTypes::new()).is_some_and(|t| t.is_option_type())

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::super::checked_call_contract::{instantiate_fn_case_expected_types, resolve_checked_call_contract, select_fn_case};
 use super::super::type_inference::infer_struct_field_type;
 use super::super::{ScopeTypes, resolve_type_value};
-use crate::calcit::{self, Calcit, CalcitFn, CalcitList, CalcitProc, CalcitTypeAnnotation, NullableOrigin};
+use crate::calcit::{self, Calcit, CalcitFn, CalcitList, CalcitProc, CalcitTypeAnnotation};
 use crate::program;
 
 /// Contracts for functions that invoke a callback, not functions that merely
@@ -142,14 +142,6 @@ fn specialize_core_expected_types_inner(
   }
   if fn_info.def_ns.as_ref() != calcit::CORE_NS {
     return None;
-  }
-  if fn_info.name.as_ref() == "nil->option" {
-    // The public schema takes any `T`; at a call site the argument may also
-    // be an inferred nil join of `T`, but never a JavaScript `JsNullish<T>`,
-    // which needs `js-present?` or `js-nullish->option` instead.
-    return expected_types
-      .first()
-      .map(|item| vec![Arc::new(CalcitTypeAnnotation::Nullable(item.clone(), NullableOrigin::Inferred))]);
   }
   let required_arity = match fn_info.name.as_ref() {
     "contains?" => 2,

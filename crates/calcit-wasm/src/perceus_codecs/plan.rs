@@ -289,7 +289,7 @@ fn register_edn_formatter_for_type(
     },
   );
 
-  if let CalcitTypeAnnotation::Nullable(inner, _) = norm.as_ref() {
+  if let CalcitTypeAnnotation::Nullable(inner) = norm.as_ref() {
     register_edn_formatter_for_type(owner, inner, plan, registry, depth + 1)?;
   } else if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
     register_edn_formatter_for_type(owner, &elem, plan, registry, depth + 1)?;

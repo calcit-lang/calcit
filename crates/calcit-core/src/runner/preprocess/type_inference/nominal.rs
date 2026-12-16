@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::NullableOrigin;
 use crate::{
   builtins,
   calcit::{
@@ -222,9 +221,6 @@ pub(in super::super) fn resolve_struct_field_type(
 }
 
 pub(crate) fn resolve_struct_field_type_by_index(type_info: &CalcitTypeAnnotation, idx: usize) -> Option<Arc<CalcitTypeAnnotation>> {
-  if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = type_info {
-    return resolve_struct_field_type_by_index(inner, idx);
-  }
   let (struct_def, definition_ref) = type_info.resolve_to_struct_with_ref()?;
   let field_type = struct_def.field_types.get(idx)?.clone();
   // Resolve declaration-owned names before substituting caller-owned generic

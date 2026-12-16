@@ -56,13 +56,6 @@ pub(super) fn infer_import_call_return_type(
           return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); s1.len()])));
         }
       }
-      ("nil->option", [v]) => {
-        return match CalcitTypeAnnotation::expand_schema_alias(&v.ty).as_ref() {
-          CalcitTypeAnnotation::Nil => core_option_type(Arc::new(CalcitTypeAnnotation::Never)),
-          CalcitTypeAnnotation::Nullable(inner, _) => core_option_type(inner.clone()),
-          _ => core_option_type(v.ty.clone()),
-        };
-      }
       _ => {}
     }
   }
@@ -1329,8 +1322,8 @@ pub(super) fn merge_branch_never_type_args(
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Struct(s2.clone(), Arc::new(merged)))
     }
-    (CalcitTypeAnnotation::Nullable(a, o1), CalcitTypeAnnotation::Nullable(b, o2)) if o1 == o2 => {
-      Arc::new(CalcitTypeAnnotation::Nullable(merge_branch_never_type_args(a, b), *o1))
+    (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b)) => {
+      Arc::new(CalcitTypeAnnotation::Nullable(merge_branch_never_type_args(a, b)))
     }
     _ => infer_homogeneous_type([left, right].into_iter()),
   }

@@ -11,7 +11,7 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
     CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::Nil => matches!(value, Calcit::Nil),
     CalcitTypeAnnotation::Unit => matches!(value, Calcit::Unit),
-    CalcitTypeAnnotation::Nullable(inner, _) => matches!(value, Calcit::Nil) || value_matches_type_annotation(value, inner),
+    CalcitTypeAnnotation::Nullable(inner) => matches!(value, Calcit::Nil) || value_matches_type_annotation(value, inner),
     CalcitTypeAnnotation::Bool => matches!(value, Calcit::Bool(_)),
     CalcitTypeAnnotation::Number => matches!(value, Calcit::Number(_)),
     CalcitTypeAnnotation::Numeric(kind) => matches!(value, Calcit::Number(number) if kind.accepts(*number)),
@@ -223,7 +223,7 @@ pub(super) fn runtime_walk_skips(annotation: &CalcitTypeAnnotation) -> bool {
       true
     }
     // Nested containers still check their own kind and apply this rule to their own elements.
-    CalcitTypeAnnotation::Nullable(item, _) => runtime_walk_skips(item),
+    CalcitTypeAnnotation::Nullable(item) => runtime_walk_skips(item),
     other => runtime_open_type(other),
   }
 }

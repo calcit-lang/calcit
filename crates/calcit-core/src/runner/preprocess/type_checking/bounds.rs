@@ -171,7 +171,7 @@ fn never_at_type_var(actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotat
     (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(e))
     | (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(e))
     | (CalcitTypeAnnotation::Ref(a, _), CalcitTypeAnnotation::Ref(e, _))
-    | (CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(e, _))
+    | (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(e))
     | (CalcitTypeAnnotation::Variadic(a), CalcitTypeAnnotation::Variadic(e)) => never_at_type_var(a.as_ref(), e.as_ref(), target_var),
     (CalcitTypeAnnotation::Map(ak, av), CalcitTypeAnnotation::Map(ek, ev)) => merge(
       never_at_type_var(ak.as_ref(), ek.as_ref(), target_var),

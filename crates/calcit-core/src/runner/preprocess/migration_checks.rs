@@ -584,15 +584,6 @@ pub(super) fn legacy_migration_advisory_for_core_name(
     let _ = entry_name;
     return Some((code, message.to_owned()));
   }
-  if name == "nil->option" {
-    return (!current_function_allows_nil_bridge()).then(|| {
-      (
-        crate::snapshot::LEGACY_NIL_USAGE_ERROR,
-        "[Error] `nil->option` is forbidden in ordinary user code (0.64.0); construct `Option` with `Some` / `None` directly, use `js-nullish->option` inside `:features :js-ffi` boundaries, or declare `(:open :host)` / `(:open :decode)` on an intentional open boundary"
-          .to_owned(),
-      )
-    });
-  }
   if matches!(name, "nil?" | "non-nil?") {
     return Some(if allow_runtime_predicate_warning {
       (
@@ -682,7 +673,7 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     CalcitTypeAnnotation::Never
     | CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::Nil
-    | CalcitTypeAnnotation::Nullable(_, _)
+    | CalcitTypeAnnotation::Nullable(_)
     | CalcitTypeAnnotation::TypeVar(_)
     | CalcitTypeAnnotation::TypeSlot(_)
     | CalcitTypeAnnotation::AssocType(_, _, _)
@@ -728,7 +719,7 @@ pub(super) fn classify_nil_predicate_target(arg: &Calcit, scope_types: &ScopeTyp
   let Some(raw) = resolve_type_value(arg, scope_types) else {
     return NilPredicateTarget::OpenOrNullable;
   };
-  if matches!(raw.as_ref(), CalcitTypeAnnotation::Nullable(_, calcit::NullableOrigin::JsHost)) {
+  if matches!(raw.as_ref(), CalcitTypeAnnotation::Nullable(_)) {
     return NilPredicateTarget::AlreadyHandledBySpecificDiagnostic;
   }
   let expanded = CalcitTypeAnnotation::expand_schema_alias(&raw);
@@ -780,11 +771,6 @@ pub(super) fn note_legacy_fn_migration(
   file_ns: &str,
 ) {
   if info.def_ns.as_ref() != calcit::CORE_NS {
-    return;
-  }
-  if info.name.as_ref() == "nil->option" {
-    // `nil->option` is already checked once during symbol/import resolution in
-    // `preprocess_expr`, covering both direct calls and first-class references.
     return;
   }
   if info.name.as_ref() == "non-nil?"

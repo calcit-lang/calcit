@@ -13,10 +13,10 @@ use crate::{
 };
 
 use super::{
-  LocatedWarning, REQUIRE_ASSERTION_PROOF, ScopeTypes, gen_check_warning_code_at, is_nil_bridge_head, should_emit_project_source_lint,
+  LocatedWarning, REQUIRE_ASSERTION_PROOF, ScopeTypes, gen_check_warning_code_at, should_emit_project_source_lint,
   strict_types_enabled,
   type_checking::{CallTypeCheckInfo, diagnostic_type_string, is_direct_struct_receiver},
-  type_inference::{nil_bridge_result_type, resolve_type_value},
+  type_inference::resolve_type_value,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,14 +59,6 @@ fn callback_return_type(
   scope_types: &ScopeTypes,
   inputs: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  // Passed by name, the bridge still drops an inferred nil join's absence
-  // instead of instantiating its public schema with the join as `T`.
-  if is_nil_bridge_head(callback)
-    && let [input] = inputs
-    && let Some(result) = nil_bridge_result_type(input)
-  {
-    return Some(result);
-  }
   callback_result_evidence(callback, scope_types, inputs, false)
 }
 
@@ -759,7 +751,7 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
   match expanded.as_ref() {
     T::List(_) | T::Set(_) | T::Map(_, _) | T::Tuple(_) => None,
     T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::Trait(_) | T::TraitSet(_) => None,
-    T::Nullable(inner, _) => fold_collection_receiver_error(inner),
+    T::Nullable(inner) => fold_collection_receiver_error(inner),
     T::TypeRef(..) => {
       if let Some(union_def) = expanded.resolve_to_union() {
         let Ok(members) = union_def.checked_members() else {
@@ -1564,7 +1556,7 @@ mod tests {
       &crate::calcit::type_annotation::NEVER_TYPE,
       &Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
       &Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("unbound-slot"))),
-      &Arc::new(CalcitTypeAnnotation::Nullable(list_ty, crate::calcit::NullableOrigin::Inferred)),
+      &Arc::new(CalcitTypeAnnotation::Nullable(list_ty)),
     ] {
       assert!(fold_collection_receiver_error(open).is_none(), "expected open: {open}");
     }
@@ -1585,10 +1577,7 @@ mod tests {
       &Arc::new(CalcitTypeAnnotation::JsObject),
       &any_struct_ty,
       &result_enum_ty,
-      &Arc::new(CalcitTypeAnnotation::Nullable(
-        number.clone(),
-        crate::calcit::NullableOrigin::Inferred,
-      )),
+      &Arc::new(CalcitTypeAnnotation::Nullable(number.clone())),
     ] {
       assert!(
         fold_collection_receiver_error(unsupported).is_some(),

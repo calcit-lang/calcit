@@ -19,7 +19,7 @@ impl<'a> FnCodegen<'a> {
     let target_elem_ty = extract_list_elem_type(list_ty);
     let target_is_nullable = target_elem_ty
       .as_ref()
-      .is_some_and(|et| matches!(et.as_ref(), CalcitTypeAnnotation::Nullable(_, _)));
+      .is_some_and(|et| matches!(et.as_ref(), CalcitTypeAnnotation::Nullable(_)));
     let mut evaluated: Vec<(u32, ValType)> = Vec::with_capacity(elements.len());
     let mut any_elem_heap = target_is_nullable;
     for elem in elements {

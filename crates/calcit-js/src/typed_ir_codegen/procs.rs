@@ -69,7 +69,6 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "compare" => ("$compare", EXACT_2),
     "conj" => ("$conj", AT_LEAST_2),
     "option->js-nullish" => ("$optionToJsNullish", EXACT_1),
-    "nil->option" => ("$nilToOption", EXACT_1),
     "result:or-else" => ("$resultOrElse", EXACT_2),
     "js-value:as-string" => ("$jsValueAsString", EXACT_1),
     "js-value:as-number" => ("$jsValueAsNumber", EXACT_1),

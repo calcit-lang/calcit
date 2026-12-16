@@ -1140,7 +1140,7 @@ pub(super) fn preprocess_assert_type_with_obligation(
   }
   if !matches!(
     asserted_type.as_ref(),
-    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
+    CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_)
   ) {
     check_value_position_nil_branch(
       &asserted_target,

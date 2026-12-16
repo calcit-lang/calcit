@@ -67,11 +67,7 @@ impl Hash for CalcitTypeAnnotation {
         "custom".hash(state);
         value.hash(state);
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => {
-        "optional".hash(state);
-        inner.hash(state);
-      }
-      Self::Nullable(inner, NullableOrigin::JsHost) => {
+      Self::Nullable(inner) => {
         "js-nullish".hash(state);
         inner.hash(state);
       }
@@ -180,7 +176,7 @@ impl Ord for CalcitTypeAnnotation {
       (Self::Ref(a, ao), Self::Ref(b, bo)) => a.cmp(b).then_with(|| ao.cmp(bo)),
       (Self::Variadic(a), Self::Variadic(b)) => a.cmp(b),
       (Self::Custom(a), Self::Custom(b)) => a.cmp(b),
-      (Self::Nullable(a, a_origin), Self::Nullable(b, b_origin)) if a_origin == b_origin => a.cmp(b),
+      (Self::Nullable(a), Self::Nullable(b)) => a.cmp(b),
       (Self::Dynamic, Self::Dynamic) => Ordering::Equal,
       (Self::TypeVar(a), Self::TypeVar(b)) => a.cmp(b),
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => a_name.cmp(b_name).then_with(|| a_args.cmp(b_args)),
@@ -856,7 +852,7 @@ impl CalcitFnTypeAnnotation {
       let mut current = resolve_bound(annotation, bindings)?;
       for _ in 0..MAX_LAYERS {
         match current.as_ref() {
-          CalcitTypeAnnotation::Nullable(inner, _) => current = resolve_bound(inner, bindings)?,
+          CalcitTypeAnnotation::Nullable(inner) => current = resolve_bound(inner, bindings)?,
           _ => return Some(current),
         }
       }

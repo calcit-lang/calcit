@@ -4570,10 +4570,6 @@ function $optionToJsNullish(o) {
   return o.tag === "some" ? o.fields[0] : undefined;
 }
 
-function $nilToOption(v) {
-  return v === null ? $none : $some(v);
-}
-
 function $resultOrElse(r, f) {
   return r.tag === "ok" ? r : f();
 }

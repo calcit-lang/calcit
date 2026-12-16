@@ -451,10 +451,7 @@ fn optional_function_needs_a_presence_proof_before_it_is_callable() {
     Arc::new(CalcitTypeAnnotation::String),
   ));
   assert!(is_callable_type(signature.as_ref()));
-  assert!(!is_callable_type(&CalcitTypeAnnotation::Nullable(
-    signature,
-    NullableOrigin::Inferred
-  )));
+  assert!(!is_callable_type(&CalcitTypeAnnotation::Nullable(signature)));
 }
 
 #[test]
@@ -1512,10 +1509,7 @@ fn js_nullish_ffi_values_require_safe_dereference_and_dedicated_predicates() {
       at_def: Arc::from("demo"),
     }),
     location: None,
-    type_info: Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::JsObject),
-      NullableOrigin::JsHost,
-    )),
+    type_info: Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject))),
   });
   let args = CalcitList::from(std::slice::from_ref(&receiver));
   let warnings = RefCell::new(vec![]);
@@ -1584,10 +1578,7 @@ fn js_nullish_ffi_values_require_safe_dereference_and_dedicated_predicates() {
   let mut scope_types = ScopeTypes::new();
   scope_types.insert(
     Arc::from("host"),
-    Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::JsObject),
-      NullableOrigin::JsHost,
-    )),
+    Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject))),
   );
   let predicate = Calcit::from(vec![
     Calcit::Import(CalcitImport {
@@ -1628,10 +1619,7 @@ fn predicate_narrowing_requires_resolved_core_origin() {
   });
   let scope_types = ScopeTypes::from([(
     sym,
-    Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::String),
-      NullableOrigin::JsHost,
-    )),
+    Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::String))),
   )]);
   for name in ["string?", "list?", "cirru-quote?", "nil?", "non-nil?", "js-nullish?", "js-present?"] {
     let heads = [
@@ -1706,10 +1694,7 @@ fn strict_types_reject_nullable_js_ffi_dereference_and_legacy_predicates() {
       at_def: Arc::from("demo"),
     }),
     location: None,
-    type_info: Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::JsObject),
-      NullableOrigin::JsHost,
-    )),
+    type_info: Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject))),
   });
   let args = CalcitList::from(std::slice::from_ref(&receiver));
 
@@ -3875,20 +3860,6 @@ fn classifies_dynamic_dispatch_receiver_sources() {
     Some(DynamicDispatchReceiverCause::DynamicCallable)
   );
   assert_eq!(
-    classify_dynamic_dispatch_receiver(Some(&CalcitTypeAnnotation::Nullable(dynamic, NullableOrigin::Inferred)), false),
-    Some(DynamicDispatchReceiverCause::NilJoinedDynamic)
-  );
-  assert_eq!(
-    classify_dynamic_dispatch_receiver(
-      Some(&CalcitTypeAnnotation::Nullable(
-        Arc::new(CalcitTypeAnnotation::DynFn),
-        NullableOrigin::Inferred
-      )),
-      false,
-    ),
-    Some(DynamicDispatchReceiverCause::DynamicCallable)
-  );
-  assert_eq!(
     classify_dynamic_dispatch_receiver(Some(&CalcitTypeAnnotation::TypeVar(Arc::from("T"))), false),
     Some(DynamicDispatchReceiverCause::UnboundGeneric(Arc::from("T")))
   );
@@ -4064,7 +4035,7 @@ fn parses_js_nullish_type_annotation_without_treating_it_as_optional() {
 
   assert!(matches!(
     scope_types.get("x").map(AsRef::as_ref),
-    Some(CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost)) if matches!(inner.as_ref(), CalcitTypeAnnotation::JsObject)
+    Some(CalcitTypeAnnotation::Nullable(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::JsObject)
   ));
 }
 
@@ -4539,7 +4510,7 @@ fn js_get_infers_external_trait_field_payload() {
 
   assert!(matches!(
     infer_static_type_from_expr(&expression).as_deref(),
-    Some(CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost)) if matches!(inner.as_ref(), CalcitTypeAnnotation::String)
+    Some(CalcitTypeAnnotation::Nullable(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::String)
   ));
 
   let receiver = external_field_test_receiver(seed_external_field_trait(true));
@@ -9855,10 +9826,7 @@ fn static_type_predicate_truth_handles_concrete_nullable_and_open_types() {
   );
 
   // Nullable(String) cannot be a List, but nil?/string? remain unknown.
-  let nullable_str = Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::String),
-    NullableOrigin::Inferred,
-  ));
+  let nullable_str = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::String)));
   scope.insert(Arc::from("x"), nullable_str.clone());
   assert_eq!(
     static_type_predicate_truth(&core_pred("list?", local_x(nullable_str.clone())), &scope),
@@ -10152,10 +10120,7 @@ fn try_inline_trait_call_directs_concrete_receivers_and_preserves_open_receivers
     ("dynamic", crate::calcit::DYNAMIC_TYPE.clone()),
     ("dyn-trait", Arc::new(CalcitTypeAnnotation::DynTrait(show_trait.clone()))),
     ("type-var", Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
-    (
-      "nullable-inferred",
-      Arc::new(CalcitTypeAnnotation::Nullable(concrete_ty, NullableOrigin::Inferred)),
-    ),
+    ("nullable", Arc::new(CalcitTypeAnnotation::Nullable(concrete_ty))),
   ] {
     let open_local = make_local(label, open_ty.clone());
     scope_types.insert(Arc::from(label), open_ty);

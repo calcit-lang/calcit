@@ -385,7 +385,7 @@ pub(in super::super) fn try_inline_trait_call(
   if matches!(
     receiver_type.as_ref(),
     CalcitTypeAnnotation::Dynamic
-      | CalcitTypeAnnotation::Nullable(_, _)
+      | CalcitTypeAnnotation::Nullable(_)
       | CalcitTypeAnnotation::TypeVar(_)
       | CalcitTypeAnnotation::DynTrait(_)
       | CalcitTypeAnnotation::TraitSet(_)
@@ -498,8 +498,8 @@ pub fn resolve_runtime_method_callable(
 ) -> Result<Option<Calcit>, String> {
   // Container payload variables do not change a builtin's method table. A
   // nullable contract may also hold nil, so it cannot select the inner table.
-  let fixed_builtin = !matches!(receiver_type, CalcitTypeAnnotation::Nullable(_, _))
-    && core_impl_list_symbol_from_type_annotation(receiver_type).is_some();
+  let fixed_builtin =
+    !matches!(receiver_type, CalcitTypeAnnotation::Nullable(_)) && core_impl_list_symbol_from_type_annotation(receiver_type).is_some();
   let nominal = receiver_type.resolve_to_enum().is_some() || receiver_type.resolve_to_struct().is_some();
   if !fixed_builtin && !(nominal && exact_impls) {
     return Ok(None);
@@ -620,7 +620,6 @@ pub(in super::super) fn nominal_callable_scope_name(receiver_type: &CalcitTypeAn
     },
     CalcitTypeAnnotation::Struct(definition, _) => definition.name.ref_str().to_owned(),
     CalcitTypeAnnotation::Enum(definition, _) => definition.name().ref_str().to_owned(),
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => return nominal_callable_scope_name(inner.as_ref(), target_ns),
     _ => return None,
   };
 
@@ -735,9 +734,6 @@ pub(in super::super) fn nominal_callable_owner_deps(
 
   let type_ref = match receiver_type {
     CalcitTypeAnnotation::TypeRef(path, _) => Some(path.as_ref()),
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
-      return nominal_callable_owner_deps(target_ns, impl_value, inner.as_ref());
-    }
     _ => None,
   };
   if let Some(path) = type_ref {

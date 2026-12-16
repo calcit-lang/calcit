@@ -780,25 +780,22 @@ mod tests {
     ] {
       let signature = proc.get_type_signature().expect("migrated proc signature");
       assert!(
-        signature.arg_types.iter().all(|arg| !matches!(
-          arg.as_ref(),
-          CalcitTypeAnnotation::Nullable(_, crate::calcit::NullableOrigin::Inferred)
-        )),
+        signature
+          .arg_types
+          .iter()
+          .all(|arg| !matches!(arg.as_ref(), CalcitTypeAnnotation::Nullable(_))),
         "{proc} must not encode parameter omission as Optional<T>"
       );
     }
 
     let explicitly_nullable = ProcTypeSignature {
       return_type: crate::calcit::DYNAMIC_TYPE.clone(),
-      arg_types: vec![Arc::new(CalcitTypeAnnotation::Nullable(
-        tag_type("string"),
-        crate::calcit::NullableOrigin::Inferred,
-      ))],
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::Nullable(tag_type("string")))],
     };
     assert_eq!(explicitly_nullable.arity(0), ProcArity { min: 1, max: Some(1) });
     assert!(matches!(
       explicitly_nullable.arg_types[0].as_ref(),
-      CalcitTypeAnnotation::Nullable(inner, crate::calcit::NullableOrigin::Inferred) if matches!(inner.as_ref(), CalcitTypeAnnotation::String)
+      CalcitTypeAnnotation::Nullable(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::String)
     ));
 
     for (proc, expected) in [

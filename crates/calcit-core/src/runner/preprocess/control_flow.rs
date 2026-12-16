@@ -282,7 +282,7 @@ pub(super) fn static_runtime_type_kind(ty: &CalcitTypeAnnotation) -> Option<&'st
 
 pub(super) fn static_type_predicate_matches_kind(ty: &CalcitTypeAnnotation, expected_kind: &str) -> Option<bool> {
   match ty {
-    CalcitTypeAnnotation::Nullable(inner, _) => {
+    CalcitTypeAnnotation::Nullable(inner) => {
       if expected_kind == "nil" {
         None
       } else if static_type_predicate_matches_kind(inner, expected_kind) == Some(false) {
@@ -374,7 +374,7 @@ pub(in crate::runner) fn static_type_predicate_truth(cond_form: &Calcit, scope_t
     && let Some((_, expected_struct_annot)) = struct_origin_binding(items.get(1), items.get(2))
   {
     if let Some(expected_struct) = expected_struct_annot.resolve_to_struct() {
-      if matches!(target_ty.as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+      if matches!(target_ty.as_ref(), CalcitTypeAnnotation::Nullable(_)) {
         return None;
       }
       // Keep runtime `&struct:matches?` checks on struct values executable during
@@ -516,7 +516,7 @@ pub(super) fn literal_equality_binding(
 pub(super) fn kind_predicate_refinement(cond_form: &Calcit, scope_types: &ScopeTypes) -> Option<(Arc<str>, Arc<CalcitTypeAnnotation>)> {
   let (symbol, narrowed) = extract_predicate_bindings(cond_form, scope_types).true_binding?;
   match narrowed.as_ref() {
-    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _) => None,
+    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_) => None,
     _ => Some((symbol, narrowed)),
   }
 }
@@ -642,54 +642,33 @@ pub(super) fn extract_predicate_bindings_with_literal_equality(
     };
   }
 
-  // Nil predicates narrow only inferred nil joins. JavaScript host
-  // nullability uses dedicated predicates so the FFI boundary stays visible.
+  // JavaScript host nullability uses dedicated predicates (`js-nullish?` /
+  // `js-present?`) so the FFI boundary stays visible.
   match pred_name {
-    "nil?" => {
-      let false_binding = scope_types.get(&sym).and_then(|current| {
-        if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = current.as_ref() {
-          Some((sym.clone(), inner.clone()))
-        } else {
-          None
-        }
-      });
-      PredicateNarrowing {
-        true_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nil))),
-        false_binding,
-      }
-    }
-    "non-nil?" => {
-      let true_binding = scope_types.get(&sym).and_then(|current| {
-        if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = current.as_ref() {
-          Some((sym.clone(), inner.clone()))
-        } else {
-          None
-        }
-      });
-      PredicateNarrowing {
-        true_binding,
-        false_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nil))),
-      }
-    }
+    "nil?" => PredicateNarrowing {
+      true_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nil))),
+      false_binding: None,
+    },
+    "non-nil?" => PredicateNarrowing {
+      true_binding: None,
+      false_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nil))),
+    },
     "js-nullish?" => {
       let false_binding = scope_types.get(&sym).and_then(|current| {
-        if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) = current.as_ref() {
+        if let CalcitTypeAnnotation::Nullable(inner) = current.as_ref() {
           Some((sym.clone(), inner.clone()))
         } else {
           None
         }
       });
       PredicateNarrowing {
-        true_binding: Some((
-          sym,
-          Arc::new(CalcitTypeAnnotation::Nullable(calcit::DYNAMIC_TYPE.clone(), NullableOrigin::JsHost)),
-        )),
+        true_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nullable(calcit::DYNAMIC_TYPE.clone())))),
         false_binding,
       }
     }
     "js-present?" => {
       let true_binding = scope_types.get(&sym).and_then(|current| {
-        if let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) = current.as_ref() {
+        if let CalcitTypeAnnotation::Nullable(inner) = current.as_ref() {
           Some((sym.clone(), inner.clone()))
         } else {
           None
@@ -697,10 +676,7 @@ pub(super) fn extract_predicate_bindings_with_literal_equality(
       });
       PredicateNarrowing {
         true_binding,
-        false_binding: Some((
-          sym,
-          Arc::new(CalcitTypeAnnotation::Nullable(calcit::DYNAMIC_TYPE.clone(), NullableOrigin::JsHost)),
-        )),
+        false_binding: Some((sym, Arc::new(CalcitTypeAnnotation::Nullable(calcit::DYNAMIC_TYPE.clone())))),
       }
     }
     _ => empty,

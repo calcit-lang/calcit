@@ -104,7 +104,7 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Variadic(_)
     | CalcitTypeAnnotation::Custom(_)
     | CalcitTypeAnnotation::Dynamic
-    | CalcitTypeAnnotation::Nullable(_, _)
+    | CalcitTypeAnnotation::Nullable(_)
     | CalcitTypeAnnotation::Struct(_, _)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::TypeVar(_)

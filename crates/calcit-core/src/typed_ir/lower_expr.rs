@@ -7,7 +7,7 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::{
   CALCIT_INTERNAL_NS, CORE_NS, Calcit, CalcitList, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, DYNAMIC_TYPE, ImportInfo,
-  MethodKind, NullableOrigin, RawCodeType,
+  MethodKind, RawCodeType,
 };
 use crate::program;
 
@@ -1194,8 +1194,8 @@ fn lower_list_expr(
       }
       let ty = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
         CalcitTypeAnnotation::Map(_, val_ty) => match val_ty.as_ref() {
-          CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic => val_ty.clone(),
-          _ => Arc::new(CalcitTypeAnnotation::Nullable(val_ty.clone(), NullableOrigin::Inferred)),
+          CalcitTypeAnnotation::Nullable(_) | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic => val_ty.clone(),
+          _ => Arc::new(CalcitTypeAnnotation::Nullable(val_ty.clone())),
         },
         _ => DYNAMIC_TYPE.clone(),
       };

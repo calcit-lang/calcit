@@ -35,11 +35,8 @@ impl CalcitTypeAnnotation {
           if tag_name == "&" && enum_value.extra.len() == 1 {
             // Variadic type: (& :type)
             return Self::Variadic(Arc::new(Self::from_calcit(&enum_value.extra[0])));
-          } else if tag_name == INFERRED_NULLABLE_TAG && enum_value.extra.len() == 1 {
-            // Internal transport of an inferred nil join; no schema spells it.
-            return Self::Nullable(Arc::new(Self::from_calcit(&enum_value.extra[0])), NullableOrigin::Inferred);
           } else if tag_name == "js-nullish" && enum_value.extra.len() == 1 {
-            return Self::Nullable(Arc::new(Self::from_calcit(&enum_value.extra[0])), NullableOrigin::JsHost);
+            return Self::Nullable(Arc::new(Self::from_calcit(&enum_value.extra[0])));
           }
         }
         match &enum_value.sum_type {
@@ -232,12 +229,7 @@ impl CalcitTypeAnnotation {
         sum_type: None,
       }),
       Self::Custom(value) => value.as_ref().to_owned(),
-      Self::Nullable(inner, NullableOrigin::Inferred) => Calcit::Enum(CalcitEnumValue {
-        tag: Arc::new(Calcit::Tag(EdnTag::from(INFERRED_NULLABLE_TAG))),
-        extra: vec![inner.to_calcit()].into(),
-        sum_type: None,
-      }),
-      Self::Nullable(inner, NullableOrigin::JsHost) => Calcit::Enum(CalcitEnumValue {
+      Self::Nullable(inner) => Calcit::Enum(CalcitEnumValue {
         tag: Arc::new(Calcit::Tag(EdnTag::from("js-nullish"))),
         extra: vec![inner.to_calcit()].into(),
         sum_type: None,
@@ -342,7 +334,7 @@ impl CalcitTypeAnnotation {
       Self::Map(key, value) => Self::Map(mapped(key), mapped(value)),
       Self::Set(inner) => Self::Set(mapped(inner)),
       Self::Ref(inner, open_reason) => Self::Ref(mapped(inner), *open_reason),
-      Self::Nullable(inner, origin) => Self::Nullable(mapped(inner), *origin),
+      Self::Nullable(inner) => Self::Nullable(mapped(inner)),
       Self::Variadic(inner) => Self::Variadic(mapped(inner)),
       Self::Fn(signature) => {
         let mut signature = signature.as_ref().clone();
@@ -443,8 +435,7 @@ impl CalcitTypeAnnotation {
           Edn::enum_value("Ref", vec![inner.to_type_edn()])
         }
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => Edn::enum_value("NilJoin", vec![inner.to_type_edn()]),
-      Self::Nullable(inner, NullableOrigin::JsHost) => Edn::enum_value("JsNullish", vec![inner.to_type_edn()]),
+      Self::Nullable(inner) => Edn::enum_value("JsNullish", vec![inner.to_type_edn()]),
       Self::Variadic(inner) => Edn::enum_value("Variadic", vec![inner.to_type_edn()]),
       Self::Fn(fn_annot) => Edn::enum_value("Fn", vec![fn_annot.to_inline_type_schema_edn()]),
       Self::Struct(s, args) => {
@@ -534,7 +525,6 @@ impl CalcitTypeAnnotation {
   pub fn as_enum(&self) -> Option<&CalcitEnumDef> {
     match self {
       Self::Enum(enum_def, _) => Some(enum_def),
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_enum(),
       _ => None,
     }
   }
@@ -542,7 +532,6 @@ impl CalcitTypeAnnotation {
   pub fn as_struct(&self) -> Option<&CalcitStructDef> {
     match self {
       Self::Struct(struct_def, _) => Some(struct_def),
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_struct(),
       _ => None,
     }
   }
@@ -550,7 +539,6 @@ impl CalcitTypeAnnotation {
   pub fn as_function(&self) -> Option<&CalcitFnTypeAnnotation> {
     match self {
       Self::Fn(signature) => Some(signature.as_ref()),
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_function(),
       _ => None,
     }
   }
@@ -619,8 +607,7 @@ impl CalcitTypeAnnotation {
       },
       Self::Variadic(inner) => format!("variadic {}", inner.describe_bounded(depth + 1, remaining)),
       Self::Custom(_) => "custom".to_string(),
-      Self::Nullable(inner, NullableOrigin::Inferred) => format!("optional<{}>", inner.describe_bounded(depth + 1, remaining)),
-      Self::Nullable(inner, NullableOrigin::JsHost) => format!("js-nullish<{}>", inner.describe_bounded(depth + 1, remaining)),
+      Self::Nullable(inner) => format!("js-nullish<{}>", inner.describe_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
           format!("struct {}", base.name)
@@ -689,8 +676,7 @@ impl CalcitTypeAnnotation {
       Self::Set(_) => 17,
       Self::Variadic(_) => 18,
       Self::Custom(_) => 19,
-      Self::Nullable(_, NullableOrigin::Inferred) => 20,
-      Self::Nullable(_, NullableOrigin::JsHost) => 21,
+      Self::Nullable(_) => 20,
       Self::Dynamic => 22,
       Self::TypeVar(_) => 23,
       Self::TypeRef(_, _) => 24,

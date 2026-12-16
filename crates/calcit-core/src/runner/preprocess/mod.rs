@@ -67,7 +67,6 @@ pub use self::audit_tracing::{
 };
 pub use self::control_flow::preprocess_each_items;
 pub(super) use self::control_flow::static_type_predicate_truth;
-pub(super) use self::defn_lowering::is_nil_bridge_head;
 pub use self::defn_lowering::preprocess_defn;
 pub use self::method_resolution::{
   StaticMethodContract, StaticMethodDescriptor, core_function_accepts_receiver, static_method_contract, static_method_contracts,
@@ -99,7 +98,6 @@ pub use static_core::{
   StaticCoreModeGuard, classify_code_entry, classify_special_builtin, set_static_core_mode, static_core_mode,
 };
 
-use crate::calcit::NullableOrigin;
 pub use broad_type_evidence::push_broad_type_advisory;
 #[cfg(test)]
 pub(crate) use effect_features::proc_effect;
@@ -278,6 +276,10 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
     "apply" => Some((
       "0.65.0",
       "pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission",
+    )),
+    "nil->option" => Some((
+      "0.65.0",
+      "construct `Option` with `Some` / `None` directly, or use `js-nullish->option` inside `:features :js-ffi` boundaries",
     )),
     _ => None,
   }
@@ -839,7 +841,7 @@ fn check_top_level_value_schema(
   if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "def")
     && !matches!(
       nil_policy_expected.as_ref(),
-      CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+      CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_)
     )
   {
     let nil_policy = if matches!(nil_policy_expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -1552,20 +1554,6 @@ fn preprocess_expr_unguarded(
       let symbol_location = location
         .as_ref()
         .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
-      if let Calcit::Import(CalcitImport { ns, def, .. }) = &resolved
-        && ns.as_ref() == calcit::CORE_NS
-        && def.as_ref() == "nil->option"
-      {
-        migration_checks::note_legacy_migration_core_call(
-          ns.as_ref(),
-          def.as_ref(),
-          symbol_location
-            .clone()
-            .or_else(|| find_preferred_macro_location(call_stack))
-            .or_else(|| Some(NodeLocation::new(file_ns.into(), info.at_def.to_owned(), Arc::new(vec![])))),
-          file_ns,
-        );
-      }
       static_core::check_resolved_reference(&resolved, &info.at_ns, file_ns, &info.at_def, symbol_location.clone(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         &resolved,
@@ -1676,15 +1664,8 @@ fn preprocess_expr_unguarded(
       Ok(expr.to_owned())
     }
     Calcit::Syntax(..) => Ok(expr.to_owned()),
-    Calcit::Import(CalcitImport { ns, def, .. }) => {
+    Calcit::Import(CalcitImport { .. }) => {
       let current_def = current_compiling_def_name(file_ns);
-      if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "nil->option" {
-        let location = expr
-          .get_location()
-          .or_else(|| find_preferred_macro_location(call_stack))
-          .or_else(|| Some(NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]))));
-        migration_checks::note_legacy_migration_core_call(ns.as_ref(), def.as_ref(), location, file_ns);
-      }
       static_core::check_resolved_reference(expr, file_ns, file_ns, &current_def, expr.get_location(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         expr,

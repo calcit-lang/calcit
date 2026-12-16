@@ -549,23 +549,15 @@ fn past_lowering_regressions_pass_post_lowering_validation() {
     "quote $ Fn (Map Tag Number) (-> $ Map Tag Number)",
     false,
   );
-  // #1554: explicit nil branches (`if ... nil`) and `case` without a final
-  // branch keep their nil-branch evidence through lowering, both into a
-  // declared nullable return and through the explicit `nil->option` bridge.
-  for (name, code, schema) in [
-    (
-      "when-nullable",
-      "quote $ defn when-nullable (flag) $ if flag 1 nil",
-      "quote $ Fn Bool (-> $ JsNullish Number) (:features :js-ffi)",
-    ),
-    (
-      "case-option",
-      "quote $ defn case-option (flag) $ nil->option $ case flag (true |hit)",
-      "quote $ Fn Bool (-> $ Option String) (:open :host)",
-    ),
-  ] {
-    define(&snapshot, name, code, schema, false);
-  }
+  // #1554: explicit nil branches (`if ... nil`) keep their nil-branch evidence
+  // through lowering into a declared `JsNullish` return.
+  define(
+    &snapshot,
+    "when-nullable",
+    "quote $ defn when-nullable (flag) $ if flag 1 nil",
+    "quote $ Fn Bool (-> $ JsNullish Number) (:features :js-ffi)",
+    false,
+  );
   // #1428: `recur` follows the lexical function contract.
   define(
     &snapshot,

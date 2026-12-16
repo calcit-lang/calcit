@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::NullableOrigin;
 use crate::{
   calcit::{
     self, Calcit, CalcitFnTypeAnnotation, CalcitImport, CalcitList, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, SchemaKind,
@@ -444,38 +443,8 @@ pub(super) fn infer_core_nominal_absence_return_type(
     "find-index" | "index-of" => Some(core_type_ref("Option", vec![tag_annotation("number")])),
     "parse-float" => Some(core_type_ref("Result", vec![tag_annotation("number"), tag_annotation("string")])),
     "get-env" => Some(core_type_ref("Option", vec![tag_annotation("string")])),
-    "nil->option" => nil_bridge_result_type(&resolve_type_value(call_expr.get(1)?, scope_types)?),
-    // A lowered `map` passing the bridge by name would otherwise instantiate
-    // its public schema with the nil join itself as `T`.
-    "&list:map" | "&set:map" if super::super::is_nil_bridge_head(call_expr.get(2)?) => {
-      match resolve_type_value(call_expr.get(1)?, scope_types)?.as_ref() {
-        CalcitTypeAnnotation::List(item) if def == "&list:map" => {
-          Some(Arc::new(CalcitTypeAnnotation::List(nil_bridge_result_type(item)?)))
-        }
-        CalcitTypeAnnotation::Set(item) if def == "&set:map" => {
-          Some(Arc::new(CalcitTypeAnnotation::Set(nil_bridge_result_type(item)?)))
-        }
-        _ => None,
-      }
-    }
     _ => None,
   }
-}
-
-/// The bridge removes every layer of absence from an inferred nil join (nested
-/// missing-else branches stack one layer each), so the payload is the live
-/// branch rather than the nullable join itself. A bare nil is always
-/// `Option :none`, whose payload slot is uninhabited. Other arguments keep the
-/// public `T -> Option<T>` schema.
-pub(in super::super) fn nil_bridge_result_type(argument: &Arc<CalcitTypeAnnotation>) -> Option<Arc<CalcitTypeAnnotation>> {
-  if matches!(argument.as_ref(), CalcitTypeAnnotation::Nil) {
-    return Some(core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Never)]));
-  }
-  let mut payload = argument;
-  while let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) = payload.as_ref() {
-    payload = inner;
-  }
-  (!Arc::ptr_eq(payload, argument)).then(|| core_type_ref("Option", vec![payload.clone()]))
 }
 
 /// Nominal `calcit.core/Option<T>`, the result type of absence-returning primitives (#1554).
@@ -483,19 +452,12 @@ pub(super) fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
   CalcitTypeAnnotation::core_option_type(inner)
 }
 
-pub(super) fn wrap_optional_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  match inner.as_ref() {
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => inner,
-    _ => Arc::new(CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)),
-  }
-}
-
 pub(super) fn js_host_value_type() -> Arc<CalcitTypeAnnotation> {
   Arc::new(CalcitTypeAnnotation::JsObject)
 }
 
 pub(super) fn js_nullish_host_value_type() -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::Nullable(js_host_value_type(), NullableOrigin::JsHost))
+  Arc::new(CalcitTypeAnnotation::Nullable(js_host_value_type()))
 }
 
 /// Shared compiler signature for variadic JS value-constructor intrinsics whose
@@ -541,7 +503,7 @@ pub(super) fn infer_js_ffi_call_return_type(
         .and_then(|base_type| infer_external_field_type(base_type.as_ref(), call_expr.get(2)));
       Some(
         field_type
-          .map(|field_type| Arc::new(CalcitTypeAnnotation::Nullable(field_type, NullableOrigin::JsHost)))
+          .map(|field_type| Arc::new(CalcitTypeAnnotation::Nullable(field_type)))
           .unwrap_or_else(js_nullish_host_value_type),
       )
     }
@@ -852,10 +814,6 @@ pub fn fixed_call_arguments_are_proven(callable: &Calcit, arguments: &[Calcit]) 
     || !signature.where_bounds.is_empty()
     || signature.arg_types.len() != arguments.len()
     || calcit::trailing_option_arg_count(&signature.arg_types, signature.arg_types.len()) > 0
-    || signature
-      .arg_types
-      .iter()
-      .any(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)))
   {
     return false;
   }

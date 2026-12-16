@@ -869,7 +869,6 @@ const PURE_TOTAL_CORE_DEFS: &[&str] = &[
   "result:unwrap-or",
   "result:ok",
   "result:err",
-  "nil->option",
   "fs:path",
   "fs-path:to-string",
   "contains-field?",

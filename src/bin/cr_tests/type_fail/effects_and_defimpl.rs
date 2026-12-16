@@ -742,10 +742,8 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
       let mut library = snapshot::create_file_from_snippet("ns lib.nullable\n\ndefn make-nullable () 7")
         .expect("nullable library snippet should parse");
       library.ns.code = vec!["ns", "lib.nullable"].into();
-      library.defs.get_mut("make-nullable").expect("make-nullable").schema = fn_schema(
-        vec![],
-        CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number), calcit::calcit::NullableOrigin::Inferred),
-      );
+      library.defs.get_mut("make-nullable").expect("make-nullable").schema =
+        fn_schema(vec![], CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)));
       let app_snippet = format!(
         "ns app.main\n  :require\n    lib.nullable :refer $ make-nullable\n\ndefn main! ()\n  let ((maybe (make-nullable)))\n    {body}"
       );

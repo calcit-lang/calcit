@@ -27,7 +27,6 @@ impl CalcitTypeAnnotation {
       {
         Some("&core-def-impls")
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.core_impl_list_symbol(),
       Self::TypeRef(..) => {
         let expanded = Self::expand_value_type_aliases(&Arc::new(self.clone()));
         if matches!(expanded.as_ref(), Self::TypeRef(..)) {
@@ -109,7 +108,6 @@ impl CalcitTypeAnnotation {
     match self {
       Self::Struct(struct_def, _) => Some(struct_def.impls.to_vec()),
       Self::Enum(enum_def, _) => Some(enum_def.impls().to_vec()),
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.collect_static_impls(),
       Self::TypeRef(name, args) => {
         if self.expands_to_union() {
           None
@@ -247,7 +245,7 @@ impl CalcitTypeAnnotation {
     match (self, expected) {
       (Self::Numeric(w1), Self::Numeric(w2)) => Some(w1 == w2),
       (Self::Numeric(_), Self::Number) => Some(true),
-      (Self::Nil, Self::Nullable(_, _)) => Some(true),
+      (Self::Nil, Self::Nullable(_)) => Some(true),
       (Self::StructDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "struct-def") => Some(true),
       (Self::EnumDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "enum-def") => Some(true),
       (Self::Trait(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "trait") => Some(true),
@@ -618,8 +616,7 @@ impl CalcitTypeAnnotation {
         | (Self::Set(actual), Self::Set(expected))
         | (Self::Ref(actual, _), Self::Ref(expected, _))
         | (Self::Variadic(actual), Self::Variadic(expected))
-        | (Self::Nullable(actual, NullableOrigin::Inferred), Self::Nullable(expected, NullableOrigin::Inferred))
-        | (Self::Nullable(actual, NullableOrigin::JsHost), Self::Nullable(expected, NullableOrigin::JsHost)) => {
+        | (Self::Nullable(actual), Self::Nullable(expected)) => {
           worklist.push((actual.as_ref(), expected.as_ref()));
         }
         (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => {
@@ -730,19 +727,16 @@ impl CalcitTypeAnnotation {
       (_, Self::Dynamic) | (Self::Dynamic, _) => true,
       // Compare the whole binding before unwrapping an explicit nullable
       // destination. A Nil binding satisfies it without changing the binding.
-      (Self::TypeVar(var), Self::Nullable(_, _)) if bindings.contains_key(var) => {
+      (Self::TypeVar(var), Self::Nullable(_)) if bindings.contains_key(var) => {
         let bound = bindings.get(var).cloned().expect("bound type var");
         bound.as_ref() == expected || bound.compatible_with_bindings(expected, bindings)
       }
-      // The two origins never accept each other.
-      (_, Self::Nullable(expected_inner, expected_origin)) => match self {
-        Self::Nullable(actual_inner, actual_origin) => {
-          actual_origin == expected_origin && actual_inner.compatible_with_bindings(expected_inner, bindings)
-        }
+      (_, Self::Nullable(expected_inner)) => match self {
+        Self::Nullable(actual_inner) => actual_inner.compatible_with_bindings(expected_inner, bindings),
         Self::Nil => true,
         _ => self.compatible_with_bindings(expected_inner, bindings),
       },
-      (Self::Nullable(_, _), _) => false,
+      (Self::Nullable(_), _) => false,
       (Self::Bool, Self::Bool)
       | (Self::Number, Self::Number)
       | (Self::String, Self::String)
@@ -1207,10 +1201,10 @@ impl CalcitTypeAnnotation {
         }
       },
       (_, Self::Dynamic) => Proven,
-      (Self::Nil, Self::Nullable(_, _)) => Proven,
+      (Self::Nil, Self::Nullable(_)) => Proven,
       // Lift the expected payload before handling an unbound actual variable:
-      // T proves Optional<T>, but still cannot prove an unrelated concrete type.
-      (actual, Self::Nullable(expected, _)) if !matches!(actual, Self::Nullable(_, _)) => {
+      // T proves JsNullish<T>, but still cannot prove an unrelated concrete type.
+      (actual, Self::Nullable(expected)) if !matches!(actual, Self::Nullable(_)) => {
         actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
       }
       (Self::TypeVar(var), expected_type) => match bindings.get(var).cloned() {
@@ -1246,19 +1240,12 @@ impl CalcitTypeAnnotation {
           NeedsBoundary(Boundary::UnresolvedNominalIdentity)
         }
       }
-      (Self::Nullable(actual, actual_origin), Self::Nullable(expected, expected_origin)) if actual_origin == expected_origin => {
+      (Self::Nullable(actual), Self::Nullable(expected)) => {
         actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
       }
-      (Self::Nullable(actual, _), expected) if !matches!(expected, Self::Nullable(_, _)) => actual
+      (Self::Nullable(actual), expected) if !matches!(expected, Self::Nullable(_)) => actual
         .prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
         .and(NeedsBoundary(Boundary::NullableElimination)),
-      (_, Self::Nullable(_, _)) | (Self::Nullable(_, _), _) => {
-        if self.compatible_with_bindings(expected, &mut bindings.clone()) {
-          NeedsBoundary(Boundary::NullableElimination)
-        } else {
-          Mismatch
-        }
-      }
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
         if a_name != b_name {
           if let Some(actual) = self.resolve_non_constructor_type_alias() {

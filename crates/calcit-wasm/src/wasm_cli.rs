@@ -953,7 +953,7 @@ where
       | CalcitTypeAnnotation::Set(t)
       | CalcitTypeAnnotation::Ref(t, _)
       | CalcitTypeAnnotation::Variadic(t)
-      | CalcitTypeAnnotation::Nullable(t, _) => collect_type_annotation_syms(t, out),
+      | CalcitTypeAnnotation::Nullable(t) => collect_type_annotation_syms(t, out),
       CalcitTypeAnnotation::Map(k, v) => {
         collect_type_annotation_syms(k, out);
         collect_type_annotation_syms(v, out);

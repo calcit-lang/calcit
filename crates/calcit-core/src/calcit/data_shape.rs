@@ -1,4 +1,3 @@
-use crate::calcit::NullableOrigin;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -710,9 +709,6 @@ impl GraphBuilder {
       CalcitTypeAnnotation::BufList => Err(unsupported_type("BufList is mutable runtime storage")),
       CalcitTypeAnnotation::Buffer => Ok(self.push(DataShapeNode::Buffer)),
       CalcitTypeAnnotation::CirruQuote => Ok(self.push(DataShapeNode::CirruQuote)),
-      CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => Err(unsupported_type(
-        "an inferred nil join has no data contract; declare Option<T> for Calcit absence",
-      )),
       CalcitTypeAnnotation::List(inner) => {
         let inner = self.build_type(inner, default_ns)?;
         Ok(self.push(DataShapeNode::List(inner)))
@@ -828,9 +824,7 @@ impl GraphBuilder {
       CalcitTypeAnnotation::Any => Err(unsupported_type(
         "closed Any carries arbitrary typed payloads and cannot be decoded or encoded via DataShape",
       )),
-      CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => {
-        Err(unsupported_type("JsNullish is an opaque JavaScript boundary value"))
-      }
+      CalcitTypeAnnotation::Nullable(_) => Err(unsupported_type("JsNullish is an opaque JavaScript boundary value")),
       CalcitTypeAnnotation::Custom(value) => Err(unsupported_type(&format!("custom type `{value}` has no data shape"))),
       CalcitTypeAnnotation::Variadic(_) => Err(unsupported_type("Variadic is a function parameter constraint")),
     }

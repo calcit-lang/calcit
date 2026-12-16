@@ -7,7 +7,7 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::{
   CORE_NS, Calcit, CalcitEnumDef, CalcitImpl, CalcitList, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
-  CompiledAnyTypeId, DYNAMIC_TYPE, NullableOrigin, canonical_type_hash, canonical_type_key,
+  CompiledAnyTypeId, DYNAMIC_TYPE, canonical_type_hash, canonical_type_key,
 };
 use crate::program;
 
@@ -1189,21 +1189,21 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
           )));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(ty) {
           inferred = Some(match ty.as_ref() {
-            CalcitTypeAnnotation::Nullable(_, _) => ty.clone(),
-            _ => Arc::new(CalcitTypeAnnotation::Nullable(ty.clone(), NullableOrigin::Inferred)),
+            CalcitTypeAnnotation::Nullable(_) => ty.clone(),
+            _ => Arc::new(CalcitTypeAnnotation::Nullable(ty.clone())),
           });
         } else if matches!(ty.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(current) {
           inferred = Some(match current.as_ref() {
-            CalcitTypeAnnotation::Nullable(_, _) => current.clone(),
-            _ => Arc::new(CalcitTypeAnnotation::Nullable(current.clone(), NullableOrigin::Inferred)),
+            CalcitTypeAnnotation::Nullable(_) => current.clone(),
+            _ => Arc::new(CalcitTypeAnnotation::Nullable(current.clone())),
           });
-        } else if let CalcitTypeAnnotation::Nullable(inner, _) = current.as_ref()
+        } else if let CalcitTypeAnnotation::Nullable(inner) = current.as_ref()
           && !is_dynamic_expr_type(inner)
           && !is_dynamic_expr_type(ty)
           && ty.as_ref().is_proven_for(inner.as_ref())
         {
           // Keep current Nullable(inner)
-        } else if let CalcitTypeAnnotation::Nullable(inner, _) = ty.as_ref()
+        } else if let CalcitTypeAnnotation::Nullable(inner) = ty.as_ref()
           && !is_dynamic_expr_type(inner)
           && !is_dynamic_expr_type(current)
           && current.as_ref().is_proven_for(inner.as_ref())
@@ -1520,7 +1520,7 @@ fn collect_type_var_names_in_template(template: &CalcitTypeAnnotation, out: &mut
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_var_names_in_template(inner, out),
+    | CalcitTypeAnnotation::Nullable(inner) => collect_type_var_names_in_template(inner, out),
     CalcitTypeAnnotation::Map(k, v) => {
       collect_type_var_names_in_template(k, out);
       collect_type_var_names_in_template(v, out);
@@ -1620,8 +1620,8 @@ pub(super) fn collect_type_var_bindings(
         collect_type_var_bindings(inner_t, inner_a, bindings);
       }
     }
-    CalcitTypeAnnotation::Nullable(inner_t, _) => match expanded_actual.as_ref() {
-      CalcitTypeAnnotation::Nullable(inner_a, _) => collect_type_var_bindings(inner_t, inner_a, bindings),
+    CalcitTypeAnnotation::Nullable(inner_t) => match expanded_actual.as_ref() {
+      CalcitTypeAnnotation::Nullable(inner_a) => collect_type_var_bindings(inner_t, inner_a, bindings),
       _ => collect_type_var_bindings(inner_t, &expanded_actual, bindings),
     },
     CalcitTypeAnnotation::Tuple(t_slots) => match expanded_actual.as_ref() {

@@ -277,7 +277,7 @@ pub(super) fn build_fn_edn_formatter(
     CalcitTypeAnnotation::Never => {
       f.instruction(&Instruction::Unreachable);
     }
-    CalcitTypeAnnotation::Nullable(inner, _) => {
+    CalcitTypeAnnotation::Nullable(inner) => {
       let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
       let layout = env
         .registry

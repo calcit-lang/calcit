@@ -47,7 +47,7 @@ impl<'a> FnCodegen<'a> {
             if !is_union
               && !matches!(
                 eff.as_ref(),
-                CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic
+                CalcitTypeAnnotation::Nullable(_) | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic
               ) =>
           {
             Some(matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
@@ -104,8 +104,8 @@ impl<'a> FnCodegen<'a> {
       }
       return Ok(());
     }
-    if let CalcitTypeAnnotation::Nullable(inner, _) = expected_ty {
-      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+    if let CalcitTypeAnnotation::Nullable(inner) = expected_ty {
+      if matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Nullable(_)) {
         return self.emit_expr(expr);
       }
       let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
@@ -124,31 +124,6 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
     self.emit_expr(expr)
-  }
-
-  pub(super) fn emit_nil_to_option(&mut self, expr_ty: &CalcitTypeAnnotation, arg: &PerceusExpr) -> Result<(), PerceusCodegenError> {
-    let arg_eff = self.effective_type(arg);
-    if matches!(arg_eff.as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
-      return self.emit_expr(arg);
-    }
-    let opt_layout = self.resolve_enum_layout(None, expr_ty, None)?.clone();
-    if matches!(arg_eff.as_ref(), CalcitTypeAnnotation::Nil) {
-      self.emit_expr(arg)?;
-      self.emit(Instruction::Drop);
-      self.emit_option_none_alloc(&opt_layout);
-      return Ok(());
-    }
-    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1);
-    let val_vt = opt_layout
-      .variants
-      .get(some_idx)
-      .and_then(|v| v.payloads.first().map(|(vt, _)| *vt))
-      .unwrap_or_else(|| wasm_val_type(arg_eff.as_ref()));
-    let val_tmp = self.alloc_local(val_vt);
-    self.emit_expr(arg)?;
-    self.emit(Instruction::LocalSet(val_tmp));
-    self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
-    Ok(())
   }
 
   pub(crate) fn emit_load_slot(&mut self, offset: u64, ty: ValType) {
@@ -501,10 +476,6 @@ impl<'a> FnCodegen<'a> {
         callee_def,
         args,
       } => {
-        if callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "nil->option" && args.len() == 1 {
-          let eff_ty = self.effective_type(expr);
-          return self.emit_nil_to_option(eff_ty.as_ref(), &args[0]);
-        }
         if let Some(info) = self.user_fns.get(&(callee_ns.to_string(), callee_def.to_string())) {
           if args.len() != info.param_types.len() {
             return Err(PerceusCodegenError::new(
@@ -1782,7 +1753,7 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    if let CalcitTypeAnnotation::Nullable(inner, _) = ty {
+    if let CalcitTypeAnnotation::Nullable(inner) = ty {
       let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
       return self.emit_borrowed_equals(&opt_ty, a_local, b_local, depth + 1);
     }

@@ -30,7 +30,7 @@ fn is_dynamic_expr_type_memo(ty: &CalcitTypeAnnotation, visited: &mut HashSet<us
     CalcitTypeAnnotation::List(elem)
     | CalcitTypeAnnotation::Set(elem)
     | CalcitTypeAnnotation::Ref(elem, _)
-    | CalcitTypeAnnotation::Nullable(elem, _)
+    | CalcitTypeAnnotation::Nullable(elem)
     | CalcitTypeAnnotation::Variadic(elem) => is_dynamic_expr_type_arc(elem, visited),
     CalcitTypeAnnotation::Map(k, v) => is_dynamic_expr_type_arc(k, visited) || is_dynamic_expr_type_arc(v, visited),
     CalcitTypeAnnotation::Tuple(items) => items.iter().any(|t| is_dynamic_expr_type_arc(t, visited)),
@@ -843,7 +843,7 @@ fn collect_nominal_type_edges(ty: &CalcitTypeAnnotation, current_ns: &Arc<str>, 
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => collect_nominal_type_edges(inner, current_ns, out),
     CalcitTypeAnnotation::Map(k, v) => {
       collect_nominal_type_edges(k, current_ns, out);
