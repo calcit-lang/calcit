@@ -12,22 +12,10 @@ const run = (...args) => execFileSync(binary, args, {
 });
 const source = resolve("crates/calcit-core/cirru/calcit-core.cirru");
 const core = JSON.parse(run("cirru", "parse-edn", "--file", source));
-const tests = ["read-file", "read-dir"].flatMap(name => core[":files"]["'calcit.core"].defs[`'${name}`].tests.map(test => {
-  if (name === "read-dir" && test.name === "preserves-missing-directory-failure") {
-    return {
-      ...test,
-      code: {
-        __edn_quote: [
-          "assert=",
-          ["[]", "|caught"],
-          ["try", ["read-dir", "|/calcit-read-name-does-not-exist"], ["fn", ["_error"], ["[]", "|caught"]]],
-        ],
-      },
-    };
-  }
-  return test;
-}));
-assert.equal(tests.length, 4);
+const allTests = ["read-file", "read-dir"].flatMap(name => core[":files"]["'calcit.core"].defs[`'${name}`].tests);
+assert.equal(allTests.length, 4);
+const successTests = allTests.filter(test => !test.name.includes("missing-"));
+assert.equal(successTests.length, 2);
 const fixture = await mkdtemp(join(tmpdir(), "calcit-file-read-names-"));
 const previousInjections = globalThis.__calcit_injections__;
 try {
@@ -36,12 +24,33 @@ try {
   await symlink(resolve("node_modules"), join(fixture, "node_modules"), "dir");
   run(snapshot, "query", "config");
   run(snapshot, "edit", "add-ns", "calcit.file-read-names");
+  run(snapshot, "edit", "def", "calcit.file-read-names/missing-file", "--input-format", "cirru", "--code",
+    "quote $ defn missing-file () (read-file |/calcit-read-name-does-not-exist) &unit");
+  run(snapshot, "edit", "schema", "calcit.file-read-names/missing-file", "--input-format", "cirru", "--code",
+    "quote $ Fn (-> Unit) (:features :io)");
+  run(snapshot, "edit", "add-test", "calcit.file-read-names/missing-file", "preserves-missing-file-failure",
+    "--expect-trap", "", "--input-format", "cirru", "--code", "quote $ calcit.file-read-names/missing-file");
+  run(snapshot, "edit", "def", "calcit.file-read-names/missing-dir", "--input-format", "cirru", "--code",
+    "quote $ defn missing-dir () (read-dir |/calcit-read-name-does-not-exist) &unit");
+  run(snapshot, "edit", "schema", "calcit.file-read-names/missing-dir", "--input-format", "cirru", "--code",
+    "quote $ Fn (-> Unit) (:features :io)");
+  run(snapshot, "edit", "add-test", "calcit.file-read-names/missing-dir", "preserves-missing-directory-failure",
+    "--expect-trap", "", "--input-format", "cirru", "--code", "quote $ calcit.file-read-names/missing-dir");
   run(snapshot, "edit", "def", "calcit.file-read-names/run-tests", "--input-format", "json-ast", "--code",
-    JSON.stringify(["defn", "run-tests", [], ...tests.map(test => test.code.__edn_quote), "&unit"]));
+    JSON.stringify([
+      "defn",
+      "run-tests",
+      [],
+      ...successTests.map(test => test.code.__edn_quote),
+      ["if", "false", ["missing-file"], "&unit"],
+      ["if", "false", ["missing-dir"], "&unit"],
+      "&unit",
+    ]));
   run(snapshot, "edit", "schema", "calcit.file-read-names/run-tests", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Unit) (:features :io)");
   const entry = [snapshot, "--init-fn", "calcit.file-read-names/run-tests", "--reload-fn", "calcit.file-read-names/run-tests"];
   run(...entry);
+  run(snapshot, "test", "calcit.file-read-names", "--require-match");
   const output = join(fixture, "js-out");
   run(...entry, "--emit-path", output, "js");
   const calls = [];
@@ -55,6 +64,8 @@ try {
   };
   const compiled = await import(pathToFileURL(join(output, "calcit.file-read-names.mjs")).href);
   compiled.run_tests();
+  assert.throws(() => compiled.missing_file());
+  assert.throws(() => compiled.missing_dir(), /directory does not exist/);
   assert.equal(calls.filter(([kind]) => kind === "file").length, 3);
   assert.deepEqual(calls.filter(([kind, path]) => kind === "dir" && path === "src").map(([, , recursive]) => recursive),
     [undefined, undefined, false, false, true, true]);

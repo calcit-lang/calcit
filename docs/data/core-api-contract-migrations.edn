@@ -1,6 +1,18 @@
 
 {}
   :migrations $ []
+    {} (:family |definitions) (:issue |#3423)
+      :reason "|retired_nil->option_in_0.65.0_alongside_NullableOrigin_Inferred"
+      :version |0.65.0
+      :before $ {} (:declaration nil)
+        :failure "|nil_转为_Option_none，其余值原样包装为_some，不展开已有_Option"
+        :name 'calcit.core/nil->option
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'T
+          :generics $ [] 'T
+          :return $ :: 'Option 'T
+      :after nil
     {} (:family |methods) (:issue |#3438)
       :reason "|String_.get_migrated_to_Lookup_trait_impl_with_concrete_String_Number_signature"
       :version |0.64.0

@@ -1150,10 +1150,9 @@
           :schema $ quote StructDef
         'checked-assoc $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-assoc (base key value)
-            if (&struct? base)
-              try (&struct:assoc base key value)
-                fn (_error) :failed
-              , :failed
+            match (&struct:try-with base key value)
+              (:ok updated) updated
+              (:err _error) :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1331,8 +1330,7 @@
           :code $ quote $ defn checked-assoc-at (base key value)
             if
               and (&struct? base) (tag? key)
-              try (&struct:assoc-at base 0 key value)
-                fn (_error) :failed
+              &struct:assoc-at base 0 key value
               , :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
@@ -1341,25 +1339,19 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-assoc-at base :value 2)
-                assert= :failed $ checked-assoc-at base :value |wrong
-                assert= :failed $ checked-assoc-at base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :unit
-            %{} 'TestEntry (:name |reject-wrong-list-element)
+            %{} 'TestEntry (:expect-trap true) (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= :failed $ checked-assoc-at base :items $ [] |wrong
-                assert=
-                  ListBox :items $ [] 1
-                  , base
+                checked-assoc-at base :items $ [] |wrong
               :tags $ #{} :checked-struct-write :unit
-            %{} 'TestEntry (:name |reject-foreign-nominal)
+            %{} 'TestEntry (:expect-trap true) (:name |reject-foreign-nominal)
               :code $ quote $ let
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= :failed $ checked-assoc-at base :user foreign
-                assert= (NominalBox :user user) base
+                checked-assoc-at base :user foreign
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |valid-list)
               :code $ quote $ let
@@ -1384,10 +1376,6 @@
                 assert=
                   MapBox :items $ {}
                   checked-assoc-at base :items $ {}
-                assert= :failed $ checked-assoc-at base :items $ {}
-                  |a $ [] 1
-                assert= :failed $ checked-assoc-at base :items $ {}
-                  :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
                   , base
@@ -1398,7 +1386,6 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-assoc-at base :items $ #{} 2 3
-                assert= :failed $ checked-assoc-at base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1409,7 +1396,6 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-assoc-at base :user next)
-                assert= :failed $ checked-assoc-at base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1418,7 +1404,6 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-assoc-at base :item two)
-                assert= :failed $ checked-assoc-at base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1427,7 +1412,6 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-assoc-at base :item $ Some 2
-                assert= :failed $ checked-assoc-at base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
@@ -1437,12 +1421,55 @@
                   OpenBox :items $ [] 1 |two &unit
                   checked-assoc-at base :items $ [] 1 |two &unit
               :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |runtime-field-check-reject-type)
+              :code $ quote $ let
+                  base $ Box :value 1
+                checked-assoc-at base :value |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |runtime-field-check-reject-missing)
+              :code $ quote $ let
+                  base $ Box :value 1
+                checked-assoc-at base :missing 2
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nested-map-reject-key)
+              :code $ quote $ let
+                  base $ MapBox :items $ {}
+                    :a $ [] 1
+                checked-assoc-at base :items $ {} $ |a ([] 1)
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nested-map-reject-value)
+              :code $ quote $ let
+                  base $ MapBox :items $ {}
+                    :a $ [] 1
+                checked-assoc-at base :items $ {} $ :a ([] |wrong)
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |set-members-reject)
+              :code $ quote $ let
+                  base $ SetBox :items $ #{} 1
+                checked-assoc-at base :items $ #{} |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nominal-alias-reject)
+              :code $ quote $ let
+                  user $ app.field-owner/User :name |one
+                  base $ AliasBox :user user
+                checked-assoc-at base :user $ app.field-consumer/User :name |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |applied-nominal-reject)
+              :code $ quote $ let
+                  one $ GenericBox :items $ [] 1
+                  base $ AppliedBox :item one
+                checked-assoc-at base :item $ GenericBox :items $ [] |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |enum-payload-reject)
+              :code $ quote $ let
+                  base $ OptionBox :item None
+                checked-assoc-at base :item $ Some |wrong
+              :tags $ #{} :checked-struct-write :unit
         'checked-with $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with (base key value)
-            if (&struct? base)
-              try (&struct:with base key value)
-                fn (_error) :failed
-              , :failed
+            match (&struct:try-with base key value)
+              (:ok updated) updated
+              (:err _error) :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1618,10 +1645,7 @@
               :tags $ #{} :checked-struct-write :nullable-write :unit
         'checked-with-at $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-with-at (base key value)
-            if (&struct? base)
-              try (&struct:with-at base 0 key value)
-                fn (_error) :failed
-              , :failed
+            if (&struct? base) (&struct:with-at base 0 key value) :failed
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
@@ -1629,25 +1653,19 @@
               :code $ quote $ let
                   base $ Box :value 1
                 assert= (Box :value 2) (checked-with-at base :value 2)
-                assert= :failed $ checked-with-at base :value |wrong
-                assert= :failed $ checked-with-at base :missing 2
                 assert= (Box :value 1) base
               :tags $ #{} :checked-struct-write :unit
-            %{} 'TestEntry (:name |reject-wrong-list-element)
+            %{} 'TestEntry (:expect-trap true) (:name |reject-wrong-list-element)
               :code $ quote $ let
                   base $ ListBox :items $ [] 1
-                assert= :failed $ checked-with-at base :items $ [] |wrong
-                assert=
-                  ListBox :items $ [] 1
-                  , base
+                checked-with-at base :items $ [] |wrong
               :tags $ #{} :checked-struct-write :unit
-            %{} 'TestEntry (:name |reject-foreign-nominal)
+            %{} 'TestEntry (:expect-trap true) (:name |reject-foreign-nominal)
               :code $ quote $ let
                   user $ app.field-owner/User :name |original
                   foreign $ app.field-consumer/User :name |foreign
                   base $ NominalBox :user user
-                assert= :failed $ checked-with-at base :user foreign
-                assert= (NominalBox :user user) base
+                checked-with-at base :user foreign
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |valid-list)
               :code $ quote $ let
@@ -1672,10 +1690,6 @@
                 assert=
                   MapBox :items $ {}
                   checked-with-at base :items $ {}
-                assert= :failed $ checked-with-at base :items $ {}
-                  |a $ [] 1
-                assert= :failed $ checked-with-at base :items $ {}
-                  :a $ [] |wrong
                 assert=
                   MapBox :items $ {} $ :a ([] 1)
                   , base
@@ -1686,7 +1700,6 @@
                 assert=
                   SetBox :items $ #{} 2 3
                   checked-with-at base :items $ #{} 2 3
-                assert= :failed $ checked-with-at base :items $ #{} |wrong
                 assert=
                   SetBox :items $ #{} 1
                   , base
@@ -1697,7 +1710,6 @@
                   next $ app.field-owner/User :name |two
                   base $ AliasBox :user user
                 assert= (AliasBox :user next) (checked-with-at base :user next)
-                assert= :failed $ checked-with-at base :user $ app.field-consumer/User :name |wrong
                 assert= (AliasBox :user user) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |applied-nominal)
@@ -1706,7 +1718,6 @@
                   two $ GenericBox :items $ [] 2
                   base $ AppliedBox :item one
                 assert= (AppliedBox :item two) (checked-with-at base :item two)
-                assert= :failed $ checked-with-at base :item $ GenericBox :items ([] |wrong)
                 assert= (AppliedBox :item one) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |enum-payload)
@@ -1715,7 +1726,6 @@
                 assert=
                   OptionBox :item $ Some 2
                   checked-with-at base :item $ Some 2
-                assert= :failed $ checked-with-at base :item $ Some |wrong
                 assert= (OptionBox :item None) base
               :tags $ #{} :checked-struct-write :unit
             %{} 'TestEntry (:name |explicit-open-leaf)
@@ -1724,6 +1734,50 @@
                 assert=
                   OpenBox :items $ [] 1 |two &unit
                   checked-with-at base :items $ [] 1 |two &unit
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |runtime-field-check-reject-type)
+              :code $ quote $ let
+                  base $ Box :value 1
+                checked-with-at base :value |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |runtime-field-check-reject-missing)
+              :code $ quote $ let
+                  base $ Box :value 1
+                checked-with-at base :missing 2
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nested-map-reject-key)
+              :code $ quote $ let
+                  base $ MapBox :items $ {}
+                    :a $ [] 1
+                checked-with-at base :items $ {} $ |a ([] 1)
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nested-map-reject-value)
+              :code $ quote $ let
+                  base $ MapBox :items $ {}
+                    :a $ [] 1
+                checked-with-at base :items $ {} $ :a ([] |wrong)
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |set-members-reject)
+              :code $ quote $ let
+                  base $ SetBox :items $ #{} 1
+                checked-with-at base :items $ #{} |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |nominal-alias-reject)
+              :code $ quote $ let
+                  user $ app.field-owner/User :name |one
+                  base $ AliasBox :user user
+                checked-with-at base :user $ app.field-consumer/User :name |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |applied-nominal-reject)
+              :code $ quote $ let
+                  one $ GenericBox :items $ [] 1
+                  base $ AppliedBox :item one
+                checked-with-at base :item $ GenericBox :items $ [] |wrong
+              :tags $ #{} :checked-struct-write :unit
+            %{} 'TestEntry (:expect-trap true) (:name |enum-payload-reject)
+              :code $ quote $ let
+                  base $ OptionBox :item None
+                checked-with-at base :item $ Some |wrong
               :tags $ #{} :checked-struct-write :unit
         'number-id $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn number-id (value) value
