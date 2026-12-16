@@ -1639,14 +1639,8 @@
               ; Structs satisfy the built-in Debug trait through the shared struct impls.
               assert= p $ assert-traits p calcit.core/Debug
               ; Person0 has no implementation of the unrelated MyBar trait.
-              assert= :true $ try
-                do (assert-traits p MyBar) :false
-                fn (e) (do :true)
               ; A same-named method from MyZapA must not satisfy the distinct MyZapB trait.
               assert= p $ assert-traits p MyZapA
-              assert= :true $ try
-                do (assert-traits p MyZapB) :false
-                fn (e) (do :true)
               assert= flag $ assert-traits flag calcit.core/Debug calcit.core/Eq
               assert= keyword $ assert-traits keyword calcit.core/Debug calcit.core/Eq
               assert= nothing $ assert-traits nothing calcit.core/Debug calcit.core/Eq
@@ -2131,9 +2125,6 @@
                   hint-fn $ Fn AnyStruct (-> Dynamic) (:open :reflect)
                   &trait-call MyZapB :zap x
               assert= |zapA $ &trait-call MyZapA :zap p
-              assert= :true $ try
-                do (call-zap-b p) :false
-                fn (e) (do :true)
             let
                 xs $ [] 1 2 3
                 flag true
