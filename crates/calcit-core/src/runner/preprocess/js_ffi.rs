@@ -21,7 +21,7 @@ pub(super) fn preprocess_js_cast(
   if args.len() != 2 {
     return Err(fail(
       CalcitErrKind::Arity,
-      "E_JS_CAST_ARITY",
+      "E_JS_CAST_INVALID",
       format!("{syntax_name} expects a value and an external-object trait or closed Fn signature"),
     ));
   }
@@ -66,7 +66,7 @@ pub(super) fn preprocess_js_cast(
     _ => {
       return Err(fail(
         CalcitErrKind::Type,
-        "E_JS_CAST_TARGET",
+        "E_JS_CAST_INVALID",
         format!("{syntax_name} target must be a declared external-object trait or closed Fn signature"),
       ));
     }
@@ -96,15 +96,15 @@ fn validate_external_object_trait_target(
     |kind, code: &str, message| CalcitErr::use_msg_stack_location_with_code(kind, message, code, ctx.call_stack, location.clone());
   trait_def
     .validate_reachable_method_schemas()
-    .map_err(|message| fail(CalcitErrKind::Type, "E_JS_CAST_TARGET", message))?;
+    .map_err(|message| fail(CalcitErrKind::Type, "E_JS_CAST_INVALID", message))?;
   for required in trait_def
     .normalized_reachable_traits()
-    .map_err(|message| fail(CalcitErrKind::Type, "E_JS_CAST_TARGET", message))?
+    .map_err(|message| fail(CalcitErrKind::Type, "E_JS_CAST_INVALID", message))?
   {
     if !trait_is_external_object(required.as_ref()) {
       return Err(fail(
         CalcitErrKind::Type,
-        "E_JS_CAST_TARGET",
+        "E_JS_CAST_INVALID",
         format!("{syntax_name} target {} is not an external-object trait", required.origin_label()),
       ));
     }
@@ -167,7 +167,7 @@ fn validate_js_cast_fn_abi_type(
             "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
             ty.to_brief_string()
           ),
-          "E_JS_CAST_TARGET",
+          "E_JS_CAST_INVALID",
           ctx.call_stack,
           location.clone(),
         ))
@@ -180,7 +180,7 @@ fn validate_js_cast_fn_abi_type(
         "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
         ty.to_brief_string()
       ),
-      "E_JS_CAST_TARGET",
+      "E_JS_CAST_INVALID",
       ctx.call_stack,
       location.clone(),
     )),
@@ -195,7 +195,7 @@ fn validate_js_cast_fn_signature(
   depth: usize,
 ) -> Result<(), CalcitErr> {
   let fail = |message| {
-    CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_JS_CAST_TARGET", ctx.call_stack, location.clone())
+    CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_JS_CAST_INVALID", ctx.call_stack, location.clone())
   };
   if depth > JS_CAST_FN_MAX_DEPTH {
     return Err(fail(format!(
@@ -1119,7 +1119,7 @@ mod tests {
     let mut ctx = PreprocessContext::new(&scope_defs, &mut scope_types, "app.main", &warnings, &call_stack);
     let arity_err = preprocess_js_cast(CalcitSyntax::TryJsCast, "app.main", &CalcitList::from(&[Calcit::Nil][..]), &mut ctx)
       .expect_err("single-arg try-js-cast must fail arity check");
-    assert_eq!(arity_err.code.as_deref(), Some("E_JS_CAST_ARITY"));
+    assert_eq!(arity_err.code.as_deref(), Some("E_JS_CAST_INVALID"));
     assert!(arity_err.msg.contains("try-js-cast expects a value and an external-object trait"));
 
     let missing_feature_err = preprocess_js_cast(
@@ -1167,7 +1167,7 @@ mod tests {
       cell.replace(prev);
       result.expect_err("try-js-cast targeting primitive Number must fail")
     });
-    assert_eq!(non_trait_err.code.as_deref(), Some("E_JS_CAST_TARGET"));
+    assert_eq!(non_trait_err.code.as_deref(), Some("E_JS_CAST_INVALID"));
     assert!(
       non_trait_err
         .msg

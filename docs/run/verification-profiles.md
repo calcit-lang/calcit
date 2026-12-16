@@ -112,8 +112,8 @@ Human 输出是简洁 Markdown，按 entry/check 使用 heading 和列表。Calc
 `preflight` 在检查前汇总 Snapshot path/revision、entry/target、运行中的 Calcit、`deps.cirru :calcit-version`，以及项目已声明时的
 `@calcit/procs` 版本链（`package.json`、已安装 package 与 `yarn.lock`）。Typed Core JS 默认输出自包含的 `$runtime.mjs`，不依赖 `@calcit/procs`；仅当 Snapshot（或其模块）的 `ns :require`、定义 `:ffi :js :modules`、`:verification :external-gates`（`procs-sync` / `@calcit/procs`）或工作区宿主 JS/TS 源码（跳过隐藏目录及 `node_modules`、`js-out`、`target`、`dist`、`build`、`coverage`）实际导入 `@calcit/procs` 时，才要求 `@calcit/procs` 与当前 Calcit 版本精确同步，普通字符串字面量不计为依赖，未导入时报告 `unused` 而不阻断预检。显式 host
 requirement 使用 SemVer range。包括 `caps` 在内的 host 工具都只在显式声明 requirement 后探测；缺失或版本不符会阻断。
-版本矛盾产生 `E_PREFLIGHT_CALCIT_VERSION`、`E_PREFLIGHT_PROCS_VERSION`、`E_PREFLIGHT_HOST_VERSION` 或
-`E_PREFLIGHT_HOST_MISSING`，并给出 evidence source 与下一步；外部 gate 始终报告 `caller-required`、`executed: false`。
+版本矛盾产生 `E_PREFLIGHT_MISMATCH`、`E_PREFLIGHT_MISMATCH`、`E_PREFLIGHT_MISMATCH` 或
+`E_PREFLIGHT_MISMATCH`，并给出 evidence source 与下一步；外部 gate 始终报告 `caller-required`、`executed: false`。
 
 ## 发布工作流边界
 

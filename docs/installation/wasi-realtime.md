@@ -207,7 +207,7 @@ calcit calcit.cirru --entry wasi-host
 ## 限制
 
 - `--world realtime` 仅支持 `--boundary component`，传 `--boundary native` 会报错 `E_WASI_WORLD`。
-- 不传 `--emit-core` 时禁止在入口包内声明 `defwasm-import` 或 5 个标准导出以外的 `defwasm-export`（分别报告 `E_WASI_REALTIME_IMPORT` 与 `E_WASI_REALTIME_EXPORT`）。
-- 导出函数可达路径中仅允许纯计算与顶层 `defref` 状态；`println`、`eprintln`、`echo`、`get-env`、`get-args`、`quit!`、文件系统与时钟/随机数等宿主 IO 效果会在编译期报告 `E_WASI_REALTIME_CAPABILITY`。
+- 不传 `--emit-core` 时禁止在入口包内声明 `defwasm-import` 或 5 个标准导出以外的 `defwasm-export`（分别报告 `E_WASI_REALTIME` 与 `E_WASI_REALTIME`）。
+- 导出函数可达路径中仅允许纯计算与顶层 `defref` 状态；`println`、`eprintln`、`echo`、`get-env`、`get-args`、`quit!`、文件系统与时钟/随机数等宿主 IO 效果会在编译期报告 `E_WASI_REALTIME`。
 - 网络监听、健康检查与磁盘快照读写由 `calcit-wss` 的 `wss.wasi/wss-serve-realtime-component!` 等宿主模块承担，不在状态组件内部执行。
 - 业务项目中带 `:wasi-server` 标记测试或运行宿主入口测试时，客户端单元测试需通过 `--exclude-tag wasi-server` 隔离作用域，CI 需安装对应平台的 Rust 工具链以编译 `calcit-wss` 与 `calcit.std` 原生动态库。

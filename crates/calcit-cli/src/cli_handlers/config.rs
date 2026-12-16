@@ -201,14 +201,8 @@ fn manifest_identity(input_path: &str) -> Result<Option<ManifestIdentityJson>, S
   }
 }
 
-fn config_error_code(error: &str) -> &'static str {
-  if error.starts_with("Entry '") && error.contains(" not found") {
-    "E_CONFIG_ENTRY_NOT_FOUND"
-  } else if error.ends_with(" does not exist") {
-    "E_CONFIG_SNAPSHOT_NOT_FOUND"
-  } else {
-    "E_CONFIG_SNAPSHOT_INVALID"
-  }
+fn config_error_code(_error: &str) -> &'static str {
+  "E_CONFIG_INVALID"
 }
 
 fn emit_config_structured<T: Serialize>(
@@ -1280,13 +1274,10 @@ mod tests {
   fn config_json_error_codes_are_stable() {
     assert_eq!(
       config_error_code("Entry 'missing' not found. Available: default"),
-      "E_CONFIG_ENTRY_NOT_FOUND"
+      "E_CONFIG_INVALID"
     );
-    assert_eq!(config_error_code("missing.cirru does not exist"), "E_CONFIG_SNAPSHOT_NOT_FOUND");
-    assert_eq!(
-      config_error_code("Failed to parse file 'calcit.cirru'"),
-      "E_CONFIG_SNAPSHOT_INVALID"
-    );
+    assert_eq!(config_error_code("missing.cirru does not exist"), "E_CONFIG_INVALID");
+    assert_eq!(config_error_code("Failed to parse file 'calcit.cirru'"), "E_CONFIG_INVALID");
   }
 
   #[test]

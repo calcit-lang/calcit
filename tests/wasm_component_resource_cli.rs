@@ -644,7 +644,7 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
     "unexpected stderr for direct resource construction:\n{stderr}"
   );
 
-  // 3. WIT resource struct with fields is rejected with E_WASM_RESOURCE_FIELDS.
+  // 3. WIT resource struct with fields is rejected with E_WASM_RESOURCE.
   let bad_fields = tmp.path().join("bad-fields.cirru");
   let bad_fields_src = r#"
 {}
@@ -690,12 +690,9 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
   let bad_fields_res = calcit_cmd(&[bad_fields.to_str().unwrap(), "wasm", "--boundary", "component", "--check-only"]);
   assert!(!bad_fields_res.status.success(), "resource struct with fields must fail");
   let stderr = String::from_utf8_lossy(&bad_fields_res.stderr);
-  assert!(
-    stderr.contains("E_WASM_RESOURCE_FIELDS"),
-    "expected E_WASM_RESOURCE_FIELDS, got:\n{stderr}"
-  );
+  assert!(stderr.contains("E_WASM_RESOURCE"), "expected E_WASM_RESOURCE, got:\n{stderr}");
 
-  // 4. Marking `[method]` receiver param 0 in `:own-params` is rejected with E_WASM_RESOURCE_OWN_PARAM.
+  // 4. Marking `[method]` receiver param 0 in `:own-params` is rejected with E_WASM_RESOURCE.
   let bad_method_own = tmp.path().join("bad-method-own.cirru");
   let bad_method_own_src = r#"
 {}
@@ -740,8 +737,5 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
   let bad_method_res = calcit_cmd(&[bad_method_own.to_str().unwrap(), "wasm", "--boundary", "component", "--check-only"]);
   assert!(!bad_method_res.status.success(), "marking [method] self as own must fail");
   let stderr = String::from_utf8_lossy(&bad_method_res.stderr);
-  assert!(
-    stderr.contains("E_WASM_RESOURCE_OWN_PARAM"),
-    "expected E_WASM_RESOURCE_OWN_PARAM, got:\n{stderr}"
-  );
+  assert!(stderr.contains("E_WASM_RESOURCE"), "expected E_WASM_RESOURCE, got:\n{stderr}");
 }

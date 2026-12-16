@@ -491,7 +491,7 @@ pub(crate) fn collect_preflight(
   if !calcit_matches {
     let (declared, source) = declared_calcit.as_ref().expect("mismatched declaration should exist");
     diagnostics.push(preflight_diagnostic(
-      "E_PREFLIGHT_CALCIT_VERSION",
+      "E_PREFLIGHT_MISMATCH",
       format!("Declared Calcit {declared} does not match the running Calcit {current_calcit}."),
       serde_json::json!({ "tool": "calcit", "declared": declared, "observed": current_calcit, "source": source }),
     ));
@@ -533,7 +533,7 @@ pub(crate) fn collect_preflight(
         && locked_version.as_ref().is_none_or(|version| version == &calcit_version);
       if !matched && procs_required {
         diagnostics.push(preflight_diagnostic(
-          "E_PREFLIGHT_PROCS_VERSION",
+          "E_PREFLIGHT_MISMATCH",
           format!("@calcit/procs must resolve exactly to the running Calcit version {current_calcit}."),
           serde_json::json!({
             "tool": "@calcit/procs",
@@ -569,7 +569,7 @@ pub(crate) fn collect_preflight(
     None if procs_required && base_dir.join("package.json").is_file() => {
       let pkg_source = base_dir.join("package.json").display().to_string();
       diagnostics.push(preflight_diagnostic(
-        "E_PREFLIGHT_PROCS_VERSION",
+        "E_PREFLIGHT_MISMATCH",
         format!("Snapshot imports @calcit/procs, which must be pinned to {current_calcit} in package.json."),
         serde_json::json!({
           "tool": "@calcit/procs",
@@ -607,11 +607,7 @@ pub(crate) fn collect_preflight(
     });
     if !matched {
       diagnostics.push(preflight_diagnostic(
-        if observed.is_some() {
-          "E_PREFLIGHT_HOST_VERSION"
-        } else {
-          "E_PREFLIGHT_HOST_MISSING"
-        },
+        "E_PREFLIGHT_MISMATCH",
         format!(
           "Declared {tool} requirement {requirement} is not satisfied by {}.",
           observed.as_deref().unwrap_or("the current PATH")

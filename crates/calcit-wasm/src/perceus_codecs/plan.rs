@@ -93,8 +93,8 @@ pub(crate) fn prepare_codecs_for_program(
     plan.uses_sb = true;
     registry.intern_string(b"invalid Cirru EDN syntax");
     registry.intern_string(b"Cirru EDN failed DataShape validation");
-    registry.intern_string(b"E_WASM_EDN_ENUM: Cirru EDN enum type, variant, or payload does not match the requested type");
-    registry.intern_string(b"E_WASM_EDN_STRUCT: Cirru EDN struct type or fields do not match the requested type");
+    registry.intern_string(b"E_WASM_EDN_CODEC: Cirru EDN enum type, variant, or payload does not match the requested type");
+    registry.intern_string(b"E_WASM_EDN_CODEC: Cirru EDN struct type or fields do not match the requested type");
   }
   if !plan.map_decoders.is_empty() {
     registry.intern_string(b"map value failed DataShape validation");

@@ -1922,7 +1922,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
   );
   assert!(!check_unsupported.status.success());
 
-  // 2. `--world command --perceus` must reject `defwasm-export` with `E_WASI_COMMAND_EXPORT`.
+  // 2. `--world command --perceus` must reject `defwasm-export` with `E_WASI_COMMAND`.
   let export_snap = work.path().join("cmd-with-export.cirru");
   fs::write(
     &export_snap,
@@ -1951,7 +1951,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
   let export_out = run_calcit(home.path(), &["wasi", export_snap.to_str().unwrap(), "--perceus", "--check-only"]);
   assert!(!export_out.status.success());
   let export_err = String::from_utf8_lossy(&export_out.stderr);
-  assert!(export_err.contains("E_WASI_COMMAND_EXPORT"), "{export_err}");
+  assert!(export_err.contains("E_WASI_COMMAND"), "{export_err}");
 
   // 3. `--world command --perceus` must reject custom `defwasm-import` without `--emit-core` (`E_WASM_CAPABILITY`).
   let import_snap = work.path().join("cmd-with-import.cirru");
@@ -2225,7 +2225,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   let custom_err = String::from_utf8_lossy(&custom_out.stderr);
   assert!(custom_err.contains("E_WASM_CAPABILITY"), "{custom_err}");
 
-  // 2. Reserved `wasi:*` import with `--emit-core` must fail with `E_WASI_HTTP_IMPORT`.
+  // 2. Reserved `wasi:*` import with `--emit-core` must fail with `E_WASI_HTTP`.
   let reserved_snap = work.path().join("http-reserved.cirru");
   fs::write(
     &reserved_snap,
@@ -2251,10 +2251,10 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   );
   assert!(!reserved_out.status.success());
   let reserved_err = String::from_utf8_lossy(&reserved_out.stderr);
-  assert!(reserved_err.contains("E_WASI_HTTP_IMPORT"), "{reserved_err}");
+  assert!(reserved_err.contains("E_WASI_HTTP"), "{reserved_err}");
 
   // 3. Unsupported Canonical ABI type on `calcit:db/sql@0.1.0` must report both
-  // `E_WASI_HTTP_DB_IMPORT` and `E_COMPONENT_ABI_UNSUPPORTED_TYPE`.
+  // `E_WASI_HTTP` and `E_COMPONENT_ABI_UNSUPPORTED_TYPE`.
   let bad_db_cabi = work.path().join("http-bad-db-cabi.cirru");
   fs::write(
     &bad_db_cabi,
@@ -2280,11 +2280,11 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   assert!(!bad_db_out.status.success());
   let bad_db_err = String::from_utf8_lossy(&bad_db_out.stderr);
   assert!(
-    bad_db_err.contains("E_WASI_HTTP_DB_IMPORT") && bad_db_err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
+    bad_db_err.contains("E_WASI_HTTP") && bad_db_err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
     "{bad_db_err}"
   );
 
-  // 4. Invalid `calcit:http/upstream@0.1.0` signature must fail with `E_WASI_HTTP_UPSTREAM`.
+  // 4. Invalid `calcit:http/upstream@0.1.0` signature must fail with `E_WASI_HTTP`.
   let bad_upstream = work.path().join("http-bad-upstream.cirru");
   fs::write(
     &bad_upstream,
@@ -2309,7 +2309,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   );
   assert!(!bad_up_out.status.success());
   let bad_up_err = String::from_utf8_lossy(&bad_up_out.stderr);
-  assert!(bad_up_err.contains("E_WASI_HTTP_UPSTREAM"), "{bad_up_err}");
+  assert!(bad_up_err.contains("E_WASI_HTTP"), "{bad_up_err}");
 
   // 5. Valid but unreferenced `calcit:http/upstream@0.1.0` import passes validation and is pruned
   // from the emitted Component so `wasi:http/outgoing-handler` is not imported.

@@ -1734,7 +1734,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     "after dropping *room global defref, 0 live Perceus allocations must remain"
   );
 
-  // 3. Negative contract diagnostics parity (`E_WASI_WORLD`, `E_WASI_REALTIME_IMPORT`, `E_WASI_REALTIME_EXPORT`, `E_WASI_REALTIME_CAPABILITY`, `E_WASI_REALTIME_SIGNATURE`, foreign probes)
+  // 3. Negative contract diagnostics parity (`E_WASI_WORLD`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, foreign probes)
   let check_realtime_case =
     |case_name: &str, snap_src: &str, extra_ns: Option<&str>, boundary: WasmBoundary, emit_core: bool| -> Result<Vec<u8>, String> {
       let t_ns = format!("rt-perceus-{case_name}.types");
@@ -1793,27 +1793,27 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
 
   let import_snap = perceus_realtime_snapshot("imp", "Result :ok &unit", true, false);
   let err_imp = check_realtime_case("imp", &import_snap, None, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_imp.contains("E_WASI_REALTIME_IMPORT"), "got: {err_imp}");
+  assert!(err_imp.contains("E_WASI_REALTIME"), "got: {err_imp}");
   let core_with_imp = check_realtime_case("imp", &import_snap, None, WasmBoundary::Component, true).expect("emit_core allows import");
   assert!(!wasmparser::Parser::is_component(&core_with_imp));
 
   let extra_snap = perceus_realtime_snapshot("ext", "Result :ok &unit", false, true);
   let err_ext = check_realtime_case("ext", &extra_snap, None, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_ext.contains("E_WASI_REALTIME_EXPORT"), "got: {err_ext}");
+  assert!(err_ext.contains("E_WASI_REALTIME"), "got: {err_ext}");
 
   let print_snap = perceus_realtime_snapshot("prt", "do (println |nope) (Result :ok &unit)", false, false);
   let err_prt = check_realtime_case("prt", &print_snap, None, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_prt.contains("E_WASI_REALTIME_CAPABILITY"), "got: {err_prt}");
+  assert!(err_prt.contains("E_WASI_REALTIME"), "got: {err_prt}");
 
   let env_snap = perceus_realtime_snapshot("env", "let ((_e (&get-env |HOME))) (Result :ok &unit)", false, false);
   let err_env = check_realtime_case("env", &env_snap, None, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_env.contains("E_WASI_REALTIME_CAPABILITY"), "got: {err_env}");
+  assert!(err_env.contains("E_WASI_REALTIME"), "got: {err_env}");
 
   let missing_snap = perceus_realtime_snapshot("mis", "Result :ok &unit", false, false)
     .replace("defwasm-export export-snapshot", "defn export-snapshot");
   let err_mis = check_realtime_case("mis", &missing_snap, None, WasmBoundary::Component, false).unwrap_err();
   assert!(
-    err_mis.contains("E_WASI_REALTIME_EXPORT") && err_mis.contains("export-snapshot"),
+    err_mis.contains("E_WASI_REALTIME") && err_mis.contains("export-snapshot"),
     "got: {err_mis}"
   );
 
@@ -1830,7 +1830,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
             :reel-length UInt32"#,
   );
   let err_ord = check_realtime_case("ord", &bad_order_snap, None, WasmBoundary::Component, false).unwrap_err();
-  assert!(err_ord.contains("E_WASI_REALTIME_SIGNATURE"), "got: {err_ord}");
+  assert!(err_ord.contains("E_WASI_REALTIME"), "got: {err_ord}");
 
   let foreign_probe = r#"
     'dep-lib.wasm-probe $ %{} 'FileEntry
@@ -2092,21 +2092,21 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
   .to_string();
   drop(dup_guard);
   assert!(
-    err_dup.contains("E_WASI_REALTIME_EXPORT")
+    err_dup.contains("E_WASI_REALTIME")
       && err_dup.contains("on-connect")
       && err_dup.contains("rt-perceus-dup.main/on-connect")
       && err_dup.contains("rt-perceus-dup.extra/on-connect-dup"),
     "got: {err_dup}"
   );
 
-  // Clocks (`unix-time-ms` and `monotonic-time-ms`) must emit E_WASI_REALTIME_CAPABILITY in --world realtime,
+  // Clocks (`unix-time-ms` and `monotonic-time-ms`) must emit E_WASI_REALTIME in --world realtime,
   // including when read inside a top-level `Const` (`def`).
   for clock_call in ["(unix-time-ms)", "(monotonic-time-ms)"] {
     let clk_snap = perceus_realtime_snapshot("clk", &format!("do {clock_call} (Result :ok &unit)"), false, false);
     let err_clk = check_realtime_case("clk", &clk_snap, None, WasmBoundary::Component, false).unwrap_err();
     assert!(
-      err_clk.contains("E_WASI_REALTIME_CAPABILITY"),
-      "expected E_WASI_REALTIME_CAPABILITY for {clock_call}, got: {err_clk}"
+      err_clk.contains("E_WASI_REALTIME"),
+      "expected E_WASI_REALTIME for {clock_call}, got: {err_clk}"
     );
   }
   {
@@ -2153,12 +2153,12 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     .to_string();
     drop(cclk_guard);
     assert!(
-      err_cclk.contains("E_WASI_REALTIME_CAPABILITY"),
-      "expected E_WASI_REALTIME_CAPABILITY for top-level Const clock read, got: {err_cclk}"
+      err_cclk.contains("E_WASI_REALTIME"),
+      "expected E_WASI_REALTIME for top-level Const clock read, got: {err_cclk}"
     );
   }
 
-  // Extra `--emit-core` defwasm-export colliding with a generated `cabi_post_*` export must reject with `E_WASI_REALTIME_EXPORT`.
+  // Extra `--emit-core` defwasm-export colliding with a generated `cabi_post_*` export must reject with `E_WASI_REALTIME`.
   {
     let post_collision_ns = r#"
     'rt-perceus-cabi.aaa $ %{} 'FileEntry
@@ -2212,7 +2212,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     .to_string();
     drop(cabi_guard);
     assert!(
-      err_cabi.contains("E_WASI_REALTIME_EXPORT")
+      err_cabi.contains("E_WASI_REALTIME")
         && err_cabi.contains("cabi_post_on-connect")
         && err_cabi.contains("rt-perceus-cabi.aaa/hijack-post")
         && err_cabi.contains("rt-perceus-cabi.main/on-connect"),

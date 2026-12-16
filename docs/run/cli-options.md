@@ -692,7 +692,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-a
 wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 128 target/wasi-http-proxy/program.wasm
 ```
 
-两个命令都支持 `--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_RETIRED_METHOD`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND_EXPORT` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
+两个命令都支持 `--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_RETIRED_METHOD`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
 
 WASI command 中的 `try-parse-cirru-edn-as` 与 `format-cirru-edn` 直接使用编译器已经推导出的闭合类型，不在运行时探测值类型。当前支持标量、递归 `List<T>`、标量 key 的 `Map<K,V>`，以及闭合 Struct field 和 Enum payload；core `Option<T>` / `Result<T,E>` 复用相同的 nominal Enum 路径。支持格式化与往返的标量为 `Nil`、`Bool`、`String`、`Tag`、`Number`、`Float32`、`Float64` 与全部整型 refinement（`Int8`、`UInt8`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`）；其中 `format-cirru-edn` 通过运行时最短十进制展开与原生 `cirru_edn` 对齐 `0`、`-0`、指数范围及 `NaN` / `inf` / `-inf` 拼写，`try-parse-cirru-edn-as` 可完整往返十进制有限数值（`NaN` / `inf` / `-inf` 非有限字面量暂未纳入 typed parser）。Struct 输入使用 `%{} 'TypeName (:field value)`，Enum 输入使用 `%:: 'TypeName 'variant payload...`；名称、字段或 variant、payload 数量与递归 shape 都必须与声明完全一致。重复、缺失、未知项和数值越界都会返回 `Result :err`。格式化按声明字段或 variant 顺序生成 canonical Cirru EDN；开放 `Dynamic`、anonymous Enum 和其他未支持类型在 codegen 阶段明确拒绝，不会生成近似数据。
 
@@ -728,13 +728,13 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 
 仓库中的 [`examples/wasi-command/`](../../examples/wasi-command/) 提供了一个可直接运行的文本处理项目：它从命令行接收 guest 输入/输出路径，通过环境变量选择前缀，处理 Result 错误分支，并以稳定的非零状态码报告参数、读取或写入失败。新项目应先复用这个单一 `calcit wasi` 工作流，不需要增加包装命令。
 
-未提供 preopen、以 `/` 开头的绝对路径、包含完整 `..` 分段的越界路径、非法 UTF-8、I/O 错误和无法继续推进的 partial I/O 都返回 `Result :err`。当前 WASI 文本读取单文件上限为 4 MiB。`.read-dir` 枚举即时子项，`.walk-dir` 通过有界迭代工作队列递归遍历子目录（最大深度 64），沿 Preview 1 cookie 或 WASI 0.3 流处理分页和截断记录，每次打开下一子目录前先关闭当前流与目录描述符，仅列出符号链接目录条目而不递归跟随，过滤 `.`、`..` 后按完整 guest path 排序；单次最多返回 4096 项，累计路径字节最多 4 MiB，单个 UTF-8 名称最多 4096 字节。超过限制同样返回 `Result :err`，避免模块为不受控输入分配过量线性内存。Calcit 不接触 raw descriptor；`calcit wasm` 的 core module 与 `calcit wasi --world http` 也不会继承文件权限，而是在 codegen 阶段以 `E_WASM_CAPABILITY` / `E_WASI_HTTP_CAPABILITY` 拒绝。
+未提供 preopen、以 `/` 开头的绝对路径、包含完整 `..` 分段的越界路径、非法 UTF-8、I/O 错误和无法继续推进的 partial I/O 都返回 `Result :err`。当前 WASI 文本读取单文件上限为 4 MiB。`.read-dir` 枚举即时子项，`.walk-dir` 通过有界迭代工作队列递归遍历子目录（最大深度 64），沿 Preview 1 cookie 或 WASI 0.3 流处理分页和截断记录，每次打开下一子目录前先关闭当前流与目录描述符，仅列出符号链接目录条目而不递归跟随，过滤 `.`、`..` 后按完整 guest path 排序；单次最多返回 4096 项，累计路径字节最多 4 MiB，单个 UTF-8 名称最多 4096 字节。超过限制同样返回 `Result :err`，避免模块为不受控输入分配过量线性内存。Calcit 不接触 raw descriptor；`calcit wasm` 的 core module 与 `calcit wasi --world http` 也不会继承文件权限，而是在 codegen 阶段以 `E_WASM_CAPABILITY` / `E_WASI_HTTP` 拒绝。
 
 ### WASI HTTP proxy (`--world http`)
 
 `calcit wasi --world http` 生成面向 `wasi:http/proxy@0.2.12` 的 Component，只导出 `wasi:http/incoming-handler@0.2.12`。由于 `command` 默认入口是零参数 `Unit`，HTTP 项目应使用单独的 `--entry http`（或专用 HTTP Snapshot，如仓库内的 `tests/fixtures/wasi-http-proxy.cirru` 与 `tests/fixtures/wasi-http-db.cirru`），其 `:init-fn` 必须具有显式 schema `Fn HttpRequest (-> (Result HttpResponse String))`，且不能再声明额外的 `defwasm-export`。`calcit.core` 提供 `HttpMethod`、`HttpHeader`、`HttpBody`、`HttpRequest` 与 `HttpResponse` 五个名义类型；每次请求处理返回后会自动重置 Request Scratch Arena，同时保留该实例内的 `defref` 持久化状态。注意 Preview 2 组件在 `wasmtime serve` 下的默认实例复用上限为 `--max-instance-reuse-count 1`（每次请求新建实例），如需在单实例内跨请求保留 `defref` 状态应显式提高上限（例如 `--max-instance-reuse-count 128`），且 `defref` 状态仅在被复用的单个实例内持久、不会跨实例共享。请求体直接按块写入请求缓冲区并以 UTF-8 合法性映射为 `HttpBody :text` 或 `:bytes`，`Result :err` 会写回 `500` 纯文本响应，`println` / `echo` / `eprintln` 会在可达时经 WASI `0.2.12` stdout/stderr 流记录日志；`unix-time-ms`、`monotonic-time-ms` 与 `secure-random-bytes` 也会按可达性分别按需导入 `wasi:clocks/wall-clock@0.2.12`、`wasi:clocks/monotonic-clock@0.2.12` 与 `wasi:random/random@0.2.12`。
 
-若需要在 HTTP 服务中访问数据库，可在 `--world http` 下显式声明受限的同步 `defwasm-import`，范围固定为 `calcit:db/sql@0.1.0`（`query`、`exec`、`tx-begin`、`tx-query`、`tx-exec`、`tx-commit`、`tx-rollback`）与 `calcit:db/kv@0.1.0`（`get`、`set`、`delete`），并复用严格按字母顺序定义字段/变体的名义类型 `DbParam`、`DbError`、`DbExecResult` 与 `DbQueryResult`。编译器通过 `E_WASI_HTTP_DB_IMPORT` 校验符号名、同步调用模式与类型结构一致性；存在 DB 导入时自动封装为 `calcit:db/http-service@0.1.0`（仅声明 SQL 导入时自动省略未使用的 `calcit:db/kv@0.1.0`），无 DB 导入时保持纯粹的 `wasi:http/proxy@0.2.12` 组件。注意上述直接 `wasmtime serve` 用法仅适用于无 DB 导入的纯 HTTP 代理组件；带 DB 导入的组件不会由标准 `wasmtime serve` 实例化，必须运行在显式注册 `calcit:db/sql@0.1.0`（以及按需 `calcit:db/kv@0.1.0`）并通过 `DbConfig` 授权的宿主上，例如 `calcit-bindgen` 启用 `wasmtime-db` 特性后的 `HttpDbServiceRunner`（端到端参考实现见 `tests/wasi_http_db_cli.rs`）。应用侧可配合 `query-as` / `tx-query-as`（内部组合 `json:parse` 与 `try-decode-map-as`）把 SQLite 行 JSON 解码为强类型 `Result (List RowStruct) DbError`；宿主运行期按默认拒绝策略执行能力授权、结果规模限制及请求结束时未提交事务的自动回滚，`calcit` 主二进制本身不引入 SQLite 或 Wasmtime 运行时依赖。
+若需要在 HTTP 服务中访问数据库，可在 `--world http` 下显式声明受限的同步 `defwasm-import`，范围固定为 `calcit:db/sql@0.1.0`（`query`、`exec`、`tx-begin`、`tx-query`、`tx-exec`、`tx-commit`、`tx-rollback`）与 `calcit:db/kv@0.1.0`（`get`、`set`、`delete`），并复用严格按字母顺序定义字段/变体的名义类型 `DbParam`、`DbError`、`DbExecResult` 与 `DbQueryResult`。编译器通过 `E_WASI_HTTP` 校验符号名、同步调用模式与类型结构一致性；存在 DB 导入时自动封装为 `calcit:db/http-service@0.1.0`（仅声明 SQL 导入时自动省略未使用的 `calcit:db/kv@0.1.0`），无 DB 导入时保持纯粹的 `wasi:http/proxy@0.2.12` 组件。注意上述直接 `wasmtime serve` 用法仅适用于无 DB 导入的纯 HTTP 代理组件；带 DB 导入的组件不会由标准 `wasmtime serve` 实例化，必须运行在显式注册 `calcit:db/sql@0.1.0`（以及按需 `calcit:db/kv@0.1.0`）并通过 `DbConfig` 授权的宿主上，例如 `calcit-bindgen` 启用 `wasmtime-db` 特性后的 `HttpDbServiceRunner`（端到端参考实现见 `tests/wasi_http_db_cli.rs`）。应用侧可配合 `query-as` / `tx-query-as`（内部组合 `json:parse` 与 `try-decode-map-as`）把 SQLite 行 JSON 解码为强类型 `Result (List RowStruct) DbError`；宿主运行期按默认拒绝策略执行能力授权、结果规模限制及请求结束时未提交事务的自动回滚，`calcit` 主二进制本身不引入 SQLite 或 Wasmtime 运行时依赖。
 
 限制：
 
@@ -742,7 +742,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - 默认未传 `--emit-core` 时仅支持同步 `calcit:db@0.1.0` 与 `calcit:http/upstream@0.1.0` 导入，不支持其他自定义 `defwasm-import`；如需组合第三方 WIT 组件，可在 `calcit wasi` 传入 `--emit-core` 输出未封装的 Canonical ABI core module（`--world http` 仅限同步导入，`--world command` 支持同步与异步导入，两者均禁止覆盖编译器内置 WASI 命名空间）。
 - 跨 WASM Component 边界的 `Int64` / `UInt64` 遵循 Calcit 安全整数上限 `±9007199254740991`（`±(2^53 - 1)`），超出该范围的整数（例如更大的 `last-insert-id`）在提升时会 trap，宽整数标识符请改用 `String`。
 - 尚未开放任意动态出站域名请求（受控出站通过 `calcit:http/upstream@0.1.0` 提供）；数据库读取、写入、DDL 与 KV 前缀权限在宿主默认全部拒绝，需由宿主配置显式授予。
-- 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP_CAPABILITY` / `E_WASI_WORLD` 拒绝。
+- 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP` / `E_WASI_WORLD` 拒绝。
 
 ### WASI Realtime（`--world realtime`）
 
@@ -750,8 +750,8 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 
 限制：
 
-- `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
-- 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
+- `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME`）。
+- 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME` / `E_WASI_REALTIME`）。
 
 ### Perceus RC 线性内存后端（唯一后端 / `--perceus` 兼容别名）
 

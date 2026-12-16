@@ -33,14 +33,14 @@ pub(super) fn require_wasi_component_capability(
   if options.world == WasiWorld::Http && !allow_in_http {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
+      format!("E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
     ));
   }
   if options.world == WasiWorld::Realtime {
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        "E_WASI_REALTIME: `{op}` is not supported in `--world realtime` (`{}`)",
         crate::realtime_server::MODULE
       ),
     ));
@@ -58,14 +58,14 @@ pub(super) fn require_wasi_wait_capability(owner: &str, op: &str, options: &Perc
   if options.world == WasiWorld::Http {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
+      format!("E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
     ));
   }
   if options.world == WasiWorld::Realtime {
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        "E_WASI_REALTIME: `{op}` is not supported in `--world realtime` (`{}`)",
         crate::realtime_server::MODULE
       ),
     ));
@@ -99,7 +99,7 @@ fn validate_perceus_http_upstream_import(owner: &str, adapter: &CabiImportAdapte
     PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_UPSTREAM: {owner} must match synchronous {module}.send (method, path, body, timeout-ms, max-response-bytes), {module}.send-with-headers (method, path, headers, body, timeout-ms, max-response-bytes), or {module}.send-to (upstream, method, path, headers, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>"
+        "E_WASI_HTTP: {owner} must match synchronous {module}.send (method, path, body, timeout-ms, max-response-bytes), {module}.send-with-headers (method, path, headers, body, timeout-ms, max-response-bytes), or {module}.send-to (upstream, method, path, headers, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>"
       ),
     )
   };
@@ -207,7 +207,7 @@ fn pin_perceus_db_nominal_id<'a>(
   {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` must reuse the shared `{label}` nominal type `{expected}`, got `{id}`"),
+      format!("E_WASI_HTTP: `{context}` must reuse the shared `{label}` nominal type `{expected}`, got `{id}`"),
     ));
   }
   *slot = Some(id);
@@ -236,7 +236,7 @@ fn validate_perceus_db_error_type<'a>(
   else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` error type must be nominal enum `DbError`"),
+      format!("E_WASI_HTTP: `{context}` error type must be nominal enum `DbError`"),
     ));
   };
   let ok = wit_variants.len() == EXPECTED.len()
@@ -248,7 +248,7 @@ fn validate_perceus_db_error_type<'a>(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbError` enum `{base_key}` must define alphabetical variants `{}` each carrying `String`",
+        "E_WASI_HTTP: `{context}` `DbError` enum `{base_key}` must define alphabetical variants `{}` each carrying `String`",
         EXPECTED.join(", ")
       ),
     ));
@@ -265,7 +265,7 @@ fn validate_perceus_db_param_list<'a>(
   let CabiType::List(item) = ty else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` SQL params argument must be `List DbParam`"),
+      format!("E_WASI_HTTP: `{context}` SQL params argument must be `List DbParam`"),
     ));
   };
   let CabiType::Enum {
@@ -274,7 +274,7 @@ fn validate_perceus_db_param_list<'a>(
   else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` SQL params item type must be nominal enum `DbParam`"),
+      format!("E_WASI_HTTP: `{context}` SQL params item type must be nominal enum `DbParam`"),
     ));
   };
   let ok = v.len() == 6
@@ -294,7 +294,7 @@ fn validate_perceus_db_param_list<'a>(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbParam` enum `{base_key}` must define exact alphabetical variants `:bool-value Bool`, `:bytes-value Buffer`, `:float-value Float64`, `:int-value Int64`, `:null-value`, `:text-value String`"
+        "E_WASI_HTTP: `{context}` `DbParam` enum `{base_key}` must define exact alphabetical variants `:bool-value Bool`, `:bytes-value Buffer`, `:float-value Float64`, `:int-value Int64`, `:null-value`, `:text-value String`"
       ),
     ));
   }
@@ -310,7 +310,7 @@ fn validate_perceus_db_exec_result<'a>(
   let CabiType::Struct { base_key, wit_fields, .. } = ty else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be nominal struct `DbExecResult`"),
+      format!("E_WASI_HTTP: `{context}` ok result must be nominal struct `DbExecResult`"),
     ));
   };
   let ok = matches!(
@@ -324,7 +324,7 @@ fn validate_perceus_db_exec_result<'a>(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbExecResult` struct `{base_key}` must define `(:last-insert-id (Option Int64)) (:rows-affected UInt64)`"
+        "E_WASI_HTTP: `{context}` `DbExecResult` struct `{base_key}` must define `(:last-insert-id (Option Int64)) (:rows-affected UInt64)`"
       ),
     ));
   }
@@ -340,7 +340,7 @@ fn validate_perceus_db_query_result<'a>(
   let CabiType::Struct { base_key, wit_fields, .. } = ty else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be nominal struct `DbQueryResult`"),
+      format!("E_WASI_HTTP: `{context}` ok result must be nominal struct `DbQueryResult`"),
     ));
   };
   let ok = matches!(
@@ -352,7 +352,7 @@ fn validate_perceus_db_query_result<'a>(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_DB_IMPORT: `{context}` `DbQueryResult` struct `{base_key}` must define `(:columns (List String)) (:rows-json String)`"
+        "E_WASI_HTTP: `{context}` `DbQueryResult` struct `{base_key}` must define `(:columns (List String)) (:rows-json String)`"
       ),
     ));
   }
@@ -384,7 +384,7 @@ pub(super) fn validate_perceus_http_imports(
           return Err(PerceusCodegenError::new(
             owner,
             format!(
-              "E_WASI_HTTP_IMPORT: `{owner}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
+              "E_WASI_HTTP: `{owner}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
               adapter.module
             ),
           ));
@@ -392,7 +392,7 @@ pub(super) fn validate_perceus_http_imports(
         if adapter.is_async {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_IMPORT: async `defwasm-import` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
+            format!("E_WASI_HTTP: async `defwasm-import` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
           ));
         }
         continue;
@@ -410,15 +410,13 @@ pub(super) fn validate_perceus_http_imports(
     if adapter.is_async {
       return Err(PerceusCodegenError::new(
         owner,
-        format!(
-          "E_WASI_HTTP_DB_IMPORT: `{context}` must be a synchronous import; async Task imports are not supported on `calcit:db@0.1.0`"
-        ),
+        format!("E_WASI_HTTP: `{context}` must be a synchronous import; async Task imports are not supported on `calcit:db@0.1.0`"),
       ));
     }
     let CabiType::Result(ok_type, err_type) = &adapter.result.0 else {
       return Err(PerceusCodegenError::new(
         owner,
-        format!("E_WASI_HTTP_DB_IMPORT: `{context}` return schema must be `Result <Ok> DbError`"),
+        format!("E_WASI_HTTP: `{context}` return schema must be `Result <Ok> DbError`"),
       ));
     };
     validate_perceus_db_error_type(owner, err_type.as_ref(), &mut db_error_id, &context)?;
@@ -429,13 +427,13 @@ pub(super) fn validate_perceus_http_imports(
         let [sql, sql_params] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, List DbParam)` parameters"),
+            format!("E_WASI_HTTP: `{context}` expects `(String, List DbParam)` parameters"),
           ));
         };
         if !matches!(sql, CabiType::String) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` first parameter must be `String`"),
+            format!("E_WASI_HTTP: `{context}` first parameter must be `String`"),
           ));
         }
         validate_perceus_db_param_list(owner, sql_params, &mut db_param_id, &context)?;
@@ -449,13 +447,13 @@ pub(super) fn validate_perceus_http_imports(
         if !params.is_empty() {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects 0 parameters"),
+            format!("E_WASI_HTTP: `{context}` expects 0 parameters"),
           ));
         }
         if !matches!(ok_type.as_ref(), CabiType::Numeric(CalcitNumericRefinement::UInt64)) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `UInt64`"),
+            format!("E_WASI_HTTP: `{context}` ok result must be `UInt64`"),
           ));
         }
       }
@@ -463,13 +461,13 @@ pub(super) fn validate_perceus_http_imports(
         let [tx_id, sql, sql_params] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
+            format!("E_WASI_HTTP: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
           ));
         };
         if !matches!(tx_id, CabiType::Numeric(CalcitNumericRefinement::UInt64)) || !matches!(sql, CabiType::String) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
+            format!("E_WASI_HTTP: `{context}` expects `(UInt64, String, List DbParam)` parameters"),
           ));
         }
         validate_perceus_db_param_list(owner, sql_params, &mut db_param_id, &context)?;
@@ -483,19 +481,19 @@ pub(super) fn validate_perceus_http_imports(
         let [tx_id] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(UInt64)` parameter"),
+            format!("E_WASI_HTTP: `{context}` expects `(UInt64)` parameter"),
           ));
         };
         if !matches!(tx_id, CabiType::Numeric(CalcitNumericRefinement::UInt64)) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `UInt64`"),
+            format!("E_WASI_HTTP: `{context}` parameter must be `UInt64`"),
           ));
         }
         if !matches!(ok_type.as_ref(), CabiType::Unit) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Unit`"),
+            format!("E_WASI_HTTP: `{context}` ok result must be `Unit`"),
           ));
         }
       }
@@ -503,19 +501,19 @@ pub(super) fn validate_perceus_http_imports(
         let [key] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String)` parameter"),
+            format!("E_WASI_HTTP: `{context}` expects `(String)` parameter"),
           ));
         };
         if !matches!(key, CabiType::String) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `String`"),
+            format!("E_WASI_HTTP: `{context}` parameter must be `String`"),
           ));
         }
         if !matches!(ok_type.as_ref(), CabiType::Option(inner) if matches!(inner.as_ref(), CabiType::Buffer)) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Option Buffer`"),
+            format!("E_WASI_HTTP: `{context}` ok result must be `Option Buffer`"),
           ));
         }
       }
@@ -523,7 +521,7 @@ pub(super) fn validate_perceus_http_imports(
         let [key, value, ttl_ms] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
+            format!("E_WASI_HTTP: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
           ));
         };
         let ttl_ok = matches!(
@@ -533,13 +531,13 @@ pub(super) fn validate_perceus_http_imports(
         if !matches!(key, CabiType::String) || !matches!(value, CabiType::Buffer) || !ttl_ok {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
+            format!("E_WASI_HTTP: `{context}` expects `(String, Buffer, Option UInt64)` parameters"),
           ));
         }
         if !matches!(ok_type.as_ref(), CabiType::Unit) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Unit`"),
+            format!("E_WASI_HTTP: `{context}` ok result must be `Unit`"),
           ));
         }
       }
@@ -547,26 +545,26 @@ pub(super) fn validate_perceus_http_imports(
         let [key] = params.as_slice() else {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` expects `(String)` parameter"),
+            format!("E_WASI_HTTP: `{context}` expects `(String)` parameter"),
           ));
         };
         if !matches!(key, CabiType::String) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` parameter must be `String`"),
+            format!("E_WASI_HTTP: `{context}` parameter must be `String`"),
           ));
         }
         if !matches!(ok_type.as_ref(), CabiType::Bool) {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_WASI_HTTP_DB_IMPORT: `{context}` ok result must be `Bool`"),
+            format!("E_WASI_HTTP: `{context}` ok result must be `Bool`"),
           ));
         }
       }
       _ => {
         return Err(PerceusCodegenError::new(
           owner,
-          format!("E_WASI_HTTP_DB_IMPORT: `{context}` is not part of the pinned `calcit:db@0.1.0` contract"),
+          format!("E_WASI_HTTP: `{context}` is not part of the pinned `calcit:db@0.1.0` contract"),
         ));
       }
     }
@@ -734,17 +732,13 @@ fn validate_perceus_realtime_outbound_frame(definition: &str, ty: &CabiType) -> 
   let CabiType::Struct { wit_fields, .. } = ty else {
     return Err(PerceusCodegenError::new(
       definition,
-      format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` must use `OutboundFrame` struct `(sid: UInt32, payload: String)` in declaration order"
-      ),
+      format!("E_WASI_REALTIME: `{definition}` must use `OutboundFrame` struct `(sid: UInt32, payload: String)` in declaration order"),
     ));
   };
   let [(t0, f0), (t1, f1)] = wit_fields.as_slice() else {
     return Err(PerceusCodegenError::new(
       definition,
-      format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` `OutboundFrame` must declare exactly fields `(sid: UInt32, payload: String)` in order"
-      ),
+      format!("E_WASI_REALTIME: `{definition}` `OutboundFrame` must declare exactly fields `(sid: UInt32, payload: String)` in order"),
     ));
   };
   let matches_fields = t0.ref_str() == "sid"
@@ -754,7 +748,7 @@ fn validate_perceus_realtime_outbound_frame(definition: &str, ty: &CabiType) -> 
   if !matches_fields {
     return Err(PerceusCodegenError::new(
       definition,
-      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `OutboundFrame` fields must match WIT order `(sid: UInt32, payload: String)`"),
+      format!("E_WASI_REALTIME: `{definition}` `OutboundFrame` fields must match WIT order `(sid: UInt32, payload: String)`"),
     ));
   }
   Ok(())
@@ -765,37 +759,33 @@ fn validate_perceus_realtime_step_result(definition: &str, ty: &CabiType) -> Res
     return Err(PerceusCodegenError::new(
       definition,
       format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` ok result must be `StepResult` struct `(frames: List OutboundFrame, dirty: Bool, reel-length: UInt32)`"
+        "E_WASI_REALTIME: `{definition}` ok result must be `StepResult` struct `(frames: List OutboundFrame, dirty: Bool, reel-length: UInt32)`"
       ),
     ));
   };
   let [(t0, f0), (t1, f1), (t2, f2)] = wit_fields.as_slice() else {
     return Err(PerceusCodegenError::new(
       definition,
-      format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` must declare exactly fields `(frames, dirty, reel-length)` in order"
-      ),
+      format!("E_WASI_REALTIME: `{definition}` `StepResult` must declare exactly fields `(frames, dirty, reel-length)` in order"),
     ));
   };
   if t0.ref_str() != "frames" || t1.ref_str() != "dirty" || t2.ref_str() != "reel-length" {
     return Err(PerceusCodegenError::new(
       definition,
-      format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` fields must match WIT declaration order `(frames, dirty, reel-length)`"
-      ),
+      format!("E_WASI_REALTIME: `{definition}` `StepResult` fields must match WIT declaration order `(frames, dirty, reel-length)`"),
     ));
   }
   let CabiType::List(frame_ty) = f0 else {
     return Err(PerceusCodegenError::new(
       definition,
-      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult.:frames` must be `List OutboundFrame`"),
+      format!("E_WASI_REALTIME: `{definition}` `StepResult.:frames` must be `List OutboundFrame`"),
     ));
   };
   validate_perceus_realtime_outbound_frame(definition, frame_ty.as_ref())?;
   if !matches!(f1, CabiType::Bool) || !matches!(f2, CabiType::Numeric(CalcitNumericRefinement::UInt32)) {
     return Err(PerceusCodegenError::new(
       definition,
-      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` expects `:dirty Bool` and `:reel-length UInt32`"),
+      format!("E_WASI_REALTIME: `{definition}` `StepResult` expects `:dirty Bool` and `:reel-length UInt32`"),
     ));
   }
   Ok(())
@@ -805,7 +795,7 @@ fn validate_perceus_realtime_engine_error(definition: &str, ty: &CabiType) -> Re
   let CabiType::Enum { wit_variants, .. } = ty else {
     return Err(PerceusCodegenError::new(
       definition,
-      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` error result must be `EngineError` enum"),
+      format!("E_WASI_REALTIME: `{definition}` error result must be `EngineError` enum"),
     ));
   };
   let matches_variants = wit_variants.iter().map(|(tag, payload)| (tag.ref_str(), payload.as_slice())).eq([
@@ -817,7 +807,7 @@ fn validate_perceus_realtime_engine_error(definition: &str, ty: &CabiType) -> Re
     return Err(PerceusCodegenError::new(
       definition,
       format!(
-        "E_WASI_REALTIME_SIGNATURE: `{definition}` `EngineError` variants must match WIT declaration order `(invalid-wire String, invalid-snapshot String, unknown-op String)`"
+        "E_WASI_REALTIME: `{definition}` `EngineError` variants must match WIT declaration order `(invalid-wire String, invalid-snapshot String, unknown-op String)`"
       ),
     ));
   }
@@ -837,19 +827,19 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
       if !matches!(param_types.as_slice(), [CabiType::String]) {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `(String)` and return `Result Unit EngineError`"),
+          format!("E_WASI_REALTIME: `{def}` must take `(String)` and return `Result Unit EngineError`"),
         ));
       }
       let CabiType::Result(ok_ty, err_ty) = res_ty else {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result Unit EngineError`"),
+          format!("E_WASI_REALTIME: `{def}` must return `Result Unit EngineError`"),
         ));
       };
       if !matches!(ok_ty.as_ref(), CabiType::Unit) {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` ok result must be `Unit`"),
+          format!("E_WASI_REALTIME: `{def}` ok result must be `Unit`"),
         ));
       }
       validate_perceus_realtime_engine_error(def, err_ty.as_ref())
@@ -858,13 +848,13 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
       if !matches!(param_types.as_slice(), [CabiType::Numeric(UInt32), CabiType::Numeric(UInt64)]) {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `(UInt32, UInt64)` and return `Result StepResult EngineError`"),
+          format!("E_WASI_REALTIME: `{def}` must take `(UInt32, UInt64)` and return `Result StepResult EngineError`"),
         ));
       }
       let CabiType::Result(ok_ty, err_ty) = res_ty else {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result StepResult EngineError`"),
+          format!("E_WASI_REALTIME: `{def}` must return `Result StepResult EngineError`"),
         ));
       };
       validate_perceus_realtime_step_result(def, ok_ty.as_ref())?;
@@ -882,15 +872,13 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
       ) {
         return Err(PerceusCodegenError::new(
           def,
-          format!(
-            "E_WASI_REALTIME_SIGNATURE: `{def}` must take `(UInt32, String, String, UInt64)` and return `Result StepResult EngineError`"
-          ),
+          format!("E_WASI_REALTIME: `{def}` must take `(UInt32, String, String, UInt64)` and return `Result StepResult EngineError`"),
         ));
       }
       let CabiType::Result(ok_ty, err_ty) = res_ty else {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result StepResult EngineError`"),
+          format!("E_WASI_REALTIME: `{def}` must return `Result StepResult EngineError`"),
         ));
       };
       validate_perceus_realtime_step_result(def, ok_ty.as_ref())?;
@@ -900,7 +888,7 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
       if !param_types.is_empty() || !matches!(res_ty, CabiType::String) {
         return Err(PerceusCodegenError::new(
           def,
-          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `()` and return `String`"),
+          format!("E_WASI_REALTIME: `{def}` must take `()` and return `String`"),
         ));
       }
       Ok(())
@@ -908,7 +896,7 @@ fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> R
     other => Err(PerceusCodegenError::new(
       def,
       format!(
-        "E_WASI_REALTIME_EXPORT: `{def}` declares unsupported export `{other}`; `--world realtime` (`{MODULE}`) only exports {}",
+        "E_WASI_REALTIME: `{def}` declares unsupported export `{other}`; `--world realtime` (`{MODULE}`) only exports {}",
         REQUIRED_EXPORTS.join(", ")
       ),
     )),
@@ -976,7 +964,7 @@ pub(super) fn validate_perceus_realtime_component(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_REALTIME_IMPORT: `{owner}` declares custom WASM import, which is disallowed in `--world realtime` without `--emit-core`"
+        "E_WASI_REALTIME: `{owner}` declares custom WASM import, which is disallowed in `--world realtime` without `--emit-core`"
       ),
     ));
   }
@@ -988,7 +976,7 @@ pub(super) fn validate_perceus_realtime_component(
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{}` collides between `{prev_owner}` and `{}`",
+          "E_WASI_REALTIME: `--world realtime` (`{MODULE}`) export symbol `{}` collides between `{prev_owner}` and `{}`",
           adapter.emitted_symbol, adapter.owner
         ),
       ));
@@ -999,7 +987,7 @@ pub(super) fn validate_perceus_realtime_component(
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
+          "E_WASI_REALTIME: `--world realtime` (`{MODULE}`) export symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
           adapter.owner
         ),
       ));
@@ -1008,7 +996,7 @@ pub(super) fn validate_perceus_realtime_component(
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASI_REALTIME_EXPORT: `{}` declares unexpected export `{}`; `--world realtime` (`{MODULE}`) exports {}",
+          "E_WASI_REALTIME: `{}` declares unexpected export `{}`; `--world realtime` (`{MODULE}`) exports {}",
           adapter.owner,
           adapter.raw_symbol,
           REQUIRED_EXPORTS.join(", ")
@@ -1020,7 +1008,7 @@ pub(super) fn validate_perceus_realtime_component(
         return Err(PerceusCodegenError::new(
           &adapter.owner,
           format!(
-            "E_WASI_REALTIME_EXPORT: `{}` declares WIT interface `{interface}`, but `--world realtime` (`{MODULE}`) exports top-level world functions only",
+            "E_WASI_REALTIME: `{}` declares WIT interface `{interface}`, but `--world realtime` (`{MODULE}`) exports top-level world functions only",
             adapter.owner
           ),
         ));
@@ -1030,7 +1018,7 @@ pub(super) fn validate_perceus_realtime_component(
         return Err(PerceusCodegenError::new(
           &adapter.owner,
           format!(
-            "E_WASI_REALTIME_EXPORT: duplicate `--world realtime` (`{MODULE}`) export `{}` declared by both `{prev_owner}` and `{}`",
+            "E_WASI_REALTIME: duplicate `--world realtime` (`{MODULE}`) export `{}` declared by both `{prev_owner}` and `{}`",
             adapter.raw_symbol, adapter.owner
           ),
         ));
@@ -1047,7 +1035,7 @@ pub(super) fn validate_perceus_realtime_component(
     return Err(PerceusCodegenError::new(
       "wasi_realtime",
       format!(
-        "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) requires `defwasm-export` definitions for {}; missing: {}",
+        "E_WASI_REALTIME: `--world realtime` (`{MODULE}`) requires `defwasm-export` definitions for {}; missing: {}",
         REQUIRED_EXPORTS.join(", "),
         missing.join(", ")
       ),
@@ -1072,7 +1060,7 @@ pub(super) fn validate_http_entry_signature(owner: &str, pf: &PerceusFn) -> Resu
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_HTTP_ENTRY: `{owner}` parameter schema must be `HttpRequest` or `(HttpRequest, ReadableByteStream)` returning `Result HttpResponse String`"
+        "E_WASI_HTTP: `{owner}` parameter schema must be `HttpRequest` or `(HttpRequest, ReadableByteStream)` returning `Result HttpResponse String`"
       ),
     ));
   };
@@ -1088,7 +1076,7 @@ pub(super) fn validate_http_entry_signature(owner: &str, pf: &PerceusFn) -> Resu
   if !is_res {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_ENTRY: `{owner}` return schema must be `Result HttpResponse String`"),
+      format!("E_WASI_HTTP: `{owner}` return schema must be `Result HttpResponse String`"),
     ));
   }
   Ok(is_streaming)

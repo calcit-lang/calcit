@@ -3933,8 +3933,8 @@ try {
           : name === "unknown-pre-dispatch-constructor-variant" ? /enum `Option` does not have variant `:unknown`/
           : ["recursive-pre-dispatch-slot", "indirect-recursive-pre-dispatch-slots"].includes(name) ? /E_RECUR_ARG_TYPE_MISMATCH/
           : ["wrong-pre-dispatch-method", "wrong-static-literal-method", "wrong-static-expression-method"].includes(name) ? /unknown method `.unknown-method`/
-          : name.startsWith("wrong-macro-result-") ? /E_MACRO_EXPANSION_EXPR_TYPE/
-          : name.startsWith("wrong-macro-") ? /E_MACRO_INPUT_EXPR_TYPE/
+          : name.startsWith("wrong-macro-result-") ? /E_MACRO_EXPANSION_CONTRACT/
+          : name.startsWith("wrong-macro-") ? /E_MACRO_INPUT_CONTRACT/
           : name.startsWith("contradictory-") ? /E_ASSERT_TYPE_MISMATCH/
           : name.startsWith("unproven-") ? /E_ASSERT_TYPE_UNPROVEN/
           : name === "wrong-variant-payload" ? /Enum `RecursiveNode::element` payload 1 expects type/

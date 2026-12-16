@@ -790,7 +790,7 @@ pub(in super::super) fn synthesize_nominal_impl_callable(
       format!(
         "generated impl callable `{target_ns}/{synthetic_name}` conflicts with a source definition; use that named callable directly in the impl or rename the conflicting internal definition"
       ),
-      "E_IMPL_CALLABLE_SYMBOL_COLLISION",
+      "E_IMPL_CALLABLE_COLLISION",
       call_stack,
       None,
     ));
@@ -819,7 +819,7 @@ pub(in super::super) fn synthesize_nominal_impl_callable(
       format!(
         "generated impl callable `{target_ns}/{synthetic_name}` collides with a different generated definition; rename one nominal type or provide an explicit named callable"
       ),
-      "E_IMPL_CALLABLE_GENERATED_COLLISION",
+      "E_IMPL_CALLABLE_COLLISION",
       call_stack,
       None,
     ));

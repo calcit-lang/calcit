@@ -371,7 +371,7 @@ fn lookup_wasm_resource_binding(
     return Ok(None);
   };
   calcit_core::snapshot::parse_wasm_resource_binding(&ffi, base_key)
-    .map_err(|e| PerceusCodegenError::new(owner, format!("E_WASM_RESOURCE_METADATA: {e}")))
+    .map_err(|e| PerceusCodegenError::new(owner, format!("E_WASM_RESOURCE: {e}")))
 }
 
 pub(super) fn resolve_cabi_type_with_ownership(
@@ -493,7 +493,7 @@ fn resolve_cabi_struct_from_def(
     if !layout.fields.is_empty() || !args.is_empty() {
       return Err(PerceusCodegenError::new(
         owner,
-        format!("E_WASM_RESOURCE_FIELDS: WIT resource struct `{base_key}` must declare zero fields and zero generic parameters"),
+        format!("E_WASM_RESOURCE: WIT resource struct `{base_key}` must declare zero fields and zero generic parameters"),
       ));
     }
     return Ok((

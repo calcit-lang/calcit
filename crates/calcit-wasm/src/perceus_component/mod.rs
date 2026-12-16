@@ -507,7 +507,7 @@ impl ComponentModulePlan {
       let (_, _, entry_pf) = fn_entries
         .iter()
         .find(|(n, d, _)| n == entry_ns && d == entry_def)
-        .ok_or_else(|| PerceusCodegenError::new(&entry_owner, "E_WASI_HTTP_ENTRY: HTTP handler entry function was not compiled"))?;
+        .ok_or_else(|| PerceusCodegenError::new(&entry_owner, "E_WASI_HTTP: HTTP handler entry function was not compiled"))?;
       let _ = validate_http_entry_signature(&entry_owner, entry_pf)?;
       let info = &user_fn_map[&(entry_ns.clone(), entry_def.clone())];
       let handle_idx = reg_fn(vec![ValType::I32, ValType::I32], vec![]);

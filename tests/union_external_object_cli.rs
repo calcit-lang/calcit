@@ -1616,11 +1616,11 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote Trait
 "#,
       "try-js-cast raw PlainTrait",
-      "E_JS_CAST_TARGET",
+      "E_JS_CAST_INVALID",
     ),
-    ("primitive-target", "", "try-js-cast raw Number", "E_JS_CAST_TARGET"),
-    ("unknown-target", "", "try-js-cast raw UnknownHost", "E_JS_CAST_TARGET"),
-    ("wrong-arity", "", "try-js-cast raw", "E_JS_CAST_ARITY"),
+    ("primitive-target", "", "try-js-cast raw Number", "E_JS_CAST_INVALID"),
+    ("unknown-target", "", "try-js-cast raw UnknownHost", "E_JS_CAST_INVALID"),
+    ("wrong-arity", "", "try-js-cast raw", "E_JS_CAST_INVALID"),
     (
       "browser-target-on-node-entry",
       r#"

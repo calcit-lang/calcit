@@ -999,7 +999,7 @@ fn malformed_struct_match_reports_the_pattern_without_log_capability_noise() {
       diagnostic.contains("app.main/main!"),
       "the caller must remain in the source trace: {diagnostic}"
     );
-    assert!(!diagnostic.contains("E_MACRO_CAPABILITY_MISSING"), "{diagnostic}");
+    assert!(!diagnostic.contains("E_MACRO_CAPABILITY"), "{diagnostic}");
     assert!(!diagnostic.contains("capability :log"), "{diagnostic}");
   }
 }
@@ -6874,7 +6874,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !bad_cast_all.status.success(),
     "wrong try-js-cast arity inside isolated :js-ffi helper must fail --all-defs"
   );
-  assert!(String::from_utf8_lossy(&bad_cast_all.stdout).contains("E_JS_CAST_ARITY"));
+  assert!(String::from_utf8_lossy(&bad_cast_all.stdout).contains("E_JS_CAST_INVALID"));
   let bad_cast_ns = run_calcit(
     &bad_cast_arity_snapshot,
     &["--check-only", "--ns", "repro.core", "--format", "json"],
@@ -6883,7 +6883,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !bad_cast_ns.status.success(),
     "wrong try-js-cast arity inside isolated :js-ffi helper must fail --ns"
   );
-  assert!(String::from_utf8_lossy(&bad_cast_ns.stdout).contains("E_JS_CAST_ARITY"));
+  assert!(String::from_utf8_lossy(&bad_cast_ns.stdout).contains("E_JS_CAST_INVALID"));
 
   // 4. Negative guard (a): calling `to-js` from `:native` `main!` fails `--check-only`, `--all-defs`, and `--ns`.
   let reachable_violation = directory.0.join("reachable-from-native.cirru");

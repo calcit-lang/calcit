@@ -191,8 +191,8 @@ fn include_rejects_dynamic_path_missing_file_and_traversal_in_cli() {
     String::from_utf8_lossy(&dyn_out.stderr)
   );
   assert!(
-    dyn_err.contains("E_INCLUDE_PATH_INVALID"),
-    "expected E_INCLUDE_PATH_INVALID, got:\n{dyn_err}"
+    dyn_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE, got:\n{dyn_err}"
   );
 
   // 2. Missing file rejected
@@ -206,8 +206,8 @@ fn include_rejects_dynamic_path_missing_file_and_traversal_in_cli() {
     String::from_utf8_lossy(&missing_out.stderr)
   );
   assert!(
-    missing_err.contains("E_INCLUDE_FILE_READ"),
-    "expected E_INCLUDE_FILE_READ, got:\n{missing_err}"
+    missing_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE, got:\n{missing_err}"
   );
 
   // 3. Traversal outside project root rejected
@@ -221,8 +221,8 @@ fn include_rejects_dynamic_path_missing_file_and_traversal_in_cli() {
     String::from_utf8_lossy(&trav_out.stderr)
   );
   assert!(
-    trav_err.contains("E_INCLUDE_PATH_INVALID"),
-    "expected E_INCLUDE_PATH_INVALID, got:\n{trav_err}"
+    trav_err.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE, got:\n{trav_err}"
   );
 }
 
@@ -249,7 +249,7 @@ fn incremental_check_only_invalidates_when_included_file_is_removed() {
     String::from_utf8_lossy(&first.stderr),
   );
 
-  // Delete the included asset; the second incremental check MUST fail with E_INCLUDE_FILE_READ, not hit a warm cache.
+  // Delete the included asset; the second incremental check MUST fail with E_INCLUDE_RESOURCE, not hit a warm cache.
   fs::remove_file(project_dir.join("assets/greeting.txt")).expect("remove included asset");
   let second = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .current_dir(root.path())
@@ -269,7 +269,7 @@ fn incremental_check_only_invalidates_when_included_file_is_removed() {
     String::from_utf8_lossy(&second.stderr)
   );
   assert!(
-    combined.contains("E_INCLUDE_FILE_READ"),
-    "expected E_INCLUDE_FILE_READ after deleting included asset, got:\n{combined}"
+    combined.contains("E_INCLUDE_RESOURCE"),
+    "expected E_INCLUDE_RESOURCE after deleting included asset, got:\n{combined}"
   );
 }

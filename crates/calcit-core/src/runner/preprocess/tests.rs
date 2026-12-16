@@ -556,7 +556,7 @@ fn phase_aware_macro_inputs_distinguish_symbols_lists_quotes_and_expr_generics()
     None,
   )
   .expect_err("a list is not symbol syntax");
-  assert_eq!(err.code.as_deref(), Some("E_MACRO_INPUT_SYNTAX"));
+  assert_eq!(err.code.as_deref(), Some("E_MACRO_INPUT_CONTRACT"));
   assert!(err.msg.contains("input-syntax violation"));
 
   validate_macro_expansion_result(
@@ -579,7 +579,7 @@ fn phase_aware_macro_inputs_distinguish_symbols_lists_quotes_and_expr_generics()
     None,
   )
   .expect_err("wrong expansion result type");
-  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
+  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_CONTRACT"));
   assert!(err.msg.contains("expansion-result violation"));
 }
 
@@ -645,7 +645,7 @@ fn phase_aware_macro_definition_and_declarations_outputs_are_distinct() {
     None,
   )
   .expect_err("expression is not declarations");
-  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_DECLARATIONS"));
+  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_CONTRACT"));
 }
 
 fn lock_preprocess_test_state() -> crate::program::ProgramTestStateGuard {
@@ -6724,7 +6724,7 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
     &CallStackList::default(),
   )
   .expect_err("different generated bodies must not silently overwrite the same callable symbol");
-  assert_eq!(collision.code(), Some("E_IMPL_CALLABLE_GENERATED_COLLISION"));
+  assert_eq!(collision.code(), Some("E_IMPL_CALLABLE_COLLISION"));
   program::remove_internal_source_namespace(&impl_ns);
 
   program::install_internal_source_namespace(
@@ -6747,7 +6747,7 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
     &CallStackList::default(),
   )
   .expect_err("a generated callable must not overwrite a source definition");
-  assert_eq!(collision.code(), Some("E_IMPL_CALLABLE_SYMBOL_COLLISION"));
+  assert_eq!(collision.code(), Some("E_IMPL_CALLABLE_COLLISION"));
   program::remove_internal_source_namespace(&impl_ns);
 }
 
@@ -11316,7 +11316,7 @@ fn native_core_macro_lowerers_preserve_exact_source_node_locations_on_type_error
       );
     let err = ensure_ns_def_compiled(ns, empty_def, &RefCell::new(vec![]), &CallStackList::default())
       .expect_err("empty-pair let?/let-some? returning Number must fail expansion contract");
-    assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
+    assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_CONTRACT"));
   }
 }
 
@@ -11606,7 +11606,7 @@ fn tail_polymorphic_macro_signature_binds_tail_type_and_ignores_side_effect_pref
     None,
   )
   .expect_err("mismatched tail expansion result must fail");
-  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
+  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_CONTRACT"));
   assert!(err.msg.contains("expected Expr<:number>"), "unexpected message: {}", err.msg);
 
   // A container-producing variadic macro `(& (Expr T)) -> (Expr (List T))` is NOT
@@ -11630,7 +11630,7 @@ fn tail_polymorphic_macro_signature_binds_tail_type_and_ignores_side_effect_pref
     None,
   )
   .expect_err("heterogeneous rest args must fail for Expr<List<T>> macro");
-  assert_eq!(list_err.code.as_deref(), Some(concat!("E_MACRO_", "INPUT_EXPR_TYPE")));
+  assert_eq!(list_err.code.as_deref(), Some("E_MACRO_INPUT_CONTRACT"));
 }
 
 #[test]
@@ -12295,13 +12295,13 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
   ]);
   let err = preprocess_expr(&dynamic_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
     .expect_err("dynamic path must fail");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 
   // 2. Wrong arity rejected
   let arity_expr = Calcit::from(vec![Calcit::Syntax(CalcitSyntax::IncludeBytes, Arc::from("app.main"))]);
   let err = preprocess_expr(&arity_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
     .expect_err("zero-arg include-bytes must fail");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 
   // 3. Path traversal escaping project root rejected
   let traversal_expr = Calcit::from(vec![
@@ -12310,7 +12310,7 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
   ]);
   let err = preprocess_expr(&traversal_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
     .expect_err("parent traversal must fail");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 
   // 4. Absolute path rejected
   let abs_expr = Calcit::from(vec![
@@ -12319,7 +12319,7 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
   ]);
   let err =
     preprocess_expr(&abs_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack).expect_err("absolute path must fail");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 
   // 5. Symlink escaping project root rejected
   #[cfg(unix)]
@@ -12332,7 +12332,7 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
     ]);
     let err = preprocess_expr(&symlink_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
       .expect_err("escaping symlink must fail");
-    assert_eq!(err.code.as_deref(), Some("E_INCLUDE_PATH_INVALID"));
+    assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
   }
 
   // 6. Missing file rejected
@@ -12342,7 +12342,7 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
   ]);
   let err = preprocess_expr(&missing_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
     .expect_err("missing file must fail");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_FILE_READ"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 
   // 7. Invalid UTF-8 rejected for include-text (but allowed for include-bytes)
   let bad_utf8_expr = Calcit::from(vec![
@@ -12351,5 +12351,5 @@ fn preprocess_include_rejects_dynamic_traversal_missing_and_invalid_utf8() {
   ]);
   let err = preprocess_expr(&bad_utf8_expr, &scope_defs, &mut scope_types, "app.main", &warnings, &call_stack)
     .expect_err("invalid utf-8 must fail include-text");
-  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_FILE_READ"));
+  assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 }

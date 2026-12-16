@@ -789,7 +789,7 @@ fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perceus
   if !is_core_result_proto(result_proto_ty.as_ref()) || !is_core_fspath_proto(path_proto_ty.as_ref()) {
     return Err(PerceusCodegenError::new(
       ctx.owner,
-      "E_WASI_COMMAND_CAPABILITY: `&fs-read-dir` on Perceus WASI requires core `calcit.core/Result` and `calcit.core/FsPath` prototypes",
+      "E_WASI_COMMAND: `&fs-read-dir` on Perceus WASI requires core `calcit.core/Result` and `calcit.core/FsPath` prototypes",
     ));
   }
   // Evaluate Result and FsPath prototype expressions in strict source order before I/O.
@@ -1104,7 +1104,7 @@ pub(super) fn require_wasi_clock_or_random_capability(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        "E_WASI_REALTIME: `{op}` is not supported in `--world realtime` (`{}`)",
         crate::realtime_server::MODULE
       ),
     ));
@@ -1112,7 +1112,7 @@ pub(super) fn require_wasi_clock_or_random_capability(
   if options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP_CAPABILITY: `{op}` in `--world http` requires `--boundary component`"),
+      format!("E_WASI_HTTP: `{op}` in `--world http` requires `--boundary component`"),
     ));
   }
   Ok(())
@@ -1420,7 +1420,7 @@ fn validate_stream_bound_perceus_literal(owner: &str, expr: &PerceusExpr, path: 
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_LITERAL_BOUND: `{path}` must be a positive integer literal no greater than {}",
+        "E_COMPONENT_STREAM_BOUND: `{path}` must be a positive integer literal no greater than {}",
         i32::MAX
       ),
     ));
@@ -1458,20 +1458,20 @@ pub(super) fn extract_perceus_stream_consumer(
   if stream_params.len() != 1 || pf.params.len() != 1 || pf.rest_param.is_some() {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_PARAMETER_COUNT: `{owner}` first slice requires ReadableByteStream to be the only parameter"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` first slice requires ReadableByteStream to be the only parameter"),
     ));
   }
   if !is_async {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_REQUIRES_ASYNC: `{owner}` must use an async function schema"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` must use an async function schema"),
     ));
   }
   let [body_expr] = pf.body.as_slice() else {
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_CONSUMER_SHAPE: `{owner}` must contain exactly one `consume-readable-byte-stream stream max-total-bytes max-chunk-bytes on-chunk` expression"
+        "E_COMPONENT_STREAM_CONTRACT: `{owner}` must contain exactly one `consume-readable-byte-stream stream max-total-bytes max-chunk-bytes on-chunk` expression"
       ),
     ));
   };
@@ -1484,13 +1484,13 @@ pub(super) fn extract_perceus_stream_consumer(
   else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_CONSUMER_SHAPE: `{owner}` must delegate its stream parameter to `consume-readable-byte-stream`"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` must delegate its stream parameter to `consume-readable-byte-stream`"),
     ));
   };
   if callee_ns.as_ref() != "calcit.core" || callee_def.as_ref() != "consume-readable-byte-stream" || args.len() != 4 {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_CONSUMER_SHAPE: `{owner}` must call `consume-readable-byte-stream` with four arguments"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` must call `consume-readable-byte-stream` with four arguments"),
     ));
   }
   let stream_arg = unwrap_perceus_rc_wrappers(&args[0]);
@@ -1499,7 +1499,7 @@ pub(super) fn extract_perceus_stream_consumer(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_PARAMETER: `{owner}` must pass its ReadableByteStream parameter directly without storing, copying, or wrapping it"
+        "E_COMPONENT_STREAM_CONTRACT: `{owner}` must pass its ReadableByteStream parameter directly without storing, copying, or wrapping it"
       ),
     ));
   }
@@ -1523,7 +1523,7 @@ pub(super) fn extract_perceus_stream_consumer(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_BOUND_ORDER: `{owner}` max-chunk-bytes ({max_chunk_bytes}) cannot exceed max-total-bytes ({max_total_bytes})"
+        "E_COMPONENT_STREAM_BOUND: `{owner}` max-chunk-bytes ({max_chunk_bytes}) cannot exceed max-total-bytes ({max_total_bytes})"
       ),
     ));
   }
@@ -1549,7 +1549,7 @@ pub(super) fn extract_perceus_stream_consumer(
         _ => {
           return Err(PerceusCodegenError::new(
             owner,
-            format!("E_COMPONENT_STREAM_HANDLER: `{owner}` requires a top-level `(Buffer) -> Bool` handler"),
+            format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` requires a top-level `(Buffer) -> Bool` handler"),
           ));
         }
       }
@@ -1558,7 +1558,7 @@ pub(super) fn extract_perceus_stream_consumer(
       return Err(PerceusCodegenError::new(
         owner,
         format!(
-          "E_COMPONENT_STREAM_HANDLER: `{owner}` requires a top-level `(Buffer) -> Bool` handler; inline or dynamic callbacks are not supported"
+          "E_COMPONENT_STREAM_CONTRACT: `{owner}` requires a top-level `(Buffer) -> Bool` handler; inline or dynamic callbacks are not supported"
         ),
       ));
     }
@@ -1570,13 +1570,13 @@ pub(super) fn extract_perceus_stream_consumer(
     .ok_or_else(|| {
       PerceusCodegenError::new(
         owner,
-        format!("E_COMPONENT_STREAM_HANDLER: `{owner}` cannot resolve handler `{handler_ns}/{handler_def}`"),
+        format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` cannot resolve handler `{handler_ns}/{handler_def}`"),
       )
     })?;
   let PerceusDefKind::Function(h_pf) = &h_def.kind else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_HANDLER: `{handler_ns}/{handler_def}` must declare a `(Buffer) -> Bool` function schema"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{handler_ns}/{handler_def}` must declare a `(Buffer) -> Bool` function schema"),
     ));
   };
   let h_is_async = h_def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
@@ -1596,26 +1596,26 @@ pub(super) fn extract_perceus_stream_consumer(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_HANDLER: `{handler_ns}/{handler_def}` must be a synchronous, monomorphic `(Buffer) -> Bool` function"
+        "E_COMPONENT_STREAM_CONTRACT: `{handler_ns}/{handler_def}` must be a synchronous, monomorphic `(Buffer) -> Bool` function"
       ),
     ));
   }
   let CabiType::Result(ok_ty, err_ty) = result_cabi else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_RESULT: `{owner}` must return `Result<Unit, E>`"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` must return `Result<Unit, E>`"),
     ));
   };
   if !matches!(ok_ty.as_ref(), CabiType::Unit) {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_RESULT: `{owner}` ok result must be `Unit`"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` ok result must be `Unit`"),
     ));
   }
   let CabiType::Enum { wit_variants, .. } = err_ty.as_ref() else {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_COMPONENT_STREAM_RESULT: `{owner}` error type must be an enum defining `:total-limit`"),
+      format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` error type must be an enum defining `:total-limit`"),
     ));
   };
   let total_limit_variant = wit_variants
@@ -1625,7 +1625,7 @@ pub(super) fn extract_perceus_stream_consumer(
     .ok_or_else(|| {
       PerceusCodegenError::new(
         owner,
-        format!("E_COMPONENT_STREAM_RESULT: `{owner}` error enum must define a payload-free `:total-limit` variant"),
+        format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` error enum must define a payload-free `:total-limit` variant"),
       )
     })?;
   Ok(Some(CabiStreamConsumer {
@@ -1656,14 +1656,14 @@ pub(super) fn validate_consume_stream_call_static(
     if !plan.is_http_streaming {
       return Err(PerceusCodegenError::new(
         owner,
-        "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` in `--world http` requires a streaming handler schema `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`",
+        "E_WASI_HTTP: `consume-readable-byte-stream` in `--world http` requires a streaming handler schema `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`",
       ));
     }
     if args.len() != 4 {
       return Err(PerceusCodegenError::new(
         owner,
         format!(
-          "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` expects 4 arguments (stream, max-total-bytes, max-chunk-bytes, on-chunk), got {}",
+          "E_WASI_HTTP: `consume-readable-byte-stream` expects 4 arguments (stream, max-total-bytes, max-chunk-bytes, on-chunk), got {}",
           args.len()
         ),
       ));
@@ -1676,7 +1676,7 @@ pub(super) fn validate_consume_stream_call_static(
       return Err(PerceusCodegenError::new(
         owner,
         format!(
-          "E_COMPONENT_STREAM_BOUND_ORDER: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
+          "E_COMPONENT_STREAM_BOUND: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
         ),
       ));
     }
@@ -1686,7 +1686,7 @@ pub(super) fn validate_consume_stream_call_static(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASI_REALTIME_CAPABILITY: `consume-readable-byte-stream` is not supported in `--world realtime` (`{}`)",
+        "E_WASI_REALTIME: `consume-readable-byte-stream` is not supported in `--world realtime` (`{}`)",
         crate::realtime_server::MODULE
       ),
     ));
@@ -1706,14 +1706,14 @@ fn emit_wasi_http_consume_stream_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perc
   let Some(sg) = ctx.component.http_stream_globals else {
     return Err(PerceusCodegenError::new(
       ctx.owner,
-      "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` in `--world http` requires a streaming handler schema `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`",
+      "E_WASI_HTTP: `consume-readable-byte-stream` in `--world http` requires a streaming handler schema `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`",
     ));
   };
   if args.len() != 4 {
     return Err(PerceusCodegenError::new(
       ctx.owner,
       format!(
-        "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` expects 4 arguments (stream, max-total-bytes, max-chunk-bytes, on-chunk), got {}",
+        "E_WASI_HTTP: `consume-readable-byte-stream` expects 4 arguments (stream, max-total-bytes, max-chunk-bytes, on-chunk), got {}",
         args.len()
       ),
     ));
@@ -1726,7 +1726,7 @@ fn emit_wasi_http_consume_stream_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perc
     return Err(PerceusCodegenError::new(
       ctx.owner,
       format!(
-        "E_COMPONENT_STREAM_BOUND_ORDER: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
+        "E_COMPONENT_STREAM_BOUND: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
       ),
     ));
   }

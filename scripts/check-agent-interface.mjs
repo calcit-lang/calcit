@@ -694,7 +694,7 @@ const scenarios = [
     args: ["calcit/test.cirru", "config", "show", "--entry", "missing", "--format", "json"],
     expectedStatus: 1,
     check(result) {
-      if (result.command !== "config.show" || result.data !== null || result.diagnostics[0]?.code !== "E_CONFIG_ENTRY_NOT_FOUND") {
+      if (result.command !== "config.show" || result.data !== null || result.diagnostics[0]?.code !== "E_CONFIG_INVALID") {
         throw new Error("missing config entry lost its structured diagnostic");
       }
     },
@@ -704,7 +704,7 @@ const scenarios = [
     args: ["package.json", "config", "show", "--format", "json"],
     expectedStatus: 1,
     check(result) {
-      if (result.command !== "config.show" || result.data !== null || result.diagnostics[0]?.code !== "E_CONFIG_SNAPSHOT_INVALID") {
+      if (result.command !== "config.show" || result.data !== null || result.diagnostics[0]?.code !== "E_CONFIG_INVALID") {
         throw new Error("malformed config lost its structured diagnostic");
       }
     },
@@ -1085,7 +1085,7 @@ const scenarios = [
       if (result.data.summary.complete !== false || result.data.summary.definitions_checked !== 0) {
         throw new Error("preflight failure reported partial public coverage");
       }
-      if (result.diagnostics[0]?.code !== "E_PUBLIC_CHECK_NAMESPACE_NOT_FOUND") {
+      if (result.diagnostics[0]?.code !== "E_PUBLIC_CHECK_INVALID") {
         throw new Error("preflight failure lost its structured diagnostic");
       }
     },
@@ -1387,7 +1387,7 @@ for (const { name, base, expectedStatus = 0, check } of [
     name: "missing entry EDN failure",
     base: ["calcit/test.cirru", "config", "modules", "--entry", "not-there"],
     expectedStatus: 1,
-    check: (result) => assert.equal(result.diagnostics[0].code, "E_CONFIG_ENTRY_NOT_FOUND"),
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_CONFIG_INVALID"),
   },
 ]) {
   const json = spawnSync(binary, [...base, "--format", "json"], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });

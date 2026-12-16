@@ -1386,7 +1386,7 @@ defn main! ()
     )
     .expect_err("WASI must catch disallowed capability inside reachable Dyn Trait impl");
     assert!(
-      wasi_err.contains("E_WASI_COMMAND_CAPABILITY") || wasi_err.contains("E_WASM_TARGET") || wasi_err.contains("read-stdin-text"),
+      wasi_err.contains("E_WASI_COMMAND") || wasi_err.contains("E_WASM_TARGET") || wasi_err.contains("read-stdin-text"),
       "expected WASI native rejection for read-stdin-text, got: {wasi_err}"
     );
 

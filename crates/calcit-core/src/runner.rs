@@ -1302,7 +1302,7 @@ mod tests {
       ])];
       let pure = strict_test_macro("read-env", body.clone(), HashSet::new());
       let error = call_zero_arg_macro(&pure).expect_err("undeclared compile-time env read must fail");
-      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY_MISSING"));
+      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
 
       let declared = strict_test_macro("read-env", body, HashSet::from([MacroCapability::EnvRead]));
       assert_option_none(&call_zero_arg_macro(&declared).expect("declared env read"));

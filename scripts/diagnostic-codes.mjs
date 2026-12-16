@@ -317,7 +317,7 @@ const prefixCategoryRules = [
   [/^[EW]_NIL_/, "boundary"],
 
   // effect
-  [/^E_MACRO_CAPABILITY_/, "effect"],
+  [/^E_MACRO_CAPABILITY(?:_|$)/, "effect"],
   [/^E_INCLUDE_/, "effect"],
 
   // syntax

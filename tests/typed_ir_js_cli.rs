@@ -3536,7 +3536,7 @@ fn typed_ir_js_cli_js_cast_throws_on_non_function_and_uncast_call_is_rejected() 
   let bad = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-abi"));
   let bad_text = format!("{}{}", String::from_utf8_lossy(&bad.stdout), String::from_utf8_lossy(&bad.stderr));
   assert!(!bad.status.success(), "non-ABI Fn target must be rejected: {bad_text}");
-  assert!(bad_text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {bad_text}");
+  assert!(bad_text.contains("E_JS_CAST_INVALID"), "expected E_JS_CAST_INVALID: {bad_text}");
 
   // An uncast call on the imported default must be rejected with an actionable hint.
   let uncast = "            let\n                r $ raw-fn! |abc 4\n              , 0";
@@ -3593,7 +3593,7 @@ fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() 
     "validator must terminate instead of aborting: {text}"
   );
   assert!(!output.status.success(), "self-referencing alias must be rejected: {text}");
-  assert!(text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {text}");
+  assert!(text.contains("E_JS_CAST_INVALID"), "expected E_JS_CAST_INVALID: {text}");
   assert!(
     text.contains("nests deeper"),
     "expected the depth-limit diagnostic, not a plain TypeRef rejection: {text}"

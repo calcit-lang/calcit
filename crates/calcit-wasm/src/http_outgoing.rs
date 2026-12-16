@@ -57,8 +57,8 @@ pub(crate) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String
 }
 
 pub(crate) fn package(core: Vec<u8>) -> Result<Vec<u8>, String> {
-  let err = |e| format!("E_WASI_HTTP_UPSTREAM: {e:#}");
-  let service = encode_service_component(core, "E_WASI_HTTP_UPSTREAM")?;
+  let err = |e| format!("E_WASI_HTTP: {e:#}");
+  let service = encode_service_component(core, "E_WASI_HTTP")?;
   let mut validator = wasmparser::Validator::new();
   let service = Component::from_bytes(&mut validator, "service", service).map_err(err)?;
   let transport = Component::from_bytes(&mut validator, "transport", include_bytes!("http-outgoing.wasm").as_slice()).map_err(err)?;
