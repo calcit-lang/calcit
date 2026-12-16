@@ -4943,7 +4943,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     ),
     ("first & $ [] 42 99", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
     ("get & $ [] 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
-    ("let ((pred first)) (do (pred 42 99) &unit)", "E_FN_ARITY", vec![]),
+    ("let ((pred first)) (do (pred 42 99) &unit)", "E_ARITY", vec![]),
   ] {
     let form = format!("quote $ defn probe () $ {expr}");
     assert_success(
@@ -5211,27 +5211,27 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     ("let ((d (assert-type 42 Dynamic))) (dissoc d :x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
-    ("dissoc ({} (:a 1))", "E_FN_ARITY"),
-    ("dissoc ([] 5 9)", "E_FN_ARITY"),
-    ("dissoc ([] 5 9) 0 1", "E_FN_ARITY"),
-    ("dissoc ([] 5 9) & ([])", "E_FN_ARITY"),
-    ("dissoc ([] 5 9) & ([] 0 1)", "E_FN_ARITY"),
-    ("dissoc ({} (:a 1)) & ([])", "E_FN_ARITY"),
+    ("dissoc ({} (:a 1))", "E_ARITY"),
+    ("dissoc ([] 5 9)", "E_ARITY"),
+    ("dissoc ([] 5 9) 0 1", "E_ARITY"),
+    ("dissoc ([] 5 9) & ([])", "E_ARITY"),
+    ("dissoc ([] 5 9) & ([] 0 1)", "E_ARITY"),
+    ("dissoc ({} (:a 1)) & ([])", "E_ARITY"),
     ("assoc & ([] 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
     ("update & ([] 42 :x (fn (x) x))", "E_ERASED_GENERIC_RELATION"),
     ("dissoc & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((f assoc)) (f 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((f update)) (f 42 :x (fn (x) x))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("let ((f dissoc)) (f 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("let ((f dissoc)) (f ([] 5 9) 0 1)", "E_FN_ARITY"),
-    ("let ((f dissoc)) (f ({} (:a 1)))", "E_FN_ARITY"),
+    ("let ((f dissoc)) (f ([] 5 9) 0 1)", "E_ARITY"),
+    ("let ((f dissoc)) (f ({} (:a 1)))", "E_ARITY"),
     (".assoc 42 :x 1", "E_UNKNOWN_METHOD"),
     ("42 .assoc :x 1", "E_UNKNOWN_METHOD"),
     (".update 42 :x (fn (x) x)", "E_UNKNOWN_METHOD"),
     (".dissoc 42 :x", "E_UNKNOWN_METHOD"),
-    (".dissoc ([] 5 9)", "E_PROC_ARITY"),
-    (".dissoc ([] 5 9) 0 1", "E_PROC_ARITY"),
-    (".dissoc ({} (:a 1))", "E_PROC_ARITY"),
+    (".dissoc ([] 5 9)", "E_ARITY"),
+    (".dissoc ([] 5 9) 0 1", "E_ARITY"),
+    (".dissoc ({} (:a 1))", "E_ARITY"),
     ("assoc |abc 0 |z", "E_FN_ARG_TYPE_MISMATCH"),
     ("update |abc 0 (fn (x) x)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("dissoc |abc 0", "E_FN_ARG_TYPE_MISMATCH"),
@@ -6174,13 +6174,13 @@ fn calcit_js_namespace_and_fix_rule_isolate_js_syntax_procs() {
   let qj: serde_json::Value = serde_json::from_slice(&q.stdout).expect("parse query json");
   assert_eq!(qj["data"]["layer"], "js-ffi-boundary", "{qj}");
 
-  // 2. Native mode rejects `calcit.js/*` explicitly with E_JS_FFI_NATIVE_UNSUPPORTED.
+  // 2. Native mode rejects `calcit.js/*` explicitly with E_JS_FFI_TARGET_MISMATCH.
   let native_fail = run_calcit(&snapshot, &["--entry", "native", "--check-only"]);
   assert!(!native_fail.status.success(), "native mode must reject calcit.js/*");
   let native_err = String::from_utf8_lossy(&native_fail.stderr);
   assert!(
-    native_err.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
-    "expected E_JS_FFI_NATIVE_UNSUPPORTED in:\n{native_err}"
+    native_err.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH in:\n{native_err}"
   );
 
   // 3. `calcit fix --rule js-ffi-namespace-v1` rewrites bare JS procs while preserving locals & quotes.
@@ -6619,7 +6619,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   let initial_repro = r#"{}
-  :about "|repro for E_JS_FFI_NATIVE_UNSUPPORTED with --check-only --all-defs and --ns"
+  :about "|repro for E_JS_FFI_TARGET_MISMATCH with --check-only --all-defs and --ns"
   :package |repro
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)
@@ -6795,10 +6795,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let bad_nullish_all_json: serde_json::Value = serde_json::from_slice(&bad_nullish_all.stdout).expect("parse nullish all-defs json");
   let bad_nullish_all_str = String::from_utf8_lossy(&bad_nullish_all.stdout);
-  assert!(
-    !bad_nullish_all_str.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
-    "{bad_nullish_all_str}"
-  );
+  assert!(!bad_nullish_all_str.contains("E_JS_FFI_TARGET_MISMATCH"), "{bad_nullish_all_str}");
   let to_js_all_row = bad_nullish_all_json["data"]["definitions"]
     .as_array()
     .unwrap()
@@ -6822,7 +6819,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let bad_nullish_ns_json: serde_json::Value = serde_json::from_slice(&bad_nullish_ns.stdout).expect("parse nullish ns json");
   let bad_nullish_ns_str = String::from_utf8_lossy(&bad_nullish_ns.stdout);
-  assert!(!bad_nullish_ns_str.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{bad_nullish_ns_str}");
+  assert!(!bad_nullish_ns_str.contains("E_JS_FFI_TARGET_MISMATCH"), "{bad_nullish_ns_str}");
   assert!(
     bad_nullish_ns_json["diagnostics"].as_array().unwrap().iter().any(|diag| {
       (diag["definition"] == "repro.core/to-js" || diag["location"]["def"] == "to-js")
@@ -6889,7 +6886,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     String::from_utf8_lossy(&reachable_plain.stdout),
     String::from_utf8_lossy(&reachable_plain.stderr)
   );
-  assert!(reachable_plain_out.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{reachable_plain_out}");
+  assert!(reachable_plain_out.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_plain_out}");
 
   let reachable_all_defs = run_calcit(&reachable_violation, &["--check-only", "--all-defs", "--format", "json"]);
   assert!(
@@ -6897,10 +6894,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "native main! calling to-js must fail --check-only --all-defs"
   );
   let reachable_all_stdout = String::from_utf8_lossy(&reachable_all_defs.stdout);
-  assert!(
-    reachable_all_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
-    "{reachable_all_stdout}"
-  );
+  assert!(reachable_all_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_all_stdout}");
 
   let reachable_ns = run_calcit(&reachable_violation, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
@@ -6908,7 +6902,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "to-js reachable from native main! must also fail --check-only --ns repro.core"
   );
   let reachable_ns_stdout = String::from_utf8_lossy(&reachable_ns.stdout);
-  assert!(reachable_ns_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{reachable_ns_stdout}");
+  assert!(reachable_ns_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_ns_stdout}");
 
   // 5. Negative guard (b): unreachable function calling `calcit.js/js-array` WITHOUT `(:features :js-ffi)` fails `--all-defs` and `--ns`.
   let missing_feature = directory.0.join("missing-js-ffi-feature.cirru");
@@ -6949,7 +6943,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "unreachable calcit.js/* without (:features :js-ffi) must fail --all-defs"
   );
   let missing_all_stdout = String::from_utf8_lossy(&missing_all_defs.stdout);
-  assert!(missing_all_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{missing_all_stdout}");
+  assert!(missing_all_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{missing_all_stdout}");
 
   let missing_ns = run_calcit(&missing_feature, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
@@ -6957,7 +6951,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "unreachable calcit.js/* without (:features :js-ffi) must fail --ns"
   );
   let missing_ns_stdout = String::from_utf8_lossy(&missing_ns.stdout);
-  assert!(missing_ns_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{missing_ns_stdout}");
+  assert!(missing_ns_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{missing_ns_stdout}");
 
   // 6. Negative guard (c): `--static-core` STILL rejects `to-js` in both `--all-defs` and `--ns`!
   let static_core_all_defs = run_calcit(&snapshot, &["--static-core", "--check-only", "--all-defs", "--format", "json"]);
@@ -7193,7 +7187,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !init_override_ns.status.success(),
     "--init-fn override reaching to-js must fail --ns"
   );
-  assert!(String::from_utf8_lossy(&init_override_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+  assert!(String::from_utf8_lossy(&init_override_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
 
   let macro_reach_snapshot = directory.0.join("macro-reach-native.cirru");
   fs::copy(&snapshot, &macro_reach_snapshot).expect("copy migrated snapshot for macro reachability");
@@ -7242,7 +7236,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
       String::from_utf8_lossy(&macro_out.stdout),
       String::from_utf8_lossy(&macro_out.stderr)
     );
-    assert!(combined.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{args:?}:\n{combined}");
+    assert!(combined.contains("E_JS_FFI_TARGET_MISMATCH"), "{args:?}:\n{combined}");
   }
 
   let alt_mod_file = directory.0.join("alt-entry-mod.cirru");
@@ -7293,7 +7287,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let alt_entry_json: serde_json::Value = serde_json::from_slice(&alt_entry_ns.stdout).expect("parse alt-entry ns json");
   assert_eq!(alt_entry_json["data"]["summary"]["definitions_selected"], 2, "{alt_entry_json}");
-  assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+  assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
 
   // 11. Incomplete non-JS entry scan (earlier hard error before macro call `(emit-to-js 1)`)
   //     must conservatively decline JS isolation rather than trusting a partial reachability set.
@@ -7323,7 +7317,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !incomplete_scan_ns.status.success(),
     "incomplete native reachability scan must decline JS isolation for --ns repro.core"
   );
-  assert!(String::from_utf8_lossy(&incomplete_scan_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+  assert!(String::from_utf8_lossy(&incomplete_scan_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
 
   // 12. Per-entry macro-discovered roots in multi-entry `--all-defs` stay on the entry that reached them
   //     (`:wasm` allows `:dbg`, `:default` `:native` forbids `:dbg`).

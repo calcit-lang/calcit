@@ -1439,12 +1439,12 @@ fn strict_type_fail_trait_as_type_points_to_where_bound() {
 fn strict_type_fail_union_rules_report_stable_codes() {
   run_with_large_stack(|| {
     let cases = [
-      ("calcit/type-fail/union-not-exhaustive.cirru", "E_UNION_MATCH_NOT_EXHAUSTIVE"),
-      ("calcit/type-fail/union-unknown-member.cirru", "E_UNION_MATCH_PATTERN"),
-      ("calcit/type-fail/union-tag-pattern.cirru", "E_UNION_MATCH_PATTERN"),
-      ("calcit/type-fail/union-type-pattern-on-dynamic.cirru", "E_UNION_MATCH_PATTERN"),
-      ("calcit/type-fail/union-predicate.cirru", "E_UNION_PREDICATE"),
-      ("calcit/type-fail/union-literal-eq.cirru", "E_UNION_LITERAL_EQ"),
+      ("calcit/type-fail/union-not-exhaustive.cirru", "E_MATCH_NOT_EXHAUSTIVE"),
+      ("calcit/type-fail/union-unknown-member.cirru", "E_MATCH_PATTERN_TYPE"),
+      ("calcit/type-fail/union-tag-pattern.cirru", "E_MATCH_PATTERN_TYPE"),
+      ("calcit/type-fail/union-type-pattern-on-dynamic.cirru", "E_MATCH_PATTERN_TYPE"),
+      ("calcit/type-fail/union-predicate.cirru", "E_UNION_REQUIRES_MATCH"),
+      ("calcit/type-fail/union-literal-eq.cirru", "E_UNION_REQUIRES_MATCH"),
       ("calcit/type-fail/union-str.cirru", "E_UNION_REQUIRES_MATCH"),
       ("calcit/type-fail/union-method.cirru", "E_UNION_REQUIRES_MATCH"),
       ("calcit/type-fail/union-postfix-method.cirru", "E_UNION_REQUIRES_MATCH"),

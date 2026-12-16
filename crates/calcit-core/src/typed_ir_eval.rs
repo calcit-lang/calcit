@@ -10,7 +10,7 @@
 //!    use open-dynamic, opaque, or host-boundary features transparently fall back to the legacy
 //!    AST evaluator *before* any side effects run.
 //! 2. **Strict gate (`--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1`)**: hard-fails with an
-//!    explicit `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` diagnostic instead of
+//!    explicit `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR` diagnostic instead of
 //!    falling back to legacy AST evaluation.
 //! 3. **Explicit opt-out (`CALCIT_NATIVE_TYPED_IR=0`)**: bypasses Typed Core IR completely and
 //!    runs on the legacy AST evaluator for debugging/bisection.
@@ -50,7 +50,7 @@ use crate::typed_ir_opt::{TypedIrOptStats, optimize_typed_program};
 
 const NATIVE_TYPED_IR_ENV: &str = "CALCIT_NATIVE_TYPED_IR";
 const NATIVE_TYPED_IR_ERROR_CODE: &str = "E_NATIVE_TYPED_IR";
-const NATIVE_TYPED_IR_UNSUPPORTED_CODE: &str = "E_NATIVE_TYPED_IR_UNSUPPORTED";
+const NATIVE_TYPED_IR_UNSUPPORTED_CODE: &str = "E_NATIVE_TYPED_IR";
 
 static NATIVE_TYPED_IR_MODE: AtomicBool = AtomicBool::new(false);
 static NATIVE_TYPED_IR_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -65,7 +65,7 @@ pub enum NativeTypedIrMode {
   /// when lowering, Static-Core audit, or Core Lint rejects open-dynamic / host features.
   Auto,
   /// Strict mode (`--strict-typed-ir`, scoped [`NativeTypedIrGuard`], or `CALCIT_NATIVE_TYPED_IR=1|true`):
-  /// hard-fail with `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR_UNSUPPORTED` on non-Static-Core programs.
+  /// hard-fail with `E_NATIVE_TYPED_IR` / `E_NATIVE_TYPED_IR` on non-Static-Core programs.
   Strict,
   /// Explicit opt-out (`CALCIT_NATIVE_TYPED_IR=0|false|no|off`): bypass Typed Core IR and
   /// execute directly on the legacy AST evaluator.

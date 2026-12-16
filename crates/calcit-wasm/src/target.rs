@@ -22,7 +22,7 @@ impl FromStr for WasmBoundary {
       "native" => Ok(Self::Native),
       "component" => Ok(Self::Component),
       _ => Err(format!(
-        "E_WASM_BOUNDARY: unknown WASM boundary `{value}`; expected `native` or `component`"
+        "E_WASM_TARGET: unknown WASM boundary `{value}`; expected `native` or `component`"
       )),
     }
   }

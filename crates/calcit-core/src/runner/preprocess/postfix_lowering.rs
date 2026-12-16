@@ -353,7 +353,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                 "[Error] postfix nominal method `.{method_name}` requires a statically known {receiver_requirement} receiver in {file_ns}/{def_name}, but its receiver source is {}; narrow it with a schema/assertion before using method syntax, or call {helper_hint} at an intentional Dynamic boundary",
                 receiver_cause.label(),
               );
-              gen_check_warning_code_at(message, "E_DYNAMIC_NOMINAL_METHOD_RECEIVER", file_ns, location, check_warnings);
+              gen_check_warning_code_at(message, "E_DYNAMIC_POSTFIX_METHOD", file_ns, location, check_warnings);
             } else {
               if strict_types_enabled() && should_emit_project_source_lint(file_ns) {
                 return Err(CalcitErr::use_msg_stack_location_with_code(

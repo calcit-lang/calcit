@@ -65,7 +65,7 @@ pub fn validate_perceus_target_in_program(
         .is_some_and(|ffi| calcit_core::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
       {
         return Err(format!(
-          "E_WASM_UNSUPPORTED_JS_FFI: `{namespace}/{definition}` has a JavaScript implementation; WASM cannot lower this definition"
+          "E_WASM_TARGET: `{namespace}/{definition}` has a JavaScript implementation; WASM cannot lower this definition"
         ));
       }
       let mut visited = HashSet::new();
@@ -75,12 +75,12 @@ pub fn validate_perceus_target_in_program(
         .or_else(|| find_external_object_union_in_expr(&compiled.preprocessed_code, &mut visited))
       {
         return Err(format!(
-          "E_WASM_UNSUPPORTED_JS_FFI: `{namespace}/{definition}` uses union `{union_name}` with external-object host trait member `{member_name}`; WASM/WASI cannot lower JavaScript host handles"
+          "E_WASM_TARGET: `{namespace}/{definition}` uses union `{union_name}` with external-object host trait member `{member_name}`; WASM/WASI cannot lower JavaScript host handles"
         ));
       }
       if def_uses_ffi_resource(compiled) {
         return Err(format!(
-          "E_WASM_UNSUPPORTED_FFI_RESOURCE: `{namespace}/{definition}` uses native `FfiResource`; WASM/WASI cannot lower native resource-v1 handles"
+          "E_WASM_TARGET: `{namespace}/{definition}` uses native `FfiResource`; WASM/WASI cannot lower native resource-v1 handles"
         ));
       }
     }
@@ -440,12 +440,10 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => {
       if *syn == CalcitSyntax::Try {
         Some(format!(
-          "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result<T, E>` (`Result :ok` / `Result :err` with `let?` / `match`) or `Option` for recoverable errors, reserve `raise` for unrecoverable traps, and use `:expect-trap` for trap tests"
+          "E_WASM_TARGET: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result<T, E>` (`Result :ok` / `Result :err` with `let?` / `match`) or `Option` for recoverable errors, reserve `raise` for unrecoverable traps, and use `:expect-trap` for trap tests"
         ))
       } else {
-        Some(format!(
-          "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `{syn}`, which is not supported on WASM/WASI"
-        ))
+        Some(format!("E_WASM_TARGET: {label} uses `{syn}`, which is not supported on WASM/WASI"))
       }
     }
     Calcit::Syntax(
@@ -499,9 +497,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       | CalcitProc::NativeJsStrReplaceRegex
       | CalcitProc::NativeJsStrCharCodeAt
       | CalcitProc::NativeJsCallableCheck),
-    ) => Some(format!(
-      "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `{proc}`, which is not supported on WASM/WASI"
-    )),
+    ) => Some(format!("E_WASM_TARGET: {label} uses `{proc}`, which is not supported on WASM/WASI")),
     Calcit::Proc(
       proc @ (CalcitProc::NativeGetDefDoc
       | CalcitProc::NativeGetDefSchema
@@ -542,7 +538,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
         ) =>
     {
       Some(format!(
-        "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `calcit.core/{}`, which is a JavaScript (`:js-ffi`) host boundary not supported on WASM/WASI",
+        "E_WASM_TARGET: {label} uses `calcit.core/{}`, which is a JavaScript (`:js-ffi`) host boundary not supported on WASM/WASI",
         import.def
       ))
     }

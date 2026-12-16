@@ -107,7 +107,7 @@ fn include_text_and_bytes_work_across_native_js_and_wasm() {
   // 2. Typed Core JS emitted and executed in Node (zero runtime FS IO)
   let js_out_dir = root.path().join("js-out");
   let js_out_str = js_out_dir.to_str().expect("utf-8 js out dir");
-  let js_compile = run_calcit(root.path(), &[snapshot_str, "js", "--typed-ir", "--emit-path", js_out_str]);
+  let js_compile = run_calcit(root.path(), &[snapshot_str, "js", "--emit-path", js_out_str]);
   assert!(
     js_compile.status.success(),
     "typed-ir JS compile failed:\nstdout:\n{}\nstderr:\n{}",

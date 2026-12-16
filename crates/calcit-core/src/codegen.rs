@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use cirru_edn::EdnTag;
 
@@ -8,22 +7,7 @@ use crate::calcit::{self, Calcit, CalcitImport, CalcitLocal};
 pub mod gen_ir;
 pub mod ir_sources;
 
-static CODEGEN_SKIP_ARITY_CHECK: AtomicBool = AtomicBool::new(false);
-
 pub const COMPILE_ERRORS_FILE: &str = "calcit.build-errors";
-
-/// whether to disable arity check in js codegen
-pub fn set_code_gen_skip_arity_check(b: bool) {
-  if b {
-    println!("WARN: skip arity check in js codegen")
-  }
-  CODEGEN_SKIP_ARITY_CHECK.store(b, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// read global flag for skipping arity check
-pub fn skip_arity_check() -> bool {
-  CODEGEN_SKIP_ARITY_CHECK.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 /// A `match (destruct-list xs)` whose branches are exactly `(:none)` and
 /// `(:some head tail)`, in either source order.

@@ -178,7 +178,7 @@ fn enum_definition_constructor_requires_an_entry() {
     let warnings = warnings.borrow();
     assert!(
       warnings.iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARITY") && warning.message().contains("Proc `&enum-def:new` expects at least 2 args, got 1")
+        warning.code() == Some("E_ARITY") && warning.message().contains("Proc `&enum-def:new` expects at least 2 args, got 1")
       }),
       "expected an arity diagnostic for an EnumDef without entries, got: {warnings:?}"
     );
@@ -196,7 +196,7 @@ fn union_definition_requires_two_member_forms_with_a_local_name() {
     let warnings = warnings.borrow();
     assert!(
       warnings.iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARITY") && warning.message().contains("Proc `&union-def:new` expects at least 3 args, got 2")
+        warning.code() == Some("E_ARITY") && warning.message().contains("Proc `&union-def:new` expects at least 3 args, got 2")
       }),
       "expected a UnionDef arity diagnostic, got: {warnings:?}"
     );
@@ -335,7 +335,7 @@ fn dynamic_option_method_receiver_fails_during_preprocessing() {
     let warnings = warnings.borrow();
     let matched = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_DYNAMIC_NOMINAL_METHOD_RECEIVER"))
+      .filter(|warning| warning.code() == Some("E_DYNAMIC_POSTFIX_METHOD"))
       .collect::<Vec<_>>();
     assert_eq!(matched.len(), 1, "expected one Dynamic Option-method warning, got: {warnings:?}");
     assert!(matched[0].message().contains("`.unwrap-or`"));

@@ -2096,7 +2096,6 @@ fn perceus_component_core_wasm_is_reproducible_across_processes() {
         "wasm",
         "--boundary",
         "component",
-        "--perceus",
         "--emit-path",
       ])
       .arg(output)
@@ -2130,7 +2129,6 @@ fn perceus_component_boundary_round_trips_variants_lists_and_scalar_values() {
       "wasm",
       "--boundary",
       "component",
-      "--perceus",
       "--check-only",
     ])
     .output()
@@ -2150,7 +2148,6 @@ fn perceus_component_boundary_round_trips_variants_lists_and_scalar_values() {
       "wasm",
       "--boundary",
       "component",
-      "--perceus",
       "--emit-path",
     ])
     .arg(&output.0)
@@ -2998,7 +2995,7 @@ fn perceus_component_wasm_structural_equality_for_buffers_and_nested_sets() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot_path)
-    .args(["wasm", "--boundary", "component", "--perceus", "--emit-path"])
+    .args(["wasm", "--boundary", "component", "--emit-path"])
     .arg(&output_dir.0)
     .output()
     .expect("Component WASM compile should run");
@@ -3153,7 +3150,7 @@ fn perceus_component_boundary_uses_software_math_without_host_imports() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot)
-    .args(["wasm", "--boundary", "component", "--perceus", "--emit-path"])
+    .args(["wasm", "--boundary", "component", "--emit-path"])
     .arg(&emit_dir.0)
     .output()
     .expect("compile Component core WASM math snapshot");
@@ -3240,7 +3237,7 @@ fn perceus_component_boundary_decodes_buffer_utf8_and_rejects_invalid_bytes() {
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(&snapshot)
-    .args(["wasm", "--boundary", "component", "--perceus", "--emit-path"])
+    .args(["wasm", "--boundary", "component", "--emit-path"])
     .arg(&emit_dir.0)
     .output()
     .expect("compile Component Buffer .to-utf8 snapshot");

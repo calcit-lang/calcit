@@ -238,10 +238,8 @@ fn run_char_and_tuple_roundtrip(perceus: bool) {
   // 2. Emit Component core WASM module.
   let wasm_out = tmp.path().join("component-core");
   let emit_str = wasm_out.to_str().expect("utf8 emit path");
-  let mut cli_args = vec![snapshot_str, "wasm", "--boundary", "component", "--emit-path", emit_str];
-  if perceus {
-    cli_args.push("--perceus");
-  }
+  let _ = perceus;
+  let cli_args = vec![snapshot_str, "wasm", "--boundary", "component", "--emit-path", emit_str];
   let wasm_compile = calcit_cmd(&cli_args);
   assert_success(&wasm_compile, "calcit wasm --boundary component");
   let core_wasm = wasm_out.join("program.wasm");

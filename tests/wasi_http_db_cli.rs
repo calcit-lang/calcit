@@ -125,10 +125,7 @@ async fn perceus_http_component_executes_a_kv_import() {
     (:err _) (Result :ok (plain-response 503 |unavailable))"#,
     "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
   );
-  let built = calcit(
-    &[snapshot.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
-    project.path(),
-  );
+  let built = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], project.path());
   assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
   let component_bytes = fs::read(project.path().join("program.wasm")).expect("read Perceus HTTP DB Component");
 

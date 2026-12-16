@@ -521,10 +521,8 @@ fn run_wide_params_and_flags_roundtrip(perceus: bool) {
   // 1. Emit Component core WASM module (must succeed for >16 flat params without E_COMPONENT_ABI_FLAT_PARAMETER_LIMIT).
   let wasm_out = tmp.path().join("component-core");
   let emit_str = wasm_out.to_str().expect("utf8 emit path");
-  let mut cli_args = vec![snapshot_str, "wasm", "--boundary", "component", "--emit-path", emit_str];
-  if perceus {
-    cli_args.push("--perceus");
-  }
+  let _ = perceus;
+  let cli_args = vec![snapshot_str, "wasm", "--boundary", "component", "--emit-path", emit_str];
   let wasm_compile = calcit_cmd(&cli_args);
   assert_success(&wasm_compile, "calcit wasm --boundary component");
   let core_wasm = wasm_out.join("program.wasm");

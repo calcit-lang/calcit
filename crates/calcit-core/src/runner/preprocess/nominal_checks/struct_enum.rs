@@ -240,7 +240,7 @@ pub(in super::super) fn warn_on_raw_struct_index_access(
   );
   gen_check_warning_code_at(
     message,
-    "E_STRUCT_INDEX_RAW_ACCESS",
+    "E_STRUCT_RAW_ACCESS",
     file_ns,
     field
       .and_then(Calcit::get_location)
@@ -286,7 +286,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
         .map(CalcitTypeAnnotation::to_brief_string)
         .unwrap_or_else(|| ":unknown".to_owned());
       (
-        "E_STRUCT_DYNAMIC_RAW_ACCESS",
+        "E_STRUCT_RAW_ACCESS",
         format!(
           "[Error] direct `&struct:get` for field `{field_text}` in {file_ns} has unresolved nominal receiver `{type_text}`. Its declaration namespace or dependency could not be recovered, so the field cannot be checked or specialized. Keep/restore a qualified schema such as `'app.schema/Type`, then use `({field_text} value)` or `value.{field_text}`; do not use `&struct:get` to hide an unresolved TypeRef"
         ),
@@ -298,7 +298,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
         .map(CalcitTypeAnnotation::to_brief_string)
         .unwrap_or_else(|| ":unknown".to_owned());
       (
-        "E_STRUCT_DYNAMIC_RAW_ACCESS",
+        "E_STRUCT_RAW_ACCESS",
         format!(
           "[Error] direct `&struct:get` for field `{field_text}` in {file_ns} has receiver type `{type_text}`, so the field cannot be statically checked or specialized. Add/narrow a named Struct schema, then use `({field_text} value)` or `value.{field_text}`; reserve `&struct:get` for an intentional reusable `defimpl` or core/runtime boundary"
         ),

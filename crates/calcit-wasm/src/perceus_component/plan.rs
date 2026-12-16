@@ -63,7 +63,7 @@ pub(crate) fn prepare_component_for_program(
   if options.wasi && options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       "wasi",
-      "`calcit wasi --world http --perceus` targets `wasi:http/proxy@0.2.12` and requires `--boundary component`",
+      "`calcit wasi --world http` targets `wasi:http/proxy@0.2.12` and requires `--boundary component`",
     ));
   }
 
@@ -135,7 +135,7 @@ pub(crate) fn prepare_component_for_program(
                 if options.wasi && options.world == WasiWorld::Http {
                   return Err(PerceusCodegenError::new(
                     &owner,
-                    "E_WASI_HTTP: `calcit wasi --world http --perceus` only exports `wasi:http/incoming-handler@0.2.12`",
+                    "E_WASI_HTTP: `calcit wasi --world http` only exports `wasi:http/incoming-handler@0.2.12`",
                   ));
                 }
                 let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
@@ -1090,10 +1090,7 @@ fn scan_expr_wasi_usage(
           }
           "quit!" => {
             if !options.wasi {
-              return Err(PerceusCodegenError::new(
-                owner,
-                "E_WASM_CAPABILITY: `quit!` requires `calcit wasi --perceus`",
-              ));
+              return Err(PerceusCodegenError::new(owner, "E_WASM_CAPABILITY: `quit!` requires `calcit wasi`"));
             }
             if options.world == WasiWorld::Http {
               return Err(PerceusCodegenError::new(
@@ -1221,10 +1218,7 @@ fn scan_expr_wasi_usage(
         }
         CalcitProc::Quit => {
           if !options.wasi {
-            return Err(PerceusCodegenError::new(
-              owner,
-              "E_WASM_CAPABILITY: `quit!` requires `calcit wasi --perceus`",
-            ));
+            return Err(PerceusCodegenError::new(owner, "E_WASM_CAPABILITY: `quit!` requires `calcit wasi`"));
           }
           if options.world == WasiWorld::Http {
             return Err(PerceusCodegenError::new(

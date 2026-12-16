@@ -252,7 +252,6 @@ const exactCategories = new Map([
   ["E_PARTIAL_STRUCT_NIL_FILL", "boundary"],
   ["E_RUNTIME_TYPE_PREDICATE", "boundary"],
   ["E_STATIC_CORE_BOUNDARY", "boundary"],
-  ["E_TRY_JS_ARITY", "boundary"],
   ["E_UNSCOPED_UNSAFE_COERCE", "boundary"],
   ["E_UNTYPED_JS_OBJECT_ACCESS", "boundary"],
   ["E_WHOLE_DYNAMIC_PUBLIC_SCHEMA", "boundary"],
@@ -270,7 +269,6 @@ const exactCategories = new Map([
   ["E_GLOBAL_STATE_POLICY", "effect"],
   ["E_IO_FEATURE_REQUIRED", "effect"],
   ["E_MACRO_IMPURE_EFFECT", "effect"],
-  ["E_MACRO_IMPURE_READ_FILE", "effect"],
   ["E_STATE_FEATURE_REQUIRED", "effect"],
   ["E_TODO", "effect"],
   ["W_DBG_IN_ENTRY", "effect"],
@@ -281,14 +279,12 @@ const exactCategories = new Map([
   // syntax
   ["E_DEFINITION_ROOT_INVALID", "syntax"],
   ["E_DEFN_HEADER", "syntax"],
-  ["E_IF_ARITY", "syntax"],
   ["E_LET_BINDING_SHAPE", "syntax"],
   ["E_RECORD_LITERAL_ENTRY", "syntax"],
   ["E_RETIRED_METHOD", "syntax"],
   ["E_TYPE_EXPR_SYNTAX", "syntax"],
 
   // backend
-  ["E_JS_FFI_NATIVE_UNSUPPORTED", "backend"],
   ["E_JS_FFI_TARGET_MISMATCH", "backend"],
   ["E_MODULE_TARGET_INCOMPATIBLE", "backend"],
   ["E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION", "backend"],

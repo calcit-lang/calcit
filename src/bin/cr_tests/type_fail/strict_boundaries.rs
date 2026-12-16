@@ -219,10 +219,7 @@ fn strict_type_fail_js_nullish_dereference_reports_stable_error_code() {
     let entries = load_fixture_entries(fixture);
     let err = run_check_only(&entries).expect_err("direct dereference of a JsNullish host value must fail strict check-only");
 
-    assert!(
-      err.contains("E_JS_FFI_NULLABLE_DEREF"),
-      "unexpected nullable dereference error: {err}"
-    );
+    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected nullable dereference error: {err}");
     assert!(err.contains(".-length"), "operation should be explicit: {err}");
     assert!(err.contains("js-present?"), "narrowing migration should be actionable: {err}");
   });
@@ -236,10 +233,7 @@ fn strict_type_fail_js_nullish_predicate_reports_stable_error_code() {
     let entries = load_fixture_entries(fixture);
     let err = run_check_only(&entries).expect_err("legacy nil? on a JsNullish host value must fail strict check-only");
 
-    assert!(
-      err.contains("E_JS_FFI_NULLABLE_PREDICATE"),
-      "unexpected nullable predicate error: {err}"
-    );
+    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected nullable predicate error: {err}");
     assert!(err.contains("`nil?`"), "legacy predicate should be explicit: {err}");
     assert!(err.contains("js-nullish?"), "predicate migration should be actionable: {err}");
   });
@@ -1106,9 +1100,9 @@ fn strict_explicit_trait_call_rejects_unproven_dispatch_before_runtime() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     for (snippet, code) in [
-      ("&trait-call calcit.core/Countable :count 1", "E_TRAIT_CALL_IMPL_MISSING"),
-      ("&trait-call calcit.core/Countable :unknown $ [] 1", "E_TRAIT_CALL_METHOD_MISSING"),
-      ("&trait-call calcit.core/Countable :count ([] 1) 2", "E_TRAIT_CALL_ARITY"),
+      ("&trait-call calcit.core/Countable :count 1", "E_MISSING_TRAIT_IMPL"),
+      ("&trait-call calcit.core/Countable :unknown $ [] 1", "E_UNKNOWN_METHOD"),
+      ("&trait-call calcit.core/Countable :count ([] 1) 2", "E_METHOD_ARITY"),
       ("&trait-call 1 :count $ [] 1", "E_UNPROVEN_TRAIT_CALL"),
     ] {
       let entries = load_snippet_entries(snippet);
@@ -1228,8 +1222,8 @@ defn main! ()
       let entries = prepare_snapshot_entries(snap);
       let err = run_check_only(&entries).expect_err(&format!("{label} must fail check-only"));
       assert!(
-        err.contains("E_TRAIT_CALL_IMPL_MISSING"),
-        "{label}: expected E_TRAIT_CALL_IMPL_MISSING, got: {err}"
+        err.contains("E_MISSING_TRAIT_IMPL"),
+        "{label}: expected E_MISSING_TRAIT_IMPL, got: {err}"
       );
       assert!(
         !err.contains("E_FN_RETURN_UNPROVEN"),

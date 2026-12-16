@@ -3905,7 +3905,7 @@ fn union_alias_patterns_reject_other_definitions_and_duplicate_members() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("public check JSON");
     assert!(
       report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
-        diagnostic["code"] == "E_UNION_MATCH_PATTERN" && diagnostic["message"].as_str().unwrap().contains(expected)
+        diagnostic["code"] == "E_MATCH_PATTERN_TYPE" && diagnostic["message"].as_str().unwrap().contains(expected)
       }),
       "expected nominal-pattern diagnostic: {report}"
     );

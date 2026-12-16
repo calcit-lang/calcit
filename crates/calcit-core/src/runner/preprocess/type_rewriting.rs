@@ -392,7 +392,7 @@ fn try_rewrite_single_enum_to_named_enum(
         "[Error] enum-to-named-enum rewrite skipped for `{fn_name}` arg {}: enum literal has no tag, at {file_ns}/{def_name}",
         arg_idx + 1,
       ),
-      "E_ENUM_CONSTRUCTOR_MISSING_TAG",
+      "E_ENUM_TAG_UNKNOWN",
       file_ns,
       check_warnings,
     );
@@ -622,13 +622,13 @@ pub(crate) fn coerce_tag_literal(
       ),
     ),
     TagCoercion::NeedsPayload { enum_name, arity } => (
-      "E_ENUM_TAG_NEEDS_PAYLOAD",
+      "E_ENUM_PAYLOAD_ARITY",
       format!(
         "{enum_name} variant `:{tag}` takes {arity} payload(s), so a bare tag cannot build it ({position}, at {file_ns}/{def_name}); write `{enum_name} :{tag} …`"
       ),
     ),
     TagCoercion::Ambiguous { candidates } => (
-      "E_ENUM_TAG_AMBIGUOUS",
+      "E_ENUM_TAG_UNKNOWN",
       format!(
         "bare tag `:{tag}` is a zero-payload variant of several union members ({}) ({position}, at {file_ns}/{def_name}); write the constructor, e.g. `{} :{tag}`",
         candidates.join(", "),

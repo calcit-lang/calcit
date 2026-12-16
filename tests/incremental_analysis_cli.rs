@@ -157,7 +157,7 @@ fn dynamic_methods_preserves_union_evidence_in_generic_callbacks() {
     let error = String::from_utf8_lossy(&rejected.stderr);
     assert!(!rejected.status.success());
     assert!(
-      error.contains("E_UNION_MATCH_PATTERN") && error.contains("scan.main/labels @"),
+      error.contains("E_MATCH_PATTERN_TYPE") && error.contains("scan.main/labels @"),
       "{error}"
     );
   }

@@ -660,10 +660,10 @@ where
       return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".to_owned());
     }
     if options.emit_core && options.boundary != WasmBoundary::Component {
-      return Err("E_WASI_EMIT_CORE: `--emit-core` requires `--boundary component`".to_owned());
+      return Err("E_WASM_TARGET: `--emit-core` requires `--boundary component`".to_owned());
     }
   } else if options.emit_core {
-    return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".to_owned());
+    return Err("E_WASM_TARGET: `--emit-core` is only supported for `calcit wasi`".to_owned());
   }
   if let Some(output_file) = options.output_file.as_deref()
     && (output_file.trim().is_empty()

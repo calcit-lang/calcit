@@ -207,7 +207,7 @@ fn defmacro_rejects_read_file_variants_with_e_macro_impure_read_file() {
     let output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
     assert!(
       !output.status.success(),
-      "case {label} must fail check-only with E_MACRO_IMPURE_READ_FILE; stdout:\n{}\nstderr:\n{}",
+      "case {label} must fail check-only with E_MACRO_IMPURE_EFFECT; stdout:\n{}\nstderr:\n{}",
       String::from_utf8_lossy(&output.stdout),
       String::from_utf8_lossy(&output.stderr)
     );
@@ -217,8 +217,8 @@ fn defmacro_rejects_read_file_variants_with_e_macro_impure_read_file() {
       String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-      combined.contains("E_MACRO_IMPURE_READ_FILE"),
-      "case {label} must report E_MACRO_IMPURE_READ_FILE, got:\n{combined}"
+      combined.contains("E_MACRO_IMPURE_EFFECT"),
+      "case {label} must report E_MACRO_IMPURE_EFFECT, got:\n{combined}"
     );
     assert!(
       combined.contains("include-text") && combined.contains("include-bytes"),

@@ -491,8 +491,8 @@ defn main! ()
         calcit::wasm::validate_perceus_target_in_program(&compiled, &namespaces, None, &entries.init_ns, &entries.init_def, is_wasi)
           .expect_err("WASM/WASI target must reject union with external-object host trait member");
       assert!(
-        err.contains("E_WASM_UNSUPPORTED_JS_FFI"),
-        "expected E_WASM_UNSUPPORTED_JS_FFI for is_wasi={is_wasi}, got: {err}"
+        err.contains("E_WASM_TARGET"),
+        "expected E_WASM_TARGET for is_wasi={is_wasi}, got: {err}"
       );
     }
   });
@@ -1154,7 +1154,7 @@ defn main! ()
       "ns app.main\ndeftrait CustomMarker\n  .cmark $ Fn Self (-> Number)\ndefstruct MyBox (:x Number) (:impls CustomMarker)\ndefimpl MyBox CustomMarker\n  .cmark $ fn (self) 9\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&trait-call CustomMarker :cmark MyBox)))\n    , &unit",
     );
     let trait_err = trait_err.expect_err("StructDef must fail static &trait-call for instance-only trait");
-    assert_eq!(trait_err.code(), Some("E_TRAIT_CALL_IMPL_MISSING"), "unexpected: {trait_err:?}");
+    assert_eq!(trait_err.code(), Some("E_MISSING_TRAIT_IMPL"), "unexpected: {trait_err:?}");
 
     // Lowered `&trait-call` and generic-enum methods retain declared method `:where` bounds.
     let method_bound_positive = r#"

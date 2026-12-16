@@ -1504,7 +1504,7 @@ pub fn preprocess_defn(
         && crate::js_ffi_source::validate_js_source_in(&ffi, &def_schema, ctx.file_ns)
           .map_err(|message| {
             CalcitErr::use_msg_stack_location(CalcitErrKind::Type, message, ctx.call_stack, Some(definition_location.clone()))
-              .with_code("E_JS_FFI_SOURCE_INVALID")
+              .with_code("E_JS_FFI_CONTRACT")
           })?
           .is_some()
       {

@@ -121,14 +121,14 @@ fn unknown_tag_names_the_enum_and_its_variants() {
 fn payload_variant_tag_is_rejected() {
   let (ok, text) = check(&replaced("(show-filter :all)", "(show-filter :tagged)"), "payload");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_NEEDS_PAYLOAD"), "{text}");
+  assert!(text.contains("E_ENUM_PAYLOAD_ARITY"), "{text}");
 }
 
 #[test]
 fn tag_shared_by_union_members_is_ambiguous() {
   let (ok, text) = check(&replaced("(show-either (Mode :all))", "(show-either :all)"), "ambiguous");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_AMBIGUOUS"), "{text}");
+  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
   assert!(text.contains("Filter, Mode"), "{text}");
 
   // A tag only one member owns is not ambiguous.

@@ -1277,7 +1277,7 @@ fn scalar_metadata(metadata: &Edn, key: &str, definition: &str, diagnostics: &mu
       diagnostics.push(diagnostic(
         definition,
         format!("lowering.{key}"),
-        "E_FFI_IR_METADATA",
+        "E_FFI_IR_DECLARATION",
         format!("FFI lowering field `{key}` must be a tag, symbol, or string."),
         "Use a stable scalar value in `:ffi` metadata so generators can compare it deterministically.",
       ));
@@ -1308,7 +1308,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
         diagnostics.push(diagnostic(
           definition,
           "lowering.target",
-          "E_FFI_IR_METADATA",
+          "E_FFI_IR_DECLARATION",
           format!("Native FFI lowering cannot target `{target}`."),
           "Omit `:target` for the current native host or use `:target :native`; browser/node targets belong to the JS backend.",
         ));
@@ -1318,14 +1318,14 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
         None => diagnostics.push(diagnostic(
           definition,
           "lowering.symbol",
-          "E_FFI_IR_METADATA",
+          "E_FFI_IR_DECLARATION",
           "Native FFI lowering does not declare a base symbol.",
           "Declare a portable C identifier such as `:symbol |read_file`; Calcit derives the versioned protocol suffix.",
         )),
         Some(symbol) if !is_portable_c_identifier(symbol) => diagnostics.push(diagnostic(
           definition,
           "lowering.symbol",
-          "E_FFI_IR_METADATA",
+          "E_FFI_IR_DECLARATION",
           format!("Native FFI base symbol `{symbol}` is not a portable C identifier."),
           "Use ASCII letters, digits, and underscores, beginning with a letter or underscore; do not include a protocol suffix.",
         )),
@@ -1337,7 +1337,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
           diagnostics.push(diagnostic(
             definition,
             "lowering.invoke",
-            "E_FFI_IR_METADATA",
+            "E_FFI_IR_DECLARATION",
             "Native FFI lowering does not declare an invocation mode.",
             "Declare `:invoke :sync`, `:invoke :async`, or `:invoke :blocking-callback`.",
           ));
@@ -1348,7 +1348,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
           diagnostics.push(diagnostic(
             definition,
             "lowering.invoke",
-            "E_FFI_IR_METADATA",
+            "E_FFI_IR_DECLARATION",
             format!("Native FFI invocation mode `{invoke}` is not supported."),
             "Use one of the published native invocation modes: sync, async, or blocking-callback.",
           ));
@@ -1361,7 +1361,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
           diagnostics.push(diagnostic(
             definition,
             "lowering.transport",
-            "E_FFI_IR_METADATA",
+            "E_FFI_IR_DECLARATION",
             "Native FFI lowering does not declare a transport.",
             "Declare `:transport :edn-buffer-v1`, `:transport :async-task-v1`, or `:transport :blocking-host-v1`.",
           ));
@@ -1372,7 +1372,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
           diagnostics.push(diagnostic(
             definition,
             "lowering.transport",
-            "E_FFI_IR_METADATA",
+            "E_FFI_IR_DECLARATION",
             format!("Native FFI transport `{transport}` is not supported."),
             "Use one of the published versioned native transports instead of an unversioned or Rust-layout ABI.",
           ));
@@ -1391,7 +1391,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
           diagnostics.push(diagnostic(
             definition,
             "lowering.transport",
-            "E_FFI_IR_METADATA",
+            "E_FFI_IR_DECLARATION",
             format!(
               "Native FFI invocation mode `{}` is incompatible with transport `{}`.",
               lowering.invoke.as_deref().expect("known invocation mode"),
@@ -1409,7 +1409,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
         diagnostics.push(diagnostic(
           definition,
           "lowering.target",
-          "E_FFI_IR_METADATA",
+          "E_FFI_IR_DECLARATION",
           format!("JS FFI target `{target}` is not supported."),
           "Use `:target :browser`, `:target :node`, or omit the target for a shared JS boundary.",
         ));
@@ -1418,7 +1418,7 @@ fn validate_lowering_contract(definition: &str, lowering: &FfiLoweringIr, diagno
     Some(backend) => diagnostics.push(diagnostic(
       definition,
       "lowering.backend",
-      "E_FFI_IR_METADATA",
+      "E_FFI_IR_DECLARATION",
       format!("FFI backend `{backend}` is not part of Interface IR v{FFI_INTERFACE_IR_VERSION}."),
       "Use the native or JS backend, or keep the boundary behind a handwritten adapter until that backend has a versioned contract.",
     )),
@@ -1431,7 +1431,7 @@ fn convert_lowering(metadata: &Edn, definition: &str) -> Result<(FfiLoweringIr, 
     diagnostics.push(diagnostic(
       definition,
       "lowering",
-      "E_FFI_IR_METADATA",
+      "E_FFI_IR_DECLARATION",
       "FFI lowering metadata must be a map or struct.",
       "Store backend lowering as `{} (:backend :native) (:symbol |name)` or the equivalent typed metadata struct.",
     ));
@@ -1441,7 +1441,7 @@ fn convert_lowering(metadata: &Edn, definition: &str) -> Result<(FfiLoweringIr, 
     diagnostics.push(diagnostic(
       definition,
       "lowering.backend",
-      "E_FFI_IR_METADATA",
+      "E_FFI_IR_DECLARATION",
       "FFI lowering metadata does not declare a backend.",
       "Declare `:backend :native`, `:backend :js`, or another explicit backend before generation.",
     ));
@@ -1691,7 +1691,7 @@ fn validate_component_stream_signature(
     diagnostics.push(component_diagnostic(
       definition,
       "logical_schema.parameters",
-      "E_COMPONENT_IR_STREAM",
+      "E_COMPONENT_IR_CONTRACT",
       "ReadableByteStream is initially supported only as a Component export parameter.",
       "Move stream production and imported stream functions behind a handwritten host adapter; keep this binding as an async defwasm-export consumer.",
     ));
@@ -1700,7 +1700,7 @@ fn validate_component_stream_signature(
     diagnostics.push(component_diagnostic(
       definition,
       "logical_schema.invocation",
-      "E_COMPONENT_IR_STREAM",
+      "E_COMPONENT_IR_CONTRACT",
       "ReadableByteStream requires an async Component export so blocked reads and cancellation remain below the Calcit surface.",
       "Mark the function schema with :async true.",
     ));
@@ -1710,7 +1710,7 @@ fn validate_component_stream_signature(
       diagnostics.push(component_diagnostic(
         definition,
         format!("signature.parameters.{}.type", parameter.position),
-        "E_COMPONENT_IR_STREAM",
+        "E_COMPONENT_IR_CONTRACT",
         "ReadableByteStream must be a direct parameter; nested stream ownership is not supported.",
         "Use one direct ReadableByteStream parameter. General Stream<T>, optional streams, collections of streams, and nominal nesting remain unsupported.",
       ));
@@ -1720,7 +1720,7 @@ fn validate_component_stream_signature(
     diagnostics.push(component_diagnostic(
       definition,
       "signature.result",
-      "E_COMPONENT_IR_STREAM",
+      "E_COMPONENT_IR_CONTRACT",
       "ReadableByteStream cannot be returned from the scoped consumer.",
       "Return the typed consumer result instead; the adapter owns cancellation and exactly-once readable-end drop.",
     ));
@@ -2096,7 +2096,7 @@ mod tests {
       None,
     )
     .expect("reject synchronous stream consumer");
-    assert!(sync.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_STREAM"));
+    assert!(sync.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_CONTRACT"));
 
     let imported = export_component_snapshot(
       &snapshot(vec![(
@@ -2110,7 +2110,7 @@ mod tests {
       None,
     )
     .expect("reject imported stream consumer");
-    assert!(imported.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_STREAM"));
+    assert!(imported.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_CONTRACT"));
 
     let escaped = export_component_snapshot(
       &snapshot(vec![(
@@ -2124,8 +2124,8 @@ mod tests {
       None,
     )
     .expect("reject nested and escaping streams");
-    assert!(escaped.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_STREAM"));
-    assert!(escaped.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_STREAM"));
+    assert!(escaped.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_CONTRACT"));
+    assert!(escaped.diagnostics.iter().any(|item| item.code == "E_COMPONENT_IR_CONTRACT"));
   }
 
   fn snapshot(definitions: Vec<(&str, CodeEntry)>) -> Snapshot {
@@ -3165,7 +3165,7 @@ mod tests {
     assert!(report.interface.definitions[0].signature.is_none());
     let codes = diagnostic_codes(&report);
     assert!(codes.contains("E_FFI_IR_UNSUPPORTED_TYPE"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
     assert_eq!(
       report
         .diagnostics
@@ -3328,8 +3328,8 @@ mod tests {
 
     let codes = diagnostic_codes(&report);
     assert_eq!(report.summary.unsupported, 1);
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
   }
 
   #[test]
@@ -3349,9 +3349,9 @@ mod tests {
 
     let codes = diagnostic_codes(&report);
     assert_eq!(report.summary.unsupported, 1);
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
     assert_eq!(
       report.diagnostics.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(),
       ["lowering.symbol", "lowering.invoke", "lowering.transport"]
@@ -3380,8 +3380,8 @@ mod tests {
     .expect("inventory invalid native metadata");
 
     let codes = diagnostic_codes(&report);
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
   }
 
   #[test]
@@ -3412,7 +3412,7 @@ mod tests {
 
     assert_eq!(report.summary.supported, 0);
     assert_eq!(report.summary.unsupported, 3);
-    assert!(diagnostic_codes(&report).contains("E_FFI_IR_METADATA"));
+    assert!(diagnostic_codes(&report).contains("E_FFI_IR_DECLARATION"));
   }
 
   #[test]
@@ -3484,10 +3484,10 @@ mod tests {
 
     let codes = diagnostic_codes(&report);
     assert_eq!(report.summary.unsupported, 3);
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
-    assert!(codes.contains("E_FFI_IR_METADATA"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
+    assert!(codes.contains("E_FFI_IR_DECLARATION"));
   }
 
   #[test]

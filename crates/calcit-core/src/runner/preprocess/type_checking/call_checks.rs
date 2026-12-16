@@ -139,7 +139,7 @@ pub(crate) fn check_proc_arg_types(
   if *proc == CalcitProc::NativeStructWithAt && actual_count > 0 && !(actual_count - 1).is_multiple_of(3) {
     super::super::gen_check_warning_with_location_code(
       format!("[Error] Proc `{proc}` expects a Struct followed by index/tag/value triples, got {actual_count} args"),
-      "E_PROC_ARITY",
+      "E_ARITY",
       arity_location(),
       check_warnings,
     );
@@ -148,7 +148,7 @@ pub(crate) fn check_proc_arg_types(
   if *proc == CalcitProc::NativeMapAssoc && actual_count >= min_count && actual_count.is_multiple_of(2) {
     super::super::gen_check_warning_with_location_code(
       format!("[Error] Proc `{proc}` expects a Map followed by key/value pairs, got {actual_count} args"),
-      "E_PROC_ARITY",
+      "E_ARITY",
       arity_location(),
       check_warnings,
     );
@@ -170,7 +170,7 @@ pub(crate) fn check_proc_arg_types(
           proc.as_ref(),
           args.iter().map(|a| format!("{a}")).collect::<Vec<_>>().join(" ")
         ),
-        "E_PROC_ARITY",
+        "E_ARITY",
         arity_location(),
         check_warnings,
       );
@@ -185,7 +185,7 @@ pub(crate) fn check_proc_arg_types(
         proc.as_ref(),
         args.iter().map(|a| format!("{a}")).collect::<Vec<_>>().join(" ")
       ),
-      "E_PROC_ARITY",
+      "E_ARITY",
       arity_location(),
       check_warnings,
     );

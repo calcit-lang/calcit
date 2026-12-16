@@ -202,8 +202,8 @@ await generated.main_$x_();
       String::from_utf8_lossy(&wasm_build.stderr)
     );
     assert!(
-      wasm_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI"),
-      "expected E_WASM_UNSUPPORTED_JS_FFI from calcit wasm, got:\n{wasm_stderr}"
+      wasm_stderr.contains("E_WASM_TARGET"),
+      "expected E_WASM_TARGET from calcit wasm, got:\n{wasm_stderr}"
     );
 
     let wasi_out = directory.path().join("wasi-out");
@@ -221,8 +221,8 @@ await generated.main_$x_();
       String::from_utf8_lossy(&wasi_build.stderr)
     );
     assert!(
-      wasi_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI"),
-      "expected E_WASM_UNSUPPORTED_JS_FFI from calcit wasi, got:\n{wasi_stderr}"
+      wasi_stderr.contains("E_WASM_TARGET"),
+      "expected E_WASM_TARGET from calcit wasi, got:\n{wasi_stderr}"
     );
   }
 }
@@ -860,7 +860,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       String::from_utf8_lossy(&wasm_emit.stderr)
     );
     assert!(
-      wasm_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
+      wasm_stderr.contains("E_WASM_TARGET") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
       "expected WASM rejection for js-string, got:\n{wasm_stderr}"
     );
   }
@@ -1734,8 +1734,8 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
       String::from_utf8_lossy(&wasm_check.stderr)
     );
     assert!(
-      wasm_out.contains("E_WASM_UNSUPPORTED_JS_FFI") && wasm_out.contains("try-js-cast"),
-      "expected E_WASM_UNSUPPORTED_JS_FFI mentioning try-js-cast, got:\n{wasm_out}"
+      wasm_out.contains("E_WASM_TARGET") && wasm_out.contains("try-js-cast"),
+      "expected E_WASM_TARGET mentioning try-js-cast, got:\n{wasm_out}"
     );
   }
 
@@ -2244,7 +2244,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
     "expected E_STATIC_CORE_BOUNDARY, got:\n{static_combined}"
   );
 
-  // Negative 2: WASM check rejects `try-js` with `E_WASM_UNSUPPORTED_JS_FFI`.
+  // Negative 2: WASM check rejects `try-js` with `E_WASM_TARGET`.
   #[cfg(feature = "wasm")]
   {
     let wasm_out = run_calcit(&pos_snap, &["wasm", "--check-only"]);
@@ -2255,8 +2255,8 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
       String::from_utf8_lossy(&wasm_out.stderr)
     );
     assert!(
-      wasm_combined.contains("E_WASM_UNSUPPORTED_JS_FFI"),
-      "expected E_WASM_UNSUPPORTED_JS_FFI, got:\n{wasm_combined}"
+      wasm_combined.contains("E_WASM_TARGET"),
+      "expected E_WASM_TARGET, got:\n{wasm_combined}"
     );
   }
 

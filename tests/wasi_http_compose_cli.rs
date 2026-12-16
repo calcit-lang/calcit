@@ -402,7 +402,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   );
   assert!(!native_err.status.success());
   let native_stderr = String::from_utf8_lossy(&native_err.stderr);
-  assert!(native_stderr.contains("E_WASI_EMIT_CORE"), "{native_stderr}");
+  assert!(native_stderr.contains("E_WASM_TARGET"), "{native_stderr}");
 
   let wasm_err = calcit_raw(&[compose_snapshot.to_str().unwrap(), "wasm", "--emit-core"]);
   assert!(!wasm_err.status.success());

@@ -179,17 +179,7 @@ calcit calcit.cirru js --check-only
 calcit calcit.cirru js --emit-path dist/
 ```
 
-**--typed-ir**: 兼容保留开关；`calcit js` 已默认使用 Typed Core IR 后端，显式传入与不传行为一致：
-
-```bash
-calcit calcit.cirru js --typed-ir --emit-path js-out/
-```
-
-**--skip-arity-check**: 顶层兼容保留开关，须置于 `<entry> js` 之前：
-
-```bash
-calcit --skip-arity-check calcit.cirru js
-```
+（历史过渡开关 `js --typed-ir` 与 `--skip-arity-check` 已于 `0.65.0` 移除；Typed Core IR 为唯一 JavaScript 后端且编译期静态校验参数数量。）
 
 ### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir` / `--strict-typed-ir`)
 
@@ -753,9 +743,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME`）。
 - 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME` / `E_WASI_REALTIME`）。
 
-### Perceus RC 线性内存后端（唯一后端 / `--perceus` 兼容别名）
+### Perceus RC 线性内存后端（唯一后端）
 
-自 `0.62.0` 起，Perceus RC 是 `calcit wasm` 与 `calcit wasi` 的唯一后端（已完成当前 WASM 测试集全部未排除项的 core `:tests` 100% 对齐），统一通过 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；`--perceus` 保留为兼容别名（显式传入与默认行为完全一致），旧版 `emit_wasm` 半空间拷贝压缩后端及 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关已物理移除：
+自 `0.62.0` 起，Perceus RC 是 `calcit wasm` 与 `calcit wasi` 的唯一后端（已完成当前 WASM 测试集全部未排除项的 core `:tests` 100% 对齐），统一通过 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器；旧版 `emit_wasm` 半空间拷贝压缩后端及 `--legacy-wasm` / `CALCIT_LEGACY_WASM` 回退开关已物理移除，历史兼容别名 `--perceus` 也已于 `0.65.0` 移除（直接运行 `calcit wasm` / `calcit wasi` 即可）：
 
 ```bash
 # 默认通过 Perceus RC 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）

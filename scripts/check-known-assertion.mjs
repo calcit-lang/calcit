@@ -745,7 +745,7 @@ try {
         const original = await readFile(sliceSnapshot);
         const output = join(project, `sliceable-${label}-js`);
         const diagnosticPattern = label === "missing-trait-start" || label === "extra-trait-end"
-          ? /E_TRAIT_CALL_ARITY|&trait-call method expects .*arguments/
+          ? /E_METHOD_ARITY|&trait-call method expects .*arguments/
           : /E_CALL_ARGUMENT_(?:MISMATCH|UNPROVEN)|E_(?:LOCAL_FN|FN|PROC|METHOD)_ARG_TYPE_MISMATCH/;
         for (const args of [
           ["--check-only", "--all-defs"],
@@ -2253,11 +2253,11 @@ try {
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["nullable-function", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "a-first-function", "nil"]]],
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
-        ["unsafe-direct", [], [], ["if", ["unsafe-coerce", "0", "'Bool"], "1", "2"], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
-        ["unsafe-alias", [], [], ["let", [["flag", ["unsafe-coerce", "0", "'Bool"]]], ["if", "flag", "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
+        ["unsafe-direct", [], [], ["if", ["unsafe-coerce", "0", "'Bool"], "1", "2"], /E_WASM_TARGET|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
+        ["unsafe-alias", [], [], ["let", [["flag", ["unsafe-coerce", "0", "'Bool"]]], ["if", "flag", "1", "2"]], /E_WASM_TARGET|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-producer", [], [], ["let", [["as-bool", ["fn", [],
           ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Bool"], [":features", ["#{}", ":js-ffi"]]]],
-          ["unsafe-coerce", "0", "'Bool"]]]], ["if", ["as-bool"], "1", "2"]], /E_WASM_UNSUPPORTED_JS_FFI|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
+          ["unsafe-coerce", "0", "'Bool"]]]], ["if", ["as-bool"], "1", "2"]], /E_WASM_TARGET|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
         ["unsafe-nil", [], [], ["if", ["unsafe-coerce", "nil", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
         ["unsafe-unit", [], [], ["if", ["unsafe-coerce", "&unit", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
         ["unsafe-refinement", ["value"], ["'Number"], ["let", [["refined", ["unsafe-coerce", "value", "'UInt32"]]],
