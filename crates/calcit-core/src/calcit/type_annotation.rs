@@ -222,9 +222,13 @@ pub(crate) fn substitute_type_slot_in_annotation(
   let clean_target = slot_name.trim_start_matches('*').trim_start_matches(':');
   match ty.as_ref() {
     CalcitTypeAnnotation::TypeSlot(name) if name.trim_start_matches('*').trim_start_matches(':') == clean_target => replacement.clone(),
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
       let next_base = substitute_type_slot_in_annotation(base, clean_target, replacement);
-      CalcitTypeAnnotation::project_associated_type(next_base, assoc.clone())
+      let next_args: Vec<Arc<CalcitTypeAnnotation>> = args
+        .iter()
+        .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+        .collect();
+      CalcitTypeAnnotation::project_associated_type_with_args(next_base, assoc.clone(), Arc::new(next_args))
     }
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_type_slot_in_annotation(
       inner,
@@ -793,8 +797,8 @@ pub enum CalcitTypeAnnotation {
   /// A type slot reference declared via `deftype-slot` and bound via `bind-type`.
   /// At type-checking time, this is resolved by looking up the global TYPE_SLOTS registry.
   TypeSlot(Arc<str>),
-  /// Associated type projection on a type or type variable, e.g. `Self::Item` or `T::Item`.
-  AssocType(Arc<CalcitTypeAnnotation>, EdnTag),
+  /// Associated type projection on a type or type variable, e.g. `Self::Item`, `T::Item`, or `Self::Mapped<B>`.
+  AssocType(Arc<CalcitTypeAnnotation>, EdnTag, Arc<Vec<Arc<CalcitTypeAnnotation>>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1112,8 +1116,8 @@ impl CalcitTypeAnnotation {
     }
     match self {
       Self::TypeSlot(name) => resolve_type_slot(name).is_some_and(|bound| bound.is_option_type()),
-      Self::AssocType(base, assoc) => {
-        let projected = Self::project_associated_type(base.clone(), assoc.clone());
+      Self::AssocType(base, assoc, args) => {
+        let projected = Self::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
         projected.as_ref() != self && projected.is_option_type()
       }
       _ => false,
@@ -1129,8 +1133,8 @@ impl CalcitTypeAnnotation {
     match self {
       Self::Nullable(inner, NullableOrigin::Inferred) => Some(inner.clone()),
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.option_payload()),
-      Self::AssocType(base, assoc) => {
-        let projected = Self::project_associated_type(base.clone(), assoc.clone());
+      Self::AssocType(base, assoc, args) => {
+        let projected = Self::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
         if projected.as_ref() == self {
           None
         } else {
@@ -1270,7 +1274,13 @@ impl CalcitTypeAnnotation {
         }
         Ok(())
       }
-      Self::AssocType(base, _) => base.validate_applied_type_args(),
+      Self::AssocType(base, _, args) => {
+        base.validate_applied_type_args()?;
+        for arg in args.iter() {
+          arg.validate_applied_type_args()?;
+        }
+        Ok(())
+      }
       Self::StructDef(_) | Self::EnumDef(_) | Self::Trait(_) | Self::DynTrait(_) | Self::TraitSet(_) | Self::Custom(_) => Ok(()),
       Self::Bool
       | Self::Never

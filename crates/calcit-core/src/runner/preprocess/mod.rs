@@ -3386,12 +3386,40 @@ fn is_trait_types_entry(item: &Calcit) -> bool {
   matches!(item, Calcit::List(entry) if matches!(entry.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "types"))
 }
 
-fn parse_trait_associated_types_from_source<'a>(items: impl Iterator<Item = &'a Calcit>) -> Vec<EdnTag> {
+fn parse_trait_associated_types_from_source<'a>(
+  items: impl Iterator<Item = &'a Calcit>,
+) -> Vec<crate::calcit::CalcitAssociatedTypeDecl> {
   let mut out = Vec::new();
   for item in items {
     match item {
-      Calcit::Tag(tag) => out.push(tag.to_owned()),
-      Calcit::Symbol { sym, .. } | Calcit::Str(sym) => out.push(EdnTag::new(sym.trim_start_matches('\''))),
+      Calcit::Tag(tag) => out.push(crate::calcit::CalcitAssociatedTypeDecl::simple(tag.to_owned())),
+      Calcit::Symbol { sym, .. } | Calcit::Str(sym) => out.push(crate::calcit::CalcitAssociatedTypeDecl::simple(EdnTag::new(
+        sym.trim_start_matches('\''),
+      ))),
+      Calcit::List(parts) => {
+        let offset = usize::from(
+          matches!(parts.first(), Some(Calcit::Proc(CalcitProc::List)))
+            || matches!(parts.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]")
+            || matches!(parts.first(), Some(Calcit::Import(CalcitImport { ns, def, .. })) if &**ns == calcit::CORE_NS && &**def == "[]"),
+        );
+        let Some(head) = parts.get(offset) else {
+          continue;
+        };
+        let assoc_name = match head {
+          Calcit::Tag(tag) => tag.to_owned(),
+          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+          _ => continue,
+        };
+        let mut params = Vec::new();
+        for p in parts.iter().skip(offset + 1) {
+          match p {
+            Calcit::Tag(tag) => params.push(Arc::from(tag.ref_str())),
+            Calcit::Symbol { sym, .. } | Calcit::Str(sym) => params.push(Arc::from(sym.trim_start_matches('\''))),
+            _ => {}
+          }
+        }
+        out.push(crate::calcit::CalcitAssociatedTypeDecl::generic(assoc_name, params));
+      }
       _ => {}
     }
   }

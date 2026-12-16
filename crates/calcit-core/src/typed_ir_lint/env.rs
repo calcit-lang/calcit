@@ -528,8 +528,12 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::JsObject => hash_str_pair(19, ns, "jsobj"),
         CalcitTypeAnnotation::TypeVar(v) => hash_str_pair(20, ns, v.as_ref()),
         CalcitTypeAnnotation::TypeSlot(s) => hash_str_pair(21, ns, s.as_ref()),
-        CalcitTypeAnnotation::AssocType(base, assoc) => {
-          mix_pair(digest_inner(base, ns, memo), hash_str_pair(44, ns, assoc.ref_str()), 44)
+        CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+          let mut acc = mix_pair(digest_inner(base, ns, memo), hash_str_pair(44, ns, assoc.ref_str()), 44);
+          for arg in args.iter() {
+            acc = mix_pair(acc, digest_inner(arg, ns, memo), 44);
+          }
+          acc
         }
         CalcitTypeAnnotation::Method => hash_str_pair(22, ns, "method"),
         CalcitTypeAnnotation::Macro(m) => hash_str_pair(23, ns, &format!("{m:?}")),
@@ -747,13 +751,24 @@ impl<'a> CoreLintEnv<'a> {
           format!("tv:{}", canonical_type_var_name(v))
         }
       }
-      CalcitTypeAnnotation::AssocType(base, assoc) => {
-        let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+      CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+        let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
         if projected.as_ref() != unfolded.as_ref() {
           self.structural_type_identity_key_inner(&projected, current_ns, active_aliases, unfold_depth + 1, budget)
-        } else {
+        } else if args.is_empty() {
           format!(
             "assoc<{}::{}>",
+            self.structural_type_identity_key_inner(base, current_ns, active_aliases, unfold_depth, budget),
+            assoc.ref_str()
+          )
+        } else {
+          let rendered_args = args
+            .iter()
+            .map(|arg| self.structural_type_identity_key_inner(arg, current_ns, active_aliases, unfold_depth, budget))
+            .collect::<Vec<_>>()
+            .join(",");
+          format!(
+            "assoc<{}::{}<{rendered_args}>>",
             self.structural_type_identity_key_inner(base, current_ns, active_aliases, unfold_depth, budget),
             assoc.ref_str()
           )

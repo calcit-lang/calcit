@@ -797,8 +797,8 @@ impl GraphBuilder {
       CalcitTypeAnnotation::Dynamic if self.allow_dynamic => Ok(self.push(DataShapeNode::Dynamic)),
       CalcitTypeAnnotation::Dynamic => Err(unsupported_type("Dynamic is forbidden in a closed data shape")),
       CalcitTypeAnnotation::TypeVar(name) => Err(unsupported_type(&format!("generic variable '{name} is not bound"))),
-      CalcitTypeAnnotation::AssocType(base, assoc) => {
-        let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+      CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+        let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
         if projected.as_ref() == target {
           Err(unsupported_type(&format!(
             "associated type `{}::{}` is not bound",

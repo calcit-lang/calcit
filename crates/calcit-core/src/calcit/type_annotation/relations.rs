@@ -201,8 +201,13 @@ pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], f
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Nullable(inner, _)
-      | CalcitTypeAnnotation::Variadic(inner)
-      | CalcitTypeAnnotation::AssocType(inner, _) => walk(inner, free_only, bound, names),
+      | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
+      CalcitTypeAnnotation::AssocType(base, _, args) => {
+        walk(base, free_only, bound, names);
+        for ty in args.iter() {
+          walk(ty, free_only, bound, names);
+        }
+      }
       CalcitTypeAnnotation::Map(key, value) => {
         walk(key, free_only, bound, names);
         walk(value, free_only, bound, names);
@@ -502,7 +507,7 @@ impl CallTypeProof {
       expected.substitute_free_type_vars(&self.renaming)
     };
     let expected = if !self.renamed_where_bounds.is_empty()
-      && expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _)))
+      && expected.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _, _)))
     {
       expected.substitute_type_vars_with_where_bounds(&self.bindings, &self.renamed_where_bounds)
     } else {
@@ -729,6 +734,22 @@ impl CallTypeProof {
     } else {
       Some(resolved)
     }
+  }
+
+  /// Substitute bound callee variables (and project associated types) for diagnostics,
+  /// restoring any still-unbound fresh variables back to their source names.
+  pub(crate) fn display_expected(&self, expected: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation> {
+    let mut bindings = self.bindings.clone();
+    for (orig, fresh_ty) in &self.renaming {
+      if let CalcitTypeAnnotation::TypeVar(fresh_name) = fresh_ty.as_ref() {
+        bindings
+          .entry(fresh_name.clone())
+          .or_insert_with(|| Arc::new(CalcitTypeAnnotation::TypeVar(orig.clone())));
+      }
+    }
+    expected
+      .substitute_type_vars(&self.renaming)
+      .substitute_type_vars_with_where_bounds(&bindings, &self.renamed_where_bounds)
   }
 
   /// Ordinary inference retains its existing open-payload fallback; proof

@@ -715,7 +715,7 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::Nullable(_, _)
     | CalcitTypeAnnotation::TypeVar(_)
     | CalcitTypeAnnotation::TypeSlot(_)
-    | CalcitTypeAnnotation::AssocType(_, _)
+    | CalcitTypeAnnotation::AssocType(_, _, _)
     | CalcitTypeAnnotation::Variadic(_)
     | CalcitTypeAnnotation::Syntax(_)
     | CalcitTypeAnnotation::JsObject => false,
@@ -1792,7 +1792,7 @@ pub(super) fn resolve_defimpl_method_context(
     lookup_source_backed_trait_def(&trait_ns, &trait_def_name).map(|t| Arc::new(t.with_definition_ref(&trait_ns, &trait_def_name)))
   }?;
 
-  let mut assoc_bindings: Vec<(EdnTag, Arc<CalcitTypeAnnotation>)> = Vec::new();
+  let mut assoc_bindings: Vec<crate::calcit::CalcitAssociatedTypeBinding> = Vec::new();
   for clause in args.iter().skip(2) {
     let Calcit::List(list) = clause else { continue };
     if matches!(list.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "types") {
@@ -1801,14 +1801,43 @@ pub(super) fn resolve_defimpl_method_context(
         let (Some(raw_name), Some(raw_type)) = (pair.first(), pair.get(1)) else {
           continue;
         };
-        let assoc_name = match raw_name {
-          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
-          Calcit::Tag(tag) => tag.clone(),
+        let (assoc_name, assoc_params) = match raw_name {
+          Calcit::Symbol { sym, .. } | Calcit::Str(sym) => (EdnTag::new(sym.trim_start_matches('\'')), vec![]),
+          Calcit::Tag(tag) => (tag.clone(), vec![]),
+          Calcit::List(header) if header.len() >= 2 => {
+            let head_name = match header.first().unwrap() {
+              Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::new(sym.trim_start_matches('\'')),
+              Calcit::Tag(tag) => tag.clone(),
+              _ => continue,
+            };
+            let mut params = Vec::new();
+            let mut valid = true;
+            for p in header.iter().skip(1) {
+              match p {
+                Calcit::Symbol { sym, .. } | Calcit::Str(sym) => params.push(Arc::from(sym.trim_start_matches('\''))),
+                Calcit::Tag(tag) => params.push(Arc::from(tag.ref_str())),
+                _ => {
+                  valid = false;
+                  break;
+                }
+              }
+            }
+            if !valid {
+              continue;
+            }
+            (head_name, params)
+          }
           _ => continue,
         };
+        let mut combined_generics = impl_generics.clone();
+        combined_generics.extend(assoc_params.iter().cloned());
         let qualified_type_form = crate::builtins::meta::qualify_trait_member_type_form(raw_type, file_ns);
-        let assoc_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&qualified_type_form, &impl_generics);
-        assoc_bindings.push((assoc_name, assoc_ty));
+        let assoc_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&qualified_type_form, &combined_generics);
+        assoc_bindings.push(crate::calcit::CalcitAssociatedTypeBinding::generic(
+          assoc_name,
+          assoc_params,
+          assoc_ty,
+        ));
       }
     }
   }

@@ -133,10 +133,11 @@ impl Hash for CalcitTypeAnnotation {
         "type-slot".hash(state);
         name.hash(state);
       }
-      Self::AssocType(base, assoc) => {
+      Self::AssocType(base, assoc, args) => {
         "assoc-type".hash(state);
         base.hash(state);
         assoc.hash(state);
+        args.hash(state);
       }
     }
   }
@@ -194,7 +195,9 @@ impl Ord for CalcitTypeAnnotation {
       (Self::Trait(a), Self::Trait(b)) => super::compare::compare_calcit_trait_values(a, b),
       (Self::DynTrait(a), Self::DynTrait(b)) => super::compare::compare_calcit_trait_values(a, b),
       (Self::TraitSet(a), Self::TraitSet(b)) => super::compare::compare_trait_sequences(a, b),
-      (Self::AssocType(ab, aa), Self::AssocType(bb, ba)) => ab.cmp(bb).then_with(|| aa.cmp(ba)),
+      (Self::AssocType(ab, aa, a_args), Self::AssocType(bb, ba, b_args)) => {
+        ab.cmp(bb).then_with(|| aa.cmp(ba)).then_with(|| a_args.cmp(b_args))
+      }
       _ => Ordering::Equal, // other variants already separated by kind order
     }
   }

@@ -1085,7 +1085,13 @@
         '&core-list-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for list\nNOTE: ordering matters; &core-list-methods must come before internal/&core-add-list-impl, otherwise list .add may be shadowed by Add trait :add."
           :code $ quote $ def &core-list-impls
-            [] &core-list-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Add internal/&core-add-list-impl) (&impl::new Len internal/&core-len-list-impl) (&impl::new Mappable internal/&core-mappable-list-impl) (&impl::new Countable internal/&core-countable-list-impl)
+            [] &core-list-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Add internal/&core-add-list-impl) (&impl::new Len internal/&core-len-list-impl)
+              &impl::new Mappable
+                :: :&associated-types $ [] ([] :Item 'T)
+                  [] ([] :Mapped 'B)
+                    quote $ List B
+                :: :map &list:map
+              &impl::new Countable internal/&core-countable-list-impl
               &impl::new Sliceable $ :: :slice internal/&slice-list
               &impl::new Emptyable $ :: :empty &list:empty
               &impl::new Sequence
@@ -1122,7 +1128,14 @@
           :tags $ #{} :internal
         '&core-map-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for map")
           :code $ quote $ def &core-map-impls
-            [] &core-map-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-map-impl) (&impl::new Mappable internal/&core-mappable-map-impl) (&impl::new Countable internal/&core-countable-map-impl)
+            [] &core-map-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-map-impl)
+              &impl::new Mappable
+                :: :&associated-types $ []
+                  [] :Item $ quote $ Tuple K V
+                  [] ([] :Mapped 'B)
+                    quote $ Map Dynamic Dynamic
+                :: :map &map:map
+              &impl::new Countable internal/&core-countable-map-impl
               &impl::new Emptyable $ :: :empty &map:empty
               &impl::new Lookup
                 :: :&associated-types $ [] ([] :Key 'K) ([] :Value 'V)
@@ -1211,7 +1224,13 @@
               :tags $ #{} :core :unit
         '&core-set-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for set")
           :code $ quote $ def &core-set-impls
-            [] &core-set-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-set-impl) (&impl::new Mappable internal/&core-mappable-set-impl) (&impl::new Countable internal/&core-countable-set-impl)
+            [] &core-set-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-set-impl)
+              &impl::new Mappable
+                :: :&associated-types $ [] ([] :Item 'T)
+                  [] ([] :Mapped 'B)
+                    quote $ Set B
+                :: :map &set:map
+              &impl::new Countable internal/&core-countable-set-impl
               &impl::new Emptyable $ :: :empty &set:empty
               &impl::new Iterable
                 :: :&associated-types $ [] $ [] :Item 'T
@@ -6427,10 +6446,11 @@
           :tags $ #{} :data
         'Mappable $ %{} 'CodeEntry (:doc "|Core trait: Mappable")
           :code $ quote $ deftrait Mappable
+            :types Item $ Mapped B
             .map $ Fn Self
-              Fn T (-> U) (:features :pass)
-              -> Self
-              :generics T U
+              Fn Self::Item (-> B) (:features :pass)
+              -> $ Self::Mapped B
+              :generics B
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
@@ -6501,7 +6521,10 @@
                 assert-type None $ Option Number
               :tags $ #{} :core :unit
         'OptionMappableImpl $ %{} 'CodeEntry (:doc "|Trait impl for Mappable on Option")
-          :code $ quote $ defimpl Option Mappable (.map option:map)
+          :code $ quote $ defimpl Option Mappable
+            :types (Item T)
+              (Mapped B) (Option B)
+            .map option:map
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :trait-impl
@@ -6618,7 +6641,10 @@
                     fn () $ Result :ok 99
               :tags $ #{} :core :unit
         'ResultMappableImpl $ %{} 'CodeEntry (:doc "|Trait impl for Mappable on Result")
-          :code $ quote $ defimpl Result Mappable (.map result:map)
+          :code $ quote $ defimpl Result Mappable
+            :types (Item T)
+              (Mapped B) (Result B E)
+            .map result:map
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :trait-impl
@@ -9291,7 +9317,15 @@
                                       n0 $ &list:nth binding 0
                                       t0 $ &list:nth binding 1
                                       k0 $ if (tag? n0) n0 $ if (symbol? n0) (&turn-tag n0)
-                                        raise $ str-spaced "|defimpl :types expects associated type name as symbol or tag, got:" n0
+                                        if
+                                          and (list? n0)
+                                            &>= (&list:count n0) 2
+                                          let
+                                              parts $ &list:map n0 $ fn (part)
+                                                if (tag? part) part $ if (symbol? part) (&turn-tag part)
+                                                  raise $ str-spaced "|defimpl :types GAT expects symbol or tag, got:" part
+                                            quasiquote $ [] ~@parts
+                                          raise $ str-spaced "|defimpl :types expects associated type name or (Name Param...), got:" n0
                                       t1 $ internal/normalize-trait-type t0
                                     quasiquote $ [] ~k0 $ quote ~t1
                       &let
@@ -9542,7 +9576,15 @@
                               , &unit
                             &list:map names $ fn (raw-name)
                               if (tag? raw-name) raw-name $ if (symbol? raw-name) (&turn-tag raw-name)
-                                raise $ str-spaced "|deftrait :types expects associated type name as symbol or tag, got:" raw-name
+                                if
+                                  and (list? raw-name)
+                                    &>= (&list:count raw-name) 2
+                                  let
+                                      parts $ &list:map raw-name $ fn (part)
+                                        if (tag? part) part $ if (symbol? part) (&turn-tag part)
+                                          raise $ str-spaced "|deftrait :types GAT expects symbol or tag, got:" part
+                                    quasiquote $ [] ~@parts
+                                  raise $ str-spaced "|deftrait :types expects associated type name or (Name Param...), got:" raw-name
                     &let
                       normalized $ &list:map
                         &list:filter entries $ fn (entry)
@@ -13820,26 +13862,16 @@
             quote $ assert= ([] |1 |2 |3)
               map ([] 1 2 3) str
           :schema $ quote $ Fn C
-            Fn T (-> U) (:features :pass)
-            -> Dynamic
-            :generics C T U
+            Fn C::Item (-> B) (:features :pass)
+            -> $ C::Mapped B
+            :generics C B
             :where $ C Mappable
-            :open :intrinsic
-            :cases
-              Fn (List T)
-                Fn T (-> U) (:features :pass)
-                -> $ List U
-                :generics T U
-              Fn (Set T)
-                Fn T (-> U) (:features :pass)
-                -> $ Set U
-                :generics T U
-              Fn (Map K V)
-                Fn (Tuple K V)
-                  -> $ Tuple K2 V2
-                  :features :pass
-                -> $ Map K2 V2
-                :generics K V K2 V2
+            :cases $ Fn (Map K V)
+              Fn (Tuple K V)
+                -> $ Tuple K2 V2
+                :features :pass
+              -> $ Map K2 V2
+              :generics K V K2 V2
           :tests $ []
             %{} 'TestEntry (:name |maps-over-sets)
               :code $ quote $ assert= (#{} 2 3 4)

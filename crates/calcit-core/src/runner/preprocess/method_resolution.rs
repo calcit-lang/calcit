@@ -98,13 +98,26 @@ pub(super) fn try_specialize_polymorphic_call(
   }
 
   // --- Calcit-level (user def) specializations: higher-order collection ops ---
-  let core_def_name = resolve_checked_call_contract(fn_ns, fn_def, processed_args, scope_types).and_then(|contract| {
-    if let Some(CheckedCallLowering::CoreDef(def_name)) = contract.lowering {
-      Some(def_name)
-    } else {
-      None
-    }
-  });
+  let core_def_name = resolve_checked_call_contract(fn_ns, fn_def, processed_args, scope_types)
+    .and_then(|contract| {
+      if let Some(CheckedCallLowering::CoreDef(def_name)) = contract.lowering {
+        Some(def_name)
+      } else {
+        None
+      }
+    })
+    .or_else(|| {
+      if fn_ns == calcit::CORE_NS && fn_def == "map" && processed_args.len() == 2 {
+        match receiver_type.as_ref() {
+          T::List(_) => Some("&list:map"),
+          T::Tuple(slots) if T::homogeneous_tuple_item(slots).is_some() => Some("&list:map"),
+          T::Set(_) => Some("&set:map"),
+          _ => None,
+        }
+      } else {
+        None
+      }
+    });
   if let Some(def_name) = core_def_name {
     let head = Calcit::Import(CalcitImport {
       ns: calcit::CORE_NS.into(),
@@ -639,58 +652,13 @@ pub(super) fn nominal_callable_scope_name(receiver_type: &CalcitTypeAnnotation, 
 }
 
 /// Prefer the originating trait contract, then fall back to the evaluated Fn metadata.
-fn substitute_impl_assoc_types(ty: &Arc<CalcitTypeAnnotation>, impl_value: &CalcitImpl) -> Arc<CalcitTypeAnnotation> {
-  use CalcitTypeAnnotation as T;
-  match ty.as_ref() {
-    T::AssocType(base, assoc) if matches!(base.as_ref(), T::TypeVar(name) if name.trim_start_matches('\'') == "Self") => {
-      impl_value.associated_type(assoc.ref_str()).cloned().unwrap_or_else(|| ty.clone())
-    }
-    T::List(inner) => Arc::new(T::List(substitute_impl_assoc_types(inner, impl_value))),
-    T::Set(inner) => Arc::new(T::Set(substitute_impl_assoc_types(inner, impl_value))),
-    T::Ref(inner, open_reason) => Arc::new(T::Ref(substitute_impl_assoc_types(inner, impl_value), *open_reason)),
-    T::Nullable(inner, origin) => Arc::new(T::Nullable(substitute_impl_assoc_types(inner, impl_value), *origin)),
-    T::Variadic(inner) => Arc::new(T::Variadic(substitute_impl_assoc_types(inner, impl_value))),
-    T::Map(k, v) => Arc::new(T::Map(
-      substitute_impl_assoc_types(k, impl_value),
-      substitute_impl_assoc_types(v, impl_value),
-    )),
-    T::Tuple(items) => Arc::new(T::Tuple(Arc::new(
-      items.iter().map(|item| substitute_impl_assoc_types(item, impl_value)).collect(),
-    ))),
-    T::TypeRef(name, args) if !args.is_empty() => Arc::new(T::TypeRef(
-      name.clone(),
-      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
-    )),
-    T::Struct(def, args) if !args.is_empty() => Arc::new(T::Struct(
-      def.clone(),
-      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
-    )),
-    T::Enum(def, args) if !args.is_empty() => Arc::new(T::Enum(
-      def.clone(),
-      Arc::new(args.iter().map(|arg| substitute_impl_assoc_types(arg, impl_value)).collect()),
-    )),
-    T::Fn(fn_annot) => {
-      let mut updated = (**fn_annot).clone();
-      updated.arg_types = fn_annot
-        .arg_types
-        .iter()
-        .map(|arg| substitute_impl_assoc_types(arg, impl_value))
-        .collect();
-      updated.rest_type = fn_annot.rest_type.as_ref().map(|r| substitute_impl_assoc_types(r, impl_value));
-      updated.return_type = substitute_impl_assoc_types(&fn_annot.return_type, impl_value);
-      Arc::new(T::Fn(Arc::new(updated)))
-    }
-    _ => ty.clone(),
-  }
-}
-
 pub(super) fn impl_method_schema(impl_value: &CalcitImpl, method_name: &str, fallback: &CalcitFn) -> Arc<CalcitTypeAnnotation> {
   if let Some(trait_def) = impl_value.origin()
     && let Some(method_idx) = trait_def.method_index(method_name)
     && let Some(method_type) = trait_def.method_types.get(method_idx)
   {
     if !impl_value.associated_types.is_empty() {
-      return substitute_impl_assoc_types(method_type, impl_value);
+      return crate::builtins::structs::substitute_self_assoc_types(method_type, &impl_value.associated_types);
     }
     return method_type.clone();
   }

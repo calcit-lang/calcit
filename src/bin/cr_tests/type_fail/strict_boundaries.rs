@@ -1284,10 +1284,7 @@ fn strict_specialized_map_contracts_reject_concrete_callbacks_for_open_payload()
       error.contains("fn(dynamic)"),
       "specialized callback contract should expose the open payload: {error}"
     );
-    assert!(
-      error.contains("decode or narrow the payload"),
-      "migration should be actionable: {error}"
-    );
+    assert!(error.contains("decode or narrow"), "migration should be actionable: {error}");
 
     let option_entries = load_snippet_entries_with_main_schema(
       "let\n    consume $ fn (value)\n      hint-fn $ Fn (Option Dynamic) (-> Dynamic)\n      value .map $ fn (item)\n        hint-fn $ Fn Number (-> Number)\n        + item 1\n  consume $ Option :some 1",

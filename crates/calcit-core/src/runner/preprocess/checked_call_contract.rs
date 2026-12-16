@@ -778,27 +778,6 @@ fn resolve_checked_call_contract_inner(
         lowering: None,
       })
     }
-    ("map", T::List(item_type) | T::Set(item_type)) => {
-      let syntax_member = is_syntax_member(item_type);
-      let output_type = if syntax_member {
-        Arc::new(T::TypeVar(Arc::from("MapOutput")))
-      } else {
-        mapper_output_type(args.get(1)?, scope_types, std::slice::from_ref(item_type), "MapOutput")
-      };
-      let (return_type, target) = if !syntax_member && let Some(len) = homogeneous_tuple_len {
-        (Arc::new(T::Tuple(Arc::new(vec![output_type.clone(); len]))), "&list:map")
-      } else if matches!(receiver_type.as_ref(), T::List(_)) {
-        (Arc::new(T::List(output_type.clone())), "&list:map")
-      } else {
-        (Arc::new(T::Set(output_type.clone())), "&set:map")
-      };
-      let expected_types = (!syntax_member).then(|| vec![receiver_type.clone(), fn_type(vec![item_type.clone()], output_type)]);
-      Some(CheckedCallContract {
-        expected_types,
-        return_type,
-        lowering: Some(CheckedCallLowering::CoreDef(target)),
-      })
-    }
     ("map-indexed", T::List(item_type)) if !is_syntax_member(item_type) => {
       let output_type = mapper_output_type(
         args.get(1)?,
@@ -1335,24 +1314,41 @@ mod tests {
   }
 
   #[test]
-  fn collection_contract_binds_checking_inference_and_lowering_evidence() {
+  fn mappable_gat_replaces_hardcoded_list_and_set_map_contract() {
     let number = Arc::new(CalcitTypeAnnotation::Number);
     let string = Arc::new(CalcitTypeAnnotation::String);
-    let receiver = Arc::new(CalcitTypeAnnotation::List(number.clone()));
-    let mapper = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], string.clone()));
-    let args = CalcitList::from(&[local("items", receiver.clone()), local("render", mapper)] as &[Calcit]);
+    let list_receiver = Arc::new(CalcitTypeAnnotation::List(number.clone()));
+    let set_receiver = Arc::new(CalcitTypeAnnotation::Set(number.clone()));
+    let mapper = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number], string.clone()));
+    let list_args = CalcitList::from(&[local("items", list_receiver.clone()), local("render", mapper.clone())] as &[Calcit]);
+    let set_args = CalcitList::from(&[local("items", set_receiver.clone()), local("render", mapper)] as &[Calcit]);
 
-    let contract = resolve_checked_call_contract(calcit::CORE_NS, "map", &args, &ScopeTypes::new())
-      .expect("typed list map should have one checked contract");
-    let expected_types = contract.expected_types.as_ref().expect("typed map should bind checking evidence");
-    assert_eq!(expected_types[0], receiver);
-    let CalcitTypeAnnotation::Fn(callback) = expected_types[1].as_ref() else {
-      panic!("map callback should be checked as a function");
-    };
-    assert_eq!(callback.arg_types.as_slice(), &[number]);
-    assert_eq!(callback.return_type, string);
-    assert_eq!(contract.return_type, Arc::new(CalcitTypeAnnotation::List(string)));
-    assert_eq!(contract.lowering, Some(CheckedCallLowering::CoreDef("&list:map")));
+    assert!(
+      resolve_checked_call_contract(calcit::CORE_NS, "map", &list_args, &ScopeTypes::new()).is_none(),
+      "`map` on List now resolves through the `Mappable` GAT schema instead of a hardcoded contract"
+    );
+    assert!(
+      resolve_checked_call_contract(calcit::CORE_NS, "map", &set_args, &ScopeTypes::new()).is_none(),
+      "`map` on Set now resolves through the `Mappable` GAT schema instead of a hardcoded contract"
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type_for_trait_with_args(
+        list_receiver,
+        cirru_edn::EdnTag::new("Mapped"),
+        Arc::new(vec![string.clone()]),
+        Some("calcit.core/Mappable"),
+      ),
+      Arc::new(CalcitTypeAnnotation::List(string.clone()))
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type_for_trait_with_args(
+        set_receiver,
+        cirru_edn::EdnTag::new("Mapped"),
+        Arc::new(vec![string.clone()]),
+        Some("calcit.core/Mappable"),
+      ),
+      Arc::new(CalcitTypeAnnotation::Set(string))
+    );
   }
 
   #[test]
@@ -1527,10 +1523,10 @@ mod tests {
         local("forms", Arc::new(CalcitTypeAnnotation::List(member))),
         local("predicate", Arc::new(CalcitTypeAnnotation::DynFn)),
       ] as &[Calcit]);
-      let contract = resolve_checked_call_contract(calcit::CORE_NS, "map", &syntax_args, &ScopeTypes::new())
-        .expect("macro syntax collections retain their lowering target");
-      assert!(contract.expected_types.is_none());
-      assert!(contract.lowering.is_some());
+      assert!(
+        resolve_checked_call_contract(calcit::CORE_NS, "map", &syntax_args, &ScopeTypes::new()).is_none(),
+        "macro syntax lists no longer require a hardcoded map contract"
+      );
     }
     assert!(!is_syntax_member(&CalcitTypeAnnotation::List(crate::calcit::DYNAMIC_TYPE.clone())));
   }
@@ -1580,15 +1576,23 @@ mod tests {
   #[test]
   fn trait_scoped_assoc_projection_disambiguates_lookup_and_updatable_in_both_orders() {
     use crate::calcit::type_annotation::CallTypeProof;
-    use crate::calcit::{CalcitGenericBound, CalcitImpl, CalcitStructDef, CalcitTrait};
+    use crate::calcit::{
+      CalcitAssociatedTypeBinding, CalcitAssociatedTypeDecl, CalcitGenericBound, CalcitImpl, CalcitStructDef, CalcitTrait,
+    };
     use cirru_edn::EdnTag;
 
     let mut lookup_trait = CalcitTrait::new_reference("calcit.core/Lookup");
-    lookup_trait.associated_types = Arc::new(vec![EdnTag::new("Key"), EdnTag::new("Value")]);
+    lookup_trait.associated_types = Arc::new(vec![
+      CalcitAssociatedTypeDecl::simple(EdnTag::new("Key")),
+      CalcitAssociatedTypeDecl::simple(EdnTag::new("Value")),
+    ]);
     let lookup_trait = Arc::new(lookup_trait);
 
     let mut updatable_trait = CalcitTrait::new_reference("calcit.core/Updatable");
-    updatable_trait.associated_types = Arc::new(vec![EdnTag::new("Key"), EdnTag::new("Value")]);
+    updatable_trait.associated_types = Arc::new(vec![
+      CalcitAssociatedTypeDecl::simple(EdnTag::new("Key")),
+      CalcitAssociatedTypeDecl::simple(EdnTag::new("Value")),
+    ]);
     let updatable_trait = Arc::new(updatable_trait);
 
     let lookup_impl = Arc::new(CalcitImpl {
@@ -1597,8 +1601,8 @@ mod tests {
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
       associated_types: Arc::new(vec![
-        (EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::String)),
-        (EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::Number)),
+        CalcitAssociatedTypeBinding::simple(EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::String)),
+        CalcitAssociatedTypeBinding::simple(EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::Number)),
       ]),
     });
     let updatable_impl = Arc::new(CalcitImpl {
@@ -1607,8 +1611,8 @@ mod tests {
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
       associated_types: Arc::new(vec![
-        (EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::Tag)),
-        (EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::String)),
+        CalcitAssociatedTypeBinding::simple(EdnTag::new("Key"), Arc::new(CalcitTypeAnnotation::Tag)),
+        CalcitAssociatedTypeBinding::simple(EdnTag::new("Value"), Arc::new(CalcitTypeAnnotation::String)),
       ]),
     });
 
@@ -1652,8 +1656,12 @@ mod tests {
 
       // Verify CallTypeProof with Updatable where-bound accepts Tag + (String -> String) and rejects (Number -> Number).
       let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-      let t_key = Arc::new(CalcitTypeAnnotation::AssocType(t_var.clone(), EdnTag::new("Key")));
-      let t_val = Arc::new(CalcitTypeAnnotation::AssocType(t_var.clone(), EdnTag::new("Value")));
+      let t_key = Arc::new(CalcitTypeAnnotation::AssocType(t_var.clone(), EdnTag::new("Key"), Arc::new(vec![])));
+      let t_val = Arc::new(CalcitTypeAnnotation::AssocType(
+        t_var.clone(),
+        EdnTag::new("Value"),
+        Arc::new(vec![]),
+      ));
       let cb_expected = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![t_val.clone()], t_val));
       let updatable_bounds = vec![CalcitGenericBound {
         name: Arc::from("T"),
@@ -1745,10 +1753,7 @@ mod tests {
       ),
       local("transform", Arc::new(CalcitTypeAnnotation::DynFn)),
     ] as &[Calcit]);
-    let syntax_contract = resolve_checked_call_contract(calcit::CORE_NS, "map", &syntax_args, &ScopeTypes::new())
-      .expect("a proven Syntax list should retain its existing lowering");
-    assert!(syntax_contract.expected_types.is_none());
-    assert_eq!(syntax_contract.lowering, Some(CheckedCallLowering::CoreDef("&list:map")));
+    assert!(resolve_checked_call_contract(calcit::CORE_NS, "map", &syntax_args, &ScopeTypes::new()).is_none());
   }
 
   #[test]

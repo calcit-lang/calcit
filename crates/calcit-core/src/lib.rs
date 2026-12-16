@@ -186,7 +186,7 @@ mod core_snapshot_tests {
       panic!("calcit.core/map should retain its function schema");
     };
 
-    assert_eq!(signature.generics.as_ref(), &[Arc::from("C"), Arc::from("T"), Arc::from("U")]);
+    assert_eq!(signature.generics.as_ref(), &[Arc::from("C"), Arc::from("B")]);
     assert_eq!(signature.where_bounds.len(), 1);
     assert_eq!(signature.where_bounds[0].name.as_ref(), "C");
     assert_eq!(signature.where_bounds[0].traits.len(), 1);
@@ -199,9 +199,31 @@ mod core_snapshot_tests {
       panic!("calcit.core/map mapper argument should retain its nested function schema");
     };
     assert!(
-      matches!(mapper_signature.arg_types.as_slice(), [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
+      matches!(
+        mapper_signature.arg_types.as_slice(),
+        [arg] if matches!(
+          arg.as_ref(),
+          CalcitTypeAnnotation::AssocType(base, assoc, args)
+            if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "C")
+              && assoc.ref_str() == "Item"
+              && args.is_empty()
+        )
+      ),
+      "calcit.core/map callback should take C::Item, got {:?}",
+      mapper_signature.arg_types
     );
-    assert!(matches!(mapper_signature.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "U"));
+    assert!(matches!(mapper_signature.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "B"));
+    assert!(
+      matches!(
+        signature.return_type.as_ref(),
+        CalcitTypeAnnotation::AssocType(base, assoc, args)
+          if matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "C")
+            && assoc.ref_str() == "Mapped"
+            && matches!(args.as_slice(), [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "B"))
+      ),
+      "calcit.core/map return should project C::Mapped<B>, got {:?}",
+      signature.return_type
+    );
   }
 
   #[test]

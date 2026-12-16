@@ -2061,6 +2061,7 @@ function $tryStructAssoc(s, k, v) {
 }
 
 function $map(coll, f) {
+  if ($isStruct(coll) || $isEnum(coll)) return $callMethod(coll, "map", f);
   if (Array.isArray(coll)) return coll.map(($item) => f($item));
   if (coll instanceof Set) return $setMap(coll, f);
   if (coll instanceof Map) return $mapMap(coll, f);

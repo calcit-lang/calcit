@@ -1358,7 +1358,10 @@ pub fn trait_new(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::Trait(Arc::new(trait_def)))
 }
 
-fn trait_associated_types_from_value(form: &Calcit, name: &cirru_edn::EdnTag) -> Result<Vec<cirru_edn::EdnTag>, CalcitErr> {
+fn trait_associated_types_from_value(
+  form: &Calcit,
+  name: &cirru_edn::EdnTag,
+) -> Result<Vec<crate::calcit::CalcitAssociatedTypeDecl>, CalcitErr> {
   let Calcit::List(items) = form else {
     return Err(CalcitErr::use_str(
       CalcitErrKind::Type,
@@ -1368,11 +1371,40 @@ fn trait_associated_types_from_value(form: &Calcit, name: &cirru_edn::EdnTag) ->
   items
     .iter()
     .map(|item| match item {
-      Calcit::Tag(tag) => Ok(tag.to_owned()),
-      Calcit::Symbol { sym, .. } => Ok(cirru_edn::EdnTag::new(sym.trim_start_matches('\''))),
+      Calcit::Tag(tag) => Ok(crate::calcit::CalcitAssociatedTypeDecl::simple(tag.to_owned())),
+      Calcit::Symbol { sym, .. } => Ok(crate::calcit::CalcitAssociatedTypeDecl::simple(cirru_edn::EdnTag::new(
+        sym.trim_start_matches('\''),
+      ))),
+      Calcit::List(parts) if parts.len() >= 2 => {
+        let assoc_name = match parts.first().unwrap() {
+          Calcit::Tag(tag) => tag.to_owned(),
+          Calcit::Symbol { sym, .. } => cirru_edn::EdnTag::new(sym.trim_start_matches('\'')),
+          other => {
+            return Err(CalcitErr::use_str(
+              CalcitErrKind::Type,
+              format!("trait {name}: GAT associated type name must be a tag or symbol, but received: {other}"),
+            ));
+          }
+        };
+        let mut params = Vec::with_capacity(parts.len() - 1);
+        for part in parts.iter().skip(1) {
+          let param = match part {
+            Calcit::Tag(tag) => tag.ref_str().to_owned(),
+            Calcit::Symbol { sym, .. } => sym.trim_start_matches('\'').to_owned(),
+            other => {
+              return Err(CalcitErr::use_str(
+                CalcitErrKind::Type,
+                format!("trait {name}: GAT associated type parameter must be a tag or symbol, but received: {other}"),
+              ));
+            }
+          };
+          params.push(Arc::from(param));
+        }
+        Ok(crate::calcit::CalcitAssociatedTypeDecl::generic(assoc_name, params))
+      }
       other => Err(CalcitErr::use_str(
         CalcitErrKind::Type,
-        format!("trait {name}: each associated type must be a tag or symbol, but received: {other}"),
+        format!("trait {name}: each associated type must be a tag, symbol, or (Name Param...), but received: {other}"),
       )),
     })
     .collect()
@@ -1385,19 +1417,34 @@ pub(crate) fn validate_trait_self_assoc_projections(trait_def: &CalcitTrait) -> 
       if bad.is_some() {
         return false;
       }
-      if let CalcitTypeAnnotation::AssocType(base, assoc) = node
+      if let CalcitTypeAnnotation::AssocType(base, assoc, args) = node
         && matches!(base.as_ref(), CalcitTypeAnnotation::TypeVar(v) if crate::calcit::type_annotation::source_type_variable(v) == "Self")
-        && !trait_def.has_reachable_associated_type(assoc.ref_str())
       {
-        bad = Some(format!(
-          "trait {} method `.{}` projects unknown associated type `Self::{}` (declare `(:types {})` on {} or a required parent trait)",
-          trait_def.origin_label(),
-          method.ref_str(),
-          assoc.ref_str(),
-          assoc.ref_str(),
-          trait_def.origin_label()
-        ));
-        return false;
+        match trait_def.reachable_associated_type_decl(assoc.ref_str()) {
+          None => {
+            bad = Some(format!(
+              "trait {} method `.{}` projects unknown associated type `Self::{}` (declare `(:types {})` on {} or a required parent trait)",
+              trait_def.origin_label(),
+              method.ref_str(),
+              assoc.ref_str(),
+              assoc.ref_str(),
+              trait_def.origin_label()
+            ));
+            return false;
+          }
+          Some(decl) if decl.arity() != args.len() => {
+            bad = Some(format!(
+              "trait {} method `.{}` projects `Self::{}` with {} type argument(s), but trait declares {} type parameter(s)",
+              trait_def.origin_label(),
+              method.ref_str(),
+              assoc.ref_str(),
+              args.len(),
+              decl.arity()
+            ));
+            return false;
+          }
+          Some(_) => {}
+        }
       }
       true
     });

@@ -56,22 +56,28 @@ impl<'a> CoreLintEnv<'a> {
     if actual == expected {
       return true;
     }
-    if let (CalcitTypeAnnotation::AssocType(ab, aa), CalcitTypeAnnotation::AssocType(eb, ea)) = (actual, expected) {
-      let a_proj = CalcitTypeAnnotation::project_associated_type(ab.clone(), aa.clone());
-      let e_proj = CalcitTypeAnnotation::project_associated_type(eb.clone(), ea.clone());
+    if let (CalcitTypeAnnotation::AssocType(ab, aa, a_args), CalcitTypeAnnotation::AssocType(eb, ea, e_args)) = (actual, expected) {
+      let a_proj = CalcitTypeAnnotation::project_associated_type_with_args(ab.clone(), aa.clone(), a_args.clone());
+      let e_proj = CalcitTypeAnnotation::project_associated_type_with_args(eb.clone(), ea.clone(), e_args.clone());
       if a_proj.as_ref() != actual || e_proj.as_ref() != expected {
         return self.is_subtype_with_assumptions(&a_proj, &e_proj, current_ns, assumed_unions);
       }
-      return aa == ea && self.is_subtype_with_assumptions(ab, eb, current_ns, assumed_unions);
+      return aa == ea
+        && a_args.len() == e_args.len()
+        && self.is_subtype_with_assumptions(ab, eb, current_ns, assumed_unions)
+        && a_args
+          .iter()
+          .zip(e_args.iter())
+          .all(|(a, e)| self.is_subtype_with_assumptions(a, e, current_ns, assumed_unions));
     }
-    if let CalcitTypeAnnotation::AssocType(ab, aa) = actual {
-      let projected = CalcitTypeAnnotation::project_associated_type(ab.clone(), aa.clone());
+    if let CalcitTypeAnnotation::AssocType(ab, aa, a_args) = actual {
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(ab.clone(), aa.clone(), a_args.clone());
       if projected.as_ref() != actual {
         return self.is_subtype_with_assumptions(&projected, expected, current_ns, assumed_unions);
       }
     }
-    if let CalcitTypeAnnotation::AssocType(eb, ea) = expected {
-      let projected = CalcitTypeAnnotation::project_associated_type(eb.clone(), ea.clone());
+    if let CalcitTypeAnnotation::AssocType(eb, ea, e_args) = expected {
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(eb.clone(), ea.clone(), e_args.clone());
       if projected.as_ref() != expected {
         return self.is_subtype_with_assumptions(actual, &projected, current_ns, assumed_unions);
       }
@@ -754,6 +760,14 @@ impl<'a> CoreLintEnv<'a> {
         return true;
       }
       if self.program_has_impl_for_nominal(expected_trait, None, Some(&enum_def), current_ns) {
+        return true;
+      }
+      if matches!(
+        enum_def.definition_ref().map(AsRef::as_ref),
+        Some("calcit.core/Option" | "calcit.core/Result")
+      ) && expected_trait.name.ref_str() == "Mappable"
+        && is_core_trait_ref(expected_trait)
+      {
         return true;
       }
       return builtin_trait_names_for_enum().contains(&expected_trait.name.ref_str()) && is_core_trait_ref(expected_trait);

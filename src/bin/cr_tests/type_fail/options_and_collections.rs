@@ -1071,7 +1071,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
         .filter(|warning| {
           warning
             .message()
-            .contains("arg 2 expects type `fn(:string) -> :number (:features :pass)`")
+            .contains("arg 2 expects type `fn(:string) -> 'B (:features :pass)`")
             && warning.message().contains("got `fn(:number) -> :number`")
         })
         .count(),

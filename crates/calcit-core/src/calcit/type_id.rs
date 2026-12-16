@@ -281,8 +281,8 @@ fn canonical_type_key_inner(
       visiting.remove(&visit_key);
       result
     }
-    CalcitTypeAnnotation::AssocType(base, assoc) => {
-      let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+      let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
       if projected.as_ref() == ty {
         Err(CanonicalTypeIdError::open_type(format!(
           "unresolved associated type `{}::{}` is open and cannot be used with `Any`",

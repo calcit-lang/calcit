@@ -78,7 +78,19 @@ impl CalcitTypeAnnotation {
         MacroSyntaxType::Expr(inner) => format!("Expr<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       },
       Self::TypeSlot(name) => format!("type-slot({name})"),
-      Self::AssocType(base, assoc) => format!("{}::{}", base.to_brief_string_bounded(depth + 1, remaining), assoc.ref_str()),
+      Self::AssocType(base, assoc, args) => {
+        let head = format!("{}::{}", base.to_brief_string_bounded(depth + 1, remaining), assoc.ref_str());
+        if args.is_empty() {
+          head
+        } else {
+          let rendered_args = args
+            .iter()
+            .map(|arg| arg.to_brief_string_bounded(depth + 1, remaining))
+            .collect::<Vec<_>>()
+            .join(", ");
+          format!("{head}<{rendered_args}>")
+        }
+      }
       _ => "unknown".to_string(),
     }
   }
@@ -175,7 +187,7 @@ impl CalcitTypeAnnotation {
       BuildTypeRef(Arc<str>, usize),
       BuildStruct(Arc<CalcitStructDef>, usize),
       BuildEnum(Arc<CalcitEnumDef>, usize),
-      BuildAssocType(EdnTag, Option<Arc<str>>),
+      BuildAssocType(EdnTag, usize, Option<Arc<str>>),
       BuildFn(Arc<CalcitFnTypeAnnotation>, usize, bool),
     }
 
@@ -195,12 +207,13 @@ impl CalcitTypeAnnotation {
           let current_bindings = if scope == 0 { bindings } else { &lexical_bindings[scope - 1] };
           match annotation {
             Self::TypeVar(name) => values.push(current_bindings.get(name).cloned().unwrap_or_else(|| Arc::new(annotation.clone()))),
-            Self::AssocType(base, assoc) => {
+            Self::AssocType(base, assoc, args) => {
               let required_trait = match base.as_ref() {
                 Self::TypeVar(name) | Self::TypeSlot(name) => Self::resolve_assoc_trait_hint(name, assoc, where_bounds),
                 _ => None,
               };
-              tasks.push(Task::BuildAssocType(assoc.clone(), required_trait));
+              tasks.push(Task::BuildAssocType(assoc.clone(), args.len(), required_trait));
+              tasks.extend(args.iter().rev().map(|arg| Task::Visit(arg, scope)));
               tasks.push(Task::Visit(base, scope));
             }
             Self::TypeRef(name, args) => {
@@ -316,9 +329,15 @@ impl CalcitTypeAnnotation {
           let args = values.split_off(values.len() - count);
           values.push(Arc::new(Self::Enum(base, Arc::new(args))));
         }
-        Task::BuildAssocType(assoc, required_trait) => {
+        Task::BuildAssocType(assoc, arg_count, required_trait) => {
+          let assoc_args = values.split_off(values.len() - arg_count);
           let base = values.pop().expect("substitution assoc type base");
-          values.push(Self::project_associated_type_for_trait(base, assoc, required_trait.as_deref()));
+          values.push(Self::project_associated_type_for_trait_with_args(
+            base,
+            assoc,
+            Arc::new(assoc_args),
+            required_trait.as_deref(),
+          ));
         }
         Task::BuildFn(signature, arg_count, has_rest) => {
           let guard = signature.guard.is_some().then(|| values.pop().expect("substituted guard target"));
@@ -376,12 +395,13 @@ impl CalcitTypeAnnotation {
         Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
           pending.extend(args.iter().map(Arc::as_ref));
         }
-        Self::List(inner)
-        | Self::Set(inner)
-        | Self::Ref(inner, _)
-        | Self::Nullable(inner, _)
-        | Self::Variadic(inner)
-        | Self::AssocType(inner, _) => pending.push(inner),
+        Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+          pending.push(inner);
+        }
+        Self::AssocType(base, _, args) => {
+          pending.extend(args.iter().map(Arc::as_ref));
+          pending.push(base);
+        }
         Self::Map(key, value) => {
           pending.push(value);
           pending.push(key);
@@ -418,12 +438,13 @@ impl CalcitTypeAnnotation {
       Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
         args.iter().for_each(|arg| arg.walk_components(visit))
       }
-      Self::List(inner)
-      | Self::Set(inner)
-      | Self::Ref(inner, _)
-      | Self::Nullable(inner, _)
-      | Self::Variadic(inner)
-      | Self::AssocType(inner, _) => inner.walk_components(visit),
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+        inner.walk_components(visit);
+      }
+      Self::AssocType(base, _, args) => {
+        base.walk_components(visit);
+        args.iter().for_each(|arg| arg.walk_components(visit));
+      }
       Self::Map(key, value) => {
         key.walk_components(visit);
         value.walk_components(visit);
@@ -872,8 +893,8 @@ impl CalcitTypeAnnotation {
           }
           resolve_type_slot(name).and_then(|bound| resolve(&bound, visited, depth + 1))
         }
-        CalcitTypeAnnotation::AssocType(base, assoc) => {
-          let projected = CalcitTypeAnnotation::project_associated_type(base.clone(), assoc.clone());
+        CalcitTypeAnnotation::AssocType(base, assoc, args) => {
+          let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
           if projected.as_ref() == annotation {
             None
           } else {
@@ -1030,8 +1051,8 @@ impl CalcitTypeAnnotation {
           visited.push(current.clone());
           current = expanded;
         }
-        Self::AssocType(base, assoc) => {
-          let projected = Self::project_associated_type(base.clone(), assoc.clone());
+        Self::AssocType(base, assoc, args) => {
+          let projected = Self::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
           if Arc::ptr_eq(&projected, &current)
             || projected.as_ref() == current.as_ref()
             || visited
@@ -1087,9 +1108,14 @@ impl CalcitTypeAnnotation {
   /// Resolve an associated type projection `Base::Assoc` when `Base` is a concrete type
   /// whose attached trait implementation binds `Assoc`. When `Base` is an unbound type
   /// variable (such as `T` in a `:where`-bounded generic function) or no binding is
-  /// statically available, preserves `AssocType(Base, Assoc)`.
+  /// statically available, preserves `AssocType(Base, Assoc, [])`.
   pub fn project_associated_type(base: Arc<Self>, assoc: EdnTag) -> Arc<Self> {
-    Self::project_associated_type_for_trait(base, assoc, None)
+    Self::project_associated_type_for_trait_with_args(base, assoc, Arc::new(vec![]), None)
+  }
+
+  /// Resolve an associated type or GAT projection `Base::Assoc<Args...>`.
+  pub fn project_associated_type_with_args(base: Arc<Self>, assoc: EdnTag, assoc_args: Arc<Vec<Arc<Self>>>) -> Arc<Self> {
+    Self::project_associated_type_for_trait_with_args(base, assoc, assoc_args, None)
   }
 
   /// Trait-scoped associated type projection (`<Base as Trait>::Assoc`).
@@ -1097,6 +1123,16 @@ impl CalcitTypeAnnotation {
   /// preventing colliding associated type names (e.g. `Lookup::Key` vs
   /// `Updatable::Key`) from resolving from the wrong impl depending on attachment order.
   pub fn project_associated_type_for_trait(base: Arc<Self>, assoc: EdnTag, required_trait: Option<&str>) -> Arc<Self> {
+    Self::project_associated_type_for_trait_with_args(base, assoc, Arc::new(vec![]), required_trait)
+  }
+
+  /// Trait-scoped associated type / GAT projection (`<Base as Trait>::Assoc<Args...>`).
+  pub fn project_associated_type_for_trait_with_args(
+    base: Arc<Self>,
+    assoc: EdnTag,
+    assoc_args: Arc<Vec<Arc<Self>>>,
+    required_trait: Option<&str>,
+  ) -> Arc<Self> {
     fn trait_name_matches(actual_name: &str, actual_def_ref: Option<&str>, required: &str) -> bool {
       let req = required.trim_start_matches('\'').trim_start_matches(':');
       if let Some(def_ref) = actual_def_ref
@@ -1121,22 +1157,35 @@ impl CalcitTypeAnnotation {
         .is_some_and(|origin| trait_name_matches(origin.name.ref_str(), origin.definition_ref.as_deref(), req))
     }
 
-    fn instantiate_with_generics(
-      bound: &Arc<CalcitTypeAnnotation>,
-      generics: &[Arc<str>],
-      args: &[Arc<CalcitTypeAnnotation>],
-    ) -> Arc<CalcitTypeAnnotation> {
-      if generics.is_empty() || generics.len() != args.len() {
-        return bound.clone();
+    fn instantiate_binding(
+      binding: &crate::calcit::CalcitAssociatedTypeBinding,
+      base_generics: &[Arc<str>],
+      base_args: &[Arc<CalcitTypeAnnotation>],
+      assoc_args: &[Arc<CalcitTypeAnnotation>],
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      if binding.params.len() != assoc_args.len() {
+        return None;
       }
       let mut bindings: TypeBindings = TypeBindings::new();
-      for (g, arg) in generics.iter().zip(args.iter()) {
-        bindings.insert(g.clone(), arg.clone());
-        let stripped = source_type_variable(g.trim_start_matches('\''));
+      if !base_generics.is_empty() && base_generics.len() == base_args.len() {
+        for (g, arg) in base_generics.iter().zip(base_args.iter()) {
+          bindings.insert(g.clone(), arg.clone());
+          let stripped = source_type_variable(g.trim_start_matches('\''));
+          bindings.insert(Arc::from(stripped), arg.clone());
+          bindings.insert(Arc::from(format!("'{stripped}")), arg.clone());
+        }
+      }
+      for (p, arg) in binding.params.iter().zip(assoc_args.iter()) {
+        bindings.insert(p.clone(), arg.clone());
+        let stripped = source_type_variable(p.trim_start_matches('\''));
         bindings.insert(Arc::from(stripped), arg.clone());
         bindings.insert(Arc::from(format!("'{stripped}")), arg.clone());
       }
-      bound.substitute_type_vars(&bindings)
+      if bindings.is_empty() {
+        Some(binding.ty.clone())
+      } else {
+        Some(binding.ty.substitute_type_vars(&bindings))
+      }
     }
 
     fn lookup_in_impls(
@@ -1144,14 +1193,17 @@ impl CalcitTypeAnnotation {
       assoc: &EdnTag,
       generics: &[Arc<str>],
       args: &[Arc<CalcitTypeAnnotation>],
+      assoc_args: &[Arc<CalcitTypeAnnotation>],
       required_trait: Option<&str>,
     ) -> Option<Arc<CalcitTypeAnnotation>> {
       for imp in impls {
         if !impl_matches_trait(imp, required_trait) {
           continue;
         }
-        if let Some(bound) = imp.associated_type(assoc.ref_str()) {
-          return Some(instantiate_with_generics(bound, generics, args));
+        if let Some(binding) = imp.associated_type(assoc.ref_str())
+          && let Some(projected) = instantiate_binding(binding, generics, args, assoc_args)
+        {
+          return Some(projected);
         }
       }
       None
@@ -1195,6 +1247,7 @@ impl CalcitTypeAnnotation {
       assoc: &EdnTag,
       generics: &[Arc<str>],
       args: &[Arc<CalcitTypeAnnotation>],
+      assoc_args: &[Arc<CalcitTypeAnnotation>],
       required_trait: Option<&str>,
     ) -> Option<Arc<CalcitTypeAnnotation>> {
       let (ns, def) = definition_ref?.rsplit_once('/')?;
@@ -1205,7 +1258,7 @@ impl CalcitTypeAnnotation {
           _ => None,
         };
         if let Some(impls) = impls
-          && let Some(found) = lookup_in_impls(impls, assoc, generics, args, required_trait)
+          && let Some(found) = lookup_in_impls(impls, assoc, generics, args, assoc_args, required_trait)
         {
           return Some(found);
         }
@@ -1223,17 +1276,20 @@ impl CalcitTypeAnnotation {
         };
         if let Some(Calcit::Impl(imp)) = lookup_runtime_ready_registered(impl_ns, impl_def)
           && impl_matches_trait(&imp, required_trait)
-          && let Some(bound) = imp.associated_type(assoc.ref_str())
+          && let Some(binding) = imp.associated_type(assoc.ref_str())
+          && let Some(projected) = instantiate_binding(binding, generics, args, assoc_args)
         {
-          return Some(instantiate_with_generics(bound, generics, args));
+          return Some(projected);
         }
         if let Some(impl_code) = lookup_def_code_registered(impl_ns, impl_def)
-          && let Some(assoc_pairs) =
+          && let Some(assoc_bindings) =
             CalcitTypeAnnotation::extract_associated_types_from_impl_code_for_trait(&impl_code, generics, required_trait)
         {
-          for (name, ty) in assoc_pairs {
-            if name.ref_str() == assoc.ref_str() {
-              return Some(instantiate_with_generics(&ty, generics, args));
+          for binding in assoc_bindings {
+            if binding.name.ref_str() == assoc.ref_str()
+              && let Some(projected) = instantiate_binding(&binding, generics, args, assoc_args)
+            {
+              return Some(projected);
             }
           }
         }
@@ -1246,11 +1302,12 @@ impl CalcitTypeAnnotation {
       assoc: &EdnTag,
       generics: &[Arc<str>],
       args: &[Arc<CalcitTypeAnnotation>],
+      assoc_args: &[Arc<CalcitTypeAnnotation>],
       required_trait: Option<&str>,
     ) -> Option<Arc<CalcitTypeAnnotation>> {
       if let Some(value) = lookup_runtime_ready_registered(CORE_NS, symbol)
         && let Some(impls) = CalcitTypeAnnotation::collect_impls_from_value(&value)
-        && let Some(found) = lookup_in_impls(&impls, assoc, generics, args, required_trait)
+        && let Some(found) = lookup_in_impls(&impls, assoc, generics, args, assoc_args, required_trait)
       {
         return Some(found);
       }
@@ -1260,12 +1317,14 @@ impl CalcitTypeAnnotation {
         && let Some(Calcit::List(items)) = CalcitTypeAnnotation::extract_def_value_from_code(&code)
       {
         for item in items.iter() {
-          if let Some(assoc_pairs) =
+          if let Some(assoc_bindings) =
             CalcitTypeAnnotation::extract_associated_types_from_impl_code_for_trait(item, generics, required_trait)
           {
-            for (name, ty) in assoc_pairs {
-              if name.ref_str() == assoc.ref_str() {
-                return Some(instantiate_with_generics(&ty, generics, args));
+            for binding in assoc_bindings {
+              if binding.name.ref_str() == assoc.ref_str()
+                && let Some(projected) = instantiate_binding(&binding, generics, args, assoc_args)
+              {
+                return Some(projected);
               }
             }
           }
@@ -1275,32 +1334,85 @@ impl CalcitTypeAnnotation {
       // Isolated unit tests without a loaded core snapshot still resolve core
       // associated types consistently with `builtin_core_trait_names`.
       let builtin = match (symbol, assoc.ref_str()) {
-        ("&core-list-impls", "Item" | "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
-        ("&core-list-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(
-          Arc::from("T"),
-        ))))),
-        ("&core-list-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
-        ("&core-string-impls", "Item" | "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::String)),
-        ("&core-string-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
-        ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::DYNAMIC_TYPE.clone()),
-        ("&core-enum-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::Number)),
-        ("&core-set-impls", "Item" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
-        ("&core-set-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
-          Arc::from("T"),
-        ))))),
-        ("&core-map-impls", "Key") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K")))),
-        ("&core-map-impls", "Value" | "Member") => Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V")))),
-        ("&core-map-impls", "Output") => Some(Arc::new(CalcitTypeAnnotation::Map(
+        ("&core-list-impls", "Item" | "Value" | "Member") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+        )),
+        ("&core-list-impls", "Output") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))))),
+        )),
+        ("&core-list-impls", "Mapped") => Some(crate::calcit::CalcitAssociatedTypeBinding::generic(
+          assoc.clone(),
+          vec![Arc::from("B")],
+          Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("B"))))),
+        )),
+        ("&core-list-impls", "Key") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Number),
+        )),
+        ("&core-string-impls", "Item" | "Value" | "Member") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::String),
+        )),
+        ("&core-string-impls", "Key") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Number),
+        )),
+        ("&core-enum-impls", "Item" | "Value") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          crate::calcit::DYNAMIC_TYPE.clone(),
+        )),
+        ("&core-enum-impls", "Key") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Number),
+        )),
+        ("&core-set-impls", "Item" | "Member") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+        )),
+        ("&core-set-impls", "Output") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))))),
+        )),
+        ("&core-set-impls", "Mapped") => Some(crate::calcit::CalcitAssociatedTypeBinding::generic(
+          assoc.clone(),
+          vec![Arc::from("B")],
+          Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("B"))))),
+        )),
+        ("&core-map-impls", "Key") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
           Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
+        )),
+        ("&core-map-impls", "Value" | "Member") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
           Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
-        ))),
-        ("&core-map-impls", "Item") => Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
-          Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
-        ])))),
+        )),
+        ("&core-map-impls", "Output") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Map(
+            Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
+            Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
+          )),
+        )),
+        ("&core-map-impls", "Mapped") => Some(crate::calcit::CalcitAssociatedTypeBinding::generic(
+          assoc.clone(),
+          vec![Arc::from("B")],
+          Arc::new(CalcitTypeAnnotation::Map(
+            crate::calcit::DYNAMIC_TYPE.clone(),
+            crate::calcit::DYNAMIC_TYPE.clone(),
+          )),
+        )),
+        ("&core-map-impls", "Item") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+            Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("K"))),
+            Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("V"))),
+          ]))),
+        )),
         _ => None,
       };
-      builtin.map(|ty| instantiate_with_generics(&ty, generics, args))
+      builtin.and_then(|binding| instantiate_binding(&binding, generics, args, assoc_args))
     }
 
     let resolved_base = match base.as_ref() {
@@ -1318,7 +1430,7 @@ impl CalcitTypeAnnotation {
     match resolved_base.as_ref() {
       Self::Dynamic => return crate::calcit::DYNAMIC_TYPE.clone(),
       Self::Struct(struct_def, args) => {
-        if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args, required_trait) {
+        if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args, &assoc_args, required_trait) {
           return found;
         }
         if let Some(found) = lookup_in_attached_source(
@@ -1326,13 +1438,14 @@ impl CalcitTypeAnnotation {
           &assoc,
           &struct_def.generics,
           args,
+          &assoc_args,
           required_trait,
         ) {
           return found;
         }
       }
       Self::Enum(enum_def, args) => {
-        if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), args, required_trait) {
+        if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), args, &assoc_args, required_trait) {
           return found;
         }
         if let Some(found) = lookup_in_attached_source(
@@ -1340,17 +1453,18 @@ impl CalcitTypeAnnotation {
           &assoc,
           enum_def.generics(),
           args,
+          &assoc_args,
           required_trait,
         ) {
           return found;
         }
-        if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[], required_trait) {
+        if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[], &assoc_args, required_trait) {
           return found;
         }
       }
       Self::TypeRef(_, args) => {
         if let Some(struct_def) = resolved_base.resolve_to_struct() {
-          if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args, required_trait) {
+          if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args, &assoc_args, required_trait) {
             return found;
           }
           if let Some(found) = lookup_in_attached_source(
@@ -1358,12 +1472,13 @@ impl CalcitTypeAnnotation {
             &assoc,
             &struct_def.generics,
             args,
+            &assoc_args,
             required_trait,
           ) {
             return found;
           }
         } else if let Some(enum_def) = resolved_base.resolve_to_enum() {
-          if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), args, required_trait) {
+          if let Some(found) = lookup_in_impls(enum_def.impls(), &assoc, enum_def.generics(), args, &assoc_args, required_trait) {
             return found;
           }
           if let Some(found) = lookup_in_attached_source(
@@ -1371,11 +1486,12 @@ impl CalcitTypeAnnotation {
             &assoc,
             enum_def.generics(),
             args,
+            &assoc_args,
             required_trait,
           ) {
             return found;
           }
-          if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[], required_trait) {
+          if let Some(found) = lookup_in_core_impl_list("&core-enum-impls", &assoc, &[], &[], &assoc_args, required_trait) {
             return found;
           }
         }
@@ -1384,8 +1500,17 @@ impl CalcitTypeAnnotation {
         let generics = [Arc::from("T")];
         let found = resolved_base
           .collect_static_impls()
-          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem), required_trait))
-          .or_else(|| lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem), required_trait));
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem), &assoc_args, required_trait))
+          .or_else(|| {
+            lookup_in_core_impl_list(
+              "&core-list-impls",
+              &assoc,
+              &generics,
+              std::slice::from_ref(elem),
+              &assoc_args,
+              required_trait,
+            )
+          });
         if let Some(found) = found {
           // Empty collections (`List<Never>`) accept any searched `Member` and return `false`.
           return if assoc.ref_str() == "Member" && matches!(found.as_ref(), Self::Never) {
@@ -1398,9 +1523,14 @@ impl CalcitTypeAnnotation {
       Self::Tuple(slots) => {
         if let Some(elem) = Self::homogeneous_tuple_item(slots) {
           let generics = [Arc::from("T")];
-          if let Some(found) =
-            lookup_in_core_impl_list("&core-list-impls", &assoc, &generics, std::slice::from_ref(elem), required_trait)
-          {
+          if let Some(found) = lookup_in_core_impl_list(
+            "&core-list-impls",
+            &assoc,
+            &generics,
+            std::slice::from_ref(elem),
+            &assoc_args,
+            required_trait,
+          ) {
             return found;
           }
         }
@@ -1409,8 +1539,17 @@ impl CalcitTypeAnnotation {
         let generics = [Arc::from("T")];
         let found = resolved_base
           .collect_static_impls()
-          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem), required_trait))
-          .or_else(|| lookup_in_core_impl_list("&core-set-impls", &assoc, &generics, std::slice::from_ref(elem), required_trait));
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, std::slice::from_ref(elem), &assoc_args, required_trait))
+          .or_else(|| {
+            lookup_in_core_impl_list(
+              "&core-set-impls",
+              &assoc,
+              &generics,
+              std::slice::from_ref(elem),
+              &assoc_args,
+              required_trait,
+            )
+          });
         if let Some(found) = found {
           return if matches!(assoc.ref_str(), "Member" | "Key") && matches!(found.as_ref(), Self::Never) {
             crate::calcit::DYNAMIC_TYPE.clone()
@@ -1424,8 +1563,8 @@ impl CalcitTypeAnnotation {
         let args = [k.clone(), v.clone()];
         let found = resolved_base
           .collect_static_impls()
-          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, &args, required_trait))
-          .or_else(|| lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args, required_trait));
+          .and_then(|impls| lookup_in_impls(&impls, &assoc, &generics, &args, &assoc_args, required_trait))
+          .or_else(|| lookup_in_core_impl_list("&core-map-impls", &assoc, &generics, &args, &assoc_args, required_trait));
         if let Some(found) = found {
           return if matches!(assoc.ref_str(), "Member" | "Key") && matches!(found.as_ref(), Self::Never) {
             crate::calcit::DYNAMIC_TYPE.clone()
@@ -1436,27 +1575,27 @@ impl CalcitTypeAnnotation {
       }
       _ => {
         if let Some(impls) = resolved_base.collect_static_impls()
-          && let Some(found) = lookup_in_impls(&impls, &assoc, &[], &[], required_trait)
+          && let Some(found) = lookup_in_impls(&impls, &assoc, &[], &[], &assoc_args, required_trait)
         {
           return found;
         }
         if let Some(symbol) = resolved_base.core_impl_list_symbol()
-          && let Some(found) = lookup_in_core_impl_list(symbol, &assoc, &[], &[], required_trait)
+          && let Some(found) = lookup_in_core_impl_list(symbol, &assoc, &[], &[], &assoc_args, required_trait)
         {
           return found;
         }
       }
     }
 
-    Arc::new(Self::AssocType(base, assoc))
+    Arc::new(Self::AssocType(base, assoc, assoc_args))
   }
 
-  /// Extract `(:types (Name Type) ...)` or `(:&associated-types ...)` bindings from raw `defimpl`/`&impl::new` code.
+  /// Extract `(:types (Name Type) ...)` / `(:types ((Name Param...) Type) ...)` or `(:&associated-types ...)` bindings from raw `defimpl`/`&impl::new` code.
   pub(crate) fn extract_associated_types_from_impl_code_for_trait(
     code: &Calcit,
     generics: &[Arc<str>],
     required_trait: Option<&str>,
-  ) -> Option<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>> {
+  ) -> Option<Vec<crate::calcit::CalcitAssociatedTypeBinding>> {
     fn trait_form_matches(form: Option<&Calcit>, required_trait: Option<&str>) -> bool {
       let Some(req) = required_trait else {
         return true;
@@ -1531,16 +1670,51 @@ impl CalcitTypeAnnotation {
       }
     }
 
-    fn parse_assoc_name(form: &Calcit) -> Option<EdnTag> {
+    fn parse_assoc_header(form: &Calcit) -> Option<(EdnTag, Vec<Arc<str>>)> {
       match form {
-        Calcit::Symbol { sym, .. } => Some(EdnTag::new(sym.trim_start_matches('\''))),
-        Calcit::Tag(tag) => Some(tag.clone()),
-        Calcit::Str(s) => Some(EdnTag::new(s.as_ref())),
+        Calcit::Symbol { sym, .. } => Some((EdnTag::new(sym.trim_start_matches('\'')), vec![])),
+        Calcit::Tag(tag) => Some((tag.clone(), vec![])),
+        Calcit::Str(s) => Some((EdnTag::new(s.as_ref()), vec![])),
+        Calcit::List(items) => {
+          let offset = usize::from(
+            matches!(items.first(), Some(Calcit::Proc(CalcitProc::List)))
+              || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "[]")
+              || matches!(items.first(), Some(Calcit::Import(CalcitImport { ns, def, .. })) if &**ns == CORE_NS && &**def == "[]"),
+          );
+          let head = items.get(offset)?;
+          let name = match head {
+            Calcit::Symbol { sym, .. } => EdnTag::new(sym.trim_start_matches('\'')),
+            Calcit::Tag(tag) => tag.clone(),
+            Calcit::Str(s) => EdnTag::new(s.as_ref()),
+            _ => return None,
+          };
+          let mut params = Vec::new();
+          for param in items.iter().skip(offset + 1) {
+            let unwrapped = match param {
+              Calcit::List(inner)
+                if inner.len() == 2
+                  && (matches!(inner.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+                    || matches!(inner.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "quote")) =>
+              {
+                inner.get(1).unwrap_or(param)
+              }
+              _ => param,
+            };
+            let param_name = match unwrapped {
+              Calcit::Symbol { sym, .. } => sym.trim_start_matches('\'').to_owned(),
+              Calcit::Tag(tag) => tag.ref_str().to_owned(),
+              Calcit::Str(s) => s.to_string(),
+              _ => return None,
+            };
+            params.push(Arc::from(param_name));
+          }
+          Some((name, params))
+        }
         _ => None,
       }
     }
 
-    fn parse_pair_list(pairs: &[Calcit], generics: &[Arc<str>]) -> Option<Vec<(EdnTag, Arc<CalcitTypeAnnotation>)>> {
+    fn parse_pair_list(pairs: &[Calcit], generics: &[Arc<str>]) -> Option<Vec<crate::calcit::CalcitAssociatedTypeBinding>> {
       let mut out = Vec::new();
       for item in pairs {
         let Calcit::List(pair) = item else { continue };
@@ -1552,9 +1726,11 @@ impl CalcitTypeAnnotation {
         let (Some(raw_name), Some(raw_type)) = (pair.get(offset), pair.get(offset + 1)) else {
           continue;
         };
-        let name = parse_assoc_name(raw_name)?;
-        let ty = crate::builtins::structs::parse_impl_associated_type_form(raw_type, generics);
-        out.push((name, ty));
+        let (name, params) = parse_assoc_header(raw_name)?;
+        let mut combined_generics = generics.to_vec();
+        combined_generics.extend(params.iter().cloned());
+        let ty = crate::builtins::structs::parse_impl_associated_type_form(raw_type, &combined_generics);
+        out.push(crate::calcit::CalcitAssociatedTypeBinding::generic(name, params, ty));
       }
       Some(out)
     }
