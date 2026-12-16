@@ -651,9 +651,6 @@ fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_c
   for advisory in effect_features::check_definition(ns, def, resolved_code) {
     push_advisory(advisory);
   }
-  for advisory in macro_purity::collect_defmacro_read_file_advisories(ns, def, resolved_code) {
-    push_advisory(advisory);
-  }
   for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
     push_advisory(advisory);
   }

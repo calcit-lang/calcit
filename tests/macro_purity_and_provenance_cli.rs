@@ -158,46 +158,115 @@ fn defmacro_rejects_impure_call_inside_quasiquote_unquote() {
 }
 
 #[test]
-fn defmacro_read_file_emits_non_blocking_w_macro_impure_read_file_advisory() {
-  let dir = TestDir::create();
-  fs::write(dir.0.join("sample.txt"), "hello").expect("write sample file");
-  let snapshot = dir.write_snapshot(
-    r#"        'load-sample $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defmacro load-sample ()
+fn defmacro_rejects_read_file_variants_with_e_macro_impure_read_file() {
+  let cases = [
+    (
+      "read-file",
+      r#"defmacro load-sample ()
             let ((text (read-file |sample.txt)))
-              quasiquote ~text
+              quasiquote ~text"#,
+      "Macro (-> (Expr String)) (:capabilities :fs-read)",
+    ),
+    (
+      "fs-path:read-text",
+      r#"defmacro load-sample ()
+            let ((_ (.read-text (fs:path |sample.txt))))
+              quote |ok"#,
+      "Macro (-> (Expr String)) (:capabilities :fs-read)",
+    ),
+    (
+      "fs-path:read-bytes",
+      r#"defmacro load-sample ()
+            let ((_ (.read-bytes (fs:path |sample.bin))))
+              quote |ok"#,
+      "Macro (-> (Expr String)) (:capabilities :fs-read)",
+    ),
+    (
+      "quasiquote-unquote-read-file",
+      r#"defmacro load-sample ()
+            quasiquote $ str |prefix- (~ (read-file |sample.txt))"#,
+      "Macro (-> (Expr Dynamic)) (:capabilities :fs-read)",
+    ),
+  ];
+
+  for (label, macro_code, schema) in cases {
+    let dir = TestDir::create();
+    fs::write(dir.0.join("sample.txt"), "hello").expect("write sample text file");
+    fs::write(dir.0.join("sample.bin"), [1_u8, 2, 3, 4]).expect("write sample binary file");
+    let snapshot = dir.write_snapshot(&format!(
+      r#"        'load-sample $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ {macro_code}
           :examples $ []
-          :schema $ quote $ Macro (-> (Expr String)) (:capabilities :fs-read)
-        'main! $ %{} 'CodeEntry (:doc |)
+          :schema $ quote $ {schema}
+        'main! $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let ((_ (load-sample))) &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Unit)"#,
+          :schema $ quote $ Fn (-> Unit)"#
+    ));
+    let output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
+    assert!(
+      !output.status.success(),
+      "case {label} must fail check-only with E_MACRO_IMPURE_READ_FILE; stdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    let combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+      combined.contains("E_MACRO_IMPURE_READ_FILE"),
+      "case {label} must report E_MACRO_IMPURE_READ_FILE, got:\n{combined}"
+    );
+    assert!(
+      combined.contains("include-text") && combined.contains("include-bytes"),
+      "case {label} must include include-text / include-bytes migration guidance, got:\n{combined}"
+    );
+  }
+}
+
+#[test]
+fn defmacro_allows_include_text_and_include_bytes() {
+  let dir = TestDir::create();
+  fs::write(dir.0.join("sample.txt"), "hello").expect("write sample text file");
+  fs::write(dir.0.join("sample.bin"), [1_u8, 2, 3, 4]).expect("write sample binary file");
+  let snapshot = dir.write_snapshot(
+    r#"        'embedded-summary $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro embedded-summary ()
+            let
+                text $ include-text |sample.txt
+                bytes $ include-bytes |sample.bin
+                total $ &+ (.len text) (&buffer:count bytes)
+              quasiquote ~total
+          :examples $ []
+          :schema $ quote $ Macro (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (embedded-summary)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)"#,
   );
-  let output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
+  let check_output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
   assert!(
-    output.status.success(),
-    "read-file in defmacro should remain non-blocking; stdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
+    check_output.status.success(),
+    "defmacro using include-text / include-bytes must pass check-only; stdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_output.stdout),
+    String::from_utf8_lossy(&check_output.stderr)
   );
-  let combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  assert_eq!(
-    combined.matches("W_MACRO_IMPURE_READ_FILE").count(),
-    1,
-    "expected exactly one W_MACRO_IMPURE_READ_FILE advisory, got:\n{combined}"
-  );
+  let run_output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap()]);
   assert!(
-    combined.contains("app.main/load-sample @1"),
-    "expected specific @1 coord on W_MACRO_IMPURE_READ_FILE advisory, got:\n{combined}"
+    run_output.status.success(),
+    "defmacro using include-text / include-bytes must run cleanly; stdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&run_output.stdout),
+    String::from_utf8_lossy(&run_output.stderr)
   );
+  let stdout = String::from_utf8_lossy(&run_output.stdout);
   assert!(
-    combined.contains("include-text"),
-    "expected include-text guidance, got:\n{combined}"
+    stdout.lines().any(|line| line.trim() == "9"),
+    "expected 9 (5 chars + 4 bytes) on stdout, got:\n{stdout}"
   );
 }
 

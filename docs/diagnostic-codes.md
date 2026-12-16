@@ -18,11 +18,11 @@
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | [`type`](#type) | 类型检查、名义类型（struct/enum）、联合类型、Trait、泛型与类型推导/覆盖率 | 136 | 123 | 9 | 4 | 0 |
 | [`boundary`](#boundary) | Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI 与 wire 编解码边界 | 63 | 48 | 11 | 2 | 2 |
-| [`effect`](#effect) | 状态、I/O、全局状态策略、异步调用、编译期资源内嵌与宏纯度/能力 | 18 | 13 | 5 | 0 | 0 |
+| [`effect`](#effect) | 状态、I/O、全局状态策略、异步调用、编译期资源内嵌与宏纯度/能力 | 18 | 14 | 4 | 0 | 0 |
 | [`syntax`](#syntax) | 解析、Snapshot/Cirru 结构、定义/特殊形式语法、宏输入与展开、已移除或遗留语法 | 41 | 39 | 2 | 0 | 0 |
 | [`backend`](#backend) | WASM/WASI/Component ABI、FFI Interface IR、Native Typed IR 与目标后端限制 | 84 | 84 | 0 | 0 | 0 |
 | [`cli`](#cli) | CLI 配置、预检、查询、公开 API 检查、脚手架与修复工作流 | 32 | 24 | 5 | 3 | 0 |
-| **合计** | | **374** | **331** | **32** | **9** | **2** |
+| **合计** | | **374** | **332** | **31** | **9** | **2** |
 
 <a id="type"></a>
 ## `type`（136）
@@ -256,13 +256,13 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 | `E_MACRO_CAPABILITY_DISALLOWED` | `E_` | `crates/calcit-core/src/runner/macro_capability.rs` |
 | `E_MACRO_CAPABILITY_MISSING` | `E_` | `crates/calcit-core/src/runner/macro_capability.rs` |
 | `E_MACRO_IMPURE_EFFECT` | `E_` | `crates/calcit-core/src/runner/preprocess/macro_purity.rs` |
+| `E_MACRO_IMPURE_READ_FILE` | `E_` | `crates/calcit-core/src/runner/preprocess/macro_purity.rs` |
 | `E_STATE_FEATURE_REQUIRED` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
 | `E_TODO` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
 | `E_TODO_ARGS` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
 | `W_DBG_IN_ENTRY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
 | `W_GLOBAL_STATE_POLICY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
 | `W_IO_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
-| `W_MACRO_IMPURE_READ_FILE` | `W_` | `crates/calcit-core/src/runner/preprocess/macro_purity.rs` |
 | `W_STATE_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
 
 <a id="syntax"></a>
