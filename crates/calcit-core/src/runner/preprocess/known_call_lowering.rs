@@ -1579,7 +1579,7 @@ pub(super) fn check_fn_marked_args(
       (Some(_), None) => {
         gen_check_warning_code(
           format!("[Error] lack of args in {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
-          "E_FN_ARITY",
+          "E_ARITY",
           file_ns,
           check_warnings,
         );
@@ -1588,7 +1588,7 @@ pub(super) fn check_fn_marked_args(
       (None, Some(_)) => {
         gen_check_warning_code(
           format!("[Error] too many args for {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
-          "E_FN_ARITY",
+          "E_ARITY",
           file_ns,
           check_warnings,
         );
@@ -1623,7 +1623,7 @@ pub(super) fn check_fn_args(
         let args = CalcitLocal::display_args(defined_args);
         gen_check_warning_code(
           format!("[Error] expected {expected_size} args in {f_name} `{args}`, got spreading form `{params}`, at {file_ns}/{def_name}"),
-          "E_FN_ARITY",
+          "E_ARITY",
           file_ns,
           check_warnings,
         );
@@ -1636,7 +1636,7 @@ pub(super) fn check_fn_args(
   if expected_size != actual_size && !accepts_omission {
     gen_check_warning_code(
       format!("[Error] expected {expected_size} args in {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
-      "E_FN_ARITY",
+      "E_ARITY",
       file_ns,
       check_warnings,
     );

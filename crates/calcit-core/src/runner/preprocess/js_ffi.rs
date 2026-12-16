@@ -279,7 +279,7 @@ pub(super) fn preprocess_try_js(
   if args.len() != 1 {
     return Err(fail(
       CalcitErrKind::Arity,
-      "E_TRY_JS_ARITY",
+      "E_ARITY",
       format!("{syntax_name} expects exactly 1 body expression"),
     ));
   }
@@ -696,16 +696,16 @@ pub(super) fn reject_or_warn_on_nullable_js_ffi_dereference(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       message,
-      "E_JS_FFI_NULLABLE_DEREF",
+      "E_JS_FFI_CONTRACT",
       call_stack,
       location,
     ));
   }
 
   if let Some(location) = location {
-    gen_check_warning_with_location_code(message, "E_JS_FFI_NULLABLE_DEREF", location, check_warnings);
+    gen_check_warning_with_location_code(message, "E_JS_FFI_CONTRACT", location, check_warnings);
   } else {
-    gen_check_warning_code(message, "E_JS_FFI_NULLABLE_DEREF", file_ns, check_warnings);
+    gen_check_warning_code(message, "E_JS_FFI_CONTRACT", file_ns, check_warnings);
   }
   Ok(())
 }
@@ -784,7 +784,7 @@ pub(super) fn check_typed_js_field_operation(
     );
     gen_check_warning_code_at(
       message,
-      "E_JS_FFI_UNKNOWN_FIELD",
+      "E_JS_FFI_CONTRACT",
       file_ns,
       key.get_location().or_else(|| head.get_location()),
       check_warnings,
@@ -804,12 +804,12 @@ pub(super) fn check_typed_js_field_operation(
       return Err(CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Type,
         message,
-        "E_JS_FFI_FIELD_READONLY",
+        "E_JS_FFI_CONTRACT",
         call_stack,
         location,
       ));
     }
-    gen_check_warning_code_at(message, "E_JS_FFI_FIELD_READONLY", file_ns, location, check_warnings);
+    gen_check_warning_code_at(message, "E_JS_FFI_CONTRACT", file_ns, location, check_warnings);
   }
   if operation == "js-set"
     && let Some(value) = args.get(2)
@@ -823,7 +823,7 @@ pub(super) fn check_typed_js_field_operation(
     );
     gen_check_warning_code_at(
       message,
-      "E_JS_FFI_FIELD_TYPE_MISMATCH",
+      "E_JS_FFI_CONTRACT",
       file_ns,
       value.get_location().or_else(|| head.get_location()),
       check_warnings,
@@ -946,16 +946,16 @@ pub(super) fn reject_or_warn_on_js_nullish_predicate_mismatch(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       message,
-      "E_JS_FFI_NULLABLE_PREDICATE",
+      "E_JS_FFI_CONTRACT",
       call_stack,
       location,
     ));
   }
 
   if let Some(location) = location {
-    gen_check_warning_with_location_code(message, "E_JS_FFI_NULLABLE_PREDICATE", location, check_warnings);
+    gen_check_warning_with_location_code(message, "E_JS_FFI_CONTRACT", location, check_warnings);
   } else {
-    gen_check_warning_code(message, "E_JS_FFI_NULLABLE_PREDICATE", file_ns, check_warnings);
+    gen_check_warning_code(message, "E_JS_FFI_CONTRACT", file_ns, check_warnings);
   }
   Ok(())
 }
@@ -1221,7 +1221,7 @@ mod tests {
 
     let arity_err = preprocess_try_js(CalcitSyntax::TryJs, "app.main", &CalcitList::default(), &mut ctx)
       .expect_err("zero-arg try-js must fail arity check");
-    assert_eq!(arity_err.code.as_deref(), Some("E_TRY_JS_ARITY"));
+    assert_eq!(arity_err.code.as_deref(), Some("E_ARITY"));
 
     let two_arg_err = preprocess_try_js(
       CalcitSyntax::TryJs,
@@ -1230,7 +1230,7 @@ mod tests {
       &mut ctx,
     )
     .expect_err("two-arg try-js must fail arity check");
-    assert_eq!(two_arg_err.code.as_deref(), Some("E_TRY_JS_ARITY"));
+    assert_eq!(two_arg_err.code.as_deref(), Some("E_ARITY"));
 
     let missing_feature_err = preprocess_try_js(
       CalcitSyntax::TryJs,

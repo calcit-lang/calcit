@@ -139,10 +139,7 @@ fn cli_wasm_perceus_emits_closures_maps_sets_and_executes_with_zero_leaks() {
   let custom_arg = custom_out.to_str().expect("utf8 custom out");
 
   // 1. `--check-only` validates without writing `program.wasm`.
-  let check_out = run_calcit(
-    root.path(),
-    &[snap_arg, "wasm", "--perceus", "--check-only", "--emit-path", emit_arg],
-  );
+  let check_out = run_calcit(root.path(), &[snap_arg, "wasm", "--check-only", "--emit-path", emit_arg]);
   assert!(
     check_out.status.success(),
     "check-only failed:\nstdout:\n{}\nstderr:\n{}",
@@ -152,7 +149,7 @@ fn cli_wasm_perceus_emits_closures_maps_sets_and_executes_with_zero_leaks() {
   assert!(!emit_dir.join("program.wasm").exists(), "--check-only must not write program.wasm");
 
   // 2. `--emit-path` writes standalone `program.wasm`.
-  let emit_out = run_calcit(root.path(), &[snap_arg, "wasm", "--perceus", "--emit-path", emit_arg]);
+  let emit_out = run_calcit(root.path(), &[snap_arg, "wasm", "--emit-path", emit_arg]);
   assert!(
     emit_out.status.success(),
     "emit-path failed:\nstdout:\n{}\nstderr:\n{}",
@@ -180,7 +177,7 @@ fn cli_wasm_perceus_emits_closures_maps_sets_and_executes_with_zero_leaks() {
   );
 
   // 3. `calcit wasm <snapshot> --perceus -o <file.wasm>` also works and emits identical semantics.
-  let out_flag_res = run_calcit(root.path(), &["wasm", snap_arg, "--perceus", "-o", custom_arg]);
+  let out_flag_res = run_calcit(root.path(), &["wasm", snap_arg, "-o", custom_arg]);
   assert!(
     out_flag_res.status.success(),
     "wasm -o failed:\nstdout:\n{}\nstderr:\n{}",
@@ -234,7 +231,6 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
     &[
       js_snap_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       js_out_file.to_str().expect("utf8"),
     ],
@@ -275,7 +271,6 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
     &[
       io_snap_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       io_out_file.to_str().expect("utf8"),
     ],
@@ -314,7 +309,6 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
     &[
       math_snap_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       math_out_file.to_str().expect("utf8"),
     ],
@@ -331,7 +325,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   // while `calcit wasi --boundary native --perceus --emit-core` is rejected cleanly.
   let out3 = run_calcit(
     root.path(),
-    &[io_snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--boundary", "component"],
+    &[io_snap_path.to_str().expect("utf8"), "wasm", "--boundary", "component"],
   );
   assert!(!out3.status.success());
   let stderr3 = String::from_utf8_lossy(&out3.stderr);
@@ -341,19 +335,12 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   );
   let out_emit_core = run_calcit(
     root.path(),
-    &[
-      io_snap_path.to_str().expect("utf8"),
-      "wasi",
-      "--boundary",
-      "native",
-      "--perceus",
-      "--emit-core",
-    ],
+    &[io_snap_path.to_str().expect("utf8"), "wasi", "--boundary", "native", "--emit-core"],
   );
   assert!(!out_emit_core.status.success());
   let stderr_emit_core = String::from_utf8_lossy(&out_emit_core.stderr);
   assert!(
-    stderr_emit_core.contains("E_WASI_EMIT_CORE"),
+    stderr_emit_core.contains("E_WASM_TARGET"),
     "expected --emit-core rejection on wasi --boundary native --perceus, got stderr:\n{stderr_emit_core}"
   );
 }
@@ -425,7 +412,6 @@ fn cli_wasm_perceus_any_box_downcast_aliases_and_equality_zero_leaks() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -523,7 +509,6 @@ fn cli_wasm_perceus_dyn_trait_heterogeneous_list_dispatch_zero_leaks() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -602,7 +587,6 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasi",
-      "--perceus",
       "--check-only",
       "-o",
       out_wasm.to_str().expect("utf8"),
@@ -622,7 +606,6 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasi",
-      "--perceus",
       "--boundary",
       "component",
       "-o",
@@ -643,7 +626,6 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasi",
-      "--perceus",
       "--boundary",
       "native",
       "-o",
@@ -754,10 +736,7 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
 "#;
   fs::write(&dyn_snap, dyn_snapshot).expect("write dyn_leak snapshot");
   for subcmd in ["wasm", "wasi"] {
-    let bad = run_calcit(
-      root.path(),
-      &[dyn_snap.to_str().expect("utf8"), subcmd, "--perceus", "--check-only"],
-    );
+    let bad = run_calcit(root.path(), &[dyn_snap.to_str().expect("utf8"), subcmd, "--check-only"]);
     assert!(
       !bad.status.success(),
       "Core Lint must reject Dynamic parameter on {subcmd} --perceus"
@@ -823,10 +802,7 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
 "#;
   fs::write(&app_snap_path, app_snapshot).expect("write app_with_wasi_mod snapshot");
 
-  let ok_wasi = run_calcit(
-    root.path(),
-    &[app_snap_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
-  );
+  let ok_wasi = run_calcit(root.path(), &[app_snap_path.to_str().expect("utf8"), "wasi", "--check-only"]);
   assert!(
     ok_wasi.status.success(),
     "expected `:targets [:wasi/command]` module + unused valid defmacro to pass `wasi --perceus`:\nstdout:\n{}\nstderr:\n{}",
@@ -834,10 +810,7 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
     String::from_utf8_lossy(&ok_wasi.stderr)
   );
 
-  let reject_wasm = run_calcit(
-    root.path(),
-    &[app_snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
-  );
+  let reject_wasm = run_calcit(root.path(), &[app_snap_path.to_str().expect("utf8"), "wasm", "--check-only"]);
   assert!(
     !reject_wasm.status.success(),
     "expected `:targets [:wasi/command]` module to fail `wasm --perceus`"
@@ -857,10 +830,7 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
   fs::write(browser_mod_dir.join("calcit.cirru"), browser_mod_snapshot).expect("write browser_mod snapshot");
   let app_browser_path = root.path().join("app_with_browser_mod.cirru");
   fs::write(&app_browser_path, app_snapshot.replace("|./wasi_mod/", "|./browser_mod/")).expect("write app_with_browser_mod snapshot");
-  let reject_wasi = run_calcit(
-    root.path(),
-    &[app_browser_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
-  );
+  let reject_wasi = run_calcit(root.path(), &[app_browser_path.to_str().expect("utf8"), "wasi", "--check-only"]);
   assert!(!reject_wasi.status.success());
   let reject_wasi_err = String::from_utf8_lossy(&reject_wasi.stderr);
   assert!(
@@ -891,10 +861,7 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
         :code $ quote $ ns demo.macro
 "#;
   fs::write(&bad_macro_path, bad_macro_snapshot).expect("write bad_unused_macro snapshot");
-  let bad_macro_out = run_calcit(
-    root.path(),
-    &[bad_macro_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
-  );
+  let bad_macro_out = run_calcit(root.path(), &[bad_macro_path.to_str().expect("utf8"), "wasm", "--check-only"]);
   assert!(
     !bad_macro_out.status.success(),
     "unused defmacro with mismatched schema arity must fail preprocessing"
@@ -984,7 +951,6 @@ fn cli_wasm_perceus_cross_namespace_mismatched_nominal_conversion_zero_corruptio
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -1068,7 +1034,6 @@ fn cli_wasm_perceus_large_block_alloc_free_loop_recycles_4kib_and_64kib_flat_mem
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -1268,7 +1233,6 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -1432,7 +1396,6 @@ fn cli_wasm_perceus_interleaved_large_block_teardown_and_foreign_shadow_defimpl(
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasm",
-      "--perceus",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],
@@ -1542,10 +1505,7 @@ fn cli_perceus_ref_safe_rejects_cyclic_ref_payloads_and_allows_recursive_adts() 
 "#
     );
     fs::write(&snap_path, snapshot).expect("write refsafe negative snapshot");
-    let out = run_calcit(
-      root.path(),
-      &[snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
-    );
+    let out = run_calcit(root.path(), &[snap_path.to_str().expect("utf8"), "wasm", "--check-only"]);
     assert!(
       !out.status.success(),
       "expected `{label}` cyclic Ref payload to be rejected on `wasm --perceus`"
@@ -1600,13 +1560,7 @@ fn cli_perceus_ref_safe_rejects_cyclic_ref_payloads_and_allows_recursive_adts() 
   fs::write(&ok_snap, ok_snapshot).expect("write recursive adt ref snapshot");
   let out_ok = run_calcit(
     root.path(),
-    &[
-      ok_snap.to_str().expect("utf8"),
-      "wasm",
-      "--perceus",
-      "-o",
-      ok_wasm.to_str().expect("utf8"),
-    ],
+    &[ok_snap.to_str().expect("utf8"), "wasm", "-o", ok_wasm.to_str().expect("utf8")],
   );
   assert!(
     out_ok.status.success(),
@@ -1646,7 +1600,6 @@ fn cli_wasm_perceus_compiles_and_passes_test_wasm_cirru_parity_suite() {
     repo_root,
     &[
       "wasm",
-      "--perceus",
       "calcit/test-wasm.cirru",
       "--emit-path",
       emit_dir.path().to_str().expect("utf8"),

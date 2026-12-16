@@ -15,7 +15,7 @@ aliases:
 
 Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用名义枚举 `Result<T, E>`（或 `Option<T>`）表达并在类型中传递，不可恢复的程序缺陷与契约违反使用 `raise` / `unreachable!` / `todo!` / `assert` 立即终止（在 WASM/WASI 中 trap）**。
 
-在 WASI server 与 WASM 目标以及 `--static-core` 模式下，业务代码中的 `try` 异常处理已经退役：用户命名空间中的 `try` 在预处理期即报 `E_REMOVED_TRY`（`--static-core` 报 `E_STATIC_CORE_BOUNDARY`，WASM/WASI 后端对非用户豁免路径中的可达 `try` 报 `E_WASM_UNSUPPORTED_TRY`），引导按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
+在 WASI server 与 WASM 目标以及 `--static-core` 模式下，业务代码中的 `try` 异常处理已经退役：用户命名空间中的 `try` 在预处理期即报 `E_REMOVED_TRY`（`--static-core` 报 `E_STATIC_CORE_BOUNDARY`，WASM/WASI 后端对非用户豁免路径中的可达 `try` 报 `E_WASM_TARGET`），引导按场景迁移至 `Result<T, E>` + `let?` / `match`（业务错误）、`try-js`（JS 宿主异常）或 `:expect-trap`（trap 测试）。
 
 ## 速览
 
@@ -161,7 +161,7 @@ defn shape-area (shape)
 
 ## `try` 在 WASI/WASM 的退役边界与兼容规则
 
-- **WASI server / WASM 与 `--static-core` 退役**：`try` 在 `calcit wasm`、`calcit wasi` 与 `--static-core` 中已退役：用户命名空间代码在预处理阶段即报 `E_REMOVED_TRY`（`--static-core` 下报 `E_STATIC_CORE_BOUNDARY`），核心/测试豁免路径在 WASM/WASI 后端若触达 `try` 则报 `E_WASM_UNSUPPORTED_TRY`，提示将可恢复分支改写为 `Result :ok` / `Result :err` + `let?` / `match`，并将真正不可恢复的不变量失败保留给 `raise` trap（测试侧用 `:expect-trap` 验证）。
+- **WASI server / WASM 与 `--static-core` 退役**：`try` 在 `calcit wasm`、`calcit wasi` 与 `--static-core` 中已退役：用户命名空间代码在预处理阶段即报 `E_REMOVED_TRY`（`--static-core` 下报 `E_STATIC_CORE_BOUNDARY`），核心/测试豁免路径在 WASM/WASI 后端若触达 `try` 则报 `E_WASM_TARGET`，提示将可恢复分支改写为 `Result :ok` / `Result :err` + `let?` / `match`，并将真正不可恢复的不变量失败保留给 `raise` trap（测试侧用 `:expect-trap` 验证）。
 - **用户代码编译期错误（`E_REMOVED_TRY`）**：自 `0.65.0` 起，在普通用户命名空间（`calcit.core`、`calcit.test` 及 definition `:tests` 之外）书写 `try` 会在编译期直接报 `E_REMOVED_TRY`：业务可恢复错误改用 `Result<T, E>` + `let?` / `match`，JS 宿主异常改用 `try-js`（配合 `:features :js-ffi`），预期运行时 trap 测试改用 definition `:tests` 的 `:expect-trap`。
 - **核心库零隐藏 `try`**：`calcit.core` 自身已移除 `try`（包括 `try-parse-*` 与 `try-read-dir` / `.walk-dir`）。这消除了这些函数对异常捕获的隐式依赖；动态 Cirru 解析和递归目录读取仍受 WASM/WASI 能力限制。WASI 的 `try-read-dir` 支持非递归读取，递归请求返回含 `E_WASM_CAPABILITY` 的 `Result :err`；直接使用 `.walk-dir` 在编译时报告此限制。`calcit.test/throws?` 与 `is-throws` 保留为 native/JS 的断言异常捕获辅助。
 - **历史 `try` 语法说明（仅 `calcit.core` / `calcit.test` / `:tests` 内部保留）**：`try body handler` 的处理器是一个单参数函数（接收错误消息 `String`），普通用户代码自 `0.65.0` 起不再允许调用（报 `E_REMOVED_TRY`）：
@@ -191,7 +191,7 @@ let
 
 ## 限制
 
-- WASI 与 WASM 目标不支持任何形式的可恢复异常捕获（用户代码报 `E_REMOVED_TRY`，豁免路径在 WASM/WASI 后端报 `E_WASM_UNSUPPORTED_TRY`），调用旧测试断言 `throws?` / `is-throws` 或含 `try` 的定义仅限 native 与 JavaScript。
+- WASI 与 WASM 目标不支持任何形式的可恢复异常捕获（用户代码报 `E_REMOVED_TRY`，豁免路径在 WASM/WASI 后端报 `E_WASM_TARGET`），调用旧测试断言 `throws?` / `is-throws` 或含 `try` 的定义仅限 native 与 JavaScript。
 - 变参 `try` handler 仅可通过自身的 `hint-fn :rest 'String` 描述错误列表，`List<String>` 与固定参数尾部省略 `Option` 的规则也仅作用于 native 与 JavaScript。
 - `try` 的 `Dynamic` 返回值仍需在消费者边界通过 `try-decode-map-as` 或类型谓词提供证明，且不会向处理器授予 `:js-ffi` 权限。
 - 已有业务代码中借助 `raise` + `try` 表达的异常流不会自动提供 `calcit fix` 一键改写规则，需结合接口返回契约人工重构为 `Result<T, E>`。

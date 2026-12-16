@@ -1860,7 +1860,7 @@ pub fn preprocess_parse_cirru_edn_as(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       format!("{head} expected String input, got {}", actual.to_brief_string()),
-      "E_DECODE_INPUT_ARG_TYPE_MISMATCH",
+      "E_DECODER_DERIVE",
       ctx.call_stack,
       text_form.get_location(),
     ));
@@ -1921,7 +1921,7 @@ pub fn preprocess_decode_map_as(
         "{head} expects an undecoded Map/host value, but received the already nominal Struct `{}`. Use the typed Struct directly; decode only at the external data boundary before storing or dispatching it",
         actual.to_brief_string()
       ),
-      "E_DECODE_MAP_AS_ALREADY_STRUCT",
+      "E_DECODER_DERIVE",
       ctx.call_stack,
       value_form.get_location(),
     ));
@@ -1985,7 +1985,7 @@ pub fn preprocess_encode_map_as(
         "{head} encodes a value of the declared type, but the value has type `{actual}` and the target is `{}`",
         target.to_brief_string()
       ),
-      "E_ENCODE_MAP_AS_TYPE_MISMATCH",
+      "E_ENCODER_DERIVE",
       ctx.call_stack,
       value_form.get_location().or_else(|| source_type_form.get_location()),
     ));

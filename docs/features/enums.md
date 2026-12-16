@@ -480,8 +480,8 @@ defn default-filter () :all               ; 返回值声明为 Filter：Filter :
 | 编码 | 情况 |
 | --- | --- |
 | `E_ENUM_TAG_UNKNOWN` | tag 不是该 enum 的分支，例如 `Filter has no :actve variant`，并列出全部分支 |
-| `E_ENUM_TAG_NEEDS_PAYLOAD` | 分支带载荷（如 `:tagged`），裸 tag 不能构造 |
-| `E_ENUM_TAG_AMBIGUOUS` | union 中多个 enum 成员都有这个零载荷分支，需要写出 `Filter :all` |
+| `E_ENUM_PAYLOAD_ARITY` | 分支带载荷（如 `:tagged`），裸 tag 不能构造 |
+| `E_ENUM_TAG_UNKNOWN` | union 中多个 enum 成员都有这个零载荷分支，需要写出 `Filter :all` |
 
 ## Notes
 

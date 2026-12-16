@@ -1082,7 +1082,7 @@ pub(super) fn require_wasi_clock_or_random_capability(
   if !options.wasi {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi --perceus` and is unavailable on freestanding `calcit wasm`"),
+      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi` and is unavailable on freestanding `calcit wasm`"),
     ));
   }
   if options.world == WasiWorld::Realtime {
@@ -1405,7 +1405,7 @@ fn validate_stream_bound_perceus_literal(owner: &str, expr: &PerceusExpr, path: 
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_BOUND: `{path}` must be a positive integer literal no greater than {}",
+        "E_COMPONENT_STREAM_CONTRACT: `{path}` must be a positive integer literal no greater than {}",
         i32::MAX
       ),
     ));
@@ -1493,7 +1493,7 @@ pub(super) fn extract_perceus_stream_consumer(
     .ok_or_else(|| {
       PerceusCodegenError::new(
         owner,
-        format!("E_COMPONENT_STREAM_BOUND: `{owner}` max-total-bytes must be a positive integer literal"),
+        format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` max-total-bytes must be a positive integer literal"),
       )
     })?;
   let max_chunk_bytes = validate_stream_bound_perceus_literal(owner, &args[2], "consume-readable-byte-stream.max-chunk-bytes")?
@@ -1501,14 +1501,14 @@ pub(super) fn extract_perceus_stream_consumer(
     .ok_or_else(|| {
       PerceusCodegenError::new(
         owner,
-        format!("E_COMPONENT_STREAM_BOUND: `{owner}` max-chunk-bytes must be a positive integer literal"),
+        format!("E_COMPONENT_STREAM_CONTRACT: `{owner}` max-chunk-bytes must be a positive integer literal"),
       )
     })?;
   if max_chunk_bytes > max_total_bytes {
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_STREAM_BOUND: `{owner}` max-chunk-bytes ({max_chunk_bytes}) cannot exceed max-total-bytes ({max_total_bytes})"
+        "E_COMPONENT_STREAM_CONTRACT: `{owner}` max-chunk-bytes ({max_chunk_bytes}) cannot exceed max-total-bytes ({max_total_bytes})"
       ),
     ));
   }
@@ -1661,7 +1661,7 @@ pub(super) fn validate_consume_stream_call_static(
       return Err(PerceusCodegenError::new(
         owner,
         format!(
-          "E_COMPONENT_STREAM_BOUND: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
+          "E_COMPONENT_STREAM_CONTRACT: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
         ),
       ));
     }
@@ -1711,7 +1711,7 @@ fn emit_wasi_http_consume_stream_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perc
     return Err(PerceusCodegenError::new(
       ctx.owner,
       format!(
-        "E_COMPONENT_STREAM_BOUND: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
+        "E_COMPONENT_STREAM_CONTRACT: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
       ),
     ));
   }

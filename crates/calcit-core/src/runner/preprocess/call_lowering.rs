@@ -1916,7 +1916,7 @@ pub(super) fn lower_unreachable_call(
         call_stack,
         call_location,
       )
-      .with_code("E_PROC_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
   if processed_args.len() > 1 {
@@ -1927,7 +1927,7 @@ pub(super) fn lower_unreachable_call(
         call_stack,
         call_location,
       )
-      .with_code("E_PROC_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
   let proc_call_location = preferred_source_call_location(call_location, call_stack);

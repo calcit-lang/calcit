@@ -74,7 +74,7 @@ pub(super) fn preprocess_if(
         format!("if expects 2 or 3 arguments, got {}", args.len()),
         ctx.call_stack,
       )
-      .with_code("E_IF_ARITY"),
+      .with_code("E_ARITY"),
     );
   }
 
@@ -819,7 +819,7 @@ pub(super) fn try_lower_literal_match(
               ctx.call_stack,
               pattern.get_location(),
             )
-            .with_code("E_MATCH_WILDCARD_NOT_LAST"),
+            .with_code("E_MATCH_SHAPE"),
           );
         }
         default_body = Some(body);
@@ -832,7 +832,7 @@ pub(super) fn try_lower_literal_match(
               ctx.file_ns,
               ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
             ),
-            "E_MATCH_DUPLICATE_PATTERN",
+            "E_MATCH_SHAPE",
             ctx.file_ns,
             ctx.check_warnings,
           );
@@ -847,7 +847,7 @@ pub(super) fn try_lower_literal_match(
             ctx.call_stack,
             other.get_location(),
           )
-          .with_code("E_MATCH_MIXED_PATTERNS"),
+          .with_code("E_MATCH_SHAPE"),
         );
       }
     }
@@ -1224,7 +1224,7 @@ pub(super) fn process_match(
           .map(|annotation| annotation.to_brief_string())
           .unwrap_or_else(|| "unknown".to_owned())
       ),
-      "E_UNION_MATCH_PATTERN",
+      "E_MATCH_PATTERN_TYPE",
       ctx.call_stack,
       args.first().and_then(|value| value.get_location()),
     ));
@@ -1315,7 +1315,7 @@ pub(super) fn process_match(
               ctx.call_stack,
               pattern.get_location(),
             )
-            .with_code("E_MATCH_WILDCARD_NOT_LAST"),
+            .with_code("E_MATCH_SHAPE"),
           );
         }
         has_wildcard = true;
@@ -1356,7 +1356,7 @@ pub(super) fn process_match(
                   ctx.file_ns,
                   ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
                 ),
-                "E_MATCH_DUPLICATE_PATTERN",
+                "E_MATCH_SHAPE",
                 ctx.file_ns,
                 pat_xs[0].get_location().or_else(|| pair[0].get_location()),
                 ctx.check_warnings,
@@ -1640,8 +1640,8 @@ defn check-dup (s)
       compile_def(ns, "Status").expect("Status compiles");
       let warnings = compile_def(ns, "check-dup").expect("check-dup preprocesses with warnings");
       assert!(
-        warnings.iter().any(|w| w.code() == Some("E_MATCH_DUPLICATE_PATTERN")),
-        "expected E_MATCH_DUPLICATE_PATTERN, got: {warnings:?}"
+        warnings.iter().any(|w| w.code() == Some("E_MATCH_SHAPE")),
+        "expected E_MATCH_SHAPE, got: {warnings:?}"
       );
     });
   }
@@ -1662,7 +1662,7 @@ defn bad-nominal (s)
     run_control_flow_case(nominal_non_trailing, false, |ns| {
       compile_def(ns, "Status").expect("Status compiles");
       let err = compile_def(ns, "bad-nominal").expect_err("non-trailing wildcard on nominal enum must fail");
-      assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
     });
 
     let open_non_trailing = r#"
@@ -1676,7 +1676,7 @@ defn bad-open (x)
 "#;
     run_control_flow_case(open_non_trailing, false, |ns| {
       let err = compile_def(ns, "bad-open").expect_err("non-trailing wildcard on open enum must fail");
-      assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
     });
 
     let duplicate_wildcard = r#"
@@ -1694,7 +1694,7 @@ defn bad-dup-wildcard (s)
     run_control_flow_case(duplicate_wildcard, false, |ns| {
       compile_def(ns, "Status").expect("Status compiles");
       let err = compile_def(ns, "bad-dup-wildcard").expect_err("duplicate wildcard must fail");
-      assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
     });
   }
 
@@ -1713,8 +1713,8 @@ defn dv-dup (x)
     run_control_flow_case(dup_code, true, |ns| {
       let warnings = compile_def(ns, "dv-dup").expect("data-view fallback collects check warnings");
       assert!(
-        warnings.iter().any(|w| w.code() == Some("E_MATCH_DUPLICATE_PATTERN")),
-        "expected E_MATCH_DUPLICATE_PATTERN from data-view fallback, got: {warnings:?}"
+        warnings.iter().any(|w| w.code() == Some("E_MATCH_SHAPE")),
+        "expected E_MATCH_SHAPE from data-view fallback, got: {warnings:?}"
       );
     });
 
@@ -1729,7 +1729,7 @@ defn dv-wildcard (x)
 "#;
     run_control_flow_case(wildcard_code, true, |ns| {
       let err = compile_def(ns, "dv-wildcard").expect_err("data-view fallback with non-trailing wildcard must fail");
-      assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
     });
   }
 
@@ -1870,7 +1870,7 @@ defn diverge-bad-wildcard ()
       assert!(!w3.is_empty(), "expected branch body type error to still be caught");
 
       let err = compile_def(ns, "diverge-bad-wildcard").expect_err("non-trailing wildcard on Never scrutinee must fail");
-      assert_eq!(err.code.as_deref(), Some("E_MATCH_WILDCARD_NOT_LAST"), "got: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
     });
   }
 

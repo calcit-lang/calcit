@@ -227,7 +227,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
   - `dissoc` 仅支持 `List<T>`（含同构 `Tuple`）与 `Map<K,V>`：`List` 必须传入**恰好 1 个** `Number` 索引（2 个参数，含接收者）；`Map` 必须传入**至少 1 个** `K` 键（`>= 2` 个参数，含接收者），允许多键连续删除。
 - **静态拒绝的已知非法输入**：
   - 对非集合/非受支持封闭接收者（如 `Number`、`String`、`Bool`、`Nil`、`Set`、异构 `Tuple`、`Any`、`(Dyn Trait)`、或 `dissoc` 上的 `Struct`/`Enum`）调用 `assoc`、`update` 或 `dissoc`，直接在调用点报 `E_FN_ARG_TYPE_MISMATCH`（方法形式 `.assoc` / `.update` / `.dissoc` 报 `E_UNKNOWN_METHOD`）。
-  - `dissoc` 对 `List` 传入 0 个或多个索引（如 `dissoc ([] 5 9)`、`dissoc ([] 5 9) 0 1`、或字面量展开后参数不为 2 个）或对 `Map` 传入 0 个键（如 `dissoc ({} (:a 1))` 或 `& ([])`）时，在调用点报 `E_FN_ARITY`。
+  - `dissoc` 对 `List` 传入 0 个或多个索引（如 `dissoc ([] 5 9)`、`dissoc ([] 5 9) 0 1`、或字面量展开后参数不为 2 个）或对 `Map` 传入 0 个键（如 `dissoc ({} (:a 1))` 或 `& ([])`）时，在调用点报 `E_ARITY`。
   - `Struct` 上 `assoc` 传入非 `Tag`/`String` 键、`update` 传入非 `Tag` 键、`Enum` 上 `update` 传入非 `Number` 索引，均报 `E_FN_ARG_TYPE_MISMATCH`。
 - **开放值的运行时可捕获错误**：
   - 接收者本身为显式 `Dynamic`（如 `(:open :decode)` / `(:open :reflect)` 边界入参或 `assert-type ... Dynamic`）、未特化的泛型 `TypeVar`、以及 `dissoc` 中无法静态展开长度的开放列表展开（如 `dissoc m & keys`）保持兼容路径，其失败仍由运行期抛出并可被 `try` 捕获；`List` 越界索引或 `Map` 空集合/缺失键的运行期语义不变。
@@ -343,7 +343,7 @@ Dynamic 表示用户明确选择的开放 Calcit 值，不等于编译器尚未�
 具体 Struct/Enum 或某个 trait 能力使用时，才需要 decode、narrow 或显式 unsafe boundary。真正参数化且不观察
 内容的泛型函数可以携带 Dynamic；声称具体内容关系但没有证据的调用继续拒绝。
 
-`&trait-call Trait :method receiver ...` 用于消除不同 trait 的同名方法歧义，不是对 receiver 的强制转换。严格检查会拒绝无法静态识别的 trait/method、已知 Fn 方法签名的错误参数个数，以及在已知实现集合的 receiver（内建类型、静态连贯的 `defstruct`/`defenum`、`(Dyn Trait)`、带 `:where` 约束的泛型、闭合 `defunion`）上不存在的 impl，并在调用点直接报 `E_TRAIT_CALL_IMPL_MISSING`（附带已有实现列表）；例如 Number 不会因为显式写了 `Countable` 就获得 `.count`。只有静态实现集合尚未完全确定的动态/不完整局部路径才留待运行时核对。普通业务优先使用带 schema 的接收者方法，让现有 trait 关系参与推断。
+`&trait-call Trait :method receiver ...` 用于消除不同 trait 的同名方法歧义，不是对 receiver 的强制转换。严格检查会拒绝无法静态识别的 trait/method、已知 Fn 方法签名的错误参数个数，以及在已知实现集合的 receiver（内建类型、静态连贯的 `defstruct`/`defenum`、`(Dyn Trait)`、带 `:where` 约束的泛型、闭合 `defunion`）上不存在的 impl，并在调用点直接报 `E_MISSING_TRAIT_IMPL`（附带已有实现列表）；例如 Number 不会因为显式写了 `Countable` 就获得 `.count`。只有静态实现集合尚未完全确定的动态/不完整局部路径才留待运行时核对。普通业务优先使用带 schema 的接收者方法，让现有 trait 关系参与推断。
 
 普通执行、编译和严格检查只报告可执行的 warning/error，不计算 Dynamic 比例。迁移存量代码时再显式查询具体位置：
 

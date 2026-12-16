@@ -473,7 +473,7 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(err.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{err}");
 
-  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_STREAM_BOUND.
+  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_STREAM_CONTRACT.
   let bad_zero_bound = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 0 4 on-chunk",
@@ -484,11 +484,11 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND"),
-    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_CONTRACT"),
+    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
   );
 
-  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_STREAM_BOUND.
+  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_STREAM_CONTRACT.
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 8 16 on-chunk",
@@ -499,8 +499,8 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND"),
-    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_CONTRACT"),
+    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
   );
 }
 
@@ -587,7 +587,7 @@ fn perceus_http_stream_component_emits_deterministically_and_validates() {
   fs::write(&snapshot, STREAMING_HTTP_SNAPSHOT).expect("write streaming snapshot");
   let snapshot_str = snapshot.to_str().expect("UTF-8 snapshot path");
 
-  let check_out = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus", "--check-only"], dir.path());
+  let check_out = calcit(&[snapshot_str, "wasi", "--world", "http", "--check-only"], dir.path());
   assert!(
     check_out.status.success(),
     "perceus check-only failed:\nstdout: {}\nstderr: {}",
@@ -597,9 +597,9 @@ fn perceus_http_stream_component_emits_deterministically_and_validates() {
 
   let emit_a = tempfile::tempdir().expect("emit dir A");
   let emit_b = tempfile::tempdir().expect("emit dir B");
-  let out_a = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus"], emit_a.path());
+  let out_a = calcit(&[snapshot_str, "wasi", "--world", "http"], emit_a.path());
   assert!(out_a.status.success(), "{}", String::from_utf8_lossy(&out_a.stderr));
-  let out_b = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus"], emit_b.path());
+  let out_b = calcit(&[snapshot_str, "wasi", "--world", "http"], emit_b.path());
   assert!(out_b.status.success(), "{}", String::from_utf8_lossy(&out_b.stderr));
 
   let wasm_a = fs::read(emit_a.path().join("program.wasm")).expect("read first streaming Perceus Component");
@@ -655,14 +655,7 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   let bad_schema_path = dir.path().join("bad-schema.cirru");
   fs::write(&bad_schema_path, bad_second_param).expect("write bad schema snapshot");
   let res = calcit(
-    &[
-      bad_schema_path.to_str().unwrap(),
-      "wasi",
-      "--world",
-      "http",
-      "--perceus",
-      "--check-only",
-    ],
+    &[bad_schema_path.to_str().unwrap(), "wasi", "--world", "http", "--check-only"],
     out.path(),
   );
   assert!(!res.status.success());
@@ -675,15 +668,12 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   );
   let bad_zero_path = dir.path().join("bad-zero.cirru");
   fs::write(&bad_zero_path, bad_zero_bound).expect("write bad zero bound snapshot");
-  let res = calcit(
-    &[bad_zero_path.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
-    out.path(),
-  );
+  let res = calcit(&[bad_zero_path.to_str().unwrap(), "wasi", "--world", "http"], out.path());
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND"),
-    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_CONTRACT"),
+    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
   );
 
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
@@ -692,15 +682,12 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   );
   let bad_order_path = dir.path().join("bad-order.cirru");
   fs::write(&bad_order_path, bad_order).expect("write bad order snapshot");
-  let res = calcit(
-    &[bad_order_path.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
-    out.path(),
-  );
+  let res = calcit(&[bad_order_path.to_str().unwrap(), "wasi", "--world", "http"], out.path());
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_BOUND"),
-    "expected E_COMPONENT_STREAM_BOUND, got:\n{err}"
+    err.contains("E_COMPONENT_STREAM_CONTRACT"),
+    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
   );
 }
 
@@ -721,10 +708,7 @@ fn perceus_http_stream_live_wasmtime_serve_bounded_early_stop_and_large_body() {
   let snapshot = dir.path().join("calcit.cirru");
   fs::write(&snapshot, STREAMING_HTTP_SNAPSHOT).expect("write streaming snapshot");
   let emit_dir = tempfile::tempdir().expect("emit dir");
-  let compile = calcit(
-    &[snapshot.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
-    emit_dir.path(),
-  );
+  let compile = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
   assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
   let wasm_path = emit_dir.path().join("program.wasm");
 

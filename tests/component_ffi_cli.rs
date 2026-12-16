@@ -351,10 +351,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
     .expect("run calcit wasm --check-only");
   assert!(!wasm_check.status.success(), "WASM check must fail when snapshot uses FfiResource");
   let wasm_stderr = String::from_utf8_lossy(&wasm_check.stderr);
-  assert!(
-    wasm_stderr.contains("E_WASM_UNSUPPORTED_FFI_RESOURCE"),
-    "expected E_WASM_UNSUPPORTED_FFI_RESOURCE, got:\n{wasm_stderr}"
-  );
+  assert!(wasm_stderr.contains("E_WASM_TARGET"), "expected E_WASM_TARGET, got:\n{wasm_stderr}");
 
   // 5. `encode-map-as` rejects FfiResource at compile time (non-serializable invariant).
   let encode_check = Command::new(env!("CARGO_BIN_EXE_calcit"))
@@ -374,7 +371,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
   assert!(
     encode_stderr.contains("E_ENCODER_DERIVE")
       || encode_stderr.contains("non-serializable")
-      || encode_stderr.contains("E_ENCODE_MAP_AS_TYPE_MISMATCH"),
+      || encode_stderr.contains("E_ENCODER_DERIVE"),
     "expected encoder rejection, got:\n{encode_stderr}"
   );
 
@@ -597,7 +594,7 @@ fn ffi_resource_union_unblocks_regex_pattern_handle_across_backends() {
     "expected PatternHandle union in ffi export IR: {declarations:?}"
   );
 
-  // 5. Standalone WASM check on a fixture using only `PatternHandle` fails with E_WASM_UNSUPPORTED_FFI_RESOURCE.
+  // 5. Standalone WASM check on a fixture using only `PatternHandle` fails with E_WASM_TARGET.
   let wasm_only_snapshot = r#"
 {} (:about "|PatternHandle WASM rejection fixture") (:package |wasm_union_probe)
   :entries $ {}
@@ -635,10 +632,7 @@ fn ffi_resource_union_unblocks_regex_pattern_handle_across_backends() {
     "WASM check must fail for PatternHandle with FfiResource"
   );
   let wasm_stderr = String::from_utf8_lossy(&wasm_check.stderr);
-  assert!(
-    wasm_stderr.contains("E_WASM_UNSUPPORTED_FFI_RESOURCE"),
-    "expected E_WASM_UNSUPPORTED_FFI_RESOURCE, got:\n{wasm_stderr}"
-  );
+  assert!(wasm_stderr.contains("E_WASM_TARGET"), "expected E_WASM_TARGET, got:\n{wasm_stderr}");
 
   // 6. `parse-cirru-edn-as`, `encode-map-as`, and `any:box` reject PatternHandle at compile time.
   for (label, expr) in [

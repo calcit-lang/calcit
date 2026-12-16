@@ -263,8 +263,25 @@ pub fn removed_command_error(args: &[String]) -> Option<String> {
         .to_owned(),
     );
   }
+  if has_top_level_switch(top_level, "--skip-arity-check") {
+    return Some(
+      "`--skip-arity-check` was removed in 0.65.0; Typed Core JS enforces arity statically during compilation. See docs/run/cli-options.md."
+        .to_owned(),
+    );
+  }
   let position = subcommand_position(args)?;
   let group = args[position].as_str();
+  if group == "js" && args[position + 1..].iter().any(|arg| arg == "--typed-ir") {
+    return Some(
+      "`calcit js --typed-ir` was removed in 0.65.0; Typed Core IR is the only JavaScript backend (use `calcit js` directly). See docs/run/cli-options.md."
+        .to_owned(),
+    );
+  }
+  if (group == "wasm" || group == "wasi") && args[position + 1..].iter().any(|arg| arg == "--perceus") {
+    return Some(format!(
+      "`calcit {group} --perceus` was removed in 0.65.0; Perceus RC is the only WebAssembly/WASI backend (use `calcit {group}` directly). See docs/run/cli-options.md."
+    ));
+  }
   if !REMOVED_GROUPS.contains(&group) {
     return None;
   }
@@ -708,6 +725,28 @@ mod tests {
       None,
       "option values matching a retired switch name must not be rejected"
     );
+  }
+
+  #[test]
+  fn removed_0_65_compat_switches_report_migration_guidance() {
+    let skip_arity = super::removed_command_error(&args(&["--skip-arity-check", "app.cirru", "js"]))
+      .expect("--skip-arity-check should report its 0.65.0 removal");
+    assert!(skip_arity.contains("was removed in 0.65.0"), "{skip_arity}");
+
+    let typed_ir =
+      super::removed_command_error(&args(&["app.cirru", "js", "--typed-ir"])).expect("js --typed-ir should report its 0.65.0 removal");
+    assert!(typed_ir.contains("was removed in 0.65.0"), "{typed_ir}");
+    assert!(typed_ir.contains("calcit js"), "{typed_ir}");
+
+    let wasm_perceus = super::removed_command_error(&args(&["app.cirru", "wasm", "--perceus"]))
+      .expect("wasm --perceus should report its 0.65.0 removal");
+    assert!(wasm_perceus.contains("was removed in 0.65.0"), "{wasm_perceus}");
+    assert!(wasm_perceus.contains("calcit wasm"), "{wasm_perceus}");
+
+    let wasi_perceus = super::removed_command_error(&args(&["app.cirru", "wasi", "--perceus"]))
+      .expect("wasi --perceus should report its 0.65.0 removal");
+    assert!(wasi_perceus.contains("was removed in 0.65.0"), "{wasi_perceus}");
+    assert!(wasi_perceus.contains("calcit wasi"), "{wasi_perceus}");
   }
 
   #[test]

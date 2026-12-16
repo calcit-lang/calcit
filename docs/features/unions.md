@@ -114,10 +114,10 @@ defn describe (g)
 
 规则：
 
-- 只有被匹配值的静态类型是 union 时才能写类型模式。Dynamic 或未知类型上写类型模式报 `E_UNION_MATCH_PATTERN`；union 上写 Tag 模式也报这个错，两类模式不混用。
-- 成员名是内置类型名（`String`、`Number`、`List`、`Map`、`Fn`、`Tuple` 等），或具名 struct / enum / external-object trait 成员的定义名。嵌套 union 会展平，模式使用展平后的具体成员名。例如 `defunion Text String Number` 和 `defunion Node Text Point` 中，`Node` 的分支使用 `String`、`Number` 和 `Point`。写 `(Text text)` 会报 `E_UNION_MATCH_PATTERN`。
+- 只有被匹配值的静态类型是 union 时才能写类型模式。Dynamic 或未知类型上写类型模式报 `E_MATCH_PATTERN_TYPE`；union 上写 Tag 模式也报这个错，两类模式不混用。
+- 成员名是内置类型名（`String`、`Number`、`List`、`Map`、`Fn`、`Tuple` 等），或具名 struct / enum / external-object trait 成员的定义名。嵌套 union 会展平，模式使用展平后的具体成员名。例如 `defunion Text String Number` 和 `defunion Node Text Point` 中，`Node` 的分支使用 `String`、`Number` 和 `Point`。写 `(Text text)` 会报 `E_MATCH_PATTERN_TYPE`。
 - struct / enum 的构造器别名及导入名，以及 external-object trait 的限定名或导入别名也可以作为模式，按已有名义定义身份解析。别名与原定义覆盖同一成员，不能各写一个分支；同字段的其他定义不会因此成为成员。
-- 分支要覆盖全部成员，否则报 `E_UNION_MATCH_NOT_EXHAUSTIVE`；`_` 可以兜住剩下的成员，所有成员都已覆盖时 `_` 会得到一条不可达警告。
+- 分支要覆盖全部成员，否则报 `E_MATCH_NOT_EXHAUSTIVE`；`_` 可以兜住剩下的成员，所有成员都已覆盖时 `_` 会得到一条不可达警告。
 - 分支里的绑定带着成员的具体类型，后续方法调用和字段访问照常检查。
 
 ## Option 成员
@@ -175,8 +175,8 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 | 写法                                     | 错误码                   |
 | ---------------------------------------- | ------------------------ |
-| `string? v`、`number? v` 等类型谓词      | `E_UNION_PREDICATE`      |
-| `= v \|a`、`not= v 1` 等与字面量比较     | `E_UNION_LITERAL_EQ`     |
+| `string? v`、`number? v` 等类型谓词      | `E_UNION_REQUIRES_MATCH`      |
+| `= v \|a`、`not= v 1` 等与字面量比较     | `E_UNION_REQUIRES_MATCH`     |
 | `str v`、`.method v` 方法调用           | `E_UNION_REQUIRES_MATCH` |
 | 传给具体成员类型的参数                   | `E_FN_ARG_TYPE_MISMATCH` |
 
@@ -186,7 +186,7 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 `defunion` 求值得到一个 `UnionDef` 值（内部 `&type-of` 为 `:union-def`）。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 在运行时匹配 JS 宿主对象（不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配），`FfiResource` 通过受检资源租约判定（只匹配 Native 受管理的 `FfiResource`，保持原租约引用计数不释放；在 JS 上恒为 `false`，使同 union 的 `String` 等值分支仍可正常匹配）。
 
-含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_UNSUPPORTED_JS_FFI`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_UNSUPPORTED_FFI_RESOURCE`。
+含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_TARGET`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_TARGET`。
 
 ## 相关文档
 

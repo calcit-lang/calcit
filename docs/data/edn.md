@@ -85,7 +85,7 @@ let
 
 在 Native 和 JS 中，也可将 `edn:parse` 或 `json:parse` 返回的封闭值直接传给 `try-decode-map-as`；目标类型会递归校验容器及元素，若目标就是对应的封闭枚举则保留名义值。闭合 wire Map 转 Struct 时两端都投影已声明字段并忽略额外字段，仍会拒绝缺失必填字段或类型不匹配；同一字段若同时有 Tag 和 String 键，优先使用 Tag 键。这与上面普通运行时 Map 的 Native 严格检查不同。WASM 的递归形状和 Union 解码仍有限制。
 
-对自定义顶层 `defstruct`，`Option` 字段在 `encode-map-as` 时自动展开 `Some` 并省略 `None`，在 `try-decode-map-as` 时对称还原（对已经是名义 `Struct` 的静态值重复调用 `decode-map-as` 会报 `E_DECODE_MAP_AS_ALREADY_STRUCT`）：
+对自定义顶层 `defstruct`，`Option` 字段在 `encode-map-as` 时自动展开 `Some` 并省略 `None`，在 `try-decode-map-as` 时对称还原（对已经是名义 `Struct` 的静态值重复调用 `decode-map-as` 会报 `E_DECODER_DERIVE`）：
 
 ```cirru.no-check
 defstruct OrderItem (:sku String) (:qty Number)

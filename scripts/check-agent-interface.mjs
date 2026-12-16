@@ -1109,7 +1109,7 @@ const scenarios = [
         throw new Error("keep-going check lost confirmed and blocked status counts");
       }
       const failed = result.data.definitions.find((definition) => definition.status === "failed");
-      if (failed?.diagnostics[0]?.code !== "E_JS_FFI_NULLABLE_DEREF" || !Array.isArray(failed.diagnostics[0].path)) {
+      if (failed?.diagnostics[0]?.code !== "E_JS_FFI_CONTRACT" || !Array.isArray(failed.diagnostics[0].path)) {
         throw new Error("keep-going check lost stable code or source path");
       }
     },
@@ -1138,7 +1138,7 @@ const scenarios = [
       }
       const failed = result.data.definitions.find((definition) => definition.status === "failed");
       if (
-        failed?.diagnostics[0]?.code !== "E_JS_FFI_NULLABLE_DEREF" ||
+        failed?.diagnostics[0]?.code !== "E_JS_FFI_CONTRACT" ||
         !Array.isArray(failed.diagnostics[0].path) ||
         typeof failed.diagnostics[0].message !== "string" ||
         failed.diagnostics[0].message.trim().length === 0 ||

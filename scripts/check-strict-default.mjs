@@ -805,7 +805,7 @@ if (!invalidSpreadMapAssoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
 
 const invalidMapAssocArity = run(["eval", "&map:assoc ({} (:a 1)) :b 2 :c"]);
 expectStatus(invalidMapAssocArity, 1, "direct Map association rejects an incomplete trailing pair");
-if (!invalidMapAssocArity.stderr.includes("E_PROC_ARITY")) {
+if (!invalidMapAssocArity.stderr.includes("E_ARITY")) {
   throw new Error(`direct Map association lost its trailing pair arity diagnostic:\n${invalidMapAssocArity.stderr}`);
 }
 
@@ -817,7 +817,7 @@ expectStatus(validRaiseForms, 0, "raise accepts 1~2 arguments and returns Never"
 
 const invalidEmptyRaise = run(["eval", "fn () (raise)"]);
 expectStatus(invalidEmptyRaise, 1, "raise requires at least one argument");
-if (!invalidEmptyRaise.stderr.includes("E_PROC_ARITY")) {
+if (!invalidEmptyRaise.stderr.includes("E_ARITY")) {
   throw new Error(`raise lost its minimum arity diagnostic:\n${invalidEmptyRaise.stderr}`);
 }
 

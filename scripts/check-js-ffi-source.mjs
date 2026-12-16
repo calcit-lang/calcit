@@ -188,7 +188,7 @@ try {
     encoding: "utf8",
   });
   assert.notEqual(wasm.status, 0, "WASM checking must reject JS-only definitions");
-  assert.match(wasm.stderr, /E_WASM_UNSUPPORTED_JS_FFI/);
+  assert.match(wasm.stderr, /E_WASM_TARGET/);
   execFileSync(binary, [input, "--emit-path", output, "js"], {
     cwd: fixture,
     stdio: "inherit",

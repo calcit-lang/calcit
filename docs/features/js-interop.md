@@ -49,7 +49,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | 类型 / 原语 | 语义角色 | 严格检查规则 |
 | --- | --- | --- |
 | `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_UNTYPED_JS_OBJECT_ACCESS`），须先 `js-cast` 或 `try-js-cast` 为 `defexternal` |
-| `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_NULLABLE_PREDICATE`） |
+| `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_CONTRACT`） |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
@@ -266,7 +266,7 @@ defn poll-once (url)
 
 ## 6. Typed Core JS（`calcit js`）外在块边界与封闭存在类型 `Any`
 
-`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`，`--typed-ir` 保留为兼容无操作开关）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
+`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
 
 1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
 2. **全局对象安全限定与局部变量防遮蔽**：Typed Core JS 将所有 `js/<global>`（如 `js/Math`、`js/Error`、`js/Promise`、`js/window`）统一生成为 `globalThis.<global>` 访问，并自动回避局部变量命名遮蔽 JS 运行时内建全局对象，防止用户参数名（如 `Error`、`Object`、`Symbol`、`Math` 等）破坏生成的运行期检查与宿主调用。
@@ -299,7 +299,7 @@ calcit calcit.cirru analyze typed-ir --format edn
 # 按单个命名空间定位局部迁移项
 calcit calcit.cirru analyze typed-ir --ns app.browser --format edn
 
-# 从 Typed Core IR 生成 ES Module（--typed-ir 保留为兼容别名）
+# 从 Typed Core IR 生成 ES Module
 calcit calcit.cirru js --emit-path js-out
 ```
 
@@ -330,8 +330,8 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 | `E_JS_FFI_FEATURE_REQUIRED` | 在未标注 `:js-ffi` 的函数体内执行宿主操作 | 下沉到带 `:features :js-ffi` 的小型适配器函数 |
 | `E_JS_FFI_TARGET_MISMATCH` | `:browser` 与 `:node` 绑定在错误入口混用 | 拆分共享核心命名空间与宿主专属入口 |
 | `E_UNTYPED_JS_OBJECT_ACCESS` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` 或 `try-js-cast` |
-| `E_JS_FFI_NULLABLE_DEREF` | 直接解引用 `JsNullish<T>` | 先用 `js-present?` / `js-nullish->option` 收窄或改用 `.?-`/`.?!` |
-| `E_JS_FFI_FIELD_READONLY` | 向未列入 `:writable` 的外部字段调用 `js-set` | 核实宿主允许写入后加入 `:writable` 集合 |
+| `E_JS_FFI_CONTRACT` | 直接解引用 `JsNullish<T>` | 先用 `js-present?` / `js-nullish->option` 收窄或改用 `.?-`/`.?!` |
+| `E_JS_FFI_CONTRACT` | 向未列入 `:writable` 的外部字段调用 `js-set` | 核实宿主允许写入后加入 `:writable` 集合 |
 | `E_UNSCOPED_UNSAFE_COERCE` | 在非 `:js-ffi` / `:erased-cache` 作用域调用 `unsafe-coerce` | 优先改用 `js-cast`、`try-js-cast` 或受检 decoder |
 
 ## 限制

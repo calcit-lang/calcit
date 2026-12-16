@@ -739,7 +739,7 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::REMOVED_USER_VARIADIC_ERROR
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
-        | "E_STRUCT_INDEX_RAW_ACCESS"
+        | "E_STRUCT_RAW_ACCESS"
         | "E_AMBIGUOUS_METHOD_DISPATCH"
         | "E_TRAIT_METADATA_INVALID"
         | static_core::DYNAMIC_BOUNDARY_ERROR

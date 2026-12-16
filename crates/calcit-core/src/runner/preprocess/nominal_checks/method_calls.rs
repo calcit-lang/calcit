@@ -802,7 +802,7 @@ pub(in super::super) fn validate_explicit_trait_call(
   };
   if !trait_def.has_method(method_name) {
     return Err(reject(
-      "E_TRAIT_CALL_METHOD_MISSING",
+      "E_UNKNOWN_METHOD",
       format!("trait {} does not define .{method_name}", trait_def.origin_label()),
       head.get_location(),
     ));
@@ -833,7 +833,7 @@ pub(in super::super) fn validate_explicit_trait_call(
     let arity = checked_signature.call_arity();
     if actual_count < arity.min || arity.max.is_some_and(|maximum| actual_count > maximum) {
       return Err(reject(
-        "E_TRAIT_CALL_ARITY",
+        "E_METHOD_ARITY",
         format!(
           "&trait-call {} .{method_name} expects {}..{} argument(s) including receiver, got {actual_count}",
           trait_def.origin_label(),
@@ -847,7 +847,7 @@ pub(in super::super) fn validate_explicit_trait_call(
   }
   let receiver = args.get(2).ok_or_else(|| {
     reject(
-      "E_TRAIT_CALL_ARITY",
+      "E_METHOD_ARITY",
       "&trait-call requires a receiver after its trait and method".to_owned(),
       head.get_location(),
     )
@@ -904,7 +904,7 @@ pub(in super::super) fn validate_explicit_trait_call(
       format!(". Union members without impl: {}", missing_members.join(", "))
     };
     return Err(reject(
-      "E_TRAIT_CALL_IMPL_MISSING",
+      "E_MISSING_TRAIT_IMPL",
       format!(
         "&trait-call {} .{method_name} has no implementation for receiver `{}`{detail}",
         trait_def.origin_label(),
@@ -974,7 +974,7 @@ pub(in super::super) fn validate_explicit_trait_call(
         available_traits.join(", ")
       };
       Err(reject(
-        "E_TRAIT_CALL_IMPL_MISSING",
+        "E_MISSING_TRAIT_IMPL",
         format!(
           "&trait-call {} .{method_name} has no implementation for receiver `{}`. Implemented traits: {available_summary}",
           trait_def.origin_label(),

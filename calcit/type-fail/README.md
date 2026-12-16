@@ -60,8 +60,8 @@ Calcit 0.14 起默认启用严格预处理诊断。下方显式 `--strict-types`
 - strict indexed-access integration 会验证完整预处理路径拒绝 Number 等静态不支持的 `first` / `last` / `nth` / `get` receiver，并报告稳定的 `E_UNSUPPORTED_INDEXED_RECEIVER`；该检查属于 native/JS 共用的前端语义。
 - `untyped-js-object-access-strict.cirru` 会验证 strict 模式拒绝裸 `JsObject` 上的静态成员访问，并报告稳定的 `E_UNTYPED_JS_OBJECT_ACCESS` 与 external-object trait 迁移建议。
 - `unbound-trait-field-tag-key-strict.cirru` 会验证 trait 字段类型名找不到定义、读出值只剩类型变量时，strict 模式拒绝以 Tag key 调用 `js-set`，同样报告 `E_UNTYPED_JS_OBJECT_ACCESS`，避免静默写入 `:width` 这类 raw 属性。
-- `js-nullish-dereference-strict.cirru` 会验证 strict 模式拒绝直接解引用 `JsNullish<JsObject>`，并报告稳定的 `E_JS_FFI_NULLABLE_DEREF` 与显式 narrow/optional access 建议。
-- `js-nullish-predicate-strict.cirru` 会验证 strict 模式拒绝以 `nil?`/`some?`/`non-nil?` 检查 `JsNullish<T>`，并报告稳定的 `E_JS_FFI_NULLABLE_PREDICATE` 与专用 predicate 建议。
+- `js-nullish-dereference-strict.cirru` 会验证 strict 模式拒绝直接解引用 `JsNullish<JsObject>`，并报告稳定的 `E_JS_FFI_CONTRACT` 与显式 narrow/optional access 建议。
+- `js-nullish-predicate-strict.cirru` 会验证 strict 模式拒绝以 `nil?`/`some?`/`non-nil?` 检查 `JsNullish<T>`，并报告稳定的 `E_JS_FFI_CONTRACT` 与专用 predicate 建议。
 - `unsafe-coerce-unscoped-strict.cirru` 会验证 strict 模式拒绝未声明 `:js-ffi` 的 `unsafe-coerce`，并报告稳定的 `E_UNSCOPED_UNSAFE_COERCE`。
 - `unsafe-coerce-scoped-strict.cirru` 是 integration preprocessing 正例：标记 adapter 可使用 assertion，普通 typed caller 不继承也不需要该 capability；完整 strict quality gate 仍要求显式 `unsafeCoerce` baseline。
 - `unsafe-coerce-global-leak-strict.cirru` 验证标记为 `:js-ffi` 的调用方不能把权限传给被引用的顶层 `defatom` 初始化；即使该值在入口依赖闭包中也必须报 `E_UNSCOPED_UNSAFE_COERCE`。
@@ -71,10 +71,10 @@ Calcit 0.14 起默认启用严格预处理诊断。下方显式 `--strict-types`
   - `union-member-dynamic` / `union-member-option` / `union-member-dup-kind` / `union-dup-pattern-name`：成员含 Dynamic、成员是 core Option、两个成员运行时种类相同、两个成员的模式名相同，报 `E_UNION_MEMBER_INVALID`；
   - `union-unused-invalid`：没有任何代码用到这个 union 的类型，在声明处同样报 `E_UNION_MEMBER_INVALID`；
   - `union-inline`：schema 内联 `Union A B`，报 `E_UNION_INLINE`；
-  - `union-not-exhaustive`：`match` 未覆盖全部成员，报 `E_UNION_MATCH_NOT_EXHAUSTIVE`；
-  - `union-unknown-member` / `union-tag-pattern` / `union-type-pattern-on-dynamic`：模式名不在 union 中、union 上写 Tag 模式、非 union 值上写类型模式，报 `E_UNION_MATCH_PATTERN`；
-  - `union-predicate`：union 值上调用 `string?`，报 `E_UNION_PREDICATE`；
-  - `union-literal-eq`：union 值与字面量比较，报 `E_UNION_LITERAL_EQ`；
+  - `union-not-exhaustive`：`match` 未覆盖全部成员，报 `E_MATCH_NOT_EXHAUSTIVE`；
+  - `union-unknown-member` / `union-tag-pattern` / `union-type-pattern-on-dynamic`：模式名不在 union 中、union 上写 Tag 模式、非 union 值上写类型模式，报 `E_MATCH_PATTERN_TYPE`；
+  - `union-predicate`：union 值上调用 `string?`，报 `E_UNION_REQUIRES_MATCH`；
+  - `union-literal-eq`：union 值与字面量比较，报 `E_UNION_REQUIRES_MATCH`；
   - `union-str` / `union-method` / `union-postfix-method`：union 值未拆解就 `str` 或调用方法（含后缀写法 `(v .count)`），报 `E_UNION_REQUIRES_MATCH`；
   - `union-to-string` / `union-member-not-in-union`：union 传给成员类型、非成员类型传给 union，报 `E_FN_ARG_TYPE_MISMATCH`；
   - `union-dynamic-to-union`：Dynamic 直接传给 union，报 `E_CALL_ARGUMENT_UNPROVEN`；
@@ -93,7 +93,7 @@ Calcit 0.14 起默认启用严格预处理诊断。下方显式 `--strict-types`
 - strict general Dynamic method fixture：断言错误文本包含 `E_DYNAMIC_POSTFIX_METHOD`、method 名称、receiver-loss 分类与 typed adapter 迁移建议
 - strict raw primitive fixture：断言错误文本包含 `E_RAW_PRIMITIVE_IN_TYPED_CODE`、primitive 名称与 typed public API 迁移建议
 - strict untyped JS object fixture：断言错误文本包含 `E_UNTYPED_JS_OBJECT_ACCESS`、成员名、receiver evidence 与 external-object trait 迁移建议
-- strict nullable JS fixtures：断言直接 dereference 报 `E_JS_FFI_NULLABLE_DEREF`，legacy predicate 报 `E_JS_FFI_NULLABLE_PREDICATE`，且两者都提供专用 host-nullability 迁移建议
+- strict nullable JS fixtures：断言直接 dereference 报 `E_JS_FFI_CONTRACT`，legacy predicate 报 `E_JS_FFI_CONTRACT`，且两者都提供专用 host-nullability 迁移建议
 - strict unsafe-coerce fixtures：断言未标记 adapter 报 `E_UNSCOPED_UNSAFE_COERCE`，而词法标记的 adapter 与普通 caller 可通过 preprocessing
 - strict erased-generic fixture：断言错误文本包含 `E_ERASED_GENERIC_RELATION`、callee、参数位置、泛型变量与 narrow/adapter 迁移建议
 
@@ -114,13 +114,13 @@ Calcit 0.14 起默认启用严格预处理诊断。下方显式 `--strict-types`
 - `E_RAW_PRIMITIVE_IN_TYPED_CODE`：strict 项目源码手写 raw constructor/lookup/index primitive，且没有 compiler/macro origin 或匹配的 nominal layout evidence
 - `E_UNSUPPORTED_INDEXED_RECEIVER`：strict 项目源码把静态可解析但不支持的具体类型传给 `first`、`last`、`nth` 或 `get`；应转换到支持的 collection、先 narrow optional/FFI value，或对 Struct 使用字段访问
 - `E_UNTYPED_JS_OBJECT_ACCESS`：strict 项目源码在裸 `JsObject` 上以静态成员名执行读取、调用或写入，需在 lexical adapter 内绑定 external-object trait；动态 key 保留 raw lookup 语义
-- `E_JS_FFI_NULLABLE_DEREF`：strict 项目源码未 narrow `JsNullish<JsObject>` 就直接读取或调用宿主成员
-- `E_JS_FFI_NULLABLE_PREDICATE`：strict 项目源码用 `nil?`/`some?`/`non-nil?` 擦除 `JsNullish<T>` 的宿主空值语义
+- `E_JS_FFI_CONTRACT`：strict 项目源码未 narrow `JsNullish<JsObject>` 就直接读取或调用宿主成员
+- `E_JS_FFI_CONTRACT`：strict 项目源码用 `nil?`/`some?`/`non-nil?` 擦除 `JsNullish<T>` 的宿主空值语义
 - `E_UNSCOPED_UNSAFE_COERCE`：strict 项目源码在当前 definition 未声明 `:js-ffi` 时使用 `unsafe-coerce`
 - `E_ERASED_GENERIC_RELATION`：strict 模式下 Dynamic 实参擦除了 callee 声明的重复泛型关系
 - `E_FN_ARG_TYPE_MISMATCH`：用户函数调用参数类型不匹配
 - `E_METHOD_ARG_TYPE_MISMATCH`：静态方法调用参数类型不匹配
-- `E_DYNAMIC_NOMINAL_METHOD_RECEIVER`：Option/Result method 的接收者仍为 Dynamic，需先收窄或在明确边界使用函数形式
+- `E_DYNAMIC_POSTFIX_METHOD`：Option/Result method 的接收者仍为 Dynamic，需先收窄或在明确边界使用函数形式
 - `E_PROC_ARG_TYPE_MISMATCH`：内建 proc 参数类型不匹配
 - `E_CORE_FN_ARG_TYPE_MISMATCH`：`calcit.core` 函数参数类型不匹配
 - `E_FN_RETURN_TYPE_MISMATCH`：函数声明返回类型与函数体实际返回类型不匹配

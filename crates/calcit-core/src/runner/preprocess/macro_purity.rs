@@ -8,7 +8,7 @@
 //! execute at macro expansion time.
 //!
 //! Compile-time file reads (`read-file`, `fs-path:read-text`,
-//! `fs-path:read-bytes`) are rejected with `E_MACRO_IMPURE_READ_FILE`,
+//! `fs-path:read-bytes`) are rejected with `E_MACRO_IMPURE_EFFECT`,
 //! pointing users to `include-text` / `include-bytes`.
 
 use crate::calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitProc, CalcitSyntax, MethodKind, NodeLocation};
@@ -16,7 +16,7 @@ use crate::call_stack::CallStackList;
 use crate::program;
 
 pub const MACRO_IMPURE_EFFECT_ERROR: &str = "E_MACRO_IMPURE_EFFECT";
-pub const MACRO_IMPURE_READ_FILE_ERROR: &str = "E_MACRO_IMPURE_READ_FILE";
+pub const MACRO_IMPURE_READ_FILE_ERROR: &str = "E_MACRO_IMPURE_EFFECT";
 
 enum PurityFinding {
   Impure(String),
@@ -238,7 +238,7 @@ impl<'a> PurityScanner<'a> {
 /// Rejects impure host IO, clock/env/randomness, global state mutation, and
 /// JS/Native FFI calls with `E_MACRO_IMPURE_EFFECT`, and rejects compile-time
 /// file reads (`read-file`, `fs-path:read-text`, `fs-path:read-bytes`) with
-/// `E_MACRO_IMPURE_READ_FILE`.
+/// `E_MACRO_IMPURE_EFFECT`.
 pub(super) fn check_defmacro_body(
   ns: &str,
   def: &str,
@@ -513,7 +513,7 @@ mod tests {
 
     for form in read_forms {
       let err = check_defmacro_body("app.macros", "load-doc", &[form], &stack, &fallback)
-        .expect_err("read-file in defmacro must be rejected with E_MACRO_IMPURE_READ_FILE");
+        .expect_err("read-file in defmacro must be rejected with E_MACRO_IMPURE_EFFECT");
       assert_eq!(err.code(), Some(MACRO_IMPURE_READ_FILE_ERROR));
       assert!(err.msg.contains("include-text"), "{}", err.msg);
       assert!(err.msg.contains("include-bytes"), "{}", err.msg);

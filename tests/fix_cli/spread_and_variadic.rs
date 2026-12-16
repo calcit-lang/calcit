@@ -502,7 +502,7 @@ fn selected_trait_rest_contract_survives_explicit_spread() {
       "missing-method-prefix",
       "&trait-call RestBoxOps :sum box",
       "Number",
-      "E_TRAIT_CALL_ARITY",
+      "E_METHOD_ARITY",
     ),
   ] {
     let target = format!("test-traits.main/{name}");
@@ -541,7 +541,7 @@ fn selected_trait_rest_contract_survives_explicit_spread() {
     assert!(stderr.contains(diagnostic), "{name}: {stderr}");
     assert!(stderr.contains(&target), "{stderr}");
     assert!(
-      !stderr.contains("E_TRAIT_CALL_IMPL_MISSING"),
+      !stderr.contains("E_MISSING_TRAIT_IMPL"),
       "type errors are not missing implementations: {stderr}"
     );
     assert_eq!(fs::read(&snapshot).unwrap(), before);

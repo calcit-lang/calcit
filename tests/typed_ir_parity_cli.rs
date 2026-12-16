@@ -132,7 +132,7 @@ fn run_typed_ir_js(home: &Path, snapshot: &Path, out_dir: &Path) -> (String, f64
     .env("CALCIT_PROOF_AUDIT", "0")
     .args(["--tips-level", "none"])
     .arg(snapshot)
-    .args(["js", "--typed-ir", "--emit-path"])
+    .args(["js", "--emit-path"])
     .arg(out_dir)
     .output()
     .expect("run calcit js --typed-ir");
@@ -172,7 +172,7 @@ fn run_perceus_wasm(home: &Path, snapshot: &Path, out_dir: &Path) -> f64 {
     .env("CALCIT_PROOF_AUDIT", "0")
     .args(["--tips-level", "none"])
     .arg(snapshot)
-    .args(["wasm", "--perceus", "--emit-path"])
+    .args(["wasm", "--emit-path"])
     .arg(out_dir)
     .output()
     .expect("run calcit wasm --perceus");

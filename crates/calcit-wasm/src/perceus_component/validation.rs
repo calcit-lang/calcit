@@ -21,13 +21,13 @@ pub(super) fn require_wasi_component_capability(
   if !options.wasi {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi --perceus` and is unavailable on freestanding `calcit wasm`"),
+      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi` and is unavailable on freestanding `calcit wasm`"),
     ));
   }
   if options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("`{op}` requires `--boundary component` on `calcit wasi --perceus` (WASI 0.3.1 Component Model)"),
+      format!("`{op}` requires `--boundary component` on `calcit wasi` (WASI 0.3.1 Component Model)"),
     ));
   }
   if options.world == WasiWorld::Http && !allow_in_http {
@@ -52,7 +52,7 @@ pub(super) fn require_wasi_wait_capability(owner: &str, op: &str, options: &Perc
   if !options.wasi {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi --perceus` and is unavailable on freestanding `calcit wasm`"),
+      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi` and is unavailable on freestanding `calcit wasm`"),
     ));
   }
   if options.world == WasiWorld::Http {

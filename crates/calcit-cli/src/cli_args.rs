@@ -49,9 +49,6 @@ pub struct ToplevelCalcit {
   /// disable stack trace for errors
   #[argh(switch)]
   pub disable_stack: bool,
-  /// skip arity check in js codegen
-  #[argh(switch)]
-  pub skip_arity_check: bool,
   /// keep strict diagnostics but skip the default assertion-proof audit
   #[argh(switch)]
   pub no_proof_audit: bool,
@@ -291,9 +288,6 @@ pub struct EmitJsCommand {
   /// output directory for generated JavaScript; defaults to the top-level emit path
   #[argh(option)]
   pub emit_path: Option<String>,
-  /// compatibility alias (Typed Core IR is now the default JavaScript backend)
-  #[argh(switch, long = "typed-ir")]
-  pub typed_ir: bool,
 }
 
 /// emit a browser or embedded WebAssembly core module
@@ -324,9 +318,6 @@ pub struct EmitWasmCommand {
   /// validate the core module without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
-  /// compatibility alias (Perceus RC is now the default WebAssembly backend)
-  #[argh(switch, long = "perceus")]
-  pub perceus: bool,
 }
 
 /// emit a WebAssembly command module for a WASI host
@@ -363,9 +354,6 @@ pub struct EmitWasiCommand {
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
-  /// compatibility alias (Perceus RC is now the default WASI backend)
-  #[argh(switch, long = "perceus")]
-  pub perceus: bool,
 }
 
 /// diagnostic compiler output; not an application execution target
@@ -2375,17 +2363,11 @@ mod wasm_command_tests {
     assert_eq!(options.emit_path.as_deref(), Some("target/core"));
     assert_eq!(options.boundary, "native");
     assert!(options.check_only);
-    assert!(!options.perceus);
 
-    let perceus_wasm = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--perceus", "-o", "dist/perceus.wasm"])
-      .expect("parse calcit <snapshot> wasm --perceus");
-    assert_eq!(perceus_wasm.input, "app.cirru");
-    let Some(CalcitCommand::EmitWasm(perceus_opts)) = perceus_wasm.subcommand else {
-      panic!("expected wasm subcommand");
-    };
-    assert!(perceus_opts.perceus);
-    assert_eq!(perceus_opts.output.as_deref(), Some("dist/perceus.wasm"));
-    assert_eq!(perceus_opts.boundary, "native");
+    assert!(
+      ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--perceus", "-o", "dist/perceus.wasm"]).is_err(),
+      "`wasm --perceus` must be rejected after 0.65.0 compatibility alias retirement"
+    );
 
     assert!(
       ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--legacy-wasm"]).is_err(),
@@ -2522,47 +2504,50 @@ mod wasm_command_tests {
   }
 
   #[test]
-  fn parses_js_typed_ir_and_emit_path_options() {
-    let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--typed-ir", "--emit-path", "dist/typed-js"])
-      .expect("parse js --typed-ir --emit-path");
+  fn parses_js_emit_path_and_rejects_retired_typed_ir_alias() {
+    let command =
+      ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--emit-path", "dist/typed-js"]).expect("parse js --emit-path");
     assert_eq!(command.input, "app.cirru");
     let Some(CalcitCommand::EmitJs(options)) = command.subcommand else {
       panic!("expected js subcommand");
     };
-    assert!(options.typed_ir);
     assert_eq!(options.emit_path.as_deref(), Some("dist/typed-js"));
     assert!(!options.watch);
     assert!(!options.check_only);
+
+    assert!(
+      ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--typed-ir"]).is_err(),
+      "`js --typed-ir` must be rejected after 0.65.0 compatibility alias retirement"
+    );
+    assert!(
+      ToplevelCalcit::from_args(&["calcit"], &["--skip-arity-check", "app.cirru", "js"]).is_err(),
+      "`--skip-arity-check` must be rejected after 0.65.0 retirement"
+    );
 
     let default_js = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js"]).expect("parse default js");
     let Some(CalcitCommand::EmitJs(default_options)) = default_js.subcommand else {
       panic!("expected js subcommand");
     };
-    assert!(!default_options.typed_ir);
     assert_eq!(default_options.emit_path, None);
   }
 
   #[test]
-  fn parses_wasi_perceus_option() {
-    let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--perceus", "-o", "dist/app.wasm"])
-      .expect("parse wasi --perceus -o");
+  fn parses_wasi_output_and_rejects_retired_perceus_alias() {
+    let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "-o", "dist/app.wasm"]).expect("parse wasi -o");
     assert_eq!(command.input, "app.cirru");
     let Some(CalcitCommand::EmitWasi(options)) = command.subcommand else {
       panic!("expected wasi subcommand");
     };
-    assert!(options.perceus);
     assert_eq!(options.output.as_deref(), Some("dist/app.wasm"));
 
+    assert!(
+      ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--perceus", "-o", "dist/app.wasm"]).is_err(),
+      "`wasi --perceus` must be rejected after 0.65.0 compatibility alias retirement"
+    );
     assert!(
       ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--legacy-wasm"]).is_err(),
       "`--legacy-wasm` must be rejected after legacy emit_wasm retirement"
     );
-
-    let default_wasi = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi"]).expect("parse default wasi");
-    let Some(CalcitCommand::EmitWasi(default_options)) = default_wasi.subcommand else {
-      panic!("expected wasi subcommand");
-    };
-    assert!(!default_options.perceus);
   }
 
   #[test]

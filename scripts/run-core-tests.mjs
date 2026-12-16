@@ -555,7 +555,7 @@ const runWasi = async (tests) => {
   const trapTests = tests.filter((test) => test.expectTrap !== undefined);
   const compileWasi = ({ snapshot, entry }) => {
     const output = join(fixture, `wasi-${wasiIndex++}`);
-    const wasiCmd = options.perceus ? ["wasi", "--perceus"] : ["wasi"];
+    const wasiCmd = ["wasi"];
     const emitted = attempt(...wasiCmd, snapshot, ...entry, "--emit-path", output);
     return emitted.status === 0 ? { ok: true, output, artifact: output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
   };
@@ -675,7 +675,7 @@ const runWasm = async (tests) => {
     // a separate namespace, as user code calls core.
     const { snapshot, entry } = await buildSnapshot(subset, { withMain: false, owner: false });
     const output = join(fixture, `wasm-${buildIndex++}`);
-    const wasmCmd = options.perceus ? ["wasm", "--perceus"] : ["wasm"];
+    const wasmCmd = ["wasm"];
     const emitted = attempt(...wasmCmd, snapshot, ...entry, "--emit-path", output);
     if (emitted.status !== 0) return { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
     // Codegen success is not enough: the engine must also accept the module.

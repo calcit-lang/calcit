@@ -908,7 +908,7 @@ pub(super) fn check_collection_update_call(
             call_info.file_ns,
             call_info.def_name,
           ),
-          "E_FN_ARITY",
+          "E_ARITY",
           call_info.file_ns,
           call_info.call_location.clone().or_else(receiver_location),
           check_warnings,
@@ -923,7 +923,7 @@ pub(super) fn check_collection_update_call(
             call_info.file_ns,
             call_info.def_name,
           ),
-          "E_FN_ARITY",
+          "E_ARITY",
           call_info.file_ns,
           call_info.call_location.clone().or_else(receiver_location),
           check_warnings,
@@ -1650,13 +1650,13 @@ mod tests {
         ],
         "E_FN_ARG_TYPE_MISMATCH",
       ),
-      ("dissoc", vec![local("xs", list_num.clone())], "E_FN_ARITY"),
+      ("dissoc", vec![local("xs", list_num.clone())], "E_ARITY"),
       (
         "dissoc",
         vec![local("xs", list_num.clone()), Calcit::Number(0.0), Calcit::Number(1.0)],
-        "E_FN_ARITY",
+        "E_ARITY",
       ),
-      ("dissoc", vec![local("m", map_tag_num.clone())], "E_FN_ARITY"),
+      ("dissoc", vec![local("m", map_tag_num.clone())], "E_ARITY"),
     ] {
       let warnings = RefCell::new(vec![]);
       let fn_info = make_fn(op);

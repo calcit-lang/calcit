@@ -1529,7 +1529,7 @@ fn js_nullish_ffi_values_require_safe_dereference_and_dedicated_predicates() {
   )
   .expect("compatibility mode should retain the nullable dereference warning");
   assert_eq!(warnings.borrow().len(), 1);
-  assert_eq!(warnings.borrow()[0].code(), Some("E_JS_FFI_NULLABLE_DEREF"));
+  assert_eq!(warnings.borrow()[0].code(), Some("E_JS_FFI_CONTRACT"));
 
   let optional_warnings = RefCell::new(vec![]);
   reject_or_warn_on_nullable_js_ffi_dereference(
@@ -1556,7 +1556,7 @@ fn js_nullish_ffi_values_require_safe_dereference_and_dedicated_predicates() {
   )
   .expect("compatibility mode should retain the legacy predicate warning");
   assert_eq!(predicate_warnings.borrow().len(), 1);
-  assert_eq!(predicate_warnings.borrow()[0].code(), Some("E_JS_FFI_NULLABLE_PREDICATE"));
+  assert_eq!(predicate_warnings.borrow()[0].code(), Some("E_JS_FFI_CONTRACT"));
 
   let non_nil_warnings = RefCell::new(vec![]);
   reject_or_warn_on_js_nullish_predicate_mismatch(
@@ -1712,7 +1712,7 @@ fn strict_types_reject_nullable_js_ffi_dereference_and_legacy_predicates() {
     &CallStackList::default(),
   )
   .expect_err("strict project source must narrow a JsNullish receiver before dereferencing it");
-  assert_eq!(dereference_error.code.as_deref(), Some("E_JS_FFI_NULLABLE_DEREF"));
+  assert_eq!(dereference_error.code.as_deref(), Some("E_JS_FFI_CONTRACT"));
   assert!(dereference_error.msg.contains("js-present?"));
 
   let predicate_error = reject_or_warn_on_js_nullish_predicate_mismatch(
@@ -1725,7 +1725,7 @@ fn strict_types_reject_nullable_js_ffi_dereference_and_legacy_predicates() {
     &CallStackList::default(),
   )
   .expect_err("strict project source must use a dedicated JavaScript nullish predicate");
-  assert_eq!(predicate_error.code.as_deref(), Some("E_JS_FFI_NULLABLE_PREDICATE"));
+  assert_eq!(predicate_error.code.as_deref(), Some("E_JS_FFI_CONTRACT"));
   assert!(predicate_error.msg.contains("js-nullish?"));
 
   let non_nil_error = reject_or_warn_on_js_nullish_predicate_mismatch(
@@ -1745,7 +1745,7 @@ fn strict_types_reject_nullable_js_ffi_dereference_and_legacy_predicates() {
     &CallStackList::default(),
   )
   .expect_err("strict project source must not erase JsNullish with non-nil?");
-  assert_eq!(non_nil_error.code.as_deref(), Some("E_JS_FFI_NULLABLE_PREDICATE"));
+  assert_eq!(non_nil_error.code.as_deref(), Some("E_JS_FFI_CONTRACT"));
   assert!(non_nil_error.msg.contains("`non-nil?`"));
 }
 
@@ -3787,7 +3787,7 @@ fn safe_strict_edn_decode_rejects_known_non_string_input() {
     error.msg.contains("expected String input, got :number"),
     "unexpected error: {error:?}"
   );
-  assert_eq!(error.code(), Some("E_DECODE_INPUT_ARG_TYPE_MISMATCH"));
+  assert_eq!(error.code(), Some("E_DECODER_DERIVE"));
 }
 
 #[test]
@@ -3929,7 +3929,7 @@ fn nominal_container_methods_warn_on_dynamic_receivers_without_opt_in() {
   let warnings = warnings.borrow();
   let matched = warnings
     .iter()
-    .filter(|warning| warning.code() == Some("E_DYNAMIC_NOMINAL_METHOD_RECEIVER"))
+    .filter(|warning| warning.code() == Some("E_DYNAMIC_POSTFIX_METHOD"))
     .collect::<Vec<_>>();
   assert_eq!(matched.len(), 1, "expected one Dynamic nominal-method warning, got: {warnings:?}");
   assert!(matched[0].message().contains("statically known Option or Result receiver"));
@@ -4010,7 +4010,7 @@ fn native_js_members_do_not_trigger_dynamic_nominal_method_warning() {
       warnings
         .borrow()
         .iter()
-        .all(|warning| warning.code() != Some("E_DYNAMIC_NOMINAL_METHOD_RECEIVER")),
+        .all(|warning| warning.code() != Some("E_DYNAMIC_POSTFIX_METHOD")),
       "{method} must not be treated as an Option/Result method"
     );
   }
@@ -4621,7 +4621,7 @@ fn js_set_checks_external_trait_static_fields() {
     &CallStackList::default(),
   )
   .expect("unknown external field remains a warning");
-  assert_eq!(unknown_warnings.borrow()[0].code(), Some("E_JS_FFI_UNKNOWN_FIELD"));
+  assert_eq!(unknown_warnings.borrow()[0].code(), Some("E_JS_FFI_CONTRACT"));
   let unknown_message = unknown_warnings.borrow()[0].message().to_owned();
   assert!(unknown_message.contains("minimal external-object capability"));
   assert!(unknown_message.contains("`js-cast` at the `:js-ffi` boundary"));
@@ -4640,7 +4640,7 @@ fn js_set_checks_external_trait_static_fields() {
     &CallStackList::default(),
   )
   .expect("mismatched external field value remains a warning");
-  assert_eq!(mismatch_warnings.borrow()[0].code(), Some("E_JS_FFI_FIELD_TYPE_MISMATCH"));
+  assert_eq!(mismatch_warnings.borrow()[0].code(), Some("E_JS_FFI_CONTRACT"));
 }
 
 #[test]
@@ -4661,7 +4661,7 @@ fn js_set_requires_external_field_writable_metadata() {
   .expect("warn policy should not reject a read-only field");
 
   assert_eq!(warnings.borrow().len(), 1);
-  assert_eq!(warnings.borrow()[0].code(), Some("E_JS_FFI_FIELD_READONLY"));
+  assert_eq!(warnings.borrow()[0].code(), Some("E_JS_FFI_CONTRACT"));
 }
 
 #[test]
@@ -4680,7 +4680,7 @@ fn js_set_error_policy_rejects_readonly_external_field() {
   )
   .expect_err("error policy must reject a read-only external field");
 
-  assert_eq!(error.code(), Some("E_JS_FFI_FIELD_READONLY"));
+  assert_eq!(error.code(), Some("E_JS_FFI_CONTRACT"));
   assert!(error.to_string().contains("calcit docs read js-interop.md --full"));
 }
 
@@ -5410,7 +5410,7 @@ fn rejects_source_struct_index_access_in_generic_helpers() {
   assert!(
     warnings
       .iter()
-      .any(|warning| warning.code() == Some("E_STRUCT_INDEX_RAW_ACCESS") && is_blocking_advisory(warning)),
+      .any(|warning| warning.code() == Some("E_STRUCT_RAW_ACCESS") && is_blocking_advisory(warning)),
     "raw source index must error by default without --warn-dyn-method: {warnings:?}"
   );
   assert!(warnings.iter().any(|warning| warning.message().contains("matching type evidence")));
@@ -5453,7 +5453,7 @@ fn accepts_persisted_struct_index_ir_with_matching_nominal_layout() {
     warnings
       .borrow()
       .iter()
-      .all(|warning| warning.code() != Some("E_STRUCT_INDEX_RAW_ACCESS")),
+      .all(|warning| warning.code() != Some("E_STRUCT_RAW_ACCESS")),
     "matching typed Snapshot IR must not be treated as hand-written unsafe access"
   );
 }
@@ -5491,7 +5491,7 @@ fn rejects_decode_map_as_on_an_already_typed_struct() {
   let error = preprocess_decode_map_as(&CalcitSyntax::DecodeMapAs, calcit::CORE_NS, &args, &mut context)
     .expect_err("an already decoded Struct must fail before runtime");
 
-  assert_eq!(error.code(), Some("E_DECODE_MAP_AS_ALREADY_STRUCT"));
+  assert_eq!(error.code(), Some("E_DECODER_DERIVE"));
   assert!(error.to_string().contains("Use the typed Struct directly"));
 }
 
@@ -5676,7 +5676,7 @@ fn raw_struct_access_requires_static_evidence_outside_defimpl() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1);
-  assert_eq!(warnings[0].code(), Some("E_STRUCT_DYNAMIC_RAW_ACCESS"));
+  assert_eq!(warnings[0].code(), Some("E_STRUCT_RAW_ACCESS"));
   assert!(warnings[0].message().contains("Add/narrow a named Struct schema"));
 }
 
@@ -5707,7 +5707,7 @@ fn raw_struct_access_explains_unresolved_nominal_receivers() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1);
-  assert_eq!(warnings[0].code(), Some("E_STRUCT_DYNAMIC_RAW_ACCESS"));
+  assert_eq!(warnings[0].code(), Some("E_STRUCT_RAW_ACCESS"));
   assert!(warnings[0].message().contains("unresolved nominal receiver `'Router`"));
   assert!(warnings[0].message().contains("qualified schema such as `'app.schema/Type`"));
 }
@@ -8307,7 +8307,7 @@ fn unreachable_folds_call_site_into_single_message() {
 
   let (processed, _) = preprocess(Cirru::List(vec![Cirru::leaf("unreachable!"), Cirru::leaf("|a"), Cirru::leaf("|b")]));
   let error = processed.expect_err("two notes should be rejected");
-  assert!(error.to_string().contains("E_PROC_ARITY"), "unexpected error: {error}");
+  assert!(error.to_string().contains("E_ARITY"), "unexpected error: {error}");
 }
 
 #[test]

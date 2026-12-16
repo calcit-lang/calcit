@@ -8,7 +8,7 @@ fn run_calcit_js_typed_ir(home: &Path, snapshot: &Path, emit_path: &Path) -> Out
     .env("NO_COLOR", "1")
     .args(["--tips-level", "none"])
     .arg(snapshot)
-    .args(["js", "--typed-ir", "--emit-path"])
+    .args(["js", "--emit-path"])
     .arg(emit_path)
     .output()
     .expect("Calcit CLI should run")
@@ -3364,10 +3364,7 @@ fn typed_ir_js_reports_diagnostic_coordinates_and_multiple_errors_in_single_pass
     String::from_utf8_lossy(&native_check.stderr)
   );
 
-  for js_args in [
-    &["js", "--check-only"][..],
-    &["js", "--typed-ir", "--emit-path", emit_path.to_str().unwrap()][..],
-  ] {
+  for js_args in [&["js", "--check-only"][..], &["js", "--emit-path", emit_path.to_str().unwrap()][..]] {
     let out = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .env("HOME", root.path())
       .env("NO_COLOR", "1")

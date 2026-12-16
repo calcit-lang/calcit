@@ -1180,9 +1180,6 @@ fn run_cli() -> Result<(), String> {
       // `calcit js` defaults to once mode; use --watch/-w to keep watching
       eval_once = true;
     }
-    if cli_args.skip_arity_check {
-      codegen::set_code_gen_skip_arity_check(true);
-    }
     run_codegen_with_timeout(
       &entries,
       js_emit_path,

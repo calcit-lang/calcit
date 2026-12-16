@@ -61,8 +61,8 @@ fn check_only_and_typed_ir_reject_duplicate_variant_on_nominal_enum() {
   let doc: serde_json::Value = serde_json::from_str(stdout.trim()).expect("single JSON diagnostic report");
   let diagnostics = doc["diagnostics"].as_array().expect("diagnostics array");
   assert!(
-    diagnostics.iter().any(|d| d["code"] == "E_MATCH_DUPLICATE_PATTERN"),
-    "expected E_MATCH_DUPLICATE_PATTERN, got: {diagnostics:#?}"
+    diagnostics.iter().any(|d| d["code"] == "E_MATCH_SHAPE"),
+    "expected E_MATCH_SHAPE, got: {diagnostics:#?}"
   );
 
   let typed_ir = run_calcit(root.path(), &snapshot, &["analyze", "typed-ir", "--strict", "--format", "json"]);
@@ -134,10 +134,10 @@ fn check_only_rejects_non_trailing_and_duplicate_wildcards_with_e_match_wildcard
       !check.status.success(),
       "{label}: expected --check-only failure\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    let has_code = stdout.contains("E_MATCH_WILDCARD_NOT_LAST") || stderr.contains("E_MATCH_WILDCARD_NOT_LAST");
+    let has_code = stdout.contains("E_MATCH_SHAPE") || stderr.contains("E_MATCH_SHAPE");
     assert!(
       has_code,
-      "{label}: expected E_MATCH_WILDCARD_NOT_LAST in output\nstdout:\n{stdout}\nstderr:\n{stderr}"
+      "{label}: expected E_MATCH_SHAPE in output\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
   }
 }

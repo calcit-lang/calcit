@@ -413,7 +413,7 @@ quote $ defn main! ()
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), format!("{expected}\ntrue\ntrue"));
 
-  let build = run_calcit(home, &[entry, "wasi", "--perceus", "-o", artifact.to_str().unwrap()]);
+  let build = run_calcit(home, &[entry, "wasi", "-o", artifact.to_str().unwrap()]);
   assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
   Component::from_file(&build_p3_component_engine(), &artifact).expect("valid EDN codec Component");
 
@@ -448,13 +448,7 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   let cmd_wasm = tmp.path().join("wasi_command.wasm");
   let build = run_calcit(
     tmp.path(),
-    &[
-      "examples/wasi-command/calcit.cirru",
-      "wasi",
-      "--perceus",
-      "-o",
-      cmd_wasm.to_str().unwrap(),
-    ],
+    &["examples/wasi-command/calcit.cirru", "wasi", "-o", cmd_wasm.to_str().unwrap()],
   );
   assert!(
     build.status.success(),
@@ -483,7 +477,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
     &[
       "examples/wasi-command/calcit.cirru",
       "wasi",
-      "--perceus",
       "--init-fn",
       "app.main/manifest-main!",
       "-o",
@@ -504,7 +497,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
     &[
       "examples/wasi-command/calcit.cirru",
       "wasi",
-      "--perceus",
       "--init-fn",
       "app.main/manifest-stdin-main!",
       "-o",
@@ -521,7 +513,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
     &[
       "examples/wasi-command/calcit.cirru",
       "wasi",
-      "--perceus",
       "--init-fn",
       "app.main/method-eval-main!",
       "-o",
@@ -704,7 +695,6 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
       "wasi",
       "--world",
       "http",
-      "--perceus",
       "-o",
       http_comp_wasm.to_str().unwrap(),
     ],
@@ -736,7 +726,6 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
       "--world",
       "http",
       "--emit-core",
-      "--perceus",
       "-o",
       http_core_wasm.to_str().unwrap(),
     ],
@@ -1134,15 +1123,7 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
   let status_component = tmp.path().join("status.wasm");
   let build = run_calcit(
     tmp.path(),
-    &[
-      status_entry,
-      "wasi",
-      "--world",
-      "http",
-      "--perceus",
-      "-o",
-      status_component.to_str().unwrap(),
-    ],
+    &[status_entry, "wasi", "--world", "http", "-o", status_component.to_str().unwrap()],
   );
   assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
   let state = WasmtimeDbState::new(
@@ -1336,7 +1317,6 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
     home.path(),
     &[
       "wasi",
-      "--perceus",
       "--world",
       "realtime",
       "--boundary",
@@ -1354,7 +1334,6 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
     home.path(),
     &[
       "wasi",
-      "--perceus",
       "--world",
       "realtime",
       "--boundary",
@@ -1378,7 +1357,6 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
     home.path(),
     &[
       "wasi",
-      "--perceus",
       "--world",
       "realtime",
       "--boundary",
@@ -1477,13 +1455,7 @@ fn cli_wasm_perceus_omits_unused_dependency_defwasm_import() {
 
   let out = run_calcit(
     home.path(),
-    &[
-      "wasm",
-      "--perceus",
-      "--emit-path",
-      emit_dir.to_str().unwrap(),
-      snapshot_path.to_str().unwrap(),
-    ],
+    &["wasm", "--emit-path", emit_dir.to_str().unwrap(), snapshot_path.to_str().unwrap()],
   );
   assert!(
     out.status.success(),
@@ -1621,7 +1593,6 @@ fn cli_wasi_realtime_perceus_scopes_shared_prefix_dependency_package() {
     home.path(),
     &[
       "wasi",
-      "--perceus",
       "--world",
       "realtime",
       "--boundary",
@@ -1654,7 +1625,6 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "examples/wasi-component-polyglot/calcit.cirru",
         "--boundary",
         "component",
-        "--perceus",
         "-o",
         dst.to_str().unwrap(),
       ],
@@ -1710,10 +1680,7 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
 
   // 2. Verify all 10 official WASM/WASI examples pass `--perceus --check-only`.
   let cases: &[(&str, &[&str])] = &[
-    (
-      "wasi-command",
-      &["wasi", "examples/wasi-command/calcit.cirru", "--perceus", "--check-only"],
-    ),
+    ("wasi-command", &["wasi", "examples/wasi-command/calcit.cirru", "--check-only"]),
     (
       "wasi-component-polyglot",
       &[
@@ -1721,20 +1688,12 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "examples/wasi-component-polyglot/calcit.cirru",
         "--boundary",
         "component",
-        "--perceus",
         "--check-only",
       ],
     ),
     (
       "wasi-http-bff",
-      &[
-        "wasi",
-        "examples/wasi-http-bff/calcit.cirru",
-        "--world",
-        "http",
-        "--perceus",
-        "--check-only",
-      ],
+      &["wasi", "examples/wasi-http-bff/calcit.cirru", "--world", "http", "--check-only"],
     ),
     (
       "wasi-http-client",
@@ -1743,7 +1702,6 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "examples/wasi-http-client/calcit.cirru",
         "--boundary",
         "component",
-        "--perceus",
         "--check-only",
       ],
     ),
@@ -1755,7 +1713,6 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "--world",
         "http",
         "--emit-core",
-        "--perceus",
         "--check-only",
       ],
     ),
@@ -1767,7 +1724,6 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "--world",
         "http",
         "--emit-core",
-        "--perceus",
         "--check-only",
       ],
     ),
@@ -1778,42 +1734,20 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
         "examples/wasi-http-fullstack/calcit.cirru",
         "--world",
         "http",
-        "--perceus",
         "--check-only",
       ],
     ),
     (
       "wasi-http-ssr",
-      &[
-        "wasi",
-        "examples/wasi-http-ssr/calcit.cirru",
-        "--world",
-        "http",
-        "--perceus",
-        "--check-only",
-      ],
+      &["wasi", "examples/wasi-http-ssr/calcit.cirru", "--world", "http", "--check-only"],
     ),
     (
       "wasi-http-web-api",
-      &[
-        "wasi",
-        "examples/wasi-http-web-api/calcit.cirru",
-        "--world",
-        "http",
-        "--perceus",
-        "--check-only",
-      ],
+      &["wasi", "examples/wasi-http-web-api/calcit.cirru", "--world", "http", "--check-only"],
     ),
     (
       "wasmcloud-http",
-      &[
-        "wasi",
-        "examples/wasmcloud-http/calcit.cirru",
-        "--world",
-        "http",
-        "--perceus",
-        "--check-only",
-      ],
+      &["wasi", "examples/wasmcloud-http/calcit.cirru", "--world", "http", "--check-only"],
     ),
   ];
 
@@ -1868,7 +1802,6 @@ fn cli_wasm_component_perceus_omits_unused_sibling_defwasm_import() {
       snap_path.to_str().unwrap(),
       "--boundary",
       "component",
-      "--perceus",
       "-o",
       out_wasm.to_str().unwrap(),
     ],
@@ -1897,10 +1830,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
 
   // 1. Multi-entry fixture `tests/fixtures/wasi-command-03.cirru` contains unreachable negative-test
   // sibling definitions (`app.main/main-unsupported!`). Default `main!` must pass `--perceus --check-only`.
-  let check_default = run_calcit(
-    home.path(),
-    &["wasi", "tests/fixtures/wasi-command-03.cirru", "--perceus", "--check-only"],
-  );
+  let check_default = run_calcit(home.path(), &["wasi", "tests/fixtures/wasi-command-03.cirru", "--check-only"]);
   assert!(
     check_default.status.success(),
     "`tests/fixtures/wasi-command-03.cirru` default entry failed `wasi --perceus --check-only`:\nstdout:\n{}\nstderr:\n{}",
@@ -1914,7 +1844,6 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
     &[
       "wasi",
       "tests/fixtures/wasi-command-03.cirru",
-      "--perceus",
       "--init-fn",
       "app.main/main-unsupported!",
       "--check-only",
@@ -1948,7 +1877,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
 "#,
   )
   .expect("write export_snap");
-  let export_out = run_calcit(home.path(), &["wasi", export_snap.to_str().unwrap(), "--perceus", "--check-only"]);
+  let export_out = run_calcit(home.path(), &["wasi", export_snap.to_str().unwrap(), "--check-only"]);
   assert!(!export_out.status.success());
   let export_err = String::from_utf8_lossy(&export_out.stderr);
   assert!(export_err.contains("E_WASI_COMMAND"), "{export_err}");
@@ -1979,7 +1908,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
 "#,
   )
   .expect("write import_snap");
-  let import_out = run_calcit(home.path(), &["wasi", import_snap.to_str().unwrap(), "--perceus", "--check-only"]);
+  let import_out = run_calcit(home.path(), &["wasi", import_snap.to_str().unwrap(), "--check-only"]);
   assert!(!import_out.status.success());
   let import_err = String::from_utf8_lossy(&import_out.stderr);
   assert!(import_err.contains("E_WASM_CAPABILITY"), "{import_err}");
@@ -2059,7 +1988,6 @@ fn cli_wasi_command_perceus_supports_wait_ms_and_bounded_walk_dir() {
       wait_p1_snap.to_str().unwrap(),
       "--boundary",
       "native",
-      "--perceus",
       "-o",
       wait_p1_wasm.to_str().unwrap(),
     ],
@@ -2129,7 +2057,7 @@ fn cli_wasi_command_perceus_supports_wait_ms_and_bounded_walk_dir() {
   let walk_wasm = work.path().join("walk_03.wasm");
   let build_walk = run_calcit(
     home.path(),
-    &["wasi", walk_snap.to_str().unwrap(), "--perceus", "-o", walk_wasm.to_str().unwrap()],
+    &["wasi", walk_snap.to_str().unwrap(), "-o", walk_wasm.to_str().unwrap()],
   );
   assert!(build_walk.status.success(), "{}", String::from_utf8_lossy(&build_walk.stderr));
   Component::from_file(&build_p3_component_engine(), &walk_wasm).expect("valid WASI 0.3.1 walk-dir/wait-ms Component");
@@ -2212,14 +2140,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   .unwrap();
   let custom_out = run_calcit(
     home.path(),
-    &[
-      "wasi",
-      custom_snap.to_str().unwrap(),
-      "--world",
-      "http",
-      "--perceus",
-      "--check-only",
-    ],
+    &["wasi", custom_snap.to_str().unwrap(), "--world", "http", "--check-only"],
   );
   assert!(!custom_out.status.success());
   let custom_err = String::from_utf8_lossy(&custom_out.stderr);
@@ -2245,7 +2166,6 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
       "--world",
       "http",
       "--emit-core",
-      "--perceus",
       "--check-only",
     ],
   );
@@ -2268,14 +2188,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   .unwrap();
   let bad_db_out = run_calcit(
     home.path(),
-    &[
-      "wasi",
-      bad_db_cabi.to_str().unwrap(),
-      "--world",
-      "http",
-      "--perceus",
-      "--check-only",
-    ],
+    &["wasi", bad_db_cabi.to_str().unwrap(), "--world", "http", "--check-only"],
   );
   assert!(!bad_db_out.status.success());
   let bad_db_err = String::from_utf8_lossy(&bad_db_out.stderr);
@@ -2298,14 +2211,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   .unwrap();
   let bad_up_out = run_calcit(
     home.path(),
-    &[
-      "wasi",
-      bad_upstream.to_str().unwrap(),
-      "--world",
-      "http",
-      "--perceus",
-      "--check-only",
-    ],
+    &["wasi", bad_upstream.to_str().unwrap(), "--world", "http", "--check-only"],
   );
   assert!(!bad_up_out.status.success());
   let bad_up_err = String::from_utf8_lossy(&bad_up_out.stderr);
@@ -2348,7 +2254,6 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
       unused_upstream.to_str().unwrap(),
       "--world",
       "http",
-      "--perceus",
       "-o",
       unused_up_wasm.to_str().unwrap(),
     ],
@@ -2417,17 +2322,16 @@ fn default_wasm_and_wasi_emit_perceus_and_reject_removed_legacy_flag() {
     "default `calcit wasm` must not emit legacy arena globals, got {default_exports:?}"
   );
 
-  // 2. `--perceus` remains a byte-identical compatibility alias.
-  let alias_wasm = work.path().join("alias.wasm");
-  let out_alias = run_calcit(
-    home.path(),
-    &["wasm", "--perceus", snap.to_str().unwrap(), "-o", alias_wasm.to_str().unwrap()],
+  // 2. `--perceus` compatibility alias was removed in 0.65.0 and reports migration guidance.
+  let out_alias = run_calcit(home.path(), &["wasm", "--perceus", snap.to_str().unwrap(), "--check-only"]);
+  assert!(
+    !out_alias.status.success(),
+    "`calcit wasm --perceus` must fail after 0.65.0 retirement"
   );
-  assert!(out_alias.status.success(), "{}", String::from_utf8_lossy(&out_alias.stderr));
-  assert_eq!(
-    fs::read(&default_wasm).unwrap(),
-    fs::read(&alias_wasm).unwrap(),
-    "`calcit wasm` and `calcit wasm --perceus` must emit identical Perceus binaries"
+  let alias_stderr = String::from_utf8_lossy(&out_alias.stderr);
+  assert!(
+    alias_stderr.contains("was removed in 0.65.0") && alias_stderr.contains("calcit wasm"),
+    "expected 0.65.0 removal guidance for `wasm --perceus`, got:\n{alias_stderr}"
   );
 
   // 3. `--legacy-wasm` is rejected after legacy `emit_wasm` removal.
@@ -2443,7 +2347,8 @@ fn default_wasm_and_wasi_emit_perceus_and_reject_removed_legacy_flag() {
     "`calcit wasi --legacy-wasm` must fail after retirement"
   );
 
-  // 5. Default `calcit wasi` (no `--perceus` flag) emits a valid WASI 0.3.1 Component via Perceus RC.
+  // 4. Default `calcit wasi` emits a valid WASI 0.3.1 Component via Perceus RC,
+  // while retired `wasi --perceus` reports 0.65.0 migration guidance.
   let wasi_default = work.path().join("wasi_default.wasm");
   let out_wasi_default = run_calcit(
     home.path(),
@@ -2454,26 +2359,18 @@ fn default_wasm_and_wasi_emit_perceus_and_reject_removed_legacy_flag() {
     "{}",
     String::from_utf8_lossy(&out_wasi_default.stderr)
   );
-  let wasi_alias = work.path().join("wasi_alias.wasm");
   let out_wasi_alias = run_calcit(
     home.path(),
-    &[
-      "wasi",
-      "--perceus",
-      "examples/wasi-command/calcit.cirru",
-      "-o",
-      wasi_alias.to_str().unwrap(),
-    ],
+    &["wasi", "--perceus", "examples/wasi-command/calcit.cirru", "--check-only"],
   );
   assert!(
-    out_wasi_alias.status.success(),
-    "{}",
-    String::from_utf8_lossy(&out_wasi_alias.stderr)
+    !out_wasi_alias.status.success(),
+    "`calcit wasi --perceus` must fail after 0.65.0 retirement"
   );
-  assert_eq!(
-    fs::read(&wasi_default).unwrap(),
-    fs::read(&wasi_alias).unwrap(),
-    "`calcit wasi` and `calcit wasi --perceus` must emit identical Perceus WASI Components"
+  let wasi_alias_stderr = String::from_utf8_lossy(&out_wasi_alias.stderr);
+  assert!(
+    wasi_alias_stderr.contains("was removed in 0.65.0") && wasi_alias_stderr.contains("calcit wasi"),
+    "expected 0.65.0 removal guidance for `wasi --perceus`, got:\n{wasi_alias_stderr}"
   );
 }
 

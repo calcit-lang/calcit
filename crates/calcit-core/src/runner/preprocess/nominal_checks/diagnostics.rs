@@ -135,7 +135,7 @@ pub(in super::super) fn check_recur_args_in_expr(
           .unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(def_name), Arc::new(vec![])));
         gen_check_warning_with_location_code(
           format!("[Error] recur expects {expected_arity} args but got {actual_arity} in {file_ns}/{def_name}"),
-          "E_RECUR_ARITY",
+          "E_ARITY",
           location,
           check_warnings,
         );
@@ -176,7 +176,7 @@ pub(in super::super) fn check_recur_args_in_expr(
             .unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(def_name), Arc::new(vec![])));
           gen_check_warning_with_location_code(
             format!("[Error] recur expects {expected_arity} args but got {actual_arity} in {file_ns}/{def_name}"),
-            "E_RECUR_ARITY",
+            "E_ARITY",
             location,
             check_warnings,
           );
