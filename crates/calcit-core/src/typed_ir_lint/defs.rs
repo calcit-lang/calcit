@@ -9,7 +9,7 @@ use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, Ty
 use super::env::CoreLintEnv;
 use super::expr::{verify_expr, verify_expr_in_case};
 use super::methods::lookup_trait_method_type;
-use super::narrowing::set_narrowed_local;
+use super::narrowing::{bind_fresh_local, set_narrowed_local};
 use super::subtype::{
   canonical_type_var_name, collect_free_type_var_names, contains_dynamic_type, fn_has_static_decode_boundary,
   fn_has_verified_closed_cases, is_any_fn_type, specialize_trait_method_sig,
@@ -24,6 +24,20 @@ pub(super) struct FnVerifyCtx<'a, 'b> {
   pub(super) type_var_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
   pub(super) js_target_mode: bool,
   pub(super) allow_decode_dyn: bool,
+}
+
+impl<'a, 'b> FnVerifyCtx<'a, 'b> {
+  pub(super) fn new_root(env: &'b CoreLintEnv<'a>, ns: &'b str, owner: &'b str, js_target_mode: bool) -> Self {
+    Self {
+      env,
+      ns,
+      owner,
+      recur_target: None,
+      type_var_bounds: HashMap::new(),
+      js_target_mode,
+      allow_decode_dyn: false,
+    }
+  }
 }
 
 pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>;
@@ -222,8 +236,8 @@ pub(super) fn verify_def(
                   };
                   let expected_fn_ty = CalcitTypeAnnotation::Fn(Arc::new(expected_trait_fn.clone()));
                   if !env.is_subtype(&synth_fn_ty, &expected_fn_ty, ns) {
+                    let mut reported = false;
                     if synth_fn.generics.is_empty() && expected_trait_fn.generics.is_empty() {
-                      let mut reported = false;
                       for (idx, (actual_arg, expected_arg)) in
                         synth_fn.arg_types.iter().zip(expected_trait_fn.arg_types.iter()).enumerate()
                       {
@@ -256,20 +270,8 @@ pub(super) fn verify_def(
                         );
                         reported = true;
                       }
-                      if !reported {
-                        push_err(
-                          errors,
-                          &method_owner,
-                          CoreLintErrorKind::TypeMismatch,
-                          format!(
-                            "impl method `{}` signature `{}` does not match trait signature `{}`",
-                            method_tag,
-                            synth_fn_ty.to_brief_string(),
-                            expected_fn_ty.to_brief_string()
-                          ),
-                        );
-                      }
-                    } else {
+                    }
+                    if !reported {
                       push_err(
                         errors,
                         &method_owner,
@@ -325,15 +327,7 @@ pub(super) fn verify_def(
           ),
         );
       }
-      let ctx = FnVerifyCtx {
-        env,
-        ns,
-        owner,
-        recur_target: None,
-        type_var_bounds: HashMap::new(),
-        js_target_mode,
-        allow_decode_dyn: false,
-      };
+      let ctx = FnVerifyCtx::new_root(env, ns, owner, js_target_mode);
       let scope = LocalScope::new();
       if let Some(init_ty) = verify_expr(&ctx, init, &scope, report, errors)
         && !contains_dynamic_type(value_ty)
@@ -353,15 +347,7 @@ pub(super) fn verify_def(
     }
 
     TypedDefKind::Const(expr) => {
-      let ctx = FnVerifyCtx {
-        env,
-        ns,
-        owner,
-        recur_target: None,
-        type_var_bounds: HashMap::new(),
-        js_target_mode,
-        allow_decode_dyn: false,
-      };
+      let ctx = FnVerifyCtx::new_root(env, ns, owner, js_target_mode);
       let scope = LocalScope::new();
       let synth_ty = verify_expr(&ctx, expr, &scope, report, errors);
       if !matches!(def.schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -638,9 +624,7 @@ pub(super) fn verify_typed_fn(
         format!("duplicate parameter binding `{}` (idx {})", param.sym, param.idx),
       );
     }
-    scope.remove(&(Arc::from(format!("#narrowed:{}", param.sym)), param.idx));
-    scope.remove(&(Arc::from(format!("#narrowed_open_fn:{}", param.sym)), param.idx));
-    scope.insert((param.sym.clone(), param.idx), param.ty.clone());
+    bind_fresh_local(&mut scope, &param.sym, param.idx, param.ty.clone());
   }
 
   if !allow_dyn_return && contains_dynamic_type(&func.return_ty) {

@@ -20,6 +20,43 @@ use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::{contains_dynamic_type, core_option_type, is_anonymous_enum_def, is_any_enum_type, is_any_struct_type};
 use super::{CoreLintError, CoreLintErrorKind};
 
+fn ensure_struct_arg(ctx: &FnVerifyCtx<'_, '_>, op: &str, arg: &Arc<CalcitTypeAnnotation>, errors: &mut Vec<CoreLintError>) -> bool {
+  if !is_any_struct_type(arg) && ctx.env.resolve_struct(arg, ctx.ns).is_none() {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("`{op}` expects struct, got `{}`", arg.to_brief_string()),
+    );
+    return false;
+  }
+  true
+}
+
+fn ensure_enum_arg(ctx: &FnVerifyCtx<'_, '_>, op: &str, arg: &Arc<CalcitTypeAnnotation>, errors: &mut Vec<CoreLintError>) -> bool {
+  if !is_any_enum_type(arg) && ctx.env.resolve_enum(arg, ctx.ns).is_none() {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("`{op}` expects enum, got `{}`", arg.to_brief_string()),
+    );
+    return false;
+  }
+  true
+}
+
+fn ensure_number_index(ctx: &FnVerifyCtx<'_, '_>, op: &str, idx_arg: &Arc<CalcitTypeAnnotation>, errors: &mut Vec<CoreLintError>) {
+  if !ctx.env.is_subtype(idx_arg, &CalcitTypeAnnotation::Number, ctx.ns) {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("`{op}` index must be `Number`, got `{}`", idx_arg.to_brief_string()),
+    );
+  }
+}
+
 pub(super) fn verify_proc_call(
   ctx: &FnVerifyCtx<'_, '_>,
   proc: CalcitProc,
@@ -110,14 +147,7 @@ pub(super) fn verify_proc_call(
     CalcitProc::NativeListNth => {
       let list_arg = arg_tys.first()?;
       let idx_arg = arg_tys.get(1)?;
-      if !ctx.env.is_subtype(idx_arg, &CalcitTypeAnnotation::Number, ctx.ns) {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&list:nth` index must be `Number`, got `{}`", idx_arg.to_brief_string()),
-        );
-      }
+      ensure_number_index(ctx, "&list:nth", idx_arg, errors);
       let unfolded_list = ctx.env.unfold_type_alias(list_arg, ctx.ns);
       match unfolded_list.as_ref() {
         CalcitTypeAnnotation::List(elem) => return Some(elem.clone()),
@@ -228,51 +258,38 @@ pub(super) fn verify_proc_call(
         CalcitTypeAnnotation::Map(k_ty, v_ty) => {
           let mut cur_k = k_ty.clone();
           let mut cur_v = v_ty.clone();
+          let mut update_slot = |cur: &Arc<CalcitTypeAnnotation>,
+                                 declared: &Arc<CalcitTypeAnnotation>,
+                                 incoming: &Arc<CalcitTypeAnnotation>,
+                                 role: &str|
+           -> Arc<CalcitTypeAnnotation> {
+            if ctx.allow_decode_dyn && matches!(declared.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              return cur.clone();
+            }
+            match ctx.env.join_types(cur, incoming, ctx.ns) {
+              Some(joined)
+                if matches!(declared.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(incoming, declared, ctx.ns) =>
+              {
+                joined
+              }
+              _ => {
+                push_err(
+                  errors,
+                  ctx.owner,
+                  CoreLintErrorKind::TypeMismatch,
+                  format!(
+                    "`&map:assoc` {role} `{}` is incompatible with map {role} `{}`",
+                    incoming.to_brief_string(),
+                    declared.to_brief_string()
+                  ),
+                );
+                cur.clone()
+              }
+            }
+          };
           for pair in rest.as_chunks::<2>().0 {
-            cur_k = if ctx.allow_decode_dyn && matches!(k_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-              cur_k
-            } else {
-              match ctx.env.join_types(&cur_k, &pair[0], ctx.ns) {
-                Some(joined) if matches!(k_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[0], k_ty, ctx.ns) => {
-                  joined
-                }
-                _ => {
-                  push_err(
-                    errors,
-                    ctx.owner,
-                    CoreLintErrorKind::TypeMismatch,
-                    format!(
-                      "`&map:assoc` key `{}` is incompatible with map key `{}`",
-                      pair[0].to_brief_string(),
-                      k_ty.to_brief_string()
-                    ),
-                  );
-                  cur_k
-                }
-              }
-            };
-            cur_v = if ctx.allow_decode_dyn && matches!(v_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-              cur_v
-            } else {
-              match ctx.env.join_types(&cur_v, &pair[1], ctx.ns) {
-                Some(joined) if matches!(v_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[1], v_ty, ctx.ns) => {
-                  joined
-                }
-                _ => {
-                  push_err(
-                    errors,
-                    ctx.owner,
-                    CoreLintErrorKind::TypeMismatch,
-                    format!(
-                      "`&map:assoc` value `{}` is incompatible with map value `{}`",
-                      pair[1].to_brief_string(),
-                      v_ty.to_brief_string()
-                    ),
-                  );
-                  cur_v
-                }
-              }
-            };
+            cur_k = update_slot(&cur_k, k_ty, &pair[0], "key");
+            cur_v = update_slot(&cur_v, v_ty, &pair[1], "value");
           }
           return Some(Arc::new(CalcitTypeAnnotation::Map(cur_k, cur_v)));
         }
@@ -360,50 +377,20 @@ pub(super) fn verify_proc_call(
       }
     }
     CalcitProc::NativeStructCount => {
-      let s_arg = arg_tys.first()?;
-      if !is_any_struct_type(s_arg) && ctx.env.resolve_struct(s_arg, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&struct:count` expects struct, got `{}`", s_arg.to_brief_string()),
-        );
+      if !ensure_struct_arg(ctx, "&struct:count", arg_tys.first()?, errors) {
         return None;
       }
       return Some(Arc::new(CalcitTypeAnnotation::Number));
     }
     CalcitProc::NativeStructGetName => {
-      let s_arg = arg_tys.first()?;
-      if !is_any_struct_type(s_arg) && ctx.env.resolve_struct(s_arg, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&struct:get-name` expects struct, got `{}`", s_arg.to_brief_string()),
-        );
+      if !ensure_struct_arg(ctx, "&struct:get-name", arg_tys.first()?, errors) {
         return None;
       }
       return Some(Arc::new(CalcitTypeAnnotation::Tag));
     }
     CalcitProc::NativeStructFieldTag => {
-      let s_arg = arg_tys.first()?;
-      let idx_arg = arg_tys.get(1)?;
-      if !is_any_struct_type(s_arg) && ctx.env.resolve_struct(s_arg, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&struct:field-tag` expects struct, got `{}`", s_arg.to_brief_string()),
-        );
-      }
-      if !ctx.env.is_subtype(idx_arg, &CalcitTypeAnnotation::Number, ctx.ns) {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&struct:field-tag` expects `Number` index, got `{}`", idx_arg.to_brief_string()),
-        );
-      }
+      ensure_struct_arg(ctx, "&struct:field-tag", arg_tys.first()?, errors);
+      ensure_number_index(ctx, "&struct:field-tag", arg_tys.get(1)?, errors);
       return Some(Arc::new(CalcitTypeAnnotation::Tag));
     }
     CalcitProc::NativeStructMatches => {
@@ -431,15 +418,7 @@ pub(super) fn verify_proc_call(
       return Some(Arc::new(CalcitTypeAnnotation::Bool));
     }
     CalcitProc::NativeStructContains => {
-      let a = arg_tys.first()?;
-      if !is_any_struct_type(a) && ctx.env.resolve_struct(a, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&struct:contains?` expects struct receiver, got `{}`", a.to_brief_string()),
-        );
-      }
+      ensure_struct_arg(ctx, "&struct:contains?", arg_tys.first()?, errors);
       return Some(Arc::new(CalcitTypeAnnotation::Bool));
     }
     CalcitProc::NativeStructDefinition => {
@@ -600,23 +579,10 @@ pub(super) fn verify_proc_call(
       let e_arg = &arg_tys[0];
       let idx_arg = &arg_tys[1];
       let val_arg = &arg_tys[2];
-      if !is_any_enum_type(e_arg) && ctx.env.resolve_enum(e_arg, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&enum:assoc` expects enum, got `{}`", e_arg.to_brief_string()),
-        );
+      if !ensure_enum_arg(ctx, "&enum:assoc", e_arg, errors) {
         return None;
       }
-      if !ctx.env.is_subtype(idx_arg, &CalcitTypeAnnotation::Number, ctx.ns) {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&enum:assoc` index must be `Number`, got `{}`", idx_arg.to_brief_string()),
-        );
-      }
+      ensure_number_index(ctx, "&enum:assoc", idx_arg, errors);
       let lit_idx = raw_args.and_then(|a| a.get(1)).and_then(extract_non_negative_int_literal);
       if lit_idx == Some(0) {
         if !ctx.env.is_subtype(val_arg, &CalcitTypeAnnotation::Tag, ctx.ns) {
@@ -696,23 +662,10 @@ pub(super) fn verify_proc_call(
       }
       let e_arg = &arg_tys[0];
       let idx_arg = &arg_tys[1];
-      if !is_any_enum_type(e_arg) && ctx.env.resolve_enum(e_arg, ctx.ns).is_none() {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&enum:nth` expects enum, got `{}`", e_arg.to_brief_string()),
-        );
+      if !ensure_enum_arg(ctx, "&enum:nth", e_arg, errors) {
         return None;
       }
-      if !ctx.env.is_subtype(idx_arg, &CalcitTypeAnnotation::Number, ctx.ns) {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!("`&enum:nth` index must be `Number`, got `{}`", idx_arg.to_brief_string()),
-        );
-      }
+      ensure_number_index(ctx, "&enum:nth", idx_arg, errors);
       let lit_idx = raw_args.and_then(|a| a.get(1)).and_then(extract_non_negative_int_literal);
       if lit_idx == Some(0) {
         if let Some(TypedExpr {
@@ -907,20 +860,17 @@ pub(super) fn verify_proc_call(
         return None;
       }
       let coll_unfolded = ctx.env.unfold_type_alias(&arg_tys[0], ctx.ns);
-      let elem_ty = match (proc, coll_unfolded.as_ref()) {
-        (_, CalcitTypeAnnotation::List(elem)) => elem.clone(),
-        (CalcitProc::NativeListFoldlShortcut, CalcitTypeAnnotation::Set(elem)) => elem.clone(),
-        (CalcitProc::NativeListFoldlShortcut, CalcitTypeAnnotation::Map(k, v)) => {
-          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])))
-        }
-        (_, CalcitTypeAnnotation::Tuple(slots)) => {
+      let elem_ty = match coll_unfolded.as_ref() {
+        CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => elem.clone(),
+        CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()]))),
+        CalcitTypeAnnotation::Tuple(slots) => {
           if slots.is_empty() {
             Arc::new(CalcitTypeAnnotation::Never)
           } else {
             join_homogeneous_elements(ctx, label, slots, errors)?
           }
         }
-        (_, CalcitTypeAnnotation::Never) => Arc::new(CalcitTypeAnnotation::Never),
+        CalcitTypeAnnotation::Never => Arc::new(CalcitTypeAnnotation::Never),
         _ => {
           push_err(
             errors,

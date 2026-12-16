@@ -12,7 +12,9 @@ use crate::calcit::{
 use crate::typed_ir::TypedFn;
 
 use super::env::CoreLintEnv;
-use super::generics::{bind_generic_vars, build_enum_type_var_subst, substitute_enum_slot_ty};
+use super::generics::{
+  bind_generic_vars, build_enum_type_var_subst, insert_type_var_binding, substitute_enum_slot_ty, substitute_fn_sig_types,
+};
 use super::stdlib::CORE_STDLIB_INDEX;
 
 impl<'a> CoreLintEnv<'a> {
@@ -295,25 +297,13 @@ impl<'a> CoreLintEnv<'a> {
       let mut sub2 = HashMap::new();
       for (idx, (g1, g2)) in f1.generics.iter().zip(f2.generics.iter()).enumerate() {
         let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#alpha_{idx}"))));
-        let b1 = canonical_type_var_name(g1);
-        sub1.insert(g1.clone(), skolem.clone());
-        sub1.insert(Arc::from(b1), skolem.clone());
-        sub1.insert(Arc::from(format!("'{b1}")), skolem.clone());
-        let b2 = canonical_type_var_name(g2);
-        sub2.insert(g2.clone(), skolem.clone());
-        sub2.insert(Arc::from(b2), skolem.clone());
-        sub2.insert(Arc::from(format!("'{b2}")), skolem);
+        insert_type_var_binding(&mut sub1, g1, skolem.clone());
+        insert_type_var_binding(&mut sub2, g2, skolem);
       }
-      let mut r1 = f1.clone();
+      let mut r1 = substitute_fn_sig_types(f1, &sub1, false);
+      let mut r2 = substitute_fn_sig_types(f2, &sub2, false);
       r1.generics = Arc::new(vec![]);
-      r1.arg_types = f1.arg_types.iter().map(|a| a.substitute_type_vars(&sub1)).collect();
-      r1.rest_type = f1.rest_type.as_ref().map(|r| r.substitute_type_vars(&sub1));
-      r1.return_type = f1.return_type.substitute_type_vars(&sub1);
-      let mut r2 = f2.clone();
       r2.generics = Arc::new(vec![]);
-      r2.arg_types = f2.arg_types.iter().map(|a| a.substitute_type_vars(&sub2)).collect();
-      r2.rest_type = f2.rest_type.as_ref().map(|r| r.substitute_type_vars(&sub2));
-      r2.return_type = f2.return_type.substitute_type_vars(&sub2);
       // Every `:where` obligation of the actual function must follow from the bounds the
       // expected function promises for the same skolemized variable.
       let skolem_of = |generics: &[Arc<str>], name: &str| {
@@ -366,29 +356,24 @@ impl<'a> CoreLintEnv<'a> {
       let _ = bind_generic_vars(self, &f1.return_type, &f2.return_type, generics, &mut bindings, current_ns);
       for g in generics {
         let bare = canonical_type_var_name(g);
-        bindings
-          .entry(Arc::from(bare))
-          .or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
-        bindings
-          .entry(Arc::from(format!("'{bare}")))
-          .or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
+        if !bindings.contains_key(bare) && !bindings.contains_key(format!("'{bare}").as_str()) {
+          insert_type_var_binding(&mut bindings, g, Arc::new(CalcitTypeAnnotation::Never));
+        }
       }
       let empty_bounds = HashMap::new();
       for wb in f1.where_bounds.iter() {
         let canon = canonical_type_var_name(&wb.name);
-        if let Some(bound_ty) = bindings.get(canon).or_else(|| bindings.get(&wb.name)) {
-          for req in wb.traits.iter() {
-            if !self.type_implements_trait(bound_ty, req, current_ns, &empty_bounds) {
-              return false;
-            }
-          }
+        if let Some(bound_ty) = bindings.get(canon).or_else(|| bindings.get(&wb.name))
+          && !wb
+            .traits
+            .iter()
+            .all(|req| self.type_implements_trait(bound_ty, req, current_ns, &empty_bounds))
+        {
+          return false;
         }
       }
-      let mut inst = f1.clone();
+      let mut inst = substitute_fn_sig_types(f1, &bindings, false);
       inst.generics = Arc::new(vec![]);
-      inst.arg_types = f1.arg_types.iter().map(|a| a.substitute_type_vars(&bindings)).collect();
-      inst.rest_type = f1.rest_type.as_ref().map(|r| r.substitute_type_vars(&bindings));
-      inst.return_type = f1.return_type.substitute_type_vars(&bindings);
       return self.fn_is_subtype(&inst, f2, current_ns, assumed_unions);
     }
 
@@ -400,17 +385,11 @@ impl<'a> CoreLintEnv<'a> {
       for g2 in f2.generics.iter() {
         let skolem_id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let skolem = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#skolem_{skolem_id}"))));
-        let b2 = canonical_type_var_name(g2);
-        sub2.insert(g2.clone(), skolem.clone());
-        sub2.insert(Arc::from(b2), skolem.clone());
-        sub2.insert(Arc::from(format!("'{b2}")), skolem);
+        insert_type_var_binding(&mut sub2, g2, skolem);
       }
-      let mut r2 = f2.clone();
+      let mut r2 = substitute_fn_sig_types(f2, &sub2, false);
       r2.generics = Arc::new(vec![]);
       r2.where_bounds = Arc::new(vec![]);
-      r2.arg_types = f2.arg_types.iter().map(|a| a.substitute_type_vars(&sub2)).collect();
-      r2.rest_type = f2.rest_type.as_ref().map(|r| r.substitute_type_vars(&sub2));
-      r2.return_type = f2.return_type.substitute_type_vars(&sub2);
       return self.fn_is_subtype(f1, &r2, current_ns, assumed_unions);
     }
 
@@ -1096,14 +1075,11 @@ pub(super) fn specialize_trait_method_sig(
 
   let mut bound_recv_canon: Option<String> = None;
   if let Some(CalcitTypeAnnotation::TypeVar(recv_tv)) = method_sig.arg_types.first().map(AsRef::as_ref) {
-    let canon = canonical_type_var_name(recv_tv).to_owned();
-    self_sub.insert(recv_tv.clone(), recv_ty.clone());
-    self_sub.insert(Arc::from(canon.as_str()), recv_ty.clone());
-    self_sub.insert(Arc::from(format!("'{canon}")), recv_ty.clone());
-    bound_recv_canon = Some(canon);
+    insert_type_var_binding(&mut self_sub, recv_tv, recv_ty.clone());
+    bound_recv_canon = Some(canonical_type_var_name(recv_tv).to_owned());
   }
 
-  let mut out = method_sig.clone();
+  let mut out = substitute_fn_sig_types(method_sig, &self_sub, false);
   if let Some(canon) = &bound_recv_canon {
     out.generics = Arc::new(
       method_sig
@@ -1122,8 +1098,5 @@ pub(super) fn specialize_trait_method_sig(
         .collect(),
     );
   }
-  out.arg_types = method_sig.arg_types.iter().map(|a| a.substitute_type_vars(&self_sub)).collect();
-  out.rest_type = method_sig.rest_type.as_ref().map(|r| r.substitute_type_vars(&self_sub));
-  out.return_type = method_sig.return_type.substitute_type_vars(&self_sub);
   out
 }
