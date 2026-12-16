@@ -183,12 +183,12 @@ try {
 
   const spreadSnapshot = join(fixture, "spread.cirru");
   await copyFile(snapshot, spreadSnapshot);
-  run(spreadSnapshot, "edit", "def", "calcit.nil-predicate/generic-rest", "--input-format", "cirru", "--code",
-    "quote $ defn generic-rest (x & xs)\n  non-nil? x");
-  run(spreadSnapshot, "edit", "schema", "calcit.nil-predicate/generic-rest", "--input-format", "cirru", "--code",
-    "quote $ Fn T & T (-> Bool) (:generics T) (:open :reflect)");
+  run(spreadSnapshot, "edit", "def", "calcit.nil-predicate/generic-pair", "--input-format", "cirru", "--code",
+    "quote $ defn generic-pair (x y)\n  non-nil? x");
+  run(spreadSnapshot, "edit", "schema", "calcit.nil-predicate/generic-pair", "--input-format", "cirru", "--code",
+    "quote $ Fn T T (-> Bool) (:generics T) (:open :reflect)");
   run(spreadSnapshot, "edit", "def", "calcit.nil-predicate/spread-nil", "--input-format", "cirru", "--code",
-    "quote $ defwasm-export spread-nil ()\n  generic-rest 0 & $ []");
+    "quote $ defwasm-export spread-nil ()\n  generic-pair 0 & $ [] 1");
   run(spreadSnapshot, "edit", "schema", "calcit.nil-predicate/spread-nil", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Bool)");
   const spreadRejected = spawnSync(binary, [

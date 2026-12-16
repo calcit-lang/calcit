@@ -2487,6 +2487,12 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
   let (legacy_dynamic, blocking): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(snapshot::LEGACY_DYNAMIC_STYLE_ERROR));
+  let (removed_variadics, blocking): (Vec<_>, Vec<_>) = blocking
+    .into_iter()
+    .partition(|error| error.code() == Some(snapshot::REMOVED_USER_VARIADIC_ERROR));
+  let (removed_try, blocking): (Vec<_>, Vec<_>) = blocking
+    .into_iter()
+    .partition(|error| error.code() == Some(runner::preprocess::REMOVED_TRY_ERROR));
   let (runtime_predicate_errors, blocking): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(snapshot::RUNTIME_TYPE_PREDICATE_ERROR));
@@ -2531,6 +2537,28 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
       "[{}] Found {} legacy dynamic style usage(s) (bare `::`, `%{{}}`, or `?{{}}`); declare top-level `defstruct`/`defenum` and use direct constructors (`Struct :field value`, `Enum :tag value`)",
       snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
       legacy_dynamic.len()
+    ));
+  }
+  if !removed_variadics.is_empty() {
+    eprintln!(
+      "\n{} ({} removed user variadic `& args` errors)",
+      "Errors:".red(),
+      removed_variadics.len()
+    );
+    LocatedWarning::print_list(&removed_variadics);
+    summaries.push(format!(
+      "[{}] Found {} removed user variadic `& args` parameter(s); pass an explicit `List<T>` parameter or use trailing `Option<T>` omission (`defmacro` `& args` remains supported)",
+      snapshot::REMOVED_USER_VARIADIC_ERROR,
+      removed_variadics.len()
+    ));
+  }
+  if !removed_try.is_empty() {
+    eprintln!("\n{} ({} removed `try` errors)", "Errors:".red(), removed_try.len());
+    LocatedWarning::print_list(&removed_try);
+    summaries.push(format!(
+      "[{}] Found {} removed `try` expression(s); return `Result<T, E>` with `let?` / `match`, use `try-js` for JS host exceptions, or `:expect-trap` for trap tests",
+      runner::preprocess::REMOVED_TRY_ERROR,
+      removed_try.len()
     ));
   }
   if !runtime_predicate_errors.is_empty() {

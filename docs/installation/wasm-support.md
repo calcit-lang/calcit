@@ -145,7 +145,7 @@ write-file
 | `E_WASM_STRUCT_IDENTITY` | Struct 定义未在编译产物中登记，或来源判断缺少区分定义 ID 与实例指针的类型证据 | 通过具名 `defstruct` 构造；目标参数声明为 Struct 或 StructDef |
 | `E_WASM_UNSUPPORTED_FFI_RESOURCE` | 定义、结构体或联合类型引用了原生 `FfiResource`（`resource-v1` 动态库句柄），WASM / WASI 无法将其 lowering 为宿主资源 | 留在 native 目标，或在跨端边界改用可序列化值类型 |
 | `E_WASM_UNSUPPORTED_JS_FFI` | 定义只有 JavaScript 实现，或 `unsafe-coerce` 无法保持值身份 | 提供可 lowering 的实现 |
-| `E_WASM_UNSUPPORTED_TRY` | 使用了 `try` 语法；WASM 与 WASI server 目标已退役 `try` 异常恢复流 | 可恢复错误改用 `Result<T, E>`（`Result :ok` / `Result :err` 与 `match`）；不可恢复不变式失败使用 `raise` trap，并将必须验证 trap 的旧测试留在 native / JS |
+| `E_WASM_UNSUPPORTED_TRY` | 使用了 `try` 语法；WASM 与 WASI server 目标已退役 `try` 异常恢复流（普通用户命名空间自 `0.65.0` 起已在预处理阶段直接报 `E_REMOVED_TRY`，此错误覆盖核心/测试豁免路径触达 WASM/WASI 后端的场景） | 可恢复错误改用 `Result<T, E>`（`Result :ok` / `Result :err` 与 `match`）；不可恢复不变式失败使用 `raise` trap，并将必须验证 trap 的旧测试留在 native / JS |
 | `E_WASM_COMPARE_UNSUPPORTED` | `&compare` 在 WASM 上遇到了静态已知的非标量/容器/记录或引用操作数（`List`、`Map`、`Set`、`Struct`、`Enum`、函数、`DynTrait`、`Ref`、`CirruQuote` 等） | 改为比较可比较的标量、`Tag`、`String` 字段，或显式实现并调用名义 `.compare` 方法；动态异构值保留在 native / JS |
 | `E_WASM_UNSUPPORTED` | 当前 WASM 后端明确拒绝的未实现语法、方法、注册 proc、运行时 `quote` 或不可静态化展开调用 | 改用静态受支持的替代写法，或将该路径保留在 native / JS |
 | `E_WASM_EDN_TYPE` | `format-cirru-edn`、`json-stringify` 或 `json-pretty` 的输入类型不闭合 | 写出闭合类型 |

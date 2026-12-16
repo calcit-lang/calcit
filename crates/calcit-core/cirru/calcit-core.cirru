@@ -67,7 +67,6 @@
                   f2 &+
                 assert-type f2 $ Fn Number Number $ -> Number
                 assert= 3 $ f2 1 2
-                assert= 3 $ apply f2 $ [] 1 2
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |keeps-f64-precision-and-overflows-to-inf)
               :code $ quote $ do
@@ -7087,70 +7086,6 @@
                     &list:append ([]) 1
                     List Number
               :tags $ #{} :core :unit
-        'apply $ %{} 'CodeEntry
-          :doc "|[Deprecated] 用列表实参调用函数。用户代码请优先改为显式 List<T> 参数或直接调用函数并配合尾部 Option<T> 省略。不含 spread 的列表字面量保留各位置的类型，canonical apply 可按原求值顺序 lowering 为直接调用；不能证明时返回类型保持 Dynamic。"
-          :code $ quote $ defn apply (f args) (f & args)
-          :examples $ []
-            quote $ assert= 6 $ apply + ([] 1 2 3)
-            quote $ assert= 10 $ apply * ([] 2 5)
-            quote $ assert= |abc $ apply str ([] |a |b |c)
-          :schema $ quote $ Fn Fn (List A) (-> Dynamic) (:generics A) (:open :intrinsic)
-          :tags $ #{} :deprecated
-          :tests $ []
-            %{} 'TestEntry (:name |spreads-list-arguments)
-              :code $ quote $ assert= 10
-                apply + $ [] 1 2 3 4
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |literal-position-types)
-              :code $ quote $ do
-                assert= 3 $ apply
-                  fn (label values) (count values)
-                  [] |items $ [] 10 20 30
-                assert= 0 $ apply
-                  fn (label values) (count values)
-                  [] |items $ assert-type ([]) (List Number)
-              :tags $ #{} :core :count-contract :unit
-            %{} 'TestEntry (:name |preserves-evaluation-order)
-              :code $ quote $ let
-                  state $ ref 0
-                  result $ apply
-                    do (reset! state 1)
-                      fn (label values)
-                        hint-fn $ Fn String (List Number) (-> Number)
-                        assert= 3 $ deref state
-                        count values
-                    []
-                      do
-                        assert= 1 $ deref state
-                        reset! state 2
-                        , |label
-                      do
-                        assert= 2 $ deref state
-                        reset! state 3
-                        [] 10 20 30
-                assert= 3 result
-                assert= 3 $ deref state
-              :tags $ #{} :core :count-contract :unit
-            %{} 'TestEntry (:name |preserves-statement-evaluation-order)
-              :code $ quote $ let
-                  state $ ref 0
-                apply
-                  do (reset! state 1)
-                    fn (label values)
-                      hint-fn $ Fn String (List Number) (-> Number)
-                      assert= 3 $ deref state
-                      count values
-                  []
-                    do
-                      assert= 1 $ deref state
-                      reset! state 2
-                      , |label
-                    do
-                      assert= 2 $ deref state
-                      reset! state 3
-                      [] 10 20 30
-                assert= 3 $ deref state
-              :tags $ #{} :core :count-contract :unit
         'assert $ %{} 'CodeEntry
           :doc "|Assert that a Bool expression evaluates to true, raise with a message when false, and return Unit on success."
           :code $ quote $ defmacro assert (message xs)
@@ -9063,7 +8998,7 @@
                           &= 2 $ &list:count items
                           &= :method $ &type-of $ &list:nth items 0
                     &let
-                      assoc-bindings $ apply &list:concat $ &list:map type-clauses
+                      assoc-bindings $ &list:concat & $ &list:map type-clauses
                         fn (clause)
                           &let
                             bindings $ &list:rest clause
@@ -9326,7 +9261,7 @@
                         &list:nth entry 1
                         raise $ str-spaced "|deftrait expects (requires Trait) with one trait, got:" $ format-to-lisp entry
                   &let
-                    assoc-types $ apply &list:concat $ &list:map (&list:filter entries types-entry?)
+                    assoc-types $ &list:concat & $ &list:map (&list:filter entries types-entry?)
                       fn (entry)
                         &let
                           names $ &list:rest entry
@@ -13412,7 +13347,9 @@
                 args $ &list:map-pair pairs $ fn (name _value) name
                 values $ &list:map-pair pairs $ fn (_name value) value
               assert "|loop requires symbols in pairs" $ internal/&iter-list-every? args symbol?
-              quasiquote $ apply (defn generated-loop ~args ~@body) ([] ~@values)
+              quasiquote $
+                defn generated-loop ~args ~@body
+                , ~@values
           :examples $ [] $ quote
             assert= 6 $ loop
                 total 0

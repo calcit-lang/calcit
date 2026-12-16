@@ -261,8 +261,6 @@ const exactCategories = new Map([
   ["E_UNTYPED_JS_OBJECT_ACCESS", "boundary"],
   ["E_WHOLE_DYNAMIC_PUBLIC_SCHEMA", "boundary"],
   ["I_FFI_BOUNDARY_EVIDENCE", "boundary"],
-  ["W_DEPRECATED_DYNAMIC_APPLY", "boundary"],
-  ["W_DEPRECATED_TRY", "boundary"],
   ["W_IMPLICIT_NIL_BRANCH", "boundary"],
   ["W_MACRO_SCHEMA_DYNAMIC", "boundary"],
   ["W_OPEN_FAMILY", "boundary"],

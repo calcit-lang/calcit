@@ -174,10 +174,6 @@ const compilerSpecializedPositions = new Map([
     "#2187：旧门面只接受 List 或 Map，不存在诚实的泛型 `T -> T` 关系；已知接收者降到 `&list:dissoc`、`&map:dissoc` 的精确合同，泛型接收者改用 `.dissoc` 方法。",
   ],
   [
-    "apply|schema.return",
-    "Arbitrary callable arity is not representable in the schema; compatible homogeneous List calls recover the callable return type at preprocessing time, while unproved calls remain Dynamic.",
-  ],
-  [
     "&map:assoc|schema.rest",
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],

@@ -1213,11 +1213,11 @@
           :tests $ []
             %{} 'TestEntry (:name |direct-method)
               :code $ quote $ assert= 13
-                .sum (RestBox :value 10) |numbers 1 2
+                .sum (RestBox :value 10) |numbers $ [] 1 2
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-no-rest)
               :code $ quote $ assert= 10
-                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers
+                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ assert-type ([]) (List Number)
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-list)
               :code $ quote $ assert= 13
@@ -1230,11 +1230,11 @@
             %{} 'TestEntry (:name |method-list)
               :code $ quote $ let
                   items $ [] 1 2
-                assert= 13 $ .sum (RestBox :value 10) |numbers & items
+                assert= 13 $ .sum (RestBox :value 10) |numbers items
               :tags $ #{} :unit
             %{} 'TestEntry (:name |explicit-literal)
               :code $ quote $ assert= 13
-                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers & $ [] 1 2
+                &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ [] 1 2
               :tags $ #{} :unit
             %{} 'TestEntry (:name |fixed-method-empty-spread)
               :code $ quote $ assert= 2
@@ -1247,19 +1247,19 @@
                     hint-fn $ Fn $ -> (List Number)
                     swap! calls inc
                     [] 1 2
-                assert= 13 $ &trait-call RestBoxOps :sum (RestBox :value 10) |numbers & $ supply
+                assert= 13 $ &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ supply
                 assert= 1 $ deref calls
               :tags $ #{} :unit
         'RestBoxImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl RestBox RestBoxOps
-            .sum $ fn (self label & values)
-              hint-fn $ Fn RestBox String & Number $ -> Number
+            .sum $ fn (self label values)
+              hint-fn $ Fn RestBox String (List Number) (-> Number)
               foldl values (:value self) &+
           :examples $ []
           :schema $ quote Impl
         'RestBoxOps $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait RestBoxOps
-            .sum $ Fn test-traits.main/RestBox String & Number $ -> Number
+            .sum $ Fn test-traits.main/RestBox String (List Number) (-> Number)
           :examples $ []
           :schema $ quote Trait
         'ResultBox $ %{} 'CodeEntry (:doc |)
@@ -1452,7 +1452,7 @@
           :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains
         'explicit-rest-sum $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers & items)
+          :code $ quote $ defn explicit-rest-sum (box items) (&trait-call RestBoxOps :sum box |numbers items)
           :examples $ []
           :schema $ quote $ Fn RestBox (List Number) (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
@@ -1639,14 +1639,8 @@
               ; Structs satisfy the built-in Debug trait through the shared struct impls.
               assert= p $ assert-traits p calcit.core/Debug
               ; Person0 has no implementation of the unrelated MyBar trait.
-              assert= :true $ try
-                do (assert-traits p MyBar) :false
-                fn (e) (do :true)
               ; A same-named method from MyZapA must not satisfy the distinct MyZapB trait.
               assert= p $ assert-traits p MyZapA
-              assert= :true $ try
-                do (assert-traits p MyZapB) :false
-                fn (e) (do :true)
               assert= flag $ assert-traits flag calcit.core/Debug calcit.core/Eq
               assert= keyword $ assert-traits keyword calcit.core/Debug calcit.core/Eq
               assert= nothing $ assert-traits nothing calcit.core/Debug calcit.core/Eq
@@ -2131,9 +2125,6 @@
                   hint-fn $ Fn AnyStruct (-> Dynamic) (:open :reflect)
                   &trait-call MyZapB :zap x
               assert= |zapA $ &trait-call MyZapA :zap p
-              assert= :true $ try
-                do (call-zap-b p) :false
-                fn (e) (do :true)
             let
                 xs $ [] 1 2 3
                 flag true

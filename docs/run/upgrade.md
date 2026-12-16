@@ -36,6 +36,13 @@ related:
     - 固定字段业务数据定义名义 `defstruct`，读取使用 `(:field value)`，更新使用 `.with` / `try-struct-assoc`，可选字段使用 `Option<T>`；
     - 嵌套 `Map<K, V>` / `List<T>` 改用显式 `.get` / `.contains-key?` / `match` 链与带类型的递归更新函数（`.assoc` / `.dissoc`）；
     - `pairs-map` 改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）或 `&list:to-map`。
+- **退役用户侧 `try`、物理移除 `calcit.core/apply` 并禁止用户侧 `defn`/`fn` 变长参数 `& args`**：
+  - **用户侧 `try` 升级为编译期错误 `E_REMOVED_TRY`**（原 `W_DEPRECATED_TRY` 退役）：在 `calcit.core`、`calcit.test` 与 definition `:tests` 之外的用户命名空间中调用 `try` 会直接阻断编译。`try-js`（`:features :js-ffi` 下的 JS 宿主异常捕获）与 `:expect-trap`（测试 runner trap 断言）保持完整可用。
+  - **物理移除 `calcit.core/apply`**（原 `W_DEPRECATED_DYNAMIC_APPLY` 退役）：`apply` 已从 `calcit.core` 与编译器/JS/WASM 特殊处理路径中移除，继续调用在预处理期报 `E_REMOVED_CORE_FUNCTION`（核心 `loop`/`defimpl`/`deftrait` 宏内部改用直接调用或 `&list:concat &`）。
+  - **用户侧 `defn` / `fn` 变长参数 `& args` 升级为编译期错误 `E_REMOVED_USER_VARIADIC`**（原 `W_DEPRECATED_USER_VARIADIC` 退役）：在 `calcit.core` / `calcit.internal` 之外的普通函数（含匿名 `fn` 与 `defimpl` 方法）中声明 `& args` 会阻断编译；`defmacro` 的 `& args` 与标准库内建变长原语（如 `str`、`+`、`&+`）不受影响。
+  - **迁移方式**：
+    - 业务可恢复错误改用 `Result<T, E>` 配合 `let?` / `match`；JS 宿主异常捕获改用 `try-js`（配合 `:features :js-ffi`）；预期运行时 trap 断言改用 definition `:tests` 与 `:expect-trap`；
+    - 动态 `apply` 与用户侧 `& args` 改用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略。
 
 ## 0.64.0 正式版：Trait 关联类型集合体系、严格 `nil` 与纯宏边界、编译期内容内嵌与离线文档
 

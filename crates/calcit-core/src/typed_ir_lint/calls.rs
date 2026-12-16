@@ -212,7 +212,7 @@ pub(super) fn verify_direct_call(
       "println" | "echo" | "eprintln" => {
         return Some(Arc::new(CalcitTypeAnnotation::Unit));
       }
-      "&call-spread" | "apply" => {
+      "&call-spread" => {
         if let Some(TypedExprKind::ListLiteral { elements, .. }) = raw_args.and_then(|rs| rs.last()).map(|expr| &expr.kind)
           && !arg_tys.is_empty()
         {

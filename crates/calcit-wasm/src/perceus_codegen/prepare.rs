@@ -1094,7 +1094,7 @@ pub(super) fn rewrite_variadic_calls_in_expr(
       for a in args.iter_mut() {
         rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
       }
-      if callee_ns.as_ref() == "calcit.core" && matches!(callee_def.as_ref(), "&call-spread" | "apply") && args.len() >= 2 {
+      if callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "&call-spread" && args.len() >= 2 {
         // Rewrite `(&call-spread merge fixed... tail)` directly to `(&apply-proc "&merge" fixed... tail)`
         // so variadic `merge` spread does not require a first-class `GlobalRef calcit.core/merge`.
         if let TypedExprKind::GlobalRef {
@@ -3557,8 +3557,8 @@ impl CoreCallIntrinsic {
 pub(super) fn is_perceus_core_intrinsic(name: &str) -> bool {
   // Pre-pass / CallDirect-dispatch intrinsics handled outside `emit_core_call`:
   // - `nil->option`: lowered directly in `CallDirect` dispatch before `user_fns`
-  // - `apply` / `&call-spread`: rewritten in `rewrite_variadic_calls_in_expr`
-  matches!(name, "nil->option" | "apply" | "&call-spread")
+  // - `&call-spread`: rewritten in `rewrite_variadic_calls_in_expr`
+  matches!(name, "nil->option" | "&call-spread")
     || CoreCallIntrinsic::from_name(name).is_some()
     || crate::perceus_codecs::is_codec_core_intrinsic(name)
     || crate::perceus_component::is_wasi_core_intrinsic(name)
@@ -3726,7 +3726,7 @@ pub(super) fn check_no_poly_nil_spread_in_expr(
       args,
     } => {
       if callee_ns.as_ref() == "calcit.core"
-        && matches!(callee_def.as_ref(), "&call-spread" | "apply")
+        && callee_def.as_ref() == "&call-spread"
         && let Some(first) = args.first()
         && let TypedExprKind::GlobalRef {
           ns: target_ns,

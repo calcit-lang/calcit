@@ -63,10 +63,10 @@
           :schema $ quote $ Fn (-> Unit)
         'test-loop $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn ()
-            assert= 55 $ apply
+            assert= 55 $
               defn add-range (acc from to)
                 if (> from to) acc $ recur (&+ acc from) (inc from) to
-              [] 0 1 10
+              , 0 1 10
             assert= 55 $ loop
                 acc 0
                 from 1

@@ -96,11 +96,6 @@ const STATIC_LEGACY_CORE_ADVISORIES: &[(&str, &str, &str)] = &[
     crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
     "[Error] `%{} _` constructs an anonymous struct prototype and is banned in user code; define a nominal `defstruct` and use direct constructor syntax (`Struct :field value`)",
   ),
-  (
-    "apply",
-    crate::snapshot::DEPRECATED_DYNAMIC_APPLY_WARNING,
-    "[Warn] dynamic `apply` is deprecated; pass an explicit `List<T>` parameter or call functions directly with trailing `Option<T>` omission",
-  ),
 ];
 
 fn project_advisory_location(file_ns: &str, location: Option<NodeLocation>) -> Option<NodeLocation> {
@@ -635,16 +630,16 @@ pub(super) fn legacy_migration_advisory_for_core_name(
   None
 }
 
-pub(super) fn note_deprecated_user_variadic_defn(def_name: &str, location: Option<NodeLocation>, file_ns: &str) {
+pub(super) fn note_removed_user_variadic_defn(def_name: &str, location: Option<NodeLocation>, file_ns: &str) {
   let Some(location) = project_advisory_location(file_ns, location) else {
     return;
   };
   push_coded_advisory(
     format!(
-      "[Warn] variadic `& args` in `{def_name}` is deprecated for user functions; prefer an explicit `List<T>` parameter or trailing `Option<T>` omission (`defmacro` variadic `& args` remains supported)"
+      "[Error] variadic `& args` in `{def_name}` was removed for user functions in 0.65.0; pass an explicit `List<T>` parameter or use trailing `Option<T>` omission (`defmacro` variadic `& args` remains supported)"
     ),
     location,
-    crate::snapshot::DEPRECATED_USER_VARIADIC_WARNING,
+    crate::snapshot::REMOVED_USER_VARIADIC_ERROR,
   );
 }
 

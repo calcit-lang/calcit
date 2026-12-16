@@ -880,13 +880,13 @@
           :examples $ []
           :schema $ quote $ Fn (List Dynamic) Bool (-> Dynamic) (:open :reflect)
         'rest-head-kind $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn rest-head-kind (e & xs)
+          :code $ quote $ defn rest-head-kind (e xs)
             &type-of $ &enum:nth e 0
           :examples $ []
-          :schema $ quote $ Fn Pair (& Number) (-> Tag) (:open :reflect)
+          :schema $ quote $ Fn Pair (List Number) (-> Tag) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |nominal-with-rest)
             :code $ quote $ assert= :tag
-              rest-head-kind (Pair :pair true false) 1 2
+              rest-head-kind (Pair :pair true false) ([] 1 2)
         'returns-tag-after-swap? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn returns-tag-after-swap? ()
             swap-head (Pair :pair true true) true

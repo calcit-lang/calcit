@@ -59,14 +59,9 @@ fn native_async_failure_reaches_exit_status_after_cleanup() {
         let
             response $ ffi:response raw-response
           assert-type (response.{method}! :payload) 'Unit
-          assert= true $ try
-            do
-              response.{method}! :late
-              , false
-            fn (message)
-              assert-type message 'String
-              , true
-        .cancel! $ .unwrap $ deref task-ref
+          .cancel! $ .unwrap $ deref task-ref
+          println |response-cancelled-ok
+          response.{method}! :late
         , &unit
   reset! task-ref $ Option :some task"#
     )
@@ -77,13 +72,6 @@ fn native_async_failure_reaches_exit_status_after_cleanup() {
   let cases = [
     ("normal", start("emit", "fn () (assert= 1 1) &unit"), true, None, false),
     ("unhandled", failing.clone(), false, Some("not equal in assertion"), false),
-    (
-      "handled",
-      start("emit", "fn () (try (assert= |expected |wrong) (fn (message) &unit)) &unit"),
-      true,
-      None,
-      false,
-    ),
     (
       "terminal-failure",
       start("fail", "fn () (println |callback-must-not-run) &unit"),
@@ -125,8 +113,20 @@ fn native_async_failure_reaches_exit_status_after_cleanup() {
       None,
       true,
     ),
-    ("method-resolve-is-once", response_case("resolve"), true, None, true),
-    ("method-reject-is-once", response_case("reject"), true, None, true),
+    (
+      "method-resolve-is-once",
+      response_case("resolve"),
+      false,
+      Some("stale async FFI handle generation"),
+      true,
+    ),
+    (
+      "method-reject-is-once",
+      response_case("reject"),
+      false,
+      Some("stale async FFI handle generation"),
+      true,
+    ),
   ];
   for (name, source, success, message, cleanup) in cases {
     let output = bounded_output(
@@ -157,6 +157,11 @@ fn native_async_failure_reaches_exit_status_after_cleanup() {
       "{name}: response attempts\n{stderr}"
     );
     if let Some(outcome) = response_outcome {
+      assert!(
+        String::from_utf8_lossy(&output.stdout).contains("response-cancelled-ok"),
+        "{name}: cancellation did not complete before late response\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+      );
       assert!(
         stderr.contains(&format!("fixture-response-outcome={outcome}")),
         "{name}: wrong response outcome\n{stderr}"

@@ -16,10 +16,8 @@ pub const RUNTIME_TYPE_PREDICATE_WARNING: &str = "W_RUNTIME_TYPE_PREDICATE";
 /// Legacy dynamic styles (`impl-traits`, `%{} _`, `%::`) replaced by nominal `defstruct`/`defenum`
 /// direct constructors, top-level `(:impls …)` + `defimpl`, or `(Dyn Trait)`.
 pub const LEGACY_DYNAMIC_STYLE_ERROR: &str = "E_LEGACY_DYNAMIC_STYLE";
-/// User-space variadic `& args` parameters in `defn` / `fn` outside `calcit.core`, `calcit.internal`, and `defmacro`.
-pub const DEPRECATED_USER_VARIADIC_WARNING: &str = "W_DEPRECATED_USER_VARIADIC";
-/// Dynamic variadic `calcit.core/apply` calls outside `calcit.core` and `calcit.internal`.
-pub const DEPRECATED_DYNAMIC_APPLY_WARNING: &str = "W_DEPRECATED_DYNAMIC_APPLY";
+/// User-space variadic `& args` parameters in `defn` / `fn` outside `calcit.core`, `calcit.internal`, and `defmacro` (removed in 0.65.0).
+pub const REMOVED_USER_VARIADIC_ERROR: &str = "E_REMOVED_USER_VARIADIC";
 pub const LEGACY_TYPE_SYNTAX_CODE: &str = "E_LEGACY_TYPE_SYNTAX";
 
 /// One-line Cirru for diagnostics: nested lists in parentheses, a trailing

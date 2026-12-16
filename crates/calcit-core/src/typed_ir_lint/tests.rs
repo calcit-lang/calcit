@@ -2725,7 +2725,7 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
     &ctx,
     &[dyn_ty.clone(), Arc::new(CalcitTypeAnnotation::Number)],
     &dyn_ty,
-    "direct call `calcit.core/apply`",
+    "direct call `calcit.core/&call-spread`",
     &mut errs3,
   );
   assert!(res3.is_none());
@@ -2740,7 +2740,7 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
     &ctx,
     &[dyn_ty.clone(), Arc::new(CalcitTypeAnnotation::Never)],
     &dyn_ty,
-    "direct call `calcit.core/apply`",
+    "direct call `calcit.core/&call-spread`",
     &mut errs_never,
   );
   assert!(errs_never.is_empty(), "diverging spread tail should pass: {errs_never:?}");

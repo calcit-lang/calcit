@@ -776,8 +776,8 @@ fn coderabbit_pr3290_lowering_regressions() {
           :code $ quote $ defn make-id () (fn (x) x)
           :examples $ []
           :schema $ quote Dynamic
-        'apply-unproved $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn apply-unproved (xs) (apply pick-second xs)
+        'spread-unproved $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn spread-unproved (xs) (pick-second & xs)
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Dynamic) (:open :reflect)
         'encode-wrapper $ %{} 'CodeEntry (:doc |)
@@ -810,7 +810,7 @@ fn coderabbit_pr3290_lowering_regressions() {
       "WireRec",
       "pick-second",
       "make-id",
-      "apply-unproved",
+      "spread-unproved",
       "encode-wrapper",
       "encode-gen-wrapper",
       "main!",
@@ -837,14 +837,14 @@ fn coderabbit_pr3290_lowering_regressions() {
     id_lambda.return_ty
   );
 
-  // 2. `apply` with unproved fixed arity must stay Dynamic rather than Never.
-  let TypedDefKind::Function(apply_fn) = &module.defs["apply-unproved"].kind else {
-    panic!("expected Function for apply-unproved");
+  // 2. `&call-spread` with unproved fixed arity must stay Dynamic rather than Never.
+  let TypedDefKind::Function(spread_fn) = &module.defs["spread-unproved"].kind else {
+    panic!("expected Function for spread-unproved");
   };
   assert!(
-    matches!(apply_fn.body[0].ty.as_ref(), CalcitTypeAnnotation::Dynamic),
-    "expected Dynamic for unproved fixed-arity apply, got: {:?}",
-    apply_fn.body[0].ty
+    matches!(spread_fn.body[0].ty.as_ref(), CalcitTypeAnnotation::Dynamic),
+    "expected Dynamic for unproved fixed-arity spread call, got: {:?}",
+    spread_fn.body[0].ty
   );
 
   // 3. `encode-map-as` on enum with `List<Point>` payload must not retain stale `Enum(Wrapper, [])`.

@@ -529,8 +529,10 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
           | snapshot::OPTION_NIL_CHECK_ERROR
           | snapshot::LEGACY_NIL_USAGE_ERROR
           | snapshot::LEGACY_DYNAMIC_STYLE_ERROR
+          | snapshot::REMOVED_USER_VARIADIC_ERROR
           | snapshot::RUNTIME_TYPE_PREDICATE_ERROR
           | snapshot::RUNTIME_TYPE_PREDICATE_WARNING
+          | runner::preprocess::REMOVED_TRY_ERROR
       )
     );
     match row {

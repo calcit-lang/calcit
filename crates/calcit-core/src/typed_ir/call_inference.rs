@@ -383,55 +383,6 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
       }
     }
     ("&apply-proc", [callee, ..]) => callee.ty.resolve_to_fn().map(|sig| sig.return_type.clone()),
-    ("apply", [callee, xs]) => {
-      let sig = callee.ty.resolve_to_fn()?;
-      if sig.generics.is_empty() {
-        return Some(sig.return_type.clone());
-      }
-      if let TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } = &xs.kind {
-        return if elements.len() >= sig.arg_types.len() && (sig.rest_type.is_some() || elements.len() == sig.arg_types.len()) {
-          Some(instantiate_fn_signature_return(&sig, elements))
-        } else {
-          Some(DYNAMIC_TYPE.clone())
-        };
-      }
-      match CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref() {
-        CalcitTypeAnnotation::Tuple(slots) => {
-          if slots.len() >= sig.arg_types.len() && (sig.rest_type.is_some() || slots.len() == sig.arg_types.len()) {
-            let synths: Vec<TypedExpr> = slots
-              .iter()
-              .map(|slot| TypedExpr {
-                ty: slot.clone(),
-                kind: TypedExprKind::Literal(TypedLiteral::Unit),
-                location: None,
-              })
-              .collect();
-            Some(instantiate_fn_signature_return(&sig, &synths))
-          } else {
-            Some(DYNAMIC_TYPE.clone())
-          }
-        }
-        CalcitTypeAnnotation::List(elem) => {
-          if sig.arg_types.is_empty() {
-            if matches!(elem.as_ref(), CalcitTypeAnnotation::Never) {
-              Some(instantiate_fn_signature_return(&sig, &[]))
-            } else {
-              let synth = TypedExpr {
-                ty: elem.clone(),
-                kind: TypedExprKind::Literal(TypedLiteral::Unit),
-                location: None,
-              };
-              Some(instantiate_fn_signature_return(&sig, &[synth]))
-            }
-          } else if !sig.return_type.contains_type_var() {
-            Some(sig.return_type.clone())
-          } else {
-            Some(DYNAMIC_TYPE.clone())
-          }
-        }
-        _ => Some(DYNAMIC_TYPE.clone()),
-      }
-    }
     ("&fn:map", [f, g]) => {
       let f_sig = f.ty.resolve_to_fn()?;
       let g_sig = g.ty.resolve_to_fn()?;
