@@ -10787,7 +10787,7 @@ fn generic_arg_preprocess_order_defers_generic_constructors_with_contextual_payl
   for (lhs, rhs, expected_order, expected_reordered) in [
     (some_tag.clone(), some_color.clone(), vec![1, 0], true),
     (some_color.clone(), some_tag.clone(), vec![0, 1], false),
-    (some_tag.clone(), some_tag.clone(), vec![0, 1], false),
+    (some_tag.clone(), some_tag, vec![0, 1], false),
     (result_ok_tag, result_ok_color, vec![1, 0], true),
     (result_err_tag, result_err_color, vec![1, 0], true),
     (option_none, some_color.clone(), vec![1, 0], true),
@@ -10797,7 +10797,7 @@ fn generic_arg_preprocess_order_defers_generic_constructors_with_contextual_payl
     (box_struct_tag, box_struct_color, vec![1, 0], true),
     // Non-generic constructors already know their own payload/field types and are not deferred.
     (swatch_tag.clone(), swatch_tag, vec![0, 1], false),
-    (color_red.clone(), Calcit::tag("red"), vec![0, 1], false),
+    (color_red, Calcit::tag("red"), vec![0, 1], false),
   ] {
     let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
       &CalcitList::from(&[lhs, rhs] as &[Calcit]),
