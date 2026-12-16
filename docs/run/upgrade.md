@@ -68,7 +68,7 @@ related:
 - **新增 `Associable` / `Dissociable` 关联类型 Trait 并收敛 `assoc` / `dissoc` 门面契约**：
   - 标准库新增 `Associable`（`(:types Key Value)`）与 `Dissociable`（`(:types Key)`）内建关联类型 Trait，并统一 `assoc` / `dissoc` 集合门面，支持自定义名义类型实现与 `:where` 约束泛型复用。
 - **新增 `--root-cause-only` 批量检查模式**：
-  - `calcit <entry> --check-only --root-cause-only` 可在批量诊断时过滤级联下游错误，优先聚焦根因诊断并降低大型迁移排障噪音。
+  - `calcit <entry> --check-only --keep-going --root-cause-only`（或配合 `--all-defs`）可在批量诊断时过滤级联下游错误，优先聚焦根因诊断并降低大型迁移排障噪音。
 - **类型推导增强**：
   - 支持多参数泛型类型的对称 `Never` 合并推导，以及泛型构造器在参数顺序无关调用中的上下文类型传播。
 
