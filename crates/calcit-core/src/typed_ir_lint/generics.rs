@@ -418,28 +418,8 @@ pub(super) fn typed_shortcut_payload_is_proven(
 }
 
 pub(super) fn mentions_any_type_var(ty: &CalcitTypeAnnotation, targets: &HashSet<String>) -> bool {
-  if targets.is_empty() {
-    return false;
-  }
-  match ty {
-    CalcitTypeAnnotation::TypeVar(v) => targets.contains(canonical_type_var_name(v)),
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => mentions_any_type_var(inner, targets),
-    CalcitTypeAnnotation::Map(k, v) => mentions_any_type_var(k, targets) || mentions_any_type_var(v, targets),
-    CalcitTypeAnnotation::Tuple(xs)
-    | CalcitTypeAnnotation::Struct(_, xs)
-    | CalcitTypeAnnotation::Enum(_, xs)
-    | CalcitTypeAnnotation::TypeRef(_, xs) => xs.iter().any(|x| mentions_any_type_var(x, targets)),
-    CalcitTypeAnnotation::Fn(sig) => {
-      sig.arg_types.iter().any(|a| mentions_any_type_var(a, targets))
-        || sig.rest_type.as_deref().is_some_and(|r| mentions_any_type_var(r, targets))
-        || mentions_any_type_var(&sig.return_type, targets)
-    }
-    _ => false,
-  }
+  !targets.is_empty()
+    && ty.any_component(|node| matches!(node, CalcitTypeAnnotation::TypeVar(v) if targets.contains(canonical_type_var_name(v))))
 }
 
 /// Instantiate a polymorphic callback `poly` against an expected parameter signature.
@@ -842,53 +822,6 @@ pub(super) fn collect_buflist_pushes_for_lint(
         collect_buflist_pushes_for_lint(ctx, b, target_sym, target_idx, &next_scope, out);
       }
     }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_buflist_pushes_for_lint(ctx, cond, target_sym, target_idx, scope, out);
-      collect_buflist_pushes_for_lint(ctx, then_branch, target_sym, target_idx, scope, out);
-      collect_buflist_pushes_for_lint(ctx, else_branch, target_sym, target_idx, scope, out);
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallDirect { args: xs, .. }
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::SetLiteral { elements: xs, .. } => {
-      for x in xs {
-        collect_buflist_pushes_for_lint(ctx, x, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_buflist_pushes_for_lint(ctx, callee, target_sym, target_idx, scope, out);
-      for a in args {
-        collect_buflist_pushes_for_lint(ctx, a, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_buflist_pushes_for_lint(ctx, receiver, target_sym, target_idx, scope, out);
-      for a in args {
-        collect_buflist_pushes_for_lint(ctx, a, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_buflist_pushes_for_lint(ctx, trait_ref, target_sym, target_idx, scope, out);
-      collect_buflist_pushes_for_lint(ctx, receiver, target_sym, target_idx, scope, out);
-      for a in args {
-        collect_buflist_pushes_for_lint(ctx, a, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_buflist_pushes_for_lint(ctx, scrutinee, target_sym, target_idx, scope, out);
-      for arm in arms {
-        collect_buflist_pushes_for_lint(ctx, &arm.body, target_sym, target_idx, scope, out);
-      }
-    }
     TypedExprKind::Lambda(f) => {
       if f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx) {
         return;
@@ -904,46 +837,6 @@ pub(super) fn collect_buflist_pushes_for_lint(
         collect_buflist_pushes_for_lint(ctx, item, target_sym, target_idx, &next_scope, out);
       }
     }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        collect_buflist_pushes_for_lint(ctx, v, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      collect_buflist_pushes_for_lint(ctx, target, target_sym, target_idx, scope, out)
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_buflist_pushes_for_lint(ctx, target, target_sym, target_idx, scope, out);
-      for u in updates {
-        collect_buflist_pushes_for_lint(ctx, &u.value, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for p in payloads {
-        collect_buflist_pushes_for_lint(ctx, p, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_buflist_pushes_for_lint(ctx, k, target_sym, target_idx, scope, out);
-        collect_buflist_pushes_for_lint(ctx, v, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_buflist_pushes_for_lint(ctx, target, target_sym, target_idx, scope, out);
-      collect_buflist_pushes_for_lint(ctx, value, target_sym, target_idx, scope, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|c| collect_buflist_pushes_for_lint(ctx, c, target_sym, target_idx, scope, out))
-    }
-    TypedExprKind::Literal(_)
-    | TypedExprKind::Local { .. }
-    | TypedExprKind::GlobalRef { .. }
-    | TypedExprKind::TypeValue(_)
-    | TypedExprKind::Opaque(_) => {}
+    _ => expr.for_each_child(|child| collect_buflist_pushes_for_lint(ctx, child, target_sym, target_idx, scope, out)),
   }
 }

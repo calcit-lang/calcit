@@ -988,25 +988,7 @@ pub(super) fn is_trait_object_safe(trait_def: &CalcitTrait) -> bool {
 }
 
 pub(super) fn mentions_self_type_var(ty: &CalcitTypeAnnotation) -> bool {
-  match ty {
-    CalcitTypeAnnotation::TypeVar(name) => name.trim_start_matches('\'') == "Self",
-    CalcitTypeAnnotation::List(i)
-    | CalcitTypeAnnotation::Set(i)
-    | CalcitTypeAnnotation::Ref(i, _)
-    | CalcitTypeAnnotation::Variadic(i)
-    | CalcitTypeAnnotation::Nullable(i, _) => mentions_self_type_var(i),
-    CalcitTypeAnnotation::Map(k, v) => mentions_self_type_var(k) || mentions_self_type_var(v),
-    CalcitTypeAnnotation::Tuple(items)
-    | CalcitTypeAnnotation::Struct(_, items)
-    | CalcitTypeAnnotation::Enum(_, items)
-    | CalcitTypeAnnotation::TypeRef(_, items) => items.iter().any(|i| mentions_self_type_var(i)),
-    CalcitTypeAnnotation::Fn(sig) => {
-      sig.arg_types.iter().any(|a| mentions_self_type_var(a))
-        || sig.rest_type.as_deref().is_some_and(mentions_self_type_var)
-        || mentions_self_type_var(&sig.return_type)
-    }
-    _ => false,
-  }
+  ty.any_component(|node| matches!(node, CalcitTypeAnnotation::TypeVar(name) if name.trim_start_matches('\'') == "Self"))
 }
 
 pub(super) fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
@@ -1082,38 +1064,12 @@ pub(super) fn fn_has_verified_closed_cases(env: &CoreLintEnv<'_>, ns: &str, sche
 }
 
 pub(super) fn collect_free_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<String>) {
-  match ty {
-    CalcitTypeAnnotation::TypeVar(v) => {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(v) = node {
       out.insert(canonical_type_var_name(v).to_owned());
     }
-    CalcitTypeAnnotation::List(i)
-    | CalcitTypeAnnotation::Set(i)
-    | CalcitTypeAnnotation::Ref(i, _)
-    | CalcitTypeAnnotation::Variadic(i)
-    | CalcitTypeAnnotation::Nullable(i, _) => collect_free_type_var_names(i, out),
-    CalcitTypeAnnotation::Map(k, v) => {
-      collect_free_type_var_names(k, out);
-      collect_free_type_var_names(v, out);
-    }
-    CalcitTypeAnnotation::Tuple(items)
-    | CalcitTypeAnnotation::Struct(_, items)
-    | CalcitTypeAnnotation::Enum(_, items)
-    | CalcitTypeAnnotation::TypeRef(_, items) => {
-      for item in items.iter() {
-        collect_free_type_var_names(item, out);
-      }
-    }
-    CalcitTypeAnnotation::Fn(sig) => {
-      for a in &sig.arg_types {
-        collect_free_type_var_names(a, out);
-      }
-      if let Some(r) = &sig.rest_type {
-        collect_free_type_var_names(r, out);
-      }
-      collect_free_type_var_names(&sig.return_type, out);
-    }
-    _ => {}
-  }
+    true
+  });
 }
 
 pub(super) fn specialize_trait_method_sig(
