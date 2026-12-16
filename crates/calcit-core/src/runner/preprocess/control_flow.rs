@@ -1212,7 +1212,7 @@ pub(super) fn process_match(
   if let Some(union_def) = inferred_match_type.as_deref().and_then(union_types::union_of_type) {
     // The lowered `&let` / `if` chain passes the offer on to each branch body.
     let _tail = tail_context::TailScope::offer(expected);
-    return union_types::lower_union_match(&union_def, &value_form, args, ctx);
+    return union_types::lower_union_match(&union_def, &value_form, args, ctx, &mut phase);
   }
   if union_types::has_type_pattern(args) {
     return Err(CalcitErr::use_msg_stack_location_with_code(

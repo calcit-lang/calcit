@@ -8394,3 +8394,190 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
     );
   }
 }
+
+#[test]
+fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Node $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Node String (List Node)
+          :examples $ []
+          :schema nil
+        'parse-pairs $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-pairs (entries)
+            let
+                parsed $ foldl entries ({})
+                  fn (acc entry)
+                    match entry
+                      (String _) (raise |expected-pair)
+                      (List pair)
+                        if
+                          not= (count pair) 2
+                          raise |expected-pair
+                          match
+                            .unwrap $ get pair 0
+                            (List _) (raise |expected-string-key)
+                            (String key)
+                              if (contains? acc key)
+                                raise |duplicate-key
+                                assoc acc key $ .unwrap $ get pair 1
+              assert-type parsed $ Map String Node
+              , parsed
+          :examples $ []
+          :schema $ quote $ Fn (List Node) (-> (Map String Node))
+        'leaf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn leaf (s) s
+          :examples $ []
+          :schema $ quote $ Fn String (-> Node)
+        'branch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn branch (xs) xs
+          :examples $ []
+          :schema $ quote $ Fn (List Node) (-> Node)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                entries $ []
+                  branch $ [] (leaf |a) (leaf |hello)
+                  branch $ [] (leaf |b) (branch $ [] (leaf |nested))
+                parsed $ parse-pairs entries
+                trimmed $ dissoc parsed |b
+              assert= (count parsed) 2
+              assert= (count trimmed) 1
+              assert= (get trimmed |a) (Some (leaf |hello))
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write union match foldl assoc positive snapshot");
+
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--ns", "demo.main"]),
+    "foldl empty map + assoc inside recursive defunion match must pass --check-only --ns",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only"]),
+    "foldl empty map + assoc inside recursive defunion match must pass --check-only",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &[]),
+    "foldl empty map + assoc inside recursive defunion match must execute cleanly",
+  );
+
+  // Soundness: concrete Map String Number must still reject a Number key in assoc.
+  let concrete_mismatch = directory.0.join("concrete_mismatch.cirru");
+  fs::write(
+    &concrete_mismatch,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-assoc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-assoc (m)
+            assoc m 1 2
+          :examples $ []
+          :schema $ quote $ Fn (Map String Number) (-> (Map String Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            bad-assoc $ {} (|a 1)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write concrete map assoc mismatch snapshot");
+
+  let output = run_calcit(&concrete_mismatch, &["--check-only", "--ns", "demo.main"]);
+  assert!(
+    !output.status.success(),
+    "assoc with Number key on Map String Number must fail, stdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+  );
+  let combined = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+  );
+  assert!(
+    !combined.contains("@calcit:recursive-input/"),
+    "diagnostic must never leak internal recursive-input placeholder, got:\n{combined}"
+  );
+
+  // Soundness: conflicting key types across branches of a union match inside foldl must still fail
+  // without leaking internal recursive-input slot placeholders.
+  let conflicting_foldl = directory.0.join("conflicting_foldl.cirru");
+  fs::write(
+    &conflicting_foldl,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Item String Number
+          :examples $ []
+          :schema nil
+        'bad-fold $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-fold (items)
+            foldl items ({})
+              fn (acc item)
+                match item
+                  (String s) (assoc acc s 1)
+                  (Number n) (assoc acc n 2)
+          :examples $ []
+          :schema $ quote $ Fn (List Item) (-> (Map String Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            bad-fold $ [] |a 1
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#,
+  )
+  .expect("write conflicting union match foldl snapshot");
+
+  let output = run_calcit(&conflicting_foldl, &["--check-only", "--ns", "demo.main"]);
+  assert!(
+    !output.status.success(),
+    "conflicting key types in union match foldl assoc must fail, stdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+  );
+  let combined = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+  );
+  assert!(
+    !combined.contains("@calcit:recursive-input/"),
+    "conflicting foldl diagnostic must never leak internal recursive-input placeholder, got:\n{combined}"
+  );
+}

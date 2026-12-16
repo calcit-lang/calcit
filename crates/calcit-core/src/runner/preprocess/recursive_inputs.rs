@@ -286,9 +286,9 @@ fn prepare_binding(
   let binding = if pair.is_empty() {
     Calcit::from(CalcitList::default())
   } else if let (Some(name), Some(value), None) = (pair.first(), pair.get(1), pair.get(2)) {
-    let (symbol, info, location) = match name {
-      Calcit::Symbol { sym, info, location } => (sym, info, location),
-      Calcit::Local(local) => (&local.sym, &local.info, &local.location),
+    let (symbol, info, location, existing_type) = match name {
+      Calcit::Symbol { sym, info, location } => (sym, info, location, None),
+      Calcit::Local(local) => (&local.sym, &local.info, &local.location, Some(local.type_info.clone())),
       _ => return Ok(Calcit::from(args.push_left(head.clone()))),
     };
     let value = prepare_expression(
@@ -296,8 +296,11 @@ fn prepare_binding(
       PreprocessContext::new(&definitions, &mut types, ctx.file_ns, ctx.check_warnings, ctx.call_stack),
       constraints,
     )?;
-    let annotation =
-      constraints.resolve(&resolve_type_value(&value, &types).unwrap_or_else(|| pending_variable(std::ptr::from_ref(name) as usize)));
+    let annotation = constraints.resolve(
+      &existing_type
+        .or_else(|| resolve_type_value(&value, &types))
+        .unwrap_or_else(|| pending_variable(std::ptr::from_ref(name) as usize)),
+    );
     definitions.insert(symbol.clone());
     types.insert(symbol.clone(), annotation.clone());
     let local = Calcit::Local(CalcitLocal {
