@@ -160,7 +160,7 @@ fn nested_relation_fixture(depth: usize, leaf: CalcitTypeAnnotation) -> Arc<Calc
   for level in 0..depth {
     current = Arc::new(match level % 4 {
       0 => CalcitTypeAnnotation::List(current),
-      1 => CalcitTypeAnnotation::Nullable(current, NullableOrigin::Inferred),
+      1 => CalcitTypeAnnotation::Nullable(current),
       2 => CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::String), current),
       _ => CalcitTypeAnnotation::TypeRef(Arc::from("tests.types/Layer"), Arc::new(vec![current])),
     });
@@ -974,43 +974,34 @@ fn erased_callable_parameters_stay_erased_through_bound_variables_and_slots() {
 
   // A nullable wrapper does not hide an erased callable (`JsNullish AnyFn`
   // against a typed callback parameter, js-ffi#210), on either side.
-  for origin in [NullableOrigin::JsHost, NullableOrigin::Inferred] {
-    let nullable_erased = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::DynFn), origin));
+  {
+    let nullable_erased = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::DynFn)));
     assert!(
       !function(nullable_erased.clone())
         .prove_with_bindings(required.as_ref(), &mut TypeBindings::new())
         .is_proven()
     );
-    let nullable_required = function(Arc::new(CalcitTypeAnnotation::Nullable(
-      function(Arc::new(CalcitTypeAnnotation::Number)),
-      origin,
-    )));
+    let nullable_required = function(Arc::new(CalcitTypeAnnotation::Nullable(function(Arc::new(
+      CalcitTypeAnnotation::Number,
+    )))));
     assert!(
       !function(nullable_erased)
         .prove_with_bindings(nullable_required.as_ref(), &mut TypeBindings::new())
         .is_proven()
     );
     // Two nested layers hide nothing either.
-    let doubly_erased = Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::DynFn), origin)),
-      origin,
-    ));
-    let doubly_required = function(Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::Nullable(
-        function(Arc::new(CalcitTypeAnnotation::Number)),
-        origin,
-      )),
-      origin,
-    )));
+    let doubly_erased = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(
+      CalcitTypeAnnotation::DynFn,
+    )))));
+    let doubly_required = function(Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Nullable(
+      function(Arc::new(CalcitTypeAnnotation::Number)),
+    )))));
     assert!(
       !function(doubly_erased)
         .prove_with_bindings(doubly_required.as_ref(), &mut TypeBindings::new())
         .is_proven()
     );
-    let nullable_typed = Arc::new(CalcitTypeAnnotation::Nullable(
-      function(Arc::new(CalcitTypeAnnotation::Number)),
-      origin,
-    ));
+    let nullable_typed = Arc::new(CalcitTypeAnnotation::Nullable(function(Arc::new(CalcitTypeAnnotation::Number))));
     assert!(
       function(nullable_typed)
         .prove_with_bindings(nullable_required.as_ref(), &mut TypeBindings::new())
@@ -1587,7 +1578,7 @@ fn repeated_identical_type_vars_do_not_create_recursive_self_bindings() {
 #[test]
 fn call_type_proof_isolates_callee_variables_and_keeps_callers_rigid() {
   let t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let optional_t = Arc::new(CalcitTypeAnnotation::Nullable(t.clone(), NullableOrigin::Inferred));
+  let optional_t = Arc::new(CalcitTypeAnnotation::Nullable(t.clone()));
   let actual = Arc::new(CalcitTypeAnnotation::List(optional_t.clone()));
   let expected = Arc::new(CalcitTypeAnnotation::List(t.clone()));
   let names = [Arc::from("T")];
@@ -1614,7 +1605,7 @@ fn call_type_proof_isolates_callee_variables_and_keeps_callers_rigid() {
   let mut boundary = CallTypeProof::new(&[], std::slice::from_ref(&closed), std::slice::from_ref(&open));
   assert!(!boundary.prove(&open, &closed).is_proven());
   assert!(
-    !CalcitTypeAnnotation::Nullable(t.clone(), NullableOrigin::Inferred)
+    !CalcitTypeAnnotation::Nullable(t.clone())
       .prove_with_bindings(&t, &mut TypeBindings::new())
       .is_proven()
   );
@@ -1999,7 +1990,7 @@ fn call_type_proof_reconciles_distinct_definition_values_to_closed_meta_type() {
 #[test]
 fn nested_type_vars_do_not_create_recursive_occurs_bindings() {
   let type_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let optional_type_var = CalcitTypeAnnotation::Nullable(type_var, NullableOrigin::Inferred);
+  let optional_type_var = CalcitTypeAnnotation::Nullable(type_var);
   let expected_type_var = CalcitTypeAnnotation::TypeVar(Arc::from("T"));
   let mut bindings = TypeBindings::new();
 
@@ -2010,7 +2001,7 @@ fn nested_type_vars_do_not_create_recursive_occurs_bindings() {
   assert_eq!(bindings.get("T").map(AsRef::as_ref), Some(&CalcitTypeAnnotation::Tag));
 
   let reverse_type_var = CalcitTypeAnnotation::TypeVar(Arc::from("T"));
-  let reverse_optional = CalcitTypeAnnotation::Nullable(Arc::new(reverse_type_var.clone()), NullableOrigin::Inferred);
+  let reverse_optional = CalcitTypeAnnotation::Nullable(Arc::new(reverse_type_var.clone()));
   let mut reverse_bindings = TypeBindings::new();
   assert!(reverse_type_var.compatible_with_bindings(&reverse_optional, &mut reverse_bindings));
   assert!(
@@ -2141,10 +2132,7 @@ fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
   );
 
   for actual in [CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))] {
-    for expected in [
-      recursive.clone(),
-      CalcitTypeAnnotation::Nullable(Arc::new(recursive.clone()), NullableOrigin::Inferred),
-    ] {
+    for expected in [recursive.clone(), CalcitTypeAnnotation::Nullable(Arc::new(recursive.clone()))] {
       let mut bindings = TypeBindings::new();
       assert_eq!(
         actual.prove_with_bindings(&expected, &mut bindings),
@@ -2163,7 +2151,7 @@ fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
 fn generic_occurs_check_follows_existing_alias_bindings() {
   let generic_t = CalcitTypeAnnotation::TypeVar(Arc::from("T"));
   let generic_u = CalcitTypeAnnotation::TypeVar(Arc::from("U"));
-  let optional_t = CalcitTypeAnnotation::Nullable(Arc::new(generic_t.clone()), NullableOrigin::Inferred);
+  let optional_t = CalcitTypeAnnotation::Nullable(Arc::new(generic_t.clone()));
   let mut bindings = TypeBindings::new();
 
   assert!(generic_u.compatible_with_bindings(&generic_t, &mut bindings));
@@ -3265,10 +3253,7 @@ fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
 fn compatibility_preserves_direction_when_the_expected_type_slot_resolves() {
   clear_type_slots();
   let slot_name: Arc<str> = Arc::from("maybe-count");
-  let js_nullish_number = Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::Number),
-    NullableOrigin::JsHost,
-  ));
+  let js_nullish_number = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)));
   push_type_slot_override(slot_name.clone(), js_nullish_number);
   let slot = CalcitTypeAnnotation::TypeSlot(slot_name.clone());
   let mut bindings = TypeBindings::new();
@@ -3282,9 +3267,8 @@ fn compatibility_preserves_direction_when_the_expected_type_slot_resolves() {
 #[test]
 fn bound_type_var_matches_whole_nullable_type() {
   let var: Arc<str> = Arc::from("T");
-  let optional_number = CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number), NullableOrigin::Inferred);
-  let js_nullish_number = CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number), NullableOrigin::JsHost);
-  for nullable in [optional_number, js_nullish_number] {
+  let nullable = CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number));
+  {
     let mut bindings = TypeBindings::new();
     bindings.insert(var.clone(), Arc::new(nullable.clone()));
     assert!(
@@ -3380,10 +3364,7 @@ fn proof_rejects_dynamic_inside_ref_and_erased_applied_arguments() {
   );
 
   let optional_number_ref = CalcitTypeAnnotation::Ref(
-    Arc::new(CalcitTypeAnnotation::Nullable(
-      Arc::new(CalcitTypeAnnotation::Number),
-      NullableOrigin::Inferred,
-    )),
+    Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number))),
     FnOpenReasonNote(None),
   );
   assert!(!number_ref.prove_with_bindings(&optional_number_ref, &mut bindings).is_proven());
@@ -3777,13 +3758,10 @@ fn fixed_arity_function_satisfies_variadic_contract_only_when_it_takes_the_fixed
 fn callback_parameter_matching_is_contravariant() {
   let number = Arc::new(CalcitTypeAnnotation::Number);
   let actual = CalcitTypeAnnotation::from_function_parts(
-    vec![Arc::new(CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::Inferred))],
-    Arc::new(CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::Inferred)),
+    vec![Arc::new(CalcitTypeAnnotation::Nullable(number.clone()))],
+    Arc::new(CalcitTypeAnnotation::Nullable(number.clone())),
   );
-  let expected = CalcitTypeAnnotation::from_function_parts(
-    vec![number.clone()],
-    Arc::new(CalcitTypeAnnotation::Nullable(number, NullableOrigin::Inferred)),
-  );
+  let expected = CalcitTypeAnnotation::from_function_parts(vec![number.clone()], Arc::new(CalcitTypeAnnotation::Nullable(number)));
 
   assert!(actual.is_compatible_with(&expected));
 }
@@ -3852,16 +3830,14 @@ fn macro_callback_type_ref_uses_same_named_outer_generic_binding() {
 }
 
 #[test]
-fn js_nullish_and_legacy_optional_are_distinct_boundaries() {
+fn js_nullish_boundary_accepts_inner_and_nil_only() {
   let number = Arc::new(CalcitTypeAnnotation::Number);
-  let optional = CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::Inferred);
-  let js_nullish = CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::JsHost);
+  let js_nullish = CalcitTypeAnnotation::Nullable(number.clone());
 
-  assert!(!js_nullish.is_compatible_with(&optional));
-  assert!(!optional.is_compatible_with(&js_nullish));
   assert!(CalcitTypeAnnotation::Number.is_compatible_with(&js_nullish));
   assert!(CalcitTypeAnnotation::Nil.is_compatible_with(&js_nullish));
   assert!(!CalcitTypeAnnotation::Unit.is_compatible_with(&js_nullish));
+  assert!(!js_nullish.is_compatible_with(&CalcitTypeAnnotation::Number));
   assert_eq!(js_nullish.to_type_edn(), Edn::enum_value("JsNullish", vec![number.to_type_edn()]));
 }
 
@@ -3994,7 +3970,7 @@ fn generic_bindings_do_not_synthesize_nullable_types() {
   assert!(matches!(value_first.get(&var).map(Arc::as_ref), Some(CalcitTypeAnnotation::Bool)));
 
   assert!(!CalcitTypeAnnotation::Unit.compatible_with_bindings(
-    &CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Bool), NullableOrigin::Inferred),
+    &CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Bool)),
     &mut TypeBindings::new()
   ));
 }
@@ -4453,17 +4429,11 @@ fn shared_subtyping_option_nullable_and_tuple_trait_helpers_agree() {
   assert_eq!(opt_num.option_payload().as_deref(), Some(&CalcitTypeAnnotation::Number));
 
   // `lift_with_nil` avoids double-wrapping `Nullable` or `Nil`.
-  let nullable_num = CalcitTypeAnnotation::lift_with_nil(&num, NullableOrigin::Inferred);
+  let nullable_num = CalcitTypeAnnotation::lift_with_nil(&num);
+  assert_eq!(nullable_num.as_ref(), &CalcitTypeAnnotation::Nullable(num.clone()));
+  assert_eq!(CalcitTypeAnnotation::lift_with_nil(&nullable_num), nullable_num);
   assert_eq!(
-    nullable_num.as_ref(),
-    &CalcitTypeAnnotation::Nullable(num.clone(), NullableOrigin::Inferred)
-  );
-  assert_eq!(
-    CalcitTypeAnnotation::lift_with_nil(&nullable_num, NullableOrigin::Inferred),
-    nullable_num
-  );
-  assert_eq!(
-    CalcitTypeAnnotation::lift_with_nil(&Arc::new(CalcitTypeAnnotation::Nil), NullableOrigin::Inferred).as_ref(),
+    CalcitTypeAnnotation::lift_with_nil(&Arc::new(CalcitTypeAnnotation::Nil)).as_ref(),
     &CalcitTypeAnnotation::Nil
   );
 
@@ -4627,9 +4597,9 @@ fn join_never_types_unifies_multi_param_generics_symmetrically_and_keeps_soundne
   ])));
   assert_eq!(CalcitTypeAnnotation::join_never_types(&tuple_a, &tuple_b), Some(tuple_ab));
 
-  let nullable_a = Arc::new(CalcitTypeAnnotation::Nullable(res_err_str.clone(), NullableOrigin::Inferred));
-  let nullable_b = Arc::new(CalcitTypeAnnotation::Nullable(res_ok_num.clone(), NullableOrigin::Inferred));
-  let nullable_ab = Arc::new(CalcitTypeAnnotation::Nullable(res_num_str, NullableOrigin::Inferred));
+  let nullable_a = Arc::new(CalcitTypeAnnotation::Nullable(res_err_str.clone()));
+  let nullable_b = Arc::new(CalcitTypeAnnotation::Nullable(res_ok_num.clone()));
+  let nullable_ab = Arc::new(CalcitTypeAnnotation::Nullable(res_num_str));
   assert_eq!(CalcitTypeAnnotation::join_never_types(&nullable_a, &nullable_b), Some(nullable_ab));
 
   // Invariant `Ref<Never>` vs `Ref<Number>` must NOT join.

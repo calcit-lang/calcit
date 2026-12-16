@@ -626,7 +626,7 @@ fn preprocess_list_call_at(
                 && let Some(field_idx) = struct_def.fields.iter().position(|f| f == key_tag)
               {
                 resolve_struct_field_type_by_index(annotation, field_idx).map(|field_ty| match field_ty.as_ref() {
-                  CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
+                  CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
                   _ => field_ty,
                 })
               } else {
@@ -802,7 +802,7 @@ fn preprocess_list_call_at(
                     )
                   })?;
                 let expected = match expected.as_ref() {
-                  CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
+                  CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
                   _ => expected,
                 };
                 Some((expected, value.struct_ref.name.clone(), field))
@@ -1065,13 +1065,16 @@ fn preprocess_list_call_at(
           processed_args = lifted;
           ys = rebuild_call_list(head_form.clone(), &processed_args);
         }
-        let nil_policy = if is_nil_bridge_head(&head_form) {
-          NilBranchPolicy::AllowNilJoinOnly
-        } else {
-          NilBranchPolicy::RejectAll
-        };
         for arg in processed_args.iter() {
-          check_value_position_nil_branch(arg, "call argument", nil_policy, scope_types, file_ns, call_stack, None)?;
+          check_value_position_nil_branch(
+            arg,
+            "call argument",
+            NilBranchPolicy::RejectAll,
+            scope_types,
+            file_ns,
+            call_stack,
+            None,
+          )?;
         }
         if has_spread {
           reject_known_non_list_spreads(&processed_args, scope_types, call_stack, call_location.clone())?;

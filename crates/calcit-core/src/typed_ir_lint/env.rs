@@ -418,7 +418,7 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::Set(e) => mix(hs(25, ns, "set"), digest_inner(e, ns, memo, hs, mix), 25),
         CalcitTypeAnnotation::Ref(e, _) => mix(hs(26, ns, "ref"), digest_inner(e, ns, memo, hs, mix), 26),
         CalcitTypeAnnotation::Variadic(e) => mix(hs(27, ns, "var"), digest_inner(e, ns, memo, hs, mix), 27),
-        CalcitTypeAnnotation::Nullable(e, o) => mix(hs(28, ns, &format!("{o:?}")), digest_inner(e, ns, memo, hs, mix), 28),
+        CalcitTypeAnnotation::Nullable(e) => mix(hs(28, ns, "js-host"), digest_inner(e, ns, memo, hs, mix), 28),
         CalcitTypeAnnotation::Map(k, v) => mix(digest_inner(k, ns, memo, hs, mix), digest_inner(v, ns, memo, hs, mix), 29),
         CalcitTypeAnnotation::Tuple(xs) => fold_list(hs(30, ns, &xs.len().to_string()), xs, 30, memo),
         CalcitTypeAnnotation::TypeRef(name, args) => fold_list(hs(31, ns, name.as_ref()), args, 31, memo),
@@ -624,7 +624,7 @@ impl<'a> CoreLintEnv<'a> {
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Variadic(inner)
-      | CalcitTypeAnnotation::Nullable(inner, _) => {
+      | CalcitTypeAnnotation::Nullable(inner) => {
         let prefix = match unfolded.as_ref() {
           CalcitTypeAnnotation::List(_) => "list",
           CalcitTypeAnnotation::Set(_) => "set",
@@ -1002,10 +1002,7 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::Ref(inner, note) => {
         Arc::new(CalcitTypeAnnotation::Ref(self.normalize_for_type_id(inner, current_ns), *note))
       }
-      CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
-        self.normalize_for_type_id(inner, current_ns),
-        *origin,
-      )),
+      CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(self.normalize_for_type_id(inner, current_ns))),
       CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
         self.normalize_for_type_id(k, current_ns),
         self.normalize_for_type_id(v, current_ns),
@@ -1075,7 +1072,7 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
-      | CalcitTypeAnnotation::Nullable(inner, crate::calcit::NullableOrigin::JsHost) => {
+      | CalcitTypeAnnotation::Nullable(inner) => {
         let tag = match normalized.as_ref() {
           CalcitTypeAnnotation::List(_) => "list",
           CalcitTypeAnnotation::Set(_) => "set",

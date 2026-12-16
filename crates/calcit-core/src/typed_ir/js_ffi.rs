@@ -7,7 +7,7 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::{
   CORE_NS, Calcit, CalcitFnTypeAnnotation, CalcitImport, CalcitList, CalcitProc, CalcitTrait, CalcitTraitMemberKind,
-  CalcitTypeAnnotation, DYNAMIC_TYPE, ImportInfo, MethodKind, NullableOrigin,
+  CalcitTypeAnnotation, DYNAMIC_TYPE, ImportInfo, MethodKind,
 };
 use crate::program;
 
@@ -32,10 +32,7 @@ pub(super) fn js_host_type_for_global(name: &str) -> Arc<CalcitTypeAnnotation> {
 }
 
 pub(super) fn js_nullish_host_type() -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::JsObject),
-    NullableOrigin::JsHost,
-  ))
+  Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::JsObject)))
 }
 
 fn core_js_string_type(compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
@@ -341,7 +338,7 @@ pub(super) fn extract_external_traits_from_type(hint: &CalcitTypeAnnotation) -> 
       })
       .cloned()
       .collect(),
-    CalcitTypeAnnotation::Nullable(inner, _) => extract_external_traits_from_type(inner),
+    CalcitTypeAnnotation::Nullable(inner) => extract_external_traits_from_type(inner),
     other => other
       .resolve_to_external_object_trait_with_ref()
       .map(|(t, _)| vec![t])
@@ -436,7 +433,7 @@ pub(super) fn lower_js_method_expr(
       let optional = matches!(kind, MethodKind::AccessOptional);
       let field_ty = lookup_external_trait_field_type(receiver.ty.as_ref(), name.as_ref());
       let ty = match (field_ty, optional) {
-        (Some(ft), true) => Arc::new(CalcitTypeAnnotation::Nullable(ft, NullableOrigin::Inferred)),
+        (Some(ft), true) => Arc::new(CalcitTypeAnnotation::Nullable(ft)),
         (Some(ft), false) => ft,
         (None, _) => js_nullish_host_type(),
       };
@@ -461,7 +458,7 @@ pub(super) fn lower_js_method_expr(
         .or_else(|| lookup_external_trait_field_type(type_hint.as_ref(), name.as_ref()))
         .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::JsObject));
       let ty = if matches!(kind, MethodKind::ExternalGet(_)) {
-        Arc::new(CalcitTypeAnnotation::Nullable(base_field_ty, NullableOrigin::JsHost))
+        Arc::new(CalcitTypeAnnotation::Nullable(base_field_ty))
       } else {
         base_field_ty
       };
@@ -753,7 +750,7 @@ pub(super) fn try_lower_core_js_ffi_import_call(
     }),
     ("js-nullish->option", [val]) => {
       let inner_ty = match val.ty.as_ref() {
-        CalcitTypeAnnotation::Nullable(inner, _) => inner.clone(),
+        CalcitTypeAnnotation::Nullable(inner) => inner.clone(),
         _ => val.ty.clone(),
       };
       Some(TypedExpr {
@@ -765,7 +762,7 @@ pub(super) fn try_lower_core_js_ffi_import_call(
     ("option->js-nullish", [val]) => {
       let inner_ty = extract_option_inner_type(&val.ty).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::JsObject));
       Some(TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Nullable(inner_ty, NullableOrigin::JsHost)),
+        ty: Arc::new(CalcitTypeAnnotation::Nullable(inner_ty)),
         kind: TypedExprKind::CallDirect {
           callee_ns: Arc::from(CORE_NS),
           callee_def: Arc::from("option->js-nullish"),

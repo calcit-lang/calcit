@@ -670,7 +670,7 @@ fn dyn_box_nested_open_type_reason_inner(
       reason
     }
     CalcitTypeAnnotation::Custom(_) => Some("untyped custom type"),
-    CalcitTypeAnnotation::Nullable(_, _) => Some("nullable type"),
+    CalcitTypeAnnotation::Nullable(_) => Some("nullable type"),
     CalcitTypeAnnotation::DynFn => Some("open `DynFn` function type"),
     CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),
     CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::FfiResource => match annotation.host_target() {

@@ -177,7 +177,7 @@ pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], f
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
-      | CalcitTypeAnnotation::Nullable(inner, _)
+      | CalcitTypeAnnotation::Nullable(inner)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
       CalcitTypeAnnotation::AssocType(base, _, args) => {
         walk(base, free_only, bound, names);
@@ -973,8 +973,7 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
       | (Type::Set(actual), Type::Set(expected))
       | (Type::Ref(actual, _), Type::Ref(expected, _))
       | (Type::Variadic(actual), Type::Variadic(expected))
-      | (Type::Nullable(actual, NullableOrigin::Inferred), Type::Nullable(expected, NullableOrigin::Inferred))
-      | (Type::Nullable(actual, NullableOrigin::JsHost), Type::Nullable(expected, NullableOrigin::JsHost)) => {
+      | (Type::Nullable(actual), Type::Nullable(expected)) => {
         worklist.push((actual.as_ref(), expected.as_ref()));
         true
       }
@@ -1250,10 +1249,7 @@ pub(super) fn bounded_plain_type_relation<'a>(
       (Type::List(left), Type::List(right))
       | (Type::Set(left), Type::Set(right))
       | (Type::Variadic(left), Type::Variadic(right))
-      | (Type::Nullable(left, NullableOrigin::Inferred), Type::Nullable(right, NullableOrigin::Inferred))
-      | (Type::Nullable(left, NullableOrigin::JsHost), Type::Nullable(right, NullableOrigin::JsHost)) => {
-        push_pair(&mut worklist, left, right, depth)
-      }
+      | (Type::Nullable(left), Type::Nullable(right)) => push_pair(&mut worklist, left, right, depth),
       (Type::Ref(left, _), Type::Ref(right, _)) => {
         push_pair(&mut worklist, left, right, depth);
         if matches!(mode, PlainRelationMode::Proof) {
@@ -1401,11 +1397,11 @@ pub(super) fn bounded_plain_type_relation<'a>(
       }
       // Introducing nullability preserves the payload evidence. Only
       // elimination requires a checked boundary; containers recurse here too.
-      (Type::Nil, Type::Nullable(_, _)) => {}
-      (plain, Type::Nullable(inner, _)) if !matches!(plain, Type::Nullable(_, _)) => {
+      (Type::Nil, Type::Nullable(_)) => {}
+      (plain, Type::Nullable(inner)) if !matches!(plain, Type::Nullable(_)) => {
         worklist.push((plain, inner.as_ref(), depth + 1));
       }
-      (Type::Nullable(inner, _), plain) if !matches!(plain, Type::Nullable(_, _)) => {
+      (Type::Nullable(inner), plain) if !matches!(plain, Type::Nullable(_)) => {
         if matches!(mode, PlainRelationMode::Proof) {
           result = result.and(NeedsBoundary(Boundary::NullableElimination));
           worklist.push((inner.as_ref(), plain, depth + 1));

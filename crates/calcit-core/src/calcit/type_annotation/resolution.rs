@@ -35,8 +35,7 @@ impl CalcitTypeAnnotation {
         format!("tuple<{rendered}>")
       }
       Self::Custom(inner) => format!("{inner}"),
-      Self::Nullable(inner, NullableOrigin::Inferred) => format!("{}?", inner.to_brief_string_bounded(depth + 1, remaining)),
-      Self::Nullable(inner, NullableOrigin::JsHost) => format!("js-nullish<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
+      Self::Nullable(inner) => format!("js-nullish<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
           format!("struct {}", base.name)
@@ -173,7 +172,7 @@ impl CalcitTypeAnnotation {
       List,
       Set,
       Ref(FnOpenReasonNote),
-      Nullable(NullableOrigin),
+      Nullable,
       Variadic,
       SyntaxExpr,
     }
@@ -232,8 +231,8 @@ impl CalcitTypeAnnotation {
               tasks.push(Task::BuildUnary(Unary::Ref(*open_reason)));
               tasks.push(Task::Visit(inner, scope));
             }
-            Self::Nullable(inner, origin) => {
-              tasks.push(Task::BuildUnary(Unary::Nullable(*origin)));
+            Self::Nullable(inner) => {
+              tasks.push(Task::BuildUnary(Unary::Nullable));
               tasks.push(Task::Visit(inner, scope));
             }
             Self::Variadic(inner) => {
@@ -303,7 +302,7 @@ impl CalcitTypeAnnotation {
             Unary::List => Self::List(inner),
             Unary::Set => Self::Set(inner),
             Unary::Ref(open_reason) => Self::Ref(inner, open_reason),
-            Unary::Nullable(origin) => Self::Nullable(inner, origin),
+            Unary::Nullable => Self::Nullable(inner),
             Unary::Variadic => Self::Variadic(inner),
             Unary::SyntaxExpr => Self::Syntax(Arc::new(MacroSyntaxType::Expr(inner))),
           }));
@@ -395,7 +394,7 @@ impl CalcitTypeAnnotation {
         Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
           pending.extend(args.iter().map(Arc::as_ref));
         }
-        Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+        Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
           pending.push(inner);
         }
         Self::AssocType(base, _, args) => {
@@ -438,7 +437,7 @@ impl CalcitTypeAnnotation {
       Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
         args.iter().for_each(|arg| arg.walk_components(visit))
       }
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
         inner.walk_components(visit);
       }
       Self::AssocType(base, _, args) => {
@@ -476,12 +475,6 @@ impl CalcitTypeAnnotation {
   /// Check whether this annotation contains any `TypeVar`.
   pub fn contains_type_var(&self) -> bool {
     self.any_component(|annotation| matches!(annotation, Self::TypeVar(_)))
-  }
-
-  /// Check whether this annotation contains an inferred nil join, which has
-  /// no schema spelling and therefore cannot be stored.
-  pub(crate) fn contains_nil_join(&self) -> bool {
-    self.any_component(|annotation| matches!(annotation, Self::Nullable(_, NullableOrigin::Inferred)))
   }
 
   /// Check whether this annotation contains `Never`, e.g. the payload slot
@@ -552,7 +545,7 @@ impl CalcitTypeAnnotation {
         let items: Option<Vec<_>> = t1.iter().zip(t2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
         Some(Arc::new(Self::Tuple(Arc::new(items?))))
       }
-      (Self::Nullable(a, o1), Self::Nullable(b, o2)) if o1 == o2 => Some(Arc::new(Self::Nullable(Self::join_never_inner(a, b)?, *o1))),
+      (Self::Nullable(a), Self::Nullable(b)) => Some(Arc::new(Self::Nullable(Self::join_never_inner(a, b)?))),
       (Self::Enum(e1, a1), Self::Enum(e2, a2))
         if (e1 == e2 || e1.same_nominal_definition(e2) || e1.shares_local_definition_storage(e2)) && a1.len() == a2.len() =>
       {
@@ -658,7 +651,7 @@ impl CalcitTypeAnnotation {
         CalcitTypeAnnotation::List(inner)
         | CalcitTypeAnnotation::Set(inner)
         | CalcitTypeAnnotation::Ref(inner, _)
-        | CalcitTypeAnnotation::Nullable(inner, _)
+        | CalcitTypeAnnotation::Nullable(inner)
         | CalcitTypeAnnotation::Variadic(inner) => walk(inner, name, bindings, visiting),
         CalcitTypeAnnotation::Map(key, value) => walk(key, name, bindings, visiting) || walk(value, name, bindings, visiting),
         CalcitTypeAnnotation::Fn(signature) => {
@@ -705,7 +698,6 @@ impl CalcitTypeAnnotation {
             .or_else(|| resolve_struct_from_program(CORE_NS, stripped).map(|s| (s, Some((Arc::from(CORE_NS), Arc::from(stripped))))))
         }
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.resolve_to_struct_with_ref(),
       _ => None,
     }
   }
@@ -740,7 +732,6 @@ impl CalcitTypeAnnotation {
             })
         }
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.resolve_to_enum_with_ref(),
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.resolve_to_enum_with_ref()),
       _ => None,
     }
@@ -771,7 +762,6 @@ impl CalcitTypeAnnotation {
             .or_else(|| resolve_ns_def(CORE_NS, stripped))
         }
       }
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.resolve_to_source_trait_with_ref(),
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.resolve_to_source_trait_with_ref()),
       _ => None,
     }
@@ -903,7 +893,7 @@ impl CalcitTypeAnnotation {
       // A union value is a value of its own type, so it lifts into a nullable
       // destination of that type like any other `T` into `JsNullish<T>`.
       (Some(_), None) => match expected {
-        Self::Nullable(inner, _) => relate(self, inner.as_ref(), bindings),
+        Self::Nullable(inner) => relate(self, inner.as_ref(), bindings),
         // Trait bounds are satisfied when every closed union member satisfies the bound.
         Self::Trait(_) | Self::TraitSet(_) => return None,
         _ => Mismatch,
@@ -973,9 +963,6 @@ impl CalcitTypeAnnotation {
       }
       match annotation {
         CalcitTypeAnnotation::Fn(fn_annot) => Some((fn_annot.clone(), false)),
-        CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
-          resolve(inner, visited, depth + 1).map(|(signature, _)| (signature, true))
-        }
         CalcitTypeAnnotation::TypeRef(name, args) => {
           let stripped = name.trim_start_matches('\'').trim_start_matches(':');
           let key = format!("type:{stripped}");
@@ -1209,7 +1196,7 @@ impl CalcitTypeAnnotation {
       Self::List(inner) => Arc::new(Self::List(norm(inner))),
       Self::Set(inner) => Arc::new(Self::Set(norm(inner))),
       Self::Ref(inner, open_reason) => Arc::new(Self::Ref(norm(inner), *open_reason)),
-      Self::Nullable(inner, origin) => Arc::new(Self::Nullable(norm(inner), *origin)),
+      Self::Nullable(inner) => Arc::new(Self::Nullable(norm(inner))),
       Self::Tuple(items) => Arc::new(Self::Tuple(Arc::new(items.iter().map(&mut norm).collect()))),
       Self::Map(k, v) => Arc::new(Self::Map(norm(k), norm(v))),
       Self::TypeRef(name, args) if !args.is_empty() => {

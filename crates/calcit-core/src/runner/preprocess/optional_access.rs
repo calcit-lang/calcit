@@ -454,7 +454,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
       } else {
         "List<T>, String, or Enum"
       };
-      let migration = if matches!(receiver_type.as_ref(), T::Nullable(_, _)) || receiver_type.is_option_type() {
+      let migration = if matches!(receiver_type.as_ref(), T::Nullable(_)) || receiver_type.is_option_type() {
         "narrow or unwrap the optional receiver before access"
       } else if matches!(receiver_type.as_ref(), T::JsObject) {
         "validate or convert the FFI value at its boundary before access"

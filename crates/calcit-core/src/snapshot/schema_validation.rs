@@ -206,12 +206,6 @@ pub fn schema_cirru_to_edn(schema: Cirru) -> Edn {
 }
 
 pub(super) fn validate_schema_for_snapshot_write(owner: &str, schema: &Arc<CalcitTypeAnnotation>) -> Result<(), String> {
-  // `NilJoin` is only a diagnostic rendering; it would not parse back as a nil join.
-  if schema.contains_nil_join() {
-    return Err(format!(
-      "{owner}: an inferred nil join has no schema spelling and cannot be stored; declare `Option<T>` for Calcit absence or `JsNullish<T>` for JavaScript values"
-    ));
-  }
   let CalcitTypeAnnotation::Fn(fn_annot) = schema.as_ref() else {
     return Ok(());
   };

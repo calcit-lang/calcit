@@ -449,7 +449,7 @@ pub(super) fn preprocess_literal_member(
   // branch that silently yields nil is rejected as on the plain call path.
   // A slot that declares nullability admits an explicit nil join (`if cond val nil`),
   // never an else-less `if`/`when` that yields `&unit`.
-  let nil_policy = if context.is_some_and(|(slot, _, _)| matches!(slot.as_ref(), CalcitTypeAnnotation::Nullable(_, _))) {
+  let nil_policy = if context.is_some_and(|(slot, _, _)| matches!(slot.as_ref(), CalcitTypeAnnotation::Nullable(_))) {
     NilBranchPolicy::AllowNilJoinOnly
   } else {
     NilBranchPolicy::RejectAll

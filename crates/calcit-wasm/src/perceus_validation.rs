@@ -140,7 +140,7 @@ pub(crate) fn find_external_object_union_in_annotation(
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => find_external_object_union_in_annotation(inner.as_ref(), visited),
     CalcitTypeAnnotation::Map(key, value) => find_external_object_union_in_annotation(key.as_ref(), visited)
       .or_else(|| find_external_object_union_in_annotation(value.as_ref(), visited)),
@@ -195,7 +195,7 @@ pub(crate) fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner)
     | CalcitTypeAnnotation::Variadic(inner) => annotation_contains_ffi_resource(inner, visited),
     CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| annotation_contains_ffi_resource(item, visited)),
     CalcitTypeAnnotation::Map(k, v) => annotation_contains_ffi_resource(k, visited) || annotation_contains_ffi_resource(v, visited),

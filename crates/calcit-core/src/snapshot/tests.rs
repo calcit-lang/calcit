@@ -711,14 +711,6 @@ fn legacy_optional_is_found_in_type_positions_only() {
   let legacy_in_macro = parse("Macro (:required $ [] Syntax) (:expansion $ Expr $ Optional Number)");
   assert!(find_legacy_optional_in_type(&legacy_in_macro).is_some());
 
-  // An inferred nil join renders as `NilJoin` but has no schema spelling.
-  let nil_join = Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::Number),
-    crate::calcit::NullableOrigin::Inferred,
-  ));
-  let stored = validate_schema_for_snapshot_write("app.main/f", &nil_join).expect_err("a nil join cannot be stored");
-  assert!(stored.contains("Option<T>"), "{stored}");
-
   let hits = vec!["app.main/f :schema `Optional Number`".to_owned()];
   let error = legacy_optional_type_error(&hits, "calcit.cirru").expect_err("hits fail the load");
   assert!(error.starts_with("[E_LEGACY_OPTIONAL_TYPE]") && error.contains("app.main/f :schema") && error.contains("Option<T>"));
@@ -2752,18 +2744,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
 
   let core_file = snapshot.files.get("calcit.core").expect("calcit.core file should exist");
 
-  for def_name in [
-    "&+",
-    "%{}",
-    "deftrait",
-    "not",
-    "not=",
-    "noted",
-    "nth",
-    "number?",
-    "option:map",
-    "nil->option",
-  ] {
+  for def_name in ["&+", "%{}", "deftrait", "not", "not=", "noted", "nth", "number?", "option:map"] {
     let entry = core_file.defs.get(def_name).unwrap_or_else(|| panic!("missing def: {def_name}"));
     if matches!(def_name, "%{}" | "deftrait" | "noted") {
       assert!(
@@ -3244,45 +3225,6 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
 }
 
 #[test]
-fn nil_to_option_schema_maps_a_type_variable_to_nominal_option() {
-  let _guard = crate::program::lock_program_test_state();
-  let core_file_content =
-    fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/cirru/calcit-core.cirru")).expect("Failed to read calcit-core.cirru");
-  let edn_data = cirru_edn::parse(&core_file_content).expect("Failed to parse cirru content as EDN");
-  let snapshot =
-    load_snapshot_data(&edn_data, concat!(env!("CARGO_MANIFEST_DIR"), "/cirru/calcit-core.cirru")).expect("Failed to parse snapshot");
-  let entry = snapshot
-    .files
-    .get("calcit.core")
-    .and_then(|file| file.defs.get("nil->option"))
-    .expect("calcit.core/nil->option should exist");
-  let CalcitTypeAnnotation::Fn(schema) = entry.schema.as_ref() else {
-    panic!("nil->option should have a function schema");
-  };
-
-  // The public input is a plain `T`; call sites also admit an inferred nil
-  // join of `T` (see `specialize_core_expected_types`).
-  let input_var = match schema.arg_types.as_slice() {
-    [arg] => match arg.as_ref() {
-      CalcitTypeAnnotation::TypeVar(name) => name,
-      other => panic!("nil->option should accept a type variable, got {other:?}"),
-    },
-    args => panic!("nil->option should accept exactly one argument, got {args:?}"),
-  };
-  let output_var = match schema.return_type.as_ref() {
-    CalcitTypeAnnotation::TypeRef(name, args) if matches!(name.as_ref(), "Option" | "calcit.core/Option") => match args.as_slice() {
-      [arg] => match arg.as_ref() {
-        CalcitTypeAnnotation::TypeVar(name) => name,
-        other => panic!("nil->option Option output should contain a type variable, got {other:?}"),
-      },
-      args => panic!("nil->option Option output should have one type argument, got {args:?}"),
-    },
-    other => panic!("nil->option should return Option<T>, got {other:?}"),
-  };
-  assert_eq!(input_var, output_var, "nil->option must preserve its input type variable");
-}
-
-#[test]
 fn test_save_snapshot_round_trip_keeps_real_world_schema_markers() {
   let core_file_content =
     fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/cirru/calcit-core.cirru")).expect("Failed to read calcit-core.cirru");
@@ -3304,7 +3246,7 @@ fn test_save_snapshot_round_trip_keeps_real_world_schema_markers() {
     .get("calcit.core")
     .expect("saved calcit.core file should exist");
 
-  for def_name in ["&+", "%{}", "not", "not=", "noted", "nth", "number?", "option:map", "nil->option"] {
+  for def_name in ["&+", "%{}", "not", "not=", "noted", "nth", "number?", "option:map"] {
     let source_entry = source_core_file
       .defs
       .get(def_name)

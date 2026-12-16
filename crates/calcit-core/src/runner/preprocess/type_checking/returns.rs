@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::super::type_inference::async_invocation_result;
 use super::super::{ScopeTypes, gen_check_warning_code_at_with_types, resolve_type_value};
 use super::*;
-use crate::calcit::NullableOrigin;
 use crate::calcit::type_annotation::{TypeBoundaryReason, TypeProof, free_type_variable_names};
 use crate::calcit::union_def::UnionMemberKind;
 use crate::calcit::{
@@ -35,7 +34,7 @@ pub(super) fn collection_literal_matches(
 ) -> Option<bool> {
   let Calcit::List(items) = expr else { return None };
   let mut expected = expected;
-  while let CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) = expected {
+  while let CalcitTypeAnnotation::Nullable(inner) = expected {
     expected = inner;
   }
   let union_member = expected.resolve_to_union().and_then(|union| {
@@ -247,7 +246,7 @@ pub(in super::super::super) fn expression_is_proven_for(
       if expected.contains_type_var() && !empty_family {
         // A host-nullable return accepts nil or a payload that proves the
         // same lexical contract, without binding its generic parameters.
-        let CalcitTypeAnnotation::Nullable(payload, NullableOrigin::JsHost) = expected else {
+        let CalcitTypeAnnotation::Nullable(payload) = expected else {
           return false;
         };
         return resolve_type_value(expr, scope).is_some_and(|actual| {

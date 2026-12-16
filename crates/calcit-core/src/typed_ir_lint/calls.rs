@@ -13,9 +13,7 @@ use super::generics::{bind_generic_vars, check_where_bounds, extract_non_negativ
 use super::methods::{check_fn_signature_call, join_homogeneous_elements, verify_method_call};
 use super::procs::{check_proc_type_signature_args, verify_proc_call};
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{
-  contains_dynamic_type, core_option_type, fn_type_from_typed_fn, is_any_enum_type, is_any_fn_type, is_any_struct_type,
-};
+use super::subtype::{contains_dynamic_type, fn_type_from_typed_fn, is_any_enum_type, is_any_fn_type, is_any_struct_type};
 use super::{CoreLintError, CoreLintErrorKind};
 
 /// When `func` is exactly `(fn (a b ...) (proc a b ...))` and the proc accepts fewer arguments
@@ -403,23 +401,6 @@ pub(super) fn verify_direct_call(
   let CallLintArgs { raw_args, arg_tys, .. } = call_args;
   if callee_ns == CORE_NS {
     match callee_def {
-      "nil->option" if arg_tys.len() == 1 => {
-        if !ctx.allow_decode_dyn && contains_dynamic_type(&arg_tys[0]) {
-          ctx.dyn_err(
-            errors,
-            format!(
-              "`nil->option` operand carries unsealed dynamic type `{}`",
-              arg_tys[0].to_brief_string()
-            ),
-          );
-          return None;
-        }
-        return Some(match ctx.env.unfold_type_alias(&arg_tys[0], ctx.ns).as_ref() {
-          CalcitTypeAnnotation::Nil => core_option_type(Arc::new(CalcitTypeAnnotation::Never)),
-          CalcitTypeAnnotation::Nullable(inner, _) => core_option_type(inner.clone()),
-          _ => core_option_type(arg_tys[0].clone()),
-        });
-      }
       "println" | "echo" | "eprintln" => return Some(Arc::new(CalcitTypeAnnotation::Unit)),
       "&call-spread" => {
         if let Some(TypedExprKind::ListLiteral { elements, .. }) = raw_args.and_then(|rs| rs.last()).map(|expr| &expr.kind)

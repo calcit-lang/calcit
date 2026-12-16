@@ -3,7 +3,7 @@
 use super::{QuoteContext, format_cirru_path, scoped_definition_entries};
 use crate::cli_args::WeakTypesCommand;
 use crate::cli_handlers;
-use calcit_core::calcit::{CalcitTypeAnnotation, NullableOrigin};
+use calcit_core::calcit::CalcitTypeAnnotation;
 use calcit_core::call_stack::CallStackList;
 use calcit_core::{runner, snapshot};
 use cirru_parser::Cirru;
@@ -139,7 +139,7 @@ pub fn run(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<
       if inferred.as_ref().is_some_and(|annotation| {
         !matches!(annotation.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if args.len() == 1 && matches!(name.as_ref(), "Option" | "calcit.core/Option"))
           && !matches!(annotation.as_ref(), CalcitTypeAnnotation::Enum(definition, _) if definition.definition_ref().map(|name| name.as_ref()) == Some("calcit.core/Option"))
-          && !matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred))
+          && !matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic)
       }) {
         continue;
       }

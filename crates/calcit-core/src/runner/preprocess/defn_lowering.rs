@@ -14,12 +14,7 @@ pub(super) fn macro_contract_body_type(contract: &MacroSyntaxType) -> Arc<Calcit
 /// Builds body parameter types in required, optional, and rest binding order.
 pub(super) fn strict_macro_body_parameter_types(signature: &MacroSignature) -> Vec<Arc<CalcitTypeAnnotation>> {
   let required_types = signature.required_inputs.iter().map(macro_contract_body_type);
-  let optional_types = signature.optional_inputs.iter().map(|contract| {
-    Arc::new(CalcitTypeAnnotation::Nullable(
-      macro_contract_body_type(contract),
-      NullableOrigin::Inferred,
-    ))
-  });
+  let optional_types = signature.optional_inputs.iter().map(|_| calcit::DYNAMIC_TYPE.clone());
   let rest_type = signature
     .rest_input
     .iter()
@@ -181,7 +176,7 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
               CalcitTypeAnnotation::Nil
                 | CalcitTypeAnnotation::Unit
                 | CalcitTypeAnnotation::Never
-                | CalcitTypeAnnotation::Nullable(_, _)
+                | CalcitTypeAnnotation::Nullable(_)
                 | CalcitTypeAnnotation::Dynamic
             )
           })
@@ -205,12 +200,6 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
     Some(Calcit::Syntax(CalcitSyntax::Try, _)) => items.get(1).and_then(|body| find_implicit_nil_branch(body, scope_types)),
     _ => None,
   }
-}
-
-/// `nil->option` is the explicit bridge from a possibly-nil value to `Option`, so
-/// a nil-able branch is its intended argument.
-pub(in crate::runner) fn is_nil_bridge_head(head: &Calcit) -> bool {
-  matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "nil->option")
 }
 
 /// A nil branch in project source that the caller can edit, as reported by
@@ -237,7 +226,7 @@ pub(super) fn reported_implicit_nil_branch(
 /// (#1554): `RejectAll` rejects both else-less `if`/`when` (`&unit`) and
 /// `nil`-joined branches (call/method arguments, `let` bindings, concrete and
 /// `-> Unit` function returns whose taken branch carries a value), while
-/// `AllowNilJoinOnly` lets `nil->option` and declared `Nullable` slots bridge
+/// `AllowNilJoinOnly` lets declared `Nullable` (`JsNullish<T>`) slots bridge
 /// an explicit `if cond val nil` while still rejecting else-less `if`/`when`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NilBranchPolicy {
@@ -263,7 +252,7 @@ pub(super) fn check_function_return_nil_branch(
   let expanded_return = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(return_type.clone()));
   if matches!(
     expanded_return.as_ref(),
-    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_)
   ) {
     return Ok(());
   }
@@ -322,9 +311,9 @@ pub(super) fn check_value_position_nil_branch(
     ImplicitNilBranch::NilJoin => "one branch is `nil` while another carries a value",
   };
   let guidance = if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
-    "Use `if cond val nil` before `nil->option` or a `JsNullish` boundary, return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
+    "Use `if cond val nil` at a `JsNullish` boundary, return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
   } else {
-    "Return `Option :some value` / `Option :none` (wrap an existing nil with `nil->option`), or add an explicit else value; keep the form in statement position if its result is unused"
+    "Return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
   };
   let message = format!("{reason}, and it is used as a value ({context}) in {file_ns}. {guidance}");
   if strict_types_enabled() {
@@ -697,7 +686,7 @@ pub(super) fn annotation_contains_pass_callback_inner(annotation: &CalcitTypeAnn
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _) => annotation_contains_pass_callback_inner(inner.as_ref(), file_ns, depth + 1),
+    | CalcitTypeAnnotation::Nullable(inner) => annotation_contains_pass_callback_inner(inner.as_ref(), file_ns, depth + 1),
     CalcitTypeAnnotation::Map(key, value) => {
       annotation_contains_pass_callback_inner(key.as_ref(), file_ns, depth + 1)
         || annotation_contains_pass_callback_inner(value.as_ref(), file_ns, depth + 1)
@@ -1792,12 +1781,9 @@ pub fn preprocess_defn(
       };
       let _host_nullish_scope = HostNullishReturnScope::enter(host_nullish_return_forms(
         args,
-        effective_fn_schema.as_ref().is_some_and(|signature| {
-          matches!(
-            signature.return_type.as_ref(),
-            CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost)
-          )
-        }),
+        effective_fn_schema
+          .as_ref()
+          .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Nullable(_))),
       ));
       let verify_cases_schema = if source_top_level_definition
         && matches!(head, CalcitSyntax::Defn)

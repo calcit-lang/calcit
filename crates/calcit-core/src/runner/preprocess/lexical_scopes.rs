@@ -153,7 +153,7 @@ pub(super) fn is_host_property_write(xs: &CalcitList) -> bool {
 
 /// A parameter declared `JsNullish<T>` takes JavaScript null/undefined as its contract.
 pub(super) fn is_js_nullish_param(expected: &Arc<CalcitTypeAnnotation>) -> bool {
-  matches!(expected.as_ref(), CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost))
+  matches!(expected.as_ref(), CalcitTypeAnnotation::Nullable(_))
 }
 
 /// Whether the value of the form currently being preprocessed goes to a JS
@@ -488,15 +488,4 @@ pub(super) fn current_function_allows_nil_literal() -> bool {
   !static_core::static_core_mode()
     && (js_ffi::current_function_has_js_ffi_feature()
       || CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Reflect))))
-}
-
-pub(super) fn current_function_allows_nil_bridge() -> bool {
-  !static_core::static_core_mode()
-    && (js_ffi::current_function_has_js_ffi_feature()
-      || CURRENT_FN_OPEN_REASON.with(|cell| {
-        matches!(
-          *cell.borrow(),
-          Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Decode | calcit::FnOpenReason::Reflect)
-        )
-      }))
 }

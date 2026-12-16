@@ -3681,7 +3681,7 @@ pub(super) fn build_rt_dispatch_eq_borrow(
               .filter_map(|l| {
                 let v = l.variants.get(v_idx)?;
                 if v.payload_types.len() == 1
-                  && let CalcitTypeAnnotation::Nullable(inner, _) = v.payload_types[0].as_ref()
+                  && let CalcitTypeAnnotation::Nullable(inner) = v.payload_types[0].as_ref()
                 {
                   let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
                   let none_idx = env
@@ -4940,7 +4940,7 @@ pub(super) fn build_rt_dispatch_hash_borrow(
         cg.emit(Instruction::LocalGet(ptr));
         cg.emit_load_slot(EnumLayout::payload_offset(p_idx), p_val_ty);
         cg.emit(Instruction::LocalSet(p_tmp));
-        if let CalcitTypeAnnotation::Nullable(inner, _) = variant.payload_types[p_idx].as_ref() {
+        if let CalcitTypeAnnotation::Nullable(inner) = variant.payload_types[p_idx].as_ref() {
           let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
           let none_idx = env
             .registry

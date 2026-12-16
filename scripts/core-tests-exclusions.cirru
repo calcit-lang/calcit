@@ -101,7 +101,6 @@
       |calcit.core/merge#combines-maps-left-to-right "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/not#rejects-non-bool-at-runtime "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/nth#reads-open-list-payload "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
-      |calcit.core/nil->option#collapses-nil-joins-under-declared-option "|unsupported: CoreLint rejects pre-lowered Option<Number?> branch before nil->option stripping"
       |calcit.core/option:fold#folds-open-option-payload "|unsupported: untyped-dynamic-rejected-by-typed-core-js: explicit open Option<Dynamic> payload"
       |calcit.core/option:map#preserves-open-payload-callback "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/option:unwrap-or#erased-consumer-rewrites-keep-results "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"

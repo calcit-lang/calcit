@@ -211,7 +211,7 @@ impl<'a> CoreLintEnv<'a> {
       | (CalcitTypeAnnotation::Variadic(a), CalcitTypeAnnotation::Variadic(b)) => {
         self.is_subtype_with_assumptions(a, b, current_ns, assumed_unions)
       }
-      (CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(b, _)) => {
+      (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b)) => {
         // The origin (declared vs inferred) is provenance metadata; both denote `T | nil`.
         self.is_subtype_with_assumptions(a, b, current_ns, assumed_unions)
       }
@@ -252,7 +252,7 @@ impl<'a> CoreLintEnv<'a> {
             .zip(args2.iter())
             .all(|(x, y)| self.is_subtype_with_assumptions(x, y, current_ns, assumed_unions))
       }
-      (_, CalcitTypeAnnotation::Nullable(b, _)) => self.is_subtype_with_assumptions(actual, b, current_ns, assumed_unions),
+      (_, CalcitTypeAnnotation::Nullable(b)) => self.is_subtype_with_assumptions(actual, b, current_ns, assumed_unions),
       _ => false,
     }
   }
@@ -499,20 +499,19 @@ impl<'a> CoreLintEnv<'a> {
       (CalcitTypeAnnotation::Tuple(t_exp), CalcitTypeAnnotation::Tuple(t1), CalcitTypeAnnotation::Tuple(t2)) => {
         Some(Arc::new(CalcitTypeAnnotation::Tuple(join_expected_args(t_exp, t1, t2)?)))
       }
-      (CalcitTypeAnnotation::Nullable(e_exp, o_exp), CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(b, _)) => {
-        Some(Arc::new(CalcitTypeAnnotation::Nullable(
-          self.join_types_with_expected(e_exp, a, b, current_ns)?,
-          *o_exp,
-        )))
-      }
-      (CalcitTypeAnnotation::Nullable(e_exp, o_exp), CalcitTypeAnnotation::Nullable(a, _), other)
-      | (CalcitTypeAnnotation::Nullable(e_exp, o_exp), other, CalcitTypeAnnotation::Nullable(a, _))
+      (CalcitTypeAnnotation::Nullable(e_exp), CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b)) => Some(Arc::new(
+        CalcitTypeAnnotation::Nullable(self.join_types_with_expected(e_exp, a, b, current_ns)?),
+      )),
+      (CalcitTypeAnnotation::Nullable(e_exp), CalcitTypeAnnotation::Nullable(a), other)
+      | (CalcitTypeAnnotation::Nullable(e_exp), other, CalcitTypeAnnotation::Nullable(a))
         if !matches!(other, CalcitTypeAnnotation::Nil) =>
       {
-        Some(Arc::new(CalcitTypeAnnotation::Nullable(
-          self.join_types_with_expected(e_exp, a, &Arc::new(other.clone()), current_ns)?,
-          *o_exp,
-        )))
+        Some(Arc::new(CalcitTypeAnnotation::Nullable(self.join_types_with_expected(
+          e_exp,
+          a,
+          &Arc::new(other.clone()),
+          current_ns,
+        )?)))
       }
       _ => None,
     }
@@ -607,8 +606,8 @@ impl<'a> CoreLintEnv<'a> {
       (CalcitTypeAnnotation::Tuple(t1), CalcitTypeAnnotation::Tuple(t2)) => {
         Some(Arc::new(CalcitTypeAnnotation::Tuple(join_arg_lists(t1, t2)?)))
       }
-      (CalcitTypeAnnotation::Nullable(a, o1), CalcitTypeAnnotation::Nullable(b, o2)) if o1 == o2 => {
-        Some(Arc::new(CalcitTypeAnnotation::Nullable(self.join_types(a, b, current_ns)?, *o1)))
+      (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b)) => {
+        Some(Arc::new(CalcitTypeAnnotation::Nullable(self.join_types(a, b, current_ns)?)))
       }
       (CalcitTypeAnnotation::EnumDef(_), CalcitTypeAnnotation::EnumDef(_)) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(
         Calcit::Tag(EdnTag::new("enum-def")),
@@ -616,13 +615,12 @@ impl<'a> CoreLintEnv<'a> {
       (CalcitTypeAnnotation::StructDef(_), CalcitTypeAnnotation::StructDef(_)) => Some(Arc::new(CalcitTypeAnnotation::Custom(
         Arc::new(Calcit::Tag(EdnTag::new("struct-def"))),
       ))),
-      (CalcitTypeAnnotation::Nil, other) | (other, CalcitTypeAnnotation::Nil) => Some(CalcitTypeAnnotation::lift_with_nil(
-        &Arc::new(other.clone()),
-        crate::calcit::NullableOrigin::Inferred,
-      )),
-      (CalcitTypeAnnotation::Nullable(inner, origin), other) | (other, CalcitTypeAnnotation::Nullable(inner, origin)) => {
+      (CalcitTypeAnnotation::Nil, other) | (other, CalcitTypeAnnotation::Nil) => {
+        Some(CalcitTypeAnnotation::lift_with_nil(&Arc::new(other.clone())))
+      }
+      (CalcitTypeAnnotation::Nullable(inner), other) | (other, CalcitTypeAnnotation::Nullable(inner)) => {
         let joined = self.join_types(inner, &Arc::new(other.clone()), current_ns)?;
-        Some(Arc::new(CalcitTypeAnnotation::Nullable(joined, *origin)))
+        Some(Arc::new(CalcitTypeAnnotation::Nullable(joined)))
       }
       _ => None,
     }
@@ -927,7 +925,7 @@ pub(super) fn has_never_type_arg(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _) => has_never_type_arg(inner),
+    | CalcitTypeAnnotation::Nullable(inner) => has_never_type_arg(inner),
     CalcitTypeAnnotation::Map(k, v) => has_never_type_arg(k) || has_never_type_arg(v),
     CalcitTypeAnnotation::Tuple(items)
     | CalcitTypeAnnotation::Struct(_, items)

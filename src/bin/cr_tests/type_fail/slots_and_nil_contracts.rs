@@ -304,24 +304,11 @@ fn value_position_nil_branch_is_a_strict_error() {
       ("call-arg-nil-join", number_fn("(str (if (> x 0) x nil))", "String"), false),
       ("typed-return", number_fn("(if (> x 0) x)", "Number"), true),
       ("unit-return-missing-else", number_fn("(if (> x 0) x)", "Unit"), true),
-      (
-        "nil-option-missing-else",
-        number_fn("(nil->option (if (> x 0) x))", "Dynamic"),
-        true,
-      ),
-      (
-        "nil-option-let-missing-else",
-        number_fn("(nil->option (let ((y x)) (if (> y 0) y)))", "Dynamic"),
-        true,
-      ),
     ] {
       let (result, _, _) = compile(function);
       let err = result.expect_err(&format!("{label}: a value-position nil branch is a strict error"));
       assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
-      assert!(
-        err.msg.contains("Option :some value") && err.msg.contains("nil->option"),
-        "{label}: {err:?}"
-      );
+      assert!(err.msg.contains("Option :some value"), "{label}: {err:?}");
       let reason = if missing_else { "without an else" } else { "`nil` while another" };
       assert!(err.msg.contains(reason), "{label}: {err:?}");
       // `case` / `cond` without a default raise on no match, so they never yield nil.
@@ -364,7 +351,6 @@ fn value_position_nil_branch_is_a_strict_error() {
         "option-result",
         number_fn("(let ((y (if (> x 0) (Option :some x) (Option :none)))) y)", "Dynamic"),
       ),
-      ("nil-option-nil-join", number_fn("(nil->option (if (> x 0) x nil))", "Dynamic")),
       ("unit-return-side-effect", number_fn("(if (> x 0) (println x))", "Unit")),
       ("unit-return-diverge", number_fn("(if (> x 0) (raise |boom))", "Unit")),
     ] {
@@ -426,15 +412,11 @@ fn library_macro_wrapping_caller_form_reports_implicit_nil_at_the_caller() {
     let location = err.location.as_ref().expect("the error points at the caller");
     assert_eq!(location.ns.as_ref(), "app.main", "{err:?}");
 
-    for (label, body) in [
-      ("nil-option-fix", "(str |x (.unwrap-or (nil->option (maybe-nil flag |b)) |))"),
-      ("wholly-generated", "(str |x (quiet))"),
-    ] {
-      let (result, warnings, advisories) = compile(body);
-      assert!(result.is_ok(), "{label}: {result:?}");
-      assert!(warnings.iter().all(|w| !is_implicit(w.code())), "{label}: {warnings:?}");
-      assert!(advisories.iter().all(|a| !is_implicit(a.code())), "{label}: {advisories:?}");
-    }
+    let (label, body) = ("wholly-generated", "(str |x (quiet))");
+    let (result, warnings, advisories) = compile(body);
+    assert!(result.is_ok(), "{label}: {result:?}");
+    assert!(warnings.iter().all(|w| !is_implicit(w.code())), "{label}: {warnings:?}");
+    assert!(advisories.iter().all(|a| !is_implicit(a.code())), "{label}: {advisories:?}");
   });
 }
 
@@ -552,12 +534,12 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("list-arg-nullable", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("map-callback-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("hof-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("qfield-nilq", false, false, None),
+  ("qfield-nilq", false, true, None),
   ("qfield-take-str", true, true, None),
   ("qfield-let-take-str", true, true, None),
-  ("qfield-nil-option", false, false, None),
-  ("qfield-js-present", true, true, None),
-  ("qfield-js-nullish-option", true, true, None),
+  ("qfield-nil-option", false, true, None),
+  ("qfield-js-present", false, false, None),
+  ("qfield-js-nullish-option", false, false, None),
   ("qfield-str-concat", false, false, None),
   ("m-slice-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("m-slice-bad", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
@@ -605,117 +587,6 @@ fn nil_branch_contracts_keep_every_main_rejection() {
       }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-  });
-}
-
-#[test]
-fn nil_option_rejects_missing_else_and_allows_nil_join() {
-  run_with_large_stack(|| {
-    let _strict = StrictTypesReset::enabled();
-    for (label, snippet) in [
-      (
-        "direct-missing-else",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1\n  probe false",
-      ),
-      (
-        "do-missing-else",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ do (echo |a) (if flag 1)\n  probe false",
-      ),
-      (
-        "let-missing-else",
-        "let\n    probe $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> (Option Number))\n      nil->option $ let ((y x)) (if flag y)\n  probe false 42",
-      ),
-      (
-        "nested-missing-else-in-nil-join",
-        "let\n    probe $ fn (flag1 flag2)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if flag1 (if flag2 1) nil\n  probe true false",
-      ),
-      (
-        "true-nil-join-false-missing-else",
-        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2)\n  probe false false false",
-      ),
-      (
-        "outer-missing-else-wrapping-nil-join",
-        "let\n    probe $ fn (a b)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil)\n  probe false true",
-      ),
-      (
-        "match-nil-join-then-missing-else",
-        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2)\n  probe None false false",
-      ),
-      (
-        "nullable-arg-inside-missing-else",
-        "let\n    probe $ fn (a nullable-val)\n      hint-fn $ Fn Bool (JsNullish Number) (-> (Option Number))\n      nil->option $ if a nullable-val\n  probe false nil",
-      ),
-      (
-        "nil-inside-missing-else",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil\n  probe false",
-      ),
-    ] {
-      let entries = load_snippet_entries(snippet);
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .expect_err(&format!("{label}: missing-else `if` yields &unit and must not pass nil->option"));
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
-      assert!(err.msg.contains("&unit") && err.msg.contains("nil->option"), "{label}: {err:?}");
-    }
-
-    {
-      let _no_audit = ProofAuditReset::disabled();
-      let unresolved_entries = load_snippet_entries(
-        "let\n    probe $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> (Option Dynamic))\n      nil->option $ if outer (if inner 1 :other)\n  probe false true",
-      );
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      let err = runner::preprocess::ensure_ns_def_compiled(
-        &unresolved_entries.init_ns,
-        &unresolved_entries.init_def,
-        &warnings,
-        &CallStackList::default(),
-      )
-      .expect_err("unresolved taken branch in 2-arg `if` under nil->option must fail even with proof audit disabled");
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
-    }
-
-    let both_nil_entries = load_snippet_entries(
-      "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil nil\n  [] (probe true) (probe false)",
-    );
-    let both_nil_warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(
-      &both_nil_entries.init_ns,
-      &both_nil_entries.init_def,
-      &both_nil_warnings,
-      &CallStackList::default(),
-    )
-    .expect("explicit two-branch nil through nil->option should preprocess");
-    assert!(both_nil_warnings.borrow().is_empty(), "{:?}", both_nil_warnings.borrow());
-    let both_nil_value =
-      calcit::run_program(both_nil_entries.init_ns, both_nil_entries.init_def, &[]).expect("explicit two-branch nil should run");
-    assert_eq!(both_nil_value.to_string(), "([] (%:: 'Option :none) (%:: 'Option :none))");
-
-    for (label, snippet) in [
-      (
-        "direct-nil-join",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1 nil\n  [] (probe true) (probe false)",
-      ),
-      (
-        "nested-if-both-nil-joins",
-        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2 nil)\n  [] (probe true true false) (probe false false false)",
-      ),
-      (
-        "match-all-nil-joins",
-        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2 nil)\n  [] (probe (Some 1) true false) (probe None false false)",
-      ),
-    ] {
-      let ok_entries = load_snippet_entries(snippet);
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&ok_entries.init_ns, &ok_entries.init_def, &warnings, &CallStackList::default())
-        .unwrap_or_else(|err| panic!("{label}: explicit nil join through nil->option should preprocess: {err:?}"));
-      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
-      let value = calcit::run_program(ok_entries.init_ns, ok_entries.init_def, &[])
-        .unwrap_or_else(|err| panic!("{label}: explicit nil join program should run: {err:?}"));
-      assert!(
-        value.to_string().contains(":some 1") && value.to_string().contains(":none"),
-        "{label}: {value}"
-      );
-    }
   });
 }
 
@@ -1761,26 +1632,29 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
       run_check_only(&entries).unwrap_or_else(|err| panic!("{label} should allow bare nil: {err}"));
     }
 
-    // 3. `nil->option` in ordinary user code must fail with E_LEGACY_NIL_USAGE,
-    //    while explicit `:open :host` / `:open :decode` / `:features :js-ffi` boundaries remain allowed.
-    let ordinary_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  nil->option 1";
-    let entries = load_snippet_entries(ordinary_bridge);
-    let err = run_check_only(&entries).expect_err("ordinary nil->option must fail E_LEGACY_NIL_USAGE");
-    assert!(
-      err.contains(snapshot::LEGACY_NIL_USAGE_ERROR),
-      "expected E_LEGACY_NIL_USAGE, got: {err}"
-    );
-
-    let aliased_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  let ((f nil->option))\n    f 1";
-    let entries = load_snippet_entries(aliased_bridge);
-    let err = run_check_only(&entries).expect_err("aliased nil->option must fail E_LEGACY_NIL_USAGE");
-    assert!(
-      err.contains(snapshot::LEGACY_NIL_USAGE_ERROR),
-      "expected E_LEGACY_NIL_USAGE for aliased nil->option, got: {err}"
-    );
-
-    let host_bridge = "defn main! ()\n  hint-fn $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)";
-    let entries = load_snippet_entries(host_bridge);
-    run_check_only(&entries).expect("nil->option inside (:open :host) should remain valid");
+    // 3. `nil->option` was removed from `calcit.core` in 0.65.0 and must fail with
+    //    E_REMOVED_CORE_FUNCTION everywhere (direct call, first-class ref, and `(:open :host)`).
+    for (label, snippet) in [
+      ("ordinary", "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  nil->option 1"),
+      (
+        "aliased",
+        "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  let ((f nil->option))\n    f 1",
+      ),
+      (
+        "host-open",
+        "defn main! ()\n  hint-fn $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let _ = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
+      let warnings = warnings.borrow();
+      assert!(
+        warnings
+          .iter()
+          .any(|w| w.code() == Some("E_REMOVED_CORE_FUNCTION") && w.message().contains("nil->option")),
+        "{label}: expected E_REMOVED_CORE_FUNCTION for nil->option, got: {warnings:?}"
+      );
+    }
   });
 }

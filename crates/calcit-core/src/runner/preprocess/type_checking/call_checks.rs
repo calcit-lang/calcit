@@ -5,7 +5,6 @@ use std::sync::Arc;
 use super::super::checked_call_contract::{resolve_checked_call_contract, select_fn_case};
 use super::super::{ScopeTypes, check_enum_construction, gen_check_warning_code_at, resolve_type_value, tag_annotation};
 use super::*;
-use crate::calcit::NullableOrigin;
 use crate::calcit::{
   self, Calcit, CalcitFn, CalcitList, CalcitLocal, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, LocatedWarning, NodeLocation,
 };
@@ -501,8 +500,7 @@ fn reset_type_erases_contract(actual: &CalcitTypeAnnotation, expected: &CalcitTy
     (T::List(a), T::List(e))
     | (T::Set(a), T::Set(e))
     | (T::Ref(a, _), T::Ref(e, _))
-    | (T::Nullable(a, NullableOrigin::Inferred), T::Nullable(e, NullableOrigin::Inferred))
-    | (T::Nullable(a, NullableOrigin::JsHost), T::Nullable(e, NullableOrigin::JsHost))
+    | (T::Nullable(a), T::Nullable(e))
     | (T::Variadic(a), T::Variadic(e)) => reset_type_erases_contract(a, e),
     (T::Map(ak, av), T::Map(ek, ev)) => reset_type_erases_contract(ak, ek) || reset_type_erases_contract(av, ev),
     (T::TypeRef(_, a), T::TypeRef(_, e)) | (T::Struct(_, a), T::Struct(_, e)) | (T::Enum(_, a), T::Enum(_, e)) => {

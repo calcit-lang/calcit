@@ -599,7 +599,6 @@ pub fn static_method_descriptors(type_value: &CalcitTypeAnnotation) -> Option<Ve
     | CalcitTypeAnnotation::Custom(_)
     | CalcitTypeAnnotation::TypeRef(_, _)
     | CalcitTypeAnnotation::TypeSlot(_) => None,
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => static_method_descriptors(inner.as_ref()),
     _ => Some(vec![]),
   }
 }
@@ -624,7 +623,7 @@ pub(in super::super) fn public_predicate_dispatch(
   {
     return None;
   }
-  if let T::Nullable(inner, _) = receiver {
+  if let T::Nullable(inner) = receiver {
     return is_provably_missing_collection_method(value, inner, name, file_ns, scope)
       .then(|| PredicateDispatch::Implementations(Vec::new()));
   }

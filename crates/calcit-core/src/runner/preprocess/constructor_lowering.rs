@@ -120,9 +120,10 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
     for (idx, field) in struct_def.fields.iter().enumerate() {
       if !provided_fields.contains_key(field)
         && struct_def.field_default(idx).is_none()
-        && !struct_def.field_types.get(idx).is_some_and(|field_type| {
-          matches!(field_type.as_ref(), CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)) || field_type.is_option_type()
-        })
+        && !struct_def
+          .field_types
+          .get(idx)
+          .is_some_and(|field_type| field_type.is_option_type())
       {
         gen_check_warning_code(
           format!(

@@ -531,8 +531,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
 }
 
 #[test]
-fn nil_to_option_emits_e_legacy_nil_usage_once_for_call_and_first_class_ref() {
-  // 1. Direct call `(nil->option x)` must emit E_LEGACY_NIL_USAGE once (not twice for head symbol + call).
+fn nil_to_option_emits_e_removed_core_function_for_call_and_first_class_ref() {
+  // 1. Direct call `(nil->option x)` must fail check-only with E_REMOVED_CORE_FUNCTION.
   let dir1 = TestDir::create();
   let snapshot1 = dir1.write_snapshot(
     r#"        'wrap $ %{} 'CodeEntry (:doc |)
@@ -553,17 +553,12 @@ fn nil_to_option_emits_e_legacy_nil_usage_once_for_call_and_first_class_ref() {
     String::from_utf8_lossy(&output1.stdout),
     String::from_utf8_lossy(&output1.stderr)
   );
-  assert_eq!(
-    combined1.matches("[E_LEGACY_NIL_USAGE] [Error]").count(),
-    1,
-    "expected exactly one E_LEGACY_NIL_USAGE diagnostic for direct call `(nil->option x)`, got:\n{combined1}"
-  );
   assert!(
-    combined1.contains("Found 1 legacy nil usage(s)"),
-    "expected summary count 1 for direct call `(nil->option x)`, got:\n{combined1}"
+    combined1.contains("E_REMOVED_CORE_FUNCTION") && combined1.contains("nil->option") && combined1.contains("0.65.0"),
+    "expected E_REMOVED_CORE_FUNCTION migration diagnostic for direct call `(nil->option x)`, got:\n{combined1}"
   );
 
-  // 2. Standalone first-class reference `let ((f nil->option)) ...` must also emit E_LEGACY_NIL_USAGE once.
+  // 2. Standalone first-class reference `let ((f nil->option)) ...` must also fail with E_REMOVED_CORE_FUNCTION.
   let dir2 = TestDir::create();
   let snapshot2 = dir2.write_snapshot(
     r#"        'wrap-ref $ %{} 'CodeEntry (:doc |)
@@ -585,13 +580,8 @@ fn nil_to_option_emits_e_legacy_nil_usage_once_for_call_and_first_class_ref() {
     String::from_utf8_lossy(&output2.stdout),
     String::from_utf8_lossy(&output2.stderr)
   );
-  assert_eq!(
-    combined2.matches("[E_LEGACY_NIL_USAGE] [Error]").count(),
-    1,
-    "expected exactly one E_LEGACY_NIL_USAGE diagnostic for first-class reference `let ((f nil->option))`, got:\n{combined2}"
-  );
   assert!(
-    combined2.contains("Found 1 legacy nil usage(s)"),
-    "expected summary count 1 for first-class reference `let ((f nil->option))`, got:\n{combined2}"
+    combined2.contains("E_REMOVED_CORE_FUNCTION") && combined2.contains("nil->option") && combined2.contains("0.65.0"),
+    "expected E_REMOVED_CORE_FUNCTION migration diagnostic for first-class reference `let ((f nil->option))`, got:\n{combined2}"
   );
 }

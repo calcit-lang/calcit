@@ -249,10 +249,11 @@ pub(crate) fn substitute_type_slot_in_annotation(
       clean_target,
       replacement,
     ))),
-    CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
-      substitute_type_slot_in_annotation(inner, clean_target, replacement),
-      *origin,
-    )),
+    CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(substitute_type_slot_in_annotation(
+      inner,
+      clean_target,
+      replacement,
+    ))),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
       substitute_type_slot_in_annotation(k, clean_target, replacement),
       substitute_type_slot_in_annotation(v, clean_target, replacement),
@@ -697,20 +698,6 @@ impl CalcitNumericRefinement {
   }
 }
 
-/// Runtime tag carrying an inferred nil join through `to_calcit` / `from_calcit`.
-const INFERRED_NULLABLE_TAG: &str = "&nil-join";
-
-/// Where a nil-or-T type comes from; the two origins never prove each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum NullableOrigin {
-  /// A nil-or-T value produced only by inference: an `if` / `when` without
-  /// an else, or a join of `nil` with a value. No schema can spell it;
-  /// declared Calcit absence is the nominal `Option<T>`.
-  Inferred,
-  /// JavaScript FFI `JsNullish<T>`
-  JsHost,
-}
-
 /// Unified representation of type annotations propagated through preprocessing
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalcitTypeAnnotation {
@@ -754,10 +741,9 @@ pub enum CalcitTypeAnnotation {
   Custom(Arc<Calcit>),
   /// No checking at static analaysis time
   Dynamic,
-  /// A value that is either nil or the given type. `origin` keeps an
-  /// inferred nil join distinct from the JavaScript FFI `JsNullish<T>`
-  /// boundary (`null`/`undefined`); neither is the nominal `Option<T>` enum.
-  Nullable(Arc<CalcitTypeAnnotation>, NullableOrigin),
+  /// A JavaScript FFI `JsNullish<T>` boundary value (`null`/`undefined` or `T`),
+  /// distinct from the nominal Calcit `Option<T>` enum.
+  Nullable(Arc<CalcitTypeAnnotation>),
   /// Struct type definition, optionally with applied generic arguments.
   /// `args` is empty when used as a bare type annotation (no generics applied).
   Struct(Arc<CalcitStructDef>, Arc<Vec<Arc<CalcitTypeAnnotation>>>),
@@ -1097,10 +1083,10 @@ impl CalcitTypeAnnotation {
   }
 
   /// Join a non-`Never` type with `Nil`, avoiding double-wrapping `Nullable` or `Nil`.
-  pub(crate) fn lift_with_nil(ty: &Arc<Self>, origin: NullableOrigin) -> Arc<Self> {
+  pub(crate) fn lift_with_nil(ty: &Arc<Self>) -> Arc<Self> {
     match ty.as_ref() {
-      Self::Nullable(_, _) | Self::Nil => ty.clone(),
-      _ => Arc::new(Self::Nullable(ty.clone(), origin)),
+      Self::Nullable(_) | Self::Nil => ty.clone(),
+      _ => Arc::new(Self::Nullable(ty.clone())),
     }
   }
 
@@ -1124,14 +1110,12 @@ impl CalcitTypeAnnotation {
     }
   }
 
-  /// Returns the payload annotation of an option-shaped type, covering both the
-  /// internal `Optional` wrapper and `calcit.core/Option<T>`. Non-option types return `None`.
+  /// Returns the payload annotation of `calcit.core/Option<T>`. Non-option types return `None`.
   pub fn option_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
     if let Some(payload) = self.core_option_payload() {
       return Some(payload.clone());
     }
     match self {
-      Self::Nullable(inner, NullableOrigin::Inferred) => Some(inner.clone()),
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.option_payload()),
       Self::AssocType(base, assoc, args) => {
         let projected = Self::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
@@ -1164,7 +1148,7 @@ impl CalcitTypeAnnotation {
 
   pub(crate) fn validate_applied_type_args(&self) -> Result<(), String> {
     match self {
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
         inner.validate_applied_type_args()
       }
       Self::Map(key, value) => {
@@ -1491,7 +1475,7 @@ impl CalcitTypeAnnotation {
   pub fn contains_dynamic(&self) -> bool {
     match self {
       Self::Dynamic => true,
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
         inner.contains_dynamic()
       }
       Self::Map(k, v) => k.contains_dynamic() || v.contains_dynamic(),

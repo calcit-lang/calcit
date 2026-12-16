@@ -330,7 +330,6 @@ pub(in super::super) fn find_non_static_core_type_reason(
       TypeBoundaryHit::DynFn => "open family type `AnyFn` / bare `Fn`".to_owned(),
       TypeBoundaryHit::AnyStructCustom => "open family type `AnyStruct` / bare `Struct`".to_owned(),
       TypeBoundaryHit::JsObject => "JS host handle `JsObject`".to_owned(),
-      TypeBoundaryHit::NullableInferred => "inferred nullable type; use `Option<T>`".to_owned(),
       TypeBoundaryHit::NullableJsHost => "JS nullable host type `JsNullish`".to_owned(),
       TypeBoundaryHit::FfiResource => "native host handle `FfiResource`".to_owned(),
       TypeBoundaryHit::JsFfiFeature => "JS-FFI capability feature `:js-ffi`".to_owned(),

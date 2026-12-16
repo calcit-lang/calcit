@@ -1882,7 +1882,7 @@ fn coderabbit_pr3289_soundness_regressions() {
     allow_decode_dyn: false,
   };
   let mut scope: LocalScope = HashMap::new();
-  let js_nullish_str = Arc::new(CalcitTypeAnnotation::Nullable(str_ty(), crate::calcit::NullableOrigin::JsHost));
+  let js_nullish_str = Arc::new(CalcitTypeAnnotation::Nullable(str_ty()));
   let tvar_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
   let point_ty = Arc::new(CalcitTypeAnnotation::struct_type(make_point_struct_def()));
   scope.insert((Arc::from("s"), 1), js_nullish_str.clone());
@@ -2549,10 +2549,9 @@ fn coderabbit_pr3289_soundness_regressions() {
   assert_eq!(chain3_ret, Some(num_ty()));
 
   // 8c. `foldl-shortcut` with `init: nil`, `default: 0`, and polymorphic `Fn<T>(Nullable<T>, Number) -> AnonymousEnum` returning `:: false x`.
-  let nullable_t = Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
-    crate::calcit::NullableOrigin::Inferred,
-  ));
+  let nullable_t = Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(
+    "T",
+  )))));
   let poly_nullable_reducer_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
     open_reason: Default::default(),
     cases: Default::default(),
@@ -2611,7 +2610,7 @@ fn coderabbit_pr3289_soundness_regressions() {
     location: None,
   };
   let nil_init_fold = TypedExpr {
-    ty: Arc::new(CalcitTypeAnnotation::Nullable(num_ty(), crate::calcit::NullableOrigin::Inferred)),
+    ty: Arc::new(CalcitTypeAnnotation::Nullable(num_ty())),
     kind: TypedExprKind::CallProc {
       proc: CalcitProc::NativeListFoldlShortcut,
       args: vec![
@@ -3796,13 +3795,10 @@ fn recursive_union_subtype_of_nullable_recursive_union_terminates() {
   let env = CoreLintEnv::build(&lowered);
   let scene_node = CalcitTypeAnnotation::TypeRef(Arc::from("demo.rec_union/SceneStateNode"), Arc::new(vec![]));
   let bad_node = CalcitTypeAnnotation::TypeRef(Arc::from("demo.rec_union/BadSceneNode"), Arc::new(vec![]));
-  let nullable_state_value = CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::TypeRef(
-      Arc::from("demo.rec_union/StateValue"),
-      Arc::new(vec![]),
-    )),
-    crate::calcit::NullableOrigin::JsHost,
-  );
+  let nullable_state_value = CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("demo.rec_union/StateValue"),
+    Arc::new(vec![]),
+  )));
   assert!(
     env.is_subtype(&scene_node, &nullable_state_value, "demo.rec_union"),
     "SceneStateNode should be a subtype of JsNullish<StateValue>"

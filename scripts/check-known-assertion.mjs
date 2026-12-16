@@ -2742,8 +2742,8 @@ try {
         ["wrong-reversed-payload", [], "[]", "if flag nil |bad", nullableNumber, true],
         ["two-arg-if-unit-branch", [], "[]", "if flag 7", nullableNumber, true, /E_BRANCH_TYPE_MISMATCH/],
         ["open-live-payload", ["raw"], "[] 'Dynamic", "if flag raw nil", nullableNumber, false],
-        ["alias-shadow", ["raw"], "[] 'Dynamic", "let ((selected (nil->option (if flag 7 nil)))) (let ((selected raw)) selected)", nullableNumber, false],
-        ["match-shadow", ["raw"], "[] $ :: 'Option 'Dynamic", "let ((selected (nil->option (if flag 7 nil)))) (match raw ((:some selected) selected) ((:none) nil))", nullableNumber, false],
+        ["alias-shadow", ["raw"], "[] 'Dynamic", "let ((selected (if flag (Some 7) None))) (let ((selected raw)) selected)", nullableNumber, false],
+        ["match-shadow", ["raw"], "[] $ :: 'Option 'Dynamic", "let ((selected (if flag (Some 7) None))) (match raw ((:some selected) selected) ((:none) nil))", nullableNumber, false],
         ["nullish-elimination", ["raw"], `[] $ ${nullableNumber}`, "if flag raw 7", "'Number", true],
         ["stored-optional", [], "[]", "&parse-float |1", nullableNumber, true],
         ["wrong-callback-input", [], "[]", "if flag (fn (value) (hint-fn $ {} (:args ([] 'String)) (:return 'Unit)) &unit) nil", nullableCallback, true],
@@ -4149,9 +4149,9 @@ try {
       run("test", "--tag", "nullable-branch-binding", "--require-match");
       run("test", "--tag", "open-match-payload", "--require-match");
       // A `(:none) nil` branch is an E_OPTION_ERASED_TO_NIL error since 0.36.0
-      // (#2124), so the defs that join through one fail the check; the `if`
-      // and Result joins still reach their Option fields through `nil->option`.
-      const erasingBindings = ["lookup-inline", "lookup-local", "decode-lookup", "decode-option", "retain-open"];
+      // (#2124), so the defs that join through a local binding fail the check;
+      // closed `if` and `Result` branches construct `Some`/`None` directly.
+      const erasingBindings = ["lookup-local", "decode-lookup", "decode-option", "retain-open"];
       {
         const result = spawnSync(binary, [snapshot, "--check-only", "--all-defs", "--format", "json"], options);
         if (result.error) throw result.error;

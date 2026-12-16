@@ -46,9 +46,9 @@ use branches::{
 pub(crate) use calls::infer_return_type_from_compiled_callable;
 use calls::{
   core_option_type, core_type_ref, infer_core_nominal_absence_return_type, infer_definition_value_type, infer_js_ffi_call_return_type,
-  js_host_value_type, js_nullish_host_value_type, lookup_definition_value_schema, wrap_optional_type,
+  js_host_value_type, js_nullish_host_value_type, lookup_definition_value_schema,
 };
-pub(super) use calls::{expand_literal_call_arguments, extract_literal_list_items, nil_bridge_result_type};
+pub(super) use calls::{expand_literal_call_arguments, extract_literal_list_items};
 pub use calls::{
   fixed_call_arguments_are_proven, infer_compiled_definition_implementation_type, infer_static_definition_type,
   infer_static_type_from_expr, resolve_core_nominal_instance_type, special_js_intrinsic_signature,

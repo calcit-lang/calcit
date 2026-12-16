@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::calcit::{
-  Calcit, CalcitTypeAnnotation, NullableOrigin, SchemaKind, resolve_type_slot, type_annotation::ASYNC_INVOCATION_FEATURE,
+  Calcit, CalcitTypeAnnotation, SchemaKind, resolve_type_slot, type_annotation::ASYNC_INVOCATION_FEATURE,
   with_type_annotation_warning_context,
 };
 
@@ -180,14 +180,10 @@ fn canonical_type_key_inner(
       let v_key = canonical_type_key_inner(v.as_ref(), visiting, visited_aliases, depth + 1)?;
       Ok(format!("map<{k_key},{v_key}>"))
     }
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => {
+    CalcitTypeAnnotation::Nullable(inner) => {
       let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1)?;
       Ok(format!("js-nullish<{inner_key}>"))
     }
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => Err(CanonicalTypeIdError::open_type(format!(
-      "inferred nullable type `{}` is open and cannot be boxed into or downcast from `Any`; handle nil or use `Option`",
-      inner.to_brief_string()
-    ))),
 
     CalcitTypeAnnotation::Fn(sig) => {
       if sig.fn_kind != SchemaKind::Fn {
@@ -562,7 +558,6 @@ mod tests {
       CalcitTypeAnnotation::JsObject,
       CalcitTypeAnnotation::FfiResource,
       CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference("Show"))),
-      CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number), NullableOrigin::Inferred),
       crate::calcit::type_annotation::CalcitTypeAnnotation::open_family_type("AnyStruct")
         .unwrap()
         .as_ref()

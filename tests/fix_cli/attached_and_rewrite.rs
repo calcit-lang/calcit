@@ -663,7 +663,7 @@ fn deprecation_report_shares_definition_metadata_and_excludes_local_and_quoted_c
     ("app.main/unrelated", "quote $ defn unrelated ()\n  noisy"),
     (
       "app.main/preferred",
-      "quote $ defn preferred ()\n  nil->option nil\n  non-nil? 1\n  .join-string ([] |a |b) |-\n  .intersperse ([] 1 2) 0\n  .distinct-values $ {} (:a 1)\n  monotonic-time-ms",
+      "quote $ defn preferred ()\n  non-nil? 1\n  .join-string ([] |a |b) |-\n  .intersperse ([] 1 2) 0\n  .distinct-values $ {} (:a 1)\n  monotonic-time-ms",
     ),
   ] {
     assert_success(

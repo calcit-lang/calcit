@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::calcit::NullableOrigin;
 use crate::{
   builtins,
   calcit::{
@@ -267,14 +266,13 @@ pub(super) fn merge_if_branch_types(
     return Some(joined);
   }
 
-  // A live value joined with nil keeps its evidence and the possibility of
-  // absence. Existing nullable types were handled by compatibility above;
-  // this is not a nominal Option constructor or evidence for an open value.
+  // A live value joined with `nil` at a host/FFI boundary keeps its payload
+  // evidence as `Nullable(T)` (`JsNullish<T>`), so mismatched payloads are still caught.
   if matches!(true_type.as_ref(), CalcitTypeAnnotation::Nil) {
-    return Some(Arc::new(CalcitTypeAnnotation::Nullable(false_type, NullableOrigin::Inferred)));
+    return Some(Arc::new(CalcitTypeAnnotation::Nullable(false_type)));
   }
   if matches!(false_type.as_ref(), CalcitTypeAnnotation::Nil) {
-    return Some(Arc::new(CalcitTypeAnnotation::Nullable(true_type, NullableOrigin::Inferred)));
+    return Some(Arc::new(CalcitTypeAnnotation::Nullable(true_type)));
   }
 
   None
@@ -287,10 +285,10 @@ pub(crate) fn constructor_payload_is_proven(actual: &CalcitTypeAnnotation, expec
   }
   // Legacy nullable fields store either nil or the inner value directly.
   // Check their payload rather than treating this runtime shape as narrowing.
-  if let CalcitTypeAnnotation::Nullable(expected_inner, _) = expected {
+  if let CalcitTypeAnnotation::Nullable(expected_inner) = expected {
     return match actual {
       CalcitTypeAnnotation::Nil => true,
-      CalcitTypeAnnotation::Nullable(actual_inner, _) => constructor_payload_is_proven(actual_inner, expected_inner),
+      CalcitTypeAnnotation::Nullable(actual_inner) => constructor_payload_is_proven(actual_inner, expected_inner),
       _ => constructor_payload_is_proven(actual, expected_inner),
     };
   }
@@ -572,7 +570,7 @@ pub(super) fn unsafe_coerce_targets_host_handle(form: Option<&Calcit>) -> bool {
   match target.as_ref() {
     // A callable's parameter and result types cannot be checked at runtime either.
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => true,
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => host_object(inner),
+    CalcitTypeAnnotation::Nullable(inner) => host_object(inner),
     other => host_object(other),
   }
 }

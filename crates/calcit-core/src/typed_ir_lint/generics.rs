@@ -211,7 +211,7 @@ pub(super) fn join_nullable_aware(
       CalcitTypeAnnotation::Nil => {
         has_nil = true;
       }
-      CalcitTypeAnnotation::Nullable(inner, _) => {
+      CalcitTypeAnnotation::Nullable(inner) => {
         has_nil = true;
         non_nil.push(inner.clone());
       }
@@ -229,13 +229,10 @@ pub(super) fn join_nullable_aware(
   if has_nil
     && !matches!(
       ctx.env.unfold_type_alias(&base, ctx.ns).as_ref(),
-      CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Nil
+      CalcitTypeAnnotation::Nullable(_) | CalcitTypeAnnotation::Nil
     )
   {
-    Some(Arc::new(CalcitTypeAnnotation::Nullable(
-      base,
-      crate::calcit::NullableOrigin::Inferred,
-    )))
+    Some(Arc::new(CalcitTypeAnnotation::Nullable(base)))
   } else {
     Some(base)
   }
@@ -511,10 +508,8 @@ pub(super) fn bind_generic_vars(
       _ => true,
     },
     CalcitTypeAnnotation::Variadic(t_inner) => bind_generic_vars(env, t_inner, actual, generics, bindings, current_ns),
-    CalcitTypeAnnotation::Nullable(t_inner, o1) => match unfolded_actual.as_ref() {
-      CalcitTypeAnnotation::Nullable(a_inner, o2) if o1 == o2 => {
-        bind_generic_vars(env, t_inner, a_inner, generics, bindings, current_ns)
-      }
+    CalcitTypeAnnotation::Nullable(t_inner) => match unfolded_actual.as_ref() {
+      CalcitTypeAnnotation::Nullable(a_inner) => bind_generic_vars(env, t_inner, a_inner, generics, bindings, current_ns),
       _ => true,
     },
     CalcitTypeAnnotation::Map(tk, tv) => match unfolded_actual.as_ref() {

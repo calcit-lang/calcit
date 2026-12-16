@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::calcit::NullableOrigin;
 use crate::{
   builtins,
   calcit::{
@@ -566,7 +565,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             && trait_is_external_object(trait_def)
           {
             return Some(if matches!(head, Calcit::Method(_, calcit::MethodKind::ExternalGet(_))) {
-              Arc::new(CalcitTypeAnnotation::Nullable(field_type.clone(), NullableOrigin::JsHost))
+              Arc::new(CalcitTypeAnnotation::Nullable(field_type.clone()))
             } else {
               field_type.clone()
             });
@@ -585,7 +584,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           if let Some(receiver) = xs.get(1)
             && let Some(field_type) = infer_struct_field_type(receiver, field_name.as_ref(), scope_types)
           {
-            return Some(wrap_optional_type(field_type));
+            return Some(CalcitTypeAnnotation::lift_with_nil(&field_type));
           }
           Some(js_nullish_host_value_type())
         }

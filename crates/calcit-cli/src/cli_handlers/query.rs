@@ -2503,10 +2503,7 @@ mod type_query_tests {
     assert!(
       type_at_expected_mismatch_diagnostic(
         &CalcitTypeAnnotation::Number,
-        &CalcitTypeAnnotation::Nullable(
-          Arc::new(CalcitTypeAnnotation::Number),
-          calcit_core::calcit::NullableOrigin::Inferred
-        ),
+        &CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)),
         "return schema",
         "code@3",
       )

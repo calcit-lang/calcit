@@ -190,7 +190,7 @@ fn emit_static_try_decode_map_as(
         let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
         let opt_inner = extract_applied_type_args(out_elem.as_ref()).into_iter().next();
         let inner_accepts_nil = opt_inner.as_ref().is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nil));
-        let in_elem_is_nullable = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nullable(_, _));
+        let in_elem_is_nullable = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nullable(_));
         let in_elem_is_nil = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nil);
         let in_elem_vt = wasm_val_type(in_elem.as_ref());
         let in_elem_heap = classify_ownership(in_elem.as_ref()).is_heap_managed() && in_elem_vt == ValType::I32;
@@ -272,7 +272,7 @@ fn emit_static_try_decode_map_as(
         cg.emit(Instruction::LocalGet(dst_tmp));
         cg.emit(Instruction::LocalSet(val_tmp));
       } else if let Some(out_opt_ty) = wraps_direct_option {
-        if matches!(in_eff, CalcitTypeAnnotation::Nullable(_, _)) {
+        if matches!(in_eff, CalcitTypeAnnotation::Nullable(_)) {
           cg.emit_expr(input_arg)?;
           cg.emit(Instruction::LocalSet(val_tmp));
         } else {
@@ -802,7 +802,7 @@ pub(super) fn is_numeric_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
   }
   match ty {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => true,
-    CalcitTypeAnnotation::Nullable(inner, _) => is_numeric_str_format_target(inner.as_ref()),
+    CalcitTypeAnnotation::Nullable(inner) => is_numeric_str_format_target(inner.as_ref()),
     _ => false,
   }
 }
@@ -825,7 +825,7 @@ pub(super) fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Struct(_, _)
       | CalcitTypeAnnotation::Enum(_, _)
       | CalcitTypeAnnotation::TypeRef(_, _)
-      | CalcitTypeAnnotation::Nullable(_, _)
+      | CalcitTypeAnnotation::Nullable(_)
       | CalcitTypeAnnotation::Any
   )
 }

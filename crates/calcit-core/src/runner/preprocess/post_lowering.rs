@@ -1105,12 +1105,9 @@ mod tests {
     let evidence = RewriteEvidence {
       origin: RewriteOrigin::TypedAccess,
       before_form: Calcit::from(vec![Calcit::new_str("get"), Calcit::new_str("m")]),
-      before_type: Arc::new(CalcitTypeAnnotation::Nullable(number(), crate::calcit::NullableOrigin::Inferred)),
+      before_type: Arc::new(CalcitTypeAnnotation::Nullable(number())),
       after_form: node.clone(),
-      after_evidence: NodeTypeEvidence::Typed(Arc::new(CalcitTypeAnnotation::Nullable(
-        calcit::DYNAMIC_TYPE.clone(),
-        crate::calcit::NullableOrigin::Inferred,
-      ))),
+      after_evidence: NodeTypeEvidence::Typed(Arc::new(CalcitTypeAnnotation::Nullable(calcit::DYNAMIC_TYPE.clone()))),
       location: None,
     };
     let error = validate(&node, &[], std::slice::from_ref(&evidence)).expect_err("precision loss must be reported");
