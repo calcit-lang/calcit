@@ -1,6 +1,130 @@
 
 {}
   :migrations $ []
+    {} (:family |methods) (:issue |#3438)
+      :reason "|String_.get_migrated_to_Lookup_trait_impl_with_concrete_String_Number_signature"
+      :version |0.64.0
+      :before $ {} (:failure "|Unicode_标量位置，缺失返回_none") (:name |.get) (:provenance 'calcit.core/get) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:failure "|Unicode_标量位置，缺失返回_none") (:name |.get) (:provenance 'calcit.internal/&seq-str-nth) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String 'Number
+          :return $ :: 'Option 'String
+    {} (:family |methods) (:issue |#3421)
+      :reason "|String_.first_migrated_to_Seq_trait_impl_with_concrete_String_signature"
+      :version |0.64.0
+      :before $ {} (:name |.first) (:provenance 'calcit.core/first) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:name |.first) (:provenance 'calcit.core/&str:first) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String
+          :return $ :: 'Option 'String
+    {} (:family |methods) (:issue |#3421)
+      :reason "|String_.last_migrated_to_Seq_trait_impl_with_concrete_String_signature"
+      :version |0.64.0
+      :before $ {} (:name |.last) (:provenance 'calcit.core/last) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:name |.last) (:provenance 'calcit.internal/&seq-str-last) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String
+          :return $ :: 'Option 'String
+    {} (:family |methods) (:issue |#3421)
+      :reason "|String_.nth_migrated_to_Seq_trait_impl_with_concrete_String_Number_signature"
+      :version |0.64.0
+      :before $ {} (:name |.nth) (:provenance 'calcit.core/nth) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic 'Number
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:name |.nth) (:provenance 'calcit.internal/&seq-str-nth) (:receiver "|'String")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'String 'Number
+          :return $ :: 'Option 'String
+    {} (:family |methods) (:issue |#3438)
+      :reason "|List_.get_migrated_to_Lookup_trait_impl_with_generic_List_T_Number_signature"
+      :version |0.64.0
+      :before $ {} (:failure "|位置读取返回_Option_Number，缺失返回_none") (:name |.get) (:provenance 'calcit.core/get) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:failure "|位置读取返回_Option_Number，缺失返回_none") (:name |.get) (:provenance 'calcit.internal/&seq-list-nth) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] (:: 'List 'T) 'Number
+          :generics $ [] 'T
+          :return $ :: 'Option 'T
+    {} (:family |methods) (:issue |#3421)
+      :reason "|List_.first_migrated_to_Seq_trait_impl_with_generic_List_T_signature"
+      :version |0.64.0
+      :before $ {} (:name |.first) (:provenance 'calcit.core/first) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:name |.first) (:provenance 'calcit.core/&list:first) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] (:: 'List 'T)
+          :generics $ [] 'T
+          :return $ :: 'Option 'T
+    {} (:family |methods) (:issue |#3421)
+      :reason "|List_.last_migrated_to_Seq_trait_impl_with_generic_List_T_signature"
+      :version |0.64.0
+      :before $ {} (:name |.last) (:provenance 'calcit.core/last) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:name |.last) (:provenance 'calcit.core/&list:last) (:receiver "|:: 'List 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] (:: 'List 'T)
+          :generics $ [] 'T
+          :return $ :: 'Option 'T
+    {} (:family |methods) (:issue |#3438)
+      :reason "|Map_.get_migrated_to_Lookup_trait_impl_with_generic_Map_K_V_signature"
+      :version |0.64.0
+      :before $ {} (:failure "|key_读取返回_Option_Number，缺失返回_none") (:name |.get) (:provenance 'calcit.core/get) (:receiver "|:: 'Map 'Tag 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] 'Dynamic 'Dynamic
+          :return $ :: 'Option 'Dynamic
+      :after $ {} (:failure "|key_读取返回_Option_Number，缺失返回_none") (:name |.get) (:provenance 'calcit.core/&map:get) (:receiver "|:: 'Map 'Tag 'Number")
+        :features $ []
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn)
+          :args $ [] (:: 'Map 'K 'V) 'K
+          :generics $ [] 'K 'V
+          :return $ :: 'Option 'V
     {} (:family |definitions)
       :reason "|removed_legacy_ref_watcher_add-watch!_in_0.63.0"
       :version |0.63.0

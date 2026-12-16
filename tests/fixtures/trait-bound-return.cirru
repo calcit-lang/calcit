@@ -90,8 +90,7 @@
                 let
                     change $ fn (data)
                       hint-fn $ Fn Dynamic $ -> Dynamic
-                      update data :n $ fn (value)
-                        hint-fn $ Fn Dynamic $ -> Number
+                      assoc data :n $ do
                         assert= ([] |start) @OverrideTrace
                         reset! OverrideTrace $ append @OverrideTrace |callback
                         , 1

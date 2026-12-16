@@ -191,6 +191,14 @@ pub(super) fn verify_direct_call(
         return Some(Arc::new(CalcitTypeAnnotation::Unit));
       }
       "&call-spread" | "apply" => {
+        if let Some(TypedExprKind::ListLiteral { elements, .. }) = raw_args.and_then(|rs| rs.last()).map(|expr| &expr.kind)
+          && !arg_tys.is_empty()
+        {
+          let mut exact_arg_tys = arg_tys.to_vec();
+          let slots = Arc::new(elements.iter().map(|elem| elem.ty.clone()).collect::<Vec<_>>());
+          *exact_arg_tys.last_mut().expect("non-empty arg_tys") = Arc::new(CalcitTypeAnnotation::Tuple(slots));
+          return verify_call_spread_direct_call(ctx, &exact_arg_tys, expected_ret_hint, label, errors);
+        }
         return verify_call_spread_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
       }
       "&assert-numeric" => {

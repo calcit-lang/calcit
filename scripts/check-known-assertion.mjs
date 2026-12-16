@@ -3101,25 +3101,18 @@ try {
       run("test", "--tag", "checked-exit-proof", "--require-match");
       const exitResponse = JSON.parse(run("query", "def", "calcit.core/hint-fn", "--format", "json"));
       const exitTests = exitResponse.data.tests.filter(test => test.tags.includes("checked-exit-proof"));
-      const getResponse = JSON.parse(run("query", "def", "calcit.core/get", "--format", "json"));
-      const getTests = getResponse.data.tests.filter(test => test.tags.includes("checked-exit-proof"));
       assert.equal(exitTests.length, 1);
-      assert.equal(getTests.length, 1);
       run("test", "calcit.core/&list:apply", "--require-match");
       const applyResponse = JSON.parse(run("query", "def", "calcit.core/&list:apply", "--format", "json"));
       const applyTests = applyResponse.data.tests.filter(test => test.name === "preserves-homogeneous-function-result-types");
       assert.equal(applyTests.length, 1);
-      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...getTests, ...applyTests].map(test => test.code));
+      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
         "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run();
       const tailOutput = join(project, "tail-exits-js");
-      const openTailJs = spawnSync(binary, [snapshot, "--emit-path", tailOutput, "js"], options);
-      assert.equal(openTailJs.status, 1, "Typed Core IR JS rejects open Dynamic FsPath get test");
-      assert.match(openTailJs.stdout + openTailJs.stderr, /Dynamic/);
-      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
       run("--emit-path", tailOutput, "js");
       const tailGenerated = await import(pathToFileURL(join(tailOutput, "calcit.assert-evidence.mjs")).href);
       assert.equal(tailGenerated.run_tests(), 1);
