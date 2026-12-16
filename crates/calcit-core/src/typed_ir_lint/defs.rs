@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitProc, CalcitTrait, CalcitTypeAnnotation};
+use crate::calcit::{CalcitGenericBound, CalcitProc, CalcitTrait, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, TypedFn};
 
 use super::env::CoreLintEnv;
@@ -38,6 +38,57 @@ impl<'a, 'b> FnVerifyCtx<'a, 'b> {
       allow_decode_dyn: false,
     }
   }
+  pub(super) fn err(&self, errors: &mut Vec<CoreLintError>, kind: CoreLintErrorKind, message: impl Into<String>) {
+    push_err(errors, self.owner, kind, message);
+  }
+
+  pub(super) fn type_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::TypeMismatch, message);
+  }
+
+  pub(super) fn arity_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::ArityMismatch, message);
+  }
+
+  pub(super) fn dyn_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::DynamicLeakage, message);
+  }
+
+  pub(super) fn check_arity(
+    &self,
+    errors: &mut Vec<CoreLintError>,
+    label: &str,
+    actual: usize,
+    min: usize,
+    max: Option<usize>,
+  ) -> bool {
+    if actual < min || max.is_some_and(|m| actual > m) {
+      let max_s = max.map_or_else(|| "*".to_owned(), |m| m.to_string());
+      self.arity_err(errors, format!("{label} expects {min}..{max_s} argument(s), got {actual}"));
+      return false;
+    }
+    true
+  }
+
+  pub(super) fn check_subtype(
+    &self,
+    errors: &mut Vec<CoreLintError>,
+    actual: &CalcitTypeAnnotation,
+    expected: &CalcitTypeAnnotation,
+    msg: impl FnOnce() -> String,
+  ) -> bool {
+    if !self.env.is_subtype(actual, expected, self.ns) {
+      self.type_err(errors, msg());
+      return false;
+    }
+    true
+  }
+}
+
+pub(super) fn insert_where_bounds(bounds: &mut HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>, where_bounds: &[CalcitGenericBound]) {
+  for bound in where_bounds {
+    bounds.insert(Arc::from(canonical_type_var_name(&bound.name)), bound.traits.to_vec());
+  }
 }
 
 pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>;
@@ -68,17 +119,12 @@ pub(super) fn verify_def(
         // still synthesizes `Dynamic` and is rejected at the use site.
         let open_js_field = js_target_mode && matches!(field_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
         if contains_dynamic_type(field_ty) && !open_js_field {
-          push_err(
-            errors,
-            owner,
-            CoreLintErrorKind::DynamicLeakage,
-            format!(
-              "struct `{}` field `{}` has unsealed dynamic type `{}`",
-              struct_def.name,
-              field_tag,
-              field_ty.to_brief_string()
-            ),
+          let msg = format!(
+            "struct `{}` field `{field_tag}` has unsealed dynamic type `{}`",
+            struct_def.name,
+            field_ty.to_brief_string()
           );
+          push_err(errors, owner, CoreLintErrorKind::DynamicLeakage, msg);
         }
       }
     }
@@ -87,17 +133,13 @@ pub(super) fn verify_def(
       for variant in enum_def.variants() {
         for (idx, payload_ty) in variant.payload_types().iter().enumerate() {
           if contains_dynamic_type(payload_ty) {
-            push_err(
-              errors,
-              owner,
-              CoreLintErrorKind::DynamicLeakage,
-              format!(
-                "enum `{}` variant `{}` payload #{idx} has unsealed dynamic type `{}`",
-                enum_def.name(),
-                variant.tag,
-                payload_ty.to_brief_string()
-              ),
+            let msg = format!(
+              "enum `{}` variant `{}` payload #{idx} has unsealed dynamic type `{}`",
+              enum_def.name(),
+              variant.tag,
+              payload_ty.to_brief_string()
             );
+            push_err(errors, owner, CoreLintErrorKind::DynamicLeakage, msg);
           }
         }
       }
@@ -113,17 +155,12 @@ pub(super) fn verify_def(
             .resolve_to_fn()
             .is_some_and(|sig| !contains_dynamic_type(&sig.return_type));
         if contains_dynamic_type(method_ty) && !open_host_params_ok {
-          push_err(
-            errors,
-            owner,
-            CoreLintErrorKind::DynamicLeakage,
-            format!(
-              "trait `{}` method `{}` has unsealed dynamic signature `{}`",
-              trait_def.name,
-              method_tag,
-              method_ty.to_brief_string()
-            ),
+          let msg = format!(
+            "trait `{}` method `{method_tag}` has unsealed dynamic signature `{}`",
+            trait_def.name,
+            method_ty.to_brief_string()
           );
+          push_err(errors, owner, CoreLintErrorKind::DynamicLeakage, msg);
         }
       }
     }
@@ -395,9 +432,7 @@ pub(super) fn verify_def(
           format!("function schema `{}` contains unsealed `Dynamic`", def.schema.to_brief_string()),
         );
       } else if let Some(schema_fn) = env.resolve_to_fn(&def.schema, ns) {
-        for bound in schema_fn.where_bounds.iter() {
-          type_var_bounds.insert(Arc::from(canonical_type_var_name(&bound.name)), bound.traits.to_vec());
-        }
+        insert_where_bounds(&mut type_var_bounds, &schema_fn.where_bounds);
         if schema_fn.cases.is_empty() {
           if func.params.len() != schema_fn.arg_types.len() || func.rest_param.is_some() != schema_fn.rest_type.is_some() {
             push_err(
@@ -516,9 +551,7 @@ pub(super) fn verify_def(
             }
             if !matches!(func.export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. }) {
               let mut case_bounds = type_var_bounds.clone();
-              for bound in case_sig.where_bounds.iter() {
-                case_bounds.insert(Arc::from(canonical_type_var_name(&bound.name)), bound.traits.to_vec());
-              }
+              insert_where_bounds(&mut case_bounds, &case_sig.where_bounds);
               let mut case_scope = LocalScope::new();
               for (param, case_arg) in func.params.iter().zip(case_sig.arg_types.iter()) {
                 set_narrowed_local(&mut case_scope, &param.sym, param.idx, case_arg.clone());

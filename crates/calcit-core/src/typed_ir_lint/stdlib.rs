@@ -8,12 +8,12 @@ use cirru_edn::EdnTag;
 use cirru_parser::Cirru;
 
 use crate::calcit::{
-  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTraitMemberKind,
-  CalcitTypeAnnotation, SchemaKind, type_annotation::resolve_type_def_from_code,
+  CORE_NS, Calcit, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTraitMemberKind, CalcitTypeAnnotation,
+  type_annotation::resolve_type_def_from_code,
 };
 use crate::data::cirru::code_to_calcit;
 
-use super::subtype::canonical_type_var_name;
+use super::subtype::{canonical_type_var_name, simple_fn_sig};
 
 pub(super) type MethodTargetMap = HashMap<(String, String), (Arc<str>, Arc<str>)>;
 
@@ -102,63 +102,38 @@ impl CoreStdlibIndex {
     }
 
     let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-    let mut io_features = HashSet::new();
-    io_features.insert(EdnTag::new("io"));
-    let print_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![Arc::from("T")]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Unit),
-      fn_kind: SchemaKind::Fn,
-      rest_type: Some(t_var.clone()),
-      features: Arc::new(io_features),
-    })));
+    let io_features = HashSet::from([EdnTag::new("io")]);
+    let print_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+      vec![Arc::from("T")],
+      vec![],
+      Some(t_var.clone()),
+      Arc::new(CalcitTypeAnnotation::Unit),
+      io_features,
+    ))));
     for io_name in ["println", "eprintln", "echo"] {
       index.schemas.insert((Arc::from(CORE_NS), Arc::from(io_name)), print_schema.clone());
     }
-    let thunk_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: t_var.clone(),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
-    let handler_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![Arc::new(CalcitTypeAnnotation::String)],
-      return_type: t_var.clone(),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
-    let try_catch_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![Arc::from("T")]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![thunk_ty, handler_ty],
-      return_type: t_var,
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let thunk_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+      vec![],
+      vec![],
+      None,
+      t_var.clone(),
+      HashSet::new(),
+    ))));
+    let handler_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+      vec![],
+      vec![Arc::new(CalcitTypeAnnotation::String)],
+      None,
+      t_var.clone(),
+      HashSet::new(),
+    ))));
+    let try_catch_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(simple_fn_sig(
+      vec![Arc::from("T")],
+      vec![thunk_ty, handler_ty],
+      None,
+      t_var,
+      HashSet::new(),
+    ))));
     index
       .schemas
       .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);

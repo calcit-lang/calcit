@@ -9,14 +9,14 @@ use crate::calcit::{
 };
 
 use super::calls::{CallLintArgs, verify_direct_call};
-use super::defs::{FnVerifyCtx, push_err};
+use super::defs::FnVerifyCtx;
 use super::generics::{
   bind_generic_vars, check_where_bounds, insert_type_var_binding, instantiate_poly_fn_against, substitute_fn_sig_types,
 };
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::{
-  builtin_primitive_traits, builtin_trait_names_for_enum, builtin_trait_names_for_struct, canonical_type_var_name,
-  contains_dynamic_type, primitive_methods_symbol, same_enum_identity, same_struct_identity, specialize_trait_method_sig,
+  builtin_primitive_traits, canonical_type_var_name, contains_dynamic_type, primitive_methods_symbol, same_enum_identity,
+  same_struct_identity, specialize_trait_method_sig,
 };
 use super::{CoreLintError, CoreLintErrorKind};
 
@@ -171,8 +171,8 @@ pub(super) fn verify_method_call(
   // 5. Built-in core trait methods (`ToString .to-string`, `Len .len`, `Countable .count`, `Emptyable .empty`).
   for trait_name in builtin_primitive_traits(&unfolded_recv)
     .iter()
-    .chain(builtin_trait_names_for_struct().iter())
-    .chain(builtin_trait_names_for_enum().iter())
+    .chain(CalcitTypeAnnotation::BUILTIN_STRUCT_TRAIT_NAMES.iter())
+    .chain(CalcitTypeAnnotation::BUILTIN_ENUM_TRAIT_NAMES.iter())
   {
     if let Some(core_trait) = CORE_STDLIB_INDEX.traits.get(&format!("{CORE_NS}/{trait_name}"))
       && ctx
@@ -187,9 +187,8 @@ pub(super) fn verify_method_call(
     }
   }
 
-  push_err(
+  ctx.err(
     errors,
-    ctx.owner,
     CoreLintErrorKind::InvalidTraitOp,
     format!(
       "unresolved method `.{clean_method}` on receiver of type `{}`",
@@ -280,10 +279,8 @@ pub(super) fn join_homogeneous_elements(
     match ctx.env.join_types(&acc, ty, ctx.ns) {
       Some(joined) => acc = joined,
       None => {
-        push_err(
+        ctx.type_err(
           errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
           format!(
             "{label} element #{idx} has incompatible type `{}` vs previous `{}`",
             ty.to_brief_string(),
@@ -344,10 +341,8 @@ pub(super) fn check_fn_signature_call(
         return Some(matched_ret);
       }
     }
-    push_err(
+    ctx.type_err(
       errors,
-      ctx.owner,
-      CoreLintErrorKind::TypeMismatch,
       format!(
         "{label} arguments ({}) did not match any typed overload case",
         arg_tys.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join(", ")
@@ -380,18 +375,7 @@ pub(super) fn check_single_fn_case(
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let arity = override_arity.unwrap_or_else(|| fn_sig.call_arity());
-  if arg_tys.len() < arity.min || arity.max.is_some_and(|max| arg_tys.len() > max) {
-    push_err(
-      errors,
-      ctx.owner,
-      CoreLintErrorKind::ArityMismatch,
-      format!(
-        "{label} expects {}..{} argument(s), got {}",
-        arity.min,
-        arity.max.map_or_else(|| "*".to_owned(), |m| m.to_string()),
-        arg_tys.len()
-      ),
-    );
+  if !ctx.check_arity(errors, label, arg_tys.len(), arity.min, arity.max) {
     return None;
   }
 
@@ -497,10 +481,8 @@ pub(super) fn check_single_fn_case(
         }
       }
       if !resolved_via_ret_hint {
-        push_err(
+        ctx.type_err(
           errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
           format!(
             "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
             actual_arg.to_brief_string(),
@@ -573,10 +555,8 @@ pub(super) fn check_single_fn_case(
       let inst_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(inst_sig)));
       let mut check_bindings = bindings.clone();
       if !bind_generic_vars(ctx.env, expected_tmpl, &inst_ty, generics, &mut check_bindings, ctx.ns) {
-        push_err(
+        ctx.type_err(
           errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
           format!(
             "{label} argument #{idx} (`{}`) conflicts with generic parameter binding in `{}`",
             actual_arg.to_brief_string(),
@@ -607,18 +587,13 @@ pub(super) fn check_single_fn_case(
     {
       continue;
     }
-    if !ctx.env.is_subtype(actual_arg, &expected_ty, ctx.ns) {
-      push_err(
-        errors,
-        ctx.owner,
-        CoreLintErrorKind::TypeMismatch,
-        format!(
-          "{label} argument #{idx} synthesizes `{}`, expected `{}`",
-          actual_arg.to_brief_string(),
-          expected_ty.to_brief_string()
-        ),
-      );
-    }
+    ctx.check_subtype(errors, actual_arg, &expected_ty, || {
+      format!(
+        "{label} argument #{idx} synthesizes `{}`, expected `{}`",
+        actual_arg.to_brief_string(),
+        expected_ty.to_brief_string()
+      )
+    });
   }
 
   check_where_bounds(ctx, &fn_sig.where_bounds, &bindings, label, errors);

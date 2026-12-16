@@ -498,55 +498,46 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
           set_narrowed_local(&mut then_scope, sym, *idx, m);
         }
       }
-      "list?" => {
-        let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| {
-          matches!(t, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_))
-        })
-        .or_else(|| match unfolded_bound.as_ref() {
-          CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(
-            Arc::from(format!("#list_elem_{sym}_{idx}")),
-          ))))),
-          CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-            Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic))))
-          }
-          _ => None,
-        });
-        if let Some(m) = narrowed {
-          set_narrowed_local(&mut then_scope, sym, *idx, m);
-        }
-      }
-      "map?" => {
+      "list?" | "map?" | "set?" => {
         let narrowed =
-          find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Map(_, _))).or_else(
-            || match unfolded_bound.as_ref() {
-              CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Map(
-                Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_key_{sym}_{idx}")))),
-                Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_val_{sym}_{idx}")))),
-              ))),
+          match pred_name {
+            "list?" => find_union_member_by_kind(env, bound_ty, ns, |t| {
+              matches!(t, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_))
+            })
+            .or_else(|| match unfolded_bound.as_ref() {
+              CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(
+                Arc::from(format!("#list_elem_{sym}_{idx}")),
+              ))))),
               CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-                let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
-                Some(Arc::new(CalcitTypeAnnotation::Map(dyn_ty.clone(), dyn_ty)))
+                Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic))))
               }
               _ => None,
-            },
-          );
-        if let Some(m) = narrowed {
-          set_narrowed_local(&mut then_scope, sym, *idx, m);
-        }
-      }
-      "set?" => {
-        let narrowed =
-          find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Set(_))).or_else(|| match unfolded_bound
-            .as_ref()
-          {
-            CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
-              Arc::from(format!("#set_elem_{sym}_{idx}")),
-            ))))),
-            CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
-              Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Dynamic))))
-            }
-            _ => None,
-          });
+            }),
+            "map?" => find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Map(_, _))).or_else(|| {
+              match unfolded_bound.as_ref() {
+                CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Map(
+                  Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_key_{sym}_{idx}")))),
+                  Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#map_val_{sym}_{idx}")))),
+                ))),
+                CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
+                  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+                  Some(Arc::new(CalcitTypeAnnotation::Map(dyn_ty.clone(), dyn_ty)))
+                }
+                _ => None,
+              }
+            }),
+            _ => find_union_member_by_kind(env, bound_ty, ns, |t| matches!(t, CalcitTypeAnnotation::Set(_))).or_else(|| {
+              match unfolded_bound.as_ref() {
+                CalcitTypeAnnotation::TypeVar(_) => Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::TypeVar(
+                  Arc::from(format!("#set_elem_{sym}_{idx}")),
+                ))))),
+                CalcitTypeAnnotation::Dynamic if ctx.allow_decode_dyn => {
+                  Some(Arc::new(CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Dynamic))))
+                }
+                _ => None,
+              }
+            }),
+          };
         if let Some(m) = narrowed {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
         }
