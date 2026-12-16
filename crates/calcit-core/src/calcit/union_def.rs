@@ -116,18 +116,7 @@ fn short_name(reference: &str) -> Arc<str> {
 
 fn mentions_dynamic(annotation: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
-  match annotation {
-    T::Dynamic | T::DynFn | T::Custom(_) | T::JsObject => true,
-    T::List(inner) | T::Set(inner) | T::Ref(inner, _) | T::Nullable(inner, _) | T::Variadic(inner) => mentions_dynamic(inner),
-    T::Map(key, value) => mentions_dynamic(key) || mentions_dynamic(value),
-    T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) | T::Tuple(args) => args.iter().any(|arg| mentions_dynamic(arg)),
-    T::Fn(signature) => {
-      signature.arg_types.iter().any(|arg| mentions_dynamic(arg))
-        || signature.rest_type.as_ref().is_some_and(|rest| mentions_dynamic(rest))
-        || mentions_dynamic(&signature.return_type)
-    }
-    _ => false,
-  }
+  annotation.any_component(|node| matches!(node, T::Dynamic | T::DynFn | T::Custom(_) | T::JsObject))
 }
 
 impl CalcitUnionDef {

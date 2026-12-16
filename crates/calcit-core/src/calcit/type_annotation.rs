@@ -1489,34 +1489,16 @@ impl CalcitTypeAnnotation {
 
   /// Recursively check whether `Dynamic` appears anywhere in this type annotation.
   pub fn contains_dynamic(&self) -> bool {
-    match self {
+    self.any_component(|annotation| match annotation {
       Self::Dynamic => true,
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
-        inner.contains_dynamic()
-      }
-      Self::Map(k, v) => k.contains_dynamic() || v.contains_dynamic(),
-      Self::Tuple(items) | Self::Struct(_, items) | Self::Enum(_, items) | Self::TypeRef(_, items) => {
-        items.iter().any(|item| item.contains_dynamic())
-      }
-      Self::Fn(sig) => {
-        if sig.cases.is_empty() {
-          sig.arg_types.iter().any(|a| a.contains_dynamic())
-            || sig.rest_type.as_deref().is_some_and(Self::contains_dynamic)
-            || sig.return_type.contains_dynamic()
-        } else {
-          sig.cases.iter().any(|c| {
-            c.arg_types.iter().any(|a| a.contains_dynamic())
-              || c.rest_type.as_deref().is_some_and(Self::contains_dynamic)
-              || c.return_type.contains_dynamic()
-          })
-        }
-      }
-      Self::Custom(c) => match c.as_ref() {
-        Calcit::UnionDef(u) => u.members().iter().any(|m| m.contains_dynamic()),
-        _ => false,
-      },
+      Self::Custom(c) => matches!(c.as_ref(), Calcit::UnionDef(u) if u.members().iter().any(|m| m.contains_dynamic())),
       _ => false,
-    }
+    })
+  }
+
+  /// Whether `Dynamic` or an erased callable (`DynFn`) appears anywhere in this type annotation.
+  pub(crate) fn mentions_dynamic(&self) -> bool {
+    self.any_component(|annotation| matches!(annotation, Self::Dynamic | Self::DynFn))
   }
 
   /// Whether a bare type name denotes a builtin type rather than a nominal reference.

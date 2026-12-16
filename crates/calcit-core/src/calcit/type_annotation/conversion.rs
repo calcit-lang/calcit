@@ -12,7 +12,9 @@ impl CalcitTypeAnnotation {
         let tag_name = tag.ref_str().trim_start_matches(':');
         if tag_name == "dynamic" {
           Self::Dynamic
-        } else if matches!(tag_name, "record" | "struct" | "enum" | "trait" | "impl") {
+        } else if matches!(tag_name, "record" | "struct") {
+          Self::Custom(Arc::new(Calcit::tag("struct")))
+        } else if matches!(tag_name, "enum" | "trait" | "impl") {
           Self::Custom(Arc::new(Calcit::tag(tag_name)))
         } else if let Some(builtin) = Self::builtin_type_from_tag_name(tag_name) {
           builtin
@@ -541,14 +543,6 @@ impl CalcitTypeAnnotation {
     match self {
       Self::Struct(struct_def, _) => Some(struct_def),
       Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_struct(),
-      _ => None,
-    }
-  }
-
-  pub fn as_fn(&self) -> Option<&CalcitFnTypeAnnotation> {
-    match self {
-      Self::Fn(fn_annot) => Some(fn_annot.as_ref()),
-      Self::Nullable(inner, NullableOrigin::Inferred) => inner.as_fn(),
       _ => None,
     }
   }

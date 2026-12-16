@@ -1647,7 +1647,7 @@ fn scalar_field_write_evidence(value: &Calcit, expected: &CalcitTypeAnnotation) 
     | T::BufList
     | T::CirruQuote
     | T::FfiResource => Some(value_matches_type_annotation(value, expected)),
-    T::Custom(family) if matches!(family.as_ref(), Calcit::Tag(tag) if matches!(tag.ref_str(), "struct" | "record")) => {
+    T::Custom(family) if matches!(family.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       Some(value_matches_type_annotation(value, expected))
     }
     T::Nullable(inner, _) => {
