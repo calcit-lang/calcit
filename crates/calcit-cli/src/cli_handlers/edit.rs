@@ -878,7 +878,7 @@ fn handle_transaction(opts: &EditTransactionCommand, snapshot_file: &str) -> Res
 
 pub(crate) fn load_snapshot(snapshot_file: &str) -> Result<Snapshot, String> {
   let edn = read_snapshot_edn(snapshot_file)?;
-  snapshot::load_snapshot_data(&edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))
+  snapshot::load_snapshot_data_for_source_tools(&edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))
 }
 
 fn load_snapshot_for_metadata(snapshot_file: &str) -> Result<Snapshot, String> {
@@ -2383,7 +2383,7 @@ fn restore_untouched_schema_forms(
     }
   }
 
-  let restored_snapshot = snapshot::load_snapshot_data(&rendered_edn, staged_path)
+  let restored_snapshot = snapshot::load_snapshot_data_for_source_tools(&rendered_edn, staged_path)
     .map_err(|error| format!("Failed to reload schema-preserving staged Snapshot: {error}"))?;
   if &restored_snapshot != staged_snapshot {
     return Err("Restoring unselected schema forms changed the staged Snapshot semantics; no changes were written.".to_owned());
@@ -4299,5 +4299,63 @@ mod tests {
   #[test]
   fn clears_prerelease_and_build_metadata_when_bumping() {
     assert_eq!(bump_semver_value("1.2.3-alpha.1+build.2", "patch"), Ok("1.2.4".to_string()));
+  }
+
+  #[test]
+  fn query_and_edit_can_open_and_migrate_legacy_nil_schema_while_strict_load_rejects_it() {
+    let legacy_snapshot = r#"{} (:about |) (:package |app) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (x) &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Nil)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+    let temp_dir = tempfile::tempdir().expect("create temp dir");
+    let snapshot_path = temp_dir.path().join("calcit.cirru");
+    fs::write(&snapshot_path, legacy_snapshot).expect("write legacy snapshot");
+    let path_str = snapshot_path.to_string_lossy().to_string();
+
+    // Strict snapshot load (used by --check-only / run / js / wasm / eval) must still reject Nil schema.
+    let parsed_before = super::read_snapshot_edn(&path_str).expect("parse legacy EDN");
+    let strict_err = calcit_core::snapshot::load_snapshot_data(&parsed_before, &path_str)
+      .expect_err("strict load must reject legacy Nil schema with E_NIL_TYPE_FORBIDDEN");
+    assert!(
+      strict_err.contains(calcit_core::snapshot::NIL_TYPE_FORBIDDEN_ERROR),
+      "expected E_NIL_TYPE_FORBIDDEN, got: {strict_err}"
+    );
+
+    // Source tools (query / edit / tree / cursor) must be able to open the snapshot to inspect & migrate it.
+    let queried =
+      crate::cli_handlers::query::load_main_snapshot(&path_str).expect("query loader should open legacy Nil schema snapshot");
+    assert!(queried.files["app.main"].defs.contains_key("main!"));
+
+    let edited_view = load_snapshot(&path_str).expect("edit/tree/cursor loader should open legacy Nil schema snapshot");
+    assert!(edited_view.files["app.main"].defs.contains_key("main!"));
+
+    // `edit schema` migrates the legacy Nil return type to Unit.
+    let opts = EditSchemaCommand {
+      target: "app.main/main!".to_owned(),
+      code: Some("quote $ Fn String (-> Unit)".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Auto,
+      clear: false,
+      add_feature: None,
+    };
+    handle_schema(&opts, &path_str).expect("edit schema should migrate legacy Nil schema to Unit");
+
+    // After migration, strict snapshot load succeeds cleanly.
+    let parsed_after = super::read_snapshot_edn(&path_str).expect("parse migrated EDN");
+    calcit_core::snapshot::load_snapshot_data(&parsed_after, &path_str)
+      .expect("strict load should succeed after migrating legacy Nil schema");
   }
 }

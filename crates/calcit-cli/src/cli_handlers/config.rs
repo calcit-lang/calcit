@@ -280,7 +280,7 @@ fn parse_snapshot_content(content: Vec<u8>, input_path: &str) -> Result<snapshot
     eprintln!("{e}");
     format!("Failed to parse file '{input_path}'")
   })?;
-  snapshot::load_snapshot_data(&data, input_path)
+  snapshot::load_snapshot_data_for_source_tools(&data, input_path)
 }
 
 fn load_snapshot_for_display(input_path: &str) -> Result<snapshot::Snapshot, String> {
@@ -554,7 +554,7 @@ fn load_module_silent(module_path: &str, base_dir: &Path, module_folder: &Path) 
           continue;
         }
       };
-      match snapshot::load_snapshot_data(&data, &candidate.to_string_lossy()) {
+      match snapshot::load_snapshot_data_for_source_tools(&data, &candidate.to_string_lossy()) {
         Ok(snapshot) => return Ok(snapshot),
         Err(error) => last_error = Some(format!("Failed to load {}: {error}", candidate.display())),
       }

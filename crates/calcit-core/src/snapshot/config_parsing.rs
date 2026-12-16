@@ -525,7 +525,25 @@ pub fn load_snapshot_data(data: &Edn, path: &str) -> Result<Snapshot, String> {
   if let Some(error) = retired_snapshot_migration_error(Path::new(path)) {
     return Err(error);
   }
-  load_snapshot_data_inner(data, path, true).map_err(|error| {
+  load_snapshot_data_inner(data, path, true, true).map_err(|error| {
+    let mut message = format!("Failed to load Snapshot `{path}`: {error}");
+    if let Some(hint) = legacy_snapshot_recovery_hint(path) {
+      message.push_str("\nLegacy Snapshot recovery: ");
+      message.push_str(&hint);
+    }
+    message
+  })
+}
+
+/// Parse a Snapshot for source inspection and structured editing tools
+/// (`query`, `edit`, `tree`, `cursor`, `fix`, `config`) without rejecting
+/// legacy `Nil` / `:nil` type annotations at load time, so users and agents
+/// can inspect and migrate legacy snapshots before running compilation checks.
+pub fn load_snapshot_data_for_source_tools(data: &Edn, path: &str) -> Result<Snapshot, String> {
+  if let Some(error) = retired_snapshot_migration_error(Path::new(path)) {
+    return Err(error);
+  }
+  load_snapshot_data_inner(data, path, true, false).map_err(|error| {
     let mut message = format!("Failed to load Snapshot `{path}`: {error}");
     if let Some(hint) = legacy_snapshot_recovery_hint(path) {
       message.push_str("\nLegacy Snapshot recovery: ");
@@ -542,7 +560,7 @@ pub fn load_snapshot_data_for_metadata(data: &Edn, path: &str, edited_schema: Op
   if let Some(error) = retired_snapshot_migration_error(Path::new(path)) {
     return Err(error);
   }
-  let snapshot = load_snapshot_data_inner(data, path, false)?;
+  let snapshot = load_snapshot_data_inner(data, path, false, false)?;
   if let Some((namespace, definition)) = edited_schema {
     let entry = snapshot
       .files

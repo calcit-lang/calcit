@@ -129,7 +129,8 @@ fn load_with_file_entry(snapshot_file: &str, namespace: &str, file_data: Edn) ->
     format!("Namespace '{namespace}' is not stored in this Snapshot file (generated `.$meta` namespaces are read-only)")
   })?;
   *slot = file_data;
-  snapshot::load_snapshot_data(&root, snapshot_file).map_err(|error| format!("Invalid namespace data for '{namespace}': {error}"))
+  snapshot::load_snapshot_data_for_source_tools(&root, snapshot_file)
+    .map_err(|error| format!("Invalid namespace data for '{namespace}': {error}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

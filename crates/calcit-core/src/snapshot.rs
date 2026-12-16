@@ -34,7 +34,7 @@ use self::{config_parsing::*, diagnostics::*, loader_and_changes::*, schema_vali
 
 pub use self::config_parsing::{
   drop_legacy_entry_fields, load_snapshot_data, load_snapshot_data_for_format, load_snapshot_data_for_metadata,
-  retired_snapshot_configs_error, retired_snapshot_migration_error,
+  load_snapshot_data_for_source_tools, retired_snapshot_configs_error, retired_snapshot_migration_error,
 };
 pub use self::diagnostics::{
   BROAD_TYPE_ERROR, BroadTypeHit, DEPRECATED_CORE_CALL_WARNING, DEPRECATED_DYNAMIC_APPLY_WARNING, DEPRECATED_USER_VARIADIC_WARNING,

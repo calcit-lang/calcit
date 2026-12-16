@@ -4610,7 +4610,7 @@ pub fn load_main_snapshot(input_path: &str) -> Result<snapshot::Snapshot, String
     eprintln!("{e}");
     format!("Failed to parse file '{}'", resolved_input_path.display())
   })?;
-  let snapshot = snapshot::load_snapshot_data(&data, &resolved_input_str)?;
+  let snapshot = snapshot::load_snapshot_data_for_source_tools(&data, &resolved_input_str)?;
   let project_namespaces = snapshot.files.keys().cloned().collect::<HashSet<_>>();
   runner::preprocess::set_project_namespaces(&project_namespaces);
   let base_dir = resolved_input_path.parent().unwrap_or_else(|| Path::new("."));
@@ -4810,7 +4810,7 @@ fn handle_ns(
     eprintln!("{e}");
     format!("Failed to parse file '{input_path}'")
   })?;
-  let main_snapshot = snapshot::load_snapshot_data(&data, input_path)?;
+  let main_snapshot = snapshot::load_snapshot_data_for_source_tools(&data, input_path)?;
   let main_package = main_snapshot.package.clone();
 
   let snapshot = if include_deps {
