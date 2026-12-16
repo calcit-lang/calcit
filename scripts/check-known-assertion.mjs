@@ -4149,9 +4149,9 @@ try {
       run("test", "--tag", "nullable-branch-binding", "--require-match");
       run("test", "--tag", "open-match-payload", "--require-match");
       // A `(:none) nil` branch is an E_OPTION_ERASED_TO_NIL error since 0.36.0
-      // (#2124), so the defs that join through one fail the check; the `if`
-      // and Result joins still reach their Option fields through `nil->option`.
-      const erasingBindings = ["lookup-inline", "lookup-local", "decode-lookup", "decode-option", "retain-open"];
+      // (#2124), so the defs that join through a local binding fail the check;
+      // closed `if` and `Result` branches construct `Some`/`None` directly.
+      const erasingBindings = ["lookup-local", "decode-lookup", "decode-option", "retain-open"];
       {
         const result = spawnSync(binary, [snapshot, "--check-only", "--all-defs", "--format", "json"], options);
         if (result.error) throw result.error;

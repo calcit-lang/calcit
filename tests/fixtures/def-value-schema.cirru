@@ -33,7 +33,7 @@
         'choose-nil $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn choose-nil (present)
             let
-                selected $ nil->option $ if present nil nil
+                selected $ if present None None
               Box :value selected
           :examples $ []
           :schema $ quote $ Fn Bool (-> Box) (:open :host)
@@ -62,7 +62,7 @@
         'choose-option $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn choose-option (present value)
             let
-                selected $ nil->option $ if present value nil
+                selected $ if present (Some value) None
               OptionBox :value selected
           :examples $ []
           :schema $ quote $ Fn Bool (Option String) (-> OptionBox) (:open :host)
@@ -86,9 +86,9 @@
                       (:ok typed) typed
                       (:err reason) nil
                   (:none) nil
-              Box :value $ nil->option selected
+              Box :value $ js-nullish->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String Dynamic) (-> Box) (:open :host)
+          :schema $ quote $ Fn (Map String Dynamic) (-> Box) (:features :js-ffi) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
@@ -109,9 +109,9 @@
                       (:ok typed) typed
                       (:err reason) nil
                   (:none) nil
-              Box :value $ nil->option selected
+              Box :value $ js-nullish->option selected
           :examples $ []
-          :schema $ quote $ Fn (Option Dynamic) (-> Box) (:open :host)
+          :schema $ quote $ Fn (Option Dynamic) (-> Box) (:features :js-ffi) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
             :code $ quote $ do
               assert=
@@ -127,10 +127,10 @@
                 selected $ match input
                   (:ok raw)
                     match (try-decode-map-as raw app.binding-proof/Value)
-                      (:ok typed) typed
-                      (:err reason) nil
-                  (:err reason) nil
-              Box :value $ nil->option selected
+                      (:ok typed) (Some typed)
+                      (:err reason) None
+                  (:err reason) None
+              Box :value selected
           :examples $ []
           :schema $ quote $ Fn (Result Dynamic String) (-> Box) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |checked-and-open-payloads)
@@ -146,7 +146,7 @@
         'if-nil-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn if-nil-first (present)
             let
-                selected $ nil->option $ if present nil (Value :text |ok)
+                selected $ if present None $ Some (Value :text |ok)
                 alias selected
               Box :value alias
           :examples $ []
@@ -161,7 +161,9 @@
         'if-value-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn if-value-first (present)
             let
-                selected $ nil->option $ if present (Value :text |ok) nil
+                selected $ if present
+                  Some $ Value :text |ok
+                  , None
                 alias selected
               Box :value alias
           :examples $ []
@@ -175,11 +177,11 @@
             :tags $ #{} :nullable-branch-binding
         'lookup-inline $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn lookup-inline (items)
-            Box :value $ nil->option $ match (items .get |key)
+            Box :value $ js-nullish->option $ match (items .get |key)
               (:some value) value
               (:none) nil
           :examples $ []
-          :schema $ quote $ Fn (Map String Value) (-> Box) (:open :host)
+          :schema $ quote $ Fn (Map String Value) (-> Box) (:features :js-ffi) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
               assert= (Box :value None)
@@ -194,9 +196,9 @@
                 selected $ match (items .get |key)
                   (:some value) value
                   (:none) nil
-              Box :value $ nil->option selected
+              Box :value $ js-nullish->option selected
           :examples $ []
-          :schema $ quote $ Fn (Map String Value) (-> Box) (:open :host)
+          :schema $ quote $ Fn (Map String Value) (-> Box) (:features :js-ffi) (:open :host)
           :tests $ [] $ %{} 'TestEntry (:name |present-and-missing)
             :code $ quote $ do
               assert= (Box :value None)

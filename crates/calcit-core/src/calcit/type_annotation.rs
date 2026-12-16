@@ -1475,7 +1475,7 @@ impl CalcitTypeAnnotation {
   pub fn contains_dynamic(&self) -> bool {
     match self {
       Self::Dynamic => true,
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
         inner.contains_dynamic()
       }
       Self::Map(k, v) => k.contains_dynamic() || v.contains_dynamic(),
