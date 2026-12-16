@@ -105,10 +105,10 @@
         'typed-rest-forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn typed-rest-forward (xs)
             let
-                sink $ fn (label & values)
-                  hint-fn $ Fn String & Number $ -> Number
+                sink $ fn (label values)
+                  hint-fn $ Fn String (List Number) (-> Number)
                   count values
-              sink |numbers & xs
+              sink |numbers xs
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |nonempty-and-empty)

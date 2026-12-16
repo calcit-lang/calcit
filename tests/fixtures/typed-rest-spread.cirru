@@ -21,10 +21,10 @@
         'typed-rest-forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn typed-rest-forward (xs)
             let
-                sink $ fn (label & values)
-                  hint-fn $ Fn String & Number $ -> Number
+                sink $ fn (label values)
+                  hint-fn $ Fn String (List Number) (-> Number)
                   values .len
-              sink |numbers & xs
+              sink |numbers xs
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Number)
           :tests $ []
@@ -36,16 +36,16 @@
             %{} 'TestEntry (:name |explicit-rest-prefix)
               :code $ quote $ let
                   calls $ ref 0
-                  sink $ fn (label & values)
-                    hint-fn $ Fn String & Number $ -> Number
+                  sink $ fn (label values)
+                    hint-fn $ Fn String (List Number) (-> Number)
                     values .len
                   source $ fn ()
                     hint-fn $ Fn $ -> (List Number)
                     reset! calls $ inc @calls
                     [] 30 40
-                assert= 4 $ sink |numbers 10 20 & $ source
+                assert= 4 $ sink |numbers $ [] 10 20 & (source)
                 assert= 1 @calls
-                assert= 2 $ sink |numbers 10 20 & $ []
+                assert= 2 $ sink |numbers $ [] 10 20 & ([])
               :tags $ #{} :unit
       :ns $ %{} 'NsEntry (:doc "|Fix command fixture.")
         :code $ quote $ ns fix-command.main

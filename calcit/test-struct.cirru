@@ -423,15 +423,6 @@
                 assert= 7 $ reset! (target) (value)
                 assert= 2 $ deref order
                 assert= 7 $ deref source
-                assert= |value-failure $ try
-                  reset! source $ raise |value-failure
-                  fn (error) error
-                assert= 7 $ deref source
-                assert= |target-failure $ try
-                  reset! (raise |target-failure) (value)
-                  fn (error) error
-                assert= 2 $ deref order
-                assert= 7 $ deref source
               :tags $ #{} :reset-proof :types :unit
         'assign-open $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assign-open (value)

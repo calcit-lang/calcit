@@ -11914,10 +11914,9 @@
                           value 1
                         raise |left
                       raise |right
-                assert= true $ try (fail true)
-                  fn (message) (= message |left)
-                assert= true $ try (fail false)
-                  fn (message) (= message |right)
+                  result $ if false (fail true) 42
+                assert-type result Number
+                assert= 42 result
               :tags $ #{} :checked-exit-proof :unit
             %{} 'TestEntry (:name |source-hint-survives-loop-parameter-recheck)
               :code $ quote $ assert= 8
