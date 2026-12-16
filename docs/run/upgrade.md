@@ -78,8 +78,8 @@ related:
     - `Sequence`（`(:types Item)`，方法 `.first` / `.last` / `.nth`）：收敛 `first` / `last` / `nth`；
     - `Lookup`（`(:types Key Value)`，方法 `.get`）：为 `List` / `String` / `Map` / `Enum` 提供统一查询并收敛 `get`；
     - `Iterable`（`(:types Item)`，方法 `.any?` / `.every?` / `.each`）：收敛 `any?` / `every?` / `each`；
-    - `Filterable`（`(:types Item)`，方法 `.filter`）：收敛 `filter`；
-    - `Searchable`（`(:types Item)`，方法 `.includes?`）：收敛 `includes?`；
+    - `Filterable`（`(:types Item Output)`，方法 `.filter`）：收敛 `filter`；
+    - `Searchable`（`(:types Member)`，方法 `.includes?`）：收敛 `includes?`；
     - `Updatable`（`(:types Key Value)`，方法 `.update`）：收敛 `update`。
   - **迁移提示**：原先向上述门面传入未收窄 `Dynamic` 接收者的代码在严格模式下会报 `E_GENERIC_WHERE_BOUND_MISMATCH`，请先收窄接收者类型，或将调用函数改写为带对应 `:where` 约束的泛型函数。详见 [Traits 文档](../features/traits.md)。
 - **编译期受控内容内嵌（`include-text` 与 `include-bytes`）**：
