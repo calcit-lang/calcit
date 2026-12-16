@@ -254,6 +254,7 @@ pub(super) fn lower_union_match(
   args: &CalcitList,
   ctx: &mut PreprocessContext,
   phase: &mut super::MacroSourcePhase,
+  expected: Option<super::tail_context::Expected>,
 ) -> Result<Calcit, CalcitErr> {
   let checking = matches!(phase, super::MacroSourcePhase::Check);
   let file_ns = ctx.file_ns;
@@ -460,9 +461,10 @@ pub(super) fn lower_union_match(
   }
 
   let lowered = generated_let(value_local.clone(), value_form.to_owned(), chain, file_ns);
-  phase.process(
+  phase.process_expected(
     &lowered,
     PreprocessContext::new(ctx.scope_defs, ctx.scope_types, file_ns, ctx.check_warnings, ctx.call_stack),
+    expected,
   )
 }
 
