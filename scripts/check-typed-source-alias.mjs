@@ -36,7 +36,7 @@ try {
     [`${ns}/same-alias 3 |b`, "E_FN_ARG_TYPE_MISMATCH"],
     [`${ns}/apply-alias (fn (x) 3) |a`, "E_FN_ARG_TYPE_MISMATCH"],
     [`${ns}/apply-alias ${ns}/echo-string 3`, "E_FN_ARG_TYPE_MISMATCH"],
-    [`${ns}/rest-alias |a 3`, "E_FN_ARG_TYPE_MISMATCH"],
+    [`${ns}/rest-alias 1 |bad`, "E_FN_ARG_TYPE_MISMATCH"],
     [`${ns}/optional-alias (Option :some 3)`, "E_FN_ARG_TYPE_MISMATCH"],
   ];
   for (const [expression, diagnostic] of cases) {

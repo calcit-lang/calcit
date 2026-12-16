@@ -58,7 +58,7 @@
         'consume-base $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn consume-base (value) (:value value)
           :examples $ []
-          :schema $ quote $ Fn fix-command.alias-evidence/AliasBase (-> Number)
+          :schema $ quote $ Fn AliasBase (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |trait-bearing-producer)
             :code $ quote $ do
               assert= 1 $ fix-command.alias-evidence/consume-base $ fix-command.alias-evidence/produce-enriched
@@ -68,7 +68,7 @@
         'consume-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn consume-choice (value) &unit
           :examples $ []
-          :schema $ quote $ Fn fix-command.alias-evidence/ChoiceBase (-> Unit)
+          :schema $ quote $ Fn ChoiceBase (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |trait-bearing-producer)
             :code $ quote $ do
               assert= &unit $ fix-command.alias-evidence/consume-choice $ fix-command.alias-evidence/produce-choice
@@ -131,7 +131,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |optional-values)
             :code $ quote $ do
               assert= |fallback $ fix-command.alias-evidence/optional-alias
-              assert= |ok $ fix-command.alias-evidence/optional-alias $ Option :some |ok
+              assert= |ok $ fix-command.alias-evidence/optional-alias $ Some |ok
             :tags $ #{} :alias-contract :unit
         'optional-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn optional-text (x)
@@ -141,11 +141,11 @@
         'produce-choice $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn produce-choice () (ChoiceBase :value 1)
           :examples $ []
-          :schema $ quote $ Fn (-> fix-command.alias-evidence/ChoiceBase)
+          :schema $ quote $ Fn (-> ChoiceBase)
         'produce-enriched $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn produce-enriched () (AliasBase :value 1)
           :examples $ []
-          :schema $ quote $ Fn (-> fix-command.alias-evidence/AliasBase)
+          :schema $ quote $ Fn (-> AliasBase)
         'range-proc $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def range-proc &list:range
           :examples $ []
@@ -153,18 +153,13 @@
             :code $ quote $ assert= ([] 1 3 5) (fix-command.alias-evidence/range-proc 1 7 2)
             :tags $ #{} :alias-contract :unit
         'rest-alias $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def rest-alias fix-command.alias-evidence/rest-count
+          :code $ quote $ def rest-alias calcit.core/+
           :examples $ []
           :tests $ [] $ %{} 'TestEntry (:name |rest-values)
             :code $ quote $ do
-              assert= 0 $ fix-command.alias-evidence/rest-alias |first
-              assert= 2 $ fix-command.alias-evidence/rest-alias |first |second |third
+              assert= 1 $ fix-command.alias-evidence/rest-alias 1
+              assert= 6 $ fix-command.alias-evidence/rest-alias 1 2 3
             :tags $ #{} :alias-contract :unit
-        'rest-count $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn rest-count (x & more)
-            hint-fn $ Fn String & String $ -> Number
-            &list:count more
-          :examples $ []
         'same-alias $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def same-alias fix-command.alias-evidence/same-first
           :examples $ []

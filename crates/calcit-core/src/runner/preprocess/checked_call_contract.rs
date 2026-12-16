@@ -590,11 +590,13 @@ fn resolve_checked_call_contract_inner(
         && let Some(field_name) = field_name
         && let Some(field_type) = super::type_inference::resolve_struct_field_type(receiver, field_name)
       {
-        if field_type.contains_type_var() {
-          return None;
-        }
+        let value_expected = if field_type.contains_type_var() && !receiver_type.contains_type_var() {
+          calcit::DYNAMIC_TYPE.clone()
+        } else {
+          field_type
+        };
         return Some(CheckedCallContract {
-          expected_types: Some(vec![receiver_type.clone(), key_expected, field_type]),
+          expected_types: Some(vec![receiver_type.clone(), key_expected, value_expected]),
           return_type: receiver_type,
           lowering: None,
         });
