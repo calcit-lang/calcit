@@ -1373,7 +1373,7 @@ pub(super) fn option_shorthand_names_bound(node: &Cirru) -> bool {
 /// Load a read-only historical Snapshot (for example a Git baseline) for comparison.
 ///
 /// Content accepted by the strict loader is returned unchanged. When the strict loader
-/// rejects retired type storage (`E_LEGACY_TYPE_SYNTAX` / `E_LEGACY_OPTIONAL_TYPE`), the
+/// rejects retired type storage (`E_LEGACY_TYPE_SYNTAX` / `E_LEGACY_TYPE_SYNTAX`), the
 /// content is normalized in memory through the same steps `calcit edit format` uses
 /// ([`load_snapshot_data_for_format`], [`canonicalize_snapshot_type_syntax`],
 /// [`render_snapshot_content`]) and the rendered text is reloaded strictly, so callers

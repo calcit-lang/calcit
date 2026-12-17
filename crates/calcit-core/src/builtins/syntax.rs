@@ -1050,7 +1050,7 @@ pub fn any_downcast(
         "any:downcast expected an `Any` value, but received `{}`",
         crate::calcit::brief_type_of_value(&input)
       ),
-      "E_ANY_DOWNCAST_RECEIVER",
+      "E_ANY_OPEN_TYPE",
       call_stack,
       expr[0].get_location(),
     ));

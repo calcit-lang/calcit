@@ -198,7 +198,7 @@ try {
         "--backend", "native,js,wasm"],
       { ...options, env: { ...process.env, CALCIT_BIN: binary } });
       for (const [source, diagnostic] of [
-        [".foldl ([] ([] 1 2) ([] 3 4)) 0\n  fn (acc pair)\n    &+ acc pair", /E_PROC_ARG_TYPE_MISMATCH/],
+        [".foldl ([] ([] 1 2) ([] 3 4)) 0\n  fn (acc pair)\n    &+ acc pair", /E_FN_ARG_TYPE_MISMATCH/],
         [".foldl ([] 1 2) 0\n  fn (acc item)\n    str acc item", /E_FN_RETURN_TYPE_MISMATCH/],
       ]) {
         const rejected = spawnSync(binary, ["eval", source], options);
@@ -745,7 +745,7 @@ try {
         const original = await readFile(sliceSnapshot);
         const output = join(project, `sliceable-${label}-js`);
         const diagnosticPattern = label === "missing-trait-start" || label === "extra-trait-end"
-          ? /E_METHOD_ARITY|&trait-call method expects .*arguments/
+          ? /E_ARITY|&trait-call method expects .*arguments/
           : /E_CALL_ARGUMENT_(?:MISMATCH|UNPROVEN)|E_(?:LOCAL_FN|FN|PROC|METHOD)_ARG_TYPE_MISMATCH/;
         for (const args of [
           ["--check-only", "--all-defs"],
@@ -894,7 +894,7 @@ try {
         },
         {
           label: "bound-hof-missing-caller-capability", diagnostic: /E_FN_ARG_TYPE_MISMATCH/,
-          strictDiagnostic: /E_CALL_ARGUMENT_MISMATCH/, returnProof: false,
+          strictDiagnostic: /E_FN_ARG_TYPE_MISMATCH/, returnProof: false,
           schema: "quote $ Fn C (-> Unit) (:generics C)",
           source: "defn producer (value)\n  map ([] value) $ fn (item)\n    hint-fn $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T) (:where $ {} ('T Sliceable))\n    , item\n  , &unit",
         },
@@ -1047,7 +1047,7 @@ try {
       );
       assert.deepEqual(await readFile(traitSnapshot), traitSource);
       const descriptorSnapshot = join(project, "trait-descriptor.cirru");
-      const descriptorDiagnostic = /E_GENERIC_WHERE_BOUND_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|unknown method `\.greeting`/;
+      const descriptorDiagnostic = /E_GENERIC_WHERE_BOUND_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|unknown method `\.greeting`/;
       for (const [label, expression, result] of [
         ["direct", "describe Greeting", "'String"],
         ["local-alias", "let ((descriptor Greeting)) (describe descriptor)", "'String"],
@@ -1400,7 +1400,7 @@ try {
         assert.ifError(rejected.error);
         assert.notEqual(rejected.status, 0, `${name}: ${rejected.stdout}\n${rejected.stderr}`);
         assert.match(rejected.stdout + rejected.stderr,
-          /E_FN_RETURN_UNPROVEN|E_FN_RETURN_TYPE_MISMATCH|E_SPREAD_TYPE_MISMATCH|E_JS_FFI_FEATURE_REQUIRED|E_CALL_ARGUMENT_UNPROVEN/);
+          /E_FN_RETURN_UNPROVEN|E_FN_RETURN_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_JS_FFI_FEATURE_REQUIRED|E_CALL_ARGUMENT_UNPROVEN/);
         assert.deepEqual(await readFile(arraySnapshot), before, `${name}: a rejected proof must not mutate source`);
       }
       // #2053: actual Unit returns, proof, silent output, and host failures agree.
@@ -1732,7 +1732,7 @@ try {
         const rejected = spawnSync(binary, [snapshot, "--init-fn", `app.empty-evidence/${name}`, "--check-only"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_RESET_ARG_TYPE_MISMATCH/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
       }
       for (const name of ["narrowed-assignment", "aliased-assignment", "shadowed-assignment", "dead-branch-assignment", "match-peer-assignment", "shadowed-match-assignment"]) {
         const proof = JSON.parse(run("fix", "--rule", "callable-contract-proof-v1",
@@ -1808,7 +1808,7 @@ try {
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
         const report = JSON.parse(rejected.stdout);
         assert.ok(report.diagnostics.some(diagnostic =>
-          /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_CALL_ARGUMENT_MISMATCH|E_FN_ARG_TYPE_MISMATCH/.test(diagnostic.code)),
+          /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/.test(diagnostic.code)),
         `${name}: ${rejected.stdout}`);
       }
       assert.deepEqual(await readFile(snapshot), enumGenericOriginal);
@@ -1833,8 +1833,8 @@ try {
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
         assert.match(`${rejected.stdout}\n${rejected.stderr}`, name === "nested-wrong-member"
-          ? /E_PROC_ARG_TYPE_MISMATCH/
-          : /E_CALL_ARGUMENT_UNPROVEN|E_CALL_ARGUMENT_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
+          ? /E_FN_ARG_TYPE_MISMATCH/
+          : /E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
       }
       assert.deepEqual(await readFile(snapshot), nestedSpreadOriginal);
       // Empty constructors prove a generic collection family without binding its
@@ -1871,8 +1871,8 @@ try {
             "--emit-path", output, ...mode], options);
           if (rejected.error) throw rejected.error;
           assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_LOCAL_FN_ARG_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH/);
-          await assertRejectedArtifacts(output, name, /E_LOCAL_FN_ARG_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH/);
+          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
+          await assertRejectedArtifacts(output, name, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
         }
       }
       assert.deepEqual(await readFile(snapshot), emptyFamilyOriginal);
@@ -1894,9 +1894,9 @@ try {
           "--emit-path", output, ...mode], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH|E_METHOD_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
         assert.deepEqual(await readFile(snapshot), nominalOriginal);
-        await assertRejectedArtifacts(output, "nominal callback origin", /E_FN_ARG_TYPE_MISMATCH|E_METHOD_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
+        await assertRejectedArtifacts(output, "nominal callback origin", /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
       }
       // Conditional exits retain their collection evidence independently of the condition.
       execFileSync(process.execPath, [
@@ -2023,7 +2023,7 @@ try {
       const recurOriginal = await readFile(recurFixture);
       for (const name of ["bad-in-list", "bad-in-str", "bad-before-tail", "bad-in-try",
         "bad-in-match", "bad-alias", "bad-from-macro"]) {
-        const expectedDiagnostic = name === "bad-in-try" ? /E_REMOVED_TRY/ : /tail position/;
+        const expectedDiagnostic = name === "bad-in-try" ? /E_REMOVED_SYNTAX/ : /tail position/;
         for (const mode of [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]]) {
           const label = `${name} ${mode.join(" ") || "native"}`;
           const output = join(project, `recur-${name}-${mode.join("-") || "native"}`);
@@ -2248,7 +2248,7 @@ try {
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["choose-nullable-text", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "|", "nil"]]],
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
-        ["open", ["value"], ["'Dynamic"], ["if", "value", "1", "2"], /E_WASM_BOUNDARY_DYNAMIC/, []],
+        ["open", ["value"], ["'Dynamic"], ["if", "value", "1", "2"], /E_WASM_TARGET/, []],
         ["nullable-number", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "0", "nil"]]],
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["nullable-function", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "a-first-function", "nil"]]],
@@ -2488,7 +2488,7 @@ try {
         if (rejected.stdout.trim()) {
           assert.ok(JSON.parse(rejected.stdout).diagnostics.some(d => d.code === "E_FN_RETURN_UNPROVEN" && d.definition === target), target);
         } else {
-          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_RESET_ARG_TYPE_MISMATCH|E_NON_HASHABLE_KEY|E_REF_CYCLE_UNSAFE/, `${target}: ${rejected.stderr}`);
+          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_NON_HASHABLE_KEY|E_REF_CYCLE_UNSAFE/, `${target}: ${rejected.stderr}`);
           assert.ok(rejected.stderr.includes(name), target);
         }
         assert.deepEqual(await readFile(resetSnapshot), before);
@@ -2509,9 +2509,9 @@ try {
             "--emit-path", output, ...mode], options);
           if (rejected.error) throw rejected.error;
           assert.equal(rejected.status, 1, `${mode}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_REMOVED_TRY/);
+          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_REMOVED_SYNTAX/);
           assert.deepEqual(await readFile(snapshot), original);
-          if (mode[0] === "js") await assertRejectedArtifacts(output, "try-removed", /E_REMOVED_TRY/, true);
+          if (mode[0] === "js") await assertRejectedArtifacts(output, "try-removed", /E_REMOVED_SYNTAX/, true);
         }
         run("edit", "rm-def", target);
       }
@@ -2549,7 +2549,7 @@ try {
         run("edit", "schema", target, "--input-format", "cirru", "--code",
           "quote $ Fn (-> Number)");
         const original = await readFile(snapshot);
-        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_LEGACY_DYNAMIC_STYLE|map-to-struct rewrite skipped/;
+        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_LEGACY_TYPE_SYNTAX|map-to-struct rewrite skipped/;
         for (const mode of [["--check-only"], [], ["js"]]) {
           const output = join(project, `nominal-${label}-${mode[0] ?? "native"}`);
           const rejected = spawnSync(binary, [snapshot, "--init-fn", target, "--reload-fn", target,
@@ -3069,7 +3069,7 @@ try {
         const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_PROC_ARG_TYPE_MISMATCH|E_LEGACY_DYNAMIC_STYLE|contradictory producer contract/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_LEGACY_TYPE_SYNTAX|contradictory producer contract/);
         assert.deepEqual(await readFile(snapshot), original);
       }
       // A typed caller's name must not lend proof to a shadowing Dynamic local.
@@ -3213,7 +3213,7 @@ try {
         const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "open-fold-bad", "--format", "edn"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_RETURN_UNPROVEN|E_PROC_ARG_TYPE_MISMATCH|contradictory producer contract/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_RETURN_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|contradictory producer contract/);
         assert.deepEqual(await readFile(snapshot), original);
       }
       run("edit", "rm-def", "calcit.assert-evidence/open-fold-bad");
@@ -3537,9 +3537,9 @@ try {
         ...bad.map(expression => [expression, "E_ASSERT_TYPE_MISMATCH"]),
         ...openCalls.map(([expression]) => [expression, "E_CALL_ARGUMENT_UNPROVEN"]),
         ...badReturns.map(expression => [expression, "E_FN_RETURN_TYPE_MISMATCH"]),
-        ...badCalls.map(expression => [expression, "E_LOCAL_FN_ARG_TYPE_MISMATCH"]),
+        ...badCalls.map(expression => [expression, "E_FN_ARG_TYPE_MISMATCH"]),
         ["config/consume-callback (hint-fn ({} (:args ([] 'Number)) (:return 'Number)))", "E_FN_ARG_TYPE_MISMATCH"],
-        ["let ((empty (fn () (hint-fn ({} (:args ([])) (:return 'Unit)))))) (empty)", "E_NIL_FOR_UNIT"],
+        ["let ((empty (fn () (hint-fn ({} (:args ([])) (:return 'Unit)))))) (empty)", "E_NIL_LITERAL_FORBIDDEN"],
       ];
       for (const [expression, diagnostic] of rejected) {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
@@ -3560,7 +3560,7 @@ try {
             assert.ok(diagnostics.includes("expected") && diagnostics.includes("got"), diagnostics);
           } else if (diagnostic === "E_FN_RETURN_TYPE_MISMATCH") {
             assert.ok(diagnostics.includes("declares return type") && diagnostics.includes("body returns"), diagnostics);
-          } else if (diagnostic === "E_NIL_FOR_UNIT") {
+          } else if (diagnostic === "E_NIL_LITERAL_FORBIDDEN") {
             assert.ok(diagnostics.includes("declares Unit but returns nil"), diagnostics);
           } else if (diagnostic === "E_CALL_ARGUMENT_UNPROVEN") {
             assert.ok(diagnostics.includes("has no proof for concrete parameter"), diagnostics);
@@ -3925,16 +3925,16 @@ try {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defwasm-export run-tests () (${expression}) 1`);
         const original = await readFile(snapshot);
-        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_DYNAMIC_STYLE/
+        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_TYPE_SYNTAX/
           : name.startsWith("empty-ref-") || name === "invariant-loop-ref" ? /expects type|E_REF_CYCLE_UNSAFE/
-          : name.startsWith("open-pre-dispatch-") ? /E_DYNAMIC_POSTFIX_METHOD/
+          : name.startsWith("open-pre-dispatch-") ? /E_DYNAMIC_METHOD_DISPATCH/
           : name === "nonexhaustive-pre-dispatch-match" ? /match on `Option` is not exhaustive/
           : name === "duplicate-pre-dispatch-constructor-field" ? /duplicate field `:count`/
           : name === "unknown-pre-dispatch-constructor-variant" ? /enum `Option` does not have variant `:unknown`/
-          : ["recursive-pre-dispatch-slot", "indirect-recursive-pre-dispatch-slots"].includes(name) ? /E_RECUR_ARG_TYPE_MISMATCH/
+          : ["recursive-pre-dispatch-slot", "indirect-recursive-pre-dispatch-slots"].includes(name) ? /E_FN_ARG_TYPE_MISMATCH/
           : ["wrong-pre-dispatch-method", "wrong-static-literal-method", "wrong-static-expression-method"].includes(name) ? /unknown method `.unknown-method`/
-          : name.startsWith("wrong-macro-result-") ? /E_MACRO_EXPANSION_CONTRACT/
-          : name.startsWith("wrong-macro-") ? /E_MACRO_INPUT_CONTRACT/
+          : name.startsWith("wrong-macro-result-") ? /E_MACRO_CONTRACT/
+          : name.startsWith("wrong-macro-") ? /E_MACRO_CONTRACT/
           : name.startsWith("contradictory-") ? /E_ASSERT_TYPE_MISMATCH/
           : name.startsWith("unproven-") ? /E_ASSERT_TYPE_UNPROVEN/
           : name === "wrong-variant-payload" ? /Enum `RecursiveNode::element` payload 1 expects type/
@@ -3962,12 +3962,12 @@ try {
           assert.match(diagnostics, expectedDiagnostic);
           assert.match(diagnostics, /calcit.assert-evidence/);
           if (name.startsWith("raw-shape-")) {
-            assert.match(diagnostics, /E_LEGACY_DYNAMIC_STYLE/);
+            assert.match(diagnostics, /E_LEGACY_TYPE_SYNTAX/);
             assert.match(diagnostics, /@calcit\.assert-evidence\/run-tests @[0-9]/,
               "rejected dynamic %{} constructors must locate the source call");
           }
           if (name.startsWith("empty-ref-")) {
-            assert.match(diagnostics, /E_RESET_ARG_TYPE_MISMATCH/);
+            assert.match(diagnostics, /E_FN_ARG_TYPE_MISMATCH/);
             const fixHint = /give the initializer explicit type context, e\.g\. `ref \$ assert-type \(Option :none\) \$ :: 'Option 'Number`/;
             if (name === "empty-ref-unannotated-write") assert.match(diagnostics, fixHint);
             else assert.doesNotMatch(diagnostics, fixHint);
@@ -4478,7 +4478,7 @@ try {
           assert.deepEqual(diagnostics, [], name);
         } else {
           assert.equal(result.status, 1, `${name}\n${result.stdout}\n${result.stderr}`);
-          assert.ok(diagnostics.some(diagnostic => diagnostic.code === "E_CALL_ARGUMENT_MISMATCH"
+          assert.ok(diagnostics.some(diagnostic => diagnostic.code === "E_FN_ARG_TYPE_MISMATCH"
             && /argument 3: expected `:number`, got `:string`/.test(diagnostic.message)), `${name}\n${result.stdout}`);
         }
       }
@@ -4523,9 +4523,9 @@ try {
             "--reload-fn", "fix-command.main/rejected-map", ...(mode.length === 0 ? ["--check-only"] : []), "--emit-path", output, ...mode], options);
           if (rejected.error) throw rejected.error;
           assert.equal(rejected.status, 1, `${name} ${mode}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /(?:E_FN_ARG_TYPE_MISMATCH|E_METHOD_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/);
+          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/);
           assert.deepEqual(await readFile(snapshot), original);
-          await assertRejectedArtifacts(output, name, /(?:E_FN_ARG_TYPE_MISMATCH|E_METHOD_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/, mode[0] === "js");
+          await assertRejectedArtifacts(output, name, /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/, mode[0] === "js");
         }
       }
       for (const [name, body, schema] of [
@@ -4664,7 +4664,7 @@ try {
       ];
       // Check default proof audit, independently of the enclosing fixture mode.
       const checkedOptions = { ...options, env: { ...process.env, CALCIT_PROOF_AUDIT: "1" } };
-      const diagnostic = /E_LOCAL_FN_ARG_TYPE_MISMATCH/;
+      const diagnostic = /E_FN_ARG_TYPE_MISMATCH/;
       for (const [name, callbackType, callee, expression, message] of cases) {
         transact([
           ...define("invoke", ["defn", "invoke", ["callback"], expression], fnType([callbackType])),
@@ -4712,7 +4712,7 @@ try {
       const rejectedVariadic = spawnSync(binary, [snapshot, "--check-only", "--all-defs"], checkedOptions);
       assert.ifError(rejectedVariadic.error);
       assert.equal(rejectedVariadic.status, 1, `rest-args\n${rejectedVariadic.stdout}\n${rejectedVariadic.stderr}`);
-      assert.match(`${rejectedVariadic.stdout}\n${rejectedVariadic.stderr}`, /E_REMOVED_USER_VARIADIC/);
+      assert.match(`${rejectedVariadic.stdout}\n${rejectedVariadic.stderr}`, /E_REMOVED_SYNTAX/);
       execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru",
         "--target", "test-types-inference.main/test-fn-inference", "--tag", "callback-arity",
         "--backend", "native,js"], { ...options, env: { ...process.env, CALCIT_BIN: binary } });

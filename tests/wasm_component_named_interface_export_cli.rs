@@ -693,7 +693,7 @@ fn wasm_component_named_interface_export_full_abi_and_wasmtime_roundtrip() {
 fn wasm_component_named_interface_export_rejects_collision_and_invalid_metadata() {
   let tmp = TempDir::new().expect("tempdir");
 
-  // 1. Two `defwasm-export` defs targeting the same `<interface>#<symbol>` must fail with E_WASM_EXPORT_COLLISION.
+  // 1. Two `defwasm-export` defs targeting the same `<interface>#<symbol>` must fail with E_COMPONENT_IR_CONTRACT.
   let collision_snapshot = r#"{} (:package |demo-collision)
   :entries $ {}
     :default $ {}
@@ -734,11 +734,11 @@ fn wasm_component_named_interface_export_rejects_collision_and_invalid_metadata(
   assert!(!col_out.status.success(), "duplicate named interface export must fail");
   let col_stderr = String::from_utf8_lossy(&col_out.stderr);
   assert!(
-    col_stderr.contains("E_WASM_EXPORT_COLLISION") && col_stderr.contains("demo:messaging/handler@0.1.0#handle"),
-    "expected E_WASM_EXPORT_COLLISION for demo:messaging/handler@0.1.0#handle, got:\n{col_stderr}"
+    col_stderr.contains("E_COMPONENT_IR_CONTRACT") && col_stderr.contains("demo:messaging/handler@0.1.0#handle"),
+    "expected E_COMPONENT_IR_CONTRACT for demo:messaging/handler@0.1.0#handle, got:\n{col_stderr}"
   );
 
-  // 2. Reserved Component ABI symbol (`cabi_realloc`) must fail with E_WASM_EXPORT_COLLISION.
+  // 2. Reserved Component ABI symbol (`cabi_realloc`) must fail with E_COMPONENT_IR_CONTRACT.
   let reserved_snapshot = r#"{} (:package |demo-reserved)
   :entries $ {}
     :default $ {}
@@ -774,8 +774,8 @@ fn wasm_component_named_interface_export_rejects_collision_and_invalid_metadata(
   assert!(!res_out.status.success(), "reserved export symbol must fail");
   let res_stderr = String::from_utf8_lossy(&res_out.stderr);
   assert!(
-    res_stderr.contains("E_WASM_EXPORT_COLLISION") && res_stderr.contains("cabi_realloc"),
-    "expected E_WASM_EXPORT_COLLISION for cabi_realloc, got:\n{res_stderr}"
+    res_stderr.contains("E_COMPONENT_IR_CONTRACT") && res_stderr.contains("cabi_realloc"),
+    "expected E_COMPONENT_IR_CONTRACT for cabi_realloc, got:\n{res_stderr}"
   );
 
   // 3. Invalid `:interface` format must be rejected.

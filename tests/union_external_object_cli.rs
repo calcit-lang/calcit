@@ -668,7 +668,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
     String::from_utf8_lossy(&bad_arg.stderr)
   );
   assert!(
-    bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH") || bad_arg_output.contains("E_CALL_ARGUMENT_MISMATCH"),
+    bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH") || bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH"),
     "expected argument mismatch error, got:\n{bad_arg_output}"
   );
 
@@ -1616,11 +1616,11 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote Trait
 "#,
       "try-js-cast raw PlainTrait",
-      "E_JS_CAST_INVALID",
+      "E_JS_FFI_CONTRACT",
     ),
-    ("primitive-target", "", "try-js-cast raw Number", "E_JS_CAST_INVALID"),
-    ("unknown-target", "", "try-js-cast raw UnknownHost", "E_JS_CAST_INVALID"),
-    ("wrong-arity", "", "try-js-cast raw", "E_JS_CAST_INVALID"),
+    ("primitive-target", "", "try-js-cast raw Number", "E_JS_FFI_CONTRACT"),
+    ("unknown-target", "", "try-js-cast raw UnknownHost", "E_JS_FFI_CONTRACT"),
+    ("wrong-arity", "", "try-js-cast raw", "E_JS_FFI_CONTRACT"),
     (
       "browser-target-on-node-entry",
       r#"

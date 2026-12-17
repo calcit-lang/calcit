@@ -142,7 +142,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "([] :green :red)",
       "([] :green :rgb)",
       "list-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
     ("(|a :red)", "(|a :rde)", "map-typo", "E_ENUM_TAG_UNKNOWN", "collection member"),
@@ -188,7 +188,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(Wrap :one :green)",
       "(Wrap :one :rgb)",
       "payload-needs-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (
@@ -238,7 +238,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "([] :red :red)",
       "([] :red :rgb)",
       "assoc-field-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
     (
@@ -252,7 +252,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(fn (m) :red)",
       "(fn (m) :rgb)",
       "method-callback-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "callback result",
     ),
     (
@@ -273,7 +273,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(recur (&- n 1) ([] :red :green :green))",
       "(recur (&- n 1) ([] :red :rgb :green))",
       "recur-list-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
     (
@@ -396,7 +396,7 @@ fn generic_constructor_context_propagates_order_independently() {
       "= (Some :red)\n              Some $ Color :red",
       "= (Some :rgb)\n              Some $ Color :red",
       "some-lhs-needs-payload",
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (

@@ -1829,7 +1829,7 @@ defn main! ()
     let entries = load_snippet_entries(app);
     run_check_only(&entries).expect("macro-expanded predicate dispatch must prune impossible branches");
 
-    // Coarse `(struct? m)` on a provably non-struct (`Map`) prunes its true branch (avoiding E_PROC_ARG_TYPE_MISMATCH
+    // Coarse `(struct? m)` on a provably non-struct (`Map`) prunes its true branch (avoiding E_FN_ARG_TYPE_MISMATCH
     // on `&struct:matches?`), while `(&struct:matches? g Greeter)` inside `defimpl` preserves its runtime guard.
     let guarded_matches_on_map = r#"
 ns app.main
@@ -1874,7 +1874,7 @@ defn main! ()
     let bad_entries = load_snippet_entries(reachable_error_app);
     let err = run_check_only(&bad_entries).expect_err("reachable mismatch must still fail strict check-only");
     assert!(
-      err.contains("E_PROC_ARG_TYPE_MISMATCH") || err.contains("Found 1 errors during preprocessing"),
+      err.contains("E_FN_ARG_TYPE_MISMATCH") || err.contains("Found 1 errors during preprocessing"),
       "unexpected reachable branch error: {err}"
     );
   });
@@ -1896,7 +1896,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       warnings.borrow().iter().all(|warning| !matches!(
         warning.code(),
-        Some("E_LEGACY_NIL_USAGE" | "E_RUNTIME_TYPE_PREDICATE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_DYNAMIC_STYLE")
+        Some("E_LEGACY_NIL_USAGE" | "E_RUNTIME_TYPE_PREDICATE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
       )),
       "migration advisories are reported through advisory channel, got {:?}",
       warnings.borrow()
@@ -1916,7 +1916,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert_eq!(nil_errors.len(), 3, "expected 3 E_LEGACY_NIL_USAGE errors, got {blocking:?}");
     assert!(
       blocking.iter().all(|a| a.code() != Some(snapshot::OPTION_NIL_CHECK_ERROR)),
-      "shadowed non-core enum must emit E_LEGACY_NIL_USAGE, not E_OPTION_NIL_CHECK: {blocking:?}"
+      "shadowed non-core enum must emit E_LEGACY_NIL_USAGE, not E_OPTION_ERASED_TO_NIL: {blocking:?}"
     );
     assert!(
       nil_errors
@@ -1933,14 +1933,14 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
 
     let dyn_errors: Vec<_> = blocking
       .iter()
-      .filter(|a| a.code() == Some("E_LEGACY_DYNAMIC_STYLE"))
+      .filter(|a| a.code() == Some("E_LEGACY_TYPE_SYNTAX"))
       .map(|a| a.message().to_owned())
       .collect();
-    // %{} _ -> 1 blocking E_LEGACY_DYNAMIC_STYLE error
-    assert_eq!(dyn_errors.len(), 1, "expected 1 E_LEGACY_DYNAMIC_STYLE error, got {blocking:?}");
+    // %{} _ -> 1 blocking E_LEGACY_TYPE_SYNTAX error
+    assert_eq!(dyn_errors.len(), 1, "expected 1 E_LEGACY_TYPE_SYNTAX error, got {blocking:?}");
     assert!(
       dyn_errors.iter().any(|msg| msg.contains("`%{} _`")),
-      "expected E_LEGACY_DYNAMIC_STYLE for `%{{}} _`, got {dyn_errors:?}"
+      "expected E_LEGACY_TYPE_SYNTAX for `%{{}} _`, got {dyn_errors:?}"
     );
 
     let pred_errors: Vec<(Vec<u16>, String)> = blocking
@@ -2007,7 +2007,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       modern_warnings.borrow().iter().all(|warning| !matches!(
         warning.code(),
-        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_DYNAMIC_STYLE")
+        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
       )),
       "unexpected migration warnings: {:?}",
       modern_warnings.borrow()
@@ -2015,7 +2015,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       modern_advisories.iter().all(|a| !matches!(
         a.code(),
-        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_DYNAMIC_STYLE")
+        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
       )),
       "canonical Box/Choice/Option/match code must not emit legacy migration warnings: {modern_advisories:?}"
     );

@@ -6,7 +6,7 @@ pub const LEGACY_TYPE_SYNTAX_WARNING: &str = "W_LEGACY_TYPE_SYNTAX";
 /// and `nil?`/`non-nil?` checks on concrete non-nullable types.
 pub const LEGACY_NIL_USAGE_ERROR: &str = "E_LEGACY_NIL_USAGE";
 /// Explicit `Nil` / `:nil` type annotations forbidden in user code (0.64.0).
-pub const NIL_TYPE_FORBIDDEN_ERROR: &str = "E_NIL_TYPE_FORBIDDEN";
+pub const NIL_TYPE_FORBIDDEN_ERROR: &str = "E_NIL_LITERAL_FORBIDDEN";
 /// Bare `nil` literals forbidden in user expressions outside `calcit.core` and explicit `:js-ffi` / `(:open :host)` boundaries (0.64.0).
 pub const NIL_LITERAL_FORBIDDEN_ERROR: &str = "E_NIL_LITERAL_FORBIDDEN";
 /// Runtime type/nil predicates (`nil?`, `non-nil?`, `list?`, `type-of`, ...) banned on ordinary code paths.
@@ -15,9 +15,9 @@ pub const RUNTIME_TYPE_PREDICATE_ERROR: &str = "E_RUNTIME_TYPE_PREDICATE";
 pub const RUNTIME_TYPE_PREDICATE_WARNING: &str = "W_RUNTIME_TYPE_PREDICATE";
 /// Legacy dynamic styles (`impl-traits`, `%{} _`, `%::`) replaced by nominal `defstruct`/`defenum`
 /// direct constructors, top-level `(:impls …)` + `defimpl`, or `(Dyn Trait)`.
-pub const LEGACY_DYNAMIC_STYLE_ERROR: &str = "E_LEGACY_DYNAMIC_STYLE";
+pub const LEGACY_DYNAMIC_STYLE_ERROR: &str = "E_LEGACY_TYPE_SYNTAX";
 /// User-space variadic `& args` parameters in `defn` / `fn` outside `calcit.core`, `calcit.internal`, and `defmacro` (removed in 0.65.0).
-pub const REMOVED_USER_VARIADIC_ERROR: &str = "E_REMOVED_USER_VARIADIC";
+pub const REMOVED_USER_VARIADIC_ERROR: &str = "E_REMOVED_SYNTAX";
 pub const LEGACY_TYPE_SYNTAX_CODE: &str = "E_LEGACY_TYPE_SYNTAX";
 
 /// One-line Cirru for diagnostics: nested lists in parentheses, a trailing
@@ -190,7 +190,7 @@ pub(super) fn check_raw_schema_syntax(files: &Edn, path: &str) -> Result<(), Str
 }
 
 /// Error code for the legacy `Optional<T>` type removed in 0.33.0.
-pub const LEGACY_OPTIONAL_TYPE_CODE: &str = "E_LEGACY_OPTIONAL_TYPE";
+pub const LEGACY_OPTIONAL_TYPE_CODE: &str = "E_LEGACY_TYPE_SYNTAX";
 
 pub(super) fn is_legacy_optional_leaf(value: &str) -> bool {
   matches!(value.trim_start_matches('\''), "Optional" | "calcit.core/Optional")
@@ -814,7 +814,7 @@ pub const OPTION_ERASED_ERROR: &str = "E_OPTION_ERASED_TO_NIL";
 
 /// Error code for `nil?`, `non-nil?`, `either` or a truthiness test on an
 /// Option value in project code (blocking since 0.41.0, #2653).
-pub const OPTION_NIL_CHECK_ERROR: &str = "E_OPTION_NIL_CHECK";
+pub const OPTION_NIL_CHECK_ERROR: &str = "E_OPTION_ERASED_TO_NIL";
 
 pub const OPEN_FAMILY_WARNING: &str = "W_OPEN_FAMILY";
 
@@ -896,7 +896,7 @@ pub fn collect_open_family_count(snapshot: &Snapshot, namespaces: &HashSet<Strin
 
 /// Error code for `AnyEnum` / `AnyFn` / `AnyStruct` inside a project `Fn`
 /// schema that carries no `(:open …)` reason (blocking since 0.39.0, #2635).
-pub const OPEN_WITHOUT_REASON_ERROR: &str = "E_OPEN_WITHOUT_REASON";
+pub const OPEN_WITHOUT_REASON_ERROR: &str = "E_BROAD_TYPE";
 
 /// One project definition whose `Fn` schema holds open families without a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]

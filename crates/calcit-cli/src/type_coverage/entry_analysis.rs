@@ -128,7 +128,7 @@ pub(super) fn entry_schema_issues(ns: &str, def_name: &str, code: &Cirru, schema
         ("W_SCHEMA_MISSING", "has no declared macro schema")
       } else {
         (
-          "W_MACRO_SCHEMA_DYNAMIC",
+          "W_DYNAMIC_TYPE_DEBT",
           "declares an intentionally untyped whole-Dynamic macro schema",
         )
       };
@@ -154,7 +154,7 @@ pub(super) fn entry_schema_issues(ns: &str, def_name: &str, code: &Cirru, schema
     let warning = match occurrence.kind {
       WeakTypeKind::UnresolvedTypeSlot => "W_UNRESOLVED_TYPE_SLOT",
       WeakTypeKind::SchemaOpen => "W_OPEN_FAMILY",
-      _ => "W_SCHEMA_DYNAMIC",
+      _ => "W_DYNAMIC_TYPE_DEBT",
     };
     issues.push(format!(
       "[{warning}] {} is unresolved ({}). Fix: {}",

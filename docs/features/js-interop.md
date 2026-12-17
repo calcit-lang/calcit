@@ -48,7 +48,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 
 | 类型 / 原语 | 语义角色 | 严格检查规则 |
 | --- | --- | --- |
-| `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_UNTYPED_JS_OBJECT_ACCESS`），须先 `js-cast` 或 `try-js-cast` 为 `defexternal` |
+| `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_JS_FFI_CONTRACT`），须先 `js-cast` 或 `try-js-cast` 为 `defexternal` |
 | `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_CONTRACT`） |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
@@ -329,7 +329,7 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 | --- | --- | --- |
 | `E_JS_FFI_FEATURE_REQUIRED` | 在未标注 `:js-ffi` 的函数体内执行宿主操作 | 下沉到带 `:features :js-ffi` 的小型适配器函数 |
 | `E_JS_FFI_TARGET_MISMATCH` | `:browser` 与 `:node` 绑定在错误入口混用 | 拆分共享核心命名空间与宿主专属入口 |
-| `E_UNTYPED_JS_OBJECT_ACCESS` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` 或 `try-js-cast` |
+| `E_JS_FFI_CONTRACT` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` 或 `try-js-cast` |
 | `E_JS_FFI_CONTRACT` | 直接解引用 `JsNullish<T>` | 先用 `js-present?` / `js-nullish->option` 收窄或改用 `.?-`/`.?!` |
 | `E_JS_FFI_CONTRACT` | 向未列入 `:writable` 的外部字段调用 `js-set` | 核实宿主允许写入后加入 `:writable` 集合 |
 | `E_UNSCOPED_UNSAFE_COERCE` | 在非 `:js-ffi` / `:erased-cache` 作用域调用 `unsafe-coerce` | 优先改用 `js-cast`、`try-js-cast` 或受检 decoder |

@@ -348,7 +348,7 @@ fn schema_edit_rejects_the_core_only_intrinsic_reason() {
   );
   assert!(!rejected.status.success(), "project schemas cannot use :intrinsic");
   let stderr = String::from_utf8_lossy(&rejected.stderr);
-  assert!(stderr.contains("E_OPEN_WITHOUT_REASON") && stderr.contains("reserved"), "{stderr}");
+  assert!(stderr.contains("E_BROAD_TYPE") && stderr.contains("reserved"), "{stderr}");
   assert_eq!(fs::read(&snapshot).unwrap(), before, "a rejected schema is not written");
   assert_success(
     &run_calcit(
@@ -1549,7 +1549,7 @@ fn import_edits_reject_legacy_list_prefixed_rules_and_migrate_via_format() {
   );
   assert!(!rejected.status.success(), "edit imports must reject legacy `[]` markers");
   assert!(
-    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_SYNTAX"),
     "{}",
     String::from_utf8_lossy(&rejected.stderr)
   );
@@ -1611,7 +1611,7 @@ fn import_edits_reject_legacy_list_prefixed_rules_and_migrate_via_format() {
   );
   assert!(!rejected_add.status.success(), "add-import must reject legacy `[]` prefix");
   assert!(
-    String::from_utf8_lossy(&rejected_add.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    String::from_utf8_lossy(&rejected_add.stderr).contains("E_LEGACY_SYNTAX"),
     "{}",
     String::from_utf8_lossy(&rejected_add.stderr)
   );

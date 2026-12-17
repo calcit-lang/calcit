@@ -4,7 +4,7 @@
   :package |legacy-optional-advisory
   :entries $ {} $ :default
     {}
-      :description "|Legacy Optional<T> is rejected while loading the Snapshot (E_LEGACY_OPTIONAL_TYPE); the error lists every position and leaves the Option forms out."
+      :description "|Legacy Optional<T> is rejected while loading the Snapshot (E_LEGACY_TYPE_SYNTAX); the error lists every position and leaves the Option forms out."
       :init-fn 'legacy-optional-advisory.main/main!
       :mode :native
       :reload-fn 'legacy-optional-advisory.main/reload!
@@ -15,14 +15,14 @@
     %{} 'FileEntry
       :defs $ {}
         'Box $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ defstruct Box
             :value $ quote $ Optional Number
             :label 'String
           :examples $ []
           :schema $ quote StructDef
         'Choice $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ defenum Choice
             :maybe $ quote $ Optional String
             :plain 'Number
@@ -34,7 +34,7 @@
           :examples $ []
           :schema $ quote StructDef
         'fallback $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ def fallback nil
           :examples $ []
           :schema $ quote $ Optional Number
@@ -56,7 +56,7 @@
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'use-assert-type $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ defn use-assert-type (x)
             let
                 y x
@@ -65,7 +65,7 @@
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
         'use-decoder $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ defn use-decoder (text)
             let
                 decoded $ parse-cirru-edn-as text $ :: 'Optional 'Number
@@ -73,7 +73,7 @@
           :examples $ []
           :schema $ quote $ Fn String (-> Unit)
         'use-hint-fn $ %{} 'CodeEntry
-          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_OPTIONAL_TYPE load error (0.33.0)."
+          :doc "|Removed-syntax fixture: still spells Optional to pin the E_LEGACY_TYPE_SYNTAX load error (0.33.0)."
           :code $ quote $ defn use-hint-fn (x)
             let
                 pick $ fn (value)

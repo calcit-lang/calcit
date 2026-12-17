@@ -910,7 +910,7 @@ pub(super) fn validate_component_export_symbols(export_adapters: &[CabiExportAda
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASM_EXPORT_COLLISION: `{}` exports reserved Component ABI symbol `{}`",
+          "E_COMPONENT_IR_CONTRACT: `{}` exports reserved Component ABI symbol `{}`",
           adapter.owner, adapter.emitted_symbol
         ),
       ));
@@ -919,7 +919,7 @@ pub(super) fn validate_component_export_symbols(export_adapters: &[CabiExportAda
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASM_EXPORT_COLLISION: Component export symbol `{}` collides between `{prev_owner}` and `{}`",
+          "E_COMPONENT_IR_CONTRACT: Component export symbol `{}` collides between `{prev_owner}` and `{}`",
           adapter.emitted_symbol, adapter.owner
         ),
       ));
@@ -930,7 +930,7 @@ pub(super) fn validate_component_export_symbols(export_adapters: &[CabiExportAda
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASM_EXPORT_COLLISION: Component post-return symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
+          "E_COMPONENT_IR_CONTRACT: Component post-return symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
           adapter.owner
         ),
       ));
@@ -941,7 +941,7 @@ pub(super) fn validate_component_export_symbols(export_adapters: &[CabiExportAda
       return Err(PerceusCodegenError::new(
         &adapter.owner,
         format!(
-          "E_WASM_EXPORT_COLLISION: Component callback symbol `{}` collides between `{prev_owner}` and `{}`",
+          "E_COMPONENT_IR_CONTRACT: Component callback symbol `{}` collides between `{prev_owner}` and `{}`",
           sc.callback_symbol, adapter.owner
         ),
       ));

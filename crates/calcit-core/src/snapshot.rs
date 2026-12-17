@@ -1029,7 +1029,7 @@ fn parse_loaded_schema_annotation(value: &Edn, owner: &str) -> Result<Arc<Calcit
   }
   let annotation = parse_loaded_schema_annotation_form(value, owner)?;
   match crate::calcit::decode_boundary_shape_error(&annotation) {
-    Some(reason) => Err(format!("[E_DECODE_BOUNDARY_SHAPE] {owner}: {reason}")),
+    Some(reason) => Err(format!("[E_CODEC_DERIVE] {owner}: {reason}")),
     None => Ok(annotation),
   }
 }

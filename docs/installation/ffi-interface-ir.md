@@ -41,7 +41,7 @@ calcit calcit.cirru ffi export --boundary component
 | **调用模式** | `sync`（`edn-buffer-v1`）、`async`（`async-task-v1`）、`blocking-callback`（`blocking-host-v1`） | `sync` 或 `async`（由函数 schema `:async` 决定） |
 | **基础与容器类型** | `Unit`、`Bool`、`Number`、`Int8`..`UInt64`、`Float32`/`Float64`、`String`、`Buffer`、`List`、`Option`、`Result`、本地单态 `Struct`/`Enum` | 同左闭合单态子集（精确映射 WIT Canonical ABI） |
 | **专属扩展类型** | 支持 `FfiResource`（`resource-v1` 句柄）与闭合 `defunion` | 支持 `ReadableByteStream`（仅限 `async defwasm-export` 直接单参，映射 WIT `stream<u8>`） |
-| **拒绝类型与诊断** | `Dynamic`、回调闭包、`FfiTask`/`FfiResponse`、`Map`/`Set`/`Ref`（统一报 `E_FFI_IR_UNSUPPORTED_TYPE`） | 额外拒绝 `defunion` 与 `FfiResource`（`E_FFI_IR_UNSUPPORTED_TYPE`） |
+| **拒绝类型与诊断** | `Dynamic`、回调闭包、`FfiTask`/`FfiResponse`、`Map`/`Set`/`Ref`（统一报 `E_FFI_IR_DECLARATION`） | 额外拒绝 `defunion` 与 `FfiResource`（`E_FFI_IR_DECLARATION`） |
 
 > 注：`:kind :external-object`（`defexternal`）属于 JS 静态成员检查契约而非可导出函数绑定，请用 `calcit query def <ns>/<Name> --format edn` 查看。
 

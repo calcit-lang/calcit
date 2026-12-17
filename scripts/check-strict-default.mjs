@@ -32,7 +32,7 @@ for (const call of ["(f |bad)", "(.call f |bad)", "(.call-args f ([] |bad))", "(
   const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
   const rejected = run(["eval", source]);
   expectStatus(rejected, 1, call);
-  assert.match(rejected.stderr, /E_LOCAL_FN_ARG_TYPE_MISMATCH/);
+  assert.match(rejected.stderr, /E_FN_ARG_TYPE_MISMATCH/);
 }
 for (const call of ["(apply f ([] |bad))", "(apply f ([]))", "(let ((invoke apply)) (invoke f ([] |bad)))"]) {
   const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
@@ -55,9 +55,9 @@ for (const [label, source, diagnostic] of [
   ["missing hint schema", "hint-fn", /hint-fn expects.*got 0 arguments/],
   ["extra hint argument", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number)) :extra) (f)", /hint-fn expects.*got 3 arguments/],
   ["wrapped body schema", "fn (value) (hint-fn (:: 'Fn ({} (:args ([] 'String)) (:return 'String)))) value", /hint-fn expects a function type/],
-  ["callback wrapper", "hint-fn ({} (:args ([])) (:return 'Number)) (:: fn () 1)", /E_LEGACY_HINT_FN_TARGET.*inside the body of the function it describes/],
-  ["local target", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number))) (f)", /E_LEGACY_HINT_FN_TARGET.*`hint-fn f schema` was removed in 0\.32\.0/],
-  ["numeric local target", "let ((f 7)) (hint-fn f ({} (:args ([])) (:return 'Number))) (&type-of f)", /E_LEGACY_HINT_FN_TARGET/],
+  ["callback wrapper", "hint-fn ({} (:args ([])) (:return 'Number)) (:: fn () 1)", /E_LEGACY_SYNTAX.*inside the body of the function it describes/],
+  ["local target", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number))) (f)", /E_LEGACY_SYNTAX.*`hint-fn f schema` was removed in 0\.32\.0/],
+  ["numeric local target", "let ((f 7)) (hint-fn f ({} (:args ([])) (:return 'Number))) (&type-of f)", /E_LEGACY_SYNTAX/],
 ]) {
   const invalid = run(["eval", source]);
   expectStatus(invalid, 1, label);
@@ -149,7 +149,7 @@ for (const [label, body] of [
   hint-fn $ {} (:args $ [] 'Dynamic $ :: 'List 'Dynamic) (:return 'Dynamic)
   ${body}`]);
   expectStatus(invalid, 1, `${label} does not prove callability`);
-  assert.match(invalid.stderr, /E_DYNAMIC_CALL/, `${label} retains the existing dynamic-call diagnostic`);
+  assert.match(invalid.stderr, /E_DYNAMIC_METHOD_DISPATCH/, `${label} retains the existing dynamic-call diagnostic`);
 }
 
 // These programs must fail before execution, so they cannot be attached tests.
@@ -585,7 +585,7 @@ try {
   for (const [label, mode] of [["check", ["--check-only"]], ["native", []], ["JS", ["js"]], ["WASM", ["wasm"]], ["WASI", ["wasi"]]]) {
     const invalid = run([conflictingHintSnapshot, "--emit-path", join(asyncFixture, `hint-conflict-${label}`), ...mode]);
     expectStatus(invalid, 1, `${label} rejects the removed two-argument hint before execution`);
-    assert.match(invalid.stderr, /E_LEGACY_HINT_FN_TARGET/);
+    assert.match(invalid.stderr, /E_LEGACY_SYNTAX/);
   }
   const snapshot = join(asyncFixture, "calcit.cirru");
   await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
@@ -675,7 +675,7 @@ try {
     for (const mode of [[], ["--check-only"], ["js"], ["wasm"]]) {
       const rejected = run([snapshot, "--emit-path", join(project, "malformed"), ...mode]);
       expectStatus(rejected, 1, `rejects malformed spread: ${expression} ${mode}`);
-      assert.match(rejected.stderr, /E_SPREAD_TYPE_MISMATCH/);
+      assert.match(rejected.stderr, /E_FN_ARG_TYPE_MISMATCH/);
       assert.match(rejected.stderr, /expected.*got/);
     }
   }
@@ -696,7 +696,7 @@ try {
   inFixture("edit", "transaction", "--code", transaction, "--expect-revision", preview.scoped_revision);
   const strictOptional = run([snapshot, "--check-only"]);
   expectStatus(strictOptional, 1, "default strict rejects lexical optional parameters");
-  assert.match(strictOptional.stderr, /E_LEGACY_OPTIONAL_PARAM/);
+  assert.match(strictOptional.stderr, /E_LEGACY_TYPE_SYNTAX/);
   console.log("Lexical optional parameters are rejected by default");
 } finally {
   await rm(spreadFixture, { recursive: true, force: true });
@@ -729,7 +729,7 @@ assert.match(genericEnumCallback.stdout, /:err :oops/);
 
 const incompatibleEnumCallback = run(["eval", ".map-err (Result :err |oops) inc"]);
 expectStatus(incompatibleEnumCallback, 1, "enum callback input mismatch");
-assert.match(incompatibleEnumCallback.stdout + incompatibleEnumCallback.stderr, /E_METHOD_ARG_TYPE_MISMATCH/);
+assert.match(incompatibleEnumCallback.stdout + incompatibleEnumCallback.stderr, /E_FN_ARG_TYPE_MISMATCH/);
 
 const openMerge = run([
   "eval",
@@ -761,12 +761,12 @@ for (const [label, args] of [
 ]) {
   const result = run(["eval", `let ((check (fn (left right) (hint-fn ({} (:generics ([] 'T)) (:args ([] 'T 'T)) (:return 'Unit))) &unit))) (check ${args})`]);
   expectStatus(result, 1, label);
-  if (!result.stderr.includes("E_LOCAL_FN_ARG_TYPE_MISMATCH")) {
+  if (!result.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
     throw new Error(`${label} lost its type diagnostic:\n${result.stderr}`);
   }
   const restResult = run(["eval", `let ((check (fn (left & right) (hint-fn ({} (:generics ([] 'T)) (:args ([] 'T)) (:rest 'T) (:return 'Unit))) &unit))) (check ${args})`]);
   expectStatus(restResult, 1, `${label} in local rest call`);
-  if (!restResult.stderr.includes("E_LOCAL_FN_ARG_TYPE_MISMATCH")) {
+  if (!restResult.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
     throw new Error(`${label} lost its local rest diagnostic:\n${restResult.stderr}`);
   }
   const equalityResult = run(["eval", `= ${args}`]);
@@ -781,25 +781,25 @@ expectStatus(validMapMethod, 0, "typed Map .assoc accepts a matching value");
 
 const invalidDirectMapAssoc = run(["eval", "&map:assoc ({} (:a 1)) :b |oops"]);
 expectStatus(invalidDirectMapAssoc, 1, "direct Map association rejects a mismatched value");
-if (!invalidDirectMapAssoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidDirectMapAssoc.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`direct Map association lost its type diagnostic:\n${invalidDirectMapAssoc.stderr}`);
 }
 
 const invalidMapMethod = run(["eval", "let ((m ({} (:a 1)))) (m .assoc :b |oops)"]);
 expectStatus(invalidMapMethod, 1, "typed Map .assoc rejects a mismatched value");
-if (!invalidMapMethod.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidMapMethod.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`typed Map .assoc lost its lowered Proc type diagnostic:\n${invalidMapMethod.stderr}`);
 }
 
 const invalidTrailingMapAssoc = run(["eval", "&map:assoc ({} (:a 1)) :b 2 :c |oops"]);
 expectStatus(invalidTrailingMapAssoc, 1, "direct Map association rejects a mismatched trailing pair value");
-if (!invalidTrailingMapAssoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidTrailingMapAssoc.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`direct Map association lost its trailing pair type diagnostic:\n${invalidTrailingMapAssoc.stderr}`);
 }
 
 const invalidSpreadMapAssoc = run(["eval", "&map:assoc ({} (:a 1)) & ([] :b 2 :c |oops)"]);
 expectStatus(invalidSpreadMapAssoc, 1, "direct Map association rejects a mismatched literal-spread trailing pair value");
-if (!invalidSpreadMapAssoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidSpreadMapAssoc.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`direct Map association lost its literal-spread trailing pair type diagnostic:\n${invalidSpreadMapAssoc.stderr}`);
 }
 
@@ -826,13 +826,13 @@ expectStatus(validMapDissoc, 0, "typed Map .dissoc accepts a matching key");
 
 const invalidDirectMapDissoc = run(["eval", "&map:dissoc ({} (:a 1)) |oops"]);
 expectStatus(invalidDirectMapDissoc, 1, "direct Map dissociation rejects a mismatched key");
-if (!invalidDirectMapDissoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidDirectMapDissoc.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`direct Map dissociation lost its type diagnostic:\n${invalidDirectMapDissoc.stderr}`);
 }
 
 const invalidMapDissoc = run(["eval", "let ((m ({} (:a 1)))) (m .dissoc |oops)"]);
 expectStatus(invalidMapDissoc, 1, "typed Map .dissoc rejects a mismatched key");
-if (!invalidMapDissoc.stderr.includes("E_PROC_ARG_TYPE_MISMATCH")) {
+if (!invalidMapDissoc.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
   throw new Error(`typed Map .dissoc lost its lowered Proc type diagnostic:\n${invalidMapDissoc.stderr}`);
 }
 

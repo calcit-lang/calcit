@@ -257,7 +257,7 @@ pub(super) fn reject_strict_nominal_enum_stringification(
     format!(
       "implicit `{operation}` stringification of `{enum_name}` is not allowed in strict code at {file_ns}/{def_name}; {handling}; use `to-lispy-string` only when the enum representation itself is intended"
     ),
-    "E_NOMINAL_ENUM_STRINGIFICATION",
+    "E_NOMINAL_ENUM_LEGACY_USE",
     call_stack,
     value.get_location().or_else(|| head.get_location()),
   ))
@@ -1553,7 +1553,7 @@ pub(super) fn reject_cond_without_default(
   Err(error)
 }
 
-pub(super) const LEGACY_DEFIMPL_NAME_ERROR: &str = "E_LEGACY_DEFIMPL_NAME";
+pub(super) const LEGACY_DEFIMPL_NAME_ERROR: &str = "E_LEGACY_SYNTAX";
 
 /// `defimpl T Trait …` names the struct or enum it implements: a local bound to
 /// a struct/enum definition, or a top-level one. The retired
@@ -1939,7 +1939,7 @@ pub(super) fn reject_legacy_trait_method_tag_syntax(
       format!(
         "`{macro_name}` method key `:{method_name}` in {file_ns}/{source_name} is retired; use `.{method_name}` instead (external-object `:field` remains supported)"
       ),
-      "E_LEGACY_TRAIT_METHOD_KEY",
+      "E_LEGACY_SYNTAX",
       call_stack,
       entry.get_location(),
     ));
@@ -2006,7 +2006,7 @@ pub(super) fn warn_on_method_name_conflict(
       TraitMethodResolution::Invalid(error) => {
         let message = format!("[Error] method `.{method_name}` cannot use invalid trait metadata in {file_ns}/{def_name}: {error}");
         let loc = head.get_location().or_else(|| receiver.get_location());
-        gen_check_warning_code_at(message, "E_TRAIT_METADATA_INVALID", file_ns, loc, check_warnings);
+        gen_check_warning_code_at(message, "E_INVALID_TRAIT_SCHEMA", file_ns, loc, check_warnings);
         return;
       }
       _ => return,
@@ -2030,5 +2030,5 @@ pub(super) fn warn_on_method_name_conflict(
   );
 
   let loc = head.get_location().or_else(|| receiver.get_location());
-  gen_check_warning_code_at(message, "E_AMBIGUOUS_METHOD_DISPATCH", file_ns, loc, check_warnings);
+  gen_check_warning_code_at(message, "E_AMBIGUOUS_TRAIT_METHOD", file_ns, loc, check_warnings);
 }

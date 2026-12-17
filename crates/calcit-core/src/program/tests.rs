@@ -1095,11 +1095,7 @@ fn predicate_guard_proof_is_invalidated_when_body_changes() {
     assert!(lookup_compiled_def(ns, caller).is_none());
 
     let error = runner::preprocess::ensure_ns_def_compiled(ns, caller, &warnings, &stack).expect_err("reject unproven guard");
-    assert_eq!(
-      error.code.as_deref(),
-      Some("E_PREDICATE_GUARD_UNPROVEN"),
-      "{replacement}: {error:?}"
-    );
+    assert_eq!(error.code.as_deref(), Some("E_ASSERT_TYPE_UNPROVEN"), "{replacement}: {error:?}");
     assert!(lookup_proven_guard(ns, predicate).is_none());
   }
 }
@@ -2413,7 +2409,7 @@ fn defimpl_type_trait_is_looked_up_only_in_the_type_and_trait_namespaces() {
 
   let mut unknown = impl_attach_program("defstruct P (:name String) (:impls Missing)", &[], &[]);
   let error = impl_attach::attach_source_impls(&mut unknown).expect_err("unknown trait");
-  assert!(error.starts_with("[E_UNKNOWN_IMPLS_TRAIT] app.m/P"), "{error}");
+  assert!(error.starts_with("[E_INVALID_TRAIT_SCHEMA] app.m/P"), "{error}");
 
   for repeated_source in [
     "defstruct P (:name String) (:impls t/Labeled t/Labeled)",

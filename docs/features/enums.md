@@ -430,7 +430,7 @@ let
 Requirements for the rewrite to trigger:
 
 - The function schema must reference a named enum or a union containing named enums; a bound type slot can supply this context.
-- The argument at the call site must be an anonymous enum literal (`::`) with a literal tag (`%:: _` triggers `E_LEGACY_DYNAMIC_STYLE`).
+- The argument at the call site must be an anonymous enum literal (`::`) with a literal tag (`%:: _` triggers `E_LEGACY_TYPE_SYNTAX`).
 - The relevant definitions must be resolvable at preprocess time. For a union, exactly one member enum must declare that tag; overlapping tags are not guessed, even when payload arities differ.
 
 The constructed variant's payload arity and types are checked. If no unique target is available, the literal is left unchanged; the ordinary argument type check can then reject it.
@@ -480,16 +480,16 @@ defn default-filter () :all               ; 返回值声明为 Filter：Filter :
 | 编码 | 情况 |
 | --- | --- |
 | `E_ENUM_TAG_UNKNOWN` | tag 不是该 enum 的分支，例如 `Filter has no :actve variant`，并列出全部分支 |
-| `E_ENUM_PAYLOAD_ARITY` | 分支带载荷（如 `:tagged`），裸 tag 不能构造 |
+| `E_ENUM_CONTRACT` | 分支带载荷（如 `:tagged`），裸 tag 不能构造 |
 | `E_ENUM_TAG_UNKNOWN` | union 中多个 enum 成员都有这个零载荷分支，需要写出 `Filter :all` |
 
 ## Notes
 
 - Enum values are immutable and retain their enum definition.
-- `defenum` 必须在命名空间顶层声明（局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`）；开放匿名枚举类型 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除（报 `E_REMOVED_ANONYMOUS_ENUM`）。
+- `defenum` 必须在命名空间顶层声明（局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`）；开放匿名枚举类型 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除（报 `E_REMOVED_SYNTAX`）。
 - `match` 是唯一的 enum 模式匹配表层语法，并提供穷尽性检查；当不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>` 且两者同属某个 `defunion` 时，编译器会自动统一为 `Option<Union>`。
 - Use `&enum:nth` to directly access payload values by index (0 = tag, 1+ = payloads).
-- 始终使用 `EnumDef :tag ...` 直接构造具名枚举；旧 `%:: _ :tag ...` 报 `E_LEGACY_DYNAMIC_STYLE`。
+- 始终使用 `EnumDef :tag ...` 直接构造具名枚举；旧 `%:: _ :tag ...` 报 `E_LEGACY_TYPE_SYNTAX`。
 
 ## See Also
 

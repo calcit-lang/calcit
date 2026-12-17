@@ -154,7 +154,7 @@ impl<'a> MonoState<'a> {
       self.overflow_error = Some(PerceusCodegenError::new(
         format!("{callee_ns}/{callee_def}"),
         format!(
-          "E_WASM_POLYMORPHIC_GROWTH: `{callee_ns}/{callee_def}` triggers unbounded recursive growing specialization with expanding type arguments"
+          "E_WASM_TARGET: `{callee_ns}/{callee_def}` triggers unbounded recursive growing specialization with expanding type arguments"
         ),
       ));
       return None;

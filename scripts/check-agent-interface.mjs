@@ -817,9 +817,9 @@ const scenarios = [
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-enum"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-enum-overlap"],
         ["E_FN_RETURN_UNPROVEN", "fix-command.main/legacy-nested"],
-        ["E_CALL_ARGUMENT_MISMATCH", "fix-command.main/option-struct-field"],
+        ["E_FN_ARG_TYPE_MISMATCH", "fix-command.main/option-struct-field"],
         ["E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/runtime-struct-field"],
-        ["E_CALL_ARGUMENT_MISMATCH", "fix-command.main/union-struct-field"],
+        ["E_FN_ARG_TYPE_MISMATCH", "fix-command.main/union-struct-field"],
         ["E_GENERIC_WHERE_BOUND_MISMATCH", "fix-command.main/unknown-struct-field"],
       ];
       if (result.diagnostics?.length !== expected.length ||
@@ -1282,7 +1282,7 @@ for (const { name, base, expectedStatus = 0, check } of [
     base: ["calcit/test.cirru", "query", "context", "calcit.core/&list:contains?", "--budget", "1800"],
     check: (result) => {
       assert.equal(result.data.code.cirru, "&runtime-implementation");
-      assert.ok(result.diagnostics.some((item) => item.code === "I_SOURCE_BODY_UNAVAILABLE"));
+      assert.ok(result.diagnostics.some((item) => item.code === "I_CONTEXT_UNAVAILABLE"));
     },
   },
   {
@@ -1316,7 +1316,7 @@ for (const { name, base, expectedStatus = 0, check } of [
     name: "invalid type EDN failure",
     base: ["calcit/test.cirru", "query", "type", "not-a-type"],
     expectedStatus: 1,
-    check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_INVALID_TYPE"),
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_FAILED"),
   },
   {
     name: "retired :any type EDN failure",
@@ -1336,14 +1336,14 @@ for (const { name, base, expectedStatus = 0, check } of [
     expectedStatus: 1,
     check: (result) => {
       assert.equal(result.schema_version, 2);
-      assert.equal(result.diagnostics[0].code, "E_QUERY_INVALID_PATH");
+      assert.equal(result.diagnostics[0].code, "E_QUERY_FAILED");
     },
   },
   {
     name: "missing definition EDN failure",
     base: ["calcit/test.cirru", "query", "context", "calcit.core/not-there"],
     expectedStatus: 1,
-    check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_TARGET_NOT_FOUND"),
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_FAILED"),
   },
   {
     name: "invalid search path EDN failure",
@@ -1351,7 +1351,7 @@ for (const { name, base, expectedStatus = 0, check } of [
     expectedStatus: 1,
     check: (result) => {
       assert.equal(result.command, "query.search");
-      assert.equal(result.diagnostics[0].code, "E_QUERY_INVALID_PATH");
+      assert.equal(result.diagnostics[0].code, "E_QUERY_FAILED");
     },
   },
   {
@@ -1762,7 +1762,7 @@ try {
     if (structured) {
       const envelope = JSON.parse(failed.stdout);
       assert.equal(envelope.data, null, "query failure must not emit partial success data");
-      assert.equal(envelope.diagnostics[0].code, "E_QUERY_TARGET_NOT_FOUND");
+      assert.equal(envelope.diagnostics[0].code, "E_QUERY_FAILED");
     } else {
       assert.equal(failed.stdout, "", "unknown output format has no parseable structured contract");
     }
@@ -1781,8 +1781,8 @@ try {
     { name: "query config", args: ["query", "config"], command: "config.show" },
     { name: "config show", args: ["config", "show"], command: "config.show" },
     { name: "config modules", args: ["config", "modules"], command: "config.modules" },
-    { name: "missing context", args: ["query", "context", "app.main/not-there"], command: "query.context", expectedStatus: 1, expectedDiagnostic: "E_QUERY_TARGET_NOT_FOUND" },
-    { name: "invalid type", args: ["query", "type", "not-a-type"], command: "query.type", expectedStatus: 1, expectedDiagnostic: "E_QUERY_INVALID_TYPE" },
+    { name: "missing context", args: ["query", "context", "app.main/not-there"], command: "query.context", expectedStatus: 1, expectedDiagnostic: "E_QUERY_FAILED" },
+    { name: "invalid type", args: ["query", "type", "not-a-type"], command: "query.type", expectedStatus: 1, expectedDiagnostic: "E_QUERY_FAILED" },
   ]) {
     for (const format of ["edn", "json"]) {
       const readOnlyQuery = run(...args, "--format", format);

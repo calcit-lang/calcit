@@ -146,7 +146,7 @@ pub(crate) fn validate_trait_impl_associated_types(
         missing.join(", ")
       ),
     );
-    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_MISSING"));
+    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
     return Err(error);
   }
   let unexpected: Vec<&str> = associated_types
@@ -163,7 +163,7 @@ pub(crate) fn validate_trait_impl_associated_types(
         unexpected.join(", ")
       ),
     );
-    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
     return Err(error);
   }
   for binding in associated_types {
@@ -180,7 +180,7 @@ pub(crate) fn validate_trait_impl_associated_types(
           binding.arity()
         ),
       );
-      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE_UNKNOWN"));
+      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
       return Err(error);
     }
   }

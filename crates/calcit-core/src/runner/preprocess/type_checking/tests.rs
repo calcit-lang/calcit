@@ -202,7 +202,7 @@ fn local_function_rest_arguments_are_checked() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1, "typed local rest args should produce one mismatch: {warnings:?}");
-  assert_eq!(warnings[0].code(), Some("E_LOCAL_FN_ARG_TYPE_MISMATCH"));
+  assert_eq!(warnings[0].code(), Some("E_FN_ARG_TYPE_MISMATCH"));
   assert!(warnings[0].message().contains("arg 2 expects type `:number`"));
 }
 

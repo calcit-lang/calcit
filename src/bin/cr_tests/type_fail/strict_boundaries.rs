@@ -73,7 +73,7 @@ fn strict_type_fail_dynamic_nominal_method_reports_stable_error_code() {
     let _strict = StrictTypesReset::enabled();
     let err = run_check_only(&entries).expect_err("Dynamic nominal method dispatch should fail strict check-only");
 
-    assert!(err.contains("E_DYNAMIC_POSTFIX_METHOD"), "unexpected strict dispatch error: {err}");
+    assert!(err.contains("E_DYNAMIC_METHOD_DISPATCH"), "unexpected strict dispatch error: {err}");
     assert!(err.contains("`.unwrap-or`"), "method should be explicit: {err}");
     assert!(
       err.contains("statically known Option or Result schema"),
@@ -94,7 +94,7 @@ fn strict_type_fail_general_dynamic_method_reports_receiver_source() {
     let entries = load_fixture_entries(fixture);
     let err = run_check_only(&entries).expect_err("ordinary method dispatch on Dynamic must fail strict check-only");
 
-    assert!(err.contains("E_DYNAMIC_POSTFIX_METHOD"), "unexpected strict dispatch error: {err}");
+    assert!(err.contains("E_DYNAMIC_METHOD_DISPATCH"), "unexpected strict dispatch error: {err}");
     assert!(err.contains("`.custom`"), "method should be explicit: {err}");
     assert!(
       err.contains("receiver schema that resolves to Dynamic"),
@@ -181,10 +181,7 @@ fn strict_type_fail_untyped_js_object_access_reports_stable_error_code() {
     let entries = load_fixture_entries(fixture);
     let err = run_check_only(&entries).expect_err("literal access on a bare JsObject must fail strict check-only");
 
-    assert!(
-      err.contains("E_UNTYPED_JS_OBJECT_ACCESS"),
-      "unexpected strict JS object access error: {err}"
-    );
+    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected strict JS object access error: {err}");
     assert!(err.contains(".-length"), "operation should be explicit: {err}");
     assert!(err.contains("inferred `JsObject`"), "receiver evidence should be explicit: {err}");
     assert!(err.contains("external-object trait"), "migration should be actionable: {err}");
@@ -200,7 +197,7 @@ fn strict_type_fail_unbound_trait_field_tag_key_reports_stable_error_code() {
     let err = run_check_only(&entries).expect_err("a Tag key on a type-variable receiver must fail strict check-only");
 
     assert!(
-      err.contains("E_UNTYPED_JS_OBJECT_ACCESS"),
+      err.contains("E_JS_FFI_CONTRACT"),
       "unexpected strict type-variable host key error: {err}"
     );
     assert!(err.contains("`js-set`"), "operation should be explicit: {err}");
@@ -283,25 +280,25 @@ fn strict_type_fail_trait_requires_reports_declaration_and_attachment_codes() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     for (fixture, code, detail) in [
-      ("trait-requires-cycle-strict", "E_TRAIT_REQUIRES", "trait requires cycle"),
+      ("trait-requires-cycle-strict", "E_INVALID_TRAIT_SCHEMA", "trait requires cycle"),
       (
         "trait-requires-member-conflict-strict",
-        "E_TRAIT_REQUIRES",
+        "E_INVALID_TRAIT_SCHEMA",
         "member `label` is declared by both",
       ),
       (
         "trait-requires-not-trait-strict",
-        "E_TRAIT_REQUIRES",
+        "E_INVALID_TRAIT_SCHEMA",
         "which is not a trait definition",
       ),
       (
         "trait-requires-kind-mismatch-strict",
-        "E_TRAIT_REQUIRES",
+        "E_INVALID_TRAIT_SCHEMA",
         "is an external-object trait but requires",
       ),
       (
         "impl-missing-required-trait-strict",
-        "E_IMPL_MISSING_REQUIRED_TRAIT",
+        "E_MISSING_TRAIT_IMPL",
         "requires an impl of trait",
       ),
     ] {
@@ -347,13 +344,13 @@ fn strict_type_fail_trait_coherence_duplicate_and_local_requires() {
       (
         "imported-parent-alias-member-conflict",
         "def ParentT $ deftrait ParentT $ .label $ Fn Self (-> String)\ndef ParentAlias ParentT\ndef ChildT $ deftrait ChildT (requires ParentAlias) $ .label $ Fn Self (-> String)\ndefn main! () (do ChildT &unit)",
-        "E_TRAIT_REQUIRES",
+        "E_INVALID_TRAIT_SCHEMA",
         "member `label` is declared by both",
       ),
       (
         "local-deftrait-member-conflict",
         "defn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      LocalParent $ deftrait LocalParent $ .label $ Fn Self (-> String)\n      LocalChild $ deftrait LocalChild (requires LocalParent) $ .label $ Fn Self (-> String)\n    , &unit",
-        "E_TRAIT_REQUIRES",
+        "E_INVALID_TRAIT_SCHEMA",
         "member `label` is declared by both",
       ),
     ] {
@@ -1089,7 +1086,7 @@ fn strict_type_fail_generic_callback_output_keeps_map_value_type() {
     assert!(
       warnings
         .iter()
-        .any(|warning| warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH") && warning.message().contains("&map:assoc")),
+        .any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("&map:assoc")),
       "generic callback output must retain its value type: {warnings:?}"
     );
   });
@@ -1102,7 +1099,7 @@ fn strict_explicit_trait_call_rejects_unproven_dispatch_before_runtime() {
     for (snippet, code) in [
       ("&trait-call calcit.core/Countable :count 1", "E_MISSING_TRAIT_IMPL"),
       ("&trait-call calcit.core/Countable :unknown $ [] 1", "E_UNKNOWN_METHOD"),
-      ("&trait-call calcit.core/Countable :count ([] 1) 2", "E_METHOD_ARITY"),
+      ("&trait-call calcit.core/Countable :count ([] 1) 2", "E_ARITY"),
       ("&trait-call 1 :count $ [] 1", "E_UNPROVEN_TRAIT_CALL"),
     ] {
       let entries = load_snippet_entries(snippet);
@@ -1324,7 +1321,7 @@ fn type_fail_typed_rest_spread_checks_the_list_element_contract() {
           let warnings = warnings.borrow();
           let mismatches = warnings
             .iter()
-            .filter(|warning| matches!(warning.code(), Some("E_FN_ARG_TYPE_MISMATCH" | "E_LOCAL_FN_ARG_TYPE_MISMATCH")))
+            .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
             .collect::<Vec<_>>();
           assert_eq!(mismatches.len(), 1, "a Number spread cannot satisfy rest String: {warnings:?}");
           assert_eq!(mismatches[0].expected(), Some(expected));

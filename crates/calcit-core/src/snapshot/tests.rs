@@ -719,7 +719,7 @@ fn legacy_optional_is_found_in_type_positions_only() {
 
   let hits = vec!["app.main/f :schema `Optional Number`".to_owned()];
   let error = legacy_optional_type_error(&hits, "calcit.cirru").expect_err("hits fail the load");
-  assert!(error.starts_with("[E_LEGACY_OPTIONAL_TYPE]") && error.contains("app.main/f :schema") && error.contains("Option<T>"));
+  assert!(error.starts_with("[E_LEGACY_TYPE_SYNTAX]") && error.contains("app.main/f :schema") && error.contains("Option<T>"));
   assert!(legacy_optional_type_error(&[], "calcit.cirru").is_ok());
 }
 
@@ -863,7 +863,7 @@ fn test_validate_schema_for_write() {
     let error = validate_schema_for_write(&Cirru::Leaf(Arc::from(retired))).expect_err("retired anonymous enum names must be rejected");
     assert!(
       error.contains(crate::calcit::type_expr::REMOVED_ANONYMOUS_ENUM_ERROR),
-      "error for {retired} should report E_REMOVED_ANONYMOUS_ENUM: {error}"
+      "error for {retired} should report E_REMOVED_SYNTAX: {error}"
     );
   }
 
@@ -891,10 +891,7 @@ fn test_validate_schema_for_write() {
     ("Fn Dynamic (-> Dynamic) (:features :decode-boundary)", "concrete return type"),
   ] {
     let error = parse_loaded_schema_annotation(&decoder(text), "tests/read-n").expect_err(text);
-    assert!(
-      error.contains("E_DECODE_BOUNDARY_SHAPE") && error.contains(reason),
-      "{text}: {error}"
-    );
+    assert!(error.contains("E_CODEC_DERIVE") && error.contains(reason), "{text}: {error}");
   }
 
   let nested_legacy = parse_one(":: 'List 'Record");
@@ -1051,25 +1048,25 @@ fn ref_open_host_round_trips_and_open_cache_is_rejected() {
     .expect_err("retired Ref (:open :cache) must fail");
   assert!(
     ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
-    "expected E_REMOVED_OPEN_CACHE, got: {ref_cache_err}"
+    "expected E_REMOVED_SYNTAX, got: {ref_cache_err}"
   );
   let fn_cache_err = crate::calcit::type_expr::desugar_type_expr(&parse_one("Fn Dynamic (-> Number) (:open :cache)"))
     .expect_err("retired Fn (:open :cache) must fail");
   assert!(
     fn_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
-    "expected E_REMOVED_OPEN_CACHE, got: {fn_cache_err}"
+    "expected E_REMOVED_SYNTAX, got: {fn_cache_err}"
   );
   let canonical_ref_cache_err =
     validate_schema_for_write(&parse_one(":: 'Ref 'Dynamic ({} (:open :cache))")).expect_err("canonical Ref (:open :cache) must fail");
   assert!(
     canonical_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR),
-    "expected E_REMOVED_OPEN_CACHE, got: {canonical_ref_cache_err}"
+    "expected E_REMOVED_SYNTAX, got: {canonical_ref_cache_err}"
   );
   let nested_ref_cache_err = parse_schema_annotation_for_write(&parse_one(":: 'List (:: 'Ref 'Dynamic ({} (:open :cache)))"))
     .expect_err("nested canonical Ref (:open :cache) must fail");
   assert!(
     nested_ref_cache_err.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) && nested_ref_cache_err.contains("RefSafe"),
-    "expected E_REMOVED_OPEN_CACHE with Ref advice, got: {nested_ref_cache_err}"
+    "expected E_REMOVED_SYNTAX with Ref advice, got: {nested_ref_cache_err}"
   );
   let lowercase_ref_cache = Edn::enum_value(
     "ref",
@@ -3343,10 +3340,7 @@ fn test_zero_payload_canonical_schema_wrappers_survive_repeated_round_trips() {
   }
   let err = parse_loaded_schema_annotation(&Edn::enum_value("Enum", vec![]), "test/schema")
     .expect_err("zero-payload Enum wrapper should be rejected as retired AnonymousEnum");
-  assert!(
-    err.contains("E_REMOVED_ANONYMOUS_ENUM"),
-    "expected E_REMOVED_ANONYMOUS_ENUM, got: {err}"
-  );
+  assert!(err.contains("E_REMOVED_SYNTAX"), "expected E_REMOVED_SYNTAX, got: {err}");
 }
 
 #[test]

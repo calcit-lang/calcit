@@ -2,21 +2,21 @@
 //!
 //! Macros must remain deterministic AST rewriters. Impure host IO, clock/env
 //! reads, global state mutation, and JS/Native FFI calls inside a macro's
-//! executable compile-time body are rejected with `E_MACRO_IMPURE_EFFECT`.
+//! executable compile-time body are rejected with `E_MACRO_CAPABILITY`.
 //! Quoted template code inside `quote` / `quasiquote` is generated for runtime
 //! and is exempt, except for `~` / `~@` unquotes inside `quasiquote` which DO
 //! execute at macro expansion time.
 //!
 //! Compile-time file reads (`read-file`, `fs-path:read-text`,
-//! `fs-path:read-bytes`) are rejected with `E_MACRO_IMPURE_EFFECT`,
+//! `fs-path:read-bytes`) are rejected with `E_MACRO_CAPABILITY`,
 //! pointing users to `include-text` / `include-bytes`.
 
 use crate::calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitProc, CalcitSyntax, MethodKind, NodeLocation};
 use crate::call_stack::CallStackList;
 use crate::program;
 
-pub const MACRO_IMPURE_EFFECT_ERROR: &str = "E_MACRO_IMPURE_EFFECT";
-pub const MACRO_IMPURE_READ_FILE_ERROR: &str = "E_MACRO_IMPURE_EFFECT";
+pub const MACRO_IMPURE_EFFECT_ERROR: &str = "E_MACRO_CAPABILITY";
+pub const MACRO_IMPURE_READ_FILE_ERROR: &str = "E_MACRO_CAPABILITY";
 
 enum PurityFinding {
   Impure(String),
@@ -236,9 +236,9 @@ impl<'a> PurityScanner<'a> {
 /// expansion time.
 ///
 /// Rejects impure host IO, clock/env/randomness, global state mutation, and
-/// JS/Native FFI calls with `E_MACRO_IMPURE_EFFECT`, and rejects compile-time
+/// JS/Native FFI calls with `E_MACRO_CAPABILITY`, and rejects compile-time
 /// file reads (`read-file`, `fs-path:read-text`, `fs-path:read-bytes`) with
-/// `E_MACRO_IMPURE_EFFECT`.
+/// `E_MACRO_CAPABILITY`.
 pub(super) fn check_defmacro_body(
   ns: &str,
   def: &str,
@@ -513,7 +513,7 @@ mod tests {
 
     for form in read_forms {
       let err = check_defmacro_body("app.macros", "load-doc", &[form], &stack, &fallback)
-        .expect_err("read-file in defmacro must be rejected with E_MACRO_IMPURE_EFFECT");
+        .expect_err("read-file in defmacro must be rejected with E_MACRO_CAPABILITY");
       assert_eq!(err.code(), Some(MACRO_IMPURE_READ_FILE_ERROR));
       assert!(err.msg.contains("include-text"), "{}", err.msg);
       assert!(err.msg.contains("include-bytes"), "{}", err.msg);

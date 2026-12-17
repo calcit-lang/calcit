@@ -1017,7 +1017,7 @@ fn strict_result_success_consumption_rejects_dynamic_payload() {
   );
   let diagnostic = String::from_utf8_lossy(&checked.stderr);
   assert!(
-    diagnostic.contains("E_DYNAMIC_POSTFIX_METHOD") && diagnostic.contains(".add"),
+    diagnostic.contains("E_DYNAMIC_METHOD_DISPATCH") && diagnostic.contains(".add"),
     "{diagnostic}"
   );
 }

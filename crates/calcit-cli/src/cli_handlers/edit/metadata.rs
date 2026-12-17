@@ -479,7 +479,7 @@ pub(super) fn handle_schema(opts: &EditSchemaCommand, snapshot_file: &str) -> Re
     let schema = snapshot::parse_schema_annotation_for_write(&schema_payload).map_err(|e| format!("Schema validation failed: {e}"))?;
     reject_unresolved_bare_value_schema(&snapshot, namespace, &schema)?;
     // Only calcit.core may rely on a checker built-in rule; `--check-only`
-    // would reject the saved schema with E_OPEN_WITHOUT_REASON.
+    // would reject the saved schema with E_BROAD_TYPE.
     if !calcit_core::calcit::is_bundled_core_ns(namespace) && snapshot::schema_uses_intrinsic_reason(&schema) {
       let hit = snapshot::OpenWithoutReasonHit {
         ns: namespace.to_owned(),

@@ -57,7 +57,7 @@ impl FromStr for WasiWorld {
       "http" => Ok(Self::Http),
       "realtime" => Ok(Self::Realtime),
       _ => Err(format!(
-        "E_WASI_WORLD: unknown WASI world `{value}`; expected `command`, `http`, or `realtime`"
+        "E_WASI_COMMAND: unknown WASI world `{value}`; expected `command`, `http`, or `realtime`"
       )),
     }
   }

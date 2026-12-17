@@ -591,7 +591,7 @@ fn validate_existing_compatibility(
     if existing_dynamic || planned_dynamic {
       diagnostics.push(diagnostic(
         "warning",
-        "W_SCAFFOLD_DYNAMIC_SCHEMA",
+        "W_SCAFFOLD_WARNING",
         id,
         "Existing and planned schema differ because one side is Dynamic; scaffold will reuse the existing definition without narrowing it.",
       ));
@@ -605,7 +605,7 @@ fn validate_existing_compatibility(
   if spec.doc.as_deref().is_some_and(|doc| doc != entry.doc) {
     diagnostics.push(diagnostic(
       "warning",
-      "W_SCAFFOLD_DOC_DIFF",
+      "W_SCAFFOLD_WARNING",
       id,
       "Existing documentation differs from the planned documentation; scaffold will preserve the existing value.",
     ));

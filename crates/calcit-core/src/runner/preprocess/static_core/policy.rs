@@ -709,7 +709,7 @@ pub(in super::super) fn reject_local_nominal_declarations_in_definition(
   Ok(())
 }
 
-/// Emit a blocking compile-time error (`E_REMOVED_TRY`) when user code uses
+/// Emit a blocking compile-time error (`E_REMOVED_SYNTAX`) when user code uses
 /// retired `try` outside `calcit.core`, `calcit.test`, and synthetic `:tests`
 /// wrappers (removed in 0.65.0).
 pub(crate) fn check_removed_try_error(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Vec<LocatedWarning> {

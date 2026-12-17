@@ -56,7 +56,7 @@ fn nil_tests_on_option_literals_are_errors() {
 #[test]
 fn option_none_arm_on_an_option_is_not_a_nil_check() {
   run_with_large_stack(|| {
-    // Only the user-written `nil? x` is an E_OPTION_NIL_CHECK error; matching `(:none)` is not.
+    // Only the user-written `nil? x` is an E_OPTION_ERASED_TO_NIL error; matching `(:none)` is not.
     let entries =
       load_snippet_entries("let\n    m $ {} (:a 1)\n    x $ get m :a\n  [] (nil? x)\n    match x\n      (:none) 1\n      (:some _) 2");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -129,7 +129,7 @@ fn option_migration_source_calls_fail_during_preprocessing() {
     }
     assert!(
       warnings.iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && warning.message().contains("Proc `starts-with?` arg 1 expects type `:string`")
           && warning.message().contains("Option")
       }),
@@ -155,7 +155,7 @@ fn buffer_list_procs_reject_tag_receivers() {
       let warnings = warnings.borrow();
       assert!(
         warnings.iter().any(|warning| {
-          warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+          warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
             && warning
               .message()
               .contains(&format!("Proc `{operation}` arg 1 expects type `:buf-list`"))
@@ -212,7 +212,7 @@ fn parse_cirru_list_rejects_non_string_before_runtime() {
       .expect("invalid parser input should produce a type warning before runtime");
     assert!(
       warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && warning.message().contains("Proc `parse-cirru-list` arg 1 expects type `:string`")
           && warning.message().contains("got `:number`")
       }),
@@ -231,7 +231,7 @@ fn format_cirru_rejects_non_list_before_runtime() {
       .expect("invalid formatter input should produce a type warning before runtime");
     assert!(
       warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && warning.message().contains("Proc `format-cirru` arg 1 expects type `list`")
           && warning.message().contains("got `:number`")
       }),
@@ -250,7 +250,7 @@ fn format_cirru_one_liner_rejects_non_list_before_runtime() {
       .expect("invalid one-line formatter input should produce a type warning before runtime");
     assert!(
       warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && warning
             .message()
             .contains("Proc `format-cirru-one-liner` arg 1 expects type `list`")
@@ -287,7 +287,7 @@ fn strict_mode_rejects_implicit_option_and_result_stringification() {
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
         .expect_err("strict stringification should fail during preprocessing");
-      assert_eq!(error.code.as_deref(), Some("E_NOMINAL_ENUM_STRINGIFICATION"));
+      assert_eq!(error.code.as_deref(), Some("E_NOMINAL_ENUM_LEGACY_USE"));
       assert!(error.msg.contains(&format!("`{operation}`")), "unexpected error: {error:?}");
       assert!(error.msg.contains(nominal), "unexpected error: {error:?}");
       assert!(error.msg.contains("to-lispy-string"), "unexpected error: {error:?}");
@@ -335,7 +335,7 @@ fn dynamic_option_method_receiver_fails_during_preprocessing() {
     let warnings = warnings.borrow();
     let matched = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_DYNAMIC_POSTFIX_METHOD"))
+      .filter(|warning| warning.code() == Some("E_DYNAMIC_METHOD_DISPATCH"))
       .collect::<Vec<_>>();
     assert_eq!(matched.len(), 1, "expected one Dynamic Option-method warning, got: {warnings:?}");
     assert!(matched[0].message().contains("`.unwrap-or`"));
@@ -381,7 +381,7 @@ fn option_returning_api_type_mismatches_include_unwrap_and_match_help() {
     for inferred in ["Option<:number>", "Option<:string>"] {
       let warning = warnings
         .iter()
-        .find(|warning| warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH") && warning.message().contains(inferred))
+        .find(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains(inferred))
         .unwrap_or_else(|| panic!("missing mismatch for {inferred}; warnings: {warnings:?}"));
       assert!(warning.message().contains("inferred type"), "warning: {warning:?}");
       assert!(
@@ -407,9 +407,7 @@ fn required_struct_field_access_inside_local_fn_keeps_its_diagnostic() {
       let _ = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
       let warnings = warnings.borrow();
       assert!(
-        warnings
-          .iter()
-          .any(|warning| warning.code() == Some("E_REQUIRED_STRUCT_FIELD_TYPE")),
+        warnings.iter().any(|warning| warning.code() == Some("E_STRUCT_CONTRACT")),
         "hint {hint:?} must keep the required field diagnostic, got: {warnings:?}"
       );
     }
@@ -426,7 +424,7 @@ fn required_struct_field_access_does_not_fall_back_to_option_lookup() {
 
     let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
       .expect_err("a statically known Struct must reject optional `get` lookup");
-    assert_eq!(error.code.as_deref(), Some("E_STRUCT_FIELD_OPTIONAL_LOOKUP"));
+    assert_eq!(error.code.as_deref(), Some("E_STRUCT_CONTRACT"));
     assert!(error.msg.contains("use `(:field value)`"));
     assert!(error.location.is_some(), "the current source location must remain available");
     assert!(
@@ -438,7 +436,7 @@ fn required_struct_field_access_does_not_fall_back_to_option_lookup() {
     let warnings = warnings.borrow();
     let required_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_REQUIRED_STRUCT_FIELD_TYPE"))
+      .filter(|warning| warning.code() == Some("E_STRUCT_CONTRACT"))
       .collect::<Vec<_>>();
     assert_eq!(
       required_warnings.len(),
@@ -514,7 +512,7 @@ fn let_struct_destructure_reports_field_and_receiver_errors() {
     for body in ["let{} (id) ({} (:id 1)) id", "let{} (id) (identity $ {} (:id 1)) id"] {
       let diagnostics = codes(body);
       assert!(
-        has(&diagnostics, "E_REQUIRED_STRUCT_FIELD_TYPE", "required field access `(:id value)`"),
+        has(&diagnostics, "E_STRUCT_CONTRACT", "required field access `(:id value)`"),
         "`{body}` must reject a non-Struct receiver: {diagnostics:?}"
       );
     }
@@ -529,7 +527,7 @@ fn removed_tag_match_reports_the_published_migration_path() {
 
     let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
       .expect_err("removed tag-match must fail during preprocessing");
-    assert_eq!(error.code.as_deref(), Some("E_REMOVED_TAG_MATCH"));
+    assert_eq!(error.code.as_deref(), Some("E_REMOVED_SYNTAX"));
     assert!(error.msg.contains("use native `match`"));
     assert!(error.msg.contains("Calcit 0.14.15 `calcit fix --rule tag-match-to-match-v1`"));
     assert!(
@@ -594,7 +592,7 @@ fn type_fail_trait_method_generic_receiver_fixture_reports_warning_code() {
     let warnings = warnings.borrow();
     let matched: Vec<&LocatedWarning> = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_METHOD_ARG_TYPE_MISMATCH"))
+      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
       .collect();
     assert_eq!(matched.len(), 1, "expected one method argument warning, got: {warnings:?}");
     assert!(
@@ -932,7 +930,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     let proc_warnings = warnings
       .iter()
       .filter(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && ["&map:dissoc", "&list:concat", "&merge"]
             .iter()
             .any(|proc| warning.message().contains(&format!("Proc `{proc}`")))
@@ -1084,7 +1082,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     let fold_warnings = warnings
       .iter()
       .filter(|warning| {
-        matches!(warning.code(), Some("E_PROC_ARG_TYPE_MISMATCH") | Some("E_FN_ARG_TYPE_MISMATCH"))
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && (warning.message().contains("Proc `foldl`") || warning.message().contains("calcit.core/reduce"))
       })
       .collect::<Vec<_>>();
@@ -1119,7 +1117,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     let sort_warnings = warnings
       .iter()
       .filter(|warning| {
-        warning.code() == Some("E_PROC_ARG_TYPE_MISMATCH")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
           && (warning.message().contains("Proc `sort`") || warning.message().contains("Proc `&list:sort`"))
       })
       .collect::<Vec<_>>();
@@ -1188,7 +1186,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     );
     let list_apply_method_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_METHOD_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.apply`"))
+      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.apply`"))
       .collect::<Vec<_>>();
     assert_eq!(
       list_apply_method_warnings.len(),
@@ -1273,7 +1271,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     );
     let variadic_method_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_METHOD_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.merge` variadic"))
+      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.merge` variadic"))
       .collect::<Vec<_>>();
     assert_eq!(
       variadic_method_warnings.len(),

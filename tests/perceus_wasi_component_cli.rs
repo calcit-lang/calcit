@@ -1312,7 +1312,7 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
 "#;
   fs::write(&snapshot_path, snapshot).expect("write snapshot");
 
-  // 1. `--boundary native` must fail with `E_WASI_WORLD`
+  // 1. `--boundary native` must fail with `E_WASI_COMMAND`
   let bad_boundary = run_calcit(
     home.path(),
     &[
@@ -1327,7 +1327,7 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
   );
   assert!(!bad_boundary.status.success());
   let bad_stderr = String::from_utf8_lossy(&bad_boundary.stderr);
-  assert!(bad_stderr.contains("E_WASI_WORLD"), "expected E_WASI_WORLD, got:\n{bad_stderr}");
+  assert!(bad_stderr.contains("E_WASI_COMMAND"), "expected E_WASI_COMMAND, got:\n{bad_stderr}");
 
   // 2. `--check-only` succeeds across sibling `cli-rt.handlers` exports while ignoring `dep-lib.probe/unused-foreign-export`
   let check_out = run_calcit(
@@ -2174,7 +2174,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   assert!(reserved_err.contains("E_WASI_HTTP"), "{reserved_err}");
 
   // 3. Unsupported Canonical ABI type on `calcit:db/sql@0.1.0` must report both
-  // `E_WASI_HTTP` and `E_COMPONENT_ABI_UNSUPPORTED_TYPE`.
+  // `E_WASI_HTTP` and `E_COMPONENT_IR_CONTRACT`.
   let bad_db_cabi = work.path().join("http-bad-db-cabi.cirru");
   fs::write(
     &bad_db_cabi,
@@ -2193,7 +2193,7 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
   assert!(!bad_db_out.status.success());
   let bad_db_err = String::from_utf8_lossy(&bad_db_out.stderr);
   assert!(
-    bad_db_err.contains("E_WASI_HTTP") && bad_db_err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
+    bad_db_err.contains("E_WASI_HTTP") && bad_db_err.contains("E_COMPONENT_IR_CONTRACT"),
     "{bad_db_err}"
   );
 

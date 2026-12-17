@@ -51,7 +51,7 @@ let
 
 ## 3. `Option<T>` 与 `Result<T, E>` 链式管道
 
-查询与解析接口统一返回名义 `Option` 或 `Result`，通过接收者方法 `.map`、`.and-then`、`.map-err`、`.unwrap-or` 串联，杜绝裸 `nil` 判空（对 `Option` 调用 `nil?` 报 `E_OPTION_NIL_CHECK`）：
+查询与解析接口统一返回名义 `Option` 或 `Result`，通过接收者方法 `.map`、`.and-then`、`.map-err`、`.unwrap-or` 串联，杜绝裸 `nil` 判空（对 `Option` 调用 `nil?` 报 `E_OPTION_ERASED_TO_NIL`）：
 
 ```cirru
 let

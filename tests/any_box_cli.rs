@@ -184,10 +184,7 @@ fn any_downcast_rejects_open_targets_and_non_any_receivers() {
     let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
     let text = combined_output(&out);
     assert!(!out.status.success(), "{label} should fail:\n{text}");
-    assert!(
-      text.contains("E_ANY_DOWNCAST_RECEIVER"),
-      "{label} expected E_ANY_DOWNCAST_RECEIVER:\n{text}"
-    );
+    assert!(text.contains("E_ANY_OPEN_TYPE"), "{label} expected E_ANY_OPEN_TYPE:\n{text}");
   }
 }
 
@@ -310,8 +307,8 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     assert!(text.contains("E_TYPE_EXPR_SYNTAX"), "{text}");
   }
   for (label, target_expr, expected_code) in [
-    ("alias-too-many-args", "(MyOpt Number String)", "E_TYPE_ALIAS_ARITY"),
-    ("alias-missing-arg-bare", "MyOpt", "E_TYPE_ALIAS_ARITY"),
+    ("alias-too-many-args", "(MyOpt Number String)", "E_ARITY"),
+    ("alias-missing-arg-bare", "MyOpt", "E_ARITY"),
     ("alias-empty-app", "(MyOpt)", "E_TYPE_EXPR_SYNTAX"),
     ("non-generic-struct-with-arg", "(Counter Number)", "E_TYPE_EXPR_SYNTAX"),
   ] {
@@ -631,10 +628,7 @@ fn wasm_any_box_rejects_colliding_scalar_union_with_e_wasm_nil_type_evidence() {
       .expect("compile wasm");
     let text = combined_output(&compile);
     assert!(!compile.status.success(), "{label} should fail WASM compile:\n{text}");
-    assert!(
-      text.contains("E_WASM_NIL_TYPE_EVIDENCE"),
-      "{label} expected E_WASM_NIL_TYPE_EVIDENCE:\n{text}"
-    );
+    assert!(text.contains("E_WASM_TARGET"), "{label} expected E_WASM_TARGET:\n{text}");
   }
 }
 
@@ -699,10 +693,7 @@ fn wasm_any_box_rejects_cross_namespace_nested_colliding_union() {
     !compile.status.success(),
     "cross-ns nested colliding union should fail WASM compile:\n{text}"
   );
-  assert!(
-    text.contains("E_WASM_NIL_TYPE_EVIDENCE"),
-    "expected E_WASM_NIL_TYPE_EVIDENCE:\n{text}"
-  );
+  assert!(text.contains("E_WASM_TARGET"), "expected E_WASM_TARGET:\n{text}");
 }
 
 #[test]

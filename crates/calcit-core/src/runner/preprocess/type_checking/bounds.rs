@@ -116,7 +116,7 @@ pub(in super::super::super) fn check_fn_where_bounds(
     scope_types,
     file_ns: call_info.file_ns,
     call_location: call_info.call_location.clone(),
-    warning_code: "E_METHOD_ARG_TYPE_MISMATCH",
+    warning_code: "E_FN_ARG_TYPE_MISMATCH",
     check_warnings,
   };
   check_generic_trait_bounds_with_declared(&ctx, bindings, Some((&fn_info.def_ns, &declared)));
@@ -144,7 +144,7 @@ pub(in super::super::super) fn check_enum_method_where_bounds(
     scope_types,
     file_ns: call_info.file_ns,
     call_location: call_info.call_location.clone(),
-    warning_code: "E_METHOD_ARG_TYPE_MISMATCH",
+    warning_code: "E_FN_ARG_TYPE_MISMATCH",
     check_warnings,
   };
   check_generic_trait_bounds_with_declared(&ctx, bindings, Some((schema_ns, declared)));

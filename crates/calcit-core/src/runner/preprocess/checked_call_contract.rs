@@ -809,7 +809,7 @@ pub(super) fn reject_strict_unsupported_fold_collection_receiver(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       format!("call to `{head}` {reason}"),
-      "E_CALL_ARGUMENT_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
       arg.get_location().or(call_location),
     ));

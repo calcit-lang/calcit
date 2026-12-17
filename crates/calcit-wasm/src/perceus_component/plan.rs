@@ -57,7 +57,7 @@ pub(crate) fn prepare_component_for_program(
   if options.wasi && options.world == WasiWorld::Realtime && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       "wasi",
-      "E_WASI_WORLD: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world",
+      "E_WASI_COMMAND: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world",
     ));
   }
   if options.wasi && options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
@@ -150,7 +150,7 @@ pub(crate) fn prepare_component_for_program(
                 }
                 let export_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
                   Some(ffi) => calcit_core::snapshot::parse_wasm_export_binding(&ffi, &owner)
-                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE: {e}")))?
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?
                     .map(|b| b.own_params)
                     .unwrap_or_default(),
                   None => Vec::new(),
@@ -160,7 +160,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        "E_COMPONENT_IR_CONTRACT: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
                         pf.params.len()
                       ),
                     ));
@@ -177,7 +177,7 @@ pub(crate) fn prepare_component_for_program(
                     if is_owned_param && !cabi_contains_resource(&resolved.0) {
                       return Err(PerceusCodegenError::new(
                         &owner,
-                        format!("E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                        format!("E_COMPONENT_IR_CONTRACT: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
                       ));
                     }
                     params.push(resolved);
@@ -262,7 +262,7 @@ pub(crate) fn prepare_component_for_program(
                 };
                 let import_own_params: Vec<usize> = match calcit_core::program::lookup_def_ffi(ns, def_name) {
                   Some(ffi) => calcit_core::snapshot::parse_wasm_import_binding(&ffi, &owner)
-                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_WASM_RESOURCE: {e}")))?
+                    .map_err(|e| PerceusCodegenError::new(&owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?
                     .map(|b| b.own_params)
                     .unwrap_or_default(),
                   None => Vec::new(),
@@ -272,7 +272,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
+                        "E_COMPONENT_IR_CONTRACT: `{owner}` `:own-params` index {idx} is out of bounds for {} parameter(s)",
                         pf.params.len()
                       ),
                     ));
@@ -281,7 +281,7 @@ pub(crate) fn prepare_component_for_program(
                     return Err(PerceusCodegenError::new(
                       &owner,
                       format!(
-                        "E_WASM_RESOURCE: `{owner}` (`{resolved_symbol}`) cannot mark method receiver parameter 0 as `own`; WIT resource methods always borrow `self`"
+                        "E_COMPONENT_IR_CONTRACT: `{owner}` (`{resolved_symbol}`) cannot mark method receiver parameter 0 as `own`; WIT resource methods always borrow `self`"
                       ),
                     ));
                   }
@@ -293,7 +293,7 @@ pub(crate) fn prepare_component_for_program(
                   if is_owned_param && !cabi_contains_resource(&resolved.0) {
                     return Err(PerceusCodegenError::new(
                       &owner,
-                      format!("E_WASM_RESOURCE: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
+                      format!("E_COMPONENT_IR_CONTRACT: `{owner}` `:own-params` index {idx} does not contain a WIT resource type"),
                     ));
                   }
                   params.push(resolved);

@@ -371,7 +371,7 @@ fn lookup_wasm_resource_binding(
     return Ok(None);
   };
   calcit_core::snapshot::parse_wasm_resource_binding(&ffi, base_key)
-    .map_err(|e| PerceusCodegenError::new(owner, format!("E_WASM_RESOURCE: {e}")))
+    .map_err(|e| PerceusCodegenError::new(owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))
 }
 
 pub(super) fn resolve_cabi_type_with_ownership(
@@ -447,7 +447,7 @@ fn resolve_cabi_type_at_depth(
       Err(PerceusCodegenError::new(
         owner,
         format!(
-          "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{owner}` uses unsupported Canonical ABI nominal type `{}`",
+          "E_COMPONENT_IR_CONTRACT: `{owner}` uses unsupported Canonical ABI nominal type `{}`",
           clean.to_brief_string()
         ),
       ))
@@ -455,7 +455,7 @@ fn resolve_cabi_type_at_depth(
     _ => Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{owner}` uses `{}`, which is not representable on the Component Model Canonical ABI boundary",
+        "E_COMPONENT_IR_CONTRACT: `{owner}` uses `{}`, which is not representable on the Component Model Canonical ABI boundary",
         clean.to_brief_string()
       ),
     )),
@@ -493,7 +493,7 @@ fn resolve_cabi_struct_from_def(
     if !layout.fields.is_empty() || !args.is_empty() {
       return Err(PerceusCodegenError::new(
         owner,
-        format!("E_WASM_RESOURCE: WIT resource struct `{base_key}` must declare zero fields and zero generic parameters"),
+        format!("E_COMPONENT_IR_CONTRACT: WIT resource struct `{base_key}` must declare zero fields and zero generic parameters"),
       ));
     }
     return Ok((

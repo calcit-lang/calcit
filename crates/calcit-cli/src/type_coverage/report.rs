@@ -829,7 +829,7 @@ pub fn format_weak_types_json_with_rows(
   }
   if debt.unsafe_coercions > 0 {
     diagnostics.push(serde_json::json!({
-      "code": "W_JS_FFI_UNCHECKED_COERCE",
+      "code": "W_JS_FFI_UNTYPED_ACCESS",
       "phase": "analysis",
       "severity": "warning",
       "message": format!("{} explicit unsafe coercion(s) bypass static compatibility and need an audited runtime contract when they cross an untrusted boundary.", debt.unsafe_coercions),

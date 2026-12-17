@@ -3775,7 +3775,7 @@ mod tests {
 
     assert_eq!(row.kind, type_coverage::DefKind::Macro);
     assert_eq!(row.level, type_coverage::CoverageLevel::None);
-    assert!(row.schema_issues.iter().any(|issue| issue.starts_with("[W_MACRO_SCHEMA_DYNAMIC]")));
+    assert!(row.schema_issues.iter().any(|issue| issue.starts_with("[W_DYNAMIC_TYPE_DEBT]")));
 
     let mut missing = code_entry(defmacro_code(&["form"]), CalcitTypeAnnotation::Dynamic);
     missing.schema = calcit::calcit::DYNAMIC_TYPE.clone();
@@ -3785,7 +3785,7 @@ mod tests {
     let partially_typed = code_entry(defmacro_code(&["form"]), fn_schema_annotation(SchemaKind::Macro, 1, false));
     let row = type_coverage::analyze_code_entry("app.main", "expand-form", &partially_typed);
     assert_eq!(row.level, type_coverage::CoverageLevel::Partial);
-    assert!(row.schema_issues.iter().any(|issue| issue.contains("W_SCHEMA_DYNAMIC")));
+    assert!(row.schema_issues.iter().any(|issue| issue.contains("W_DYNAMIC_TYPE_DEBT")));
   }
 
   #[test]
@@ -4133,7 +4133,7 @@ mod tests {
       dynamic_row
         .schema_issues
         .iter()
-        .any(|issue| issue.contains("[W_SCHEMA_DYNAMIC]") && issue.contains("schema.item") && issue.contains("quote $ Ref T")),
+        .any(|issue| issue.contains("[W_DYNAMIC_TYPE_DEBT]") && issue.contains("schema.item") && issue.contains("quote $ Ref T")),
       "dynamic ref should carry an actionable issue: {:?}",
       dynamic_row.schema_issues
     );

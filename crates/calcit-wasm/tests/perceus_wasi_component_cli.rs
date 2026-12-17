@@ -1734,7 +1734,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     "after dropping *room global defref, 0 live Perceus allocations must remain"
   );
 
-  // 3. Negative contract diagnostics parity (`E_WASI_WORLD`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, foreign probes)
+  // 3. Negative contract diagnostics parity (`E_WASI_COMMAND`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, `E_WASI_REALTIME`, foreign probes)
   let check_realtime_case =
     |case_name: &str, snap_src: &str, extra_ns: Option<&str>, boundary: WasmBoundary, emit_core: bool| -> Result<Vec<u8>, String> {
       let t_ns = format!("rt-perceus-{case_name}.types");
@@ -1789,7 +1789,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     false,
   )
   .unwrap_err();
-  assert!(err_world.contains("E_WASI_WORLD"), "got: {err_world}");
+  assert!(err_world.contains("E_WASI_COMMAND"), "got: {err_world}");
 
   let import_snap = perceus_realtime_snapshot("imp", "Result :ok &unit", true, false);
   let err_imp = check_realtime_case("imp", &import_snap, None, WasmBoundary::Component, false).unwrap_err();

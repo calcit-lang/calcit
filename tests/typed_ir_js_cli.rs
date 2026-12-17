@@ -3533,7 +3533,7 @@ fn typed_ir_js_cli_js_cast_throws_on_non_function_and_uncast_call_is_rejected() 
   let bad = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-abi"));
   let bad_text = format!("{}{}", String::from_utf8_lossy(&bad.stdout), String::from_utf8_lossy(&bad.stderr));
   assert!(!bad.status.success(), "non-ABI Fn target must be rejected: {bad_text}");
-  assert!(bad_text.contains("E_JS_CAST_INVALID"), "expected E_JS_CAST_INVALID: {bad_text}");
+  assert!(bad_text.contains("E_JS_FFI_CONTRACT"), "expected E_JS_FFI_CONTRACT: {bad_text}");
 
   // An uncast call on the imported default must be rejected with an actionable hint.
   let uncast = "            let\n                r $ raw-fn! |abc 4\n              , 0";
@@ -3590,7 +3590,7 @@ fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() 
     "validator must terminate instead of aborting: {text}"
   );
   assert!(!output.status.success(), "self-referencing alias must be rejected: {text}");
-  assert!(text.contains("E_JS_CAST_INVALID"), "expected E_JS_CAST_INVALID: {text}");
+  assert!(text.contains("E_JS_FFI_CONTRACT"), "expected E_JS_FFI_CONTRACT: {text}");
   assert!(
     text.contains("nests deeper"),
     "expected the depth-limit diagnostic, not a plain TypeRef rejection: {text}"
@@ -3720,7 +3720,7 @@ assert.equal(main_$x_(), 38);
     String::from_utf8_lossy(&node.stderr)
   );
 
-  // Non-function deftype alias inside a lambda must still fail with E_HINT_FN_SHAPE.
+  // Non-function deftype alias inside a lambda must still fail with E_SYNTAX.
   let invalid = snapshot.replacen("hint-fn demo.schema/EventHandler", "hint-fn demo.schema/NonFnAlias", 2);
   let invalid = invalid.replacen("hint-fn demo.schema/NonFnAlias", "hint-fn demo.schema/EventHandler", 1);
   assert_ne!(invalid, snapshot);
@@ -3733,8 +3733,8 @@ assert.equal(main_$x_(), 38);
   );
   assert!(!invalid_output.status.success(), "non-fn deftype alias in hint-fn must fail");
   assert!(
-    text.contains("E_HINT_FN_SHAPE"),
-    "expected E_HINT_FN_SHAPE for non-fn deftype alias, got:\n{text}"
+    text.contains("E_SYNTAX"),
+    "expected E_SYNTAX for non-fn deftype alias, got:\n{text}"
   );
 }
 

@@ -298,7 +298,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
   // 1. Native boundary rejected
   let valid = realtime_snapshot("native", "Result :ok &unit", false, false);
   let err_native = check_err("valid.cirru", &valid, WasmBoundary::Native, false).unwrap_err();
-  assert!(err_native.contains("E_WASI_WORLD"), "unexpected error: {err_native}");
+  assert!(err_native.contains("E_WASI_COMMAND"), "unexpected error: {err_native}");
 
   // 2. Custom import rejected without --emit-core, accepted with --emit-core
   let with_import = realtime_snapshot("import", "Result :ok &unit", true, false);

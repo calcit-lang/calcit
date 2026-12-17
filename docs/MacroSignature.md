@@ -48,7 +48,7 @@ quote $ Macro
 
 - **允许显式开启的编译期能力**：`:env-read`、`:fs-read`、`:platform-read`、`:clock-read`、`:log`、`:mutable-state`、`:dynamic-eval`（开启后不进入纯宏展开缓存）。
 - **严禁在宏展开期执行的能力**：`:fs-write`、`:process`、`:host-ffi`（即使声明也会报 `E_MACRO_CAPABILITY`；未声明越权调用报 `E_MACRO_CAPABILITY`，同样约束宏体调用的辅助函数，包含 `fs-path:read-text`/`read-bytes`/`write-text!`/`write-bytes!` 与 `secure-random-bytes`）。
-- **调用点前置校验与纯宏缓存**：宏调用在求值宏体前先按 `MacroSignature` 与 `defmacro` 参数表校验实参数量（`E_MACRO_INPUT_CONTRACT`）、`SyntaxSymbol`/`SyntaxList` 形状（`E_MACRO_INPUT_CONTRACT`）与 `Expr T` 类型（`E_MACRO_INPUT_CONTRACT`）；未声明 `:capabilities` 且未使用 `gensym`/`read-file`/日志的纯宏自动进入跨调用点展开缓存，并在程序定义变更或重载时自动失效。
+- **调用点前置校验与纯宏缓存**：宏调用在求值宏体前先按 `MacroSignature` 与 `defmacro` 参数表校验实参数量（`E_MACRO_CONTRACT`）、`SyntaxSymbol`/`SyntaxList` 形状（`E_MACRO_CONTRACT`）与 `Expr T` 类型（`E_MACRO_CONTRACT`）；未声明 `:capabilities` 且未使用 `gensym`/`read-file`/日志的纯宏自动进入跨调用点展开缓存，并在程序定义变更或重载时自动失效。
 
 ## 3. 审计与查询命令
 

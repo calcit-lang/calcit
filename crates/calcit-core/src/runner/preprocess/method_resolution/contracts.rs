@@ -240,7 +240,7 @@ pub fn core_function_accepts_receiver(name: &str, receiver: &CalcitTypeAnnotatio
 
 /// Discovery reports whether project code can call the method under strict
 /// checking, not only whether its schema resolves. Dispatch through an
-/// originless legacy bag is rejected with E_ORIGINLESS_METHOD_DISPATCH, so such
+/// originless legacy bag is rejected with E_UNKNOWN_METHOD, so such
 /// a method is never listed as proven. Checking itself keeps using the
 /// resolved schema from `scoped_static_method_contract`.
 pub(in super::super) fn with_strict_dispatch_status(
@@ -269,7 +269,7 @@ pub(in super::super) fn with_strict_dispatch_status(
   };
   contract.status = "open";
   contract.detail = Some(format!(
-    "strict checking rejects `.{bare_name}` with E_ORIGINLESS_METHOD_DISPATCH because it resolves only through originless legacy impl bag `{}`; {alternative}",
+    "strict checking rejects `.{bare_name}` with E_UNKNOWN_METHOD because it resolves only through originless legacy impl bag `{}`; {alternative}",
     candidate.impl_value.name()
   ));
   contract
@@ -792,7 +792,7 @@ pub(in super::super) fn checked_predicate_method<'a>(
           receiver.describe(),
           args.len()
         ),
-        "E_METHOD_ARITY",
+        "E_ARITY",
         call_stack,
         location,
       ));

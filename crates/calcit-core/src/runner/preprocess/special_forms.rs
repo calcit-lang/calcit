@@ -31,7 +31,7 @@ pub(super) fn lambda_arity(form: &Calcit, allow_hint: bool) -> Option<usize> {
 /// callee rejects; findings about the body itself, like a pattern that cannot
 /// match one call's input, stay with the ordinary check of the binding.
 pub(super) fn reports_let_lambda_recheck(code: Option<&str>) -> bool {
-  code.is_some_and(|code| code.ends_with("_ARG_TYPE_MISMATCH") || code == "E_CALL_ARGUMENT_MISMATCH" || code == "E_CALL_NON_FUNCTION")
+  code.is_some_and(|code| code == "E_FN_ARG_TYPE_MISMATCH" || code == "E_CALL_NON_FUNCTION")
 }
 
 pub(super) fn let_lambda_call_note(sym: &str, location: Option<NodeLocation>) -> String {
@@ -376,7 +376,7 @@ pub fn preprocess_core_let(
               ctx.call_stack,
               a.get_location().or_else(|| ys[1].get_location()),
             )
-            .with_code("E_LET_BINDING_SHAPE"),
+            .with_code("E_SYNTAX"),
           );
         }
       };
@@ -497,7 +497,7 @@ pub fn preprocess_core_let(
           ctx.call_stack,
           a.get_location(),
         )
-        .with_code("E_LET_BINDING_SHAPE"),
+        .with_code("E_SYNTAX"),
       );
     }
     None => {
@@ -507,7 +507,7 @@ pub fn preprocess_core_let(
           "expected binding of a pair, got nothing".to_owned(),
           ctx.call_stack,
         )
-        .with_code("E_LET_BINDING_SHAPE"),
+        .with_code("E_SYNTAX"),
       );
     }
   };
@@ -934,7 +934,7 @@ pub fn preprocess_hint_fn(
       ),
       ctx.call_stack,
       error_location,
-    ).with_code("E_HINT_FN_SHAPE"));
+    ).with_code("E_SYNTAX"));
   }
   if args.len() == 2 {
     // The two-argument `(hint-fn f schema)` form was removed in 0.32.0 (#2378).
@@ -948,7 +948,7 @@ pub fn preprocess_hint_fn(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Syntax,
       message,
-      "E_LEGACY_HINT_FN_TARGET",
+      "E_LEGACY_SYNTAX",
       ctx.call_stack,
       target.get_location(),
     ));
@@ -994,7 +994,7 @@ pub fn preprocess_hint_fn(
       "hint-fn expects a function type: use `hint-fn $ Fn Number (-> String)` (or `hint-fn Async`) in a function body; do not use hint-fn as a callback wrapper",
       ctx.call_stack,
       args.get(args.len() - 1).and_then(Calcit::get_location),
-    ).with_code("E_HINT_FN_SHAPE"));
+    ).with_code("E_SYNTAX"));
   }
   Ok(hint_form)
 }
@@ -1922,7 +1922,7 @@ pub fn preprocess_parse_cirru_edn_as(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       format!("{head} expected String input, got {}", actual.to_brief_string()),
-      "E_DECODER_DERIVE",
+      "E_CODEC_DERIVE",
       ctx.call_stack,
       text_form.get_location(),
     ));
@@ -1935,7 +1935,7 @@ pub fn preprocess_parse_cirru_edn_as(
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_DECODER_DERIVE")
+    .with_code("E_CODEC_DERIVE")
   })?;
 
   Ok(Calcit::from(vec![
@@ -1983,7 +1983,7 @@ pub fn preprocess_decode_map_as(
         "{head} expects an undecoded Map/host value, but received the already nominal Struct `{}`. Use the typed Struct directly; decode only at the external data boundary before storing or dispatching it",
         actual.to_brief_string()
       ),
-      "E_DECODER_DERIVE",
+      "E_CODEC_DERIVE",
       ctx.call_stack,
       value_form.get_location(),
     ));
@@ -1996,7 +1996,7 @@ pub fn preprocess_decode_map_as(
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_DECODER_DERIVE")
+    .with_code("E_CODEC_DERIVE")
   })?;
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
@@ -2047,7 +2047,7 @@ pub fn preprocess_encode_map_as(
         "{head} encodes a value of the declared type, but the value has type `{actual}` and the target is `{}`",
         target.to_brief_string()
       ),
-      "E_ENCODER_DERIVE",
+      "E_CODEC_DERIVE",
       ctx.call_stack,
       value_form.get_location().or_else(|| source_type_form.get_location()),
     ));
@@ -2059,7 +2059,7 @@ pub fn preprocess_encode_map_as(
       ctx.call_stack,
       source_type_form.get_location(),
     )
-    .with_code("E_ENCODER_DERIVE")
+    .with_code("E_CODEC_DERIVE")
   })?;
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
@@ -2197,7 +2197,7 @@ pub fn preprocess_any_downcast(
         "{head} expected an `Any` value as its first argument, got `{}`",
         box_type.to_brief_string()
       ),
-      "E_ANY_DOWNCAST_RECEIVER",
+      "E_ANY_OPEN_TYPE",
       ctx.call_stack,
       box_form.get_location().or_else(|| raw_box_arg.get_location()),
     ));

@@ -473,7 +473,7 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(err.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{err}");
 
-  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_STREAM_CONTRACT.
+  // 2. Invalid literal bound max-total-bytes = 0 -> E_COMPONENT_IR_CONTRACT.
   let bad_zero_bound = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 0 4 on-chunk",
@@ -484,11 +484,11 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_CONTRACT"),
-    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
+    err.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{err}"
   );
 
-  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_STREAM_CONTRACT.
+  // 3. max-chunk-bytes > max-total-bytes -> E_COMPONENT_IR_CONTRACT.
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
     "consume-readable-byte-stream body-stream 16 4 on-chunk",
     "consume-readable-byte-stream body-stream 8 16 on-chunk",
@@ -499,8 +499,8 @@ fn http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_CONTRACT"),
-    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
+    err.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{err}"
   );
 }
 
@@ -672,8 +672,8 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_CONTRACT"),
-    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
+    err.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{err}"
   );
 
   let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
@@ -686,8 +686,8 @@ fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
   assert!(
-    err.contains("E_COMPONENT_STREAM_CONTRACT"),
-    "expected E_COMPONENT_STREAM_CONTRACT, got:\n{err}"
+    err.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{err}"
   );
 }
 

@@ -223,7 +223,7 @@ human 默认仍使用 Markdown。成功与失败的 stdout 各只有一个可解
 非零退出，`data` 为 `nil`／`null`，诊断放在 `diagnostics`，命令回显与日志留在 stderr。
 EDN 键为 `:schema-version` 等 tag；JSON 对应 `schema_version`。两种格式的身份、
 revision、类型事实和诊断语义一致。没有源码函数体的 runtime-only 定义会显示 leaf
-占位符并给出 `I_SOURCE_BODY_UNAVAILABLE`，不会因格式化失败丢失整个查询。
+占位符并给出 `I_CONTEXT_UNAVAILABLE`，不会因格式化失败丢失整个查询。
 
 ```bash
 calcit calcit/test.cirru query type "'String" --format edn

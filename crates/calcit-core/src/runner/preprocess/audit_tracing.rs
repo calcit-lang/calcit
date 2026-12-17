@@ -464,7 +464,7 @@ pub fn trace_definition_source_expressions(
       call_stack,
       Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]))),
     )
-    .with_code("E_UNKNOWN_DEFINITION")
+    .with_code("E_UNKNOWN_SYMBOL")
   })?;
   let _definition_context = DefinitionContextScope::enter(ns, def, &code);
   let (resolved, expressions) = trace_source_expressions(&code, ns, def, check_warnings, call_stack)?;
@@ -602,7 +602,7 @@ pub fn trace_definition_source_usages(
       call_stack,
       Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]))),
     )
-    .with_code("E_UNKNOWN_DEFINITION")
+    .with_code("E_UNKNOWN_SYMBOL")
   })?;
   trace_source_usages(&code, ns, def, check_warnings, call_stack)
 }
@@ -717,9 +717,9 @@ pub fn take_advisories() -> Vec<LocatedWarning> {
 }
 
 /// Splits collected advisories into blocking errors (`E_BROAD_TYPE`, #2504;
-/// `E_OPTION_ERASED_TO_NIL`, #2124; `E_OPTION_NIL_CHECK`, #2653;
+/// `E_OPTION_ERASED_TO_NIL`, #2124; `E_OPTION_ERASED_TO_NIL`, #2653;
 /// `E_UNBOUND_TYPE_SLOT`, #2627;
-/// `E_OPEN_WITHOUT_REASON`, #2635) and the
+/// `E_BROAD_TYPE`, #2635) and the
 /// non-failing notes.
 pub fn split_blocking_advisories(advisories: Vec<LocatedWarning>) -> (Vec<LocatedWarning>, Vec<LocatedWarning>) {
   advisories.into_iter().partition(is_blocking_advisory)
@@ -731,19 +731,15 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
     Some(
       crate::snapshot::BROAD_TYPE_ERROR
         | crate::snapshot::OPTION_ERASED_ERROR
-        | crate::snapshot::OPTION_NIL_CHECK_ERROR
         | crate::snapshot::UNBOUND_TYPE_SLOT_ERROR
-        | crate::snapshot::OPEN_WITHOUT_REASON_ERROR
         | crate::snapshot::LEGACY_NIL_USAGE_ERROR
-        | crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR
-        | crate::snapshot::REMOVED_USER_VARIADIC_ERROR
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
+        | crate::snapshot::REMOVED_USER_VARIADIC_ERROR
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
         | "E_STRUCT_RAW_ACCESS"
-        | "E_AMBIGUOUS_METHOD_DISPATCH"
-        | "E_TRAIT_METADATA_INVALID"
+        | "E_AMBIGUOUS_TRAIT_METHOD"
+        | "E_INVALID_TRAIT_SCHEMA"
         | static_core::DYNAMIC_BOUNDARY_ERROR
-        | static_core::REMOVED_TRY_ERROR
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)

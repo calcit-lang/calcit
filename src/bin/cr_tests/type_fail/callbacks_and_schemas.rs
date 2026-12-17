@@ -276,7 +276,7 @@ fn strict_rejects_bare_zero_argument_enum_constructor_value_positions() {
       let snippet = format!("{constructor}defn main! ()\n  {body}");
       let entries = load_snippet_entries_with_main_schema(&snippet, Some(main_schema(option_number.clone())));
       let error = run_check_only(&entries).expect_err("bare %none must not satisfy an Option return or branch type");
-      assert!(error.contains("E_BARE_ENUM_CONSTRUCTOR_VALUE"), "unexpected error: {error}");
+      assert!(error.contains("E_ENUM_CONTRACT"), "unexpected error: {error}");
       assert!(
         error.contains("(%none)"),
         "diagnostic must suggest invoking the constructor: {error}"
@@ -288,7 +288,7 @@ fn strict_rejects_bare_zero_argument_enum_constructor_value_positions() {
       Some(main_schema(Arc::new(CalcitTypeAnnotation::Bool))),
     );
     let error = run_check_only(&entries).expect_err("comparing the same bare constructor must not mask the missing invocation");
-    assert!(error.contains("E_BARE_ENUM_CONSTRUCTOR_VALUE"), "unexpected error: {error}");
+    assert!(error.contains("E_ENUM_CONTRACT"), "unexpected error: {error}");
     assert!(
       error.contains("mask the missing invocation"),
       "comparison diagnostic must explain the trap: {error}"
@@ -299,7 +299,7 @@ fn strict_rejects_bare_zero_argument_enum_constructor_value_positions() {
       Some(main_schema(Arc::new(CalcitTypeAnnotation::Bool))),
     );
     let error = run_check_only(&entries).expect_err("bare %none must not satisfy an Option-valued call argument");
-    assert!(error.contains("E_BARE_ENUM_CONSTRUCTOR_VALUE"), "unexpected error: {error}");
+    assert!(error.contains("E_ENUM_CONTRACT"), "unexpected error: {error}");
   });
 }
 
@@ -366,7 +366,7 @@ fn reset_diagnostic_renders_the_call_head_once() {
     let warnings = warnings.borrow();
     let matched: Vec<_> = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_RESET_ARG_TYPE_MISMATCH"))
+      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
       .collect();
     assert_eq!(matched.len(), 1, "{warnings:?}");
     let message = matched[0].message();
@@ -533,7 +533,7 @@ fn hint_fn_rejects_two_arguments_before_reading_either() {
         &CallStackList::default(),
       )
       .expect_err("the two-argument form was removed in 0.32.0");
-      assert_eq!(error.code.as_deref(), Some("E_LEGACY_HINT_FN_TARGET"), "{error}");
+      assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"), "{error}");
       let location = error.location.as_ref().expect("the removal diagnostic has a source location");
       assert_eq!(location.ns.as_ref(), "app.main", "{error}");
       assert_eq!(location.def.as_ref(), "main!", "{error}");
@@ -610,7 +610,7 @@ fn two_argument_hint_fn_is_rejected() {
       )
       .expect_err("the two-argument form must fail preprocessing");
       assert!(
-        error.msg.contains("E_LEGACY_HINT_FN_TARGET") || error.code.as_deref() == Some("E_LEGACY_HINT_FN_TARGET"),
+        error.msg.contains("E_LEGACY_SYNTAX") || error.code.as_deref() == Some("E_LEGACY_SYNTAX"),
         "{error}"
       );
       assert!(
@@ -667,9 +667,9 @@ fn contextual_callback_return_does_not_merge_unrelated_generic_binders() {
       }
       let warnings = warnings.borrow();
       assert!(
-        warnings.iter().any(|warning| {
-          warning.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH") || warning.code() == Some("E_FN_RETURN_TYPE_MISMATCH")
-        }),
+        warnings
+          .iter()
+          .any(|warning| { warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") || warning.code() == Some("E_FN_RETURN_TYPE_MISMATCH") }),
         "{name}: invalid callback passed without a typed diagnostic: {warnings:?}"
       );
     }
@@ -770,7 +770,7 @@ fn contextual_callback_output_does_not_bind_output_only_generic() {
     );
     assert!(
       !warnings.iter().any(|warning| {
-        warning.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH") && warning.message().contains("arg 2 expects type `:string`")
+        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("arg 2 expects type `:string`")
       }),
       "the callback result must not specialize T before the later ordinary argument: {warnings:?}"
     );
@@ -903,12 +903,9 @@ fn contextual_callback_method_owned_output_generic_is_open() {
     );
     let warnings = warnings.borrow();
     assert!(
-      !warnings.iter().any(|warning| {
-        matches!(
-          warning.code(),
-          Some("E_METHOD_ARG_TYPE_MISMATCH" | "E_FN_RETURN_TYPE_MISMATCH" | "E_LOCAL_FN_ARG_TYPE_MISMATCH")
-        )
-      }),
+      !warnings
+        .iter()
+        .any(|warning| { matches!(warning.code(), Some("E_FN_ARG_TYPE_MISMATCH" | "E_FN_RETURN_TYPE_MISMATCH")) }),
       "a valid callback result must not produce a method type diagnostic: {warnings:?}"
     );
   });
@@ -937,9 +934,9 @@ fn contextual_callback_does_not_erase_captured_lexical_output_binder() {
     }
     let warnings = warnings.borrow();
     assert!(
-      warnings.iter().any(|warning| {
-        warning.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH") || warning.code() == Some("E_FN_RETURN_TYPE_MISMATCH")
-      }),
+      warnings
+        .iter()
+        .any(|warning| { warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") || warning.code() == Some("E_FN_RETURN_TYPE_MISMATCH") }),
       "a concrete callback result must not satisfy a captured lexical generic without a typed diagnostic: {warnings:?}"
     );
   });
@@ -1035,7 +1032,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
       assert!(
         warnings
           .iter()
-          .any(|w| { w.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH") && w.message().contains("arg 1") }),
+          .any(|w| { w.code() == Some("E_FN_ARG_TYPE_MISMATCH") && w.message().contains("arg 1") }),
         "expected arg 1 mismatch on bad callback, got: {warnings:?}"
       );
       assert!(
@@ -1054,8 +1051,8 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
         runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
       assert!(result.is_ok(), "mismatch should surface cleanly: {result:?}");
       assert!(
-        warnings.borrow().iter().any(|w| w.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH")),
-        "conflicting sibling zero-arg callbacks must report E_LOCAL_FN_ARG_TYPE_MISMATCH, got: {:?}",
+        warnings.borrow().iter().any(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
+        "conflicting sibling zero-arg callbacks must report E_FN_ARG_TYPE_MISMATCH, got: {:?}",
         warnings.borrow()
       );
     }
@@ -1070,8 +1067,8 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
         runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
       assert!(result.is_ok(), "mismatch should surface cleanly: {result:?}");
       assert!(
-        warnings.borrow().iter().any(|w| w.code() == Some("E_LOCAL_FN_ARG_TYPE_MISMATCH")),
-        "sibling callback map conflict must report E_LOCAL_FN_ARG_TYPE_MISMATCH, got: {:?}",
+        warnings.borrow().iter().any(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
+        "sibling callback map conflict must report E_FN_ARG_TYPE_MISMATCH, got: {:?}",
         warnings.borrow()
       );
     }
@@ -1131,10 +1128,7 @@ fn strict_type_fail_reachable_whole_dynamic_schema_reports_stable_error_code() {
     let _strict = StrictTypesReset::enabled();
     let err = run_check_only(&entries).expect_err("reachable whole-Dynamic schema should fail strict check-only");
 
-    assert!(
-      err.contains("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA"),
-      "unexpected strict whole-Dynamic error: {err}"
-    );
+    assert!(err.contains("E_BROAD_TYPE"), "unexpected strict whole-Dynamic error: {err}");
     assert!(
       err.contains("whole-Dynamic function schema"),
       "schema intent should be explicit: {err}"
@@ -1194,7 +1188,7 @@ fn strict_mode_rejects_source_definition_reached_from_macro_expansion_without_pu
 
     let err =
       run_check_only(&entries).expect_err("a source definition reached through a macro expansion must still declare a public schema");
-    assert!(err.contains("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA"), "unexpected strict error: {err}");
+    assert!(err.contains("E_BROAD_TYPE"), "unexpected strict error: {err}");
     assert!(err.contains("independent-source"), "error should name the source definition: {err}");
   });
 }
@@ -1222,7 +1216,7 @@ fn strict_mode_keeps_source_optional_parameter_validation_under_macro_ancestry()
     let _strict = StrictTypesReset::enabled();
 
     let err = run_check_only(&entries).expect_err("source-owned optional parameters must stay invalid under macro ancestry");
-    assert!(err.contains("E_LEGACY_OPTIONAL_PARAM"), "unexpected strict error: {err}");
+    assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "unexpected strict error: {err}");
   });
 }
 
@@ -1272,7 +1266,7 @@ fn defimpl_rejects_impl_name_as_first_argument() {
     let warnings = RefCell::new(vec![]);
     let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "BoxSizedImpl", &warnings, &CallStackList::default())
       .expect_err("defimpl naming an impl instead of a type must be rejected");
-    assert!(err.to_string().contains("E_LEGACY_DEFIMPL_NAME"), "unexpected error: {err}");
+    assert!(err.to_string().contains("E_LEGACY_SYNTAX"), "unexpected error: {err}");
   });
 }
 

@@ -641,7 +641,7 @@ pub(in super::super) fn reject_unproven_struct_update(
         CalcitErrKind::Type,
         format!("nominal write cannot resolve field :{field_name} on the receiver"),
         if resolve_type_value(receiver, scope_types).is_some_and(|ty| ty.resolve_to_struct().is_some()) {
-          "E_CALL_ARGUMENT_MISMATCH"
+          "E_FN_ARG_TYPE_MISMATCH"
         } else {
           "E_CALL_ARGUMENT_UNPROVEN"
         },
@@ -703,7 +703,7 @@ pub(in super::super) fn check_struct_update_fields(
           expected_type.to_brief_string(),
           actual_type.to_brief_string(),
         ),
-        "E_STRUCT_UPDATE_FIELD_TYPE",
+        "E_STRUCT_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -849,7 +849,7 @@ pub(crate) fn check_enum_construction(
         expected_arity,
         actual_arity
       ),
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       file_ns,
       check_warnings,
     );
@@ -876,7 +876,7 @@ pub(crate) fn check_enum_construction(
           tag_name,
           idx + 1
         ),
-        "E_ENUM_PAYLOAD_TYPE",
+        "E_ENUM_CONTRACT",
         file_ns,
         check_warnings,
       );

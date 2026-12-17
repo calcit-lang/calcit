@@ -653,11 +653,11 @@ where
   if is_wasi {
     if options.world == WasiWorld::Realtime && options.boundary != WasmBoundary::Component {
       return Err(
-        "E_WASI_WORLD: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world".to_owned(),
+        "E_WASI_COMMAND: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world".to_owned(),
       );
     }
     if options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
-      return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".to_owned());
+      return Err("E_WASI_COMMAND: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".to_owned());
     }
     if options.emit_core && options.boundary != WasmBoundary::Component {
       return Err("E_WASM_TARGET: `--emit-core` requires `--boundary component`".to_owned());
@@ -672,7 +672,7 @@ where
       || std::path::Path::new(output_file).is_dir())
   {
     return Err(format!(
-      "E_WASM_OUTPUT_PATH: `--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory"
+      "E_WASM_TARGET: `--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory"
     ));
   }
 

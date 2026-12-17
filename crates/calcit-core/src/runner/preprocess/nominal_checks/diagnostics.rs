@@ -63,7 +63,7 @@ pub(in super::super) fn warn_on_invalid_builtin_import(
       format!(
         "[Error] import `{target_ns}/{name}` does not exist; bare `{name}` resolves to builtin `calcit.core/{name}` before imports. Remove the stale import or correct its target; use a qualified reference when the module implementation is intended"
       ),
-      "E_STALE_IMPORT_SHADOWED_BY_CORE",
+      "E_SHADOWED_CORE_NAME",
       location(),
       check_warnings,
     );

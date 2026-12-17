@@ -27,7 +27,7 @@ pub(in crate::perceus_codegen) fn reject_colliding_scalar_union_box(
 
   let members = union_def
     .checked_members()
-    .map_err(|err| PerceusCodegenError::new(owner, format!("E_WASM_NIL_TYPE_EVIDENCE: {err}")))?;
+    .map_err(|err| PerceusCodegenError::new(owner, format!("E_WASM_TARGET: {err}")))?;
   let mut kinds = std::collections::BTreeSet::new();
   for member in members {
     match member.kind {
@@ -48,7 +48,7 @@ pub(in crate::perceus_codegen) fn reject_colliding_scalar_union_box(
     return Err(PerceusCodegenError::new(
       owner,
       format!(
-        "E_WASM_NIL_TYPE_EVIDENCE: any:box on union `{union_name}` cannot distinguish unboxed scalar members ({}) in the current WASM scalar ABI; narrow with `match` before boxing",
+        "E_WASM_TARGET: any:box on union `{union_name}` cannot distinguish unboxed scalar members ({}) in the current WASM scalar ABI; narrow with `match` before boxing",
         list.join(", ")
       ),
     ));

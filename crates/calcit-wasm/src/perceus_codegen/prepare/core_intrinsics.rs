@@ -764,7 +764,7 @@ pub(in crate::perceus_codegen) fn check_no_poly_nil_spread_in_expr(
         return Err(PerceusCodegenError::new(
           caller.to_owned(),
           format!(
-            "E_WASM_NIL_TYPE_EVIDENCE: `{target_ns}/{target_def}` cannot be called through a spread call before its generic argument type is known"
+            "E_WASM_TARGET: `{target_ns}/{target_def}` cannot be called through a spread call before its generic argument type is known"
           ),
         ));
       }

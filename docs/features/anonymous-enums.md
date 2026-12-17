@@ -14,7 +14,7 @@ parent: core/features
 # Anonymous Enums（已在 0.63.0 退役）
 
 > [!WARNING]
-> Calcit `0.63.0` 已正式移除开放匿名枚举类型注解（`AnyEnum`、裸 `Enum`、`:enum`、`:tuple` 及 `:where (T AnyEnum)` 族约束），在类型解析与 schema 校验阶段直接报错 `E_REMOVED_ANONYMOUS_ENUM`。请统一迁移到顶层具名 [`defenum`](enums.md)、[`defunion`](unions.md)、`Option<T>` 或 `Result<T, E>`。
+> Calcit `0.63.0` 已正式移除开放匿名枚举类型注解（`AnyEnum`、裸 `Enum`、`:enum`、`:tuple` 及 `:where (T AnyEnum)` 族约束），在类型解析与 schema 校验阶段直接报错 `E_REMOVED_SYNTAX`。请统一迁移到顶层具名 [`defenum`](enums.md)、[`defunion`](unions.md)、`Option<T>` 或 `Result<T, E>`。
 
 ## 1. 迁移到具名 `defenum` / `defunion` / `Option` / `Result`
 
@@ -45,7 +45,7 @@ let
 
 ## 2. 0.64.0 变更：用户代码禁止裸 `::` 构造
 
-自 `0.64.0` 起，用户命名空间中所有裸 `::` 构造（包括传给具名 `defenum` 参数的位置）统一在预处理阶段报 `E_LEGACY_DYNAMIC_STYLE` 错误，请直接使用具名枚举的直接构造器：
+自 `0.64.0` 起，用户命名空间中所有裸 `::` 构造（包括传给具名 `defenum` 参数的位置）统一在预处理阶段报 `E_LEGACY_TYPE_SYNTAX` 错误，请直接使用具名枚举的直接构造器：
 
 ```cirru
 defenum Shape (:circle Number) (:rect Number Number)
@@ -73,5 +73,5 @@ let
 
 ## 限制
 
-- 用户代码中的裸 `::`、动态 `%{}` 与 `?{}` 统一报 `E_LEGACY_DYNAMIC_STYLE`，非顶层局部 `defenum` 报 `E_LOCAL_NOMINAL_FORBIDDEN`。
+- 用户代码中的裸 `::`、动态 `%{}` 与 `?{}` 统一报 `E_LEGACY_TYPE_SYNTAX`，非顶层局部 `defenum` 报 `E_LOCAL_NOMINAL_FORBIDDEN`。
 - 低层 `::` 仅保留给内置 `calcit.core` / `calcit.internal` 实现，不对用户代码开放。

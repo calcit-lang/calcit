@@ -31,7 +31,7 @@ use super::{ImportRule, ProgramCodeData, ProgramFileData};
 
 const MISSING_TRAIT_IMPL_ERROR: &str = "E_MISSING_TRAIT_IMPL";
 const DUPLICATE_TRAIT_IMPL_ERROR: &str = "E_DUPLICATE_TRAIT_IMPL";
-const UNKNOWN_IMPLS_TRAIT_ERROR: &str = "E_UNKNOWN_IMPLS_TRAIT";
+const UNKNOWN_IMPLS_TRAIT_ERROR: &str = "E_INVALID_TRAIT_SCHEMA";
 const IMPLS_CLAUSE: &str = "impls";
 
 pub(crate) type DefKey = (Arc<str>, Arc<str>);

@@ -129,7 +129,7 @@ Calcit 以静态可移植核心为默认演进方向，历史上保留的动态�
 | 遗留动态用法 | 推荐静态核心 / `:js-ffi` 边界写法 | 当前检查与迁移入口 |
 | --- | --- | --- |
 | `calcit.core/js-*` 等裸名 JS 宿主助手 | 显式调用 `calcit.js/*`（如 `calcit.js/to-js-data`、`calcit.js/js-array`） | 使用 `calcit fix --rule js-ffi-namespace-v1` 批量迁移，Native 与 `--static-core` 均拒绝 |
-| 裸 `JsObject` 属性读取与宿主子类型试探 | 在 `:js-ffi` 适配层声明 `defexternal`，用 `try-js-cast -> Option<H>` 或 `js-cast` 收窄 | `E_UNTYPED_JS_OBJECT_ACCESS` 与 `calcit analyze typed-ir` 联合定位 |
+| 裸 `JsObject` 属性读取与宿主子类型试探 | 在 `:js-ffi` 适配层声明 `defexternal`，用 `try-js-cast -> Option<H>` 或 `js-cast` 收窄 | `E_JS_FFI_CONTRACT` 与 `calcit analyze typed-ir` 联合定位 |
 | `Dynamic` 容器与开放缓存 `Ref Dynamic` | 闭合名义 `defenum`、对象安全 `(Dyn Trait)` 或封闭存在类型 `Any`（`any:box` / `any:downcast`） | 新入口默认 `:dynamic :error`，`calcit analyze typed-ir` 标记 `dynamic-leakage` |
 | `try` 运行时异常捕获 | `Result<T, E>` 配合 `let?` 早返回与 `match` | `--static-core` 直接拦截 `try`；仅在必要宿主边界捕获并立即转为 `Result` |
 | `add-watch!` / `remove-watch!` 隐式观察回调 | 显式纯 `updater` 函数与确定性投影（如 Calcium Workflow） | 已在 `0.63.0` 物理移除（`E_REMOVED_CORE_FUNCTION`）；顶层可变状态受 `:state` 与 `:feature-policy (:global-state :error)` 约束 |

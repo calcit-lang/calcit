@@ -1064,7 +1064,7 @@ fn check_definitions_inner(
       let Some((ns, def)) = definition.split_once('/') else {
         cascaded.entry(definition.clone()).or_default().push(CheckDiagnostic {
           severity: "error",
-          code: Some("E_INVALID_DEFINITION_ID".to_owned()),
+          code: Some("E_CONFIG_INVALID".to_owned()),
           message: format!("Invalid qualified definition `{definition}`"),
           definition: definition.clone(),
           path: Vec::new(),

@@ -121,7 +121,7 @@ fn unknown_tag_names_the_enum_and_its_variants() {
 fn payload_variant_tag_is_rejected() {
   let (ok, text) = check(&replaced("(show-filter :all)", "(show-filter :tagged)"), "payload");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_PAYLOAD_ARITY"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
 }
 
 #[test]

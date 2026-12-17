@@ -63,7 +63,7 @@
               (:ok _) (quit! 1)
               (:err message)
                 if
-                  = message "|E_WASM_EDN_CODEC: Cirru EDN enum type, variant, or payload does not match the requested type"
+                  = message "|E_WASM_TARGET: Cirru EDN enum type, variant, or payload does not match the requested type"
                   println |WASI-enum-arity-error:-ok
                   quit! 1
           :examples $ []

@@ -94,8 +94,8 @@ fn defmacro_rejects_impure_effects_with_e_macro_impure_effect() {
       String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-      combined.contains("E_MACRO_IMPURE_EFFECT"),
-      "case {label} must report E_MACRO_IMPURE_EFFECT, got:\n{combined}"
+      combined.contains("E_MACRO_CAPABILITY"),
+      "case {label} must report E_MACRO_CAPABILITY, got:\n{combined}"
     );
   }
 }
@@ -151,8 +151,8 @@ fn defmacro_rejects_impure_call_inside_quasiquote_unquote() {
     String::from_utf8_lossy(&output.stderr)
   );
   assert!(
-    combined.contains("E_MACRO_IMPURE_EFFECT"),
-    "expected E_MACRO_IMPURE_EFFECT, got:\n{combined}"
+    combined.contains("E_MACRO_CAPABILITY"),
+    "expected E_MACRO_CAPABILITY, got:\n{combined}"
   );
   assert!(combined.contains("get-env"), "expected get-env in diagnostic, got:\n{combined}");
 }
@@ -207,7 +207,7 @@ fn defmacro_rejects_read_file_variants_with_e_macro_impure_read_file() {
     let output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
     assert!(
       !output.status.success(),
-      "case {label} must fail check-only with E_MACRO_IMPURE_EFFECT; stdout:\n{}\nstderr:\n{}",
+      "case {label} must fail check-only with E_MACRO_CAPABILITY; stdout:\n{}\nstderr:\n{}",
       String::from_utf8_lossy(&output.stdout),
       String::from_utf8_lossy(&output.stderr)
     );
@@ -217,8 +217,8 @@ fn defmacro_rejects_read_file_variants_with_e_macro_impure_read_file() {
       String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-      combined.contains("E_MACRO_IMPURE_EFFECT"),
-      "case {label} must report E_MACRO_IMPURE_EFFECT, got:\n{combined}"
+      combined.contains("E_MACRO_CAPABILITY"),
+      "case {label} must report E_MACRO_CAPABILITY, got:\n{combined}"
     );
     assert!(
       combined.contains("include-text") && combined.contains("include-bytes"),
@@ -430,7 +430,7 @@ fn gensym_macro_never_collides_across_repeated_expansions() {
 
 #[test]
 fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagnostics() {
-  // 1. Arity violation fails fast at call site with E_MACRO_INPUT_CONTRACT.
+  // 1. Arity violation fails fast at call site with E_MACRO_CONTRACT.
   let dir = TestDir::create();
   let snapshot = dir.write_snapshot(
     r#"        'pair-add $ %{} 'CodeEntry (:doc |)
@@ -451,17 +451,14 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
-  assert!(
-    combined.contains("E_MACRO_INPUT_CONTRACT"),
-    "expected E_MACRO_INPUT_CONTRACT, got:\n{combined}"
-  );
+  assert!(combined.contains("E_MACRO_CONTRACT"), "expected E_MACRO_CONTRACT, got:\n{combined}");
   assert!(
     combined.contains("app.main/pair-add"),
     "expected qualified macro name, got:\n{combined}"
   );
   assert!(combined.contains("app.main/main!"), "expected call-site location, got:\n{combined}");
 
-  // 2. SyntaxSymbol shape violation fails fast with E_MACRO_INPUT_CONTRACT.
+  // 2. SyntaxSymbol shape violation fails fast with E_MACRO_CONTRACT.
   let dir2 = TestDir::create();
   let snapshot2 = dir2.write_snapshot(
     r#"        'bind-one $ %{} 'CodeEntry (:doc |)
@@ -483,8 +480,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output2.stderr)
   );
   assert!(
-    combined2.contains("E_MACRO_INPUT_CONTRACT"),
-    "expected E_MACRO_INPUT_CONTRACT, got:\n{combined2}"
+    combined2.contains("E_MACRO_CONTRACT"),
+    "expected E_MACRO_CONTRACT, got:\n{combined2}"
   );
   assert!(
     combined2.contains("app.main/bind-one"),
@@ -517,8 +514,8 @@ fn macro_signature_arity_syntax_and_expansion_violations_report_call_site_diagno
     String::from_utf8_lossy(&output3.stderr)
   );
   assert!(
-    combined3.contains("E_MACRO_EXPANSION_CONTRACT"),
-    "expected E_MACRO_EXPANSION_CONTRACT, got:\n{combined3}"
+    combined3.contains("E_MACRO_CONTRACT"),
+    "expected E_MACRO_CONTRACT, got:\n{combined3}"
   );
   assert!(
     combined3.contains("expanded from macro `app.main/wrong-return`"),

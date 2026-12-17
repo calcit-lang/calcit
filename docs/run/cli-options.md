@@ -211,7 +211,7 @@ calcit calcit.cirru analyze weak-types --only dynamic-method
 ```
 
 Dynamic receivers used with nominal Option/Result methods are rejected with `E_DYNAMIC_METHOD_DISPATCH` for prefix calls
-or `E_DYNAMIC_POSTFIX_METHOD` for postfix calls. Give the receiver a concrete
+or `E_DYNAMIC_METHOD_DISPATCH` for postfix calls. Give the receiver a concrete
 `Option<T>` / `Result<T, E>` schema, or use the matching visible `option:*` /
 `result:*` function inside an explicitly reviewed open adapter.
 
@@ -260,7 +260,7 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 建议级诊断（如 `W_OPEN_FAMILY`）同样会收集：human 输出在 stderr 以 `Notes:` 列出，结构化 envelope 写在
 `data.advisories`，每项 `severity` 为 `note`，带 `definition` 与 `path`。它们不改变任何 definition 的 `status`，也不影响退出码。
 被 `blocked` 的 definition 不会预处理，其中的建议级诊断要等阻断解除后才会出现。
-`E_BROAD_TYPE` 与 `E_OPTION_ERASED_TO_NIL`（0.36.0 起）、`E_OPTION_NIL_CHECK`（0.41.0 起）不是建议级诊断：它们写在所在 definition 的 `diagnostics` 里，`severity` 为 `error`，把该 definition 计为 `failed`，依赖它的 definition 计为 `blocked`。
+`E_BROAD_TYPE` 与 `E_OPTION_ERASED_TO_NIL`（0.36.0 起）、`E_OPTION_ERASED_TO_NIL`（0.41.0 起）不是建议级诊断：它们写在所在 definition 的 `diagnostics` 里，`severity` 为 `error`，把该 definition 计为 `failed`，依赖它的 definition 计为 `blocked`。
 
 ### 检查范围与 `--all-defs`
 
@@ -378,12 +378,12 @@ calcit calcit.cirru --no-proof-audit --check-only
 Strict preprocessing also rejects two constructs that manufacture `nil`
 implicitly:
 
-- `E_LEGACY_OPTIONAL_PARAM`：`?` 参数会把省略的实参绑定到 `nil`。移除该标记，将末尾参数
+- `E_LEGACY_TYPE_SYNTAX`：`?` 参数会把省略的实参绑定到 `nil`。移除该标记，将末尾参数
   声明为 `Option<T>`；省略实参时由 Calcit 插入 `Option :none`，显式调用则写
   `Option :some value` 或 `Option :none`。
-- `E_PARTIAL_STRUCT_NIL_FILL`：`%{}?` / `&%{}?` 已退役，所有模式都拒绝隐式
+- `E_NIL_LITERAL_FORBIDDEN`：`%{}?` / `&%{}?` 已退役，所有模式都拒绝隐式
   `nil` 填充。改用 `%{}` 明确提供字段；可缺失字段应声明为 `Option<T>` 并使用 `Option :none`。
-- `E_NIL_FOR_UNIT`: a function declared to return `Unit` actually returns the
+- `E_NIL_LITERAL_FORBIDDEN`: a function declared to return `Unit` actually returns the
   distinct `Nil` value. Replace returned `nil` / `;nil` with `&unit`, or end the
   body with an effect that already returns Unit. Intermediate nil expressions
   are not classified as the function return.
@@ -397,7 +397,7 @@ Partial Struct construction is not auto-fixed because the
 compiler cannot infer whether an omitted business field should become
 `Option<T>`, gain a default, or be supplied by the caller.
 
-Strict preprocessing also reports `E_BARE_CONTAINER_SCHEMA` when a public
+Strict preprocessing also reports `E_SCHEMA_DEF_MISMATCH` when a public
 function or macro contract uses bare `List`, `Map`, `Set`, or `Ref`. The error
 includes the exact schema path whose missing type argument became Dynamic. Add
 concrete arguments, use a declared `:generics` variable when positions are
@@ -418,7 +418,7 @@ written as symbols (`:dispatch-op 'app.schema/Op`); since 0.37.0 a string
 binding fails to load with `E_LEGACY_TYPE_SYNTAX` (0.36.x reported the
 `W_TYPE_SLOT_STRING` note), and `calcit edit format` rewrites it.
 
-`E_WHOLE_DYNAMIC_PUBLIC_SCHEMA` rejects a reachable project function when
+`E_BROAD_TYPE` rejects a reachable project function when
 neither its root schema nor an embedded `Fn` hint provides a structured
 contract. It also rejects a programmatically supplied macro that reaches
 preprocessing without a structured root schema; a nested function hint is not
@@ -732,7 +732,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - 默认未传 `--emit-core` 时仅支持同步 `calcit:db@0.1.0` 与 `calcit:http/upstream@0.1.0` 导入，不支持其他自定义 `defwasm-import`；如需组合第三方 WIT 组件，可在 `calcit wasi` 传入 `--emit-core` 输出未封装的 Canonical ABI core module（`--world http` 仅限同步导入，`--world command` 支持同步与异步导入，两者均禁止覆盖编译器内置 WASI 命名空间）。
 - 跨 WASM Component 边界的 `Int64` / `UInt64` 遵循 Calcit 安全整数上限 `±9007199254740991`（`±(2^53 - 1)`），超出该范围的整数（例如更大的 `last-insert-id`）在提升时会 trap，宽整数标识符请改用 `String`。
 - 尚未开放任意动态出站域名请求（受控出站通过 `calcit:http/upstream@0.1.0` 提供）；数据库读取、写入、DDL 与 KV 前缀权限在宿主默认全部拒绝，需由宿主配置显式授予。
-- 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP` / `E_WASI_WORLD` 拒绝。
+- 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP` / `E_WASI_COMMAND` 拒绝。
 
 ### WASI Realtime（`--world realtime`）
 

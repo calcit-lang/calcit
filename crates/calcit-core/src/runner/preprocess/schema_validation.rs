@@ -996,7 +996,7 @@ pub(super) fn reject_strict_unproven_generic_relation(
         index + 1,
         expected.to_brief_string()
       ),
-      "E_CALL_ARGUMENT_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
       argument
         .and_then(|argument| source_argument_location(argument, head.get_location().or_else(|| call_location.clone()).as_ref()))
@@ -1423,7 +1423,7 @@ pub(super) fn reject_wasm_boundary_dynamic(
     format!(
       "`{boundary}` boundary `{ns}/{def_name}` cannot contain `Dynamic` in parameter, rest, or return schema; declare concrete ABI-safe types on the WASM boundary"
     ),
-    "E_WASM_BOUNDARY_DYNAMIC",
+    "E_WASM_TARGET",
     call_stack,
     find_preferred_macro_location(call_stack).or(location),
   ))
@@ -1464,7 +1464,7 @@ pub(super) fn reject_strict_whole_dynamic_public_schema(
     format!(
       "{ns}/{def_name} {declaration} at schema, so its contract cannot be checked; declare a structured `{canonical_schema}` schema and keep `Dynamic` only in individual argument, return, or `Expr<Dynamic>` positions for a reviewed open boundary"
     ),
-    "E_WHOLE_DYNAMIC_PUBLIC_SCHEMA",
+    "E_BROAD_TYPE",
     call_stack,
     find_preferred_macro_location(call_stack).or(definition_location),
   ))
@@ -1593,7 +1593,7 @@ pub(super) fn reject_strict_bare_container_public_schema(
     format!(
       "{ns}/{def_name} exposes bare {container} at {path}, which implicitly inserts Dynamic type arguments; apply concrete type arguments, declare a shared :generics type variable, or write Dynamic explicitly for a reviewed open boundary"
     ),
-    "E_BARE_CONTAINER_SCHEMA",
+    "E_SCHEMA_DEF_MISMATCH",
     call_stack,
     find_preferred_macro_location(call_stack).or(definition_location),
   ))

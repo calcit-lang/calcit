@@ -672,9 +672,9 @@ fn deprecated_try_advisory_warns_in_default_mode_and_rejects_in_static_core() {
   let call_stack = CallStackList::default();
   let _ = runner::preprocess::take_advisories();
 
-  // Default mode: emits blocking E_REMOVED_TRY compile-time error.
+  // Default mode: emits blocking E_REMOVED_SYNTAX compile-time error.
   runner::preprocess::ensure_ns_def_compiled(app_ns, "safe-div", &warnings, &call_stack)
-    .expect("preprocess collects E_REMOVED_TRY as blocking advisory");
+    .expect("preprocess collects E_REMOVED_SYNTAX as blocking advisory");
   let source = program::lookup_def_code(app_ns, "safe-div").expect("safe-div source");
   let resolved = program::lookup_compiled_def(app_ns, "safe-div")
     .expect("safe-div compiled")
@@ -692,7 +692,7 @@ fn deprecated_try_advisory_warns_in_default_mode_and_rejects_in_static_core() {
   assert!(check_removed_try_error("calcit.test", "safe-div", &source, &resolved).is_empty());
   assert!(check_removed_try_error(app_ns, "&calcit:test:0", &source, &resolved).is_empty());
 
-  // Executable unquote inside `quasiquote` triggers E_REMOVED_TRY, while template data stays exempt.
+  // Executable unquote inside `quasiquote` triggers E_REMOVED_SYNTAX, while template data stays exempt.
   runner::preprocess::ensure_ns_def_compiled(app_ns, "unquoted-try", &warnings, &call_stack).expect("unquoted-try should compile");
   let unquoted_source = program::lookup_def_code(app_ns, "unquoted-try").expect("unquoted-try source");
   let unquoted_resolved = program::lookup_compiled_def(app_ns, "unquoted-try")

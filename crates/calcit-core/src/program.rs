@@ -985,7 +985,7 @@ fn register_program_def_ids(program_data: &ProgramCodeData) {
 }
 
 /// Diagnostic code for retired `[]` list markers in `:require` / `:refer` rules.
-pub const LEGACY_REQUIRE_LIST_ERROR: &str = "E_LEGACY_REQUIRE_LIST";
+pub const LEGACY_REQUIRE_LIST_ERROR: &str = "E_LEGACY_SYNTAX";
 
 /// Parse one `:require` rule into its local bindings without printing warnings.
 pub fn extract_import_rule(nodes: &Cirru) -> Result<Vec<ImportMapPair>, String> {

@@ -139,7 +139,7 @@ calcit analyze weak-types --only data-dynamic --summary-only
 
 每条命中给出成员（`data-dynamic:struct-field:<field>`、`data-dynamic:enum-payload:<tag>`、`data-dynamic:union-member:<index>`）和 `code@...` 路径；泛型参数列表如 `([] T)` 不计入。`data-dynamic` 会列出 `Dynamic`、`'Dynamic` 与 `:dynamic` 所有写法，所以旧写法 `:dynamic` 会同时出现在 `code-dynamic` 和 `data-dynamic` 两个 kind 里。`data-dynamic` 不在默认选择里，`--only` 没有写它时报告、`hits:` 行和旧质量预算的计数都不变（#2553），需要把它加入门禁时请单独设定基线。
 
-`--only coverage` 会把裸 `:ref`、`:list`、`:map` 等嵌套 Dynamic slot 记为 partial coverage，并在 `schema_issues` 中返回 `[W_SCHEMA_DYNAMIC]`；未绑定的 `*type-slot` 同样记为 partial 并返回 `[W_UNRESOLVED_TYPE_SLOT]`。严格预处理才负责类型正确性：可达项目函数缺少结构化 root schema 或嵌入式 `Fn` hint 时返回 `E_WHOLE_DYNAMIC_PUBLIC_SCHEMA`；通过程序直接注入且没有结构化 root schema 的 macro 也会被拒绝。Snapshot loader 会更早拒绝旧 runtime `Fn` 或 whole-`Dynamic` macro schema。发布审计使用 `--deps` 检查实际解析的 module artifact。`weak-types --format edn` 只提供迁移定位所需的 kind、definition、path、detail、intent、evidence 与 suggestion；unresolved Dynamic、未绑定 slot、nil/Optional 债务分别产生 `W_DYNAMIC_TYPE_DEBT`、`W_UNRESOLVED_TYPE_SLOT`、`W_NIL_TYPE_DEBT`。声明 `:js-ffi` feature 的 definition 仍标记为明确边界，但 analyzer 不据此改变编译语义。
+`--only coverage` 会把裸 `:ref`、`:list`、`:map` 等嵌套 Dynamic slot 记为 partial coverage，并在 `schema_issues` 中返回 `[W_DYNAMIC_TYPE_DEBT]`；未绑定的 `*type-slot` 同样记为 partial 并返回 `[W_UNRESOLVED_TYPE_SLOT]`。严格预处理才负责类型正确性：可达项目函数缺少结构化 root schema 或嵌入式 `Fn` hint 时返回 `E_BROAD_TYPE`；通过程序直接注入且没有结构化 root schema 的 macro 也会被拒绝。Snapshot loader 会更早拒绝旧 runtime `Fn` 或 whole-`Dynamic` macro schema。发布审计使用 `--deps` 检查实际解析的 module artifact。`weak-types --format edn` 只提供迁移定位所需的 kind、definition、path、detail、intent、evidence 与 suggestion；unresolved Dynamic、未绑定 slot、nil/Optional 债务分别产生 `W_DYNAMIC_TYPE_DEBT`、`W_UNRESOLVED_TYPE_SLOT`、`W_NIL_TYPE_DEBT`。声明 `:js-ffi` feature 的 definition 仍标记为明确边界，但 analyzer 不据此改变编译语义。
 
 `weak-types` 及其 `coverage` 视图可显式增加 `--incremental`。`.calcit/analysis-input-cache-v2.cirru` 将主 Snapshot 与每个 direct
 module 保存为独立单元，以完整传递源文件的内容 digest、module 请求解析路径和内置 core revision 校验静态分析输入。主项目或
@@ -226,15 +226,15 @@ defn read-coord-key (x)
 
 schema 声明 `:features :decode-boundary` 后，`analyze weak-types` 把参数（含 rest 参数）里的 Dynamic 和函数体里的 code-dynamic 归到 `intentional-decode`，不再计入 `unresolved`；位置仍然列出，`--intent intentional-decode` 可以单独查看。质量门禁的 unresolved 计数同样不包括它们，`calcit fix --workflow strict` 把它们列为保留的边界。
 
-这个标记只能用在函数 schema 上：参数里至少有一个位置含 Dynamic，返回类型不含 Dynamic。加载 Snapshot 时检查，不符合时报 `E_DECODE_BOUNDARY_SHAPE`。返回值仍是 Dynamic 的函数没有完成解码，应该先写出具体返回类型。
+这个标记只能用在函数 schema 上：参数里至少有一个位置含 Dynamic，返回类型不含 Dynamic。加载 Snapshot 时检查，不符合时报 `E_CODEC_DERIVE`。返回值仍是 Dynamic 的函数没有完成解码，应该先写出具体返回类型。
 
 ### 写明理由的开放签名 `(:open …)` 与 `:cases`
 
-`Fn` schema 写了 `(:open :reflect)`、`(:open :decode)`、`(:open :host)`，或 `calcit.core` 里由检查器内建规则决定类型的 `(:open :intrinsic)` 时，签名内部的 schema Dynamic 归到 `intentional-open`，不计入 `unresolved`，不产生 `W_SCHEMA_DYNAMIC`，该定义的 coverage 也不因此降为 partial（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_OPEN_CACHE`）。当函数需要按第 1 个实参（接收者）类型收窄参数与返回值时，可在 `Fn` schema 中声明 `(:cases (Fn …) …)`（对 `calcit.core` 与用户定义同样开放）：调用处优先匹配第一条接收者相符的 case，未匹配或接收者为 `Dynamic` 时回退到外层签名；定义处对所有非 `:open :intrinsic` 的 `defn` 还会按每条 case 绑定形参与泛型，并在 `if` / `cond` 的静态类型谓词（如 `list?`、`string?`、`map?`、`number?`、`nil?` 及其 `not` 组合）上剪除不可达分支，逐条校验函数体与返回值。具体写法见 [类型指南](../type-guidance.md)。
+`Fn` schema 写了 `(:open :reflect)`、`(:open :decode)`、`(:open :host)`，或 `calcit.core` 里由检查器内建规则决定类型的 `(:open :intrinsic)` 时，签名内部的 schema Dynamic 归到 `intentional-open`，不计入 `unresolved`，不产生 `W_DYNAMIC_TYPE_DEBT`，该定义的 coverage 也不因此降为 partial（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_SYNTAX`）。当函数需要按第 1 个实参（接收者）类型收窄参数与返回值时，可在 `Fn` schema 中声明 `(:cases (Fn …) …)`（对 `calcit.core` 与用户定义同样开放）：调用处优先匹配第一条接收者相符的 case，未匹配或接收者为 `Dynamic` 时回退到外层签名；定义处对所有非 `:open :intrinsic` 的 `defn` 还会按每条 case 绑定形参与泛型，并在 `if` / `cond` 的静态类型谓词（如 `list?`、`string?`、`map?`、`number?`、`nil?` 及其 `not` 组合）上剪除不可达分支，逐条校验函数体与返回值。具体写法见 [类型指南](../type-guidance.md)。
 
-For `code-nil`, the report includes raw `nil` and the legacy `;nil` compatibility marker. Nil and Unit are distinct: only structurally proven return positions in a function declared to return `Unit` are classified as `declared-unit`, and those findings are migration debt because the returned value is still Nil. Intermediate nil values remain unresolved. The explicit `&unit` literal is the canonical Unit value and is not nil debt. Under the default strict diagnostics, a statically Nil return for a declared Unit function fails during preprocessing with `E_NIL_FOR_UNIT`. The core release gate runs `analyze weak-types --only code-nil --intent unresolved,declared-unit` and requires no findings.
+For `code-nil`, the report includes raw `nil` and the legacy `;nil` compatibility marker. Nil and Unit are distinct: only structurally proven return positions in a function declared to return `Unit` are classified as `declared-unit`, and those findings are migration debt because the returned value is still Nil. Intermediate nil values remain unresolved. The explicit `&unit` literal is the canonical Unit value and is not nil debt. Under the default strict diagnostics, a statically Nil return for a declared Unit function fails during preprocessing with `E_NIL_LITERAL_FORBIDDEN`. The core release gate runs `analyze weak-types --only code-nil --intent unresolved,declared-unit` and requires no findings.
 
-`unsafe-coerce` is reported separately as `unsafe-coerce` with the explicit `explicit-unsafe` intent, its exact `code@...` path, and the asserted target schema. JSON occurrence rows add an `evidence` object with the static input form, whether the containing definition declares `:js-ffi`, and whether the namespace follows the `js-ffi.raw.*` adapter convention. This is static source evidence, not a claimed runtime proof of the host value. JSON adds `W_JS_FFI_UNCHECKED_COERCE` whenever the selected scope contains one or more assertions. Keep each assertion in a narrow adapter and cover both accepted and rejected host values with runtime-contract tests.
+`unsafe-coerce` is reported separately as `unsafe-coerce` with the explicit `explicit-unsafe` intent, its exact `code@...` path, and the asserted target schema. JSON occurrence rows add an `evidence` object with the static input form, whether the containing definition declares `:js-ffi`, and whether the namespace follows the `js-ffi.raw.*` adapter convention. This is static source evidence, not a claimed runtime proof of the host value. JSON adds `W_JS_FFI_UNTYPED_ACCESS` whenever the selected scope contains one or more assertions. Keep each assertion in a narrow adapter and cover both accepted and rejected host values with runtime-contract tests.
 
 For one definition, `calcit query context '<ns/def>' --format json` embeds the same distinction in its diagnostics and returns the definition revision together with Snapshot paths.
 
@@ -245,7 +245,7 @@ For one expression, `calcit query type-at '<ns/def>' --path code@... --format js
 `analyze weak-types --only dynamic-method` 只展示 `P_DYNAMIC_METHOD_DISPATCH` 和 `P_DYNAMIC_POSTFIX_METHOD`，普通类型 warning 与 JS FFI 诊断不混入报告。默认范围为项目命名空间，`--deps` 包含可达依赖，`--summary-only` 省略逐项结果。报告不按命中数失败；需要阻断的不安全调用由默认严格预处理诊断负责。通过普通推断、trait 约束或已审阅的 `unsafe-coerce` 边界得到具体 receiver 时，不属于未解析分派。
 
 Under the default strict diagnostics, every unspecialized project method is rejected with
-`E_DYNAMIC_METHOD_DISPATCH` or `E_DYNAMIC_POSTFIX_METHOD`. Diagnostics classify
+`E_DYNAMIC_METHOD_DISPATCH` or `E_DYNAMIC_METHOD_DISPATCH`. Diagnostics classify
 the receiver loss as a missing schema, Dynamic value/callable, nil-joined Dynamic,
 unbound generic/type slot, or explicit `:js-ffi` Dynamic boundary. The
 Option/Result nominal family additionally names the expected receiver family
@@ -258,14 +258,14 @@ nil-joined cause, while a nil join over `DynFn` keeps the dynamic-callable cause
 
 Calling a value whose static type is Dynamic, such as `(x 1)` when `x` has a
 Dynamic schema or `((.unwrap-or ...))` from an extra indentation level, reports
-`E_DYNAMIC_CALL`: the call fails at runtime unless the value is a function.
+`E_DYNAMIC_METHOD_DISPATCH`: the call fails at runtime unless the value is a function.
 Narrow it first with `(if (fn? x) (x 1) ...)`, or give it an `Fn` schema.
 Calls whose head a macro builds itself and calls inside `:js-ffi` definitions
 are not reported. A macro that moves a caller-written value into head position,
 such as `-> 1 f` expanding to `(f 1)`, still reports, because the caller chose
 the value being called.
 
-A nil-based test on an Option value is an `E_OPTION_NIL_CHECK` error (blocking
+A nil-based test on an Option value is an `E_OPTION_ERASED_TO_NIL` error (blocking
 since 0.41.0, #2653): `nil?`, `non-nil?`, `either` (which expands to `nil?`),
 or the Option used directly as an `if` / `when` / `or` / `and` condition. `None`
 is a value, not nil, so these always take the same branch. Use `.some?` /
@@ -282,7 +282,7 @@ macro expands to, such as the `option:fold` of `if-let`, are not reported.
 proven Option.
 
 `%{} Point (:x 1) (:y 2)` in project source, where `Point` names a top-level
-`defstruct`, is rejected as `E_LEGACY_DYNAMIC_STYLE` (promoted from
+`defstruct`, is rejected as `E_LEGACY_TYPE_SYNTAX` (promoted from
 `W_PERCENT_STRUCT_LITERAL` in 0.52.0): use the direct constructor
 `Point :x 1 :y 2`, which also fills defaults and `Option :none`, and keep
 `%{}` for dynamic prototypes. Local prototypes and `%{} _` remain accepted.
@@ -311,14 +311,14 @@ quiet. A call in between consumes the nil first, so `js/f $ str (.unwrap-or x ni
 still reports, and neither a `:js-ffi` feature nor a `JsNullish` return exempts
 business erasures in local binding initializers or other non-tail expressions.
 
-在严格模式下，除 `E_OPTION_NIL_CHECK`、`E_CONSTANT_TRUTHY_CONDITION` 与 `E_OPTION_ERASED_TO_NIL` 外，条件位置、容器哈希、目标 `RefSafe`、`Dynamic` 消费边界与名义声明还启用以下检查：
+在严格模式下，除 `E_OPTION_ERASED_TO_NIL`、`E_CONSTANT_TRUTHY_CONDITION` 与 `E_OPTION_ERASED_TO_NIL` 外，条件位置、容器哈希、目标 `RefSafe`、`Dynamic` 消费边界与名义声明还启用以下检查：
 
 - **`E_NON_BOOL_CONDITION`**：`if`、`when`、`when-not`、`if-not`、`and`、`or` 的条件必须具有可证明的 `Bool` 类型；`nil`、`Unit`、数字、字符串、`Nullable` 与未收窄的 `Dynamic` 均会被拒绝。
 - **`E_NON_HASHABLE_KEY`**：编译期拒绝将函数/闭包（`Fn`/`AnyFn`）作为 `Map` 键或 `Set` 元素（包括 `{}`、`assoc`、`#{}`、`include` 及 `Map`/`Set` 类型注解）；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
 - **`E_REF_CYCLE_UNSAFE`（按目标作用域执行 `RefSafe` 无环校验）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 下严格校验 `Ref<T>` 负载无环，拒绝嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 及含这些字段的名义类型；默认 Native 与 Browser JS 目标允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`。
 - **`E_LOCAL_NOMINAL_FORBIDDEN`**：禁止在 `defn`/`fn`/`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`；所有名义类型与 `defimpl` 必须在命名空间顶层声明。
-- **`E_REMOVED_ANONYMOUS_ENUM` / `E_REMOVED_OPEN_CACHE` / `E_REMOVED_TAG_ACCESS`**：`0.63.0` 物理移除开放匿名枚举注解（`AnyEnum` / 裸 `Enum` / `:enum` / `:tuple`）、`(:open :cache)` 与 `Map`/动态接收者上的 `.:field` 简写。
-- **`E_WASM_BOUNDARY_DYNAMIC`**：`defwasm-export` 与 `defwasm-import` 的参数、rest 或返回类型声明不得包含 `Dynamic`。
+- **`E_REMOVED_SYNTAX` / `E_REMOVED_SYNTAX` / `E_REMOVED_SYNTAX`**：`0.63.0` 物理移除开放匿名枚举注解（`AnyEnum` / 裸 `Enum` / `:enum` / `:tuple`）、`(:open :cache)` 与 `Map`/动态接收者上的 `.:field` 简写。
+- **`E_WASM_TARGET`**：`defwasm-export` 与 `defwasm-import` 的参数、rest 或返回类型声明不得包含 `Dynamic`。
 - **非局部 `Fn ... (-> Dynamic)` 调用返回值（`E_CALL_ARGUMENT_UNPROVEN`）**：除标记了 `(:open :intrinsic)` 的底层定义外，非局部 `Fn ... (-> Dynamic)` 调用返回的开放值在传入任何具体类型参数（包括直接调用与经 `let` 绑定传入，如 `&+`、`not` 或具名 `defn`）时，即使在 `CALCIT_PROOF_AUDIT=0` 下也必须先通过解码、`assert-type` 或类型谓词证明具体类型。
 
 When the erased value is only tested by `nil?` or `non-nil?`, the error's hint gives a `match` that keeps every result:
@@ -382,7 +382,7 @@ and implementation-completion status are separate concerns.
 
 模块来源沿用 namespace resolver 的 import 合同：`app.lib :as lib` 与 `app.lib :refer $ increment` 是普通 Calcit 引用，单纯调用它们不产生 FFI boundary 或 adapter 候选；字符串模块引用（如 `|node:fs :as fs`）和 JS default import 仍保留宿主来源。混合代码只报告实际宿主操作，`quote` 数据不参与，`quasiquote` 内可执行的 unquote 仍参与。
 
-`--schema-evidence` 复用 `synthesize-schema-v1` 已有的编译器推断和 resolver call-site 证据，在 `data.evidence.schema_candidates` 中给出源码 schema 候选、unresolved slot、受影响调用点以及 `exact`、`usage-derived`、`boundary-unknown`、`conflict` 置信度。重复出现且字段稳定的匿名 Map shape 会进入 `map_shapes`，`match` 中可直接读出的 tag 集合进入 `dispatch`；二者只给出建议名称、字段/variant 和源码路径，不生成声明或改写业务模型。三个信息代码分别为 `I_SCHEMA_CANDIDATE_EVIDENCE`、`I_MAP_SHAPE_CANDIDATE_EVIDENCE` 和 `I_DISPATCH_CANDIDATE_EVIDENCE`。
+`--schema-evidence` 复用 `synthesize-schema-v1` 已有的编译器推断和 resolver call-site 证据，在 `data.evidence.schema_candidates` 中给出源码 schema 候选、unresolved slot、受影响调用点以及 `exact`、`usage-derived`、`boundary-unknown`、`conflict` 置信度。重复出现且字段稳定的匿名 Map shape 会进入 `map_shapes`，`match` 中可直接读出的 tag 集合进入 `dispatch`；二者只给出建议名称、字段/variant 和源码路径，不生成声明或改写业务模型。三个信息代码分别为 `I_SCHEMA_CANDIDATE_EVIDENCE`、`I_SCHEMA_CANDIDATE_EVIDENCE` 和 `I_SCHEMA_CANDIDATE_EVIDENCE`。
 
 该开关会在内部以非严格诊断模式预处理项目 definition 来取得现有编译器证据，但不会执行程序。无法预处理的潜在 call-site owner 会记录为 `unavailable-callsite-owners` 并把候选降为 `boundary-unknown`，不会让整个只读 inventory 失败或把残缺证据标成 exact。所有输出均为 `review-required`；只有用户随后显式选择既有 `fix --rule synthesize-schema-v1` 时，完全消除洞的单 definition schema 才可能按原有 revision guard 写回。Map/dispatch 候选不会自动写入，工具也不会替用户决定 Option/Result、默认值、FFI trust 或业务命名。
 
@@ -427,7 +427,7 @@ The preprocessor propagates a named function's schema into its parameter binding
 
 ### 展开参数的集合边界
 
-调用中的 `&` 每次只展开后面的一个 `List`；它不把 `Set` 或 `Map` 当作参数序列。若推导结果明确不是 List，默认预处理会报告 `E_SPREAD_TYPE_MISMATCH`，并给出期望类型、实际类型和源码位置。该检查发生在 native 执行、JS 生成和 WASM 目标检查之前，普通 `--check-only` 同样拒绝错误写法。
+调用中的 `&` 每次只展开后面的一个 `List`；它不把 `Set` 或 `Map` 当作参数序列。若推导结果明确不是 List，默认预处理会报告 `E_FN_ARG_TYPE_MISMATCH`，并给出期望类型、实际类型和源码位置。该检查发生在 native 执行、JS 生成和 WASM 目标检查之前，普通 `--check-only` 同样拒绝错误写法。
 
 例如 `dissoc ({} (:a 1)) & (#{} :a)` 会被拒绝。需要展开 Set 中的 key 时，显式表达集合转换：
 
@@ -522,7 +522,7 @@ let
   assert-type (add-one 1) 'Number
 ```
 
-两参数形式 `hint-fn f schema` 已在 0.32.0 删除，写出时在目标位置报 `E_LEGACY_HINT_FN_TARGET`。注解应放进函数体，让参数和返回值在实现所在位置接受检查。
+两参数形式 `hint-fn f schema` 已在 0.32.0 删除，写出时在目标位置报 `E_LEGACY_SYNTAX`。注解应放进函数体，让参数和返回值在实现所在位置接受检查。
 
 `hint-fn` 表达式自身返回 `Nil`，不会包装或返回函数。传递回调时直接传递已绑定的函数，或将注解写在 `fn` 的函数体内；不要使用 `(hint-fn schema (fn ...))` 作为回调值。把注解表达式传入具体函数参数会在预处理阶段报告类型不匹配，而不是等到 JavaScript 执行时才失败。
 
@@ -626,7 +626,7 @@ Dynamic 应限制在 JS FFI、宏和框架开放数据边界。普通多态使�
 
 `get-in` 返回 `Result<T, PathError>`，适合开放 Map/List 路径；未知 payload 仍为 Dynamic。调用方应区分缺失的 `PathError :missing` 与形状错误的 `PathError :shape`，不要用它绕过 Struct 字段检查，Struct 应使用 `(:field value)`。`update-in` 的已证明静态路径仍提供 `Option<Leaf>`；开放路径提供 `Option<Dynamic>`，具体使用前先 decode/narrow，并显式处理缺失。回调输出不能用来证明开放输入。
 
-默认 strict mode 不允许把核心 `Option<T>` 或 `Result<T,E>` 直接传给 `str`，并报告 `E_NOMINAL_ENUM_STRINGIFICATION`。应先用 `match`、`.unwrap-or` 或对应的 Option/Result helper 明确处理分支和 payload；只有确实需要诊断表示时才使用 `to-lispy-string`。
+默认 strict mode 不允许把核心 `Option<T>` 或 `Result<T,E>` 直接传给 `str`，并报告 `E_NOMINAL_ENUM_LEGACY_USE`。应先用 `match`、`.unwrap-or` 或对应的 Option/Result helper 明确处理分支和 payload；只有确实需要诊断表示时才使用 `to-lispy-string`。
 
 ### Complex Types
 
@@ -642,7 +642,7 @@ let
   greet $ Option :none
 ```
 
-Failures use `Result<T,E>`, effects use `Unit`, and JavaScript `null`/`undefined` uses the distinct `JsNullish<T>` boundary. The old `Optional<T>` was removed in 0.33.0 and a Snapshot that still spells it fails to load with `E_LEGACY_OPTIONAL_TYPE`; see [升级手册](../run/upgrade.md) for the migration.
+Failures use `Result<T,E>`, effects use `Unit`, and JavaScript `null`/`undefined` uses the distinct `JsNullish<T>` boundary. The old `Optional<T>` was removed in 0.33.0 and a Snapshot that still spells it fails to load with `E_LEGACY_TYPE_SYNTAX`; see [升级手册](../run/upgrade.md) for the migration.
 
 #### Variadic Types
 
@@ -811,7 +811,7 @@ defn factorial (n acc)
 - `calcit.core` namespace functions
 
 In ordinary programs `?` parameters never reach this check: strict
-diagnostics reject them earlier with `E_LEGACY_OPTIONAL_PARAM`, and they must
+diagnostics reject them earlier with `E_LEGACY_TYPE_SYNTAX`, and they must
 migrate to trailing `Option<T>` parameters.
 
 ## Type Inference
@@ -1336,7 +1336,7 @@ defn numeric? (x)
   number? x
 ```
 
-编译器在定义处检查所有返回真的路径能否证明第一个参数进入函数时的值符合声明。证据不足会报告 `E_PREDICATE_GUARD_UNPROVEN`。仅返回 `Bool` 或复用内建谓词的名字无法提供这项证明。 检查开放值的类型时请使用 `number?` 等类别谓词。WASM 上部分开放标量共享数值表示，所以与字面量相等不能单独证明该值的类型。
+编译器在定义处检查所有返回真的路径能否证明第一个参数进入函数时的值符合声明。证据不足会报告 `E_ASSERT_TYPE_UNPROVEN`。仅返回 `Bool` 或复用内建谓词的名字无法提供这项证明。 检查开放值的类型时请使用 `number?` 等类别谓词。WASM 上部分开放标量共享数值表示，所以与字面量相等不能单独证明该值的类型。
 
 项目提供自己的 `calcit.core` 时，namespace 名称不等于 bundled-core 来源；修改后的源代码谓词不自动继承 bundled-core 的收窄合同。
 
