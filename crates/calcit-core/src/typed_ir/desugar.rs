@@ -505,8 +505,6 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
     // Nominal struct / enum ops
     ("try-struct-assoc", 3) => Some(CalcitProc::NativeStructTryWith),
     ("contains-field?" | "internal/&core-contains-field-struct-impl", 2) => Some(CalcitProc::NativeStructContains),
-    ("struct-definition", 1) => Some(CalcitProc::NativeStructDefinition),
-    ("enum-definition", 1) => Some(CalcitProc::NativeEnumDefinition),
     ("try-struct->map", 1) => Some(CalcitProc::NativeStructTryToMap),
     ("::" | "&::", n) if n >= 1 => Some(CalcitProc::NativeEnum),
 
