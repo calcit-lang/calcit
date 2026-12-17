@@ -260,7 +260,7 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
       accumulator_type
     },
   ));
-  Some(specialized)
+  Some(carry_callback_slot_features(expected_types, specialized))
 }
 
 pub(in super::super::super) fn specialize_collection_sort_expected_types(
@@ -285,7 +285,7 @@ pub(in super::super::super) fn specialize_collection_sort_expected_types(
     vec![item_type.clone(), item_type.clone()],
     Arc::new(CalcitTypeAnnotation::Number),
   ));
-  Some(specialized)
+  Some(carry_callback_slot_features(expected_types, specialized))
 }
 
 pub(super) fn specialize_core_rest_type(

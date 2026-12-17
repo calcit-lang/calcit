@@ -1747,14 +1747,20 @@ pub fn preprocess_defn(
           _ => effective_fn_schema.as_ref().map(|fn_annot| fn_annot.features.clone()),
         };
         // Capability inheritance is lexical, not a strict-typing feature: a
-        // macro-generated definition body executes in the macro's capability
-        // scope in every mode. Gating this on strict mode made lenient
-        // migration planning reject host operations that strict `--check-only`
-        // accepts, because the capability check is not gated on strict typing.
-        if generated_by_macro && let Some(parent) = old.as_ref() {
+        // macro-generated or nested callback definition body executes in the
+        // enclosing function's lexical capability scope (such as `:js-ffi`) in
+        // every mode. Propagating effect features (`:state` / `:io`) and `:pass`
+        // are tracked separately by `effect_features` and are not inherited into
+        // nested `defn` scopes.
+        if (!source_top_level_definition || generated_by_macro)
+          && let Some(parent) = old.as_ref()
+        {
+          let inherited_parent = parent
+            .iter()
+            .filter(|feature| generated_by_macro || !matches!(feature.ref_str(), "state" | "io" | crate::calcit::PASS_EFFECTS_FEATURE));
           current = Some(match current {
-            Some(features) => Arc::new(features.union(parent.as_ref()).cloned().collect()),
-            None => parent.clone(),
+            Some(features) => Arc::new(features.iter().chain(inherited_parent).cloned().collect()),
+            None => Arc::new(inherited_parent.cloned().collect()),
           });
         }
         // Async changes invocation semantics; it is not an inheritable permission.
@@ -2118,7 +2124,9 @@ pub fn preprocess_defn(
             {
               schema.return_type = detected_return_type.clone();
             }
-            if strict_generated_by_macro && let Some(parent) = prev_features.as_ref() {
+            if (strict_generated_by_macro || infer_contextual_callback)
+              && let Some(parent) = prev_features.as_ref()
+            {
               // Only lexical capabilities such as `:js-ffi` are inherited. The
               // effect features `:state` / `:io` of an unannotated lambda belong
               // to the enclosing definition; putting them on the lambda's type

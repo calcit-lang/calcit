@@ -1556,6 +1556,9 @@ fn scan_core_code(code: &Calcit, found: &mut HashSet<Effect>, visiting: &mut Has
 /// they return; type checking narrows these slots to a callback with the
 /// same pass-through treatment (`carry_callback_slot_features`).
 fn core_open_callback_slots(head: Option<&Calcit>) -> &'static [usize] {
+  if matches!(head, Some(Calcit::Syntax(CalcitSyntax::Try, _))) {
+    return &[1];
+  }
   let name = match head {
     Some(Calcit::Import(import)) if import.ns.as_ref() == crate::calcit::CORE_NS => import.def.as_ref(),
     Some(Calcit::Proc(proc)) => proc.as_ref(),
@@ -2605,5 +2608,244 @@ mod tests {
     assert!(compile_def_warnings("demo.stateless", "local-only").is_empty());
 
     program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn effect_polymorphic_collection_callbacks_propagate_and_preserve_types() {
+    let snapshot = r#"
+{}
+  :about "|effect-polymorphic collection callbacks (#3179 item 4)"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.poly/main!) (:reload-fn 'demo.poly/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.poly
+    %{} 'FileEntry
+      :defs $ {}
+        '*counter $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *counter 0
+          :schema $ quote $ Ref Number
+        'my-fold $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn my-fold (xs init f)
+            foldl xs init f
+          :schema $ quote $ Fn (List T) U (Fn U T (-> U) (:features :pass)) (-> U) (:generics T U)
+        'my-map-rows $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn my-map-rows (matrix f)
+            map matrix $ fn (row)
+              map-indexed row f
+          :schema $ quote $ Fn (List (List T)) (Fn Number T (-> U) (:features :pass)) (-> (List (List U))) (:generics T U)
+        'permitted-io-collections $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn permitted-io-collections (xs)
+            let
+                a $ map xs $ fn (x)
+                  hint-fn $ Fn Number (-> Number) (:features :io)
+                  get-args
+                  + x 1
+                b $ map-indexed xs $ fn (i x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  get-args
+                  + i x
+                c $ filter xs $ fn (x)
+                  hint-fn $ Fn Number (-> Bool) (:features :io)
+                  get-args
+                  > x 0
+                d $ foldl xs 0 $ fn (acc x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  get-args
+                  + acc x
+                e $ my-fold xs 0 $ fn (acc x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  get-args
+                  + acc x
+                _ $ each xs $ fn (x)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+                nested $ map ([] xs) $ fn (row)
+                  map-indexed row $ fn (i x)
+                    hint-fn $ Fn Number Number (-> Number) (:features :io)
+                    get-args
+                    + i x
+              + (count a) (count b) (count c) d e (count nested)
+          :schema $ quote $ Fn (List Number) (-> Number) (:features :io)
+        'permitted-state-collections $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn permitted-state-collections (xs)
+            let
+                a $ map-indexed xs $ fn (i x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  reset! *counter (+ (deref *counter) x)
+                  + i x
+                b $ foldl xs 0 $ fn (acc x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  reset! *counter (+ (deref *counter) 1)
+                  + acc x
+                nested $ my-map-rows ([] xs) $ fn (i x)
+                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  reset! *counter (+ (deref *counter) i)
+                  + i x
+              + (count a) b (count nested)
+          :schema $ quote $ Fn (List Number) (-> Number) (:features :state)
+        'pure-map-indexed-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-map-indexed-io (xs)
+            map-indexed xs $ fn (i x)
+              hint-fn $ Fn Number Number (-> Number) (:features :io)
+              get-args
+              + i x
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'pure-foldl-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-foldl-state (xs)
+            foldl xs 0 $ fn (acc x)
+              hint-fn $ Fn Number Number (-> Number) (:features :state)
+              reset! *counter (+ (deref *counter) x)
+              + acc x
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'pure-nested-hof-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-nested-hof-io (matrix)
+            map matrix $ fn (row)
+              map-indexed row $ fn (i x)
+                hint-fn $ Fn Number Number (-> Number) (:features :io)
+                get-args
+                + i x
+          :schema $ quote $ Fn (List (List Number)) (-> (List (List Number)))
+        'pure-user-wrapper-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-user-wrapper-io (matrix)
+            my-map-rows matrix $ fn (i x)
+              hint-fn $ Fn Number Number (-> Number) (:features :io)
+              get-args
+              + i x
+          :schema $ quote $ Fn (List (List Number)) (-> (List (List Number)))
+        'pure-try-handler-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-try-handler-io ()
+            try 1 $ fn (err)
+              hint-fn $ Fn String (-> Number) (:features :io)
+              get-args
+              , 0
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.poly
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    program::configure_entry_feature_policy(&HashMap::new());
+
+    // Positive: callers permitting :io / :state pass cleanly and preserve concrete foldl return types.
+    assert!(
+      compile_def_warnings("demo.poly", "permitted-io-collections").is_empty(),
+      "effect-permitting :io caller should accept :io callbacks in map/map-indexed/filter/foldl/each/nested HOFs"
+    );
+    assert!(
+      compile_def_warnings("demo.poly", "permitted-state-collections").is_empty(),
+      "effect-permitting :state caller should accept :state callbacks in map-indexed/foldl/user :pass wrappers"
+    );
+
+    // Negative: pure callers MUST still fail with the exact undeclared-effect error.
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "pure-map-indexed-io")),
+      vec![IO_FEATURE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "pure-foldl-state")),
+      vec![STATE_FEATURE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "pure-nested-hof-io")),
+      vec![IO_FEATURE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "pure-user-wrapper-io")),
+      vec![IO_FEATURE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "pure-try-handler-io")),
+      vec![IO_FEATURE_ERROR]
+    );
+
+    // Negative under restricted :global-state policy: even a :state caller is blocked when :global-state is :error.
+    program::configure_entry_feature_policy(&HashMap::from([(GLOBAL_STATE_POLICY.to_owned(), FeaturePolicy::Error)]));
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.poly", "permitted-state-collections")),
+      vec![GLOBAL_STATE_ERROR]
+    );
+    program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn js_ffi_collection_callbacks_inherit_lexical_capability_and_reject_unauthorized_callers() {
+    let snapshot = r#"
+{}
+  :about "|js-ffi collection callbacks (#3179 item 4)"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.js-poly/main!) (:reload-fn 'demo.js-poly/main!) (:mode :js) (:modules $ [])
+      :feature-policy $ {} (:js-ffi :error)
+  :files $ {} $ 'demo.js-poly
+    %{} 'FileEntry
+      :defs $ {}
+        'MyHost $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :ffi $ {} (:backend :js) (:kind :external-object)
+          :code $ quote $ deftrait MyHost
+            .x $ Fn MyHost (-> Number)
+          :schema $ quote Trait
+        'allowed-inline-defn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn allowed-inline-defn (xs)
+            map-indexed xs $ defn %step (idx item)
+              try-js-cast item MyHost
+              , idx
+          :schema $ quote $ Fn (List JsObject) (-> (List Number)) (:features :js-ffi)
+        'allowed-fn-callback $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn allowed-fn-callback (xs)
+            map-indexed xs $ fn (idx item)
+              try-js-cast item MyHost
+              , idx
+          :schema $ quote $ Fn (List JsObject) (-> (List Number)) (:features :js-ffi)
+        'rejected-pure-inline-defn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn rejected-pure-inline-defn (xs)
+            map-indexed xs $ defn %step (idx item)
+              try-js-cast item MyHost
+              , idx
+          :schema $ quote $ Fn (List JsObject) (-> (List Number))
+        'rejected-pure-fn-callback $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn rejected-pure-fn-callback (xs)
+            map-indexed xs $ fn (idx item)
+              try-js-cast item MyHost
+              , idx
+          :schema $ quote $ Fn (List JsObject) (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.js-poly
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    struct TargetAndPolicyGuard(Option<crate::snapshot::SnapshotTarget>);
+    impl Drop for TargetAndPolicyGuard {
+      fn drop(&mut self) {
+        program::configure_entry_feature_policy(&HashMap::new());
+        program::configure_entry_target(self.0);
+      }
+    }
+    let _restore = TargetAndPolicyGuard(None);
+    program::configure_entry_target(Some(crate::snapshot::SnapshotTarget::Browser));
+    program::configure_entry_feature_policy(&HashMap::from([("js-ffi".to_owned(), FeaturePolicy::Error)]));
+
+    let compile_result = |def: &str| {
+      let warnings = RefCell::new(vec![]);
+      let stack = CallStackList::default();
+      super::super::ensure_ns_def_compiled("demo.js-poly", def, &warnings, &stack)
+    };
+
+    assert!(
+      compile_result("allowed-inline-defn").is_ok(),
+      "inline defn callback inside :js-ffi caller must inherit lexical :js-ffi capability"
+    );
+    assert!(
+      compile_result("allowed-fn-callback").is_ok(),
+      "fn callback inside :js-ffi caller must inherit lexical :js-ffi capability"
+    );
+    let pure_defn_err = compile_result("rejected-pure-inline-defn").expect_err("pure caller with inline defn js-ffi must fail");
+    assert_eq!(pure_defn_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+    let pure_fn_err = compile_result("rejected-pure-fn-callback").expect_err("pure caller with fn js-ffi must fail");
+    assert_eq!(pure_fn_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
   }
 }
