@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::calcit::{
-  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, canonical_type_key,
+  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
+  type_id::canonical_type_key_with_union_resolver,
 };
 use crate::typed_ir::{
   TypedDef, TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedMatchPattern, TypedProgram, TypedTypeValue,
@@ -367,59 +368,32 @@ impl<'a> CoreLintEnv<'a> {
       };
       (run(0x9e37_79b9_7f4a_7c15), run(0xc2b2_ae3d_27d4_eb4f))
     }
-    fn mix(a: (u64, u64), b: (u64, u64), tag: u64) -> (u64, u64) {
-      hash2(tag, |h| (a, b).hash(h))
-    }
-    fn hs(tag: u64, s1: &str, s2: &str) -> (u64, u64) {
-      hash2(tag, |h| (s1, s2).hash(h))
-    }
-    fn fold_list(
-      mut acc: (u64, u64),
-      xs: &[Arc<CalcitTypeAnnotation>],
-      tag: u64,
-      ns: &str,
-      memo: &mut HashMap<usize, (u64, u64)>,
-    ) -> (u64, u64) {
-      for x in xs {
-        acc = mix(acc, digest(x, ns, memo), tag);
-      }
-      acc
-    }
     fn digest(ty: &Arc<CalcitTypeAnnotation>, ns: &str, memo: &mut HashMap<usize, (u64, u64)>) -> (u64, u64) {
       let ptr = Arc::as_ptr(ty) as usize;
       if let Some(&cached) = memo.get(&ptr) {
         return cached;
       }
+      let mix = |a: (u64, u64), b: (u64, u64), tag: u64| hash2(tag, |h| (a, b).hash(h));
+      let hs = |tag: u64, s1: &str, s2: &str| hash2(tag, |h| (s1, s2).hash(h));
+      let fold = |init: (u64, u64), xs: &[Arc<CalcitTypeAnnotation>], tag: u64, memo: &mut HashMap<usize, (u64, u64)>| {
+        xs.iter().fold(init, |acc, x| mix(acc, digest(x, ns, memo), tag))
+      };
       let out = match ty.as_ref() {
-        CalcitTypeAnnotation::List(e)
-        | CalcitTypeAnnotation::Set(e)
-        | CalcitTypeAnnotation::Ref(e, _)
-        | CalcitTypeAnnotation::Variadic(e)
-        | CalcitTypeAnnotation::Nullable(e) => {
-          let tag = match ty.as_ref() {
-            CalcitTypeAnnotation::List(_) => 24,
-            CalcitTypeAnnotation::Set(_) => 25,
-            CalcitTypeAnnotation::Ref(_, _) => 26,
-            CalcitTypeAnnotation::Variadic(_) => 27,
-            _ => 28,
-          };
-          mix(hs(tag, ns, ""), digest(e, ns, memo), tag)
-        }
+        CalcitTypeAnnotation::List(e) => mix(hs(24, ns, ""), digest(e, ns, memo), 24),
+        CalcitTypeAnnotation::Set(e) => mix(hs(25, ns, ""), digest(e, ns, memo), 25),
+        CalcitTypeAnnotation::Ref(e, _) => mix(hs(26, ns, ""), digest(e, ns, memo), 26),
+        CalcitTypeAnnotation::Variadic(e) => mix(hs(27, ns, ""), digest(e, ns, memo), 27),
+        CalcitTypeAnnotation::Nullable(e) => mix(hs(28, ns, ""), digest(e, ns, memo), 28),
         CalcitTypeAnnotation::Map(k, v) => mix(digest(k, ns, memo), digest(v, ns, memo), 29),
-        CalcitTypeAnnotation::Tuple(xs) => fold_list(hs(30, ns, &xs.len().to_string()), xs, 30, ns, memo),
-        CalcitTypeAnnotation::TypeRef(name, args) => fold_list(hs(31, ns, name), args, 31, ns, memo),
-        CalcitTypeAnnotation::Struct(s, args) => fold_list(
-          hs(32, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str()),
-          args,
-          32,
-          ns,
-          memo,
-        ),
-        CalcitTypeAnnotation::Enum(e, args) => fold_list(
+        CalcitTypeAnnotation::Tuple(xs) => fold(hs(30, ns, &xs.len().to_string()), xs, 30, memo),
+        CalcitTypeAnnotation::TypeRef(name, args) => fold(hs(31, ns, name), args, 31, memo),
+        CalcitTypeAnnotation::Struct(s, args) => {
+          fold(hs(32, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str()), args, 32, memo)
+        }
+        CalcitTypeAnnotation::Enum(e, args) => fold(
           hs(34, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str()),
           args,
           34,
-          ns,
           memo,
         ),
         CalcitTypeAnnotation::StructDef(s) => hs(33, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str()),
@@ -429,17 +403,18 @@ impl<'a> CoreLintEnv<'a> {
           mix(acc, hs(37, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()), 37)
         }),
         CalcitTypeAnnotation::AssocType(base, assoc, args) => {
-          fold_list(mix(digest(base, ns, memo), hs(44, ns, assoc.ref_str()), 44), args, 44, ns, memo)
+          let init = mix(digest(base, ns, memo), hs(44, ns, assoc.ref_str()), 44);
+          fold(init, args, 44, memo)
         }
         CalcitTypeAnnotation::Fn(f) => {
-          let mut acc = fold_list(hs(38, ns, &f.generics.join(",")), &f.arg_types, 38, ns, memo);
+          let mut acc = fold(hs(38, ns, &f.generics.join(",")), &f.arg_types, 38, memo);
           if let Some(r) = &f.rest_type {
             acc = mix(acc, digest(r, ns, memo), 39);
           }
           mix(acc, digest(&f.return_type, ns, memo), 40)
         }
         CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-          Calcit::UnionDef(u) => fold_list(hs(41, ns, u.name.ref_str()), &u.members(), 41, ns, memo),
+          Calcit::UnionDef(u) => fold(hs(41, ns, u.name.ref_str()), &u.members(), 41, memo),
           other => hs(42, ns, &format!("{other:?}")),
         },
         CalcitTypeAnnotation::TypeVar(v) => hs(20, ns, v),
@@ -954,75 +929,12 @@ impl<'a> CoreLintEnv<'a> {
     current_ns: &str,
   ) -> Result<String, crate::calcit::CanonicalTypeIdError> {
     let normalized = self.normalize_for_type_id(ty, current_ns);
-    self.canonical_type_key_with_unions(&normalized, current_ns, &mut HashSet::new())
-  }
-
-  pub(super) fn canonical_type_key_with_unions(
-    &self,
-    normalized: &Arc<CalcitTypeAnnotation>,
-    current_ns: &str,
-    visiting_unions: &mut HashSet<String>,
-  ) -> Result<String, crate::calcit::CanonicalTypeIdError> {
-    let join_keys = |items: &[Arc<CalcitTypeAnnotation>], visiting: &mut HashSet<String>| -> Result<String, _> {
-      items
-        .iter()
-        .map(|item| self.canonical_type_key_with_unions(item, current_ns, visiting))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|parts| parts.join(","))
+    let resolve_union = |name: &str| {
+      self.resolve_union_members_flat(name, current_ns).map(|(key, members)| {
+        let norm_members = members.iter().map(|m| self.normalize_for_type_id(m, current_ns)).collect();
+        (key, norm_members)
+      })
     };
-    match normalized.as_ref() {
-      CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
-        if let Some((union_key, members)) = self.resolve_union_members_flat(name, current_ns) {
-          if visiting_unions.insert(union_key.clone()) {
-            let check = members.iter().try_for_each(|m| {
-              let nm = self.normalize_for_type_id(m, current_ns);
-              self.canonical_type_key_with_unions(&nm, current_ns, visiting_unions).map(|_| ())
-            });
-            visiting_unions.remove(&union_key);
-            check?;
-          }
-          return Ok(format!("union:{union_key}"));
-        }
-        canonical_type_key(normalized, None)
-      }
-      CalcitTypeAnnotation::List(inner)
-      | CalcitTypeAnnotation::Set(inner)
-      | CalcitTypeAnnotation::Ref(inner, _)
-      | CalcitTypeAnnotation::Nullable(inner) => {
-        let tag = match normalized.as_ref() {
-          CalcitTypeAnnotation::List(_) => "list",
-          CalcitTypeAnnotation::Set(_) => "set",
-          CalcitTypeAnnotation::Ref(_, _) => "ref",
-          _ => "js-nullish",
-        };
-        Ok(format!(
-          "{tag}<{}>",
-          self.canonical_type_key_with_unions(inner, current_ns, visiting_unions)?
-        ))
-      }
-      CalcitTypeAnnotation::Tuple(items) => Ok(format!("tuple<{}>", join_keys(items, visiting_unions)?)),
-      CalcitTypeAnnotation::Map(k, v) => Ok(format!(
-        "map<{},{}>",
-        self.canonical_type_key_with_unions(k, current_ns, visiting_unions)?,
-        self.canonical_type_key_with_unions(v, current_ns, visiting_unions)?
-      )),
-      CalcitTypeAnnotation::Struct(s, args) if !args.is_empty() && s.generics.len() == args.len() => {
-        if s.definition_ref.as_deref() == Some("calcit.core/JsValue") {
-          return canonical_type_key(normalized, None);
-        }
-        let name = s
-          .definition_ref
-          .as_deref()
-          .map_or_else(|| s.name.ref_str(), |r| r.trim_start_matches('\''));
-        Ok(format!("struct:{name}[{}]", join_keys(args, visiting_unions)?))
-      }
-      CalcitTypeAnnotation::Enum(e, args) if !args.is_empty() && e.generics().len() == args.len() => {
-        let name = e
-          .definition_ref()
-          .map_or_else(|| e.name().ref_str(), |r| r.trim_start_matches('\''));
-        Ok(format!("enum:{name}[{}]", join_keys(args, visiting_unions)?))
-      }
-      _ => canonical_type_key(normalized, None),
-    }
+    canonical_type_key_with_union_resolver(&normalized, None, Some(&resolve_union))
   }
 }
