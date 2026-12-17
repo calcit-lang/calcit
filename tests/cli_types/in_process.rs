@@ -221,25 +221,43 @@ pub fn set_edn_default_entry_feature_policy(root: &mut Edn, key: &str, value: &s
 
 /// Check an already-parsed snapshot EDN document in-process using the active entry.
 pub fn check_default_edn_doc(root: &Edn) -> CheckOutcome {
+  check_edn_doc_with(root, &CheckOptions::new())
+}
+
+/// Check an already-parsed snapshot EDN document in-process with custom [`CheckOptions`].
+#[allow(dead_code)]
+pub fn check_edn_doc_with(root: &Edn, options: &CheckOptions) -> CheckOutcome {
   ensure_platform_apis();
   // Acquire `InProcessSession` before `load_snapshot_data` so schema parsing does not
   // race with another test thread's populated `PROGRAM_CODE_DATA` registry.
   let mut session = calcit::test_support::InProcessSession::new();
   let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-test>").expect("snapshot EDN should load");
   session
-    .check_snapshot(&snapshot, &CheckOptions::new())
+    .check_snapshot(&snapshot, options)
     .expect("snapshot should check in-process")
+}
+
+/// Check an already-parsed snapshot EDN document in-process, merging library namespaces
+/// from `lib_docs` while holding [`calcit::test_support::InProcessSession`].
+#[allow(dead_code)]
+pub fn check_edn_doc_with_libraries(root: &Edn, lib_docs: &[&Edn], options: &CheckOptions) -> CheckOutcome {
+  ensure_platform_apis();
+  let mut session = calcit::test_support::InProcessSession::new();
+  let mut opts = options.clone();
+  for lib_doc in lib_docs {
+    let lib_snapshot = calcit::snapshot::load_snapshot_data(lib_doc, "<in-process-lib>").expect("library EDN should load");
+    for (ns, file) in lib_snapshot.files {
+      opts = opts.with_library(ns, file);
+    }
+  }
+  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-test>").expect("snapshot EDN should load");
+  session.check_snapshot(&snapshot, &opts).expect("snapshot should check in-process")
 }
 
 /// Check an already-parsed snapshot EDN document in-process over all project definitions.
 #[allow(dead_code)]
 pub fn check_all_defs_edn_doc(root: &Edn) -> CheckOutcome {
-  ensure_platform_apis();
-  let mut session = calcit::test_support::InProcessSession::new();
-  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-test>").expect("snapshot EDN should load");
-  session
-    .check_snapshot(&snapshot, &CheckOptions::new().with_all_defs(true))
-    .expect("snapshot should check in-process")
+  check_edn_doc_with(root, &CheckOptions::new().with_all_defs(true))
 }
 
 /// Mutate a snapshot EDN file on disk in-process, avoiding a cold `calcit edit` subprocess spawn.
