@@ -196,6 +196,23 @@ pub fn set_edn_default_entry_target(root: &mut Edn, target: &str) {
   entry_map.0.insert(Edn::tag("target"), Edn::tag(target));
 }
 
+/// Set `:mode` on the `:default` entry of a snapshot EDN document (e.g. `"js"`).
+#[allow(dead_code)]
+pub fn set_edn_default_entry_mode(root: &mut Edn, mode: &str) {
+  let Edn::Map(map) = root else {
+    panic!("snapshot root must be an EDN map");
+  };
+  let entries = map.0.get_mut(&Edn::tag("entries")).expect("snapshot missing :entries");
+  let Edn::Map(entries_map) = entries else {
+    panic!(":entries must be an EDN map");
+  };
+  let default_entry = entries_map.0.get_mut(&Edn::tag("default")).expect("missing :default entry");
+  let Edn::Map(entry_map) = default_entry else {
+    panic!(":default entry must be an EDN map");
+  };
+  entry_map.0.insert(Edn::tag("mode"), Edn::tag(mode));
+}
+
 /// Set a `:feature-policy` key on the `:default` entry of a snapshot EDN document (e.g. `("dynamic", "allow")`).
 pub fn set_edn_default_entry_feature_policy(root: &mut Edn, key: &str, value: &str) {
   let Edn::Map(map) = root else {
@@ -270,9 +287,64 @@ pub fn mutate_snapshot_edn_file(path: &Path, f: impl FnOnce(&mut Edn)) {
   fs::write(path, formatted).unwrap_or_else(|e| panic!("write snapshot {}: {e}", path.display()));
 }
 
-/// Insert or overwrite a definition in `ns/name` inside a snapshot EDN document.
+/// Read `(code, schema)` as `Cirru` from `ns/name` inside a snapshot EDN document.
 #[allow(dead_code)]
-pub fn set_edn_def(root: &mut Edn, ns: &str, name: &str, code: &str, overwrite: bool) {
+pub fn get_edn_def_entry_cirru(root: &Edn, ns: &str, name: &str) -> (Cirru, Cirru) {
+  let Edn::Map(map) = root else {
+    panic!("snapshot root must be an EDN map");
+  };
+  let Edn::Map(files_map) = map.0.get(&Edn::tag("files")).expect("snapshot missing :files") else {
+    panic!(":files must be an EDN map");
+  };
+  let file = files_map
+    .0
+    .get(&Edn::Symbol(ns.into()))
+    .or_else(|| files_map.0.get(&Edn::Str(ns.into())))
+    .unwrap_or_else(|| panic!("namespace `{ns}` not found in snapshot"));
+  let Edn::Struct(file_rec) = file else {
+    panic!("file entry `{ns}` must be an EDN struct");
+  };
+  let defs = file_rec
+    .pairs
+    .iter()
+    .find(|(k, _)| k.arc_str().as_ref() == "defs")
+    .map(|(_, v)| v)
+    .expect("file entry missing :defs");
+  let Edn::Map(defs_map) = defs else {
+    panic!(":defs must be an EDN map");
+  };
+  let entry = defs_map
+    .0
+    .get(&Edn::Symbol(name.into()))
+    .or_else(|| defs_map.0.get(&Edn::Str(name.into())))
+    .unwrap_or_else(|| panic!("definition `{ns}/{name}` not found in snapshot"));
+  let Edn::Struct(entry_rec) = entry else {
+    panic!("code entry `{ns}/{name}` must be an EDN struct");
+  };
+  let code = entry_rec
+    .pairs
+    .iter()
+    .find(|(k, _)| k.arc_str().as_ref() == "code")
+    .map(|(_, v)| v)
+    .expect("code entry missing :code");
+  let Edn::Quote(code_cirru) = code else {
+    panic!(":code must be a quoted Cirru node");
+  };
+  let schema = entry_rec
+    .pairs
+    .iter()
+    .find(|(k, _)| k.arc_str().as_ref() == "schema")
+    .map(|(_, v)| v)
+    .expect("code entry missing :schema");
+  let Edn::Quote(schema_cirru) = schema else {
+    panic!(":schema must be a quoted Cirru node");
+  };
+  (code_cirru.clone(), schema_cirru.clone())
+}
+
+/// Insert or overwrite a definition in `ns/name` inside a snapshot EDN document from a `Cirru` node.
+#[allow(dead_code)]
+pub fn set_edn_def_cirru(root: &mut Edn, ns: &str, name: &str, parsed_cirru: Cirru, overwrite: bool) {
   let files = files_map_mut(root);
   let file = find_key(files, ns).unwrap_or_else(|| panic!("namespace `{ns}` not found in snapshot"));
   let Edn::Struct(file_rec) = file else {
@@ -282,7 +354,6 @@ pub fn set_edn_def(root: &mut Edn, ns: &str, name: &str, code: &str, overwrite: 
   let Edn::Map(defs_map) = defs else {
     panic!(":defs must be an EDN map");
   };
-  let parsed_cirru = parse_quoted_cirru(code);
   let default_schema = match &parsed_cirru {
     Cirru::List(items) => match items.first() {
       Some(Cirru::Leaf(head)) => match head.as_ref() {
@@ -334,9 +405,15 @@ pub fn set_edn_def(root: &mut Edn, ns: &str, name: &str, code: &str, overwrite: 
   }
 }
 
-/// Set the `:schema` of `ns/name` inside a snapshot EDN document.
+/// Insert or overwrite a definition in `ns/name` inside a snapshot EDN document.
 #[allow(dead_code)]
-pub fn set_edn_schema(root: &mut Edn, ns: &str, name: &str, schema_code: &str) {
+pub fn set_edn_def(root: &mut Edn, ns: &str, name: &str, code: &str, overwrite: bool) {
+  set_edn_def_cirru(root, ns, name, parse_quoted_cirru(code), overwrite);
+}
+
+/// Set the `:schema` of `ns/name` inside a snapshot EDN document from a `Cirru` node.
+#[allow(dead_code)]
+pub fn set_edn_schema_cirru(root: &mut Edn, ns: &str, name: &str, parsed_schema: Cirru) {
   let files = files_map_mut(root);
   let file = find_key(files, ns).unwrap_or_else(|| panic!("namespace `{ns}` not found in snapshot"));
   let Edn::Struct(file_rec) = file else {
@@ -350,7 +427,13 @@ pub fn set_edn_schema(root: &mut Edn, ns: &str, name: &str, schema_code: &str) {
   let Edn::Struct(entry_rec) = existing else {
     panic!("code entry `{ns}/{name}` must be an EDN struct");
   };
-  set_struct_field(entry_rec, "schema", Edn::Quote(parse_quoted_cirru(schema_code)));
+  set_struct_field(entry_rec, "schema", Edn::Quote(parsed_schema));
+}
+
+/// Set the `:schema` of `ns/name` inside a snapshot EDN document.
+#[allow(dead_code)]
+pub fn set_edn_schema(root: &mut Edn, ns: &str, name: &str, schema_code: &str) {
+  set_edn_schema_cirru(root, ns, name, parse_quoted_cirru(schema_code));
 }
 
 /// Add a new empty namespace `ns` to a snapshot EDN document.

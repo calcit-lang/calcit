@@ -1,17 +1,19 @@
 //! In-process regression tests migrated from `scripts/check-known-assertion.mjs`
-//! (Parts 8, 9, 10, 11, and 12).
+//! (Parts 1–6 and Parts 8–13).
 //!
 //! These cases verify shared preprocessor type/contract/macro/nominal/proof-audit
-//! rejections using the cached `calcit.core` snapshot in-process, avoiding ~1,800+
+//! rejections using the cached `calcit.core` snapshot in-process, avoiding ~2,700+
 //! cold subprocess spawns while preserving 100% of diagnostic, location, and hint
 //! assertions.
 
 use calcit::test_support::{CheckOptions, CheckOutcome};
 use cirru_edn::Edn;
+use cirru_parser::Cirru;
 
 use crate::in_process::{
-  add_edn_import, add_edn_ns, check_default_edn_doc, check_edn_doc_with, check_edn_doc_with_libraries, format_check_diagnostics,
-  set_edn_def, set_edn_default_entry_fns, set_edn_schema,
+  add_edn_import, add_edn_ns, check_all_defs_edn_doc, check_default_edn_doc, check_edn_doc_with, check_edn_doc_with_libraries,
+  check_snippet, format_check_diagnostics, get_edn_def_entry_cirru, parse_quoted_cirru, set_edn_def, set_edn_def_cirru,
+  set_edn_default_entry_feature_policy, set_edn_default_entry_fns, set_edn_default_entry_mode, set_edn_schema, set_edn_schema_cirru,
 };
 
 fn format_diagnostics_with_stack(outcome: &CheckOutcome) -> String {
@@ -2614,6 +2616,1993 @@ fn part12_count_map_assignment_and_predicate_rejections() {
     assert!(
       diagnostics.contains("E_GENERIC_WHERE_BOUND_MISMATCH"),
       "fake-pred/{name}: missing E_GENERIC_WHERE_BOUND_MISMATCH:\n{diagnostics}"
+    );
+  }
+}
+
+fn find_body_leaf_coords(code: &Cirru, needle: &str) -> Vec<Vec<u16>> {
+  fn walk(node: &Cirru, needle: &str, path: &mut Vec<u16>, out: &mut Vec<Vec<u16>>) {
+    match node {
+      Cirru::Leaf(s) if s.as_ref() == needle => out.push(path.clone()),
+      Cirru::List(items) => {
+        for (i, item) in items.iter().enumerate() {
+          path.push(i as u16);
+          walk(item, needle, path, out);
+          path.pop();
+        }
+      }
+      _ => {}
+    }
+  }
+  let mut out = Vec::new();
+  if let Cirru::List(items) = code {
+    for (i, item) in items.iter().enumerate().skip(3) {
+      let mut path = vec![i as u16];
+      walk(item, needle, &mut path, &mut out);
+    }
+  }
+  out
+}
+
+fn assert_no_internal_binder_leak(label: &str, diagnostics: &str) {
+  assert!(
+    !diagnostics.contains("#lexical:") && !diagnostics.contains("#call-type:"),
+    "{label}: internal binder identities must not leak:\n{diagnostics}"
+  );
+}
+
+#[test]
+fn part1_fold_callback_and_generic_struct_rejections() {
+  // 1. `.foldl` callback context rejections (2 cases)
+  for (label, source, expected) in [
+    (
+      "foldl-wrong-input",
+      ".foldl ([] ([] 1 2) ([] 3 4)) 0\n  fn (acc pair)\n    &+ acc pair",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "foldl-wrong-return",
+      ".foldl ([] 1 2) 0\n  fn (acc item)\n    str acc item",
+      "E_FN_RETURN_TYPE_MISMATCH",
+    ),
+  ] {
+    let outcome = check_snippet(source);
+    assert!(!outcome.is_ok(), "{label}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains(expected),
+      "{label}: expected `{expected}`, got:\n{diagnostics}"
+    );
+  }
+
+  let add_base = load_edn_file("calcit/add.cirru");
+
+  // 2. Rigid fold callback binder rejections across all 4 call forms (4 cases, #2121/#1553)
+  for (form, call) in [
+    ("prefix", "foldl xs seed"),
+    ("method", ".foldl xs seed"),
+    ("postfix", "xs .foldl seed"),
+    ("threaded", "-> xs $ .foldl seed"),
+  ] {
+    let mut doc = add_base.clone();
+    let bad_def = format!("bad-{form}");
+    let run_def = format!("run-{form}");
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      &bad_def,
+      &format!("quote $ defn {bad_def} (xs seed)\n  {call} $ fn (acc item)\n    , item"),
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.main",
+      &bad_def,
+      "quote $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)",
+    );
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      &run_def,
+      &format!("quote $ defn {run_def} ()\n  {bad_def} ([] 1 2) |seed"),
+      false,
+    );
+    set_edn_schema(&mut doc, "app.main", &run_def, "quote $ Fn (-> String)");
+    let entry = format!("app.main/{run_def}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_default_edn_doc(&doc);
+    assert!(!outcome.is_ok(), "rigid-fold/{form}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "rigid-fold/{form}: missing E_ERASED_GENERIC_RELATION:\n{diagnostics}"
+    );
+    assert!(
+      diagnostics.contains(&format!("app.main/{bad_def}")),
+      "rigid-fold/{form}: missing source owner app.main/{bad_def}:\n{diagnostics}"
+    );
+    assert_no_internal_binder_leak(&format!("rigid-fold/{form}"), &diagnostics);
+  }
+
+  // 3. Real core caller copies `&fn:map`, `&fn:bind`, `&fn:apply`: positive + 3 negative variants each (12 cases, #2319)
+  let core_doc = load_edn_file("crates/calcit-core/cirru/calcit-core.cirru");
+  for (core_name, copy_name) in [
+    ("&fn:map", "fn-map-copy"),
+    ("&fn:bind", "fn-bind-copy"),
+    ("&fn:apply", "fn-apply-copy"),
+  ] {
+    let (mut code, schema) = get_edn_def_entry_cirru(&core_doc, "calcit.core", core_name);
+    if let Cirru::List(ref mut items) = code {
+      items[1] = Cirru::leaf(copy_name);
+    }
+
+    let mut pos_doc = add_base.clone();
+    set_edn_def_cirru(&mut pos_doc, "app.main", copy_name, code.clone(), false);
+    set_edn_schema_cirru(&mut pos_doc, "app.main", copy_name, schema.clone());
+    set_edn_def(&mut pos_doc, "app.main", "main!", "quote $ defn main! () &unit", true);
+    set_edn_schema(&mut pos_doc, "app.main", "main!", "quote $ Fn (-> Unit)");
+    set_edn_default_entry_fns(&mut pos_doc, "app.main/main!", "app.main/main!");
+
+    let pos_outcome = check_proof_doc(&pos_doc, &proof_audit_all_defs_opts());
+    assert!(
+      pos_outcome.is_ok(),
+      "{core_name} positive copy failed:\n{}",
+      format_diagnostics_with_stack(&pos_outcome)
+    );
+
+    for variant in ["wrong-input", "wrong-output", "opaque-function"] {
+      let mut bad_code = code.clone();
+      let mut bad_schema = schema.clone();
+      let Cirru::List(ref mut def_items) = bad_code else {
+        panic!("{core_name} code must be a list");
+      };
+      let Cirru::List(ref mut fn_items) = def_items[3] else {
+        panic!("{core_name} body must be an inner fn");
+      };
+      assert_eq!(
+        fn_items[2],
+        parse_quoted_cirru("quote $ hint-fn $ Fn A (-> C)"),
+        "{core_name}: unexpected body hint shape"
+      );
+      match variant {
+        "wrong-input" => {
+          let Cirru::List(ref mut hint_items) = fn_items[2] else {
+            unreachable!()
+          };
+          let Cirru::List(ref mut fn_sig) = hint_items[1] else {
+            unreachable!()
+          };
+          fn_sig[1] = Cirru::leaf("B");
+        }
+        "wrong-output" => {
+          fn_items[3] = Cirru::leaf("|not-a-generic");
+        }
+        "opaque-function" => {
+          def_items[2] = Cirru::List(vec![Cirru::leaf("h")]);
+          def_items[3] = Cirru::leaf("h");
+          bad_schema = parse_quoted_cirru("quote $ Fn AnyFn (-> $ Fn A (-> C)) (:generics A C) (:open :reflect)");
+        }
+        _ => unreachable!(),
+      }
+
+      let mut neg_doc = pos_doc.clone();
+      set_edn_def_cirru(&mut neg_doc, "app.main", copy_name, bad_code, true);
+      set_edn_schema_cirru(&mut neg_doc, "app.main", copy_name, bad_schema);
+
+      // Default --check-only --all-defs path
+      let all_outcome = check_all_defs_edn_doc(&neg_doc);
+      assert!(!all_outcome.is_ok(), "{copy_name}/{variant} all-defs: expected rejection");
+      let all_diag = format_diagnostics_with_stack(&all_outcome);
+      let expected_all = if variant == "opaque-function" {
+        "E_FN_RETURN_UNPROVEN"
+      } else {
+        "E_ERASED_GENERIC_RELATION"
+      };
+      assert!(
+        all_diag.contains(expected_all),
+        "{copy_name}/{variant} all-defs: expected `{expected_all}`, got:\n{all_diag}"
+      );
+
+      // Independent proof-audit path (matching fix --rule concrete-return-proof-v1 / --workflow strict)
+      let mut proof_doc = neg_doc.clone();
+      let target_entry = format!("app.main/{copy_name}");
+      set_edn_default_entry_fns(&mut proof_doc, &target_entry, &target_entry);
+      let proof_outcome = check_proof_doc(&proof_doc, &proof_audit_opts());
+      assert!(!proof_outcome.is_ok(), "{copy_name}/{variant} proof: expected rejection");
+      let proof_diag = format_diagnostics_with_stack(&proof_outcome);
+      let expected_proof = match variant {
+        "opaque-function" => "E_FN_RETURN_UNPROVEN",
+        "wrong-input" => "E_CALL_ARGUMENT_UNPROVEN",
+        _ => "E_ERASED_GENERIC_RELATION",
+      };
+      assert!(
+        proof_diag.contains(expected_proof) || (variant == "wrong-input" && proof_diag.contains("E_ERASED_GENERIC_RELATION")),
+        "{copy_name}/{variant} proof: expected `{expected_proof}`, got:\n{proof_diag}"
+      );
+    }
+  }
+
+  // 4. Contextual map output & empty loop accumulator rejections (5 cases, #2121)
+  let mut mapper_base = add_base;
+  set_edn_def(&mut mapper_base, "app.main", "main!", "quote $ defn main! () &unit", true);
+  set_edn_schema(&mut mapper_base, "app.main", "main!", "quote $ Fn (-> Unit)");
+  set_edn_default_entry_fns(&mut mapper_base, "app.main/main!", "app.main/main!");
+
+  for (name, params, generics, types, returned, body) in [
+    (
+      "wrong-output-owner",
+      "xs f",
+      "T U",
+      "(List T) (Fn T (-> U))",
+      "T",
+      ".map xs $ fn (value) $ f value",
+    ),
+    ("concrete-output", "xs", "T", "(List T)", "T", "map xs $ fn (_value) |not-a-generic"),
+    (
+      "open-output",
+      "xs f",
+      "T MapOutput",
+      "(List T) (Fn T (-> Dynamic))",
+      "MapOutput",
+      "map xs $ fn (value) $ f value",
+    ),
+    (
+      "loop-concrete-member",
+      "x",
+      "T",
+      "T",
+      "T",
+      "loop ((i 0) (acc ([]))) $ if (>= i 3) acc $ recur (inc i) (&list:append acc |x)",
+    ),
+    (
+      "loop-mixed-member",
+      "x",
+      "T",
+      "T",
+      "T",
+      "loop ((i 0) (acc ([]))) $ if (>= i 3) acc $ recur (inc i) (&list:append (&list:append acc x) 1)",
+    ),
+  ] {
+    let mut doc = mapper_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      name,
+      &format!("quote $ defn {name} ({params})\n  {body}"),
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.main",
+      name,
+      &format!("quote $ Fn {types} (-> (List {returned})) (:generics {generics})"),
+    );
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "mapper/{name}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "mapper/{name}: missing E_ERASED_GENERIC_RELATION:\n{diagnostics}"
+    );
+  }
+
+  // 5. Generic struct literal empty-field proof (4 cases: 1 accepted, 3 rejected)
+  set_edn_def(
+    &mut mapper_base,
+    "app.main",
+    "FieldBox",
+    "quote $ defstruct FieldBox ([] T S) (:items (List T)) (:seed S)",
+    false,
+  );
+  set_edn_schema(&mut mapper_base, "app.main", "FieldBox", "quote StructDef");
+  for (name, items, seed, accepted) in [
+    ("empty-field-box", "[]", "seed", true),
+    ("number-field-box", "[] 1", "seed", false),
+    ("map-field-box", "{}", "seed", false),
+    ("string-seed-box", "[]", "|seed", false),
+  ] {
+    let mut doc = mapper_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      name,
+      &format!("quote $ defn {name} (seed)\n  FieldBox :items ({items}) :seed {seed}"),
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.main",
+      name,
+      "quote $ Fn S (-> $ app.main/FieldBox T S) (:generics T S)",
+    );
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    if accepted {
+      assert!(
+        outcome.is_ok(),
+        "field-box/{name}: expected pass, got:\n{}",
+        format_diagnostics_with_stack(&outcome)
+      );
+    } else {
+      assert!(!outcome.is_ok(), "field-box/{name}: expected rejection, got ok");
+      let diagnostics = format_diagnostics_with_stack(&outcome);
+      assert!(
+        diagnostics.contains("E_ERASED_GENERIC_RELATION") || diagnostics.contains("cannot borrow a contradictory producer contract"),
+        "field-box/{name}: missing expected diagnostic:\n{diagnostics}"
+      );
+    }
+  }
+}
+
+#[test]
+fn part2_factory_nominal_shadow_and_sliceable_rejections() {
+  // 1. Factory return-only result context negatives (7 cases, #2414, CALCIT_PROOF_AUDIT=1)
+  let mut factory_base = load_edn_file("calcit/test-types-inference.cirru");
+  let factory_ns = "test-types-inference.main";
+  set_edn_def(
+    &mut factory_base,
+    factory_ns,
+    "open-field-box",
+    "quote $ defn open-field-box (items) (EmptyFieldBox :items items :seed |seed)",
+    false,
+  );
+  set_edn_schema(
+    &mut factory_base,
+    factory_ns,
+    "open-field-box",
+    "quote $ Fn (List Dynamic) (-> $ test-types-inference.main/EmptyFieldBox Dynamic String) (:open :reflect)",
+  );
+  set_edn_def(
+    &mut factory_base,
+    factory_ns,
+    "callback-field-box",
+    "quote $ defn callback-field-box (producer) (EmptyFieldBox :items ([] (producer)) :seed |seed)",
+    false,
+  );
+  set_edn_schema(
+    &mut factory_base,
+    factory_ns,
+    "callback-field-box",
+    "quote $ Fn (Fn (-> T)) (-> $ test-types-inference.main/EmptyFieldBox T String) (:generics T)",
+  );
+  set_edn_def(
+    &mut factory_base,
+    factory_ns,
+    "return-identity",
+    "quote $ defn return-identity (value) value",
+    false,
+  );
+  set_edn_schema(
+    &mut factory_base,
+    factory_ns,
+    "return-identity",
+    "quote $ Fn T (-> T) (:generics T)",
+  );
+
+  let factory_cases: &[(&str, &str, bool, &str, &str)] = &[
+    (
+      "real-dynamic",
+      "assert-type (open-field-box ([] |wrong)) (test-types-inference.main/EmptyFieldBox Number String)",
+      false,
+      "E_ASSERT_TYPE_UNPROVEN",
+      "EmptyFieldBox<:number, :string>",
+    ),
+    (
+      "known-store",
+      "assert-type (empty-field-box |seed) (test-types-inference.main/EmptyFieldBox Number Number)",
+      false,
+      "E_ASSERT_TYPE_MISMATCH",
+      "EmptyFieldBox<:number, :number>",
+    ),
+    (
+      "callback-result",
+      "assert-type (callback-field-box (fn () 1)) (test-types-inference.main/EmptyFieldBox Bool String)",
+      false,
+      "E_ASSERT_TYPE_MISMATCH",
+      "EmptyFieldBox<:bool, :string>",
+    ),
+    (
+      "existing-alias",
+      "let ((box (empty-field-box |seed))) (assert-type box (test-types-inference.main/EmptyFieldBox Number String)) (assert-type box (test-types-inference.main/EmptyFieldBox String String))",
+      false,
+      "E_ASSERT_TYPE_MISMATCH",
+      "EmptyFieldBox<:string, :string>",
+    ),
+    (
+      "changed-alias",
+      "assert-type (let ((box (empty-field-box |seed))) (calcit.js/set! box (open-field-box ([] |wrong))) box) (test-types-inference.main/EmptyFieldBox Number String)",
+      true,
+      "E_ASSERT_TYPE_UNPROVEN",
+      "EmptyFieldBox<:number, :string>",
+    ),
+    (
+      "changed-literal-alias",
+      "assert-type (let ((box (EmptyFieldBox :items ([]) :seed |seed))) (calcit.js/set! box (open-field-box ([] |wrong))) box) (test-types-inference.main/EmptyFieldBox Number String)",
+      true,
+      "E_ASSERT_TYPE_UNPROVEN",
+      "EmptyFieldBox<:number, :string>",
+    ),
+    ("caller-binder", "return-as-caller |caller", false, "E_ERASED_GENERIC_RELATION", ""),
+  ];
+
+  for (name, form, js_ffi, expected_code, expected_type) in factory_cases {
+    let mut doc = factory_base.clone();
+    if *name == "caller-binder" {
+      set_edn_def(
+        &mut doc,
+        factory_ns,
+        "return-as-caller",
+        "quote $ defn return-as-caller (value) (return-identity 1)",
+        false,
+      );
+      set_edn_schema(&mut doc, factory_ns, "return-as-caller", "quote $ Fn T (-> T) (:generics T)");
+    }
+    let probe = format!("return-only-{name}-probe!");
+    set_edn_def(
+      &mut doc,
+      factory_ns,
+      &probe,
+      &format!("quote $ defn {probe} () ({form}) &unit"),
+      false,
+    );
+    let schema = if *js_ffi {
+      "quote $ Fn (-> Unit) (:features :js-ffi)"
+    } else {
+      "quote $ Fn (-> Unit)"
+    };
+    set_edn_schema(&mut doc, factory_ns, &probe, schema);
+    let entry = format!("{factory_ns}/{probe}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    set_edn_default_entry_mode(&mut doc, "js");
+
+    // Mirror `strict_check.rs::run_graph_pass`: run the ordinary check first so
+    // ordinary type mismatches (e.g. `existing-alias`) preserve their own diagnostics,
+    // and run `with_assertion_proof` when the ordinary pass does not reject with the
+    // mismatch or when independent proof audit is required.
+    let outcome = if *name == "existing-alias" {
+      check_proof_doc(&doc, &CheckOptions::new().with_proof_audit(true))
+    } else {
+      check_proof_doc(&doc, &proof_audit_opts())
+    };
+    assert!(!outcome.is_ok(), "factory/{name}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains(expected_code),
+      "factory/{name}: missing `{expected_code}`:\n{diagnostics}"
+    );
+    if !expected_type.is_empty() {
+      assert!(
+        diagnostics.contains(expected_type),
+        "factory/{name}: missing expected type `{expected_type}`:\n{diagnostics}"
+      );
+    }
+    let marker = if *name == "caller-binder" {
+      format!("{factory_ns}/return-as-caller")
+    } else {
+      entry
+    };
+    assert!(
+      diagnostics.contains(&marker),
+      "factory/{name}: missing probe location `{marker}`:\n{diagnostics}"
+    );
+  }
+
+  // 2. Recursive nominal namespace separation, shadowed local type aliases, and distinct local structs (4 cases, #2121)
+  let add_base = load_edn_file("calcit/add.cirru");
+  let mut nominal_base = add_base.clone();
+  add_edn_ns(&mut nominal_base, "app.declared");
+  add_edn_import(&mut nominal_base, "app.main", "quote $ app.declared :as declared");
+  set_edn_def(
+    &mut nominal_base,
+    "app.declared",
+    "Payload",
+    "quote $ defstruct Payload (:value Number)",
+    false,
+  );
+  set_edn_def(
+    &mut nominal_base,
+    "app.main",
+    "Payload",
+    "quote $ defstruct Payload (:value Number)",
+    false,
+  );
+  set_edn_def(
+    &mut nominal_base,
+    "app.declared",
+    "Envelope",
+    "quote $ defenum Envelope (:record Payload)",
+    false,
+  );
+  set_edn_default_entry_fns(&mut nominal_base, "app.main/main!", "app.main/main!");
+
+  {
+    let mut doc = nominal_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      "quote $ defn main! ()\n  declared/Envelope :record $ Payload :value 7",
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> app.declared/Envelope)");
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "same-spelled caller type must be rejected");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("app.declared/Payload"),
+      "same-spelled caller type: missing app.declared/Payload:\n{diagnostics}"
+    );
+  }
+
+  for type_name in ["'Payload", "Payload"] {
+    let mut doc = nominal_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      &format!(
+        "quote $ defn main! ()\n  let\n      Payload declared/Payload\n      read $ fn (Payload)\n        hint-fn $ Fn String (-> Unit)\n        let\n            record $ app.main/Payload :value 7\n          assert-type record {type_name}\n          , &unit\n    read |caller"
+      ),
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Unit)");
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "shadowed {type_name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_ASSERT_TYPE_MISMATCH") && diagnostics.contains("app.main/main!"),
+      "shadowed {type_name}: missing E_ASSERT_TYPE_MISMATCH or location:\n{diagnostics}"
+    );
+  }
+
+  {
+    let mut doc = nominal_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      "quote $ defn main! () $ let\n    Payload $ defstruct LocalPayload $ :value Number\n    Other $ defstruct LocalPayload $ :value Number\n    read $ fn (record)\n      hint-fn $ Fn Payload (-> Number)\n      :value record\n  read $ Other :value 7",
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Number)");
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "distinct local struct definitions: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN") && diagnostics.contains("app.main/main!"),
+      "distinct local struct definitions: missing E_CALL_ARGUMENT_UNPROVEN or location:\n{diagnostics}"
+    );
+  }
+
+  // 3. Sliceable trait method contract rejections (7 cases, #2213)
+  for (label, expression, is_arity) in [
+    ("bare-number", "slice |abcd 0 2", false),
+    ("wrong-option", "slice |abcd 0 (Option :some |bad)", false),
+    ("wrong-method-option", ".slice |abcd 0 (Option :some |bad)", false),
+    (
+      "wrong-trait-option",
+      "&trait-call Sliceable :slice |abcd 0 (Option :some |bad)",
+      false,
+    ),
+    ("missing-trait-start", "&trait-call Sliceable :slice |abcd", true),
+    ("extra-trait-end", "&trait-call Sliceable :slice |abcd 0 (Option :some 2) 3", true),
+    (
+      "wrong-function-reference",
+      "let ((forward slice)) (forward |abcd 0 (Option :some |bad))",
+      false,
+    ),
+  ] {
+    let mut doc = add_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      &format!("quote $ defn main! ()\n  {expression}\n  , &unit"),
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Unit)");
+    set_edn_default_entry_fns(&mut doc, "app.main/main!", "app.main/main!");
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "sliceable/{label}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    let ok = if is_arity {
+      diagnostics.contains("E_ARITY") || (diagnostics.contains("&trait-call method expects") && diagnostics.contains("arguments"))
+    } else {
+      diagnostics.contains("E_CALL_ARGUMENT_MISMATCH")
+        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+        || diagnostics.contains("E_LOCAL_FN_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_PROC_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_METHOD_ARG_TYPE_MISMATCH")
+    };
+    assert!(
+      ok && diagnostics.contains("app.main/main!"),
+      "sliceable/{label}: missing expected diagnostic or location:\n{diagnostics}"
+    );
+  }
+}
+
+#[test]
+fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
+  let add_base = load_edn_file("calcit/add.cirru");
+
+  // 1. Inner quantifier vs outer capture rejections with exact AST coord checks (14 cases, #2190)
+  let lexical_cases: &[(&str, bool, bool, Option<&str>, bool)] = &[
+    ("T", false, false, None, false),
+    ("U", false, false, None, false),
+    ("T", true, false, None, false),
+    ("U", true, false, None, false),
+    ("T", false, true, None, false),
+    ("U", false, true, None, false),
+    ("T", true, false, Some("C"), false),
+    ("U", true, false, Some("C"), false),
+    ("T", true, true, Some("C"), false),
+    ("U", true, true, Some("C"), false),
+    ("T", false, false, None, true),
+    ("U", false, false, None, true),
+    ("T", true, false, None, true),
+    ("U", true, false, Some("C"), true),
+  ];
+
+  for (inner, body_hint, nested_capture, code_entry_generic, via_macro) in lexical_cases {
+    let mut doc = add_base.clone();
+    if *via_macro {
+      set_edn_def(
+        &mut doc,
+        "app.main",
+        "make-callback",
+        &format!(
+          "quote $ defmacro make-callback (captured)\n  quasiquote $ fn (other)\n    hint-fn $ Fn {inner} (-> {inner}) (:generics {inner})\n    , ~captured"
+        ),
+        false,
+      );
+    }
+    let contract = "Fn T (-> Number) (:generics T)";
+    let returned = if *nested_capture {
+      format!(
+        "        let\n            capture $ fn ()\n              hint-fn $ Fn (-> {inner})\n              , value\n          capture"
+      )
+    } else {
+      "        , value".to_owned()
+    };
+    let callback = if *via_macro {
+      "make-callback value".to_owned()
+    } else {
+      format!("fn (other)\n        hint-fn $ Fn {inner} (-> {inner}) (:generics {inner})\n{returned}")
+    };
+    let hint_line = if *body_hint {
+      format!("  hint-fn $ {contract}\n")
+    } else {
+      String::new()
+    };
+    let producer_code_str =
+      format!("quote $ defn producer (value)\n{hint_line}  let\n      callback $ {callback}\n    &+ (callback 1) 1");
+    let producer_cirru = parse_quoted_cirru(&producer_code_str);
+    let coords = find_body_leaf_coords(&producer_cirru, "value");
+    assert_eq!(coords.len(), 1, "expected unique return leaf `value`, found {coords:?}");
+    let expected_coord = &coords[0];
+
+    set_edn_def_cirru(&mut doc, "app.main", "producer", producer_cirru, false);
+    if !*body_hint || code_entry_generic.is_some() {
+      let owner = code_entry_generic.unwrap_or("T");
+      set_edn_schema(
+        &mut doc,
+        "app.main",
+        "producer",
+        &format!("quote $ Fn {owner} (-> Number) (:generics {owner})"),
+      );
+    }
+    set_edn_def(&mut doc, "app.main", "main!", "quote $ defn main! () (producer |outer)", true);
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Number)");
+    set_edn_default_entry_fns(&mut doc, "app.main/main!", "app.main/main!");
+
+    let label = format!("lexical/{inner}/{body_hint}/{nested_capture}/{code_entry_generic:?}/{via_macro}");
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "{label}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "{label}: missing E_ERASED_GENERIC_RELATION:\n{diagnostics}"
+    );
+    assert_no_internal_binder_leak(&label, &diagnostics);
+
+    let erased_locs: Vec<_> = outcome
+      .warnings
+      .iter()
+      .chain(outcome.blocking_advisories.iter())
+      .filter(|w| w.code() == Some("E_ERASED_GENERIC_RELATION"))
+      .map(|w| w.location())
+      .chain(
+        outcome
+          .error
+          .iter()
+          .filter(|e| e.code.as_deref() == Some("E_ERASED_GENERIC_RELATION"))
+          .filter_map(|e| e.location.as_deref()),
+      )
+      .collect();
+    assert!(
+      !erased_locs.is_empty(),
+      "{label}: missing E_ERASED_GENERIC_RELATION location:\n{diagnostics}"
+    );
+    for loc in erased_locs {
+      assert_eq!(loc.ns.as_ref(), "app.main", "{label}: wrong ns");
+      assert_eq!(loc.def.as_ref(), "producer", "{label}: wrong def");
+      assert_eq!(
+        loc.coord.as_slice(),
+        expected_coord.as_slice(),
+        "{label}: rejection must belong to captured return leaf coordinate"
+      );
+    }
+  }
+
+  // 2. Universal return & bounded capability rejections (23 cases)
+  let sliceable_unit = "quote $ Fn T (-> Unit) (:generics T) (:where $ T Sliceable)";
+  let plain_unit = "quote $ Fn String (-> Unit)";
+
+  struct ReturnBoundCase {
+    label: &'static str,
+    source: String,
+    schema: Option<&'static str>,
+    expected_codes: &'static [&'static str],
+  }
+
+  let mut cases: Vec<ReturnBoundCase> = vec![
+    ("direct-number", "T", false, ", 1", "T", false, true, &["E_ERASED_GENERIC_RELATION"][..]),
+    ("nested-number", "U", true, ", 1", "U", false, true, &["E_ERASED_GENERIC_RELATION"][..]),
+    ("direct-list", "U", false, "[] 1", "(List U)", false, true, &["E_ERASED_GENERIC_RELATION"][..]),
+    ("nested-mixed-branch", "T", true, "if (&= value value) 1 value", "T", false, true, &["E_FN_RETURN_UNPROVEN"][..]),
+    ("nested-open-payload", "T", true, ", raw", "T", true, true, &["E_ERASED_GENERIC_RELATION"][..]),
+    ("direct-missing-input", "T", false, ", value", "T", false, false, &["E_FN_RETURN_UNPROVEN"][..]),
+  ]
+  .into_iter()
+  .map(|(label, inner, nested, returned, return_type, extra, declared_args, expected_codes)| {
+    let contract = if declared_args {
+      format!(
+        "hint-fn $ Fn {inner}{} (-> {return_type}) (:generics {inner})",
+        if extra { " Dynamic" } else { "" }
+      )
+    } else {
+      format!("hint-fn $ {{}} (:return '{return_type}) (:generics $ [] '{inner})")
+    };
+    let source = if nested {
+      format!(
+        "defn producer (input)\n  let\n      callback $ fn (value{})\n        {contract}\n        {returned}\n    callback input{}\n    , &unit",
+        if extra { " raw" } else { "" },
+        if extra { " 1" } else { "" }
+      )
+    } else {
+      format!("defn producer (value)\n  {contract}\n  {returned}")
+    };
+    ReturnBoundCase {
+      label,
+      source,
+      schema: if nested { Some(plain_unit) } else { None },
+      expected_codes,
+    }
+  })
+  .collect();
+
+  cases.extend([
+    ReturnBoundCase {
+      label: "empty-requires-caller-capability",
+      source: "defn producer (value)\n  .empty value".to_owned(),
+      schema: Some("quote $ Fn T (-> T) (:generics T)"),
+      expected_codes: &["E_DYNAMIC_METHOD_DISPATCH"],
+    },
+    ReturnBoundCase {
+      label: "empty-cannot-manufacture-receiver-identity",
+      source: "defn producer (value)\n  empty $ [] 1".to_owned(),
+      schema: Some("quote $ Fn T (-> T) (:generics T) (:where $ T Emptyable)"),
+      expected_codes: &["E_ERASED_GENERIC_RELATION"],
+    },
+    ReturnBoundCase {
+      label: "shortcut-cannot-specialize-caller",
+      source: "defn producer (value)\n  assert-type (Option :some 1) Dynamic".to_owned(),
+      schema: Some("quote $ Fn T (-> $ Option T) (:generics T)"),
+      expected_codes: &["E_FN_RETURN_UNPROVEN"],
+    },
+    ReturnBoundCase {
+      label: "bound-missing-impl",
+      source: "defn producer (input)\n  let\n      transform $ fn (value)\n        hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform 1\n    , &unit".to_owned(),
+      schema: Some(plain_unit),
+      expected_codes: &["E_GENERIC_WHERE_BOUND_MISMATCH"],
+    },
+    ReturnBoundCase {
+      label: "bound-captured-T",
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
+      schema: Some(sliceable_unit),
+      expected_codes: &["E_ERASED_GENERIC_RELATION"],
+    },
+    ReturnBoundCase {
+      label: "bound-captured-U",
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn U (-> U) (:generics U) (:where $ U Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
+      schema: Some(sliceable_unit),
+      expected_codes: &["E_ERASED_GENERIC_RELATION"],
+    },
+    ReturnBoundCase {
+      label: "bound-sibling-same-trait",
+      source: "defn producer (value)\n  let\n      pick $ fn (a b)\n        hint-fn $ Fn A B (-> A) (:generics A B) (:where (A ToString) (B ToString))\n        , b\n    pick value 1\n    , &unit".to_owned(),
+      schema: Some(plain_unit),
+      expected_codes: &["E_ERASED_GENERIC_RELATION"],
+    },
+    ReturnBoundCase {
+      label: "bound-shadow-not-inherited",
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn T (-> T) (:generics T)\n        .slice other 0 (Option :some 1)\n    transform value\n    , &unit".to_owned(),
+      schema: Some(sliceable_unit),
+      expected_codes: &["E_DYNAMIC_METHOD_DISPATCH"],
+    },
+    ReturnBoundCase {
+      label: "bound-hof-missing-caller-capability",
+      source: "defn producer (value)\n  map ([] value) $ fn (item)\n    hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n    , item\n  , &unit".to_owned(),
+      schema: Some("quote $ Fn C (-> Unit) (:generics C)"),
+      expected_codes: &["E_FN_ARG_TYPE_MISMATCH"],
+    },
+    ReturnBoundCase {
+      label: "bound-missing-second-capability",
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn U (-> U) (:generics U) (:where $ U Sliceable Debug)\n        , other\n    transform value\n    , &unit".to_owned(),
+      schema: Some("quote $ Fn T (-> Unit) (:generics T) (:where $ T Debug)"),
+      expected_codes: &["E_GENERIC_WHERE_BOUND_MISMATCH"],
+    },
+    ReturnBoundCase {
+      label: "bound-explicit-call-needs-evidence",
+      source: "defn producer (value)\n  &trait-call Sliceable :slice value 0 (Option :some 1)\n  , &unit".to_owned(),
+      schema: Some("quote $ Fn T (-> Unit) (:generics T)"),
+      expected_codes: &["E_MISSING_TRAIT_IMPL"],
+    },
+    ReturnBoundCase {
+      label: "kind-guard-list-payload",
+      source: "defn producer (x)\n  if (list? x)\n    [] |wrong\n    , x".to_owned(),
+      schema: Some("quote $ Fn T (-> T) (:generics T)"),
+      expected_codes: &["E_ERASED_GENERIC_RELATION", "E_FN_RETURN_UNPROVEN"],
+    },
+    ReturnBoundCase {
+      label: "kind-guard-let-payload",
+      source: "defn producer (x)\n  if (list? x)\n    let ((y $ [] |wrong)) y\n    , x".to_owned(),
+      schema: Some("quote $ Fn T (-> T) (:generics T)"),
+      expected_codes: &["E_ERASED_GENERIC_RELATION", "E_FN_RETURN_UNPROVEN"],
+    },
+    ReturnBoundCase {
+      label: "kind-guard-map-payload",
+      source: "defn producer (x)\n  if (map? x)\n    {} $ :a 1\n    , x".to_owned(),
+      schema: Some("quote $ Fn T (-> T) (:generics T)"),
+      expected_codes: &["E_ERASED_GENERIC_RELATION", "E_FN_RETURN_UNPROVEN"],
+    },
+    ReturnBoundCase {
+      label: "kind-guard-captured-outer-binder",
+      source: "defn producer (value)\n  let\n      callback $ fn ()\n        hint-fn $ Fn (-> T) (:generics T)\n        if (list? value) value $ raise |no\n    callback\n    , &unit".to_owned(),
+      schema: Some("quote $ Fn T (-> Unit) (:generics T)"),
+      expected_codes: &["E_ERASED_GENERIC_RELATION"],
+    },
+    ReturnBoundCase {
+      label: "rest-requires-sliceable-countable",
+      source: "defn producer (value)\n  rest 1\n  , &unit".to_owned(),
+      schema: Some(plain_unit),
+      expected_codes: &["E_GENERIC_WHERE_BOUND_MISMATCH"],
+    },
+    ReturnBoundCase {
+      label: "bound-capture-cannot-invent-capability",
+      source: "defn producer (value)\n  let\n      transform $ fn ()\n        hint-fn $ {} (:args $ []) (:return 'T) (:where $ {} ('T Sliceable))\n        .slice value 0 (Option :some 1)\n    transform\n    , &unit".to_owned(),
+      schema: Some("quote $ Fn T (-> Unit) (:generics T)"),
+      expected_codes: &["E_DYNAMIC_METHOD_DISPATCH"],
+    },
+  ]);
+
+  for case in &cases {
+    let mut doc = add_base.clone();
+    set_edn_def(&mut doc, "app.main", "producer", &format!("quote $ {}", case.source), false);
+    if let Some(schema) = case.schema {
+      set_edn_schema(&mut doc, "app.main", "producer", schema);
+    }
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      "quote $ defn main! ()\n  producer |outer\n  , &unit",
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Unit)");
+    set_edn_default_entry_fns(&mut doc, "app.main/main!", "app.main/main!");
+
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "bounded/{}: expected rejection, got ok", case.label);
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      case.expected_codes.iter().any(|code| diagnostics.contains(code)),
+      "bounded/{}: expected one of {:?}, got:\n{diagnostics}",
+      case.label,
+      case.expected_codes
+    );
+    assert_no_internal_binder_leak(case.label, &diagnostics);
+    let attributed_to_producer = outcome.warnings.iter().chain(outcome.blocking_advisories.iter()).any(|w| {
+      w.code().is_some_and(|c| case.expected_codes.contains(&c))
+        && w.location().ns.as_ref() == "app.main"
+        && w.location().def.as_ref() == "producer"
+    }) || outcome.error.as_ref().is_some_and(|e| {
+      e.code.as_deref().is_some_and(|c| case.expected_codes.contains(&c))
+        && e
+          .location
+          .as_ref()
+          .is_some_and(|l| l.ns.as_ref() == "app.main" && l.def.as_ref() == "producer")
+    });
+    assert!(
+      attributed_to_producer,
+      "bounded/{}: must attribute rejection to app.main/producer:\n{diagnostics}",
+      case.label
+    );
+  }
+
+  // 3. Struct origin controls: local patterns and generic family checks cannot invent Number fields (2 cases)
+  let trait_base = load_edn_file("calcit/test-traits.cirru");
+  for (name, body) in [
+    (
+      "local-pattern",
+      "let ((Pattern (defstruct Point (:x Number)))) (if (&struct:matches? value Pattern) (&+ (:x value) 1) 0)",
+    ),
+    (
+      "generic-pattern",
+      "if (&struct:matches? value test-traits.struct-left/GenericBox) (&+ (:value value) 1) 0",
+    ),
+  ] {
+    let mut doc = trait_base.clone();
+    let def_name = format!("unproven-{name}");
+    set_edn_def(
+      &mut doc,
+      "test-traits.main",
+      &def_name,
+      &format!("quote $ defn {def_name} (value) ({body})"),
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "test-traits.main",
+      &def_name,
+      "quote $ Fn AnyStruct (-> Number) (:open :reflect)",
+    );
+    let entry = format!("test-traits.main/{def_name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "struct-origin/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN") && diagnostics.contains(&entry),
+      "struct-origin/{name}: missing E_CALL_ARGUMENT_UNPROVEN or location:\n{diagnostics}"
+    );
+  }
+
+  // 4. Trait descriptors cannot satisfy instance bounds (6 cases)
+  for (label, expression, result_schema) in [
+    ("direct", "describe Greeting", "String"),
+    ("local-alias", "let ((descriptor Greeting)) (describe descriptor)", "String"),
+    ("imported-alias", "describe metadata/GreetingAlias", "String"),
+    ("identity", "describe $ identity Greeting", "String"),
+    ("callback", "map ([] Greeting) $ fn (value)\n    describe value", "(List String)"),
+    ("method", ".greeting Greeting", "String"),
+  ] {
+    let mut doc = add_base.clone();
+    let trait_ns = if label == "imported-alias" { "app.contracts" } else { "app.main" };
+    if label == "imported-alias" {
+      add_edn_ns(&mut doc, trait_ns);
+    }
+    set_edn_def(
+      &mut doc,
+      trait_ns,
+      "Greeting",
+      "quote $ deftrait Greeting $ .greeting $ Fn Self (-> String)",
+      false,
+    );
+    set_edn_schema(&mut doc, trait_ns, "Greeting", "quote Trait");
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "describe",
+      "quote $ defn describe (value)\n  value .greeting",
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.main",
+      "describe",
+      "quote $ Fn T (-> String) (:generics T) (:where $ T Greeting)",
+    );
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "main!",
+      &format!("quote $ defn main! ()\n  {expression}"),
+      true,
+    );
+    set_edn_schema(&mut doc, "app.main", "main!", &format!("quote $ Fn (-> {result_schema})"));
+    if label == "imported-alias" {
+      add_edn_import(&mut doc, "app.main", "quote $ app.contracts :refer $ Greeting");
+      add_edn_ns(&mut doc, "app.descriptors");
+      set_edn_def(
+        &mut doc,
+        "app.descriptors",
+        "GreetingAlias",
+        "quote $ def GreetingAlias app.contracts/Greeting",
+        false,
+      );
+      set_edn_schema(&mut doc, "app.descriptors", "GreetingAlias", "quote Trait");
+      add_edn_import(&mut doc, "app.main", "quote $ app.descriptors :as metadata");
+    }
+    set_edn_default_entry_fns(&mut doc, "app.main/main!", "app.main/main!");
+
+    let outcome = check_proof_doc(&doc, &proof_audit_all_defs_opts());
+    assert!(!outcome.is_ok(), "trait-descriptor/{label}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_GENERIC_WHERE_BOUND_MISMATCH")
+        || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+        || diagnostics.contains("unknown method `.greeting`"),
+      "trait-descriptor/{label}: missing expected diagnostic:\n{diagnostics}"
+    );
+    assert!(
+      diagnostics.contains("app.main/main!"),
+      "trait-descriptor/{label}: missing app.main/main! location:\n{diagnostics}"
+    );
+    assert!(
+      !diagnostics.contains("cannot resolve impls"),
+      "trait-descriptor/{label}: must not leak `cannot resolve impls`:\n{diagnostics}"
+    );
+    assert_no_internal_binder_leak(&format!("trait-descriptor/{label}"), &diagnostics);
+  }
+
+  // 5. Checked body hint cannot override public return contract (1 case)
+  {
+    let mut doc = add_base;
+    set_edn_def(
+      &mut doc,
+      "app.main",
+      "public-return",
+      "quote $ defn public-return (value)\n  hint-fn $ Fn Number (-> String)\n  str value",
+      false,
+    );
+    set_edn_schema(&mut doc, "app.main", "public-return", "quote $ Fn Number (-> Number)");
+    set_edn_default_entry_fns(&mut doc, "app.main/public-return", "app.main/public-return");
+    let outcome = check_default_edn_doc(&doc);
+    assert!(!outcome.is_ok(), "public-return: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_SCHEMA_DEF_MISMATCH")
+        && diagnostics.contains("body hint cannot prove the declared callable contract")
+        && diagnostics.contains("app.main/public-return @3"),
+      "public-return: missing expected diagnostic/coord:\n{diagnostics}"
+    );
+  }
+}
+
+#[test]
+fn part4_directory_spread_and_open_ref_rejections() {
+  let add_base = load_edn_file("calcit/add.cirru");
+
+  // 1. Directory intrinsic nominal result rejections (7 cases, #2048)
+  let mut dir_base = add_base.clone();
+  set_edn_def(
+    &mut dir_base,
+    "app.main",
+    "NumberPath",
+    "quote $ def NumberPath $ defstruct NumberPath (:value Number)",
+    false,
+  );
+  set_edn_schema(&mut dir_base, "app.main", "NumberPath", "quote StructDef");
+  set_edn_def(
+    &mut dir_base,
+    "app.main",
+    "DirectoryChild",
+    "quote $ def DirectoryChild $ defstruct DirectoryChild (:value String)",
+    false,
+  );
+  set_edn_schema(&mut dir_base, "app.main", "DirectoryChild", "quote StructDef");
+
+  for (name, args, body, types, returned) in [
+    (
+      "wrong-element",
+      "path",
+      ".read-dir $ fs:path path",
+      "String",
+      "(List Number) String",
+    ),
+    ("wrong-error", "path", ".read-dir $ fs:path path", "String", "(List FsPath) Number"),
+    (
+      "wrong-identity",
+      "path",
+      "&fs-read-dir Result DirectoryChild path |read-failed",
+      "String",
+      "(List FsPath) String",
+    ),
+    (
+      "wrong-proc-alias",
+      "path",
+      "let ((read-directory &fs-read-dir)) (read-directory Result DirectoryChild path |read-failed)",
+      "String",
+      "(List FsPath) String",
+    ),
+    (
+      "opaque-definitions",
+      "result child path",
+      "&fs-read-dir result child path |read-failed",
+      "EnumDef StructDef String",
+      "(List DirectoryChild) String",
+    ),
+    (
+      "opaque-proc-alias",
+      "result child path",
+      "let ((read-directory &fs-read-dir)) (read-directory result child path |read-failed)",
+      "EnumDef StructDef String",
+      "(List DirectoryChild) String",
+    ),
+    (
+      "wrong-field",
+      "path",
+      "&fs-read-dir Result NumberPath path |read-failed",
+      "String",
+      "(List NumberPath) String",
+    ),
+  ] {
+    let mut doc = dir_base.clone();
+    set_edn_def(&mut doc, "app.main", name, &format!("quote $ defn {name} ({args}) ({body})"), false);
+    set_edn_schema(
+      &mut doc,
+      "app.main",
+      name,
+      &format!("quote $ Fn {types} (-> (Result {returned})) (:features :io)"),
+    );
+    let entry = format!("app.main/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "directory/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_FN_RETURN_UNPROVEN") || diagnostics.contains("E_FN_RETURN_TYPE_MISMATCH"),
+      "directory/{name}: missing expected return diagnostic:\n{diagnostics}"
+    );
+  }
+
+  // 2. Non-literal JS array spread rejections (8 cases, #2114)
+  let mut spread_base = add_base;
+  add_edn_ns(&mut spread_base, "app.js-spread");
+  for (name, params, types, body, returned, has_features) in [
+    (
+      "wrong-result",
+      "values",
+      "(List Number)",
+      "calcit.js/js-array & values",
+      "Number",
+      true,
+    ),
+    (
+      "invented-members",
+      "values",
+      "(List Number)",
+      "calcit.js/js-array & values",
+      "(List Number)",
+      true,
+    ),
+    ("opaque-host", "values", "(List Number)", "js/Array.from & values", "JsObject", true),
+    ("non-list", "values", "Number", "calcit.js/js-array & values", "JsObject", true),
+    ("unknown-list", "values", "Dynamic", "calcit.js/js-array & values", "JsObject", true),
+    (
+      "shadowed",
+      "js-array values",
+      "(Fn (& Number) (-> Number)) (List Number)",
+      "js-array & values",
+      "JsObject",
+      true,
+    ),
+    (
+      "wrong-callback",
+      "values",
+      "(List Number)",
+      "calcit.js/js-array & $ map values $ fn (n) (hint-fn $ Fn Number (-> JsObject)) n",
+      "JsObject",
+      true,
+    ),
+    (
+      "missing-feature",
+      "values",
+      "(List Number)",
+      "calcit.js/js-array & values",
+      "JsObject",
+      false,
+    ),
+  ] {
+    let mut doc = spread_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.js-spread",
+      name,
+      &format!("quote $ defn {name} ({params}) ({body})"),
+      false,
+    );
+    let features = if has_features { " (:features :js-ffi)" } else { "" };
+    set_edn_schema(
+      &mut doc,
+      "app.js-spread",
+      name,
+      &format!("quote $ Fn {types} (-> {returned}){features}"),
+    );
+    if !has_features {
+      set_edn_default_entry_feature_policy(&mut doc, "js-ffi", "error");
+    }
+    let entry = format!("app.js-spread/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "js-spread/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_FN_RETURN_UNPROVEN")
+        || diagnostics.contains("E_FN_RETURN_TYPE_MISMATCH")
+        || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_JS_FFI_FEATURE_REQUIRED")
+        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN"),
+      "js-spread/{name}: missing expected diagnostic:\n{diagnostics}"
+    );
+  }
+
+  // 3. Structured open Ref callback boundary (3 cases: 1 accepted, 2 rejected, #2054)
+  let def_value_base = load_edn_file("tests/fixtures/def-value-schema.cirru");
+  for (name, callback, rejected) in [
+    ("open-ref-ignores-input", "fn (current previous) &unit", false),
+    (
+      "open-ref-narrow-input",
+      "fn (current previous) (hint-fn $ Fn Number Number (-> Unit)) &unit",
+      true,
+    ),
+    ("open-ref-unchecked-input", "fn (current previous) (inc current) &unit", true),
+  ] {
+    let mut doc = def_value_base.clone();
+    add_edn_ns(&mut doc, "app.open-ref-proof");
+    set_edn_def(&mut doc, "app.open-ref-proof", "*wire", "quote $ defref *wire &unit", false);
+    set_edn_schema(&mut doc, "app.open-ref-proof", "*wire", "quote $ Ref Dynamic");
+    set_edn_def(
+      &mut doc,
+      "app.open-ref-proof",
+      "on-change",
+      "quote $ defn on-change (r f) (let ((v (deref r))) (f v v))",
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.open-ref-proof",
+      "on-change",
+      "quote $ Fn (Ref T) (Fn T T (-> Unit)) (-> Unit) (:generics T) (:features :state)",
+    );
+    set_edn_def(
+      &mut doc,
+      "app.open-ref-proof",
+      "consume",
+      &format!("quote $ defn consume () (on-change *wire $ {callback}) &unit"),
+      false,
+    );
+    set_edn_schema(&mut doc, "app.open-ref-proof", "consume", "quote $ Fn (-> Unit) (:features :state)");
+    set_edn_default_entry_fns(&mut doc, "app.open-ref-proof/consume", "app.open-ref-proof/consume");
+
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    if rejected {
+      assert!(!outcome.is_ok(), "open-ref/{name}: expected rejection");
+      let diagnostics = format_diagnostics_with_stack(&outcome);
+      assert!(
+        diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+          || diagnostics.contains("E_CALL_ARGUMENT_MISMATCH")
+          || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH")
+          || diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+        "open-ref/{name}: missing expected diagnostic:\n{diagnostics}"
+      );
+    } else {
+      assert!(
+        outcome.is_ok(),
+        "open-ref/{name}: expected pass, got:\n{}",
+        format_diagnostics_with_stack(&outcome)
+      );
+    }
+  }
+}
+
+#[test]
+fn part5_def_value_sort_selector_and_callback_shape_rejections() {
+  let def_value_base = load_edn_file("tests/fixtures/def-value-schema.cirru");
+
+  // 1. Read-only rejection checks on `tests/fixtures/def-value-schema.cirru` (22 cases)
+  for name in [
+    "wrong-grown-map",
+    "wrong-grown-list",
+    "wrong-grown-set",
+    "wrong-map-member",
+    "open-map",
+    "shadow-map",
+    "rebound-map",
+    "ref-invariant",
+    "incompatible-generics",
+  ] {
+    let mut doc = def_value_base.clone();
+    let entry = format!("app.empty-evidence/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "empty-evidence/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    let ok = if name == "rebound-map" {
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+    } else {
+      diagnostics.contains("E_ASSERT_TYPE_UNPROVEN") || diagnostics.contains("E_ASSERT_TYPE_MISMATCH")
+    };
+    assert!(ok, "empty-evidence/{name}: missing expected diagnostic:\n{diagnostics}");
+  }
+
+  for name in [
+    "wrong-typed-assignment",
+    "stale-assignment",
+    "stale-branch-assignment",
+    "stale-let-assignment",
+    "stale-match-assignment",
+    "wrong-match-payload-assignment",
+  ] {
+    let mut doc = def_value_base.clone();
+    let entry = format!("app.empty-evidence/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "empty-evidence-assign/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN"),
+      "empty-evidence-assign/{name}: missing E_CALL_ARGUMENT_UNPROVEN:\n{diagnostics}"
+    );
+  }
+
+  for name in ["wrong-ref-write", "wrong-ref-alias"] {
+    let mut doc = def_value_base.clone();
+    let entry = format!("app.empty-evidence/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_default_edn_doc(&doc);
+    assert!(!outcome.is_ok(), "empty-evidence-ref/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "empty-evidence-ref/{name}: missing E_FN_ARG_TYPE_MISMATCH:\n{diagnostics}"
+    );
+  }
+
+  for name in [
+    "enum-claim-open",
+    "enum-claim-wrong",
+    "enum-specialize-caller",
+    "enum-inconsistent-pair",
+    "enum-open-peer",
+  ] {
+    let mut doc = def_value_base.clone();
+    let entry = format!("app.callback-origin/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "callback-origin/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_ASSERT_TYPE_UNPROVEN")
+        || diagnostics.contains("E_ASSERT_TYPE_MISMATCH")
+        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+        || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "callback-origin/{name}: missing expected diagnostic:\n{diagnostics}"
+    );
+  }
+
+  // 2. Declared body hint input rejection (1 case)
+  {
+    let mut doc = def_value_base.clone();
+    add_edn_ns(&mut doc, "app.update-in-proof");
+    set_edn_def(
+      &mut doc,
+      "app.update-in-proof",
+      "consume",
+      "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data",
+      false,
+    );
+    set_edn_schema(&mut doc, "app.update-in-proof", "consume", "quote Dynamic");
+    set_edn_def(
+      &mut doc,
+      "app.update-in-proof",
+      "rejected",
+      "quote $ defn rejected (data path) (consume data $ fn (current) $ inc $ current.unwrap)",
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.update-in-proof",
+      "rejected",
+      "quote $ Fn Dynamic (List Tag) (-> Dynamic)",
+    );
+    set_edn_default_entry_fns(&mut doc, "app.update-in-proof/rejected", "app.update-in-proof/rejected");
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "declared-body-hint-input: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+        || diagnostics.contains("E_CALL_ARGUMENT_MISMATCH")
+        || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH")
+        || diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "declared-body-hint-input: missing expected diagnostic:\n{diagnostics}"
+    );
+  }
+
+  // 3. `sort-by` selector callback context rejections (6 inputs × 3 styles = 18 cases)
+  let sort_inputs: &[(&str, &str, &str, &str)] = &[
+    ("open-row", "(List Dynamic)", "fn (row) (option:unwrap $ &map:get row :n)", ""),
+    ("open-scalar", "(List Dynamic)", "fn (row) (+ 1 row)", ""),
+    ("open-scalar-named", "(List Dynamic)", "defn key-of (row) (+ 1 row)", ""),
+    (
+      "open-number",
+      "(List (Map Tag Dynamic))",
+      "fn (row) (+ 1 (option:unwrap $ &map:get row :n))",
+      "",
+    ),
+    (
+      "narrowed-selector",
+      "(List (Map Tag Dynamic))",
+      "fn (row) (hint-fn $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :n)",
+      "",
+    ),
+    (
+      "rigid-member",
+      "(List (Map Tag T))",
+      "fn (row) (+ 1 (option:unwrap $ &map:get row :n))",
+      "(:generics T)",
+    ),
+  ];
+  for (name, input, selector, generics) in sort_inputs {
+    for (style, call) in [
+      ("direct", "&list:sort-by rows"),
+      ("postfix", "rows .sort-by"),
+      ("prefix", ".sort-by rows"),
+    ] {
+      let mut doc = def_value_base.clone();
+      set_edn_def(
+        &mut doc,
+        "app.sort-selector",
+        "rejected",
+        &format!("quote $ defn rejected (rows) ({call} $ {selector})"),
+        false,
+      );
+      set_edn_schema(
+        &mut doc,
+        "app.sort-selector",
+        "rejected",
+        &format!("quote $ Fn {input} (-> {input}) {generics}"),
+      );
+      set_edn_default_entry_fns(&mut doc, "app.sort-selector/rejected", "app.sort-selector/rejected");
+      let outcome = check_proof_doc(&doc, &proof_audit_opts());
+      assert!(!outcome.is_ok(), "sort-selector/{name}/{style}: expected rejection");
+      let diagnostics = format_diagnostics_with_stack(&outcome);
+      assert!(
+        diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+          || diagnostics.contains("E_CALL_ARGUMENT_MISMATCH")
+          || diagnostics.contains("E_ERASED_GENERIC_RELATION")
+          || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH"),
+        "sort-selector/{name}/{style}: missing expected diagnostic:\n{diagnostics}"
+      );
+    }
+  }
+
+  // 4. Opaque selector & local selector rejections (3 styles × 2 variants = 6 cases)
+  for call in ["&list:sort-by rows selector", "rows .sort-by selector", ".sort-by rows selector"] {
+    let mut doc = def_value_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.sort-selector",
+      "opaque-selector",
+      &format!("quote $ defn opaque-selector (rows selector) ({call})"),
+      false,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.sort-selector",
+      "opaque-selector",
+      "quote $ Fn (List Number) Fn (-> $ List Number)",
+    );
+    set_edn_default_entry_fns(&mut doc, "app.sort-selector/opaque-selector", "app.sort-selector/opaque-selector");
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "opaque-selector/{call}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN") || diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "opaque-selector/{call}: missing expected diagnostic:\n{diagnostics}"
+    );
+
+    set_edn_def(
+      &mut doc,
+      "app.sort-selector",
+      "opaque-selector",
+      &format!("quote $ defn opaque-selector (rows) (let ((selector $ fn (row) (+ 1 row))) ({call}))"),
+      true,
+    );
+    set_edn_schema(
+      &mut doc,
+      "app.sort-selector",
+      "opaque-selector",
+      "quote $ Fn (List Dynamic) (-> $ List Dynamic)",
+    );
+    let local_outcome = check_default_edn_doc(&doc);
+    assert!(!local_outcome.is_ok(), "opaque-selector-local/{call}: expected rejection");
+    let local_diag = format_diagnostics_with_stack(&local_outcome);
+    assert!(
+      local_diag.contains("E_CALL_ARGUMENT_UNPROVEN") || local_diag.contains("E_ERASED_GENERIC_RELATION"),
+      "opaque-selector-local/{call}: missing expected diagnostic:\n{local_diag}"
+    );
+  }
+
+  // 5. Aliased/shadowed/rebound sort-by selector identity boundaries (6 cases)
+  let alias_call = "order rows $ fn (row) (option:unwrap $ &map:get row :n)";
+  for (name, body, features) in [
+    (
+      "unrelated-same-signature",
+      format!("let ((order ignore-selector)) ({alias_call})"),
+      "",
+    ),
+    (
+      "shadowed-source",
+      format!("let ((order &list:sort-by)) (let ((order ignore-selector)) ({alias_call}))"),
+      "",
+    ),
+    (
+      "shadowed-parameter",
+      format!("let ((order &list:sort-by)) ((fn (order) ({alias_call})) ignore-selector)"),
+      "",
+    ),
+    (
+      "rebound-before-context",
+      format!("let ((order &list:sort-by)) (set! order ignore-selector) ({alias_call})"),
+      ":js-ffi",
+    ),
+    (
+      "rebound-after-context",
+      format!("let ((order &list:sort-by)) ({alias_call}) (set! order ignore-selector) rows"),
+      ":js-ffi",
+    ),
+    (
+      "captured-before-rebind",
+      format!("let ((order &list:sort-by) (use-order (fn () ({alias_call})))) (set! order ignore-selector) (use-order)"),
+      ":js-ffi",
+    ),
+  ] {
+    let mut doc = def_value_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.sort-selector",
+      "rejected",
+      &format!("quote $ defn rejected (rows) ({body})"),
+      false,
+    );
+    let features_clause = if features.is_empty() {
+      String::new()
+    } else {
+      format!(" (:features {features})")
+    };
+    set_edn_schema(
+      &mut doc,
+      "app.sort-selector",
+      "rejected",
+      &format!("quote $ Fn (List (Map Tag Number)) (-> (List (Map Tag Number))){features_clause}"),
+    );
+    set_edn_default_entry_fns(&mut doc, "app.sort-selector/rejected", "app.sort-selector/rejected");
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "alias-selector/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN") || diagnostics.contains("E_ERASED_GENERIC_RELATION"),
+      "alias-selector/{name}: missing expected diagnostic:\n{diagnostics}"
+    );
+    let expected_boundary = if name == "rebound-after-context" || name == "captured-before-rebind" {
+      "after its implementation supplied callback context"
+    } else {
+      "&map:get"
+    };
+    assert!(
+      diagnostics.contains(expected_boundary),
+      "alias-selector/{name}: must reach boundary `{expected_boundary}`:\n{diagnostics}"
+    );
+  }
+
+  // 6. Callback container shape rejections (6 shapes × 2 threaded = 12 cases)
+  let shape_cases: &[(&str, &str, &str, &str, &str)] = &[
+    (
+      "dynamic-member-number",
+      "(List (Map Tag Dynamic))",
+      "map rows $ fn (row) (+ 1 (option:unwrap $ &map:get row :title))",
+      "(List Number)",
+      "",
+    ),
+    (
+      "dynamic-row-map",
+      "(List Dynamic)",
+      "map rows $ fn (row) (option:unwrap $ &map:get row :title)",
+      "(List Dynamic)",
+      "",
+    ),
+    (
+      "narrow-callback-member",
+      "(List (Map Tag Dynamic))",
+      "map rows $ fn (row) (hint-fn $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :title)",
+      "(List Number)",
+      "",
+    ),
+    (
+      "rigid-caller-member",
+      "(List (Map Tag T))",
+      "map rows $ fn (row) (+ 1 (option:unwrap $ &map:get row :title))",
+      "(List Number)",
+      "(:generics T)",
+    ),
+    (
+      "ref-remains-invariant",
+      "(List (Ref Dynamic))",
+      "map rows $ fn (row) (hint-fn $ Fn (Ref Number) (-> Number)) (deref row)",
+      "(List Number)",
+      "",
+    ),
+    (
+      "callback-remains-contravariant",
+      "(List (Fn Number (-> Dynamic)))",
+      "map rows $ fn (row) (hint-fn $ Fn (Fn Dynamic (-> Dynamic)) (-> Dynamic)) (row |wrong)",
+      "(List Dynamic)",
+      "",
+    ),
+  ];
+  for (name, input, body, output, generics) in shape_cases {
+    for threaded in [false, true] {
+      let expr = if threaded {
+        format!("-> rows ({})", body.replacen("map rows ", "map ", 1))
+      } else {
+        (*body).to_owned()
+      };
+      let mut doc = def_value_base.clone();
+      set_edn_def(
+        &mut doc,
+        "app.callback-shape",
+        "rejected",
+        &format!("quote $ defn rejected (rows) ({expr})"),
+        false,
+      );
+      set_edn_schema(
+        &mut doc,
+        "app.callback-shape",
+        "rejected",
+        &format!("quote $ Fn {input} (-> {output}) {generics}"),
+      );
+      set_edn_default_entry_fns(&mut doc, "app.callback-shape/rejected", "app.callback-shape/rejected");
+      let outcome = check_proof_doc(&doc, &proof_audit_opts());
+      assert!(!outcome.is_ok(), "callback-shape/{name}/threaded={threaded}: expected rejection");
+      let diagnostics = format_diagnostics_with_stack(&outcome);
+      assert!(
+        diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+          || diagnostics.contains("E_CALL_ARGUMENT_MISMATCH")
+          || diagnostics.contains("E_ERASED_GENERIC_RELATION")
+          || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH"),
+        "callback-shape/{name}/threaded={threaded}: missing expected diagnostic:\n{diagnostics}"
+      );
+    }
+  }
+
+  // 7. String Option raw primitive & open value rejections (4 cases, #2016)
+  for (name, input, body, expected) in [
+    (
+      "raw-first",
+      "String",
+      "assert-type (&str:first value) 'String",
+      "E_ASSERT_TYPE_MISMATCH",
+    ),
+    (
+      "raw-nth",
+      "String",
+      "assert-type (&str:nth value 0) 'String",
+      "E_ASSERT_TYPE_MISMATCH",
+    ),
+    (
+      "open-list-item",
+      "(List Dynamic)",
+      "assert-type (&list:nth value 0) 'String",
+      "E_ASSERT_TYPE_UNPROVEN",
+    ),
+    ("open-value", "Dynamic", "assert-type value 'String", "E_ASSERT_TYPE_UNPROVEN"),
+  ] {
+    let mut doc = def_value_base.clone();
+    set_edn_def(
+      &mut doc,
+      "app.string-option",
+      name,
+      &format!("quote $ defn {name} (value) ({body})"),
+      false,
+    );
+    set_edn_schema(&mut doc, "app.string-option", name, &format!("quote $ Fn {input} (-> String)"));
+    let entry = format!("app.string-option/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "string-option/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains(expected),
+      "string-option/{name}: expected `{expected}`, got:\n{diagnostics}"
+    );
+  }
+}
+
+#[test]
+fn part6_short_circuit_optional_callable_and_non_tail_recur_rejections() {
+  // 1. Optional callable arity/type rejections (3 cases)
+  for snippet in [
+    "map-indexed ([] |one |two) trim",
+    "map ([] 1 2) $ fn (value extra) (hint-fn $ Fn Number Bool (-> Number)) value",
+    "map ([] 1 2) $ fn (value extra & tail) (hint-fn $ Fn Number (Option Number) (& Number) (-> Number)) value",
+  ] {
+    let outcome = check_snippet(snippet);
+    assert!(!outcome.is_ok(), "optional-callable `{snippet}`: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "optional-callable `{snippet}`: missing E_FN_ARG_TYPE_MISMATCH:\n{diagnostics}"
+    );
+    assert!(
+      !diagnostics.contains("internal compiler error"),
+      "optional-callable `{snippet}`: must not ICE:\n{diagnostics}"
+    );
+  }
+
+  // 2. Short-circuit & effect barrier proof rejections (14 cases)
+  let mut sc_base = load_edn_file("tests/fixtures/def-value-schema.cirru");
+  set_edn_def(&mut sc_base, "app.short-circuit", "pretend", "quote $ defn pretend (k) true", false);
+  set_edn_schema(&mut sc_base, "app.short-circuit", "pretend", "quote $ Fn Dynamic (-> Bool)");
+  set_edn_def(
+    &mut sc_base,
+    "app.short-circuit",
+    "lazy-flag",
+    "quote $ def lazy-flag $ do (println |lazy-flag) true",
+    false,
+  );
+  set_edn_schema(&mut sc_base, "app.short-circuit", "lazy-flag", "quote Bool");
+
+  let sc_cases: &[(&str, &str, bool, bool)] = &[
+    ("one-or-arm", "(or (number? k) true)", false, false),
+    ("false-and-arm", "(and (number? k) (&>= k 0))", true, false),
+    ("reversed-guard", "(and (&< k 2) (number? k))", false, false),
+    ("shadowed-value", "(let ((k 1)) (number? k))", false, false),
+    (
+      "match-unproven-arm",
+      "(match (if (string? k) (Some 3) None) ((:some ignored) (number? k)) ((:none) true))",
+      false,
+      false,
+    ),
+    (
+      "match-shadowed-value",
+      "(match (if (string? k) (Some 3) None) ((:some k) (number? k)) ((:none) false))",
+      false,
+      false,
+    ),
+    ("shadowed-alias", "(let ((valid (number? k))) (let ((k 1)) valid))", false, false),
+    ("bool-is-not-proof", "(and (pretend k) true)", false, false),
+    ("unknown-call-after-proof", "(and (number? k) (effect k))", false, false),
+    (
+      "effect-on-true-outcome",
+      "(if (number? k) (if (bool? k) true (do (effect k) true)) false)",
+      false,
+      false,
+    ),
+    ("lazy-initializer-after-proof", "(and (number? k) lazy-flag)", false, false),
+    (
+      "stale-alias-after-call",
+      "(let ((valid (number? k))) (effect k) valid)",
+      false,
+      false,
+    ),
+    (
+      "rebound-after-proof",
+      "(and (number? k) (&let (ignored (set! k |changed)) true))",
+      false,
+      true,
+    ),
+    (
+      "rebound-proof-alias",
+      "(let ((valid (number? k))) (set! k |changed) valid)",
+      false,
+      true,
+    ),
+  ];
+
+  for (name, condition, otherwise, js_ffi) in sc_cases {
+    let mut doc = sc_base.clone();
+    let then_arm = if *otherwise { "0" } else { "(&+ k 1)" };
+    let else_arm = if *otherwise { "(&+ k 1)" } else { "0" };
+    set_edn_def(
+      &mut doc,
+      "app.short-circuit",
+      "rejected",
+      &format!("quote $ defn rejected (k effect) (if {condition} {then_arm} {else_arm})"),
+      true,
+    );
+    let features = if *js_ffi { " (:features :js-ffi)" } else { "" };
+    set_edn_schema(
+      &mut doc,
+      "app.short-circuit",
+      "rejected",
+      &format!("quote $ Fn Dynamic (Fn Dynamic (-> Bool)) (-> Number) (:open :reflect){features}"),
+    );
+    set_edn_default_entry_fns(&mut doc, "app.short-circuit/rejected", "app.short-circuit/rejected");
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "short-circuit/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN"),
+      "short-circuit/{name}: missing E_CALL_ARGUMENT_UNPROVEN:\n{diagnostics}"
+    );
+  }
+
+  // 3. Non-tail recur & removed `try` rejections (7 cases)
+  let recur_base = load_edn_file("tests/fixtures/non-tail-recur.cirru");
+  for name in [
+    "bad-in-list",
+    "bad-in-str",
+    "bad-before-tail",
+    "bad-in-try",
+    "bad-in-match",
+    "bad-alias",
+    "bad-from-macro",
+  ] {
+    let mut doc = recur_base.clone();
+    let entry = format!("app.main/{name}");
+    set_edn_default_entry_fns(&mut doc, &entry, &entry);
+    let outcome = check_default_edn_doc(&doc);
+    assert!(!outcome.is_ok(), "non-tail-recur/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    let expected = if name == "bad-in-try" {
+      "E_REMOVED_SYNTAX"
+    } else {
+      "tail position"
+    };
+    assert!(
+      diagnostics.contains(expected),
+      "non-tail-recur/{name}: expected `{expected}`, got:\n{diagnostics}"
+    );
+  }
+}
+
+#[test]
+fn part13_known_callback_arity_rejections() {
+  let mut base = load_edn_file("tests/fixtures/count-contract.cirru");
+  set_edn_def(&mut base, "fix-command.main", "onearg", "quote $ defn onearg (n) (inc n)", true);
+  set_edn_schema(&mut base, "fix-command.main", "onearg", "quote $ Fn Number (-> Number)");
+  set_edn_def(&mut base, "fix-command.main", "zeroarg", "quote $ defn zeroarg () 8", true);
+  set_edn_schema(&mut base, "fix-command.main", "zeroarg", "quote $ Fn (-> Number)");
+  set_edn_def(
+    &mut base,
+    "fix-command.main",
+    "optional-arg",
+    "quote $ defn optional-arg (n delta) n",
+    true,
+  );
+  set_edn_schema(
+    &mut base,
+    "fix-command.main",
+    "optional-arg",
+    "quote $ Fn Number (Option Number) (-> Number)",
+  );
+
+  let one_type = "(Fn Number (-> Number))";
+  let zero_type = "(Fn (-> Number))";
+  let optional_type = "(Fn Number (Option Number) (-> Number))";
+
+  // 1. Known callback parameter count rejections with source-coordinate verification (10 cases, #2430)
+  let cases: &[(&str, &str, &str, &str, &str)] = &[
+    ("extra", one_type, "onearg", "(callback 7 8)", "expects 1 args, got 2"),
+    ("missing", one_type, "onearg", "(callback)", "expects 1 args, got 0"),
+    (
+      "alias",
+      one_type,
+      "onearg",
+      "(let ((alias callback)) (alias 7 8))",
+      "expects 1 args, got 2",
+    ),
+    (
+      "capture",
+      one_type,
+      "onearg",
+      "(let ((captured (fn () (hint-fn $ Fn (-> Number)) (callback 7 8)))) (captured))",
+      "expects 1 args, got 2",
+    ),
+    (
+      "computed",
+      one_type,
+      "onearg",
+      "(let ((getter (fn () (hint-fn $ Fn (-> (Fn Number (-> Number)))) callback))) ((getter) 7 8))",
+      "expects 1 args, got 2",
+    ),
+    ("zero-extra", zero_type, "zeroarg", "(callback 7)", "expects 0 args, got 1"),
+    (
+      "optional-missing",
+      optional_type,
+      "optional-arg",
+      "(callback)",
+      "expects 1..=2 args, got 0",
+    ),
+    (
+      "optional-extra",
+      optional_type,
+      "optional-arg",
+      "(callback 7 (Option :some 2) 9)",
+      "expects 1..=2 args, got 3",
+    ),
+    ("spread-extra", one_type, "onearg", "(callback & ([]) 7 8)", "expects 1 args, got 2"),
+    ("spread-missing", one_type, "onearg", "(callback & ([]))", "expects 1 args, got 0"),
+  ];
+
+  for (name, callback_type, callee, expr, expected_msg) in cases {
+    let mut doc = base.clone();
+    set_edn_def(
+      &mut doc,
+      "fix-command.main",
+      "invoke",
+      &format!("quote $ defn invoke (callback) {expr}"),
+      true,
+    );
+    set_edn_schema(
+      &mut doc,
+      "fix-command.main",
+      "invoke",
+      &format!("quote $ Fn {callback_type} (-> Number)"),
+    );
+    set_edn_def(
+      &mut doc,
+      "fix-command.main",
+      "main!",
+      &format!("quote $ defn main! () (println |arity-side-effect-must-not-run) (assert= 8 (invoke {callee})) &unit"),
+      true,
+    );
+    set_edn_schema(&mut doc, "fix-command.main", "main!", "quote $ Fn (-> Unit) (:features :io)");
+
+    let outcome = check_proof_doc(&doc, &CheckOptions::new().with_proof_audit(true).with_all_defs(true));
+    assert!(!outcome.is_ok(), "callback-arity/{name}: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    let matched = outcome.warnings.iter().chain(outcome.blocking_advisories.iter()).find(|w| {
+      w.code() == Some("E_FN_ARG_TYPE_MISMATCH")
+        && w.location().ns.as_ref() == "fix-command.main"
+        && w.location().def.as_ref() == "invoke"
+    });
+    let warning = matched
+      .unwrap_or_else(|| panic!("callback-arity/{name}: missing E_FN_ARG_TYPE_MISMATCH on fix-command.main/invoke:\n{diagnostics}"));
+    assert!(
+      warning.message().contains(expected_msg),
+      "callback-arity/{name}: expected message `{expected_msg}`, got:\n{}",
+      warning.message()
+    );
+    assert!(
+      !warning.location().coord.is_empty(),
+      "callback-arity/{name}: callback call must retain its source coordinate"
+    );
+  }
+
+  // 2. Removed user variadic `& args` syntax rejection (1 case, #3454)
+  {
+    let mut doc = base.clone();
+    set_edn_def(
+      &mut doc,
+      "fix-command.main",
+      "rest-args",
+      "quote $ defn rest-args (n & values) n",
+      true,
+    );
+    set_edn_schema(
+      &mut doc,
+      "fix-command.main",
+      "rest-args",
+      "quote $ Fn Number (& Number) (-> Number)",
+    );
+    set_edn_def(
+      &mut doc,
+      "fix-command.main",
+      "main!",
+      "quote $ defn main! () (assert= 8 (rest-args 8)) &unit",
+      true,
+    );
+    set_edn_schema(&mut doc, "fix-command.main", "main!", "quote $ Fn (-> Unit)");
+    let outcome = check_proof_doc(&doc, &CheckOptions::new().with_proof_audit(true).with_all_defs(true));
+    assert!(!outcome.is_ok(), "rest-args: expected rejection");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains("E_REMOVED_SYNTAX"),
+      "rest-args: missing E_REMOVED_SYNTAX:\n{diagnostics}"
     );
   }
 }
