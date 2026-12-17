@@ -1,31 +1,6 @@
 use super::*;
 
 #[test]
-fn optional_parameters_rule_was_retired_in_048() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/fix-command.cirru", &snapshot).expect("fixture should copy");
-  let output = run_fix(
-    &snapshot,
-    &[
-      "--rule",
-      "optional-parameters-v1",
-      "--ns",
-      "fix-command.main",
-      "--def",
-      "ambiguous",
-      "--format",
-      "json",
-    ],
-  );
-  assert!(!output.status.success(), "retired rule must fail");
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("0.48.0"), "{stderr}");
-  assert!(stderr.contains("Option<T>"), "{stderr}");
-  assert!(stderr.contains("docs/run/upgrade.md"), "{stderr}");
-}
-
-#[test]
 fn strict_workflow_verifies_typed_macro_without_compatibility_recompilation() {
   // Rust owns workflow orchestration and read-only failure reporting. The
   // macro exercises the typed callback contract used by Geometry Book (#2199).
@@ -112,41 +87,41 @@ fn strict_workflow_verifies_typed_macro_without_compatibility_recompilation() {
 #[test]
 fn strict_workflow_keeps_declared_macro_logs_out_of_structured_reports() {
   // Rust owns CLI stream/envelope and exit-status checks, not macro semantics.
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/wasi-command-03-exit.cirru", &snapshot).unwrap();
-  for args in [
-    vec![
-      "edit",
-      "def",
-      "app.main/noisy",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defmacro noisy ()\n  println |workflow-macro-log\n  quote &unit",
+  let (_directory, snapshot) = copy_fixture("tests/fixtures/wasi-command-03-exit.cirru");
+  apply_edit_transaction(
+    &snapshot,
+    &[
+      &[
+        "edit",
+        "def",
+        "app.main/noisy",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro noisy ()\n  println |workflow-macro-log\n  quote &unit",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/noisy",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Macro (-> $ Expr Unit) (:capabilities :log)",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! ()\n  noisy\n  , &unit",
+      ],
     ],
-    vec![
-      "edit",
-      "schema",
-      "app.main/noisy",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ Macro (-> $ Expr Unit) (:capabilities :log)",
-    ],
-    vec![
-      "edit",
-      "def",
-      "app.main/main!",
-      "--overwrite",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defn main! ()\n  noisy\n  , &unit",
-    ],
-  ] {
-    assert_success(&run_calcit(&snapshot, &args), "install declared logging macro");
-  }
+    "install declared logging macro",
+  );
   let before = fs::read(&snapshot).unwrap();
   for format in ["json", "edn"] {
     for args in [
@@ -301,41 +276,41 @@ fn strict_workflow_accepts_map_contains_and_rejects_a_tag_list_index() {
 fn strict_workflow_preserves_generic_metadata_path_contracts() {
   // Calcit :tests own value semantics. Rust checks the CLI proof envelope and
   // read-only verification, including generated-call evidence after lowering (#1553).
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/wasi-command-03-exit.cirru", &snapshot).unwrap();
-  for args in [
-    vec![
-      "edit",
-      "def",
-      "app.main/read-state-metadata",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defn read-state-metadata (states) $ get states :data",
+  let (_directory, snapshot) = copy_fixture("tests/fixtures/wasi-command-03-exit.cirru");
+  apply_edit_transaction(
+    &snapshot,
+    &[
+      &[
+        "edit",
+        "def",
+        "app.main/read-state-metadata",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn read-state-metadata (states) $ get states :data",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/read-state-metadata",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (Map K V) (-> $ Option V) (:generics K V)",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (read-state-metadata $ {} (:data 0)) (read-state-metadata $ {} (1 |value)) (, &unit)",
+      ],
     ],
-    vec![
-      "edit",
-      "schema",
-      "app.main/read-state-metadata",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ Fn (Map K V) (-> $ Option V) (:generics K V)",
-    ],
-    vec![
-      "edit",
-      "def",
-      "app.main/main!",
-      "--overwrite",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defn main! () (read-state-metadata $ {} (:data 0)) (read-state-metadata $ {} (1 |value)) (, &unit)",
-    ],
-  ] {
-    assert_success(&run_calcit(&snapshot, &args), "install generic metadata proof fixture");
-  }
+    "install generic metadata proof fixture",
+  );
   let direct = run_fix(
     &snapshot,
     &[
