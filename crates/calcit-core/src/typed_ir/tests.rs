@@ -2599,3 +2599,132 @@ fn eager_type_slot_resolution_eliminates_bound_slots_from_typed_program() {
   );
   crate::calcit::clear_type_slots();
 }
+
+#[test]
+fn generic_filterable_lambda_calling_filter_preserves_static_return_type() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |demo-filterable)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.filt/main!) (:mode :native) (:reload-fn 'demo.filt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.filt
+    %{} 'FileEntry
+      :defs $ {}
+        'filter-with-tag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn filter-with-tag (coll pred extra)
+            [] (filter coll pred) extra
+          :examples $ []
+          :schema $ quote $ Fn T
+            Fn T::Item (-> Bool) (:features :pass)
+            , U
+            -> $ Tuple T::Output U
+            :generics T U
+            :where $ T Filterable
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                keep-matching $ fn (coll pred)
+                  hint-fn $ Fn T
+                    Fn T::Item (-> Bool) (:features :pass)
+                    -> T::Output
+                    :generics T
+                    :where $ T Filterable
+                  filter coll pred
+                keep-tagged $ fn (coll pred)
+                  hint-fn $ Fn U
+                    Fn U::Item (-> Bool) (:features :pass)
+                    -> $ Tuple U::Output Number
+                    :generics U
+                    :where $ U Filterable
+                  filter-with-tag coll pred 42
+                nums $ [] 1 2 3 4
+                tags $ #{} :a :b :c
+                scores $ {} (:alice 90) (:bob 60)
+                kept-nums $ keep-matching nums $ fn (n)
+                  = 0 $ .rem n 2
+                kept-tags $ keep-matching tags $ fn (t) (= t :b)
+                kept-scores $ keep-matching scores $ fn (entry)
+                  let[] (k v) entry $ > v 80
+                tagged-nums $ keep-tagged nums $ fn (n) (> n 2)
+              + (count kept-nums) (count kept-tags) (count kept-scores) (nth tagged-nums 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns demo.filt
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+
+  let edn = cirru_edn::parse(snapshot).expect("parse snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.filt".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    crate::calcit::CORE_NS,
+    crate::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["filter-with-tag", "main!"] {
+    preprocess::ensure_ns_def_compiled("demo.filt", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess demo.filt/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let mut lowered = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  desugar_typed_program(&mut lowered);
+
+  // Verify no raw `#lexical:` binder leaked inside `AssocType` in lowered `main!`.
+  let main_def = lowered.modules.get("demo.filt").unwrap().defs.get("main!").unwrap();
+  let main_debug = format!("{main_def:?}");
+  assert!(
+    !main_debug.contains("#lexical:"),
+    "lowered TypedDef must normalize lexical type vars inside AssocType: {main_debug}"
+  );
+
+  crate::typed_ir_lint::verify_typed_program(&lowered).unwrap_or_else(|errs| {
+    panic!("CoreLint failed on generic Filterable lambda: {errs:#?}");
+  });
+  validate_reachable_typed_js_target(&lowered, &[("demo.filt", "main!")]).unwrap_or_else(|errs| {
+    panic!("JS target audit failed on generic Filterable lambda: {errs:#?}");
+  });
+}
+
+#[test]
+fn collect_type_var_bindings_assoc_type_preserves_caller_vars_and_tick_variants() {
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let u_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U")));
+  let u_ticked = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("'U")));
+  let item_tag = cirru_edn::EdnTag::new("Item");
+
+  // Bind T -> U, then match template T::Item against actual 'U::Item.
+  // Neither U nor T should be polluted or widened to Dynamic.
+  super::lower_nominal::collect_type_var_bindings(&t_var, &u_var, &mut bindings);
+  let tmpl_assoc = CalcitTypeAnnotation::AssocType(t_var.clone(), item_tag.clone(), Arc::new(vec![]));
+  let act_assoc = Arc::new(CalcitTypeAnnotation::AssocType(u_ticked, item_tag, Arc::new(vec![])));
+  super::lower_nominal::collect_type_var_bindings(&tmpl_assoc, &act_assoc, &mut bindings);
+
+  assert_eq!(bindings.get("T"), Some(&u_var));
+  assert!(
+    !bindings.contains_key("U"),
+    "matching unprojected AssocType(T, Item) must not bind caller variable U: {bindings:?}"
+  );
+
+  // A subsequent callee generic U can now bind cleanly to Number without conflicting with caller U.
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  super::lower_nominal::collect_type_var_bindings(&u_var, &num, &mut bindings);
+  assert_eq!(bindings.get("U"), Some(&num));
+}
