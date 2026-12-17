@@ -402,10 +402,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       };
       format!("{helper}({v}, {shape})")
     }
-    ("format-cirru", [v]) => format!("$formatCirru({v}, false)"),
-    ("format-cirru", [v, inline_opt]) => format!("$formatCirru({v}, {inline_opt})"),
-    ("format-cirru-edn", [v]) => format!("$formatCirruEdn({v}, true)"),
-    ("format-cirru-edn", [v, inline_opt]) => format!("$formatCirruEdn({v}, {inline_opt})"),
     ("edn:format", [v]) => format!("$ednFormatValue({v}, true)"),
     ("edn:format", [v, inline_opt]) => format!("$ednFormatValue({v}, {inline_opt})"),
     ("&init-builtin-impls!", []) => "undefined".to_owned(),
@@ -413,8 +409,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       let kind = number_convert_kind(d).expect("checked Some");
       format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
     }
-    ("to-tag", [s]) => format!("Symbol.for(\":\" + $turnStr({s}))"),
-    ("to-symbol", [s]) => format!("$sym($turnStr({s}))"),
     ("min", [xs]) => format!("$collMin({xs})"),
     ("max", [xs]) => format!("$collMax({xs})"),
     ("min", [a, b]) => format!("Math.min({a}, {b})"),
@@ -439,28 +433,11 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
         format!("$nativeStrSpaced({head_q}, {})", rest.join(", "))
       }
     }
-    ("&list:empty", [x]) => format!("(({x}), [])"),
-    ("&map:empty", [x]) => format!("(({x}), new Map())"),
-    ("&set:empty", [x]) => format!("(({x}), new Set())"),
-    ("&number:empty", [x]) => format!("(({x}), 0)"),
-    ("&str:empty", [x]) => format!("(({x}), \"\")"),
     ("&dbg-print", [v]) => format!("(console.log($printable({v})), undefined)"),
-    (d, [s, rest @ ..]) if core_set_op_helper(d).is_some() => {
-      if rest.is_empty() {
-        format!("new Set({s})")
-      } else {
-        let helper = core_set_op_helper(d).expect("checked Some");
-        format!("{helper}({s}, {})", rest.join(", "))
-      }
-    }
     ("concat", []) => "[]".to_owned(),
     ("concat", xs) => format!("[].concat({})", xs.join(", ")),
-    ("slice" | "&slice-list" | "&slice-string", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
-    ("slice" | "&slice-list" | "&slice-string", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
-    ("option:some?", [opt]) => format!("(({opt}).tag === \"some\")"),
-    ("option:none?", [opt]) => format!("(({opt}).tag === \"none\")"),
-    ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
-    ("result:err?", [res]) => format!("(({res}).tag === \"err\")"),
+    ("slice", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
+    ("slice", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
     ("println" | "echo", xs) => {
       format!("(console.log($printableLine({})), undefined)", xs.join(", "))
     }

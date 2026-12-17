@@ -141,17 +141,34 @@ pub(super) fn verify_method_call(
     ) {
       return Some(ret);
     }
-    // Built-in `Option` / `Result` convenience methods in `calcit.core` (`&core-option-methods` / `&core-result-methods`).
-    let core_enum_methods = match enum_def.definition_ref().map(AsRef::as_ref) {
-      Some("calcit.core/Option") => Some("&core-option-methods"),
-      Some("calcit.core/Result") => Some("&core-result-methods"),
+    // Built-in `Option` / `Result` convenience methods in `calcit.core` (`option:<method>` / `result:<method>`).
+    let core_enum_prefix = match enum_def.definition_ref().map(AsRef::as_ref) {
+      Some("calcit.core/Option") => Some("option"),
+      Some("calcit.core/Result") => Some("result"),
       _ => None,
     };
-    if let Some(methods_sym) = core_enum_methods
-      && let Some(result) =
-        try_verify_core_method_table_call(ctx, methods_sym, recv_ty, clean_method, arg_tys, expected_ret_hint, &label, errors)
-    {
-      return result;
+    if let Some(prefix) = core_enum_prefix {
+      let helper_name = format!("{prefix}:{clean_method}");
+      if CORE_STDLIB_INDEX
+        .schemas
+        .contains_key(&(Arc::from(CORE_NS), Arc::from(helper_name.as_str())))
+      {
+        let full_args = prepend_receiver(recv_ty, arg_tys);
+        let empty_scope = HashMap::new();
+        return verify_direct_call(
+          ctx,
+          CORE_NS,
+          helper_name.as_str(),
+          CallLintArgs {
+            raw_args: None,
+            arg_tys: &full_args,
+            scope: &empty_scope,
+          },
+          expected_ret_hint,
+          &label,
+          errors,
+        );
+      }
     }
   }
 

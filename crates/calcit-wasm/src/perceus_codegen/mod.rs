@@ -53,7 +53,6 @@ mod types_layout;
 #[cfg(test)]
 mod tests;
 
-use collections::SetBinOp;
 use numeric::{NativeCmpOp, NativeNumericKind};
 use prepare::*;
 use rc_runtime::*;

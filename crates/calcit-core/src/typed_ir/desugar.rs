@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
+use crate::calcit::{CALCIT_INTERNAL_NS, CORE_NS, CalcitProc, CalcitTypeAnnotation};
 
 use super::{TypedDef, TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedProgram};
 
@@ -147,6 +147,21 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     return;
   }
 
+  // Canonicalize `calcit.internal` slice helpers into `calcit.core/slice`.
+  if let TypedExprKind::CallDirect {
+    callee_ns,
+    callee_def,
+    args,
+  } = &mut expr.kind
+    && callee_ns.as_ref() == CALCIT_INTERNAL_NS
+    && matches!(callee_def.as_ref(), "&slice-list" | "&slice-string")
+    && matches!(args.len(), 2 | 3)
+  {
+    *callee_ns = Arc::from(CORE_NS);
+    *callee_def = Arc::from("slice");
+    return;
+  }
+
   // Desugar surface `calcit.core` direct calls into minimal Core IR.
   let is_core_direct = matches!(
     &expr.kind,
@@ -203,6 +218,15 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       expr.kind = TypedExprKind::TupleLiteral { elements };
       return;
     }
+    ("include" | "exclude", 1) => {
+      let mut inner = args.pop().expect("arity checked");
+      inner.ty = expr_ty;
+      if inner.location.is_none() {
+        inner.location = loc;
+      }
+      *expr = inner;
+      return;
+    }
     ("include", n) if n >= 2 => {
       let drained = std::mem::take(args);
       *expr = fold_left_same_type_proc(CalcitProc::NativeInclude, drained, expr_ty, loc);
@@ -211,6 +235,139 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     ("exclude", n) if n >= 2 => {
       let drained = std::mem::take(args);
       *expr = fold_left_same_type_proc(CalcitProc::NativeExclude, drained, expr_ty, loc);
+      return;
+    }
+    ("union" | "difference" | "intersection", 0) => {
+      let elem_ty = match expr_ty.as_ref() {
+        CalcitTypeAnnotation::Set(elem) => elem.clone(),
+        _ => Arc::new(CalcitTypeAnnotation::Never),
+      };
+      expr.kind = TypedExprKind::SetLiteral {
+        elem_ty,
+        elements: Vec::new(),
+      };
+      return;
+    }
+    ("union" | "difference" | "intersection", 1) => {
+      let mut inner = args.pop().expect("arity checked");
+      inner.ty = expr_ty;
+      if inner.location.is_none() {
+        inner.location = loc;
+      }
+      *expr = inner;
+      return;
+    }
+    ("union", n) if n >= 2 => {
+      let drained = std::mem::take(args);
+      *expr = fold_left_same_type_proc(CalcitProc::NativeUnion, drained, expr_ty, loc);
+      return;
+    }
+    ("difference", n) if n >= 2 => {
+      let drained = std::mem::take(args);
+      *expr = fold_left_same_type_proc(CalcitProc::NativeDifference, drained, expr_ty, loc);
+      return;
+    }
+    ("intersection", n) if n >= 2 => {
+      let drained = std::mem::take(args);
+      *expr = fold_left_same_type_proc(CalcitProc::NativeSetIntersection, drained, expr_ty, loc);
+      return;
+    }
+    ("merge", 0) => {
+      let (key_ty, val_ty) = match expr_ty.as_ref() {
+        CalcitTypeAnnotation::Map(k, v) => (k.clone(), v.clone()),
+        _ => (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never)),
+      };
+      expr.kind = TypedExprKind::MapLiteral {
+        key_ty,
+        val_ty,
+        entries: Vec::new(),
+      };
+      return;
+    }
+    ("merge", 1) => {
+      let mut inner = args.pop().expect("arity checked");
+      inner.ty = expr_ty;
+      if inner.location.is_none() {
+        inner.location = loc;
+      }
+      *expr = inner;
+      return;
+    }
+    ("merge" | "&merge", n) if n >= 2 => {
+      let drained = std::mem::take(args);
+      *expr = fold_left_same_type_proc(CalcitProc::NativeMerge, drained, expr_ty, loc);
+      return;
+    }
+    ("&list:empty", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let elem_ty = match expr_ty.as_ref() {
+        CalcitTypeAnnotation::List(elem) => elem.clone(),
+        _ => Arc::new(CalcitTypeAnnotation::Never),
+      };
+      let empty = TypedExpr::new(
+        expr_ty,
+        TypedExprKind::ListLiteral {
+          elem_ty,
+          elements: Vec::new(),
+        },
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, empty]);
+      return;
+    }
+    ("&set:empty", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let elem_ty = match expr_ty.as_ref() {
+        CalcitTypeAnnotation::Set(elem) => elem.clone(),
+        _ => Arc::new(CalcitTypeAnnotation::Never),
+      };
+      let empty = TypedExpr::new(
+        expr_ty,
+        TypedExprKind::SetLiteral {
+          elem_ty,
+          elements: Vec::new(),
+        },
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, empty]);
+      return;
+    }
+    ("&map:empty", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let (key_ty, val_ty) = match expr_ty.as_ref() {
+        CalcitTypeAnnotation::Map(k, v) => (k.clone(), v.clone()),
+        _ => (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never)),
+      };
+      let empty = TypedExpr::new(
+        expr_ty,
+        TypedExprKind::MapLiteral {
+          key_ty,
+          val_ty,
+          entries: Vec::new(),
+        },
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, empty]);
+      return;
+    }
+    ("&str:empty", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let empty = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::String),
+        TypedExprKind::Literal(TypedLiteral::Str(Arc::from(""))),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, empty]);
+      return;
+    }
+    ("&number:empty", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let empty = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Number),
+        TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, empty]);
       return;
     }
     ("'", _) => {
@@ -353,6 +510,18 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     _ => {}
   }
 
+  // 3b. Option / Result / polymorphic method facades -> `CallMethod`.
+  if let Some(method_name) = option_result_facade_to_method(def_name, argc) {
+    let mut drained = std::mem::take(args);
+    let receiver = drained.remove(0);
+    expr.kind = TypedExprKind::CallMethod {
+      receiver: Box::new(receiver),
+      method: Arc::from(method_name),
+      args: drained,
+    };
+    return;
+  }
+
   // 4. Direct 1-to-1 `calcit.core/*` -> `CalcitProc` desugaring.
   if let Some(proc) = direct_core_call_to_proc(def_name, argc) {
     let drained = std::mem::take(args);
@@ -478,15 +647,35 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
     ("str:utf8-byte-count", 1) => Some(CalcitProc::NativeStrUtf8ByteCount),
     ("try-parse-float" | "&parse-float", 1) => Some(CalcitProc::ParseFloat),
     ("subs", 2 | 3) => Some(CalcitProc::NativeStrSlice),
+    ("to-tag", 1) => Some(CalcitProc::TurnTag),
+    ("to-symbol", 1) => Some(CalcitProc::TurnSymbol),
 
     // Lists
     ("append", 2) => Some(CalcitProc::NativeListAppend),
     ("prepend", 2) => Some(CalcitProc::NativeListPrepend),
     ("butlast", 1) => Some(CalcitProc::NativeListButlast),
+    ("reverse", 1) => Some(CalcitProc::NativeListReverse),
     ("range", 1..=3) => Some(CalcitProc::NativeListRange),
     ("sort", 1 | 2) => Some(CalcitProc::NativeListSort),
     ("distinct", 1) => Some(CalcitProc::NativeListDistinct),
+    ("reduce" | "foldl", 3) => Some(CalcitProc::NativeListFoldl),
     ("&list:foldl-shortcut", 4) => Some(CalcitProc::NativeListFoldlShortcut),
+
+    // Formatting, parsing & host/WASI I/O
+    ("format-cirru", 1 | 2) => Some(CalcitProc::FormatCirru),
+    ("format-cirru-edn", 1 | 2) => Some(CalcitProc::FormatCirruEdn),
+    ("format-cirru-one-liner", 1) => Some(CalcitProc::FormatCirruOneLiner),
+    ("parse-cirru", 1) => Some(CalcitProc::ParseCirru),
+    ("parse-cirru-list", 1) => Some(CalcitProc::ParseCirruList),
+    ("to-lispy-string", _) => Some(CalcitProc::PrStr),
+    ("get-args" | "&get-args", 0) => Some(CalcitProc::GetArgs),
+    ("get-env" | "&get-env", 1) => Some(CalcitProc::GetEnv),
+    ("quit!", 1) => Some(CalcitProc::Quit),
+    ("monotonic-time-ms", 0) => Some(CalcitProc::MonotonicTimeMs),
+    ("unix-time-ms", 0) => Some(CalcitProc::UnixTimeMs),
+    ("read-file", 1) => Some(CalcitProc::ReadFile),
+    ("write-file", 2) => Some(CalcitProc::WriteFile),
+    ("read-dir", 1 | 2) => Some(CalcitProc::ReadDir),
 
     // Maps, sets & buffers
     ("keys" | "&map:keys", 1) => Some(CalcitProc::NativeMapKeys),
@@ -512,6 +701,30 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
   }
 }
 
+fn option_result_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
+  match (def_name, argc) {
+    ("option:some?", 1) => Some("some?"),
+    ("option:none?", 1) => Some("none?"),
+    ("option:unwrap", 1) => Some("unwrap"),
+    ("option:unwrap-or", 2) => Some("unwrap-or"),
+    ("option:map", 2) => Some("map"),
+    ("option:and-then", 2) => Some("and-then"),
+    ("option:or-else", 2) => Some("or-else"),
+    ("option:filter", 2) => Some("filter"),
+    ("option:ok-or", 2) => Some("ok-or"),
+    ("result:ok?", 1) => Some("ok?"),
+    ("result:err?", 1) => Some("err?"),
+    ("result:unwrap", 1) => Some("unwrap"),
+    ("result:unwrap-or", 2) => Some("unwrap-or"),
+    ("result:map", 2) => Some("map"),
+    ("result:and-then", 2) => Some("and-then"),
+    ("result:map-err", 2) => Some("map-err"),
+    ("result:or-else", 2) => Some("or-else"),
+    ("and-then", 2) => Some("and-then"),
+    _ => None,
+  }
+}
+
 fn canonicalize_core_alias(def_name: &str) -> Option<&'static str> {
   match def_name {
     "len"
@@ -524,13 +737,13 @@ fn canonicalize_core_alias(def_name: &str) -> Option<&'static str> {
     | "internal/&core-countable-set-impl"
     | "internal/&core-countable-string-impl"
     | "internal/&core-countable-struct-impl" => Some("count"),
+    "internal/&slice-list" | "&slice-list" | "internal/&slice-string" | "&slice-string" => Some("slice"),
     "flat-map" => Some("mapcat"),
     "sort-by" => Some("&list:sort-by"),
     "&<=" => Some("<="),
     "&>=" => Some(">="),
-    "&min" => Some("min"),
-    "&max" => Some("max"),
-    "&merge" => Some("merge"),
+    "&min" | "&list:min" | "&set:min" => Some("min"),
+    "&max" | "&list:max" | "&set:max" => Some("max"),
     "join" | "join-str" => Some("join-string"),
     "interpose" => Some("intersperse"),
     "buffer-to-utf8" => Some("buffer:to-utf8"),
@@ -720,6 +933,108 @@ mod tests {
     assert!(matches!(
       &len_call.kind,
       TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "count"
+    ));
+
+    let mut max_call = core_call("&list:max", vec![num_lit(0.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut max_call);
+    assert!(matches!(
+      &max_call.kind,
+      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "max"
+    ));
+  }
+
+  #[test]
+  fn desugars_variadic_set_map_empty_helpers_and_option_result_facades() {
+    // (union a b c) -> NativeUnion(NativeUnion(a, b), c)
+    let set_ty = CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Number));
+    let mut union3 = core_call("union", vec![num_lit(1.0), num_lit(2.0), num_lit(3.0)], set_ty.clone());
+    desugar_typed_expr(&mut union3);
+    assert!(matches!(
+      &union3.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeUnion,
+        args
+      } if args.len() == 2 && matches!(
+        &args[0].kind,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeUnion,
+          args: inner
+        } if inner.len() == 2
+      )
+    ));
+
+    // (union) -> SetLiteral([])
+    let mut union0 = core_call("union", vec![], set_ty);
+    desugar_typed_expr(&mut union0);
+    assert!(matches!(
+      &union0.kind,
+      TypedExprKind::SetLiteral { elements, .. } if elements.is_empty()
+    ));
+
+    // (merge a b) -> NativeMerge(a, b)
+    let map_ty = CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), Arc::new(CalcitTypeAnnotation::Number));
+    let mut merge2 = core_call("merge", vec![num_lit(1.0), num_lit(2.0)], map_ty);
+    desugar_typed_expr(&mut merge2);
+    assert!(matches!(
+      &merge2.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMerge,
+        args
+      } if args.len() == 2
+    ));
+
+    // (&str:empty x) -> Do([x, Literal("")])
+    let mut str_empty = core_call("&str:empty", vec![num_lit(1.0)], CalcitTypeAnnotation::String);
+    desugar_typed_expr(&mut str_empty);
+    assert!(matches!(
+      &str_empty.kind,
+      TypedExprKind::Do(xs) if xs.len() == 2 && matches!(&xs[1].kind, TypedExprKind::Literal(TypedLiteral::Str(s)) if s.is_empty())
+    ));
+
+    // (option:ok-or opt err) -> CallMethod(opt, "ok-or", [err])
+    let mut ok_or = core_call("option:ok-or", vec![num_lit(1.0), num_lit(2.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut ok_or);
+    assert!(matches!(
+      &ok_or.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "ok-or" && args.len() == 1
+    ));
+
+    // (result:or-else res f) -> CallMethod(res, "or-else", [f])
+    let mut or_else = core_call("result:or-else", vec![num_lit(1.0), num_lit(2.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut or_else);
+    assert!(matches!(
+      &or_else.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "or-else" && args.len() == 1
+    ));
+
+    // (reverse xs) -> CallProc(NativeListReverse, [xs])
+    let mut rev = core_call(
+      "reverse",
+      vec![num_lit(1.0)],
+      CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)),
+    );
+    desugar_typed_expr(&mut rev);
+    assert!(matches!(
+      &rev.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListReverse,
+        args
+      } if args.len() == 1
+    ));
+
+    // (get-args) -> CallProc(GetArgs, [])
+    let mut ga = core_call(
+      "get-args",
+      vec![],
+      CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String)),
+    );
+    desugar_typed_expr(&mut ga);
+    assert!(matches!(
+      &ga.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::GetArgs,
+        args
+      } if args.is_empty()
     ));
   }
 }

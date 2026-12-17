@@ -438,20 +438,22 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
     }
   }
 
-  // 4. `result:ok? (try-decode-map-as v FFI_RESOURCE_SHAPE_JSON)` union guard.
-  if let TypedExprKind::CallDirect {
-    callee_ns,
-    callee_def,
-    args,
-  } = &cond.kind
-    && callee_ns.as_ref() == CORE_NS
-    && callee_def.as_ref() == "result:ok?"
-    && args.len() == 1
+  // 4. `(try-decode-map-as v FFI_RESOURCE_SHAPE_JSON) .ok?` / `result:ok? (...)` union guard.
+  let ok_target = match &cond.kind {
+    TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "ok?" && args.is_empty() => Some(receiver.as_ref()),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "result:ok?" && args.len() == 1 => Some(&args[0]),
+    _ => None,
+  };
+  if let Some(target_expr) = ok_target
     && let TypedExprKind::CallDirect {
       callee_ns: dec_ns,
       callee_def: dec_def,
       args: dec_args,
-    } = &args[0].kind
+    } = &target_expr.kind
     && dec_ns.as_ref() == CORE_NS
     && dec_def.as_ref() == "try-decode-map-as"
     && dec_args.len() == 2

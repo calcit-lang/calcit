@@ -785,16 +785,6 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
               }
             }
           }
-          "option:map" | "option:and-then" | "option:filter" | "result:map" | "result:and-then" if args.len() == 2 => {
-            if let Some(t0) = extract_applied_type_args(args[0].ty.as_ref()).into_iter().next() {
-              specialize_lambda_with_arg_types(&mut args[1], &[t0], fn_param_sigs, local_env);
-            }
-          }
-          "result:map-err" | "result:or-else" if args.len() == 2 => {
-            if let Some(e0) = extract_applied_type_args(args[0].ty.as_ref()).into_iter().nth(1) {
-              specialize_lambda_with_arg_types(&mut args[1], &[e0], fn_param_sigs, local_env);
-            }
-          }
           _ => {}
         }
       }
