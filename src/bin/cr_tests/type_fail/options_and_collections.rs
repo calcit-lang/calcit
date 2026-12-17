@@ -201,61 +201,22 @@ fn union_definition_requires_two_member_forms_with_a_local_name() {
 }
 
 #[test]
-fn parse_cirru_list_rejects_non_string_before_runtime() {
+fn cirru_format_and_parse_procs_reject_number_inputs_before_runtime() {
   run_with_large_stack(|| {
-    let entries = load_snippet_entries("parse-cirru-list 1");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("invalid parser input should produce a type warning before runtime");
-    assert!(
-      warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && warning.message().contains("Proc `parse-cirru-list` arg 1 expects type `:string`")
-          && warning.message().contains("got `:number`")
-      }),
-      "parse-cirru-list should reject a Number argument during preprocessing: {:?}",
-      warnings.borrow()
-    );
-  });
-}
-
-#[test]
-fn format_cirru_rejects_non_list_before_runtime() {
-  run_with_large_stack(|| {
-    let entries = load_snippet_entries("format-cirru 1");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("invalid formatter input should produce a type warning before runtime");
-    assert!(
-      warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && warning.message().contains("Proc `format-cirru` arg 1 expects type `list`")
-          && warning.message().contains("got `:number`")
-      }),
-      "format-cirru should reject a Number argument during preprocessing: {:?}",
-      warnings.borrow()
-    );
-  });
-}
-
-#[test]
-fn format_cirru_one_liner_rejects_non_list_before_runtime() {
-  run_with_large_stack(|| {
-    let entries = load_snippet_entries("format-cirru-one-liner 1");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("invalid one-line formatter input should produce a type warning before runtime");
-    assert!(
-      warnings.borrow().iter().any(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && warning
-            .message()
-            .contains("Proc `format-cirru-one-liner` arg 1 expects type `list`")
-          && warning.message().contains("got `:number`")
-      }),
-      "format-cirru-one-liner should reject a Number argument during preprocessing: {:?}",
-      warnings.borrow()
-    );
+    for (source, proc_name, expected_type) in [
+      ("parse-cirru-list 1", "parse-cirru-list", ":string"),
+      ("format-cirru 1", "format-cirru", "list"),
+      ("format-cirru-one-liner 1", "format-cirru-one-liner", "list"),
+    ] {
+      let (res, warnings) = preprocess_snippet(source);
+      res.expect("invalid cirru proc input should produce a type warning before runtime");
+      assert_has_warning(
+        &warnings,
+        "E_FN_ARG_TYPE_MISMATCH",
+        &[&format!("Proc `{proc_name}` arg 1 expects type `{expected_type}`"), "got `:number`"],
+        proc_name,
+      );
+    }
   });
 }
 
@@ -263,27 +224,14 @@ fn format_cirru_one_liner_rejects_non_list_before_runtime() {
 fn strict_mode_rejects_implicit_option_and_result_stringification() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::String),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
     for (source, operation, nominal) in [
       ("defn main! ()\n  str $ Option :some :remove", "str", "Option"),
       ("defn main! ()\n  &turn-string $ Result :err |failed", "&turn-string", "Result"),
     ] {
       let entries = load_snippet_entries_with_main_schema(source, Some(main_schema.clone()));
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .expect_err("strict stringification should fail during preprocessing");
+      let (res, _) = preprocess_entries(&entries);
+      let error = res.expect_err("strict stringification should fail during preprocessing");
       assert_eq!(error.code.as_deref(), Some("E_ENUM_CONTRACT"));
       assert!(error.msg.contains(&format!("`{operation}`")), "unexpected error: {error:?}");
       assert!(error.msg.contains(nominal), "unexpected error: {error:?}");
@@ -296,25 +244,13 @@ fn strict_mode_rejects_implicit_option_and_result_stringification() {
 fn strict_mode_keeps_explicit_enum_representation_and_plain_stringification() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::String),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
     let entries = load_snippet_entries_with_main_schema(
       "defn main! ()\n  str |prefix 1 $ to-lispy-string $ Option :some :remove",
       Some(main_schema),
     );
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+    preprocess_entries(&entries)
+      .0
       .expect("strict code should accept ordinary values and an explicit Option representation");
   });
 }
@@ -621,118 +557,44 @@ fn type_fail_trait_method_generic_receiver_fixture_reports_warning_code() {
 }
 
 #[test]
-fn type_fail_generic_where_bound_fixture_reports_warning_code() {
+fn type_fail_where_bound_fixtures_report_warning_code() {
   run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/generic-where-bound-mismatch.cirru");
-    let require_schema = program::lookup_def_schema("type-fail-generic-where-bound.main", "require-mappable");
-    let CalcitTypeAnnotation::Fn(require_fn_annot) = require_schema.as_ref() else {
-      panic!("require-mappable schema should load as fn, got {require_schema:?}");
-    };
-    assert_eq!(
-      require_fn_annot.where_bounds.len(),
-      1,
-      "require-mappable should carry one where-bound, got {require_schema:?}"
-    );
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    for (fixture, lookup_ns, lookup_def, expected) in [
+      (
+        "calcit/type-fail/generic-where-bound-mismatch.cirru",
+        "type-fail-generic-where-bound.main",
+        "require-mappable",
+        &["`:number`", "Mappable", "require-mappable 1"][..],
+      ),
+      (
+        "calcit/type-fail/core-map-where-bound-mismatch.cirru",
+        "calcit.core",
+        "map",
+        &["`:number`", "Mappable", "calcit.core/map", "calcit.core/inc"][..],
+      ),
+      (
+        "calcit/type-fail/slice-receiver-trait-mismatch.cirru",
+        "calcit.core",
+        "slice",
+        &["`:number`", "Sliceable", "calcit.core/slice"][..],
+      ),
+    ] {
+      let entries = load_fixture_entries(fixture);
+      let schema = program::lookup_def_schema(lookup_ns, lookup_def);
+      let CalcitTypeAnnotation::Fn(fn_annot) = schema.as_ref() else {
+        panic!("{lookup_ns}/{lookup_def} schema should load as fn, got {schema:?}");
+      };
+      assert_eq!(
+        fn_annot.where_bounds.len(),
+        1,
+        "{lookup_ns}/{lookup_def} should carry one where-bound"
+      );
 
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("generic where-bound fixture should preprocess with warnings, not hard errors");
-
-    let warnings = warnings.borrow();
-    let matched: Vec<&LocatedWarning> = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_GENERIC_WHERE_BOUND_MISMATCH"))
-      .collect();
-    assert_eq!(
-      matched.len(),
-      1,
-      "expected exactly one generic where-bound warning, got: {warnings:?}"
-    );
-    let warning = matched[0];
-    assert_eq!(warning.code(), Some("E_GENERIC_WHERE_BOUND_MISMATCH"));
-    assert!(
-      warning.message().contains("`:number`")
-        && warning.message().contains("Mappable")
-        && warning.message().contains("require-mappable 1"),
-      "warning message was: {}",
-      warning.message()
-    );
-  });
-}
-
-#[test]
-fn type_fail_core_map_where_bound_fixture_reports_warning_code() {
-  run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/core-map-where-bound-mismatch.cirru");
-    let map_schema = program::lookup_def_schema("calcit.core", "map");
-    let CalcitTypeAnnotation::Fn(map_fn_annot) = map_schema.as_ref() else {
-      panic!("core map schema should load as fn, got {map_schema:?}");
-    };
-    assert_eq!(
-      map_fn_annot.where_bounds.len(),
-      1,
-      "core map should carry one where-bound, got {map_schema:?}"
-    );
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("core map where-bound fixture should preprocess with warnings, not hard errors");
-
-    let warnings = warnings.borrow();
-    let matched: Vec<&LocatedWarning> = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_GENERIC_WHERE_BOUND_MISMATCH"))
-      .collect();
-    assert_eq!(
-      matched.len(),
-      1,
-      "expected exactly one generic where-bound warning, got: {warnings:?}"
-    );
-    let warning = matched[0];
-    assert_eq!(warning.code(), Some("E_GENERIC_WHERE_BOUND_MISMATCH"));
-    assert!(
-      warning.message().contains("`:number`")
-        && warning.message().contains("Mappable")
-        && warning.message().contains("calcit.core/map")
-        && warning.message().contains("calcit.core/inc"),
-      "warning message was: {}",
-      warning.message()
-    );
-  });
-}
-
-#[test]
-fn type_fail_slice_receiver_trait_fixture_reports_warning_code() {
-  run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/slice-receiver-trait-mismatch.cirru");
-    let slice_schema = program::lookup_def_schema("calcit.core", "slice");
-    let CalcitTypeAnnotation::Fn(slice_fn_annot) = slice_schema.as_ref() else {
-      panic!("core slice schema should load as fn, got {slice_schema:?}");
-    };
-    assert_eq!(slice_fn_annot.where_bounds.len(), 1, "core slice should carry one where-bound");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("slice receiver mismatch should preprocess with a warning");
-
-    let warnings = warnings.borrow();
-    let matched: Vec<&LocatedWarning> = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_GENERIC_WHERE_BOUND_MISMATCH"))
-      .collect();
-    assert_eq!(
-      matched.len(),
-      1,
-      "expected exactly one slice where-bound warning, got: {warnings:?}"
-    );
-    let warning = matched[0];
-    assert!(
-      warning.message().contains("`:number`")
-        && warning.message().contains("Sliceable")
-        && warning.message().contains("calcit.core/slice"),
-      "warning message was: {}",
-      warning.message()
-    );
+      let (res, warnings) = preprocess_entries(&entries);
+      res.unwrap_or_else(|e| panic!("{fixture} should preprocess with a warning: {e}"));
+      assert_warning_count(&warnings, "E_GENERIC_WHERE_BOUND_MISMATCH", &[], 1, fixture);
+      assert_has_warning(&warnings, "E_GENERIC_WHERE_BOUND_MISMATCH", expected, fixture);
+    }
   });
 }
 
@@ -740,41 +602,34 @@ fn type_fail_slice_receiver_trait_fixture_reports_warning_code() {
 fn type_fail_update_collection_contract_fixture_reports_warning_codes() {
   run_with_large_stack(|| {
     let entries = load_fixture_entries("calcit/type-fail/update-collection-contract-mismatch.cirru");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    let (res, warnings) = preprocess_entries(&entries);
+    res.expect("collection update mismatches should preprocess with warnings");
 
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("collection update mismatches should preprocess with warnings");
-
-    let warnings = warnings.borrow();
-    let matched: Vec<&LocatedWarning> = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/update"))
-      .collect();
-    assert_eq!(matched.len(), 3, "expected update key and callback warnings, got: {warnings:?}");
-    assert!(
-      matched
-        .iter()
-        .any(|warning| { warning.message().contains("arg 2 expects type `:number`") && warning.message().contains("got `:tag`") }),
-      "List update should require a Number index: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning
-          .message()
-          .contains("arg 3 expects type `fn(:number) -> :number (:features :pass)`")
-          && warning.message().contains("got `fn(:string) -> :string`")
-      }),
-      "Map update should bind the updater to its value type: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning
-          .message()
-          .contains("arg 3 expects type `fn(:number) -> :number (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :string`")
-      }),
-      "inline update callbacks should receive the bound member type before validating their return type: {matched:?}"
-    );
+    assert_warning_count(&warnings, "E_FN_ARG_TYPE_MISMATCH", &["calcit.core/update"], 3, "update count");
+    for (needles, label) in [
+      (
+        &["calcit.core/update", "arg 2 expects type `:number`", "got `:tag`"][..],
+        "List update should require a Number index",
+      ),
+      (
+        &[
+          "calcit.core/update",
+          "arg 3 expects type `fn(:number) -> :number (:features :pass)`",
+          "got `fn(:string) -> :string`",
+        ][..],
+        "Map update should bind the updater to its value type",
+      ),
+      (
+        &[
+          "calcit.core/update",
+          "arg 3 expects type `fn(:number) -> :number (:features :pass)`",
+          "got `fn(:number) -> :string`",
+        ][..],
+        "inline update callbacks should receive the bound member type before validating their return type",
+      ),
+    ] {
+      assert_has_warning(&warnings, "E_FN_ARG_TYPE_MISMATCH", needles, label);
+    }
   });
 }
 
@@ -782,500 +637,290 @@ fn type_fail_update_collection_contract_fixture_reports_warning_codes() {
 fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
   run_with_large_stack(|| {
     let entries = load_fixture_entries("calcit/type-fail/collection-member-contract-mismatch.cirru");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    let (res, warnings) = preprocess_entries(&entries);
+    res.expect("collection member mismatches should preprocess with warnings");
 
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("collection member mismatches should preprocess with warnings");
+    let count_matching = |ops: &[&str]| -> usize {
+      warnings
+        .iter()
+        .filter(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH") && ops.iter().any(|op| w.message().contains(op)))
+        .count()
+    };
 
-    let warnings = warnings.borrow();
-    let matched: Vec<&LocatedWarning> = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && (warning.message().contains("calcit.core/get")
-            || warning.message().contains("calcit.core/includes?")
-            || warning.message().contains("calcit.core/contains?")
-            || warning.message().contains("calcit.core/assoc")
-            || warning.message().contains("calcit.core/dissoc"))
-      })
-      .collect();
     assert_eq!(
-      matched.len(),
+      count_matching(&[
+        "calcit.core/get",
+        "calcit.core/includes?",
+        "calcit.core/contains?",
+        "calcit.core/assoc",
+        "calcit.core/dissoc",
+      ]),
       17,
       "expected lookup, membership, key, association, and dissociation warnings, got: {warnings:?}"
     );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/get")
-          && warning.message().contains("arg 2 expects type `:number`")
-          && warning.message().contains("got `:tag`")
-      }),
-      "List lookup should require a Number index: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/get")
-          && warning.message().contains("arg 2 expects type `:tag`")
-          && warning.message().contains("got `:number`")
-      }),
-      "Map lookup should require its key type: {matched:?}"
-    );
     assert_eq!(
-      matched
-        .iter()
-        .filter(|warning| {
-          warning.message().contains("calcit.core/includes?")
-            && warning.message().contains("arg 2 expects type `:number`")
-            && warning.message().contains("got `:tag`")
-        })
-        .count(),
-      2,
-      "Set members and Map values should both preserve their Number type: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/includes?")
-          && warning.message().contains("arg 2 expects type `:string`")
-          && warning.message().contains("got `:number`")
-      }),
-      "String membership should require a String substring: {matched:?}"
-    );
-    assert_eq!(
-      matched
-        .iter()
-        .filter(|warning| {
-          warning.message().contains("calcit.core/contains?")
-            && warning.message().contains("arg 2 expects type `:number`")
-            && warning.message().contains("got `:tag`")
-        })
-        .count(),
-      3,
-      "List and Enum indices plus Set members should preserve their Number contract: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/contains?")
-          && warning.message().contains("arg 2 expects type `:tag`")
-          && warning.message().contains("got `:number`")
-      }),
-      "Map containment should require its key type: {matched:?}"
-    );
-    assert_eq!(
-      matched
-        .iter()
-        .filter(|warning| {
-          warning.message().contains("calcit.core/assoc")
-            && warning.message().contains("arg 2 expects type `:number`")
-            && warning.message().contains("got `:tag`")
-        })
-        .count(),
-      2,
-      "List and Enum association should require a Number index: {matched:?}"
-    );
-    assert_eq!(
-      matched
-        .iter()
-        .filter(|warning| {
-          warning.message().contains("calcit.core/assoc")
-            && warning.message().contains("arg 3 expects type `:number`")
-            && warning.message().contains("got `:tag`")
-        })
-        .count(),
-      2,
-      "List and Map association should preserve their Number member/value type: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/assoc")
-          && warning.message().contains("arg 2 expects type `:tag`")
-          && warning.message().contains("got `:number`")
-      }),
-      "Map association should require its key type: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/assoc")
-          && warning.message().contains("arg 3 expects type `:number`")
-          && warning.message().contains("got `:tag`")
-      }),
-      "Map association should require its value type: {matched:?}"
-    );
-    assert!(
-      matched.iter().any(|warning| {
-        warning.message().contains("calcit.core/dissoc")
-          && warning.message().contains("arg 2 expects type `:number`")
-          && warning.message().contains("got `:tag`")
-      }),
-      "List dissociation should require a Number index: {matched:?}"
-    );
-    assert_eq!(
-      matched
-        .iter()
-        .filter(|warning| {
-          warning.message().contains("calcit.core/dissoc")
-            && warning.message().contains("expects type `:tag`")
-            && warning.message().contains("got `:number`")
-        })
-        .count(),
-      2,
-      "Map dissociation should validate both the first and later rest keys: {matched:?}"
-    );
-    let proc_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && ["&map:dissoc", "&list:concat", "&merge"]
-            .iter()
-            .any(|proc| warning.message().contains(&format!("Proc `{proc}`")))
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      proc_warnings.len(),
+      count_matching(&["Proc `&map:dissoc`", "Proc `&list:concat`", "Proc `&merge`"]),
       3,
       "typed native collection rests should be validated: {warnings:?}"
     );
-    assert!(
-      proc_warnings.iter().any(|warning| {
-        warning.message().contains("Proc `&map:dissoc`")
-          && warning.message().contains("arg 3 expects type `:tag`")
-          && warning.message().contains("got `:number`")
-      }),
-      "native map dissoc should retain the map key binding for later keys: {proc_warnings:?}"
-    );
-    assert!(
-      proc_warnings.iter().any(|warning| {
-        warning.message().contains("Proc `&list:concat`")
-          && warning.message().contains("arg 3 expects type `list<number>`")
-          && warning.message().contains("got `list<tag>`")
-      }),
-      "native list concat should preserve its first list item type: {proc_warnings:?}"
-    );
-    assert!(
-      proc_warnings.iter().any(|warning| {
-        warning.message().contains("Proc `&merge`")
-          && warning.message().contains("arg 3 expects type `map<tag, number>`")
-          && warning.message().contains("got `map<tag, tag>`")
-      }),
-      "native map merge should preserve its first map key/value types: {proc_warnings:?}"
-    );
-    let filter_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/filter"))
-      .collect::<Vec<_>>();
     assert_eq!(
-      filter_warnings.len(),
+      count_matching(&["calcit.core/filter"]),
       5,
       "collection filters should validate predicate contracts: {warnings:?}"
     );
     assert_eq!(
-      filter_warnings
-        .iter()
-        .filter(|warning| {
-          warning
-            .message()
-            .contains("arg 2 expects type `fn(:number) -> :bool (:features :pass)`")
-            && warning.message().contains("got `fn(:number) -> :number`")
-        })
-        .count(),
-      3,
-      "named and inline List/Set filters should pass their Number member type to a Bool predicate: {filter_warnings:?}"
-    );
-    assert!(
-      filter_warnings.iter().any(|warning| {
-        warning
-          .message()
-          .contains("arg 2 expects type `fn(tuple<:tag, :number>) -> :bool (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :number`")
-      }),
-      "Map filters should pass each entry as a `Tuple K V` predicate argument (#2561): {filter_warnings:?}"
-    );
-    assert!(
-      filter_warnings.iter().any(|warning| {
-        warning.message().contains("got `fn(:number) -> :number`") && warning.message().contains("([] (&syntax defn)")
-      }),
-      "inline filter callbacks should receive the bound member type and retain their inferred return: {filter_warnings:?}"
-    );
-    assert!(
-      filter_warnings
-        .iter()
-        .any(|warning| warning.message().contains("got `fn<'T>('T) -> 'T`")),
-      "generic filter callbacks must not use the expected Bool output to prove an unknown payload: {filter_warnings:?}"
-    );
-    let iteration_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && ["calcit.core/any?", "calcit.core/every?", "calcit.core/each"]
-            .iter()
-            .any(|name| warning.message().contains(name))
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      iteration_warnings.len(),
+      count_matching(&["calcit.core/any?", "calcit.core/every?", "calcit.core/each"]),
       3,
       "collection iteration callbacks should preserve member or pair contracts: {warnings:?}"
     );
-    assert!(
-      iteration_warnings.iter().any(|warning| {
-        warning.message().contains("calcit.core/any?")
-          && warning.message().contains("expects type `fn(:number) -> :bool (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :number`")
-      }),
-      "any? should require a Bool predicate over the List member type: {iteration_warnings:?}"
-    );
-    assert!(
-      iteration_warnings.iter().any(|warning| {
-        warning.message().contains("calcit.core/every?")
-          && warning
-            .message()
-            .contains("expects type `fn(tuple<:tag, :number>) -> :bool (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :number`")
-      }),
-      "every? should expose Map entries as typed Tuple pairs: {iteration_warnings:?}"
-    );
-    assert!(
-      iteration_warnings.iter().any(|warning| {
-        warning.message().contains("calcit.core/each")
-          && warning.message().contains("expects type `fn(:string) -> 'R (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :number`")
-      }),
-      "each should constrain callback input while allowing any return type: {iteration_warnings:?}"
-    );
-    let map_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/map"))
-      .collect::<Vec<_>>();
     assert_eq!(
-      map_warnings.len(),
+      count_matching(&["calcit.core/map"]),
       3,
       "collection maps should validate mapper contracts: {warnings:?}"
     );
     assert_eq!(
-      map_warnings
-        .iter()
-        .filter(|warning| {
-          warning
-            .message()
-            .contains("arg 2 expects type `fn(:string) -> 'B (:features :pass)`")
-            && warning.message().contains("got `fn(:number) -> :number`")
-        })
-        .count(),
-      2,
-      "List and Set maps should pass their String member type to the mapper: {map_warnings:?}"
-    );
-    assert!(
-      map_warnings.iter().any(|warning| {
-        warning
-          .message()
-          .contains("arg 2 expects type `fn(tuple<:tag, :number>) -> tuple<'K2, 'V2> (:features :pass)`")
-          && warning.message().contains("got `fn(:number) -> :number`")
-      }),
-      "Map mappers should consume a `Tuple K V` entry and return a `Tuple K2 V2` pair (#2561): {map_warnings:?}"
-    );
-    let fold_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && (warning.message().contains("Proc `foldl`") || warning.message().contains("calcit.core/reduce"))
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      fold_warnings.len(),
+      count_matching(&["Proc `foldl`", "calcit.core/reduce"]),
       4,
       "collection folds should validate accumulator/member reducer contracts: {warnings:?}"
     );
     assert_eq!(
-      fold_warnings
-        .iter()
-        .filter(|warning| {
-          warning
-            .message()
-            .contains("expects type `fn(:number, :string) -> :number (:features :pass)`")
-            && warning.message().contains("got `fn(:number, & :number) -> :number`")
-        })
-        .count(),
-      3,
-      "List/Set foldl and Set reduce should preserve String member types: {fold_warnings:?}"
-    );
-    assert!(
-      fold_warnings.iter().any(|warning| {
-        warning.message().contains("Proc `foldl`")
-          && warning
-            .message()
-            .contains("expects type `fn(:number, tuple<:tag, :number>) -> :number (:features :pass)`")
-          && warning.message().contains("got `fn(:number, & :number) -> :number`")
-      }),
-      "Map foldl should expose the key and value types of each entry: {fold_warnings:?}"
-    );
-    let sort_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && (warning.message().contains("Proc `sort`") || warning.message().contains("Proc `&list:sort`"))
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      sort_warnings.len(),
+      count_matching(&["Proc `sort`", "Proc `&list:sort`"]),
       3,
       "collection sorts should validate comparator contracts: {warnings:?}"
     );
-    assert!(
-      sort_warnings.iter().all(|warning| warning
-        .message()
-        .contains("expects type `fn(:string, :string) -> :number (:features :pass)`")),
-      "sort comparators should receive the concrete List member type and return Number: {sort_warnings:?}"
-    );
-    assert_eq!(
-      sort_warnings
-        .iter()
-        .filter(|warning| warning.message().contains("got `fn(:number, & :number) -> :number`"))
-        .count(),
-      2,
-      "sort and native list sort should both reject a comparator over the wrong member type: {sort_warnings:?}"
-    );
-    assert!(
-      sort_warnings
-        .iter()
-        .any(|warning| warning.message().contains("got `fn(:number) -> :number`")),
-      "sort should reject a comparator with the wrong arity: {sort_warnings:?}"
-    );
-    let sort_by_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/&list:sort-by"))
-      .collect::<Vec<_>>();
-    assert_eq!(
-      sort_by_warnings.len(),
-      1,
-      "list sort-by should validate function selectors against the member type: {warnings:?}"
-    );
-    assert!(
-      sort_by_warnings[0]
-        .message()
-        .contains("expects type `fn(:string) -> 'K (:features :pass)`")
-        && sort_by_warnings[0].message().contains("got `fn(:number) -> :number`"),
-      "sort-by should preserve the String member type while leaving its key type generic: {sort_by_warnings:?}"
-    );
-    let list_apply_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/&list:apply"))
-      .collect::<Vec<_>>();
-    assert_eq!(
-      list_apply_warnings.len(),
-      1,
-      "list apply should validate every function against the shared input/output contract: {warnings:?}"
-    );
-    assert!(
-      list_apply_warnings[0]
-        .message()
-        .contains("arg 2 expects type `list<fn(string) -> 'U>`")
-        && list_apply_warnings[0].message().contains("got `list<fn(number) -> number>`"),
-      "list apply should reject functions whose input disagrees with the List item type: {list_apply_warnings:?}"
-    );
-    assert!(
-      list_apply_warnings[0]
-        .message()
-        .contains("Normalize the input/functions to T -> U, or split heterogeneous transformations into separate calls"),
-      "list apply warnings should provide an executable migration direction: {list_apply_warnings:?}"
-    );
-    let list_apply_method_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.apply`"))
-      .collect::<Vec<_>>();
-    assert_eq!(
-      list_apply_method_warnings.len(),
-      1,
-      "the public List.apply method should preserve its receiver binding: {warnings:?}"
-    );
-    assert!(
-      list_apply_method_warnings[0]
-        .message()
-        .contains("arg 2 expects type `list<fn(string) -> 'U>`")
-        && list_apply_method_warnings[0].message().contains("got `list<fn(number) -> number>`"),
-      "List.apply should reject functions that disagree with the receiver item type: {list_apply_method_warnings:?}"
-    );
-    assert!(
-      list_apply_method_warnings[0]
-        .message()
-        .contains("Normalize the input/functions to T -> U, or split heterogeneous transformations into separate calls"),
-      "List.apply method warnings should provide an executable migration direction: {list_apply_method_warnings:?}"
-    );
-    let interleave_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("calcit.core/interleave"))
-      .collect::<Vec<_>>();
-    assert_eq!(
-      interleave_warnings.len(),
-      1,
-      "interleave should reject lists with different member types: {warnings:?}"
-    );
-    assert!(
-      interleave_warnings[0]
-        .message()
-        .contains("arg 2 expects type `list<number>`, but got `list<tag>`"),
-      "interleave should report the member type bound by its first input: {interleave_warnings:?}"
-    );
-    assert!(
-      interleave_warnings[0]
-        .message()
-        .contains("Normalize both lists to the same type, or declare List<Dynamic> explicitly"),
-      "interleave should provide an executable homogeneous/open-boundary migration: {interleave_warnings:?}"
-    );
-    let partial_binding_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && warning
-            .message()
-            .contains("type-fail-collection-member-contract.main/partial-generic-check")
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      partial_binding_warnings.len(),
-      1,
-      "a failed nested generic match must not leak bindings into later arguments: {partial_binding_warnings:?}"
-    );
-    assert!(
-      partial_binding_warnings[0]
-        .message()
-        .contains("arg 1 expects type `map<'T, number>`")
-        && partial_binding_warnings[0].message().contains("got `map<tag, string>`"),
-      "the original mismatching generic container should remain actionable: {partial_binding_warnings:?}"
-    );
-    let partial_variadic_binding_warnings = warnings
-      .iter()
-      .filter(|warning| {
-        warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
-          && warning
-            .message()
-            .contains("type-fail-collection-member-contract.main/partial-variadic-check")
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(
-      partial_variadic_binding_warnings.len(),
-      1,
-      "a rejected variadic generic argument must not leak bindings into later rest arguments: {partial_variadic_binding_warnings:?}"
-    );
-    assert!(
-      partial_variadic_binding_warnings[0]
-        .message()
-        .contains("arg 1 expects type `map<'T, number>`")
-        && partial_variadic_binding_warnings[0].message().contains("got `map<tag, string>`"),
-      "the original mismatching variadic generic container should remain actionable: {partial_variadic_binding_warnings:?}"
-    );
-    let variadic_method_warnings = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("Method `.merge` variadic"))
-      .collect::<Vec<_>>();
-    assert_eq!(
-      variadic_method_warnings.len(),
-      1,
-      "variadic methods should validate every argument against receiver-bound generics: {warnings:?}"
-    );
-    assert!(
-      variadic_method_warnings[0]
-        .message()
-        .contains("expects type `map<tag, number>`, but got `map<tag, tag>`"),
-      "variadic method diagnostics should render substituted full container types: {variadic_method_warnings:?}"
-    );
+
+    let count_checks: &[(&[&str], usize, &str)] = &[
+      (&["calcit.core/get", "arg 2 expects type `:number`", "got `:tag`"], 1, "List lookup"),
+      (&["calcit.core/get", "arg 2 expects type `:tag`", "got `:number`"], 1, "Map lookup"),
+      (
+        &["calcit.core/includes?", "arg 2 expects type `:number`", "got `:tag`"],
+        2,
+        "Set/Map includes?",
+      ),
+      (
+        &["calcit.core/includes?", "arg 2 expects type `:string`", "got `:number`"],
+        1,
+        "String includes?",
+      ),
+      (
+        &["calcit.core/contains?", "arg 2 expects type `:number`", "got `:tag`"],
+        3,
+        "List/Enum/Set contains?",
+      ),
+      (
+        &["calcit.core/contains?", "arg 2 expects type `:tag`", "got `:number`"],
+        1,
+        "Map contains?",
+      ),
+      (
+        &["calcit.core/assoc", "arg 2 expects type `:number`", "got `:tag`"],
+        2,
+        "List/Enum assoc key",
+      ),
+      (
+        &["calcit.core/assoc", "arg 3 expects type `:number`", "got `:tag`"],
+        2,
+        "List/Map assoc val",
+      ),
+      (
+        &["calcit.core/assoc", "arg 2 expects type `:tag`", "got `:number`"],
+        1,
+        "Map assoc key",
+      ),
+      (
+        &["calcit.core/dissoc", "arg 2 expects type `:number`", "got `:tag`"],
+        1,
+        "List dissoc",
+      ),
+      (
+        &["calcit.core/dissoc", "expects type `:tag`", "got `:number`"],
+        2,
+        "Map dissoc rest keys",
+      ),
+      (
+        &["Proc `&map:dissoc`", "arg 3 expects type `:tag`", "got `:number`"],
+        1,
+        "native map dissoc",
+      ),
+      (
+        &["Proc `&list:concat`", "arg 3 expects type `list<number>`", "got `list<tag>`"],
+        1,
+        "native list concat",
+      ),
+      (
+        &["Proc `&merge`", "arg 3 expects type `map<tag, number>`", "got `map<tag, tag>`"],
+        1,
+        "native map merge",
+      ),
+      (
+        &[
+          "calcit.core/filter",
+          "arg 2 expects type `fn(:number) -> :bool (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        3,
+        "List/Set filter",
+      ),
+      (
+        &[
+          "calcit.core/filter",
+          "arg 2 expects type `fn(tuple<:tag, :number>) -> :bool (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "Map filter",
+      ),
+      (
+        &["calcit.core/filter", "got `fn(:number) -> :number`", "([] (&syntax defn)"],
+        1,
+        "inline filter",
+      ),
+      (&["calcit.core/filter", "got `fn<'T>('T) -> 'T`"], 1, "generic filter"),
+      (
+        &[
+          "calcit.core/any?",
+          "expects type `fn(:number) -> :bool (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "any?",
+      ),
+      (
+        &[
+          "calcit.core/every?",
+          "expects type `fn(tuple<:tag, :number>) -> :bool (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "every?",
+      ),
+      (
+        &[
+          "calcit.core/each",
+          "expects type `fn(:string) -> 'R (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "each",
+      ),
+      (
+        &[
+          "calcit.core/map",
+          "arg 2 expects type `fn(:string) -> 'B (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        2,
+        "List/Set map",
+      ),
+      (
+        &[
+          "calcit.core/map",
+          "arg 2 expects type `fn(tuple<:tag, :number>) -> tuple<'K2, 'V2> (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "Map map",
+      ),
+      (
+        &[
+          "expects type `fn(:number, :string) -> :number (:features :pass)`",
+          "got `fn(:number, & :number) -> :number`",
+        ],
+        3,
+        "List/Set foldl/reduce",
+      ),
+      (
+        &[
+          "Proc `foldl`",
+          "expects type `fn(:number, tuple<:tag, :number>) -> :number (:features :pass)`",
+          "got `fn(:number, & :number) -> :number`",
+        ],
+        1,
+        "Map foldl",
+      ),
+      (
+        &[
+          "expects type `fn(:string, :string) -> :number (:features :pass)`",
+          "got `fn(:number, & :number) -> :number`",
+        ],
+        2,
+        "sort comparator type",
+      ),
+      (
+        &[
+          "expects type `fn(:string, :string) -> :number (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "sort comparator arity",
+      ),
+      (
+        &[
+          "calcit.core/&list:sort-by",
+          "expects type `fn(:string) -> 'K (:features :pass)`",
+          "got `fn(:number) -> :number`",
+        ],
+        1,
+        "sort-by",
+      ),
+      (
+        &[
+          "calcit.core/&list:apply",
+          "arg 2 expects type `list<fn(string) -> 'U>`",
+          "got `list<fn(number) -> number>`",
+          "Normalize the input/functions to T -> U, or split heterogeneous transformations into separate calls",
+        ],
+        1,
+        "&list:apply",
+      ),
+      (
+        &[
+          "Method `.apply`",
+          "arg 2 expects type `list<fn(string) -> 'U>`",
+          "got `list<fn(number) -> number>`",
+          "Normalize the input/functions to T -> U, or split heterogeneous transformations into separate calls",
+        ],
+        1,
+        "List.apply",
+      ),
+      (
+        &[
+          "calcit.core/interleave",
+          "arg 2 expects type `list<number>`, but got `list<tag>`",
+          "Normalize both lists to the same type, or declare List<Dynamic> explicitly",
+        ],
+        1,
+        "interleave",
+      ),
+      (
+        &[
+          "type-fail-collection-member-contract.main/partial-generic-check",
+          "arg 1 expects type `map<'T, number>`",
+          "got `map<tag, string>`",
+        ],
+        1,
+        "partial generic binding",
+      ),
+      (
+        &[
+          "type-fail-collection-member-contract.main/partial-variadic-check",
+          "arg 1 expects type `map<'T, number>`",
+          "got `map<tag, string>`",
+        ],
+        1,
+        "partial variadic binding",
+      ),
+      (
+        &[
+          "Method `.merge` variadic",
+          "expects type `map<tag, number>`, but got `map<tag, tag>`",
+        ],
+        1,
+        "variadic method .merge",
+      ),
+    ];
+    for (needles, expected_count, label) in count_checks {
+      assert_warning_count(&warnings, "E_FN_ARG_TYPE_MISMATCH", needles, *expected_count, label);
+    }
   });
 }

@@ -25,99 +25,88 @@ fn strict_type_fail_dynamic_nominal_argument_reports_decoder_migration() {
       where_bounds: Arc::new(vec![]),
       impls: vec![],
     });
-    let fn_schema = |args, return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(calcit::calcit::CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: args,
-        return_type,
-        fn_kind: calcit::calcit::SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
-    file.defs.get_mut("open-value").expect("open-value entry").schema = fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Dynamic));
-    file.defs.get_mut("consume-person").expect("consume-person entry").schema = fn_schema(
+    file.defs.get_mut("open-value").expect("open-value entry").schema =
+      simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Dynamic));
+    file.defs.get_mut("consume-person").expect("consume-person entry").schema = simple_fn_schema(
       vec![Arc::new(CalcitTypeAnnotation::Struct(person, Arc::new(vec![])))],
       Arc::new(CalcitTypeAnnotation::String),
     );
-    file.defs.get_mut("main!").expect("main entry").schema = fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
-    file.defs.get_mut("reload!").expect("reload entry").schema = fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
+    file.defs.get_mut("main!").expect("main entry").schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
+    file.defs.get_mut("reload!").expect("reload entry").schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
     snapshot.files.insert("app.main".to_owned(), file);
     let entries = prepare_snapshot_entries(snapshot);
     let _strict = StrictTypesReset::enabled();
-    let err = run_check_only(&entries).expect_err("Dynamic data must not enter a closed nominal argument in strict mode");
-
-    assert!(err.contains("E_CALL_ARGUMENT_UNPROVEN"), "unexpected strict boundary error: {err}");
-    assert!(err.contains("argument 1"), "argument position should be actionable: {err}");
-    assert!(err.contains("struct Person"), "closed nominal target should be explicit: {err}");
-    assert!(err.contains("parse-cirru-edn-as"), "text decoder migration should be named: {err}");
-    assert!(
-      err.contains("decode-map-as"),
-      "evaluated-value decoder migration should be named: {err}"
+    assert_check_err_contains(
+      &entries,
+      "Dynamic data must not enter a closed nominal argument in strict mode",
+      &[
+        "E_CALL_ARGUMENT_UNPROVEN",
+        "argument 1",
+        "struct Person",
+        "parse-cirru-edn-as",
+        "decode-map-as",
+      ],
     );
   });
 }
 
 #[test]
-fn strict_type_fail_dynamic_nominal_method_reports_stable_error_code() {
+fn strict_type_fail_fixtures_report_stable_error_codes() {
   run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/dynamic-nominal-method-strict.cirru");
-    let _strict = StrictTypesReset::enabled();
-    let err = run_check_only(&entries).expect_err("Dynamic nominal method dispatch should fail strict check-only");
-
-    assert!(err.contains("E_DYNAMIC_METHOD_DISPATCH"), "unexpected strict dispatch error: {err}");
-    assert!(err.contains("`.unwrap-or`"), "method should be explicit: {err}");
-    assert!(
-      err.contains("statically known Option or Result schema"),
-      "receiver migration should be actionable: {err}"
-    );
-    assert!(
-      err.contains("`option:*` or `result:*`"),
-      "explicit-boundary alternative should be named: {err}"
-    );
-  });
-}
-
-#[test]
-fn strict_type_fail_general_dynamic_method_reports_receiver_source() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/dynamic-method-dispatch-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("ordinary method dispatch on Dynamic must fail strict check-only");
-
-    assert!(err.contains("E_DYNAMIC_METHOD_DISPATCH"), "unexpected strict dispatch error: {err}");
-    assert!(err.contains("`.custom`"), "method should be explicit: {err}");
-    assert!(
-      err.contains("receiver schema that resolves to Dynamic"),
-      "receiver source should be classified: {err}"
-    );
-    assert!(
-      err.contains("narrow or validate the receiver"),
-      "migration should be actionable: {err}"
-    );
-  });
-}
-
-#[test]
-fn strict_type_fail_raw_primitive_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/raw-primitive-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("hand-written raw primitive must fail strict check-only");
-
-    assert!(err.contains("E_STRUCT_CONTRACT"), "unexpected strict raw error: {err}");
-    assert!(err.contains("`&get-raw`"), "primitive should be explicit: {err}");
-    assert!(
-      err.contains("typed collection lookup returning Option<T>"),
-      "migration should point to the typed public API: {err}"
-    );
+    for (fixture, expected) in [
+      (
+        "calcit/type-fail/dynamic-nominal-method-strict.cirru",
+        &[
+          "E_DYNAMIC_METHOD_DISPATCH",
+          "`.unwrap-or`",
+          "statically known Option or Result schema",
+          "`option:*` or `result:*`",
+        ][..],
+      ),
+      (
+        "calcit/type-fail/dynamic-method-dispatch-strict.cirru",
+        &[
+          "E_DYNAMIC_METHOD_DISPATCH",
+          "`.custom`",
+          "receiver schema that resolves to Dynamic",
+          "narrow or validate the receiver",
+        ][..],
+      ),
+      (
+        "calcit/type-fail/raw-primitive-strict.cirru",
+        &["E_STRUCT_CONTRACT", "`&get-raw`", "typed collection lookup returning Option<T>"][..],
+      ),
+      (
+        "calcit/type-fail/untyped-js-object-access-strict.cirru",
+        &["E_JS_FFI_CONTRACT", ".-length", "inferred `JsObject`", "external-object trait"][..],
+      ),
+      (
+        "calcit/type-fail/unbound-trait-field-tag-key-strict.cirru",
+        &["E_JS_FFI_CONTRACT", "`js-set`", "type variable `MissingStyle`"][..],
+      ),
+      (
+        "calcit/type-fail/js-nullish-dereference-strict.cirru",
+        &["E_JS_FFI_CONTRACT", ".-length", "js-present?"][..],
+      ),
+      (
+        "calcit/type-fail/js-nullish-predicate-strict.cirru",
+        &["E_JS_FFI_CONTRACT", "`nil?`", "js-nullish?"][..],
+      ),
+      (
+        "calcit/type-fail/erased-generic-relation-strict.cirru",
+        &[
+          "E_ERASED_GENERIC_RELATION",
+          "/compare-open`",
+          "argument 2",
+          "passes `fn(:number) -> :number`",
+          "required by `fn('T) -> 'T`",
+          "generic relation `'T`",
+          "decode or narrow the value",
+        ][..],
+      ),
+    ] {
+      assert_strict_fixture_error(fixture, expected);
+    }
   });
 }
 
@@ -132,104 +121,19 @@ fn strict_type_fail_unsupported_indexed_receiver_reports_stable_error_code() {
       "defn reload! () $ identity &unit",
     ))
     .expect("unsupported indexed receiver snippet should parse");
-    let fn_schema = |args, return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(calcit::calcit::CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: args,
-        return_type,
-        fn_kind: calcit::calcit::SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
     file.defs.get_mut("read-first").expect("read-first entry").schema =
-      fn_schema(vec![Arc::new(CalcitTypeAnnotation::Number)], calcit::calcit::DYNAMIC_TYPE.clone());
-    file.defs.get_mut("main!").expect("main entry").schema = fn_schema(vec![], calcit::calcit::DYNAMIC_TYPE.clone());
-    file.defs.get_mut("reload!").expect("reload entry").schema = fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
+      simple_fn_schema(vec![Arc::new(CalcitTypeAnnotation::Number)], calcit::calcit::DYNAMIC_TYPE.clone());
+    file.defs.get_mut("main!").expect("main entry").schema = simple_fn_schema(vec![], calcit::calcit::DYNAMIC_TYPE.clone());
+    file.defs.get_mut("reload!").expect("reload entry").schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
     snapshot.files.insert("app.main".to_owned(), file);
 
     let entries = prepare_snapshot_entries(snapshot);
     let _strict = StrictTypesReset::enabled();
-    let err = run_check_only(&entries).expect_err("Number receiver must fail strict indexed access during full preprocessing");
-
-    assert!(
-      err.contains("E_FN_ARG_TYPE_MISMATCH"),
-      "unexpected strict indexed receiver error: {err}"
+    assert_check_err_contains(
+      &entries,
+      "Number receiver must fail strict indexed access during full preprocessing",
+      &["E_FN_ARG_TYPE_MISMATCH", "`first`", "`:number`", "List<T>, String, or Enum"],
     );
-    assert!(err.contains("`first`"), "operation should be explicit: {err}");
-    assert!(err.contains("`:number`"), "resolved receiver type should be explicit: {err}");
-    assert!(
-      err.contains("List<T>, String, or Enum"),
-      "supported receivers should be named: {err}"
-    );
-  });
-}
-
-#[test]
-fn strict_type_fail_untyped_js_object_access_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/untyped-js-object-access-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("literal access on a bare JsObject must fail strict check-only");
-
-    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected strict JS object access error: {err}");
-    assert!(err.contains(".-length"), "operation should be explicit: {err}");
-    assert!(err.contains("inferred `JsObject`"), "receiver evidence should be explicit: {err}");
-    assert!(err.contains("external-object trait"), "migration should be actionable: {err}");
-  });
-}
-
-#[test]
-fn strict_type_fail_unbound_trait_field_tag_key_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/unbound-trait-field-tag-key-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("a Tag key on a type-variable receiver must fail strict check-only");
-
-    assert!(
-      err.contains("E_JS_FFI_CONTRACT"),
-      "unexpected strict type-variable host key error: {err}"
-    );
-    assert!(err.contains("`js-set`"), "operation should be explicit: {err}");
-    assert!(
-      err.contains("type variable `MissingStyle`"),
-      "receiver evidence should be explicit: {err}"
-    );
-  });
-}
-
-#[test]
-fn strict_type_fail_js_nullish_dereference_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/js-nullish-dereference-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("direct dereference of a JsNullish host value must fail strict check-only");
-
-    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected nullable dereference error: {err}");
-    assert!(err.contains(".-length"), "operation should be explicit: {err}");
-    assert!(err.contains("js-present?"), "narrowing migration should be actionable: {err}");
-  });
-}
-
-#[test]
-fn strict_type_fail_js_nullish_predicate_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/js-nullish-predicate-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries(fixture);
-    let err = run_check_only(&entries).expect_err("legacy nil? on a JsNullish host value must fail strict check-only");
-
-    assert!(err.contains("E_JS_FFI_CONTRACT"), "unexpected nullable predicate error: {err}");
-    assert!(err.contains("`nil?`"), "legacy predicate should be explicit: {err}");
-    assert!(err.contains("js-nullish?"), "predicate migration should be actionable: {err}");
   });
 }
 
@@ -406,21 +310,6 @@ fn strict_type_fail_pass_callback_cannot_escape_non_pass_slot() {
         "forward-bad",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
-    ] {
-      let entries = load_snippet_entries(snippet);
-      let warnings = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, target_def, &warnings, &CallStackList::default())
-        .unwrap_or_else(|err| panic!("{name} should report warning during preprocess: {err}"));
-      assert!(
-        warnings.borrow().iter().any(|warning| warning.code() == Some(expected_code)),
-        "{name} should report {expected_code}: {:?}",
-        warnings.borrow()
-      );
-      let entries = load_snippet_entries(snippet);
-      run_check_only(&entries).expect_err(&format!("{name} must fail strict check-only"));
-    }
-
-    for (name, snippet, target_def, expected_code) in [
       (
         "escape-pass-via-captured-closure-fn",
         "defn retain (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  fn (x) (cb x)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
@@ -465,14 +354,9 @@ fn strict_type_fail_pass_callback_cannot_escape_non_pass_slot() {
       ),
     ] {
       let entries = load_snippet_entries(snippet);
-      let warnings = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, target_def, &warnings, &CallStackList::default())
-        .unwrap_or_else(|err| panic!("{name} should preprocess with warning/error: {err}"));
-      assert!(
-        warnings.borrow().iter().any(|warning| warning.code() == Some(expected_code)),
-        "{name} should report {expected_code}: {:?}",
-        warnings.borrow()
-      );
+      let (res, warnings) = preprocess_def(&entries.init_ns, target_def);
+      res.unwrap_or_else(|err| panic!("{name} should report warning during preprocess: {err}"));
+      assert_has_warning(&warnings, expected_code, &[], name);
       let entries = load_snippet_entries(snippet);
       run_check_only(&entries).expect_err(&format!("{name} must fail strict check-only"));
     }
@@ -672,19 +556,8 @@ fn assert_type_resolves_struct_through_as_alias() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let build = |target: &str| {
-      let mut snapshot = snapshot::Snapshot::default();
-      snapshot.files.insert(
-        "app.main".to_owned(),
-        snapshot::create_file_from_snippet(&format!(
-          "ns app.main\n  :require\n    app.lib :as lib\n\nlet ((t (lib/Task :n 1))) (assert-type t {target}) t"
-        ))
-        .expect("alias fixture should parse"),
-      );
-      snapshot.files.insert(
-        "app.lib".to_owned(),
-        snapshot::create_file_from_snippet("defstruct Task (:n Number)").expect("struct fixture should parse"),
-      );
-      prepare_snapshot_entries(snapshot)
+      let main_code = format!("ns app.main\n  :require\n    app.lib :as lib\n\nlet ((t (lib/Task :n 1))) (assert-type t {target}) t");
+      load_multi_file_entries(&[("app.main", &main_code), ("app.lib", "defstruct Task (:n Number)")])
     };
 
     let entries = build("lib/Task");
@@ -767,19 +640,13 @@ fn assert_type_resolves_short_names_in_type_forms() {
       ("([] |a)", "$ List lib/U"),
       ("(lib/Task :n 1)", "Task"),
     ] {
-      let mut snapshot = snapshot::Snapshot::default();
-      snapshot.files.insert(
-        "app.main".to_owned(),
-        snapshot::create_file_from_snippet(&format!(
-          "ns app.main\n  :require\n    app.lib :as lib\n    app.lib :refer $ Task U\n\nlet ((t {value})) (assert-type t {target}) t"
-        ))
-        .expect("parse"),
+      let main_code = format!(
+        "ns app.main\n  :require\n    app.lib :as lib\n    app.lib :refer $ Task U\n\nlet ((t {value})) (assert-type t {target}) t"
       );
-      snapshot.files.insert(
-        "app.lib".to_owned(),
-        snapshot::create_file_from_snippet("defstruct Task (:n Number)\n\ndef U $ defunion U String Number").expect("parse"),
-      );
-      let entries = prepare_snapshot_entries(snapshot);
+      let entries = load_multi_file_entries(&[
+        ("app.main", &main_code),
+        ("app.lib", "defstruct Task (:n Number)\n\ndef U $ defunion U String Number"),
+      ]);
       let warnings = RefCell::new(vec![]);
       let r = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
       let w: Vec<_> = warnings
@@ -1045,46 +912,17 @@ fn strict_family_bounds_admit_named_members_only() {
 }
 
 #[test]
-fn strict_type_fail_erased_generic_relation_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let fixture = "calcit/type-fail/erased-generic-relation-strict.cirru";
-    let _strict = StrictTypesReset::enabled();
-    let strict_entries = load_fixture_entries(fixture);
-    let err = run_check_only(&strict_entries).expect_err("an open generic binding must not be narrowed by a concrete callback");
-
-    assert!(
-      err.contains("E_ERASED_GENERIC_RELATION"),
-      "unexpected strict generic-relation error: {err}"
-    );
-    assert!(err.contains("/compare-open`"), "callee should be explicit: {err}");
-    assert!(err.contains("argument 2"), "narrowing argument should be identified: {err}");
-    assert!(
-      err.contains("passes `fn(:number) -> :number`"),
-      "actual type should be rendered: {err}"
-    );
-    assert!(
-      err.contains("required by `fn('T) -> 'T`"),
-      "expected type should be rendered: {err}"
-    );
-    assert!(err.contains("generic relation `'T`"), "generic relation should be named: {err}");
-    assert!(err.contains("decode or narrow the value"), "migration should be actionable: {err}");
-  });
-}
-
-#[test]
 fn strict_type_fail_generic_callback_output_keeps_map_value_type() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let entries = load_fixture_entries("calcit/type-fail/generic-callback-map-output-strict.cirru");
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("invalid map update should preprocess with a warning");
-    let warnings = warnings.borrow();
-    assert!(
-      warnings
-        .iter()
-        .any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("&map:assoc")),
-      "generic callback output must retain its value type: {warnings:?}"
+    let (res, warnings) = preprocess_entries(&entries);
+    res.expect("invalid map update should preprocess with a warning");
+    assert_has_warning(
+      &warnings,
+      "E_FN_ARG_TYPE_MISMATCH",
+      &["&map:assoc"],
+      "generic callback output must retain its value type",
     );
   });
 }
@@ -1236,52 +1074,33 @@ defn main! ()
 #[test]
 fn strict_specialized_map_contracts_reject_concrete_callbacks_for_open_payload() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Dynamic),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Dynamic));
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries_with_main_schema(
       "let\n    consume $ fn (xs)\n      hint-fn $ Fn (List Dynamic) (-> Dynamic)\n      map xs $ fn (value)\n        hint-fn $ Fn Number (-> Number)\n        + value 1\n  consume $ [] 1",
       Some(main_schema.clone()),
     );
-    let error = run_check_only(&entries).expect_err("a Number-only callback must not narrow List<Dynamic> through core map");
-
-    assert!(error.contains("E_ERASED_GENERIC_RELATION"), "unexpected strict map error: {error}");
-    assert!(error.contains("calcit.core/map"), "callee should be explicit: {error}");
-    assert!(error.contains("argument 2"), "callback position should be explicit: {error}");
-    assert!(
-      error.contains("fn(:number) -> :number"),
-      "actual callback type should be explicit: {error}"
+    assert_check_err_contains(
+      &entries,
+      "a Number-only callback must not narrow List<Dynamic> through core map",
+      &[
+        "E_ERASED_GENERIC_RELATION",
+        "calcit.core/map",
+        "argument 2",
+        "fn(:number) -> :number",
+        "fn(dynamic)",
+        "decode or narrow",
+      ],
     );
-    assert!(
-      error.contains("fn(dynamic)"),
-      "specialized callback contract should expose the open payload: {error}"
-    );
-    assert!(error.contains("decode or narrow"), "migration should be actionable: {error}");
 
     let option_entries = load_snippet_entries_with_main_schema(
       "let\n    consume $ fn (value)\n      hint-fn $ Fn (Option Dynamic) (-> Dynamic)\n      value .map $ fn (item)\n        hint-fn $ Fn Number (-> Number)\n        + item 1\n  consume $ Option :some 1",
       Some(main_schema),
     );
-    let option_error = run_check_only(&option_entries).expect_err("Option<Dynamic>.map must reject a Number-only callback");
-    assert!(
-      option_error.contains("E_ERASED_GENERIC_RELATION"),
-      "unexpected strict Option.map error: {option_error}"
-    );
-    assert!(option_error.contains("`.map"), "method should be explicit: {option_error}");
-    assert!(
-      option_error.contains("argument 2"),
-      "method callback position should include the receiver: {option_error}"
+    assert_check_err_contains(
+      &option_entries,
+      "Option<Dynamic>.map must reject a Number-only callback",
+      &["E_ERASED_GENERIC_RELATION", "`.map", "argument 2"],
     );
   });
 }
@@ -1375,21 +1194,8 @@ fn type_fail_call_arg_fixture_reports_warning_code() {
 #[test]
 fn named_callback_schema_rejects_wrong_arguments_and_non_callable_aliases() {
   run_with_large_stack(|| {
-    let fn_schema = |args: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: args,
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let fn_schema =
+      |args: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| simple_fn_schema(args, Arc::new(return_type));
 
     for (alias_def, applied_args, expected_message) in [
       (
@@ -1463,21 +1269,8 @@ fn named_callback_schema_rejects_wrong_arguments_and_non_callable_aliases() {
 #[test]
 fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
   run_with_large_stack(|| {
-    let fn_schema = |args: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: args,
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let fn_schema =
+      |args: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| simple_fn_schema(args, Arc::new(return_type));
     let alias_ref = |name: &str| {
       Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from(format!("app.main/{name}")),

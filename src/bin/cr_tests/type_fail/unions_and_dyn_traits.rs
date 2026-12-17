@@ -18,10 +18,8 @@ fn union_slot_enum_literal_requires_a_unique_variant() {
         "def slot $ deftype-slot :op\n\ndefenum Local $ :states (List String) Bool\n\ndefenum Remote {remote}\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndef Handler $ fn (d!) &unit\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ {constructor} :states ([] |a) {payload}\n    , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
-      let schema = cirru_parser::parse("Fn\n  Fn *op $ -> Unit\n  -> Unit").unwrap().remove(0);
-      file.defs.get_mut("Handler").unwrap().schema = snapshot::parse_schema_annotation_for_write(&schema).unwrap();
-      let open_schema = cirru_parser::parse("Fn (-> Dynamic) (:open :decode)").unwrap().remove(0);
-      file.defs.get_mut("source").unwrap().schema = snapshot::parse_schema_annotation_for_write(&open_schema).unwrap();
+      file.defs.get_mut("Handler").unwrap().schema = parse_schema_str("Fn\n  Fn *op $ -> Unit\n  -> Unit");
+      file.defs.get_mut("source").unwrap().schema = parse_schema_str("Fn (-> Dynamic) (:open :decode)");
       let mut snapshot = snapshot::Snapshot::default();
       snapshot.files.insert("app.main".to_owned(), file);
       snapshot
@@ -55,10 +53,8 @@ fn union_argument_literal_checks_payload_for_named_functions() {
         "defenum Local (:states Bool)\n\ndefenum Remote (:other String)\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndefn accept (value) &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  accept $ {constructor} :states {payload}\n  , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
-      let schema = cirru_parser::parse("Fn Ui (-> Unit)").unwrap().remove(0);
-      file.defs.get_mut("accept").unwrap().schema = snapshot::parse_schema_annotation_for_write(&schema).unwrap();
-      let open_schema = cirru_parser::parse("Fn (-> Dynamic) (:open :decode)").unwrap().remove(0);
-      file.defs.get_mut("source").unwrap().schema = snapshot::parse_schema_annotation_for_write(&open_schema).unwrap();
+      file.defs.get_mut("accept").unwrap().schema = parse_schema_str("Fn Ui (-> Unit)");
+      file.defs.get_mut("source").unwrap().schema = parse_schema_str("Fn (-> Dynamic) (:open :decode)");
       let mut snapshot = snapshot::Snapshot::default();
       snapshot.files.insert("app.main".to_owned(), file);
       let entries = prepare_snapshot_entries(snapshot);

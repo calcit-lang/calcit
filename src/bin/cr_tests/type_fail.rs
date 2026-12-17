@@ -210,6 +210,89 @@ fn assert_strict_snippet(snippet: &str, passes: bool, label: &str) {
   assert_eq!(result.is_ok(), passes, "{label}: {result:?}");
 }
 
+fn simple_fn_schema(arg_types: Vec<Arc<CalcitTypeAnnotation>>, return_type: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types,
+    return_type,
+    fn_kind: SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::new()),
+  })))
+}
+
+fn parse_schema_str(schema: &str) -> Arc<CalcitTypeAnnotation> {
+  let node = cirru_parser::parse(schema)
+    .unwrap_or_else(|e| panic!("failed to parse schema `{schema}`: {e}"))
+    .remove(0);
+  snapshot::parse_schema_annotation_for_write(&node).unwrap_or_else(|e| panic!("failed to parse schema annotation `{schema}`: {e}"))
+}
+
+fn load_multi_file_entries(files: &[(&str, &str)]) -> ProgramEntries {
+  builtins::effects::init_effects_states();
+  let mut snapshot = snapshot::Snapshot::default();
+  for (ns, snippet) in files {
+    let mut file = snapshot::create_file_from_snippet(snippet).unwrap_or_else(|e| panic!("failed to parse snippet for {ns}: {e}"));
+    annotate_snippet_macros(&mut file);
+    snapshot.files.insert((*ns).to_owned(), file);
+  }
+  prepare_snapshot_entries(snapshot)
+}
+
+fn preprocess_def(ns: &str, def: &str) -> (Result<(), calcit::calcit::CalcitErr>, Vec<LocatedWarning>) {
+  let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+  let result = runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default());
+  (result, warnings.into_inner())
+}
+
+fn preprocess_entries(entries: &ProgramEntries) -> (Result<(), calcit::calcit::CalcitErr>, Vec<LocatedWarning>) {
+  preprocess_def(&entries.init_ns, &entries.init_def)
+}
+
+fn preprocess_snippet(snippet: &str) -> (Result<(), calcit::calcit::CalcitErr>, Vec<LocatedWarning>) {
+  let entries = load_snippet_entries(snippet);
+  preprocess_entries(&entries)
+}
+
+fn assert_strict_fixture_error(fixture: &str, expected: &[&str]) {
+  let _strict = StrictTypesReset::enabled();
+  let entries = load_fixture_entries(fixture);
+  assert_check_err_contains(&entries, fixture, expected);
+}
+
+fn assert_check_err_contains(entries: &ProgramEntries, label: &str, expected: &[&str]) -> String {
+  let err = run_check_only(entries).expect_err(label);
+  for needle in expected {
+    assert!(err.contains(needle), "{label}: expected `{needle}` in: {err}");
+  }
+  err
+}
+
+fn assert_warning_count(warnings: &[LocatedWarning], code: &str, needles: &[&str], expected_count: usize, label: &str) {
+  let count = warnings
+    .iter()
+    .filter(|w| w.code() == Some(code) && needles.iter().all(|needle| w.message().contains(needle)))
+    .count();
+  assert_eq!(
+    count, expected_count,
+    "{label}: expected {expected_count} warning(s) matching ({code}, {needles:?}), got: {warnings:?}"
+  );
+}
+
+fn assert_has_warning(warnings: &[LocatedWarning], code: &str, needles: &[&str], label: &str) {
+  assert!(
+    warnings
+      .iter()
+      .any(|w| w.code() == Some(code) && needles.iter().all(|needle| w.message().contains(needle))),
+    "{label}: expected warning matching ({code}, {needles:?}), got: {warnings:?}"
+  );
+}
+
 struct ProofAuditReset {
   previous: bool,
 }
