@@ -86,16 +86,15 @@ impl CoreStdlibIndex {
       }
     }
 
-    let t = Arc::new(Ty::TypeVar(Arc::from("T")));
-    let mk = |g, args, rest, ret, feats| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, rest, ret, feats))));
-    let io = HashSet::from([EdnTag::new("io")]);
-    let print_s = mk(vec![Arc::from("T")], vec![], Some(t.clone()), Arc::new(Ty::Unit), io);
+    let print_s = Ty::core_io_print_schema();
     for name in ["println", "eprintln", "echo"] {
       idx.schemas.insert((Arc::from(CORE_NS), Arc::from(name)), print_s.clone());
     }
-    let thunk = mk(vec![], vec![], None, t.clone(), HashSet::new());
-    let handler = mk(vec![], vec![Arc::new(Ty::String)], None, t.clone(), HashSet::new());
-    let tc = mk(vec![Arc::from("T")], vec![thunk, handler], None, t, HashSet::new());
+    let t = Arc::new(Ty::TypeVar(Arc::from("T")));
+    let mk = |g, args, rest, ret| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, rest, ret, HashSet::new()))));
+    let thunk = mk(vec![], vec![], None, t.clone());
+    let handler = mk(vec![], vec![Arc::new(Ty::String)], None, t.clone());
+    let tc = mk(vec![Arc::from("T")], vec![thunk, handler], None, t);
     idx.schemas.insert((Arc::from(CORE_NS), Arc::from("&try-catch")), tc);
     idx
   }

@@ -8,8 +8,7 @@ use crate::calcit::{CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, Calc
 
 use super::env::CoreLintEnv;
 use super::generics::{
-  bind_generic_vars, build_type_var_subst, freshen_fn_generics, insert_type_var_binding, lookup_binding, lookup_tv_bounds, subst_opt,
-  where_bounds_satisfied,
+  bind_generic_vars, build_type_var_subst, insert_type_var_binding, lookup_binding, lookup_tv_bounds, subst_opt, where_bounds_satisfied,
 };
 
 impl<'a> CoreLintEnv<'a> {
@@ -187,7 +186,7 @@ impl<'a> CoreLintEnv<'a> {
       let mut skolem_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
       let f2_mono = (!f2.generics.is_empty()).then(|| {
         let id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (mut fresh, _) = freshen_fn_generics(f2, &format!("#skolem_{id}_"), true, false);
+        let (mut fresh, _) = f2.freshen_generics(&format!("#skolem_{id}_"), true, false);
         for wb in fresh.where_bounds.iter() {
           skolem_bounds.entry(wb.name.clone()).or_default().extend(wb.traits.iter().cloned());
         }
@@ -474,10 +473,7 @@ impl<'a> CoreLintEnv<'a> {
     if let Some((ed, _)) = self.resolve_enum(ty, ns) {
       return has_attached(ed.impls())
         || self.program_has_impl_for_nominal(expected_trait, None, Some(&ed))
-        || (matches!(
-          ed.definition_ref().map(AsRef::as_ref),
-          Some("calcit.core/Option" | "calcit.core/Result")
-        ) && has_core(&["Mappable"]))
+        || (ed.core_helper_prefix().is_some() && has_core(&["Mappable"]))
         || has_core(Ty::BUILTIN_ENUM_TRAIT_NAMES);
     }
     has_core(ty.builtin_primitive_traits())

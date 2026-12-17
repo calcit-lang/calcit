@@ -125,6 +125,39 @@ pub(crate) struct CallTypeProof {
   pub(super) renamed_where_bounds: Vec<CalcitGenericBound>,
 }
 
+pub(crate) fn lookup_type_var_binding<'a>(map: &'a TypeBindings, name: &str) -> Option<&'a Arc<CalcitTypeAnnotation>> {
+  let bare = CalcitTypeAnnotation::canonical_type_var_name(name);
+  map
+    .get(bare)
+    .or_else(|| map.get(name))
+    .or_else(|| map.get(format!("'{bare}").as_str()))
+}
+
+pub(crate) fn insert_type_var_binding(map: &mut TypeBindings, raw_name: &Arc<str>, ty: Arc<CalcitTypeAnnotation>) {
+  let bare = CalcitTypeAnnotation::canonical_type_var_name(raw_name);
+  map.insert(raw_name.clone(), ty.clone());
+  map.insert(Arc::from(bare), ty.clone());
+  map.insert(Arc::from(format!("'{bare}")), ty);
+}
+
+pub(crate) fn build_type_var_subst(generics: &[Arc<str>], type_args: &[Arc<CalcitTypeAnnotation>]) -> TypeBindings {
+  let mut subst = TypeBindings::new();
+  for (g, a) in generics.iter().zip(type_args) {
+    insert_type_var_binding(&mut subst, g, a.clone());
+  }
+  subst
+}
+
+pub(crate) fn mentions_any_type_var(ty: &CalcitTypeAnnotation, targets: &HashSet<String>) -> bool {
+  !targets.is_empty()
+    && ty.any_component(|node| {
+      matches!(
+        node,
+        CalcitTypeAnnotation::TypeVar(v) if targets.contains(CalcitTypeAnnotation::canonical_type_var_name(v))
+      )
+    })
+}
+
 pub(super) fn type_variable_names(types: &[Arc<CalcitTypeAnnotation>]) -> HashSet<Arc<str>> {
   collect_type_variable_names(types, false)
 }

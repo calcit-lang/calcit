@@ -678,10 +678,7 @@ pub(super) fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
 }
 
 pub(super) fn core_result_type(ok_ty: Arc<CalcitTypeAnnotation>, err_ty: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::TypeRef(
-    Arc::from("calcit.core/Result"),
-    Arc::new(vec![ok_ty, err_ty]),
-  ))
+  CalcitTypeAnnotation::core_result_type(ok_ty, err_ty)
 }
 
 fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
@@ -1600,20 +1597,11 @@ pub(super) fn collect_type_var_bindings(
       if matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic) {
         return;
       }
-      let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
-      let bare_key: Arc<str> = Arc::from(bare);
-      let ticked_key: Arc<str> = Arc::from(format!("'{bare}"));
-      for key in [name.clone(), bare_key, ticked_key] {
-        match bindings.get(&key) {
-          None => {
-            bindings.insert(key, actual.clone());
-          }
-          Some(existing) => {
-            let merged = merge_branch_never_type_args(existing, actual);
-            bindings.insert(key, merged);
-          }
-        }
-      }
+      let merged = match crate::calcit::type_annotation::lookup_type_var_binding(bindings, name) {
+        None => actual.clone(),
+        Some(existing) => merge_branch_never_type_args(existing, actual),
+      };
+      crate::calcit::type_annotation::insert_type_var_binding(bindings, name, merged);
     }
     CalcitTypeAnnotation::List(inner_t) => match expanded_actual.as_ref() {
       CalcitTypeAnnotation::List(inner_a) => {
@@ -1696,18 +1684,14 @@ pub(super) fn extract_enum_generic_bindings(
   scrutinee_ty: &CalcitTypeAnnotation,
   enum_def: Option<&CalcitEnumDef>,
 ) -> HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> {
-  let mut bindings = HashMap::new();
   let Some(def) = enum_def else {
-    return bindings;
+    return HashMap::new();
   };
   let applied_args = match scrutinee_ty {
     CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
-    _ => return bindings,
+    _ => return HashMap::new(),
   };
-  for (name, arg) in def.generics().iter().zip(applied_args.iter()) {
-    bindings.insert(name.clone(), arg.clone());
-  }
-  bindings
+  crate::calcit::type_annotation::build_type_var_subst(def.generics(), applied_args)
 }
 
 pub(super) fn resolve_struct_field_by_name(

@@ -151,15 +151,9 @@ impl CalcitTypeAnnotation {
   }
 
   pub(super) fn impl_matches_trait(imp: &CalcitImpl, expected_trait: &CalcitTrait) -> bool {
-    let Some(origin) = imp.origin() else {
-      return false;
-    };
-    if expected_trait.validate_reachable_method_schemas().is_err() || origin.validate_reachable_method_schemas().is_err() {
-      return false;
-    }
-    origin
-      .normalized_reachable_traits()
-      .is_ok_and(|traits| traits.iter().any(|actual| Self::trait_references_match(actual, expected_trait)))
+    imp
+      .origin()
+      .is_some_and(|origin| Self::trait_annotation_proves(origin, expected_trait))
   }
 
   pub(super) fn trait_annotation_proves(actual: &CalcitTrait, expected: &CalcitTrait) -> bool {
@@ -230,6 +224,59 @@ impl CalcitTypeAnnotation {
     match trait_def.definition_ref.as_deref() {
       Some(def_ref) => def_ref == format!("{CORE_NS}/{}", trait_def.name.ref_str()),
       None => true,
+    }
+  }
+
+  /// Map a built-in runtime type predicate name (`list?`, `string?`, etc.) to
+  /// its canonical runtime type-kind tag (`"list"`, `"string"`, etc.).
+  pub(crate) fn predicate_target_kind(pred_name: &str) -> Option<&'static str> {
+    match pred_name {
+      "list?" => Some("list"),
+      "map?" => Some("map"),
+      "set?" => Some("set"),
+      "string?" => Some("string"),
+      "number?" => Some("number"),
+      "bool?" => Some("bool"),
+      "nil?" => Some("nil"),
+      "tag?" => Some("tag"),
+      "symbol?" => Some("symbol"),
+      "fn?" => Some("fn"),
+      "struct?" => Some("struct"),
+      "enum?" => Some("enum"),
+      "struct-def?" => Some("struct-def"),
+      "enum-def?" => Some("enum-def"),
+      "ref?" => Some("ref"),
+      "cirru-quote?" => Some("cirru-quote"),
+      "buffer?" => Some("buffer"),
+      "macro?" => Some("macro"),
+      _ => None,
+    }
+  }
+
+  /// Canonical runtime type-kind tag for a concrete (already unfolded) type annotation.
+  pub(crate) fn runtime_type_kind(&self) -> Option<&'static str> {
+    match self {
+      Self::Bool => Some("bool"),
+      Self::Number | Self::Numeric(_) => Some("number"),
+      Self::String => Some("string"),
+      Self::Symbol => Some("symbol"),
+      Self::Tag => Some("tag"),
+      Self::List(_) | Self::Tuple(_) => Some("list"),
+      Self::Map(_, _) => Some("map"),
+      Self::Set(_) => Some("set"),
+      Self::Fn(_) | Self::DynFn => Some("fn"),
+      Self::Macro(_) => Some("macro"),
+      Self::Nil => Some("nil"),
+      Self::Unit => Some("unit"),
+      Self::Ref(_, _) => Some("ref"),
+      Self::Buffer => Some("buffer"),
+      Self::BufList => Some("buf-list"),
+      Self::CirruQuote => Some("cirru-quote"),
+      Self::Struct(_, _) => Some("struct"),
+      Self::StructDef(_) => Some("struct-def"),
+      Self::Enum(_, _) => Some("enum"),
+      Self::EnumDef(_) => Some("enum-def"),
+      _ => None,
     }
   }
 
@@ -605,6 +652,14 @@ impl CalcitTypeAnnotation {
       .iter()
       .all(|item| super::type_refs::without_open_reasons(item.clone()) == first_type)
       .then_some(first)
+  }
+
+  /// The length of a homogeneous `Tuple`, or `None` if this type is not a homogeneous tuple.
+  pub(crate) fn homogeneous_tuple_len(&self) -> Option<usize> {
+    match self {
+      Self::Tuple(slots) if Self::homogeneous_tuple_item(slots).is_some() => Some(slots.len()),
+      _ => None,
+    }
   }
 
   pub fn is_compatible_with(&self, expected: &CalcitTypeAnnotation) -> bool {

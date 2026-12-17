@@ -216,53 +216,15 @@ impl Drop for CaseBodyVerificationScope {
 }
 
 pub(super) fn predicate_target_kind(pred_name: &str) -> Option<&'static str> {
-  match pred_name {
-    "list?" => Some("list"),
-    "map?" => Some("map"),
-    "set?" => Some("set"),
-    "string?" => Some("string"),
-    "number?" => Some("number"),
-    "bool?" => Some("bool"),
-    "nil?" => Some("nil"),
-    "tag?" => Some("tag"),
-    "symbol?" => Some("symbol"),
-    "fn?" => Some("fn"),
-    "struct?" => Some("struct"),
-    "enum?" => Some("enum"),
-    "struct-def?" => Some("struct-def"),
-    "enum-def?" => Some("enum-def"),
-    "ref?" => Some("ref"),
-    "cirru-quote?" => Some("cirru-quote"),
-    "buffer?" => Some("buffer"),
-    "macro?" => Some("macro"),
-    _ => None,
-  }
+  CalcitTypeAnnotation::predicate_target_kind(pred_name)
 }
 
 pub(super) fn static_runtime_type_kind(ty: &CalcitTypeAnnotation) -> Option<&'static str> {
-  use CalcitTypeAnnotation as T;
+  if let Some(kind) = ty.runtime_type_kind() {
+    return Some(kind);
+  }
   match ty {
-    T::Bool => Some("bool"),
-    T::Number | T::Numeric(_) => Some("number"),
-    T::String => Some("string"),
-    T::Symbol => Some("symbol"),
-    T::Tag => Some("tag"),
-    T::List(_) | T::Tuple(_) => Some("list"),
-    T::Map(_, _) => Some("map"),
-    T::Set(_) => Some("set"),
-    T::Fn(_) | T::DynFn => Some("fn"),
-    T::Macro(_) => Some("macro"),
-    T::Nil => Some("nil"),
-    T::Unit => Some("unit"),
-    T::Ref(_, _) => Some("ref"),
-    T::Buffer => Some("buffer"),
-    T::BufList => Some("buf-list"),
-    T::CirruQuote => Some("cirru-quote"),
-    T::Struct(_, _) => Some("struct"),
-    T::StructDef(_) => Some("struct-def"),
-    T::Enum(_, _) => Some("enum"),
-    T::EnumDef(_) => Some("enum-def"),
-    T::TypeRef(_, _) => {
+    CalcitTypeAnnotation::TypeRef(_, _) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
       if expanded.as_ref() != ty {
         static_runtime_type_kind(expanded.as_ref())

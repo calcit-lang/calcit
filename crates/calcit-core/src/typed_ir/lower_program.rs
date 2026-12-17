@@ -61,22 +61,7 @@ fn is_compile_time_only_def(ns: &str, def_name: &str, entry: &program::CompiledD
 }
 
 pub(super) fn core_io_print_schema() -> Arc<CalcitTypeAnnotation> {
-  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let mut features = HashSet::new();
-  features.insert(EdnTag::new("io"));
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason: Default::default(),
-    cases: Default::default(),
-    guard: None,
-    runtime_arity: None,
-    generics: Arc::new(vec![Arc::from("T")]),
-    where_bounds: Arc::new(vec![]),
-    arg_types: vec![],
-    return_type: Arc::new(CalcitTypeAnnotation::Unit),
-    fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: Some(t_var),
-    features: Arc::new(features),
-  })))
+  CalcitTypeAnnotation::core_io_print_schema()
 }
 
 fn encode_type_alias_for_external_schemas(
@@ -93,21 +78,15 @@ fn encode_type_alias_for_external_schemas(
   let normalized_generics: Vec<Arc<str>> = alias
     .generics
     .iter()
-    .map(|g| Arc::from(crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'')))
+    .map(|g| Arc::from(CalcitTypeAnnotation::canonical_type_var_name(g)))
     .collect();
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason: Default::default(),
-    cases: Default::default(),
-    guard: None,
-    runtime_arity: None,
-    generics: Arc::new(normalized_generics),
-    where_bounds: Arc::new(vec![]),
-    arg_types: vec![],
-    return_type: qualified_body,
-    fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: None,
-    features: Arc::new(HashSet::new()),
-  })))
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+    normalized_generics,
+    vec![],
+    None,
+    qualified_body,
+    HashSet::new(),
+  ))))
 }
 
 pub(super) fn qualify_struct_def_in_ns(raw: &CalcitStructDef, ns: &str, def_name: &str) -> Arc<CalcitStructDef> {

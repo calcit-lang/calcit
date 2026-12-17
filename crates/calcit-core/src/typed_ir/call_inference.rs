@@ -33,27 +33,24 @@ pub(super) fn infer_import_call_return_type(
   if import.ns.as_ref() == CORE_NS {
     match (import.def.as_ref(), args) {
       ("map" | "&list:map" | "map-indexed", [xs, cb]) => {
-        if let CalcitTypeAnnotation::Tuple(slots) = CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref()
-          && CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some()
+        if let Some(len) = CalcitTypeAnnotation::expand_schema_alias(&xs.ty).homogeneous_tuple_len()
           && let Some(sig) = cb.ty.resolve_to_fn()
           && !is_dynamic_expr_type(&sig.return_type)
           && !sig.return_type.contains_type_var()
         {
-          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); slots.len()])));
+          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); len])));
         }
       }
       ("zip-with", [xs, ys, cb]) => {
-        if let (CalcitTypeAnnotation::Tuple(s1), CalcitTypeAnnotation::Tuple(s2)) = (
-          CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref(),
-          CalcitTypeAnnotation::expand_schema_alias(&ys.ty).as_ref(),
-        ) && s1.len() == s2.len()
-          && CalcitTypeAnnotation::homogeneous_tuple_item(s1).is_some()
-          && CalcitTypeAnnotation::homogeneous_tuple_item(s2).is_some()
+        if let (Some(l1), Some(l2)) = (
+          CalcitTypeAnnotation::expand_schema_alias(&xs.ty).homogeneous_tuple_len(),
+          CalcitTypeAnnotation::expand_schema_alias(&ys.ty).homogeneous_tuple_len(),
+        ) && l1 == l2
           && let Some(sig) = cb.ty.resolve_to_fn()
           && !is_dynamic_expr_type(&sig.return_type)
           && !sig.return_type.contains_type_var()
         {
-          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); s1.len()])));
+          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); l1])));
         }
       }
       _ => {}
@@ -145,13 +142,8 @@ pub(super) fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, a
     true
   });
   for generic in fn_sig.generics.iter() {
-    let bare = crate::calcit::type_annotation::source_type_variable(generic).trim_start_matches('\'');
-    let bare_key: Arc<str> = Arc::from(bare);
-    let ticked_key: Arc<str> = Arc::from(format!("'{bare}"));
-    let bound = bindings
-      .get(generic)
-      .or_else(|| bindings.get(&bare_key))
-      .or_else(|| bindings.get(&ticked_key))
+    let bare = CalcitTypeAnnotation::canonical_type_var_name(generic);
+    let bound = crate::calcit::type_annotation::lookup_type_var_binding(&bindings, generic)
       .cloned()
       .unwrap_or_else(|| {
         if dynamic_in_args.contains(bare) {
@@ -160,11 +152,9 @@ pub(super) fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, a
           Arc::new(CalcitTypeAnnotation::Never)
         }
       });
-    bindings.entry(generic.clone()).or_insert_with(|| bound.clone());
-    bindings.entry(bare_key).or_insert_with(|| bound.clone());
-    bindings.entry(ticked_key).or_insert_with(|| bound.clone());
+    crate::calcit::type_annotation::insert_type_var_binding(&mut bindings, generic, bound.clone());
     for raw_v in &ret_vars {
-      if crate::calcit::type_annotation::source_type_variable(raw_v).trim_start_matches('\'') == bare {
+      if CalcitTypeAnnotation::canonical_type_var_name(raw_v) == bare {
         bindings.entry(raw_v.clone()).or_insert_with(|| bound.clone());
       }
     }
@@ -239,9 +229,9 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
       }
     }
     ("nth", [xs, idx]) => match CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref() {
-      CalcitTypeAnnotation::Tuple(slots) => match &idx.kind {
-        TypedExprKind::Literal(TypedLiteral::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => slots.get(*n as usize).cloned(),
-        _ => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned().map(core_option_type),
+      CalcitTypeAnnotation::Tuple(slots) => match idx.as_non_negative_int_literal() {
+        Some(i) => slots.get(i).cloned(),
+        None => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned().map(core_option_type),
       },
       _ => None,
     },
@@ -566,16 +556,12 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
     NativeListNth => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
       Some(ty) => match ty.as_ref() {
         CalcitTypeAnnotation::List(elem) => elem.clone(),
-        CalcitTypeAnnotation::Tuple(slots) => match args.get(1).map(|idx| &idx.kind) {
-          Some(TypedExprKind::Literal(TypedLiteral::Number(n))) if *n >= 0.0 && n.fract() == 0.0 => slots
-            .get(*n as usize)
-            .cloned()
-            .or_else(|| CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned())
-            .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
-          _ => CalcitTypeAnnotation::homogeneous_tuple_item(slots)
-            .cloned()
-            .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
-        },
+        CalcitTypeAnnotation::Tuple(slots) => args
+          .get(1)
+          .and_then(TypedExpr::as_non_negative_int_literal)
+          .and_then(|i| slots.get(i).cloned())
+          .or_else(|| CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned())
+          .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
         _ => DYNAMIC_TYPE.clone(),
       },
       None => DYNAMIC_TYPE.clone(),

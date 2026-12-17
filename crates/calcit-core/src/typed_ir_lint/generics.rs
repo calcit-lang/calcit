@@ -3,38 +3,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub(super) use crate::calcit::type_annotation::{
+  build_type_var_subst, insert_type_var_binding, lookup_type_var_binding as lookup_binding, mentions_any_type_var,
+};
 use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty};
-use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
 
 use super::defs::{LintCtx, Linter};
 use super::env::CoreLintEnv;
 
-pub(super) fn lookup_binding<'a>(map: &'a HashMap<Arc<str>, Arc<Ty>>, name: &str) -> Option<&'a Arc<Ty>> {
-  let bare = Ty::canonical_type_var_name(name);
-  map
-    .get(bare)
-    .or_else(|| map.get(name))
-    .or_else(|| map.get(format!("'{bare}").as_str()))
-}
-
 pub(super) fn lookup_tv_bounds<'a>(map: &'a HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>, name: &str) -> Option<&'a Vec<Arc<CalcitTrait>>> {
   map.get(Ty::canonical_type_var_name(name)).or_else(|| map.get(name))
-}
-
-pub(super) fn insert_type_var_binding(map: &mut HashMap<Arc<str>, Arc<Ty>>, raw_name: &Arc<str>, ty: Arc<Ty>) {
-  let bare = Ty::canonical_type_var_name(raw_name);
-  map.insert(raw_name.clone(), ty.clone());
-  map.insert(Arc::from(bare), ty.clone());
-  map.insert(Arc::from(format!("'{bare}")), ty);
-}
-
-pub(super) fn build_type_var_subst(generics: &[Arc<str>], type_args: &[Arc<Ty>]) -> HashMap<Arc<str>, Arc<Ty>> {
-  let mut subst = HashMap::new();
-  generics
-    .iter()
-    .zip(type_args)
-    .for_each(|(g, a)| insert_type_var_binding(&mut subst, g, a.clone()));
-  subst
 }
 
 pub(super) fn subst_opt(ty: &Arc<Ty>, subst: &HashMap<Arc<str>, Arc<Ty>>) -> Arc<Ty> {
@@ -43,10 +21,6 @@ pub(super) fn subst_opt(ty: &Arc<Ty>, subst: &HashMap<Arc<str>, Arc<Ty>>) -> Arc
   } else {
     ty.substitute_type_vars(subst)
   }
-}
-
-pub(super) fn mentions_any_type_var(ty: &Ty, targets: &HashSet<String>) -> bool {
-  !targets.is_empty() && ty.any_component(|n| matches!(n, Ty::TypeVar(v) if targets.contains(Ty::canonical_type_var_name(v))))
 }
 
 pub(super) fn where_bounds_satisfied(
@@ -62,59 +36,6 @@ pub(super) fn where_bounds_satisfied(
   })
 }
 
-/// Freshen all declared generic parameters on `sig` with `prefix`, updating `generics` and `where_bounds`.
-pub(super) fn freshen_fn_generics(
-  sig: &CalcitFnTypeAnnotation,
-  prefix: &str,
-  indexed: bool,
-  free_only: bool,
-) -> (CalcitFnTypeAnnotation, Vec<Arc<str>>) {
-  let mut raw_vars = Vec::new();
-  for t in sig.arg_types.iter().chain([&sig.return_type]).chain(&sig.rest_type) {
-    t.walk_components(&mut |n| {
-      if let Ty::TypeVar(v) = n {
-        raw_vars.push(v.clone());
-      }
-      true
-    });
-  }
-  let mut ren = HashMap::new();
-  let fresh_names: Vec<Arc<str>> = sig
-    .generics
-    .iter()
-    .enumerate()
-    .map(|(i, g)| {
-      let bare = Ty::canonical_type_var_name(g);
-      let fresh: Arc<str> = Arc::from(if indexed {
-        format!("{prefix}{i}_{bare}")
-      } else {
-        format!("{prefix}{bare}")
-      });
-      let tv = Arc::new(Ty::TypeVar(fresh.clone()));
-      insert_type_var_binding(&mut ren, g, tv.clone());
-      raw_vars.iter().filter(|rv| Ty::canonical_type_var_name(rv) == bare).for_each(|rv| {
-        ren.insert(rv.clone(), tv.clone());
-      });
-      fresh
-    })
-    .collect();
-  let fresh_bounds = sig
-    .where_bounds
-    .iter()
-    .map(|wb| {
-      let mut cloned = wb.clone();
-      if let Some(Ty::TypeVar(fg)) = ren.get(Ty::canonical_type_var_name(&wb.name)).map(Arc::as_ref) {
-        cloned.name = fg.clone();
-      }
-      cloned
-    })
-    .collect();
-  let mut out = sig.substitute_types(&ren, free_only);
-  out.generics = Arc::new(fresh_names.clone());
-  out.where_bounds = Arc::new(fresh_bounds);
-  (out, fresh_names)
-}
-
 /// Instantiate a polymorphic callback `poly` against an expected parameter signature.
 pub(super) fn instantiate_poly_fn_against(
   ctx: LintCtx<'_, '_>,
@@ -125,7 +46,7 @@ pub(super) fn instantiate_poly_fn_against(
   allow_unbound_cb_params: bool,
 ) -> Option<CalcitFnTypeAnnotation> {
   let (env, ns) = (ctx.env, ctx.ns);
-  let (fresh_sig, fresh_names) = freshen_fn_generics(poly, &format!("#cb{arg_slot}_"), false, false);
+  let (fresh_sig, fresh_names) = poly.freshen_generics(&format!("#cb{arg_slot}_"), false, false);
   let can_bind = |t: &Ty| !mentions_any_type_var(t, unsolved) && (ctx.allow_decode_dyn || !t.contains_dynamic());
   let mut bindings = HashMap::new();
   for (idx, exp_p) in expected.arg_types.iter().enumerate() {
@@ -256,12 +177,5 @@ pub(super) fn bind_generic_vars(
           && bind_generic_vars(env, &ts.return_type, &a.return_type, generics, bindings, ns)
       }),
     _ => true,
-  }
-}
-
-pub(super) fn extract_non_negative_int_literal(expr: &TypedExpr) -> Option<usize> {
-  match &expr.kind {
-    TypedExprKind::Literal(TypedLiteral::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
-    _ => None,
   }
 }

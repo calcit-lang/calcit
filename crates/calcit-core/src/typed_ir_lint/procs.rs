@@ -10,10 +10,7 @@ use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::{Linter, LocalScope};
 use super::env::CoreLintEnv;
-use super::generics::{
-  bind_generic_vars, build_type_var_subst, extract_non_negative_int_literal, instantiate_poly_fn_against, mentions_any_type_var,
-  subst_opt,
-};
+use super::generics::{bind_generic_vars, build_type_var_subst, instantiate_poly_fn_against, mentions_any_type_var, subst_opt};
 use super::methods::{prepend_ty, unsolved_generic_names};
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::anon_enum_ty;
@@ -208,7 +205,7 @@ impl Linter<'_, '_> {
       return self.fail_expect_type(&format!("`{op}`"), e_arg, "enum");
     }
     self.check_subtype_desc(idx_arg, &Ty::Number, &format!("`{op}` index"));
-    let lit_idx = raw_args.and_then(|a| a.get(1)).and_then(extract_non_negative_int_literal);
+    let lit_idx = raw_args.and_then(|a| a.get(1)).and_then(TypedExpr::as_non_negative_int_literal);
     if lit_idx == Some(0) {
       if is_assoc {
         self.check_subtype_desc(&arg_tys[2], &Ty::Tag, &format!("`{op}` at index 0"));
@@ -423,10 +420,7 @@ impl Linter<'_, '_> {
           ));
         }
         return Some(if proc == CalcitProc::NativeStructTryWith {
-          Arc::new(Ty::TypeRef(
-            Arc::from("calcit.core/Result"),
-            Arc::new(vec![arg_tys[0].clone(), Arc::new(Ty::String)]),
-          ))
+          Ty::core_result_type(arg_tys[0].clone(), Arc::new(Ty::String))
         } else {
           arg_tys[0].clone()
         });

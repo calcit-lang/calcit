@@ -512,20 +512,67 @@ impl CalcitFnTypeAnnotation {
     out
   }
 
+  /// Freshen all declared generic parameters on `self` with `prefix`, updating `generics` and `where_bounds`.
+  pub(crate) fn freshen_generics(&self, prefix: &str, indexed: bool, free_only: bool) -> (Self, Vec<Arc<str>>) {
+    let mut raw_vars = Vec::new();
+    for ty in self.arg_types.iter().chain([&self.return_type]).chain(&self.rest_type) {
+      ty.walk_components(&mut |node| {
+        if let CalcitTypeAnnotation::TypeVar(v) = node {
+          raw_vars.push(v.clone());
+        }
+        true
+      });
+    }
+    let mut ren = TypeBindings::new();
+    let fresh_names: Vec<Arc<str>> = self
+      .generics
+      .iter()
+      .enumerate()
+      .map(|(i, g)| {
+        let bare = CalcitTypeAnnotation::canonical_type_var_name(g);
+        let fresh: Arc<str> = Arc::from(if indexed {
+          format!("{prefix}{i}_{bare}")
+        } else {
+          format!("{prefix}{bare}")
+        });
+        let tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh.clone()));
+        insert_type_var_binding(&mut ren, g, tv.clone());
+        for rv in raw_vars
+          .iter()
+          .filter(|rv| CalcitTypeAnnotation::canonical_type_var_name(rv) == bare)
+        {
+          ren.insert(rv.clone(), tv.clone());
+        }
+        fresh
+      })
+      .collect();
+    let fresh_bounds = self
+      .where_bounds
+      .iter()
+      .map(|wb| {
+        let mut cloned = wb.clone();
+        if let Some(CalcitTypeAnnotation::TypeVar(fg)) =
+          ren.get(CalcitTypeAnnotation::canonical_type_var_name(&wb.name)).map(Arc::as_ref)
+        {
+          cloned.name = fg.clone();
+        }
+        cloned
+      })
+      .collect();
+    let mut out = self.substitute_types(&ren, free_only);
+    out.generics = Arc::new(fresh_names.clone());
+    out.where_bounds = Arc::new(fresh_bounds);
+    (out, fresh_names)
+  }
+
   /// Specialize a trait method signature for a concrete receiver type by binding
   /// `Self` (and any leading receiver type variable) to `recv_ty`.
   pub(crate) fn specialize_for_receiver(&self, recv_ty: &Arc<CalcitTypeAnnotation>) -> Self {
     let mut sub = TypeBindings::new();
-    let insert_var = |map: &mut TypeBindings, raw_name: &Arc<str>, ty: Arc<CalcitTypeAnnotation>| {
-      let bare = CalcitTypeAnnotation::canonical_type_var_name(raw_name);
-      map.insert(raw_name.clone(), ty.clone());
-      map.insert(Arc::from(bare), ty.clone());
-      map.insert(Arc::from(format!("'{bare}")), ty);
-    };
-    insert_var(&mut sub, &Arc::from("Self"), recv_ty.clone());
+    insert_type_var_binding(&mut sub, &Arc::from("Self"), recv_ty.clone());
     let bound_recv = match self.arg_types.first().map(AsRef::as_ref) {
       Some(CalcitTypeAnnotation::TypeVar(tv)) => {
-        insert_var(&mut sub, tv, recv_ty.clone());
+        insert_type_var_binding(&mut sub, tv, recv_ty.clone());
         Some(CalcitTypeAnnotation::canonical_type_var_name(tv).to_owned())
       }
       _ => None,
