@@ -200,7 +200,7 @@ try {
   const rejectedTagOutput = join(output, "rejected-tag-export");
   const rejectedTag = spawnSync(binary, ["wasm", wasmSnapshot, "--emit-path", rejectedTagOutput], { encoding: "utf8" });
   assert.notEqual(rejectedTag.status, 0, "an unsupported public Tag conversion must reject before runtime");
-  assert.match(rejectedTag.stderr, /E_WASM_TARGET: reachable `calcit\.core\/to-tag` cannot compile/);
+  assert.match(rejectedTag.stderr, /E_WASM_TARGET: reachable `test-wasm\.main\/test-to-tag` cannot compile/);
   assert.match(rejectedTag.stderr, /E_WASM_TAG_CONVERSION/);
   await assert.rejects(readFile(join(rejectedTagOutput, "program.wasm")), { code: "ENOENT" });
   // Keep the negative export separate so supported conversion exports run unchanged.
