@@ -441,6 +441,15 @@ impl CalcitTrait {
       .position(|(m, kind)| *kind == CalcitTraitMemberKind::Method && m.ref_str() == name)
   }
 
+  /// Look up a method's type signature on this trait or any required supertrait.
+  pub fn lookup_method_type(&self, name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+    self
+      .method_index(name)
+      .or_else(|| self.method_index(&format!(".{name}")))
+      .and_then(|idx| self.method_types.get(idx).cloned())
+      .or_else(|| self.requires.iter().find_map(|req| req.lookup_method_type(name)))
+  }
+
   pub fn field_index(&self, name: &str) -> Option<usize> {
     self
       .methods

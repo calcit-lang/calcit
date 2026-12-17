@@ -28,12 +28,13 @@ mod tests;
 
 pub use subtype::contains_dynamic_type;
 
-use defs::verify_def;
+use defs::{LintCtx, Linter};
 use env::CoreLintEnv;
 
 /// Classification of type-safety violations reported by Core Lint.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, strum_macros::IntoStaticStr)]
 #[serde(rename_all = "kebab-case")]
+#[strum(serialize_all = "kebab-case")]
 pub enum CoreLintErrorKind {
   DynamicLeakage,
   OpaqueNode,
@@ -52,21 +53,7 @@ pub enum CoreLintErrorKind {
 
 impl CoreLintErrorKind {
   pub fn as_str(self) -> &'static str {
-    match self {
-      Self::DynamicLeakage => "dynamic-leakage",
-      Self::OpaqueNode => "opaque-node",
-      Self::UnboundLocal => "unbound-local",
-      Self::UnresolvedGlobal => "unresolved-global",
-      Self::TypeMismatch => "type-mismatch",
-      Self::ArityMismatch => "arity-mismatch",
-      Self::InvalidStructOp => "invalid-struct-op",
-      Self::InvalidEnumOp => "invalid-enum-op",
-      Self::InvalidMatch => "invalid-match",
-      Self::InvalidTraitOp => "invalid-trait-op",
-      Self::InvalidAnyOp => "invalid-any-op",
-      Self::InvalidRecur => "invalid-recur",
-      Self::JsHostBoundary => "js-host-boundary",
-    }
+    self.into()
   }
 }
 
@@ -131,15 +118,14 @@ fn lint_typed_program_inner(program: &TypedProgram, js_target_mode: bool) -> (Co
   for (ns, module) in &program.modules {
     for (name, def) in &module.defs {
       report.definitions_checked += 1;
-      verify_def(
-        &env,
-        ns.as_ref(),
-        &format!("{ns}/{name}"),
-        def,
-        js_target_mode,
-        &mut report,
-        &mut errors,
-      );
+      let owner = format!("{ns}/{name}");
+      let ctx = LintCtx::new_root(&env, ns.as_ref(), &owner, js_target_mode);
+      Linter {
+        ctx,
+        report: &mut report,
+        errors: &mut errors,
+      }
+      .verify_def(def);
     }
   }
   errors
