@@ -204,13 +204,10 @@ fn resolve_trait_type_ref(value: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnn
     return value;
   }
   if let Some(trait_def) = lookup_source_backed_trait_def(ns, def) {
-    return Arc::new(CalcitTypeAnnotation::Trait(Arc::new(trait_def.with_definition_ref(ns, def))));
+    return Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(trait_def.with_definition_ref(ns, def))));
   }
   if let Some(resolved) = infer_definition_value_type(ns, def)
-    && matches!(
-      resolved.as_ref(),
-      CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_)
-    )
+    && matches!(resolved.as_ref(), CalcitTypeAnnotation::TraitSet(_))
   {
     return resolved;
   }

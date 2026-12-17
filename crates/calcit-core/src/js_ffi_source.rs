@@ -213,7 +213,7 @@ pub fn ffi_host_type_path<'a>(
   use crate::program::ImportRule;
   let name = match value {
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => name.trim_start_matches('\''),
-    CalcitTypeAnnotation::Trait(host) => return host.definition_ref.as_deref()?.split_once('/'),
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => return traits[0].definition_ref.as_deref()?.split_once('/'),
     _ => return None,
   };
   if let Some((prefix, def)) = name.split_once('/') {
@@ -334,7 +334,7 @@ fn supported_abi_type(
     CalcitTypeAnnotation::Struct(struct_def, args) if args.is_empty() => {
       is_core_js_ffi_opaque_struct_ref(struct_def.definition_ref.as_deref())
     }
-    CalcitTypeAnnotation::Trait(_) => external_object(value, target),
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => external_object(value, target),
     _ => false,
   }
 }

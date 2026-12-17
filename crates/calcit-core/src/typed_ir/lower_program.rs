@@ -497,14 +497,6 @@ fn resolve_type_slots_in_type_inner(
         Arc::new(CalcitTypeAnnotation::EnumDef(next_e))
       }
     }
-    CalcitTypeAnnotation::Trait(t) => {
-      let next_t = resolve_type_slots_in_trait_def(t, visiting_slots, depth + 1);
-      if Arc::ptr_eq(&next_t, t) {
-        ty.clone()
-      } else {
-        Arc::new(CalcitTypeAnnotation::Trait(next_t))
-      }
-    }
     CalcitTypeAnnotation::DynTrait(t) => {
       let next_t = resolve_type_slots_in_trait_def(t, visiting_slots, depth + 1);
       if Arc::ptr_eq(&next_t, t) {
@@ -949,7 +941,9 @@ pub fn lower_compiled_program(
           _ => normalize_lexical_type_vars(&qualify_schema_type_refs_in_ns(&raw_schema, &ns)),
         }
       } else if let Some(trait_def) = crate::runner::preprocess::lookup_source_backed_trait_def(&ns, &def_name) {
-        Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(&trait_def, &ns, &def_name)))
+        Arc::new(CalcitTypeAnnotation::trait_bound(qualify_trait_def_in_ns(
+          &trait_def, &ns, &def_name,
+        )))
       } else {
         let looked_up = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(&ns, &def_name, compiled));
         if !matches!(looked_up.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -1923,7 +1917,8 @@ pub(super) fn resolve_named_trait_def(
     return Some(def);
   }
   match schema {
-    CalcitTypeAnnotation::Trait(def) | CalcitTypeAnnotation::DynTrait(def) => return Some(def.clone()),
+    CalcitTypeAnnotation::DynTrait(def) => return Some(def.clone()),
+    CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => return Some(ts[0].clone()),
     CalcitTypeAnnotation::Custom(inner) => {
       if let Calcit::Trait(def) = inner.as_ref() {
         return Some(def.clone());

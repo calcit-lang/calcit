@@ -79,7 +79,6 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::TypeVar(_)
     | CalcitTypeAnnotation::TypeSlot(_)
-    | CalcitTypeAnnotation::Trait(_)
     | CalcitTypeAnnotation::TraitSet(_)
     | CalcitTypeAnnotation::DynTrait(_)
     | CalcitTypeAnnotation::JsObject
@@ -353,7 +352,7 @@ fn ref_payload_cycle_violation_inner(
       ty.to_brief_string()
     )),
     CalcitTypeAnnotation::Any => Some("existential `Any` can erase closures or nested `Ref`s and form reference cycles".to_owned()),
-    CalcitTypeAnnotation::DynTrait(_) | CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) => Some(format!(
+    CalcitTypeAnnotation::DynTrait(_) | CalcitTypeAnnotation::TraitSet(_) => Some(format!(
       "trait object `{}` can erase closures or nested `Ref`s and form reference cycles",
       ty.to_brief_string()
     )),

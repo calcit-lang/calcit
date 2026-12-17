@@ -62,7 +62,7 @@ pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait
 /// Resolve a source-declared trait without running project initialization.
 pub fn resolve_source_trait_instance_type(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnnotation>> {
   lookup_source_backed_trait_def(ns, def)
-    .map(|trait_def| Arc::new(CalcitTypeAnnotation::Trait(Arc::new(trait_def.with_definition_ref(ns, def)))))
+    .map(|trait_def| Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(trait_def.with_definition_ref(ns, def)))))
 }
 
 pub(super) fn parse_trait_name_from_source(form: &Calcit) -> Option<EdnTag> {
@@ -315,10 +315,10 @@ pub(super) fn resolve_where_bound_type_for_body(
     traits.push(Arc::new(resolved));
   }
 
-  match traits.len() {
-    0 => None,
-    1 => Some(Arc::new(CalcitTypeAnnotation::Trait(traits.remove(0)))),
-    _ => Some(Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(traits)))),
+  if traits.is_empty() {
+    None
+  } else {
+    Some(Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(traits))))
   }
 }
 
@@ -344,11 +344,11 @@ pub(super) fn resolve_local_type_refs_for_body(
         Some(CalcitTypeAnnotation::EnumDef(enum_def)) | Some(CalcitTypeAnnotation::Enum(enum_def, _)) => {
           Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), resolved_args))
         }
-        Some(CalcitTypeAnnotation::Trait(trait_def)) if resolved_args.is_empty() => {
-          Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone()))
+        Some(CalcitTypeAnnotation::TraitSet(traits)) if resolved_args.is_empty() && traits.len() == 1 => {
+          Arc::new(CalcitTypeAnnotation::TraitSet(traits.clone()))
         }
         Some(local_type) if resolved_args.is_empty() => match local_type.as_trait_definition() {
-          Some(trait_def) => Arc::new(CalcitTypeAnnotation::Trait(Arc::new(trait_def.clone()))),
+          Some(trait_def) => Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(trait_def.clone()))),
           None => Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), resolved_args)),
         },
         _ => Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), resolved_args)),
@@ -361,7 +361,7 @@ pub(super) fn resolve_local_type_refs_for_body(
         if trait_def.definition_ref.is_none()
           && let Some(local_type) = scope_types.type_reference(lookup_name)
         {
-          if let CalcitTypeAnnotation::Trait(resolved) = local_type.as_ref() {
+          if let Some(resolved) = local_type.single_trait() {
             return resolved.clone();
           }
           if let Some(resolved) = local_type.as_trait_definition() {
@@ -418,7 +418,7 @@ pub(super) fn resolve_program_trait_refs_for_body(annotation: Arc<CalcitTypeAnno
         return Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), resolved_args));
       }
       resolve_trait(name)
-        .map(|trait_def| Arc::new(CalcitTypeAnnotation::Trait(trait_def)))
+        .map(|trait_def| Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)))
         .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), resolved_args)))
     },
     &|trait_def| trait_def,

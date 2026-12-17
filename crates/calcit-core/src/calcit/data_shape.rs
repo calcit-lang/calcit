@@ -810,7 +810,7 @@ impl GraphBuilder {
       CalcitTypeAnnotation::Macro(_) | CalcitTypeAnnotation::Syntax(_) => {
         Err(unsupported_type("compile-time macro syntax contracts are not application data"))
       }
-      CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) | CalcitTypeAnnotation::DynTrait(_) => {
+      CalcitTypeAnnotation::TraitSet(_) | CalcitTypeAnnotation::DynTrait(_) => {
         Err(unsupported_type("trait constraints are not data shapes"))
       }
       CalcitTypeAnnotation::FfiResource if self.allow_ffi_resource => Ok(self.push(DataShapeNode::FfiResource)),

@@ -248,7 +248,7 @@ impl CalcitTypeAnnotation {
       (Self::Nil, Self::Nullable(_)) => Some(true),
       (Self::StructDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "struct-def") => Some(true),
       (Self::EnumDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "enum-def") => Some(true),
-      (Self::Trait(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "trait") => Some(true),
+      (Self::TraitSet(traits), Self::Custom(c)) if traits.len() == 1 && Self::custom_keyword_matches(c, "trait") => Some(true),
       (Self::Custom(c1), Self::Custom(c2))
         if (matches!(c1.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin")
           && Self::custom_keyword_matches(c2, "union-def"))
@@ -491,7 +491,7 @@ impl CalcitTypeAnnotation {
       return self.union_satisfies_trait_bound(&union_def, expected_trait);
     }
     match self {
-      Self::Trait(actual_trait) | Self::DynTrait(actual_trait) if Self::trait_annotation_proves(actual_trait, expected_trait) => {
+      Self::DynTrait(actual_trait) if Self::trait_annotation_proves(actual_trait, expected_trait) => {
         return true;
       }
       Self::TraitSet(actual_traits)
@@ -886,7 +886,7 @@ impl CalcitTypeAnnotation {
             .zip(b_args.iter())
             .all(|(x, y)| x.compatible_with_bindings(y, bindings))
       }
-      (Self::TypeRef(name, args), Self::Trait(trait_def)) => {
+      (Self::TypeRef(name, args), Self::TraitSet(traits)) => traits.iter().all(|trait_def| {
         args.is_empty()
           && (Self::type_ref_matches_trait(name, trait_def.as_ref())
             || self
@@ -896,22 +896,16 @@ impl CalcitTypeAnnotation {
             .resolve_nominal_instance_type()
             .is_some_and(|instance| instance.satisfies_trait_bound(trait_def.as_ref()))
           || self.satisfies_trait_bound(trait_def.as_ref())
-      }
-      (Self::Trait(trait_def), Self::TypeRef(name, args)) => args.is_empty() && Self::trait_upcasts_to_type_ref(trait_def, name),
-      (Self::Trait(a), Self::Trait(b)) => Self::trait_references_match(a, b) || Self::trait_annotation_proves(a, b),
-      (Self::DynTrait(a), Self::DynTrait(b)) => Self::trait_references_match(a, b),
-      (Self::TraitSet(actual), Self::Trait(expected)) => {
-        actual.iter().any(|trait_def| Self::trait_references_match(trait_def, expected))
-      }
-      (Self::Trait(actual), Self::TraitSet(expected)) => {
-        expected.len() == 1 && expected.iter().any(|trait_def| Self::trait_references_match(actual, trait_def))
-      }
-      (Self::TraitSet(actual), Self::TraitSet(expected)) => expected.iter().all(|expected_trait| {
-        actual
-          .iter()
-          .any(|actual_trait| Self::trait_references_match(actual_trait, expected_trait))
       }),
-      (actual, Self::Trait(expected)) => actual.satisfies_trait_bound(expected.as_ref()),
+      (Self::TraitSet(actual), Self::TypeRef(name, args)) => {
+        args.is_empty() && actual.iter().any(|trait_def| Self::trait_upcasts_to_type_ref(trait_def, name))
+      }
+      (Self::DynTrait(a), Self::DynTrait(b)) => Self::trait_references_match(a, b),
+      (Self::TraitSet(actual), Self::TraitSet(expected)) => expected.iter().all(|expected_trait| {
+        actual.iter().any(|actual_trait| {
+          Self::trait_references_match(actual_trait, expected_trait) || Self::trait_annotation_proves(actual_trait, expected_trait)
+        })
+      }),
       (actual, Self::TraitSet(expected)) => actual.satisfies_trait_bounds(expected.as_ref()),
       (Self::Struct(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => true,
       (Self::Enum(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "enum") => true,
@@ -1160,7 +1154,7 @@ impl CalcitTypeAnnotation {
       Ok(None) => {}
     }
 
-    if matches!(expected, Self::Trait(_) | Self::TraitSet(_))
+    if matches!(expected, Self::TraitSet(_))
       && let Some(instance) = self.resolve_nominal_instance_type()
     {
       return instance.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
@@ -1391,19 +1385,23 @@ impl CalcitTypeAnnotation {
       // A trait name reference and its resolved trait denote the same nominal
       // type; a trait is not a schema alias, so the TypeRef fallback below
       // would otherwise report a mismatch (for example inside Fn arguments).
-      (Self::TypeRef(name, args), Self::Trait(trait_def))
+      (Self::TypeRef(name, args), Self::TraitSet(traits))
         if args.is_empty()
-          && (Self::type_ref_matches_trait(name, trait_def.as_ref())
-            || self.resolve_to_external_object_trait_with_ref().is_some_and(|(actual_trait, _)| {
-              actual_trait.validate_reachable_method_schemas().is_ok() && Self::trait_annotation_proves(&actual_trait, trait_def)
-            })) =>
+          && !traits.is_empty()
+          && traits.iter().all(|trait_def| {
+            Self::type_ref_matches_trait(name, trait_def.as_ref())
+              || self.resolve_to_external_object_trait_with_ref().is_some_and(|(actual_trait, _)| {
+                actual_trait.validate_reachable_method_schemas().is_ok() && Self::trait_annotation_proves(&actual_trait, trait_def)
+              })
+          }) =>
       {
         Proven
       }
-      (Self::Trait(trait_def), Self::TypeRef(name, args))
+      (Self::TraitSet(traits), Self::TypeRef(name, args))
         if args.is_empty()
-          && trait_def.validate_reachable_method_schemas().is_ok()
-          && Self::trait_upcasts_to_type_ref(trait_def, name) =>
+          && traits.iter().any(|trait_def| {
+            trait_def.validate_reachable_method_schemas().is_ok() && Self::trait_upcasts_to_type_ref(trait_def, name)
+          }) =>
       {
         Proven
       }
@@ -1462,13 +1460,6 @@ impl CalcitTypeAnnotation {
         let expected_proj = expected.substitute_type_vars(bindings);
         if expected_proj.as_ref() != expected {
           other.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars)
-        } else {
-          Mismatch
-        }
-      }
-      (actual, Self::Trait(expected)) if actual.expands_to_union() => {
-        if actual.satisfies_trait_bound(expected.as_ref()) {
-          Proven
         } else {
           Mismatch
         }

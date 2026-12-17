@@ -389,7 +389,6 @@ pub(in super::super) fn try_inline_trait_call(
       | CalcitTypeAnnotation::TypeVar(_)
       | CalcitTypeAnnotation::DynTrait(_)
       | CalcitTypeAnnotation::TraitSet(_)
-      | CalcitTypeAnnotation::Trait(_)
       | CalcitTypeAnnotation::Never
   ) {
     return Ok(None);

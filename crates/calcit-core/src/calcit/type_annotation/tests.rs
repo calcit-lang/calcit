@@ -553,7 +553,7 @@ fn runtime_value_validation_expands_schema_aliases_and_rejects_cycles() {
         ),
         (
           Arc::from("Displayable"),
-          entry(Arc::new(CalcitTypeAnnotation::Trait(display_trait.clone()))),
+          entry(Arc::new(CalcitTypeAnnotation::trait_bound(display_trait.clone()))),
         ),
         (Arc::from("A"), entry(alias_ref("B"))),
         (Arc::from("B"), entry(alias_ref("A"))),
@@ -745,10 +745,10 @@ fn bootstrap_core_trait_fallback_rejects_non_core_same_name() {
   let user_debug = Arc::new(CalcitTrait::new_reference("app.main/Debug"));
   let runtime_user_debug = Arc::new(CalcitTrait::new_runtime(EdnTag::new("Debug"), vec![], vec![]));
 
-  assert!(number.is_compatible_with(&CalcitTypeAnnotation::Trait(core_debug)));
-  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::Trait(core_show)));
-  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::Trait(user_debug)));
-  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::Trait(runtime_user_debug)));
+  assert!(number.is_compatible_with(&CalcitTypeAnnotation::trait_bound(core_debug)));
+  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::trait_bound(core_show)));
+  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::trait_bound(user_debug)));
+  assert!(!number.is_compatible_with(&CalcitTypeAnnotation::trait_bound(runtime_user_debug)));
 }
 
 #[test]
@@ -789,13 +789,13 @@ fn nominal_reference_capability_proofs_preserve_origin_and_direction() {
   };
   assert_eq!(resolved.definition_ref, definition.definition_ref);
   assert_eq!(resolved_arguments, arguments);
-  let capability = CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference("calcit.core/Countable")));
+  let capability = CalcitTypeAnnotation::trait_bound(Arc::new(CalcitTrait::new_reference("calcit.core/Countable")));
   assert!(instance.is_compatible_with(&capability));
   assert!(instance.is_proven_for(&capability));
   assert!(!capability.is_compatible_with(&instance));
   assert!(!capability.is_proven_for(&instance));
   assert!(!CalcitTypeAnnotation::StructDef(definition).is_proven_for(&capability));
-  let same_name = CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference("tests.nominal-capability/Countable")));
+  let same_name = CalcitTypeAnnotation::trait_bound(Arc::new(CalcitTrait::new_reference("tests.nominal-capability/Countable")));
   assert!(!instance.is_compatible_with(&same_name));
   assert!(!instance.is_proven_for(&same_name));
   let missing = CalcitTypeAnnotation::TypeRef(Arc::from("tests.nominal-capability/Missing"), Arc::new(vec![]));
@@ -852,23 +852,23 @@ fn nominal_trait_annotations_match_their_type_refs_and_own_bounds() {
   let other_dom_element = Arc::new(CalcitTrait::new_reference("other.dom/DomElement"));
   let mut evaluated_dom_element = CalcitTrait::new_reference("respo.dom/DomElement");
   evaluated_dom_element.runtime_id = Some(7);
-  let annotation = CalcitTypeAnnotation::Trait(Arc::new(evaluated_dom_element));
+  let annotation = CalcitTypeAnnotation::trait_bound(Arc::new(evaluated_dom_element));
 
   assert!(annotation.is_compatible_with(&CalcitTypeAnnotation::TypeRef(Arc::from("respo.dom/DomElement"), Arc::new(vec![]),)));
   assert!(!annotation.is_compatible_with(&CalcitTypeAnnotation::TypeRef(Arc::from("other.dom/DomElement"), Arc::new(vec![]),)));
   assert!(annotation.satisfies_trait_bound(dom_element.as_ref()));
   assert!(!annotation.satisfies_trait_bound(other_dom_element.as_ref()));
-  let CalcitTypeAnnotation::Trait(evaluated_dom_element) = &annotation else {
+  let Some(evaluated_dom_element) = annotation.single_trait() else {
     unreachable!();
   };
-  assert!(CalcitTypeAnnotation::Trait(dom_element).satisfies_trait_bound(evaluated_dom_element));
+  assert!(CalcitTypeAnnotation::trait_bound(dom_element).satisfies_trait_bound(evaluated_dom_element));
 }
 
 #[test]
 fn trait_references_prove_against_resolved_traits_inside_fn_types() {
   let mut evaluated_host = CalcitTrait::new_reference("app.ffi/Host");
   evaluated_host.runtime_id = Some(11);
-  let resolved = Arc::new(CalcitTypeAnnotation::Trait(Arc::new(evaluated_host)));
+  let resolved = Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(evaluated_host)));
   let reference = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("app.ffi/Host"), Arc::new(vec![])));
   let other = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("app.ffi/Other"), Arc::new(vec![])));
   let callback = |arg: Arc<CalcitTypeAnnotation>| {
@@ -1046,14 +1046,14 @@ fn caller_capabilities_prove_trait_arguments_without_erasing_identity() {
   let unrelated = Arc::new(CalcitTrait::new_reference("tests.other-capability/Greeting"));
 
   for capability in [
-    CalcitTypeAnnotation::Trait(greeting.clone()),
+    CalcitTypeAnnotation::trait_bound(greeting.clone()),
     CalcitTypeAnnotation::TraitSet(Arc::new(vec![greeting.clone(), unrelated])),
   ] {
     let capabilities = Arc::new(HashMap::from([(caller_name.clone(), Arc::new(capability))]));
     let mut proof = CallTypeProof::default().with_caller_capabilities(Some(capabilities.clone()));
     for required in [
-      CalcitTypeAnnotation::Trait(greeting.clone()),
-      CalcitTypeAnnotation::Trait(parent.clone()),
+      CalcitTypeAnnotation::trait_bound(greeting.clone()),
+      CalcitTypeAnnotation::trait_bound(parent.clone()),
       CalcitTypeAnnotation::TraitSet(Arc::new(vec![greeting.clone(), parent.clone()])),
       CalcitTypeAnnotation::TypeRef(Arc::from("tests.call-capability/Greeting"), Arc::new(vec![])),
       CalcitTypeAnnotation::TypeRef(Arc::from("tests.call-capability/Label"), Arc::new(vec![])),
@@ -1085,7 +1085,7 @@ fn caller_capabilities_prove_trait_arguments_without_erasing_identity() {
     }
     assert!(
       !proof
-        .prove(&CalcitTypeAnnotation::Dynamic, &CalcitTypeAnnotation::Trait(parent.clone()))
+        .prove(&CalcitTypeAnnotation::Dynamic, &CalcitTypeAnnotation::trait_bound(parent.clone()))
         .is_proven(),
       "an open value cannot borrow another variable's capability"
     );
@@ -1099,7 +1099,7 @@ fn caller_capabilities_prove_trait_arguments_without_erasing_identity() {
 
   assert!(
     !CallTypeProof::default()
-      .prove(&caller, &CalcitTypeAnnotation::Trait(greeting))
+      .prove(&caller, &CalcitTypeAnnotation::trait_bound(greeting))
       .is_proven()
   );
 }
@@ -1121,7 +1121,7 @@ fn transitive_trait_requirements_prove_bounds_but_invalid_schemas_do_not() {
   )
   .with_definition_ref("app.widget", "Widget");
   composite.requires = Arc::new(vec![required.clone()]);
-  let annotation = CalcitTypeAnnotation::Trait(Arc::new(composite));
+  let annotation = CalcitTypeAnnotation::trait_bound(Arc::new(composite));
   assert!(annotation.satisfies_trait_bound(required.as_ref()));
   let parent_ref = CalcitTypeAnnotation::TypeRef(Arc::from("app.display/Display"), Arc::new(vec![]));
   assert!(
@@ -1129,7 +1129,7 @@ fn transitive_trait_requirements_prove_bounds_but_invalid_schemas_do_not() {
     "an implemented child capability proves its named parent"
   );
   assert!(
-    !CalcitTypeAnnotation::Trait(required.clone())
+    !CalcitTypeAnnotation::trait_bound(required.clone())
       .is_proven_for(&CalcitTypeAnnotation::TypeRef(Arc::from("app.widget/Widget"), Arc::new(vec![]))),
     "a parent capability does not prove its child"
   );
@@ -1146,7 +1146,7 @@ fn transitive_trait_requirements_prove_bounds_but_invalid_schemas_do_not() {
     associated_types: Arc::new(vec![]),
     requires: Arc::new(vec![required]),
   };
-  let invalid_annotation = CalcitTypeAnnotation::Trait(Arc::new(invalid.clone()));
+  let invalid_annotation = CalcitTypeAnnotation::trait_bound(Arc::new(invalid.clone()));
   assert!(!invalid_annotation.satisfies_trait_bound(&invalid));
   assert!(
     !invalid_annotation.is_proven_for(&parent_ref),
@@ -1201,7 +1201,7 @@ fn nominal_trait_matching_does_not_reverse_unqualified_placeholders() {
     !metadata.is_proven_for(&other_metadata),
     "evaluated metadata IDs must remain distinct"
   );
-  let capability = CalcitTypeAnnotation::Trait(Arc::new(qualified_runtime));
+  let capability = CalcitTypeAnnotation::trait_bound(Arc::new(qualified_runtime));
   let metadata_kind = CalcitTypeAnnotation::from_tag_name("trait");
   assert!(metadata.is_proven_for(&metadata_kind));
   assert!(!capability.is_proven_for(&metadata_kind), "a capability is not a descriptor value");
@@ -1265,7 +1265,7 @@ fn nominal_trait_matching_does_not_reverse_unqualified_placeholders() {
     assert_eq!(inferred.as_ref(), &metadata, "runtime imports retain descriptor identity");
     assert!(!inferred.is_proven_for(&capability));
     assert!(inferred.is_proven_for(&metadata_kind));
-    assert!(matches!(CalcitTypeAnnotation::from_calcit(&value), CalcitTypeAnnotation::Trait(_)));
+    assert!(CalcitTypeAnnotation::from_calcit(&value).single_trait().is_some());
   }
   crate::program::write_runtime_ready(namespace, "CycleA", reference("CycleB")).unwrap();
   crate::program::write_runtime_ready(namespace, "CycleB", reference("CycleA")).unwrap();
@@ -1677,7 +1677,7 @@ fn inferred_never_keeps_generic_bindings_and_ref_invariance_sound() {
 fn call_type_proof_does_not_keep_concrete_precision_after_dynamic_transport() {
   let t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
   let number = Arc::new(CalcitTypeAnnotation::Number);
-  let trait_value = Arc::new(CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference(
+  let trait_value = Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(CalcitTrait::new_reference(
     "tests/StoredTrait",
   ))));
   let mut stored = CallTypeProof::new(&[Arc::from("T")], std::slice::from_ref(&t), std::slice::from_ref(&trait_value));
@@ -1871,7 +1871,7 @@ fn call_type_proof_deferred_inputs_respect_primary_evidence_conflicts_and_non_re
   let t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
   let num = Arc::new(CalcitTypeAnnotation::Number);
   let text = Arc::new(CalcitTypeAnnotation::String);
-  let trait_type = Arc::new(CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference(
+  let trait_type = Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(CalcitTrait::new_reference(
     "calcit.core/Countable",
   ))));
 

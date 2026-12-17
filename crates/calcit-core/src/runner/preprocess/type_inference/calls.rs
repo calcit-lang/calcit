@@ -741,7 +741,7 @@ pub(super) fn infer_definition_value_type_inner(ns: &str, def: &str) -> Option<A
         | CalcitTypeAnnotation::Enum(..)
         | CalcitTypeAnnotation::StructDef(..)
         | CalcitTypeAnnotation::EnumDef(..)
-        | CalcitTypeAnnotation::Trait(..)
+        | CalcitTypeAnnotation::TraitSet(..)
     ) || matches!(inferred.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Trait(_) | Calcit::Impl(_)));
     // Trait annotations prove capabilities of values; only Custom(Trait)
     // describes the trait definition itself.

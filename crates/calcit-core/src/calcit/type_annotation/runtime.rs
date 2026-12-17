@@ -125,16 +125,6 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       Calcit::EnumDef(enum_def) => enum_def.name() == expected_enum.name(),
       _ => false,
     },
-    CalcitTypeAnnotation::Trait(expected_trait) => match value {
-      Calcit::Struct(r) => r
-        .struct_ref
-        .impls
-        .iter()
-        .any(|imp| imp.matches_trait_reference(expected_trait.as_ref())),
-      Calcit::Enum(t) => t.impls().iter().any(|imp| imp.matches_trait_reference(expected_trait.as_ref())),
-      Calcit::DynTrait(dt) => CalcitTypeAnnotation::trait_annotation_proves(&dt.trait_def, expected_trait.as_ref()),
-      _ => false,
-    },
     CalcitTypeAnnotation::DynTrait(expected_trait) => match value {
       Calcit::DynTrait(dt) => CalcitTypeAnnotation::trait_references_match(&dt.trait_def, expected_trait.as_ref()),
       _ => false,
@@ -219,9 +209,7 @@ pub(super) fn runtime_open_type(annotation: &CalcitTypeAnnotation) -> bool {
 /// the container's own kind still is.
 pub(super) fn runtime_walk_skips(annotation: &CalcitTypeAnnotation) -> bool {
   match annotation {
-    CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => {
-      true
-    }
+    CalcitTypeAnnotation::TraitSet(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => true,
     // Nested containers still check their own kind and apply this rule to their own elements.
     CalcitTypeAnnotation::Nullable(item) => runtime_walk_skips(item),
     other => runtime_open_type(other),

@@ -239,11 +239,11 @@ impl CalcitUnionDef {
       T::Never => reject("Never has no values"),
       T::TypeVar(_) | T::TypeSlot(_) => reject("unions take no type parameters"),
       T::Numeric(_) => reject("a numeric refinement cannot be told apart from Number at runtime"),
-      T::Trait(_) => {
+      T::TraitSet(traits) if traits.len() == 1 => {
         if let Some((trait_def, (ns, def))) = annotation.resolve_to_external_object_trait_with_ref() {
           let reference: Arc<str> = trait_def.definition_ref.clone().unwrap_or_else(|| Arc::from(format!("{ns}/{def}")));
           return Ok(UnionMember {
-            annotation: Arc::new(CalcitTypeAnnotation::Trait(trait_def)),
+            annotation: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
             pattern_name: short_name(&reference),
             kind: UnionMemberKind::ExternalObject,
             definition: Some((ns, def)),
@@ -293,7 +293,7 @@ impl CalcitUnionDef {
         if let Some((trait_def, (ns, def))) = annotation.resolve_to_external_object_trait_with_ref() {
           let reference: Arc<str> = trait_def.definition_ref.clone().unwrap_or_else(|| Arc::from(format!("{ns}/{def}")));
           return Ok(UnionMember {
-            annotation: Arc::new(CalcitTypeAnnotation::Trait(trait_def)),
+            annotation: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
             pattern_name: short_name(&reference),
             kind: UnionMemberKind::ExternalObject,
             definition: Some((ns, def)),

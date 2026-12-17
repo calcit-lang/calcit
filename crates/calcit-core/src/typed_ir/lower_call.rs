@@ -1028,7 +1028,8 @@ pub(super) fn lower_call_spread_expr(
             .get(2)
             .and_then(|e| resolve_trait_def_from_expr(e, compiled))
             .or_else(|| match trait_ref.ty.as_ref() {
-              CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+              CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+              CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
               _ => None,
             });
           let ty = if any_arg_diverges {
@@ -1074,7 +1075,8 @@ pub(super) fn lower_call_spread_expr(
           .get(2)
           .and_then(|e| resolve_trait_def_from_expr(e, compiled))
           .or_else(|| match trait_ref_ty.as_ref() {
-            CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+            CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+            CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
             _ => None,
           });
         if let Some(ret_ty) = trait_def

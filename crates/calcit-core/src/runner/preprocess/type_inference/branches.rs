@@ -563,7 +563,6 @@ pub(super) fn unsafe_coerce_targets_host_handle(form: Option<&Calcit>) -> bool {
   // value coerced to it still needs proof; only external-object traits qualify.
   let host_object = |annotation: &CalcitTypeAnnotation| match annotation {
     CalcitTypeAnnotation::JsObject => true,
-    CalcitTypeAnnotation::Trait(trait_def) => trait_is_external_object(trait_def),
     CalcitTypeAnnotation::TraitSet(traits) => !traits.is_empty() && traits.iter().all(|trait_def| trait_is_external_object(trait_def)),
     _ => false,
   };

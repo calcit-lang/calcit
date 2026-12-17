@@ -469,7 +469,7 @@ pub(super) fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit 
     CalcitTypeAnnotation::Enum(e, args) if args.is_empty() => Calcit::EnumDef(e.clone()),
     CalcitTypeAnnotation::StructDef(_) => quoted("StructDef"),
     CalcitTypeAnnotation::EnumDef(_) => quoted("EnumDef"),
-    CalcitTypeAnnotation::Trait(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),
+    CalcitTypeAnnotation::TraitSet(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),
     CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
       Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin" => {
         if let Some(def_ref) = u.definition_ref() {

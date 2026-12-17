@@ -487,7 +487,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
     match &def.preprocessed_code {
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(qualify_struct_def_in_ns(s, ns, def_name))),
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(qualify_enum_def_in_ns(e, ns, def_name))),
-      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(t, ns, def_name))),
+      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::trait_bound(qualify_trait_def_in_ns(t, ns, def_name))),
       Calcit::List(items) => match items.first() {
         Some(Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits)) => {
           if let Some(s) = resolve_named_struct_def(ns, def_name, &def.schema, items) {
@@ -501,7 +501,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
         }
         Some(Calcit::Proc(CalcitProc::NativeTraitNew)) => {
           if let Some(t) = resolve_named_trait_def(ns, def_name, &def.schema, items) {
-            return Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(&t, ns, def_name)));
+            return Arc::new(CalcitTypeAnnotation::trait_bound(qualify_trait_def_in_ns(&t, ns, def_name)));
           }
         }
         _ => {}
@@ -515,7 +515,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
       Calcit::UnionDef(_) => return Arc::new(CalcitTypeAnnotation::Tag),
-      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
       Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i.clone())))),
       Calcit::List(items) => match items.first() {
         Some(Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits)) => {
@@ -531,7 +531,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
         Some(Calcit::Proc(CalcitProc::NativeUnionNew)) => return Arc::new(CalcitTypeAnnotation::Tag),
         Some(Calcit::Proc(CalcitProc::NativeTraitNew)) => {
           if let Some(t) = resolve_named_trait_def(ns, def_name, &def.schema, items) {
-            return Arc::new(CalcitTypeAnnotation::Trait(t));
+            return Arc::new(CalcitTypeAnnotation::trait_bound(t));
           }
         }
         Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => {
@@ -596,7 +596,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
     match val {
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(s)),
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(e)),
-      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::Trait(t)),
+      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::trait_bound(t)),
       Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i)))),
       _ => {}
     }

@@ -37,7 +37,7 @@ impl<'a> CoreLintEnv<'a> {
     // A trait descriptor value (`Custom(Calcit::Trait)`) denotes the same type as `Trait(t)`.
     let as_trait_ty = |ty: Arc<CalcitTypeAnnotation>| match ty.as_ref() {
       CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-        Calcit::Trait(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+        Calcit::Trait(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
         _ => ty,
       },
       _ => ty,
@@ -642,7 +642,7 @@ impl<'a> CoreLintEnv<'a> {
     if let Some(t) = self.resolve_trait(ty, current_ns) {
       return trait_proves_trait(&t, expected_trait)
         || (!matches!(ty, CalcitTypeAnnotation::DynTrait(_))
-          && has_core_trait(builtin_primitive_traits(&CalcitTypeAnnotation::Trait(t))));
+          && has_core_trait(builtin_primitive_traits(&CalcitTypeAnnotation::trait_bound(t))));
     }
     if let CalcitTypeAnnotation::TraitSet(ts) = ty {
       return ts.iter().any(|t| trait_proves_trait(t, expected_trait));
@@ -782,7 +782,7 @@ pub(super) fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&
     CalcitTypeAnnotation::Buffer => "&core-buffer-impls",
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => return &["Debug", "Eq", "Hash"],
     CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => "&core-ref-impls",
-    CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::Trait(_) => {
+    CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::TraitSet(_) => {
       return &["Debug", "Eq", "Hash", "Compare"];
     }
     CalcitTypeAnnotation::Custom(c)

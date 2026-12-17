@@ -54,8 +54,8 @@ pub(super) fn preprocess_js_cast(
     ctx.file_ns,
   ));
   let lowered_target = match target.as_ref() {
-    CalcitTypeAnnotation::Trait(trait_def) => {
-      validate_external_object_trait_target(trait_def, syntax_name, &location, ctx)?;
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
+      validate_external_object_trait_target(&traits[0], syntax_name, &location, ctx)?;
       target.to_calcit()
     }
     CalcitTypeAnnotation::Fn(fn_sig) => {
@@ -156,7 +156,9 @@ fn validate_js_cast_fn_abi_type(
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => Ok(()),
     CalcitTypeAnnotation::Nullable(inner) => validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx, depth),
-    CalcitTypeAnnotation::Trait(trait_def) => validate_external_object_trait_target(trait_def, syntax_name, location, ctx),
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
+      validate_external_object_trait_target(&traits[0], syntax_name, location, ctx)
+    }
     CalcitTypeAnnotation::TypeRef(..) => {
       if let Some((trait_def, _)) = expanded.resolve_to_external_object_trait_with_ref() {
         validate_external_object_trait_target(&trait_def, syntax_name, location, ctx)
@@ -235,9 +237,9 @@ fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
       Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
       None => CalcitTypeAnnotation::Enum(definition.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
     },
-    CalcitTypeAnnotation::Trait(trait_def) => match &trait_def.definition_ref {
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => match &traits[0].definition_ref {
       Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
-      None => CalcitTypeAnnotation::Trait(trait_def.clone()),
+      None => CalcitTypeAnnotation::TraitSet(traits.clone()),
     },
     CalcitTypeAnnotation::TypeRef(name, args) => {
       CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>()))
@@ -438,7 +440,8 @@ fn is_core_js_string_type(ty: &CalcitTypeAnnotation) -> bool {
   }
   matches!(
     ty,
-    CalcitTypeAnnotation::Trait(trait_def) if trait_def.definition_ref.as_deref() == Some("calcit.core/JsStringOps")
+    CalcitTypeAnnotation::TraitSet(traits)
+      if traits.len() == 1 && traits[0].definition_ref.as_deref() == Some("calcit.core/JsStringOps")
   )
 }
 
@@ -1103,7 +1106,9 @@ mod tests {
         CalcitTypeAnnotation::TypeRef(name, args)
           if name.as_ref() == "calcit.core/Option"
             && args.len() == 1
-            && matches!(args[0].as_ref(), CalcitTypeAnnotation::Trait(found) if found.definition_ref.as_deref() == Some("app.main/WidgetHost"))
+            && args[0]
+              .single_trait()
+              .is_some_and(|found| found.definition_ref.as_deref() == Some("app.main/WidgetHost"))
       ),
       "expected Option<WidgetHost>, got {inferred:?}"
     );

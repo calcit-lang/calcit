@@ -88,7 +88,7 @@ impl<'a> CoreLintEnv<'a> {
       match ext_ty.as_ref() {
         CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::Struct(s, _) => env.register_struct(Some(&full_key), s),
         CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::Enum(e, _) => env.register_enum(Some(&full_key), e),
-        CalcitTypeAnnotation::Trait(t) => env.register_trait(Some(&full_key), t),
+        CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => env.register_trait(Some(&full_key), &ts[0]),
         _ => {}
       }
       env.harvest_type(ext_ty, ext_ns);
@@ -187,7 +187,7 @@ impl<'a> CoreLintEnv<'a> {
         }
         self.register_enum(None, e);
       }
-      CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
+      CalcitTypeAnnotation::DynTrait(t) => {
         if t.definition_ref.is_none() && !ns.is_empty() {
           self.traits.entry(format!("{ns}/{}", t.name)).or_insert_with(|| t.clone());
         }
@@ -195,6 +195,9 @@ impl<'a> CoreLintEnv<'a> {
       }
       CalcitTypeAnnotation::TraitSet(ts) => {
         for t in ts.iter() {
+          if t.definition_ref.is_none() && !ns.is_empty() {
+            self.traits.entry(format!("{ns}/{}", t.name)).or_insert_with(|| t.clone());
+          }
           self.register_trait(None, t);
         }
       }
@@ -421,7 +424,6 @@ impl<'a> CoreLintEnv<'a> {
         ),
         CalcitTypeAnnotation::StructDef(s) => hs(33, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str()),
         CalcitTypeAnnotation::EnumDef(e) => hs(35, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str()),
-        CalcitTypeAnnotation::Trait(t) => hs(36, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
         CalcitTypeAnnotation::DynTrait(t) => hs(43, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
         CalcitTypeAnnotation::TraitSet(ts) => ts.iter().fold(hs(37, ns, &ts.len().to_string()), |acc, t| {
           mix(acc, hs(37, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()), 37)
@@ -604,31 +606,32 @@ impl<'a> CoreLintEnv<'a> {
               }
             }
           }
-          CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
-            let kind = if matches!(current.as_ref(), CalcitTypeAnnotation::Trait(_)) {
-              "trait"
-            } else {
-              "dyn_trait"
-            };
-            format!(
-              "{kind}<{}#{}@{:?}>",
+          CalcitTypeAnnotation::DynTrait(t) => format!(
+            "dyn_trait<{}#{}@{:?}>",
+            t.definition_ref.as_deref().unwrap_or("<anon>"),
+            t.name.ref_str(),
+            t.runtime_id
+          ),
+          CalcitTypeAnnotation::TraitSet(ts) => match ts.as_slice() {
+            [t] => format!(
+              "trait<{}#{}@{:?}>",
               t.definition_ref.as_deref().unwrap_or("<anon>"),
               t.name.ref_str(),
               t.runtime_id
-            )
-          }
-          CalcitTypeAnnotation::TraitSet(ts) => format!(
-            "traits<[{}]>",
-            ts.iter()
-              .map(|t| format!(
-                "{}#{}@{:?}",
-                t.definition_ref.as_deref().unwrap_or("<anon>"),
-                t.name.ref_str(),
-                t.runtime_id
-              ))
-              .collect::<Vec<_>>()
-              .join("+")
-          ),
+            ),
+            _ => format!(
+              "traits<[{}]>",
+              ts.iter()
+                .map(|t| format!(
+                  "{}#{}@{:?}",
+                  t.definition_ref.as_deref().unwrap_or("<anon>"),
+                  t.name.ref_str(),
+                  t.runtime_id
+                ))
+                .collect::<Vec<_>>()
+                .join("+")
+            ),
+          },
           CalcitTypeAnnotation::TypeRef(name, args) => {
             let arg_s = self.join(args, ",", ns, depth);
             if let Some(s) = self.env.lookup_struct_by_name(name, ns) {
@@ -824,7 +827,6 @@ impl<'a> CoreLintEnv<'a> {
                   | CalcitTypeAnnotation::Custom(_)
                   | CalcitTypeAnnotation::Macro(_)
                   | CalcitTypeAnnotation::Syntax(_)
-                  | CalcitTypeAnnotation::Trait(_)
                   | CalcitTypeAnnotation::TraitSet(_)
               )
             {
@@ -896,7 +898,8 @@ impl<'a> CoreLintEnv<'a> {
   pub(super) fn resolve_trait(&self, ty: &CalcitTypeAnnotation, current_ns: &str) -> Option<Arc<CalcitTrait>> {
     let unfolded = self.unfold_raw(ty, current_ns);
     match unfolded.as_ref() {
-      CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+      CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+      CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
       CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => self.lookup_trait_by_name(name, current_ns),
       _ => None,
     }

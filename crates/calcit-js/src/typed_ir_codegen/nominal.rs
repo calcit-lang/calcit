@@ -151,12 +151,14 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
     }
     T::StructDef(s) => format!("[15, {}]", struct_cmp_key_js(s, None, None, depth + 1)),
     T::EnumDef(e) => format!("[16, {}]", enum_cmp_key_js(e, None, None, depth + 1)),
-    T::Trait(t) => format!("[17, {}]", trait_cmp_key_js(t, "", t.name.ref_str())),
     T::DynTrait(t) => format!("[18, {}]", trait_cmp_key_js(t, "", t.name.ref_str())),
-    T::TraitSet(ts) => {
-      let items: Vec<String> = ts.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
-      format!("[19, [{}]]", items.join(", "))
-    }
+    T::TraitSet(ts) => match ts.as_slice() {
+      [t] => format!("[17, {}]", trait_cmp_key_js(t, "", t.name.ref_str())),
+      _ => {
+        let items: Vec<String> = ts.iter().map(|t| trait_cmp_key_js(t, "", t.name.ref_str())).collect();
+        format!("[19, [{}]]", items.join(", "))
+      }
+    },
     T::TypeRef(name, args) => {
       let items: Vec<String> = args.iter().map(|a| type_cmp_key_js(a, depth + 1)).collect();
       if let Some(s) = ty.resolve_to_struct() {

@@ -2660,7 +2660,7 @@ fn static_method_contract_reports_ambiguity_and_missing_evidence() {
   assert!(duplicate.detail.unwrap().contains("HighImpl"));
   assert!(duplicate.arg_types.is_none());
 
-  let single_trait = CalcitTypeAnnotation::Trait(source_trait("app.a", "Show", "render"));
+  let single_trait = CalcitTypeAnnotation::trait_bound(source_trait("app.a", "Show", "render"));
   let open = static_method_contract(&single_trait, ".render");
   assert_eq!(open.status, "open");
   assert_eq!(open.definition.as_deref(), Some("app.a/Show"));
@@ -2695,7 +2695,7 @@ fn static_method_discovery_reuses_transitive_dispatch_origins_and_open_evidence(
   right.requires = Arc::new(vec![root.clone()]);
   let mut child = source_trait("app.child", "Child", "child").as_ref().clone();
   child.requires = Arc::new(vec![Arc::new(left), Arc::new(right)]);
-  let receiver = CalcitTypeAnnotation::Trait(Arc::new(child));
+  let receiver = CalcitTypeAnnotation::trait_bound(Arc::new(child));
   let methods = static_method_contracts(&receiver).expect("diamond method metadata should resolve");
   assert_eq!(methods.len(), 4, "deduplicate shared parent by origin and exclude fields");
   let (descriptor, contract) = methods.iter().find(|(item, _)| item.name == ".render").unwrap();
@@ -2711,11 +2711,11 @@ fn static_method_discovery_reuses_transitive_dispatch_origins_and_open_evidence(
 
   let mut incomplete = root.as_ref().clone();
   incomplete.method_types = Arc::new(vec![]);
-  assert!(static_method_contracts(&CalcitTypeAnnotation::Trait(Arc::new(incomplete))).is_none());
+  assert!(static_method_contracts(&CalcitTypeAnnotation::trait_bound(Arc::new(incomplete))).is_none());
 
   let mut cycle = root.as_ref().clone();
   cycle.requires = Arc::new(vec![root]);
-  assert!(static_method_contracts(&CalcitTypeAnnotation::Trait(Arc::new(cycle))).is_none());
+  assert!(static_method_contracts(&CalcitTypeAnnotation::trait_bound(Arc::new(cycle))).is_none());
 }
 
 #[test]
@@ -2881,7 +2881,7 @@ fn method_test_receiver(type_info: Arc<CalcitTypeAnnotation>) -> Calcit {
 #[test]
 fn trait_bound_method_uses_source_trait_identity() {
   let trait_def = source_trait("app.contracts", "Contains", "contains?");
-  let receiver_type = Arc::new(CalcitTypeAnnotation::Trait(trait_def));
+  let receiver_type = Arc::new(CalcitTypeAnnotation::trait_bound(trait_def));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("contains?"), calcit::MethodKind::Invoke(receiver_type));
   let args = CalcitList::from(&[receiver.clone(), Calcit::Tag(EdnTag::new("value"))][..]);
@@ -2909,7 +2909,7 @@ fn trait_bound_method_requires_stable_trait_identity() {
     vec![EdnTag::new("contains?")],
     vec![Arc::new(CalcitTypeAnnotation::DynFn)],
   ));
-  let runtime_type = Arc::new(CalcitTypeAnnotation::Trait(runtime_trait.clone()));
+  let runtime_type = Arc::new(CalcitTypeAnnotation::trait_bound(runtime_trait.clone()));
   let runtime_head = Calcit::Method(Arc::from("contains?"), calcit::MethodKind::Invoke(runtime_type.clone()));
   let runtime_args = CalcitList::from(&[method_test_receiver(runtime_type)][..]);
   let qualified = qualify_trait_bound_method_call(&runtime_head, &runtime_args, &ScopeTypes::new(), "app.consumer", "has-value?")
@@ -2924,7 +2924,7 @@ fn trait_bound_method_requires_stable_trait_identity() {
     vec![EdnTag::new("contains?")],
     vec![Arc::new(CalcitTypeAnnotation::DynFn)],
   ));
-  let placeholder_type = Arc::new(CalcitTypeAnnotation::Trait(placeholder));
+  let placeholder_type = Arc::new(CalcitTypeAnnotation::trait_bound(placeholder));
   let placeholder_head = Calcit::Method(Arc::from("contains?"), calcit::MethodKind::Invoke(placeholder_type.clone()));
   let placeholder_args = CalcitList::from(&[method_test_receiver(placeholder_type)][..]);
   assert!(
@@ -3240,7 +3240,7 @@ fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
   .with_definition_ref("tests.trait-origin", "Broken");
   broken.method_types = Arc::new(vec![]);
   let invalid_trait = Arc::new(broken);
-  let trait_receiver_type = Arc::new(CalcitTypeAnnotation::Trait(invalid_trait));
+  let trait_receiver_type = Arc::new(CalcitTypeAnnotation::trait_bound(invalid_trait));
   let trait_receiver = method_test_receiver(trait_receiver_type.clone());
   let trait_head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(trait_receiver_type));
   let trait_args = CalcitList::from(&[trait_receiver][..]);
@@ -4376,7 +4376,7 @@ fn qualified_expression_type_ref_resolves_source_backed_external_trait() {
   ]);
   let resolved = infer_type_from_expr(&expression, &ScopeTypes::new()).expect("unsafe-coerce should retain its declared trait type");
 
-  let CalcitTypeAnnotation::Trait(trait_def) = resolved.as_ref() else {
+  let Some(trait_def) = resolved.single_trait() else {
     panic!("qualified external trait should resolve from source, got {resolved:?}");
   };
   assert_eq!(trait_def.definition_ref.as_deref(), Some("tests.external-field/HostElement"));
@@ -4493,7 +4493,7 @@ fn external_field_test_receiver(trait_def: Arc<CalcitTrait>) -> Calcit {
       at_def: Arc::from("demo"),
     }),
     location: None,
-    type_info: Arc::new(CalcitTypeAnnotation::Trait(trait_def)),
+    type_info: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
   })
 }
 

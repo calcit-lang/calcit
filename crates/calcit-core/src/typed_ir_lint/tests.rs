@@ -1630,7 +1630,7 @@ fn generic_fn_alpha_equivalence_respects_where_bounds() {
     Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots)))
   };
   assert_ne!(
-    CoreLintEnv::syntactic_type_digest_128(&wide_tuple(CalcitTypeAnnotation::Trait(eq_trait.clone())), "test.lint"),
+    CoreLintEnv::syntactic_type_digest_128(&wide_tuple(CalcitTypeAnnotation::trait_bound(eq_trait.clone())), "test.lint"),
     CoreLintEnv::syntactic_type_digest_128(&wide_tuple(CalcitTypeAnnotation::DynTrait(eq_trait.clone())), "test.lint"),
   );
 

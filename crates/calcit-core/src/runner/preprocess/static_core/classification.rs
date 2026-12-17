@@ -178,9 +178,7 @@ pub(super) fn scan_type_boundary<T>(
     CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       on_hit(TypeBoundaryHit::AnyStructCustom)
     }
-    CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
-      scan_trait_boundary(trait_def.as_ref(), visited, on_hit)
-    }
+    CalcitTypeAnnotation::DynTrait(trait_def) => scan_trait_boundary(trait_def.as_ref(), visited, on_hit),
     CalcitTypeAnnotation::TraitSet(traits) => {
       for trait_def in traits.iter() {
         scan_trait_boundary(trait_def.as_ref(), visited, on_hit)?;
