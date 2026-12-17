@@ -12,17 +12,77 @@ use crate::typed_ir::{
   TypedProgram, TypedTypeValue,
 };
 
-use super::calls::verify_call_spread_direct_call;
-use super::defs::{FnVerifyCtx, LocalScope};
+use super::defs::{LintCtx, Linter, LocalScope};
 use super::env::CoreLintEnv;
-use super::expr::verify_expr;
-use super::methods::check_fn_signature_call;
-use super::narrowing::{find_union_member_by_kind, narrow_scopes_for_if};
+use super::narrowing::find_union_member_by_kind;
 use super::stdlib::{CORE_STDLIB_INDEX, MethodTargetMap, collect_core_method_targets};
 use super::subtype::{core_option_type, fn_type_from_typed_fn};
 use super::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+
+fn test_ctx<'a, 'b>(
+  env: &'b CoreLintEnv<'a>,
+  ns: &'b str,
+  owner: &'b str,
+  js_target_mode: bool,
+  allow_decode_dyn: bool,
+) -> LintCtx<'a, 'b> {
+  LintCtx {
+    allow_decode_dyn,
+    ..LintCtx::new_root(env, ns, owner, js_target_mode)
+  }
+}
+
+fn verify_expr(
+  ctx: &LintCtx<'_, '_>,
+  expr: &TypedExpr,
+  scope: &LocalScope,
+  report: &mut CoreLintReport,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  Linter { ctx: *ctx, report, errors }.verify_expr(expr, scope)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_fn_signature_call(
+  ctx: &LintCtx<'_, '_>,
+  fn_sig: &CalcitFnTypeAnnotation,
+  override_arity: Option<crate::calcit::ProcArity>,
+  allow_stdlib_open_params: bool,
+  arg_tys: &[Arc<CalcitTypeAnnotation>],
+  expected_ret_hint: &Arc<CalcitTypeAnnotation>,
+  label: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let mut report = CoreLintReport::default();
+  Linter {
+    ctx: *ctx,
+    report: &mut report,
+    errors,
+  }
+  .check_fn_signature_call(fn_sig, override_arity, allow_stdlib_open_params, arg_tys, expected_ret_hint, label)
+}
+
+fn verify_call_spread_direct_call(
+  ctx: &LintCtx<'_, '_>,
+  arg_tys: &[Arc<CalcitTypeAnnotation>],
+  expected_ret_hint: &Arc<CalcitTypeAnnotation>,
+  label: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let mut report = CoreLintReport::default();
+  Linter {
+    ctx: *ctx,
+    report: &mut report,
+    errors,
+  }
+  .verify_call_spread_direct_call(arg_tys, expected_ret_hint, label)
+}
+
+fn narrow_scopes_for_if(ctx: &LintCtx<'_, '_>, cond: &TypedExpr, scope: &LocalScope) -> (LocalScope, LocalScope) {
+  super::narrowing::narrow_scopes_for_if(*ctx, cond, scope)
+}
 
 use crate::calcit::{DYNAMIC_TYPE, EnumVariant};
 use crate::call_stack::CallStackList;
@@ -1589,15 +1649,7 @@ fn field_projection_resolves_declaration_and_caller_types_independently() {
     location: None,
   };
   let scope = LocalScope::from([((Arc::from("receiver"), 1), receiver_ty)]);
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "caller",
-    owner: "caller/project",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: false,
-    allow_decode_dyn: false,
-  };
+  let ctx = test_ctx(&env, "caller", "caller/project", false, false);
   for (index, field, annotation) in [(0, "x", "Item"), (1, "y", "decl/Item")] {
     let projection = TypedExpr {
       ty: type_ref(annotation),
@@ -1644,15 +1696,7 @@ fn generic_fn_alpha_equivalence_respects_where_bounds() {
   assert!(env.is_subtype(&unconstrained, &constrained, "test.lint"));
   assert!(env.is_subtype(&constrained, &same_bound, "test.lint"));
 
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "test.lint",
-    owner: "test.lint/make-callback",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: false,
-    allow_decode_dyn: false,
-  };
+  let ctx = test_ctx(&env, "test.lint", "test.lint/make-callback", false, false);
   let mut make = constrained.resolve_to_fn().unwrap().as_ref().clone();
   let mut inner = make.clone();
   inner.generics = Arc::new(vec![]);
@@ -1698,15 +1742,7 @@ fn union_narrowing_requires_unique_member_and_matching_guard_operands() {
   );
 
   // A forged `&struct:matches?` guard that tests a different local must not narrow `v`.
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "test.lint",
-    owner: "test.lint/forged-guard",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: false,
-    allow_decode_dyn: false,
-  };
+  let ctx = test_ctx(&env, "test.lint", "test.lint/forged-guard", false, false);
   let local = |sym: &str, idx: u16| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("test.lint/Mixed"), Arc::new(vec![]))),
     kind: TypedExprKind::Local { sym: Arc::from(sym), idx },
@@ -1756,15 +1792,7 @@ fn union_narrowing_requires_unique_member_and_matching_guard_operands() {
 fn open_dynamic_callee_synthesizes_dynamic_instead_of_trusting_annotation() {
   let program = TypedProgram::default();
   let env = CoreLintEnv::build(&program);
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "test.lint",
-    owner: "test.lint/decode",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: true,
-    allow_decode_dyn: true,
-  };
+  let ctx = test_ctx(&env, "test.lint", "test.lint/decode", true, true);
   let call = TypedExpr {
     ty: num_ty(),
     kind: TypedExprKind::CallDynamic {
@@ -1872,15 +1900,7 @@ fn coderabbit_pr3289_soundness_regressions() {
 
   // 3. `nil?` / `&nil?` must not narrow `JsNullish<String>`, `list?` on `TypeVar` must not infer `List<Never>`,
   //    and `&struct?` must preserve a known nominal struct `Point`.
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "test.lint",
-    owner: "test.lint/narrowing",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: true,
-    allow_decode_dyn: false,
-  };
+  let ctx = test_ctx(&env, "test.lint", "test.lint/narrowing", true, false);
   let mut scope: LocalScope = HashMap::new();
   let js_nullish_str = Arc::new(CalcitTypeAnnotation::Nullable(str_ty()));
   let tvar_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
@@ -2639,15 +2659,7 @@ fn coderabbit_pr3289_soundness_regressions() {
 fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dyn_fn_while_allowing_fn_guard() {
   let prog = TypedProgram::default();
   let env = CoreLintEnv::build(&prog);
-  let ctx = FnVerifyCtx {
-    env: &env,
-    ns: "demo",
-    owner: "demo/decode",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: true,
-    allow_decode_dyn: true,
-  };
+  let ctx = test_ctx(&env, "demo", "demo/decode", true, true);
   let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
 
   // 1. `(if (fn? f) (f 42) nil)` on `f: Dynamic` inside `allow_decode_dyn` passes.
@@ -2816,15 +2828,7 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
   env_js
     .type_aliases
     .insert("demo/Host".to_owned(), (vec![], Arc::new(CalcitTypeAnnotation::JsObject)));
-  let ctx_js = FnVerifyCtx {
-    env: &env_js,
-    ns: "demo",
-    owner: "demo/decode-host",
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: true,
-    allow_decode_dyn: true,
-  };
+  let ctx_js = test_ctx(&env_js, "demo", "demo/decode-host", true, true);
   let host_alias_ty = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo/Host"), Arc::new(vec![])));
   let scope_host = LocalScope::from([((Arc::from("h"), 0), host_alias_ty.clone())]);
   let call_host_expr = TypedExpr {
@@ -2987,14 +2991,9 @@ fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dy
     ))),
     "enum? on TypeVar must narrow to anonymous enum inside allow_decode_dyn"
   );
-  let ctx_strict = FnVerifyCtx {
-    env: ctx.env,
-    ns: ctx.ns,
-    owner: ctx.owner,
-    recur_target: None,
-    type_var_bounds: HashMap::new(),
-    js_target_mode: ctx.js_target_mode,
+  let ctx_strict = LintCtx {
     allow_decode_dyn: false,
+    ..ctx
   };
   let (then_tv_strict, _) = narrow_scopes_for_if(&ctx_strict, &enum_q_cond, &scope_tv);
   assert_eq!(

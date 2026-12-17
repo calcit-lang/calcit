@@ -1745,17 +1745,7 @@ pub(super) fn resolve_struct_field_by_index(target_ty: &CalcitTypeAnnotation, id
 }
 
 pub(super) fn lookup_trait_method_type(trait_def: &CalcitTrait, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-  if let Some(idx) = trait_def.method_index(method_name)
-    && let Some(ty) = trait_def.method_types.get(idx)
-  {
-    return Some(ty.clone());
-  }
-  for required in trait_def.requires.iter() {
-    if let Some(ty) = lookup_trait_method_type(required, method_name) {
-      return Some(ty);
-    }
-  }
-  None
+  trait_def.lookup_method_type(method_name)
 }
 
 pub(super) fn lookup_trait_method_return_type_with_args(
