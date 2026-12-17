@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.66.0-rc.4（预览版）：Native Typed IR 静态类型 `CallMethod` 抑制误报 `[warn-dyn-method]`
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.4`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.3` 基础上修复一项 Native Typed IR 求值告警误报，并包含测试套件执行加速重构：
+
+- **静态类型 `CallMethod` 不再误报 `[warn-dyn-method]`**：修复 Native Typed IR 求值器在执行已静态确定接收者类型的 `CallMethod` 时仍触发动态方法查找告警的问题，解除 `Respo/respo.calcit`（`test/cursor-keys.test.mjs` 及全量测试零误报）阻塞。
+
 ## 0.66.0-rc.3（预览版）：Native 运行时允许不透明 `:external-object` 宿主 trait
 
 本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.3`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.2` 基础上修复一项 Native 运行时类型注解校验问题：
