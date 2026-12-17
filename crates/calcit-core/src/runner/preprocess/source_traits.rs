@@ -1,44 +1,12 @@
 use super::*;
 
 pub(super) fn resolve_trait_def_from_source_code(code: &Calcit, file_ns: &str) -> Option<CalcitTrait> {
-  if let Calcit::Thunk(thunk) = code {
-    return resolve_trait_def_from_source_code(thunk.get_code(), file_ns);
+  let (is_deftrait, items) = CalcitTrait::unwrap_source_decl(code)?;
+  if is_deftrait {
+    parse_deftrait_source(items, file_ns)
+  } else {
+    parse_trait_new_source(items, file_ns)
   }
-
-  let Calcit::List(items) = code else {
-    return None;
-  };
-
-  if let Some(head) = items.first()
-    && (matches!(head, Calcit::Syntax(CalcitSyntax::Quote, _))
-      || matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "quote")
-      || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == calcit::CORE_NS && &**def == "quote"))
-    && let Some(inner) = items.get(1)
-  {
-    return resolve_trait_def_from_source_code(inner, file_ns);
-  }
-
-  let head = items.first()?;
-  if matches!(head, Calcit::Proc(CalcitProc::NativeTraitNew))
-    || matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "&trait::new")
-    || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == calcit::CORE_NS && &**def == "&trait::new")
-  {
-    return parse_trait_new_source(items.as_ref(), file_ns);
-  }
-  if matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait")
-    || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == calcit::CORE_NS && &**def == "deftrait")
-  {
-    return parse_deftrait_source(items.as_ref(), file_ns);
-  }
-  if (matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "def")
-    || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == calcit::CORE_NS && &**def == "def"))
-    && items.len() == 3
-    && let Some(inner) = items.get(2)
-  {
-    return resolve_trait_def_from_source_code(inner, file_ns);
-  }
-
-  None
 }
 
 pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait> {
@@ -66,19 +34,11 @@ pub fn resolve_source_trait_instance_type(ns: &str, def: &str) -> Option<Arc<Cal
 }
 
 pub(super) fn parse_trait_name_from_source(form: &Calcit) -> Option<EdnTag> {
-  match form {
-    Calcit::Symbol { sym, .. } | Calcit::Str(sym) => Some(EdnTag::from(sym.as_ref())),
-    Calcit::Tag(tag) => Some(tag.to_owned()),
-    _ => None,
-  }
+  CalcitTrait::parse_source_name(form, false)
 }
 
 pub(super) fn parse_trait_method_name_from_source(form: &Calcit) -> Option<EdnTag> {
-  match form {
-    Calcit::Method(name, _) | Calcit::Symbol { sym: name, .. } | Calcit::Str(name) => Some(EdnTag::from(name.as_ref())),
-    Calcit::Tag(tag) => Some(tag.to_owned()),
-    _ => None,
-  }
+  CalcitTrait::parse_source_member_name(form, false)
 }
 
 pub(super) fn parse_trait_member_kind_from_source(form: &Calcit) -> CalcitTraitMemberKind {
@@ -436,10 +396,7 @@ pub(super) fn resolve_program_trait_refs_for_body(annotation: Arc<CalcitTypeAnno
 
 /// A descriptor alias retains its declaring trait's method contract.
 pub(super) fn resolve_trait_method_type(trait_def: &CalcitTrait, annotation: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  let qualified = match trait_def.definition_ref.as_deref().and_then(|name| name.rsplit_once('/')) {
-    Some((ns, _)) => resolve_namespace_type_refs_for_body(annotation, ns),
-    None => resolve_namespace_type_refs_for_body(annotation, calcit::CORE_NS),
-  };
+  let qualified = resolve_namespace_type_refs_for_body(annotation, trait_def.declaring_ns().unwrap_or(calcit::CORE_NS));
   resolve_program_trait_refs_for_body(qualified)
 }
 

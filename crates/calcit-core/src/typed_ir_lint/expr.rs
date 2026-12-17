@@ -12,7 +12,7 @@ use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::{CallLintArgs, has_never, lookup_global_value_type};
 use super::defs::{LintCtx, Linter, LocalScope, insert_where_bounds};
-use super::env::{CoreLintEnv, def_owner_ns};
+use super::env::CoreLintEnv;
 use super::generics::bind_generic_vars;
 use super::narrowing::{bind_fresh_local, eval_static_type_predicate, join_branches_with_decode_fallback, narrow_scopes_for_if};
 
@@ -61,20 +61,16 @@ impl Linter<'_, '_> {
       self.err(kind, format!("{subject} has index {expected}, but IR recorded {a}"));
     }
   }
-  fn resolve_struct_target(
-    &mut self,
-    target_ty: &Arc<Ty>,
-    desc: &str,
-  ) -> Option<(Arc<CalcitStructDef>, crate::calcit::type_annotation::TypeBindings)> {
-    let Some((sd, t_args)) = self.env.resolve_struct(target_ty, self.ns) else {
+  fn resolve_struct_target(&mut self, target_ty: &Arc<Ty>, desc: &str) -> Option<(Arc<CalcitStructDef>, Vec<Arc<Ty>>)> {
+    let Some(resolved) = self.env.resolve_struct(target_ty, self.ns) else {
       return self.fail_expect(ErrKind::InvalidStructOp, desc, target_ty, "nominal struct");
     };
-    Some((sd.clone(), sd.generics.iter().cloned().zip(t_args).collect()))
+    Some(resolved)
   }
   fn resolve_struct_field_ty(
     &mut self,
     sd: &CalcitStructDef,
-    bindings: &HashMap<Arc<str>, Arc<Ty>>,
+    applied_args: &[Arc<Ty>],
     field: &EdnTag,
     field_index: Option<usize>,
     missing_prefix: &str,
@@ -89,12 +85,7 @@ impl Linter<'_, '_> {
       idx,
       field_index,
     );
-    Some(qualify_and_subst(
-      self.env,
-      def_owner_ns(sd.definition_ref.as_deref()),
-      sd.field_types.get(idx)?,
-      bindings,
-    ))
+    sd.instantiated_field_type(idx, applied_args, |ty, owner_ns| self.env.qualify_type_refs_in_ns(ty, owner_ns))
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -448,7 +439,7 @@ impl Linter<'_, '_> {
           .filter(|(s, a)| CalcitStructDef::same_identity(def, s) && a.len() == def.generics.len())
           .map(|(_, a)| a);
         let label = format!("struct `{}`", def.name);
-        let ons = def_owner_ns(def.definition_ref.as_deref());
+        let ons = def.declaring_ns().unwrap_or("");
         let args = self.check_nominal_constructor_args(
           ErrKind::InvalidStructOp,
           &label,
@@ -554,7 +545,7 @@ impl Linter<'_, '_> {
           .enumerate()
           .map(|(idx, (t, a))| (t, a, format!("enum `{en}` variant `:{variant}` payload #{idx}")))
           .collect();
-        let ons = def_owner_ns(def.definition_ref().map(AsRef::as_ref));
+        let ons = def.declaring_ns().unwrap_or("");
         let args = self.check_nominal_constructor_args(
           ErrKind::InvalidEnumOp,
           &format!("enum `{en}`"),

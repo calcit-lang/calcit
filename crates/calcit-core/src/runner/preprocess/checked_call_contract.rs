@@ -187,10 +187,8 @@ fn zip_with_contract(left_type: Arc<CalcitTypeAnnotation>, args: &CalcitList, sc
   let (right_item, right_len) = zip_with_input(&right_type)?;
   let inputs = [left_item.clone(), right_item.clone()];
   let output_type = mapper_output_type(args.get(2)?, scope_types, &inputs, "ZipOutput");
-  let return_type = match (left_len, right_len) {
-    (Some(left), Some(right)) if left == right => Arc::new(T::Tuple(Arc::new(vec![output_type.clone(); left]))),
-    _ => Arc::new(T::List(output_type.clone())),
-  };
+  let return_type = T::homogeneous_tuple_map_return("zip-with", &[left_len, right_len], &output_type, true)
+    .unwrap_or_else(|| Arc::new(T::List(output_type.clone())));
   Some(CheckedCallContract {
     expected_types: Some(vec![
       Arc::new(T::List(left_item.clone())),

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{
@@ -281,40 +280,16 @@ pub(super) fn infer_directory_result(xs: &CalcitList, scope: &ScopeTypes) -> Opt
   let (T::EnumDef(result), T::StructDef(path)) = (result.as_ref(), path.as_ref()) else {
     return None;
   };
-  if path.fields.len() != 1 || !path.where_bounds.is_empty() || !result.where_bounds().is_empty() {
-    return None;
-  }
-  let text = Arc::new(T::String);
-  let mut bindings = HashMap::new();
-  let prototype = T::struct_type(path.clone());
-  let field = resolve_struct_field_type_by_index(&prototype, 0)?;
-  if !text.prove_with_bindings(field.as_ref(), &mut bindings).is_proven() {
-    return None;
-  }
-  let path_args = path
-    .generics
-    .iter()
-    .map(|name| bindings.get(name).cloned())
-    .collect::<Option<Vec<_>>>()?;
-  let children = Arc::new(T::List(Arc::new(T::Struct(path.clone(), Arc::new(path_args)))));
-  bindings.clear();
-  for (tag, actual) in [("ok", children), ("err", text)] {
-    let variant = result.find_variant_by_name(tag)?;
-    let [payload] = variant.payload_types() else { return None };
-    let payload = match result.definition_ref().and_then(|name| name.rsplit_once('/')) {
-      Some((ns, _)) => resolve_namespace_type_refs_for_body(payload.clone(), ns),
-      None => payload.clone(),
-    };
-    if !actual.prove_with_bindings(&payload, &mut bindings).is_proven() {
-      return None;
-    }
-  }
-  let args = result
-    .generics()
-    .iter()
-    .map(|name| bindings.get(name).cloned())
-    .collect::<Option<Vec<_>>>()?;
-  Some(Arc::new(T::Enum(result.clone(), Arc::new(args))))
+  crate::calcit::type_annotation::synthesize_fs_read_dir_type_with(
+    result,
+    path,
+    |ty, ns| resolve_namespace_type_refs_for_body(ty.clone(), ns),
+    |pairs, bindings| {
+      pairs
+        .iter()
+        .all(|(expected, actual)| actual.prove_with_bindings(expected.as_ref(), bindings).is_proven())
+    },
+  )
 }
 
 /// Immutable insertions combine old and new member evidence. In particular,
@@ -440,8 +415,8 @@ pub(super) fn infer_collection_growth(proc: &CalcitProc, xs: &CalcitList, scope:
 /// the index must be a literal within the tuple's arity.
 pub(crate) fn tuple_literal_index(index: &Calcit, arity: usize) -> Result<usize, String> {
   match index {
-    Calcit::Number(n) if n.fract() == 0.0 && *n >= 0.0 && (*n as usize) < arity => Ok(*n as usize),
-    Calcit::Number(n) => Err(format!("index {n} is out of range for a tuple of {arity} element(s)")),
+    Calcit::Number(n) => CalcitTypeAnnotation::validate_tuple_literal_index(*n, arity)
+      .map_err(|_| format!("index {n} is out of range for a tuple of {arity} element(s)")),
     _ => Err(String::from(
       "a tuple index must be a literal number; use `let[]` to read every position, or treat a homogeneous tuple as `List T` for computed indexes",
     )),

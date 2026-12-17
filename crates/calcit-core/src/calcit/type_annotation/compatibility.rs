@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TupleLiteralIndexError {
+  NotNonNegativeInt,
+  OutOfBounds,
+}
+
 impl CalcitTypeAnnotation {
   pub(crate) fn core_impl_list_symbol(&self) -> Option<&'static str> {
     match self {
@@ -285,6 +291,29 @@ impl CalcitTypeAnnotation {
       "cirru-quote?" => Some("cirru-quote"),
       "buffer?" => Some("buffer"),
       "macro?" => Some("macro"),
+      _ => None,
+    }
+  }
+
+  /// Canonical narrowable type predicate name (`nil?`, `bool?`, `list?`, ...,
+  /// plus `struct?` / `enum?` when `allow_nominal` is true).
+  pub(crate) fn narrowable_type_predicate(name: &str, allow_nominal: bool) -> Option<&'static str> {
+    match name {
+      "nil?" => Some("nil?"),
+      "ref?" => Some("ref?"),
+      "buffer?" => Some("buffer?"),
+      "cirru-quote?" => Some("cirru-quote?"),
+      "list?" => Some("list?"),
+      "bool?" => Some("bool?"),
+      "number?" => Some("number?"),
+      "string?" => Some("string?"),
+      "tag?" => Some("tag?"),
+      "symbol?" => Some("symbol?"),
+      "map?" => Some("map?"),
+      "set?" => Some("set?"),
+      "fn?" => Some("fn?"),
+      "struct?" if allow_nominal => Some("struct?"),
+      "enum?" if allow_nominal => Some("enum?"),
       _ => None,
     }
   }
@@ -696,6 +725,42 @@ impl CalcitTypeAnnotation {
       Self::Tuple(slots) if Self::homogeneous_tuple_item(slots).is_some() => Some(slots.len()),
       _ => None,
     }
+  }
+
+  /// Validate a numeric literal tuple index against `arity`.
+  pub(crate) fn validate_tuple_literal_index(n: f64, arity: usize) -> Result<usize, TupleLiteralIndexError> {
+    if n < 0.0 || n.fract() != 0.0 {
+      return Err(TupleLiteralIndexError::NotNonNegativeInt);
+    }
+    let idx = n as usize;
+    if idx < arity {
+      Ok(idx)
+    } else {
+      Err(TupleLiteralIndexError::OutOfBounds)
+    }
+  }
+
+  /// Synthesize a length-preserving homogeneous `Tuple` return type for core
+  /// `map` / `&list:map` / `map-indexed` / `zip-with` when the collection
+  /// input(s) are homogeneous tuples.
+  pub(crate) fn homogeneous_tuple_map_return(
+    def_name: &str,
+    input_lens: &[Option<usize>],
+    elem_ty: &Arc<Self>,
+    require_equal_zip: bool,
+  ) -> Option<Arc<Self>> {
+    let out_len = match (def_name, input_lens) {
+      ("map" | "&list:map" | "map-indexed", [Some(len)]) => Some(*len),
+      ("zip-with", [Some(a), Some(b)]) => {
+        if require_equal_zip {
+          (*a == *b).then_some(*a)
+        } else {
+          Some((*a).min(*b))
+        }
+      }
+      _ => None,
+    }?;
+    Some(Arc::new(Self::Tuple(Arc::new(vec![elem_ty.clone(); out_len]))))
   }
 
   pub fn is_compatible_with(&self, expected: &CalcitTypeAnnotation) -> bool {

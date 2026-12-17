@@ -18,7 +18,7 @@ use super::generics::{build_type_var_subst, insert_type_var_binding};
 use super::stdlib::{CORE_STDLIB_INDEX, TypeAliasEntry, TypeAliasMap};
 
 pub(super) fn def_owner_ns(def_ref: Option<&str>) -> &str {
-  def_ref.and_then(|r| r.rsplit_once('/').map(|(n, _)| n)).unwrap_or("")
+  crate::calcit::type_annotation::def_ref_ns(def_ref).unwrap_or("")
 }
 
 fn lookup_entry<'m, V>(

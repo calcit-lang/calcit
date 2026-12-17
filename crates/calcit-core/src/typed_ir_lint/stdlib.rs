@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
-use cirru_edn::EdnTag;
 use cirru_parser::Cirru;
 
 use crate::calcit::{
@@ -137,19 +136,8 @@ fn parse_deftrait_from_calcit(
   def_name: &str,
   file: &crate::snapshot::FileInSnapShot,
 ) -> Option<Arc<CalcitTrait>> {
-  let Calcit::List(items) = code else { return None };
-  match items.first()? {
-    Calcit::Symbol { sym, .. } if sym.as_ref() == "def" => return parse_deftrait_from_calcit(items.get(2)?, ns, def_name, file),
-    Calcit::Symbol { sym, .. } if sym.as_ref() == "quote" => return parse_deftrait_from_calcit(items.get(1)?, ns, def_name, file),
-    Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait" => {}
-    Calcit::Proc(CalcitProc::NativeTraitNew) => {}
-    _ => return None,
-  }
-  let name = match items.get(1)? {
-    Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::from(sym.trim_start_matches(':')),
-    Calcit::Tag(t) => t.clone(),
-    _ => return None,
-  };
+  let (_, items) = CalcitTrait::unwrap_source_decl(code)?;
+  let name = CalcitTrait::parse_source_name(items.get(1)?, true)?;
   let self_g = [Arc::from("Self")];
   let (mut methods, mut m_tys) = (Vec::new(), Vec::new());
   for clause in items.iter().skip(2) {
@@ -157,13 +145,11 @@ fn parse_deftrait_from_calcit(
     let (Some(first), Some(ty_form)) = (pair.first(), pair.get(1)) else {
       continue;
     };
-    let raw = match first {
-      Calcit::Method(m, _) | Calcit::Symbol { sym: m, .. } | Calcit::Str(m) => m.trim_start_matches(['.', ':']),
-      Calcit::Tag(t) => t.ref_str(),
-      _ => continue,
+    let Some(m_tag) = CalcitTrait::parse_source_member_name(first, true) else {
+      continue;
     };
-    if raw != "requires" {
-      methods.push(EdnTag::from(raw));
+    if m_tag.ref_str() != "requires" {
+      methods.push(m_tag);
       let parsed = Ty::parse_type_annotation_form_with_generics(ty_form, &self_g);
       m_tys.push(qualify_core_type_refs(&parsed, file));
     }

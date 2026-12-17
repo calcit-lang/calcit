@@ -1,99 +1,19 @@
 //! Method dispatch resolution and polymorphic/multi-case function signature call checking.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::calcit::type_annotation::unsolved_generic_names;
-use crate::calcit::{
-  CORE_NS, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty, FnOpenReason, OpenTypeFamily,
-};
+use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitTrait, CalcitTypeAnnotation as Ty, FnOpenReason, OpenTypeFamily};
 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::Linter;
-use super::generics::{bind_generic_vars, insert_type_var_binding, instantiate_poly_fn_against, lookup_tv_bounds};
+use super::generics::{bind_generic_vars, instantiate_poly_fn_against, lookup_tv_bounds};
 use super::stdlib::CORE_STDLIB_INDEX;
 
 pub(super) fn prepend_ty(head: &Arc<Ty>, rest: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
   std::iter::once(head.clone()).chain(rest.iter().cloned()).collect()
-}
-
-fn generalize_returned_fn(
-  ret_ty: Arc<Ty>,
-  fn_sig: &CalcitFnTypeAnnotation,
-  bindings: &HashMap<Arc<str>, Arc<Ty>>,
-  phase1_unsolved: &HashSet<String>,
-) -> Arc<Ty> {
-  if !matches!(ret_ty.as_ref(), Ty::Fn(rf) if rf.generics.is_empty()) {
-    return ret_ty;
-  }
-  let (mut used, mut raw_gen) = (HashSet::new(), Vec::new());
-  ret_ty.walk_components(&mut |node| {
-    if let Ty::TypeVar(v) = node {
-      let bare = Ty::canonical_type_var_name(v);
-      let is_gen = bare.starts_with("#cb")
-        || bare.starts_with("#hint_gen_")
-        || (bare.starts_with("#callee_gen_") && phase1_unsolved.contains(bare));
-      if is_gen {
-        let arc: Arc<str> = Arc::from(bare);
-        if !raw_gen.contains(&arc) {
-          raw_gen.push(arc);
-        }
-      } else {
-        used.insert(bare.to_owned());
-      }
-    }
-    true
-  });
-  if raw_gen.is_empty() {
-    return ret_ty;
-  }
-  let (mut alpha_map, mut clean_gens, mut gen_bounds) = (HashMap::new(), Vec::with_capacity(raw_gen.len()), Vec::new());
-  for (idx, raw_v) in raw_gen.into_iter().enumerate() {
-    let bare = Ty::canonical_type_var_name(&raw_v);
-    let pref = ["#callee_gen_", "#hint_gen_", "#cb"]
-      .iter()
-      .find_map(|p| bare.strip_prefix(p).and_then(|s| s.split_once('_')).map(|(_, o)| o))
-      .unwrap_or(bare);
-    let chosen = if !pref.starts_with('#') && !used.contains(pref) {
-      pref.to_owned()
-    } else {
-      (idx..)
-        .map(|n| format!("__gen_{n}"))
-        .find(|c| !used.contains(c))
-        .expect("unbounded")
-    };
-    used.insert(chosen.clone());
-    let chosen_arc: Arc<str> = Arc::from(chosen.as_str());
-    if chosen != bare {
-      insert_type_var_binding(&mut alpha_map, &raw_v, Arc::new(Ty::TypeVar(chosen_arc.clone())));
-    }
-    for b in fn_sig.where_bounds.iter() {
-      let bname = Ty::canonical_type_var_name(&b.name);
-      let hit = match bindings.get(bname).map(Arc::as_ref) {
-        Some(Ty::TypeVar(v)) => Ty::canonical_type_var_name(v) == bare,
-        Some(_) => false,
-        None => bname == bare,
-      };
-      if hit {
-        gen_bounds.push(CalcitGenericBound {
-          name: chosen_arc.clone(),
-          traits: b.traits.clone(),
-        });
-      }
-    }
-    clean_gens.push(chosen_arc);
-  }
-  let renamed = if alpha_map.is_empty() {
-    ret_ty
-  } else {
-    ret_ty.substitute_type_vars(&alpha_map)
-  };
-  let Ty::Fn(rf) = renamed.as_ref() else { return renamed };
-  let mut poly = rf.as_ref().clone();
-  poly.generics = Arc::new(clean_gens);
-  Arc::make_mut(&mut poly.where_bounds).extend(gen_bounds);
-  Arc::new(Ty::Fn(Arc::new(poly)))
 }
 
 impl Linter<'_, '_> {
@@ -335,9 +255,7 @@ impl Linter<'_, '_> {
     let ret_hint = if let Some(rf) = env.resolve_to_fn(hint, ns)
       && !rf.generics.is_empty()
     {
-      let (mut stripped, _) = rf.freshen_generics("#hint_gen_", true, true);
-      stripped.generics = Arc::new(vec![]);
-      Arc::new(Ty::Fn(Arc::new(stripped)))
+      Arc::new(Ty::Fn(Arc::new(rf.skolemize_generics("#hint_gen_", true).0)))
     } else {
       hint.clone()
     };
@@ -419,7 +337,7 @@ impl Linter<'_, '_> {
     self.check_where_bounds(&fn_sig.where_bounds, &bindings, label);
     let ret_ty = Ty::subst_type_vars_with_bounds_opt(&fn_sig.return_type, &bindings, &fn_sig.where_bounds);
     Some(if !generics.is_empty() {
-      generalize_returned_fn(ret_ty, fn_sig, &bindings, &phase1_unsolved)
+      fn_sig.generalize_returned_fn(ret_ty, &bindings, &phase1_unsolved)
     } else {
       ret_ty
     })

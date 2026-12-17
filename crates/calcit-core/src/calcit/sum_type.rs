@@ -95,6 +95,11 @@ impl CalcitEnumDef {
     self
   }
 
+  /// Namespace portion of `definition_ref`, when present and non-empty.
+  pub(crate) fn declaring_ns(&self) -> Option<&str> {
+    super::type_annotation::def_ref_ns(self.definition_ref.as_deref())
+  }
+
   /// Return the core stdlib helper namespace prefix (`"option"` or `"result"`)
   /// when this nominal enum is `calcit.core/Option` or `calcit.core/Result`.
   pub(crate) fn core_helper_prefix(&self) -> Option<&'static str> {

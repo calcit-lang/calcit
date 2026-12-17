@@ -389,6 +389,78 @@ impl CalcitTrait {
     self
   }
 
+  /// Namespace portion of `definition_ref`, when present and non-empty.
+  pub(crate) fn declaring_ns(&self) -> Option<&str> {
+    super::type_annotation::def_ref_ns(self.definition_ref.as_deref())
+  }
+
+  /// Unwrap `Thunk`, `quote`, and `def` wrappers around a source `deftrait` or
+  /// `&trait::new` list form, returning `(is_deftrait, items)`.
+  pub(crate) fn unwrap_source_decl(code: &super::Calcit) -> Option<(bool, &super::CalcitList)> {
+    use super::{CORE_NS, Calcit, CalcitImport, CalcitProc, CalcitSyntax};
+    if let Calcit::Thunk(thunk) = code {
+      return Self::unwrap_source_decl(thunk.get_code());
+    }
+    let Calcit::List(items) = code else {
+      return None;
+    };
+    let head = items.first()?;
+    if matches!(head, Calcit::Syntax(CalcitSyntax::Quote, _))
+      || matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "quote")
+      || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == CORE_NS && &**def == "quote")
+    {
+      return Self::unwrap_source_decl(items.get(1)?);
+    }
+    if (matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "def")
+      || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == CORE_NS && &**def == "def"))
+      && items.len() == 3
+    {
+      return Self::unwrap_source_decl(items.get(2)?);
+    }
+    if matches!(head, Calcit::Proc(CalcitProc::NativeTraitNew))
+      || matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "&trait::new")
+      || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == CORE_NS && &**def == "&trait::new")
+    {
+      return Some((false, items.as_ref()));
+    }
+    if matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait")
+      || matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if &**ns == CORE_NS && &**def == "deftrait")
+    {
+      return Some((true, items.as_ref()));
+    }
+    None
+  }
+
+  /// Parse a trait name from a source `deftrait` / `&trait::new` form.
+  pub(crate) fn parse_source_name(form: &super::Calcit, strip_colon: bool) -> Option<EdnTag> {
+    use super::Calcit;
+    match form {
+      Calcit::Symbol { sym, .. } | Calcit::Str(sym) => {
+        let name = if strip_colon { sym.trim_start_matches(':') } else { sym.as_ref() };
+        Some(EdnTag::from(name))
+      }
+      Calcit::Tag(tag) => Some(tag.to_owned()),
+      _ => None,
+    }
+  }
+
+  /// Parse a trait member (method or field) name from a source clause head.
+  pub(crate) fn parse_source_member_name(form: &super::Calcit, strip_prefix: bool) -> Option<EdnTag> {
+    use super::Calcit;
+    match form {
+      Calcit::Method(name, _) | Calcit::Symbol { sym: name, .. } | Calcit::Str(name) => {
+        let clean = if strip_prefix {
+          name.trim_start_matches(['.', ':'])
+        } else {
+          name.as_ref()
+        };
+        Some(EdnTag::from(clean))
+      }
+      Calcit::Tag(tag) => Some(tag.to_owned()),
+      _ => None,
+    }
+  }
+
   /// Build an unresolved trait reference while retaining a qualified source
   /// path when one is present in the schema.
   pub fn new_reference(name: &str) -> Self {

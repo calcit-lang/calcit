@@ -4134,3 +4134,278 @@ fn unified_phase3_shared_contract_and_generic_helpers_stay_consistent() {
     "demo",
   ));
 }
+
+#[test]
+fn shared_phase4_structural_join_fn_poly_fs_and_nominal_helpers_cover_cross_pass_contracts() {
+  use crate::calcit::type_annotation::{
+    TupleLiteralIndexError, def_ref_ns, instantiate_poly_fn_with, synthesize_fs_read_dir_type_from_prototypes,
+  };
+  use crate::calcit::{Calcit, CalcitGenericBound, CalcitList, CalcitProc, CalcitSymbolInfo};
+
+  // 1. def_ref_ns, declaring_ns, applied_nominal_args, and CalcitStructDef::instantiated_field_type
+  assert_eq!(def_ref_ns(Some("demo.geo/Point")), Some("demo.geo"));
+  assert_eq!(def_ref_ns(Some("Point")), None);
+  assert_eq!(def_ref_ns(Some("/Point")), None);
+  assert_eq!(def_ref_ns(None), None);
+
+  let mut box_def = CalcitStructDef::from_fields(EdnTag::new("Box"), vec![EdnTag::new("val"), EdnTag::new("peer")]);
+  box_def = box_def.with_definition_ref("demo.box", "Box");
+  box_def.generics = Arc::new(vec![Arc::from("T")]);
+  box_def.field_types = Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Peer"), Arc::new(vec![]))),
+  ]);
+  assert_eq!(box_def.declaring_ns(), Some("demo.box"));
+  let box_arc = Arc::new(box_def);
+  let applied_box = CalcitTypeAnnotation::Struct(box_arc.clone(), Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]));
+  assert_eq!(applied_box.applied_nominal_args(), &[Arc::new(CalcitTypeAnnotation::Number)]);
+  assert_eq!(CalcitTypeAnnotation::Number.applied_nominal_args(), &[]);
+  let field0 = box_arc.instantiated_field_type(0, applied_box.applied_nominal_args(), |ty, _| ty.clone());
+  assert_eq!(field0, Some(Arc::new(CalcitTypeAnnotation::Number)));
+  let field1 = box_arc.instantiated_field_type(1, applied_box.applied_nominal_args(), |ty, ns| match ty.as_ref() {
+    CalcitTypeAnnotation::TypeRef(n, a) => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{n}")), a.clone())),
+    _ => ty.clone(),
+  });
+  assert_eq!(
+    field1,
+    Some(Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("demo.box/Peer"),
+      Arc::new(vec![])
+    )))
+  );
+
+  // 2. CalcitTrait source declaration unwrapping & name parsing
+  let sym = |name: &str| Calcit::Symbol {
+    sym: Arc::from(name),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("demo"),
+      at_def: Arc::from("T"),
+    }),
+    location: None,
+  };
+  let deftrait_form = Calcit::List(Arc::new(CalcitList::from(&[sym("deftrait"), sym(":Show")][..])));
+  let wrapped_def = Calcit::List(Arc::new(CalcitList::from(
+    &[
+      sym("def"),
+      sym("Show"),
+      Calcit::List(Arc::new(CalcitList::from(&[sym("quote"), deftrait_form][..]))),
+    ][..],
+  )));
+  let (is_deftrait, items) = CalcitTrait::unwrap_source_decl(&wrapped_def).expect("unwrap def/quote/deftrait");
+  assert!(is_deftrait);
+  assert_eq!(
+    CalcitTrait::parse_source_name(items.get(1).unwrap(), true),
+    Some(EdnTag::new("Show"))
+  );
+  assert_eq!(
+    CalcitTrait::parse_source_name(items.get(1).unwrap(), false),
+    Some(EdnTag::new(":Show"))
+  );
+  let trait_new_form = Calcit::List(Arc::new(CalcitList::from(
+    &[Calcit::Proc(CalcitProc::NativeTraitNew), sym("Eq")][..],
+  )));
+  let (is_deftrait2, _) = CalcitTrait::unwrap_source_decl(&trait_new_form).expect("unwrap &trait::new");
+  assert!(!is_deftrait2);
+  assert_eq!(
+    CalcitTrait::parse_source_member_name(&sym(".show"), true),
+    Some(EdnTag::new("show"))
+  );
+  assert_eq!(
+    CalcitTrait::parse_source_member_name(&sym(".show"), false),
+    Some(EdnTag::new(".show"))
+  );
+
+  // 3. Tuple index validation, homogeneous tuple map/zip-with, and narrowable predicates
+  assert_eq!(CalcitTypeAnnotation::validate_tuple_literal_index(0.0, 2), Ok(0));
+  assert_eq!(CalcitTypeAnnotation::validate_tuple_literal_index(1.0, 2), Ok(1));
+  assert_eq!(
+    CalcitTypeAnnotation::validate_tuple_literal_index(2.0, 2),
+    Err(TupleLiteralIndexError::OutOfBounds)
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::validate_tuple_literal_index(-1.0, 2),
+    Err(TupleLiteralIndexError::NotNonNegativeInt)
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::validate_tuple_literal_index(0.5, 2),
+    Err(TupleLiteralIndexError::NotNonNegativeInt)
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::validate_tuple_literal_index(f64::NAN, 2),
+    Err(TupleLiteralIndexError::NotNonNegativeInt)
+  );
+
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  assert_eq!(
+    CalcitTypeAnnotation::homogeneous_tuple_map_return("map", &[Some(2)], &str_ty, true),
+    Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      str_ty.clone(),
+      str_ty.clone()
+    ]))))
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::homogeneous_tuple_map_return("zip-with", &[Some(2), Some(3)], &str_ty, true),
+    None
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::homogeneous_tuple_map_return("zip-with", &[Some(2), Some(3)], &str_ty, false),
+    Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      str_ty.clone(),
+      str_ty.clone()
+    ]))))
+  );
+  assert_eq!(CalcitTypeAnnotation::narrowable_type_predicate("list?", false), Some("list?"));
+  assert_eq!(CalcitTypeAnnotation::narrowable_type_predicate("struct?", false), None);
+  assert_eq!(CalcitTypeAnnotation::narrowable_type_predicate("struct?", true), Some("struct?"));
+  assert_eq!(CalcitTypeAnnotation::narrowable_type_predicate("macro?", true), None);
+
+  // 4. CalcitFnTypeAnnotation::skolemize_generics, generalize_returned_fn, specialize_for_impl_method_check
+  let eq_trait = Arc::new(CalcitTrait::new_reference("calcit.core/Eq"));
+  let mut poly_fn = CalcitFnTypeAnnotation::simple(
+    vec![Arc::from("T")],
+    vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
+    None,
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    HashSet::new(),
+  );
+  poly_fn.where_bounds = Arc::new(vec![CalcitGenericBound {
+    name: Arc::from("T"),
+    traits: Arc::new(vec![eq_trait.clone()]),
+  }]);
+  let (skolemized, skolem_bounds) = poly_fn.skolemize_generics("#sk_", false);
+  assert!(skolemized.generics.is_empty());
+  assert!(skolemized.where_bounds.is_empty());
+  assert_eq!(skolem_bounds.len(), 1);
+  assert!(skolem_bounds.contains_key("#sk_0_T"));
+
+  let inner_ret = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("#callee_gen_0_T")))],
+    None,
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("#callee_gen_0_T"))),
+    HashSet::new(),
+  ))));
+  let mut outer_sig =
+    CalcitFnTypeAnnotation::simple(vec![Arc::from("#callee_gen_0_T")], vec![], None, inner_ret.clone(), HashSet::new());
+  outer_sig.where_bounds = Arc::new(vec![CalcitGenericBound {
+    name: Arc::from("#callee_gen_0_T"),
+    traits: Arc::new(vec![eq_trait]),
+  }]);
+  let generalized = outer_sig.generalize_returned_fn(inner_ret, &HashMap::new(), &HashSet::from(["#callee_gen_0_T".to_owned()]));
+  let CalcitTypeAnnotation::Fn(gen_fn) = generalized.as_ref() else {
+    panic!("expected generalized Fn");
+  };
+  assert_eq!(gen_fn.generics.as_slice(), &[Arc::from("T")]);
+  assert_eq!(gen_fn.where_bounds.len(), 1);
+  assert_eq!(gen_fn.where_bounds[0].name.as_ref(), "T");
+
+  let trait_method = CalcitFnTypeAnnotation::simple(
+    vec![Arc::from("Self"), Arc::from("U")],
+    vec![
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("Self"))),
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U"))),
+    ],
+    None,
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U"))),
+    HashSet::new(),
+  );
+  let impl_method = Arc::new(CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![
+      Arc::new(CalcitTypeAnnotation::Number),
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U"))),
+    ],
+    None,
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U"))),
+    HashSet::new(),
+  ));
+  let (synth_impl, exp_trait) = trait_method
+    .specialize_for_impl_method_check(&impl_method)
+    .expect("specialize_for_impl_method_check");
+  let (CalcitTypeAnnotation::Fn(sf), CalcitTypeAnnotation::Fn(ef)) = (synth_impl, exp_trait) else {
+    panic!("expected Fn pair");
+  };
+  assert_eq!(sf.generics.as_slice(), &[Arc::from("U")]);
+  assert_eq!(ef.generics.as_slice(), &[Arc::from("U")]);
+  assert_eq!(ef.arg_types[0].as_ref(), &CalcitTypeAnnotation::Number);
+
+  // 5. synthesize_fs_read_dir_type_from_prototypes (valid & invalid prototypes)
+  let res_enum = CORE_STDLIB_INDEX.enums.get("calcit.core/Result").expect("core Result").clone();
+  let mut fs_path = CalcitStructDef::from_fields(EdnTag::new("FsPath"), vec![EdnTag::new("raw")]);
+  fs_path = fs_path.with_definition_ref("calcit.core", "FsPath");
+  fs_path.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]);
+  let fs_path_arc = Arc::new(fs_path);
+  let synth_dir = synthesize_fs_read_dir_type_from_prototypes(
+    &Arc::new(CalcitTypeAnnotation::EnumDef(res_enum.clone())),
+    &Arc::new(CalcitTypeAnnotation::StructDef(fs_path_arc.clone())),
+    |ty, _| ty.clone(),
+  );
+  assert_eq!(
+    synth_dir,
+    Some(Arc::new(CalcitTypeAnnotation::Enum(
+      res_enum.clone(),
+      Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::struct_type(fs_path_arc)))),
+        Arc::new(CalcitTypeAnnotation::String),
+      ]),
+    )))
+  );
+  // Multi-field path struct is rejected.
+  let bad_path = Arc::new(CalcitStructDef::from_fields(
+    EdnTag::new("BadPath"),
+    vec![EdnTag::new("a"), EdnTag::new("b")],
+  ));
+  assert!(
+    synthesize_fs_read_dir_type_from_prototypes(
+      &Arc::new(CalcitTypeAnnotation::EnumDef(res_enum)),
+      &Arc::new(CalcitTypeAnnotation::StructDef(bad_path)),
+      |ty, _| ty.clone(),
+    )
+    .is_none()
+  );
+
+  // 6. Shared structural join (CoreLintEnv::join_types & join_never_types) and instantiate_poly_fn_with
+  let empty_prog = TypedProgram::default();
+  let env = CoreLintEnv::build(&empty_prog);
+  let opt_never = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Never));
+  let opt_num = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
+  assert_eq!(CalcitTypeAnnotation::join_never_types(&opt_never, &opt_num), Some(opt_num.clone()));
+  assert_eq!(
+    env.join_types(
+      &Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number))),
+      &Arc::new(CalcitTypeAnnotation::Number),
+      "demo",
+    ),
+    Some(Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number))))
+  );
+
+  let exp_cb = CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![Arc::new(CalcitTypeAnnotation::Number)],
+    None,
+    Arc::new(CalcitTypeAnnotation::Number),
+    HashSet::new(),
+  );
+  let inst_ok = instantiate_poly_fn_with(
+    &poly_fn,
+    &exp_cb,
+    &HashSet::new(),
+    0,
+    false,
+    false,
+    |tmpl, actual, gens, b| super::generics::bind_generic_vars(&env, tmpl, actual, gens, b, "demo"),
+    |_, _| true,
+  );
+  assert_eq!(inst_ok.map(|f| f.return_type), Some(Arc::new(CalcitTypeAnnotation::Number)));
+  let inst_fail_bound = instantiate_poly_fn_with(
+    &poly_fn,
+    &exp_cb,
+    &HashSet::new(),
+    0,
+    false,
+    false,
+    |tmpl, actual, gens, b| super::generics::bind_generic_vars(&env, tmpl, actual, gens, b, "demo"),
+    |_, _| false,
+  );
+  assert!(inst_fail_bound.is_none());
+}

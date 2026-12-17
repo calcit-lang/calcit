@@ -187,28 +187,9 @@ impl<'a, 'b> Linter<'a, 'b> {
         "impl method `{mtag}` arity {sa} does not match trait `{oname}` method arity {ta}"
       ));
     }
-    let Some(recv_ty) = sfn.arg_types.first() else { return };
-    let recv_gen = matches!(recv_ty.as_ref(), Ty::TypeVar(v) if sfn.generics.iter().any(|g| Ty::canonical_type_var_name(g) == Ty::canonical_type_var_name(v)));
-    let mut exp_tfn = if recv_gen {
-      tfn.as_ref().clone()
-    } else {
-      tfn.specialize_for_receiver(recv_ty)
+    let Some((synth_fn_ty, exp_fn_ty)) = tfn.specialize_for_impl_method_check(&sfn) else {
+      return;
     };
-    let synth_fn_ty = if sfn.generics.is_empty() && !exp_tfn.generics.is_empty() {
-      let mut rvars = HashSet::new();
-      crate::calcit::type_annotation::collect_bare_type_var_names(recv_ty, &mut rvars);
-      Arc::make_mut(&mut exp_tfn.generics).retain(|g| !rvars.contains(Ty::canonical_type_var_name(g)));
-      if !exp_tfn.generics.is_empty() {
-        let mut q = sfn.as_ref().clone();
-        (q.generics, q.where_bounds) = (exp_tfn.generics.clone(), exp_tfn.where_bounds.clone());
-        Ty::Fn(Arc::new(q))
-      } else {
-        Ty::Fn(sfn.clone())
-      }
-    } else {
-      Ty::Fn(sfn.clone())
-    };
-    let exp_fn_ty = Ty::Fn(Arc::new(exp_tfn));
     self.check_subtype(&synth_fn_ty, &exp_fn_ty, || {
       let (sb, eb) = (synth_fn_ty.to_brief_string(), exp_fn_ty.to_brief_string());
       format!("impl method `{mtag}` signature `{sb}` does not match trait signature `{eb}`")

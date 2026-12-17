@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::{
@@ -222,34 +222,15 @@ pub(in super::super) fn resolve_struct_field_type(
 
 pub(crate) fn resolve_struct_field_type_by_index(type_info: &CalcitTypeAnnotation, idx: usize) -> Option<Arc<CalcitTypeAnnotation>> {
   let (struct_def, definition_ref) = type_info.resolve_to_struct_with_ref()?;
-  let field_type = struct_def.field_types.get(idx)?.clone();
+  let struct_def = match definition_ref {
+    Some((ns, def)) if struct_def.definition_ref.is_none() => struct_def.with_definition_ref(&ns, &def),
+    _ => struct_def,
+  };
   // Resolve declaration-owned names before substituting caller-owned generic
   // arguments, and use the same contract for reads, writes and construction.
-  let field_type = match definition_ref {
-    Some((declaring_ns, _)) => resolve_namespace_type_refs_for_body(field_type, &declaring_ns),
-    None => field_type,
-  };
-  let args = match type_info {
-    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
-    _ => &[],
-  };
-  Some(substitute_declared_generics(&struct_def.generics, args, &field_type))
-}
-
-pub(super) fn substitute_declared_generics(
-  declared_generics: &[Arc<str>],
-  applied_args: &[Arc<CalcitTypeAnnotation>],
-  field_type: &CalcitTypeAnnotation,
-) -> Arc<CalcitTypeAnnotation> {
-  if declared_generics.is_empty() || applied_args.is_empty() {
-    return Arc::new(field_type.to_owned());
-  }
-
-  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-  for (name, arg) in declared_generics.iter().zip(applied_args.iter()) {
-    bindings.insert(name.to_owned(), arg.to_owned());
-  }
-  field_type.substitute_type_vars(&bindings)
+  struct_def.instantiated_field_type(idx, type_info.applied_nominal_args(), |ty, ns| {
+    resolve_namespace_type_refs_for_body(ty.clone(), ns)
+  })
 }
 
 pub(super) fn infer_struct_applied_args<'a>(
