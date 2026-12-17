@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
+use crate::calcit::type_annotation::collect_raw_type_var_names;
 use crate::calcit::{
   CALCIT_INTERNAL_NS, CORE_NS, Calcit, CalcitFnTypeAnnotation, CalcitImport, CalcitList, CalcitProc, CalcitSyntax,
   CalcitTypeAnnotation, DYNAMIC_TYPE, MethodKind,
@@ -14,8 +15,7 @@ use crate::program;
 use super::ast::{TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedParam};
 use super::audit::is_dynamic_expr_type;
 use super::call_inference::{
-  collect_free_type_var_names, extract_literal_tag_expr, extract_option_inner_type, extract_result_inner_types,
-  homogeneous_enum_payload_slot_type, infer_proc_return_type, instantiate_fn_signature_return,
+  extract_literal_tag_expr, homogeneous_enum_payload_slot_type, infer_proc_return_type, instantiate_fn_signature_return,
 };
 use super::lower_call::find_assert_type_for_local;
 use super::lower_expr::lower_expr;
@@ -281,7 +281,7 @@ pub(super) fn specialize_import_hof_callbacks(
         }
       }
       ("option:fold", 3) => {
-        if let Some(inner) = extract_option_inner_type(&args[0].ty).or_else(|| extract_option_inner_type(&first_expanded)) {
+        if let Some(inner) = args[0].ty.extract_option_inner().or_else(|| first_expanded.extract_option_inner()) {
           let out = args[1].ty.resolve_to_fn().map(|sig| sig.return_type.clone());
           specialize_callback_expr_arg(raw_args[2], &mut args[2], &[inner], out.as_ref(), scope, compiled);
         }
@@ -378,12 +378,12 @@ pub(super) fn compose_fn_map_signature(f_sig: &CalcitFnTypeAnnotation, g_sig: &C
   out_sig.return_type = normalize_lexical_type_vars(&mapped_return);
   let mut free = HashSet::new();
   for a in &out_sig.arg_types {
-    collect_free_type_var_names(a, &mut free);
+    collect_raw_type_var_names(a, &mut free);
   }
   if let Some(r) = &out_sig.rest_type {
-    collect_free_type_var_names(r, &mut free);
+    collect_raw_type_var_names(r, &mut free);
   }
-  collect_free_type_var_names(&out_sig.return_type, &mut free);
+  collect_raw_type_var_names(&out_sig.return_type, &mut free);
   let enclosing = current_lowering_generics();
   let kept_generics: Vec<Arc<str>> = out_sig
     .generics
@@ -1113,29 +1113,33 @@ pub(super) fn specialize_method_hof_callbacks(
       specialize_callback_expr_arg(raw_args[0], &mut args[0], &[pair], None, scope, compiled);
     }
     (_, "map" | "and-then" | "filter", 1)
-      if extract_option_inner_type(receiver_ty).is_some() || extract_option_inner_type(&expanded_recv).is_some() =>
+      if receiver_ty.extract_option_inner().is_some() || expanded_recv.extract_option_inner().is_some() =>
     {
-      if let Some(inner) = extract_option_inner_type(receiver_ty).or_else(|| extract_option_inner_type(&expanded_recv)) {
+      if let Some(inner) = receiver_ty.extract_option_inner().or_else(|| expanded_recv.extract_option_inner()) {
         specialize_callback_expr_arg(raw_args[0], &mut args[0], &[inner], None, scope, compiled);
       }
     }
-    (_, "fold", 2) if extract_option_inner_type(receiver_ty).is_some() || extract_option_inner_type(&expanded_recv).is_some() => {
-      if let Some(inner) = extract_option_inner_type(receiver_ty).or_else(|| extract_option_inner_type(&expanded_recv)) {
+    (_, "fold", 2) if receiver_ty.extract_option_inner().is_some() || expanded_recv.extract_option_inner().is_some() => {
+      if let Some(inner) = receiver_ty.extract_option_inner().or_else(|| expanded_recv.extract_option_inner()) {
         let out = args[0].ty.clone();
         specialize_callback_expr_arg(raw_args[1], &mut args[1], &[inner], Some(&out), scope, compiled);
       }
     }
-    (_, "map" | "and-then", 1)
-      if extract_result_inner_types(receiver_ty).is_some() || extract_result_inner_types(&expanded_recv).is_some() =>
-    {
-      if let Some((ok_ty, _)) = extract_result_inner_types(receiver_ty).or_else(|| extract_result_inner_types(&expanded_recv)) {
+    (_, "map" | "and-then", 1) if receiver_ty.extract_result_inners().is_some() || expanded_recv.extract_result_inners().is_some() => {
+      if let Some((ok_ty, _)) = receiver_ty
+        .extract_result_inners()
+        .or_else(|| expanded_recv.extract_result_inners())
+      {
         specialize_callback_expr_arg(raw_args[0], &mut args[0], &[ok_ty], None, scope, compiled);
       }
     }
     (_, "map-err" | "unwrap-or-else", 1)
-      if extract_result_inner_types(receiver_ty).is_some() || extract_result_inner_types(&expanded_recv).is_some() =>
+      if receiver_ty.extract_result_inners().is_some() || expanded_recv.extract_result_inners().is_some() =>
     {
-      if let Some((_, err_ty)) = extract_result_inner_types(receiver_ty).or_else(|| extract_result_inner_types(&expanded_recv)) {
+      if let Some((_, err_ty)) = receiver_ty
+        .extract_result_inners()
+        .or_else(|| expanded_recv.extract_result_inners())
+      {
         specialize_callback_expr_arg(raw_args[0], &mut args[0], &[err_ty], None, scope, compiled);
       }
     }
@@ -1169,9 +1173,7 @@ pub(super) fn specialize_fn_sig_callbacks(
 ) {
   if !fn_sig.cases.is_empty()
     && let Some(matched_case) = fn_sig.cases.iter().find(|case_sig| {
-      let arity = case_sig.call_arity();
-      args.len() >= arity.min
-        && arity.max.is_none_or(|m| args.len() <= m)
+      case_sig.call_arity().accepts(args.len())
         && case_sig
           .arg_types
           .iter()
@@ -1465,15 +1467,10 @@ pub(super) fn specialize_callback_expr_arg_inner(
     && matches!(arg.kind, TypedExprKind::GlobalRef { .. })
     && let Some(sig) = arg.ty.resolve_to_fn()
   {
-    let arity = sig.call_arity();
-    if !sig.generics.is_empty()
-      && sig.where_bounds.is_empty()
-      && expected_params.len() >= arity.min
-      && arity.max.is_none_or(|max| expected_params.len() <= max)
-    {
+    if !sig.generics.is_empty() && sig.where_bounds.is_empty() && sig.call_arity().accepts(expected_params.len()) {
       let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
       for (idx, actual) in expected_params.iter().enumerate() {
-        if let Some(pattern) = sig.arg_types.get(idx).or(sig.rest_type.as_ref()) {
+        if let Some(pattern) = sig.expected_arg_type(idx) {
           collect_type_var_bindings(pattern, actual, &mut bindings);
         }
       }

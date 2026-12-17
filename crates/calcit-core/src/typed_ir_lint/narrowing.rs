@@ -114,13 +114,7 @@ fn extract_def_ref_pair(expr: &TypedExpr) -> Option<(String, String)> {
 }
 
 fn narrow_primitive_by_tag(ctx: LintCtx<'_, '_>, bound_ty: &Ty, tag: &str) -> Option<Arc<Ty>> {
-  let prim = Ty::builtin_type_from_tag_name(tag)?;
-  if !matches!(
-    prim,
-    Ty::Tag | Ty::String | Ty::Number | Ty::Bool | Ty::Symbol | Ty::Nil | Ty::Buffer | Ty::CirruQuote
-  ) {
-    return None;
-  }
+  let prim = Ty::builtin_narrowable_primitive_from_tag(tag)?;
   find_union_member_by_kind(ctx.env, bound_ty, ctx.ns, |m| {
     m == &prim || (matches!(prim, Ty::Number) && matches!(m, Ty::Numeric(_)))
   })

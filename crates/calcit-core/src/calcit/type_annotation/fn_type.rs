@@ -411,12 +411,7 @@ impl CalcitFnTypeAnnotation {
     if let (Some(actual_max), None) = (actual.max, expected.max) {
       return actual_max >= expected.min;
     }
-    actual.min <= expected.min
-      && match (actual.max, expected.max) {
-        (None, _) => true,
-        (Some(actual), Some(expected)) => actual >= expected,
-        (Some(_), None) => false,
-      }
+    actual.subsumes(&expected)
   }
 
   pub fn is_async_invocation(&self) -> bool {
@@ -563,6 +558,11 @@ impl CalcitFnTypeAnnotation {
     out.generics = Arc::new(fresh_names.clone());
     out.where_bounds = Arc::new(fresh_bounds);
     (out, fresh_names)
+  }
+
+  /// Expected parameter type at call-site position `idx`, falling back to `rest_type`.
+  pub(crate) fn expected_arg_type(&self, idx: usize) -> Option<&Arc<CalcitTypeAnnotation>> {
+    self.arg_types.get(idx).or(self.rest_type.as_ref())
   }
 
   /// Specialize a trait method signature for a concrete receiver type by binding

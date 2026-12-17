@@ -30,7 +30,7 @@ pub(super) fn infer_proc_call_return_type(
     && let Some(name_type) = xs.get(1).and_then(|name| resolve_type_value(name, scope_types))
     && name_type.is_proven_for(&CalcitTypeAnnotation::String)
   {
-    return Some(core_option_type(Arc::new(CalcitTypeAnnotation::String)));
+    return Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::String)));
   }
   if matches!(proc, CalcitProc::NativeTraitCall)
     && let Some(signature) = lowered_trait_method_signature(xs, scope_types)
@@ -44,7 +44,9 @@ pub(super) fn infer_proc_call_return_type(
   {
     // A proven nominal value always carries its definition, so the payload is
     // that exact EnumDef. Anonymous inputs retain the open `Option<EnumDef>` contract.
-    return Some(core_option_type(Arc::new(CalcitTypeAnnotation::EnumDef(Arc::new(definition)))));
+    return Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::EnumDef(
+      Arc::new(definition),
+    ))));
   }
   if matches!(proc, CalcitProc::NativeTraitNew)
     && let Some(trait_def) = infer_trait_value(xs, scope_types)
@@ -142,7 +144,7 @@ pub(super) fn infer_proc_call_return_type(
     && let CalcitTypeAnnotation::List(element_type) = type_value.as_ref()
   {
     return Some(if matches!(proc, CalcitProc::NativeListFirst | CalcitProc::NativeListLast) {
-      core_option_type(element_type.clone())
+      CalcitTypeAnnotation::core_option_type(element_type.clone())
     } else {
       element_type.clone()
     });
@@ -155,7 +157,7 @@ pub(super) fn infer_proc_call_return_type(
     && let Some(type_value) = resolve_type_value(first_arg, scope_types)
     && let CalcitTypeAnnotation::Map(_key_type, val_type) = type_value.as_ref()
   {
-    return Some(core_option_type(val_type.clone()));
+    return Some(CalcitTypeAnnotation::core_option_type(val_type.clone()));
   }
   if matches!(proc, CalcitProc::NativeMapDissoc | CalcitProc::NativeMapDiffNew)
     && let Some(first_arg) = xs.get(1)
@@ -240,7 +242,10 @@ pub(super) fn infer_proc_call_return_type(
     && let Some(record_arg) = xs.get(1)
     && let Some(record_type) = resolve_type_value(record_arg, scope_types)
   {
-    return Some(core_type_ref("Result", vec![record_type, Arc::new(CalcitTypeAnnotation::String)]));
+    return Some(CalcitTypeAnnotation::core_result_type(
+      record_type,
+      Arc::new(CalcitTypeAnnotation::String),
+    ));
   }
   // Substitute the type variables that the argument evidence proves, so a
   // generic result such as `Set<K>` keeps the key type of its receiver.

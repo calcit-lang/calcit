@@ -3943,3 +3943,194 @@ fn unified_phase2_shared_type_helpers_stay_consistent() {
   assert_eq!(neg_idx.as_non_negative_int_literal(), None);
   assert_eq!(frac_idx.as_non_negative_int_literal(), None);
 }
+
+#[test]
+fn unified_phase3_shared_contract_and_generic_helpers_stay_consistent() {
+  use crate::calcit::ProcArity;
+  use crate::calcit::type_annotation::{
+    build_type_var_subst, collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names,
+    unsolved_generic_names,
+  };
+
+  // 1. ProcArity::accepts and ProcArity::subsumes
+  let fixed_two = ProcArity { min: 2, max: Some(2) };
+  let opt_one_to_two = ProcArity { min: 1, max: Some(2) };
+  let var_from_one = ProcArity { min: 1, max: None };
+  assert!(!fixed_two.accepts(1));
+  assert!(fixed_two.accepts(2));
+  assert!(!fixed_two.accepts(3));
+  assert!(opt_one_to_two.accepts(1));
+  assert!(opt_one_to_two.accepts(2));
+  assert!(var_from_one.accepts(5));
+  assert!(opt_one_to_two.subsumes(&fixed_two));
+  assert!(!fixed_two.subsumes(&opt_one_to_two));
+  assert!(var_from_one.subsumes(&opt_one_to_two));
+  assert!(!opt_one_to_two.subsumes(&var_from_one));
+
+  // 2. CalcitProc::struct_update_arity_ok
+  assert_eq!(CalcitProc::NativeStructAssoc.struct_update_arity_ok(3), Some(true));
+  assert_eq!(CalcitProc::NativeStructAssoc.struct_update_arity_ok(5), Some(false));
+  assert_eq!(CalcitProc::NativeStructAssocAt.struct_update_arity_ok(4), Some(true));
+  assert_eq!(CalcitProc::NativeStructWith.struct_update_arity_ok(5), Some(true));
+  assert_eq!(CalcitProc::NativeStructWith.struct_update_arity_ok(4), Some(false));
+  assert_eq!(CalcitProc::NativeStructWithAt.struct_update_arity_ok(4), Some(true));
+  assert_eq!(CalcitProc::NativeStructWithAt.struct_update_arity_ok(5), Some(false));
+  assert_eq!(CalcitProc::NativeStructTryWith.struct_update_arity_ok(1), Some(false));
+  assert_eq!(CalcitProc::NativeStructTryWith.struct_update_arity_ok(3), Some(true));
+  assert_eq!(CalcitProc::NativeAdd.struct_update_arity_ok(2), None);
+
+  // 3. Option/Result canonical payload extraction
+  let opt_num = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
+  let res_num_str =
+    CalcitTypeAnnotation::core_result_type(Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String));
+  assert!(CalcitTypeAnnotation::is_core_result_ref_name("calcit.core/Result"));
+  assert!(CalcitTypeAnnotation::is_core_result_ref_name("'Result"));
+  assert!(!CalcitTypeAnnotation::is_core_result_ref_name("demo/Result"));
+  assert_eq!(opt_num.extract_option_inner().as_deref(), Some(&CalcitTypeAnnotation::Number));
+  assert_eq!(
+    res_num_str.core_result_payloads().map(|(ok, err)| (ok.as_ref(), err.as_ref())),
+    Some((&CalcitTypeAnnotation::Number, &CalcitTypeAnnotation::String))
+  );
+  assert_eq!(
+    res_num_str.extract_result_inners(),
+    Some((Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)))
+  );
+  assert_eq!(CalcitTypeAnnotation::Number.core_result_payloads(), None);
+
+  // 4. Collection fold item type and narrowable runtime tag helpers
+  assert_eq!(
+    CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String)).collection_fold_item_type(),
+    Some(Arc::new(CalcitTypeAnnotation::String))
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Number)).collection_fold_item_type(),
+    Some(Arc::new(CalcitTypeAnnotation::Number))
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), Arc::new(CalcitTypeAnnotation::Bool)).collection_fold_item_type(),
+    Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Bool),
+    ]))))
+  );
+  assert_eq!(CalcitTypeAnnotation::Number.collection_fold_item_type(), None);
+  assert!(CalcitTypeAnnotation::RUNTIME_TYPE_KIND_TAGS.contains(&"cirru-quote"));
+  assert_eq!(
+    CalcitTypeAnnotation::builtin_narrowable_primitive_from_tag("string"),
+    Some(CalcitTypeAnnotation::String)
+  );
+  assert_eq!(CalcitTypeAnnotation::builtin_narrowable_primitive_from_tag("list"), None);
+
+  // 5. Fn expected_arg_type and type-variable collection / unsolved_generic_names
+  let var_fn = CalcitFnTypeAnnotation::simple(
+    vec![Arc::from("'T"), Arc::from("U")],
+    vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("'T")))],
+    Some(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U")))),
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    HashSet::new(),
+  );
+  assert_eq!(
+    var_fn.expected_arg_type(0).map(Arc::as_ref),
+    Some(&CalcitTypeAnnotation::TypeVar(Arc::from("'T")))
+  );
+  assert_eq!(
+    var_fn.expected_arg_type(3).map(Arc::as_ref),
+    Some(&CalcitTypeAnnotation::TypeVar(Arc::from("U")))
+  );
+  let fn_ty = CalcitTypeAnnotation::Fn(Arc::new(var_fn));
+  let (mut bare, mut raw, mut tmpl) = (HashSet::new(), HashSet::new(), HashSet::new());
+  collect_bare_type_var_names(&fn_ty, &mut bare);
+  collect_raw_type_var_names(&fn_ty, &mut raw);
+  collect_template_type_var_names(&fn_ty, &mut tmpl);
+  assert!(bare.contains("T") && bare.contains("U") && !bare.contains("'T"));
+  assert!(raw.contains("'T") && raw.contains("T") && raw.contains("U"));
+  assert!(tmpl.contains("'T") && tmpl.contains("T") && tmpl.contains("U"));
+
+  let subst = build_type_var_subst(&[Arc::from("T")], &[Arc::new(CalcitTypeAnnotation::Number)]);
+  assert_eq!(
+    unsolved_generic_names(&[Arc::from("'T"), Arc::from("U")], &subst),
+    HashSet::from(["U".to_owned()])
+  );
+
+  // 6. StructDef/EnumDef matches_type_ref and payload_types_at_slot
+  let mut sd = CalcitStructDef::from_fields(EdnTag::new("Point"), vec![EdnTag::new("x")]);
+  sd = sd.with_definition_ref("demo.geo", "Point");
+  assert!(sd.matches_type_ref("demo.geo/Point"));
+  assert!(sd.matches_type_ref("'Point"));
+  assert!(!sd.matches_type_ref("other.ns/Point"));
+
+  let opt_enum = CORE_STDLIB_INDEX.enums.get("calcit.core/Option").expect("core Option enum");
+  assert!(opt_enum.matches_type_ref("calcit.core/Option"));
+  assert!(opt_enum.matches_type_ref("Option"));
+  assert!(!opt_enum.matches_type_ref("demo/Option"));
+  let opt_subst = build_type_var_subst(opt_enum.generics(), &[Arc::new(CalcitTypeAnnotation::String)]);
+  assert_eq!(
+    opt_enum.payload_types_at_slot(Some(0), &opt_subst),
+    vec![Arc::new(CalcitTypeAnnotation::String)]
+  );
+
+  // 7. TypedFn::proc_forwarder_arity
+  let forwarder = TypedFn {
+    params: vec![
+      TypedParam {
+        sym: Arc::from("a"),
+        idx: 0,
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+      },
+      TypedParam {
+        sym: Arc::from("b"),
+        idx: 1,
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+      },
+    ],
+    rest_param: None,
+    return_ty: Arc::new(CalcitTypeAnnotation::Number),
+    body: vec![TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::Range,
+        args: vec![
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Number),
+            TypedExprKind::Local {
+              sym: Arc::from("a"),
+              idx: 0,
+            },
+          ),
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Number),
+            TypedExprKind::Local {
+              sym: Arc::from("b"),
+              idx: 1,
+            },
+          ),
+        ],
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  assert_eq!(forwarder.proc_forwarder_arity(), Some(ProcArity { min: 1, max: Some(2) }));
+
+  // 8. Shared bind_generic_vars_with via CoreLintEnv (strict conflict rejection)
+  let empty_prog = TypedProgram::default();
+  let env = CoreLintEnv::build(&empty_prog);
+  let mut bindings = HashMap::new();
+  let t_var = CalcitTypeAnnotation::TypeVar(Arc::from("T"));
+  assert!(super::generics::bind_generic_vars(
+    &env,
+    &t_var,
+    &Arc::new(CalcitTypeAnnotation::Number),
+    &[Arc::from("T")],
+    &mut bindings,
+    "demo",
+  ));
+  assert!(!super::generics::bind_generic_vars(
+    &env,
+    &t_var,
+    &Arc::new(CalcitTypeAnnotation::String),
+    &[Arc::from("T")],
+    &mut bindings,
+    "demo",
+  ));
+}

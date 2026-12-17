@@ -129,7 +129,7 @@ impl<'a, 'b> Linter<'a, 'b> {
     self.expect_err(kind, desc, got, &format!("`{}`", expected.to_brief_string()));
   }
   pub(super) fn check_arity(&mut self, label: &str, actual: usize, min: usize, max: Option<usize>) -> bool {
-    if actual < min || max.is_some_and(|m| actual > m) {
+    if !(crate::calcit::ProcArity { min, max }).accepts(actual) {
       let max_s = max.map_or_else(|| "*".to_owned(), |m| m.to_string());
       self.arity_err(format!("{label} expects {min}..{max_s} argument(s), got {actual}"));
       return false;
@@ -196,12 +196,7 @@ impl<'a, 'b> Linter<'a, 'b> {
     };
     let synth_fn_ty = if sfn.generics.is_empty() && !exp_tfn.generics.is_empty() {
       let mut rvars = HashSet::new();
-      recv_ty.walk_components(&mut |n| {
-        if let Ty::TypeVar(v) = n {
-          rvars.insert(Ty::canonical_type_var_name(v).to_owned());
-        }
-        true
-      });
+      crate::calcit::type_annotation::collect_bare_type_var_names(recv_ty, &mut rvars);
       Arc::make_mut(&mut exp_tfn.generics).retain(|g| !rvars.contains(Ty::canonical_type_var_name(g)));
       if !exp_tfn.generics.is_empty() {
         let mut q = sfn.as_ref().clone();

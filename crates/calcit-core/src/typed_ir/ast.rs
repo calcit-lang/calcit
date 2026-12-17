@@ -161,6 +161,31 @@ impl TypedFn {
     Arc::new(CalcitTypeAnnotation::Fn(Arc::new(self.to_fn_signature())))
   }
 
+  /// When a fixed-arity wrapper forwards all its parameters directly to a single
+  /// [`CalcitProc`] whose minimum arity is lower, return the effective runtime arity.
+  pub(crate) fn proc_forwarder_arity(&self) -> Option<crate::calcit::ProcArity> {
+    if self.rest_param.is_some() || self.body.len() != 1 {
+      return None;
+    }
+    let TypedExprKind::CallProc { proc, args } = &self.body[0].kind else {
+      return None;
+    };
+    let n = self.params.len();
+    if args.len() != n
+      || !args
+        .iter()
+        .zip(&self.params)
+        .all(|(a, p)| matches!(&a.kind, TypedExprKind::Local { sym, idx } if *sym == p.sym && *idx == p.idx))
+    {
+      return None;
+    }
+    let arity = proc.arity()?;
+    (arity.min < n && arity.max.is_none_or(|m| m >= n)).then_some(crate::calcit::ProcArity {
+      min: arity.min,
+      max: Some(n),
+    })
+  }
+
   /// Whether this function is a `:open :decode` boundary returning a closed non-`Dynamic` type.
   pub(crate) fn has_static_decode_boundary(&self, sig: &crate::calcit::CalcitFnTypeAnnotation) -> bool {
     sig.is_decode_open() && !self.return_ty.contains_dynamic()

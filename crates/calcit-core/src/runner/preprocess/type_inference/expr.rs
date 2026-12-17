@@ -322,14 +322,17 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
 
         Calcit::Syntax(CalcitSyntax::TryJsCast, _) => xs
           .get(2)
-          .map(|form| core_option_type(parse_scoped_type_annotation_form(form, scope_types))),
+          .map(|form| CalcitTypeAnnotation::core_option_type(parse_scoped_type_annotation_form(form, scope_types))),
 
         Calcit::Syntax(CalcitSyntax::TryJs, _) => {
           let ok_ty = xs
             .get(1)
             .and_then(|body| infer_type_from_expr(body, scope_types))
             .unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-          Some(core_type_ref("Result", vec![ok_ty, Arc::new(CalcitTypeAnnotation::String)]))
+          Some(CalcitTypeAnnotation::core_result_type(
+            ok_ty,
+            Arc::new(CalcitTypeAnnotation::String),
+          ))
         }
 
         Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs.get(2).map(|form| {
@@ -340,7 +343,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
         Calcit::Syntax(CalcitSyntax::TryParseCirruEdnAs | CalcitSyntax::TryDecodeMapAs, _) => xs.get(2).map(|form| {
           let desugared = desugar_type_form(form);
           let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[]);
-          core_type_ref("Result", vec![target, Arc::new(CalcitTypeAnnotation::String)])
+          CalcitTypeAnnotation::core_result_type(target, Arc::new(CalcitTypeAnnotation::String))
         }),
 
         Calcit::Syntax(CalcitSyntax::AnyBox, _) => Some(Arc::new(CalcitTypeAnnotation::Any)),
@@ -354,7 +357,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             let parsed_form = desugared.as_ref().unwrap_or(form);
             super::super::resolve_type_form_in_scope(parsed_form, parsed_form, &[], scope_types)
           };
-          core_option_type(CalcitTypeAnnotation::normalize_any_downcast_target(&target))
+          CalcitTypeAnnotation::core_option_type(CalcitTypeAnnotation::normalize_any_downcast_target(&target))
         }),
 
         Calcit::Syntax(CalcitSyntax::DynBox, _) => xs.get(2).and_then(|trait_form| match trait_form {

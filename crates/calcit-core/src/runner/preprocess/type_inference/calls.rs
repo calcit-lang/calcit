@@ -416,13 +416,6 @@ pub(super) fn enrich_declared_struct_return_with_impls(
   }
 }
 
-pub(super) fn core_type_ref(name: &str, args: Vec<Arc<CalcitTypeAnnotation>>) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::TypeRef(
-    Arc::from(format!("{}/{name}", calcit::CORE_NS)),
-    Arc::new(args),
-  ))
-}
-
 pub(super) fn infer_core_nominal_absence_return_type(
   def: &str,
   call_expr: &CalcitList,
@@ -438,18 +431,16 @@ pub(super) fn infer_core_nominal_absence_return_type(
           _ => None,
         })
         .unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-      Some(core_type_ref("Option", vec![element_type]))
+      Some(CalcitTypeAnnotation::core_option_type(element_type))
     }
-    "find-index" | "index-of" => Some(core_type_ref("Option", vec![tag_annotation("number")])),
-    "parse-float" => Some(core_type_ref("Result", vec![tag_annotation("number"), tag_annotation("string")])),
-    "get-env" => Some(core_type_ref("Option", vec![tag_annotation("string")])),
+    "find-index" | "index-of" => Some(CalcitTypeAnnotation::core_option_type(tag_annotation("number"))),
+    "parse-float" => Some(CalcitTypeAnnotation::core_result_type(
+      tag_annotation("number"),
+      tag_annotation("string"),
+    )),
+    "get-env" => Some(CalcitTypeAnnotation::core_option_type(tag_annotation("string"))),
     _ => None,
   }
-}
-
-/// Nominal `calcit.core/Option<T>`, the result type of absence-returning primitives (#1554).
-pub(super) fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  CalcitTypeAnnotation::core_option_type(inner)
 }
 
 pub(super) fn js_host_value_type() -> Arc<CalcitTypeAnnotation> {

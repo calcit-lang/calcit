@@ -227,6 +227,42 @@ impl CalcitTypeAnnotation {
     }
   }
 
+  /// Complete list of runtime `type-of` kind tags shared by predicate narrowing
+  /// and static predicate evaluation across preprocess and CoreLint.
+  pub(crate) const RUNTIME_TYPE_KIND_TAGS: &'static [&'static str] = &[
+    "bool",
+    "number",
+    "string",
+    "symbol",
+    "tag",
+    "list",
+    "map",
+    "set",
+    "fn",
+    "macro",
+    "nil",
+    "unit",
+    "ref",
+    "buffer",
+    "buf-list",
+    "cirru-quote",
+    "struct",
+    "struct-def",
+    "enum",
+    "enum-def",
+  ];
+
+  /// Map a runtime `type-of` tag name to its narrowable primitive type
+  /// (`Tag`, `String`, `Number`, `Bool`, `Symbol`, `Nil`, `Buffer`, `CirruQuote`).
+  pub(crate) fn builtin_narrowable_primitive_from_tag(tag: &str) -> Option<Self> {
+    let prim = Self::builtin_type_from_tag_name(tag)?;
+    matches!(
+      prim,
+      Self::Tag | Self::String | Self::Number | Self::Bool | Self::Symbol | Self::Nil | Self::Buffer | Self::CirruQuote
+    )
+    .then_some(prim)
+  }
+
   /// Map a built-in runtime type predicate name (`list?`, `string?`, etc.) to
   /// its canonical runtime type-kind tag (`"list"`, `"string"`, etc.).
   pub(crate) fn predicate_target_kind(pred_name: &str) -> Option<&'static str> {

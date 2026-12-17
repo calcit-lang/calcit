@@ -105,6 +105,37 @@ impl CalcitEnumDef {
     }
   }
 
+  /// Whether a `TypeRef` name refers to this enum definition by qualified
+  /// `definition_ref` or short name fallback.
+  pub(crate) fn matches_type_ref(&self, ref_name: &str) -> bool {
+    let clean_ref = ref_name.trim_start_matches('\'');
+    if let Some(def_ref) = self.definition_ref().map(AsRef::as_ref)
+      && clean_ref.contains('/')
+    {
+      return def_ref == clean_ref;
+    }
+    let short_ref = clean_ref.rsplit('/').next().unwrap_or(clean_ref);
+    self.name().ref_str() == short_ref
+  }
+
+  /// Collect substituted payload types across all variants at a specific payload
+  /// `slot` (0-based, excluding the variant tag) or across all slots when `slot` is `None`.
+  pub(crate) fn payload_types_at_slot(
+    &self,
+    slot: Option<usize>,
+    subst: &super::type_annotation::TypeBindings,
+  ) -> Vec<Arc<CalcitTypeAnnotation>> {
+    self
+      .variants
+      .iter()
+      .flat_map(|v| match slot {
+        Some(k) => v.payload_types().get(k).into_iter().collect::<Vec<_>>(),
+        None => v.payload_types().iter().collect(),
+      })
+      .map(|p| CalcitTypeAnnotation::subst_type_vars_opt(p, subst))
+      .collect()
+  }
+
   /// Return a cloned enum definition with every variant payload annotation transformed
   /// directly, preserving parameterized container payloads (`List<T>`, `Map<K, V>`, `Set<T>`,
   /// `Tuple`, `Ref`, etc.) without a lossy `Calcit` serialization roundtrip.

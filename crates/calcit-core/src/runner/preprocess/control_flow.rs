@@ -283,31 +283,12 @@ pub(super) fn type_of_equality_predicate(
       _ => None,
     }
   };
-  const RUNTIME_TYPE_KINDS: &[&str] = &[
-    "bool",
-    "number",
-    "string",
-    "symbol",
-    "tag",
-    "list",
-    "map",
-    "set",
-    "fn",
-    "macro",
-    "nil",
-    "unit",
-    "ref",
-    "buffer",
-    "buf-list",
-    "cirru-quote",
-    "struct",
-    "struct-def",
-    "enum",
-    "enum-def",
-  ];
   let extract_kind_tag = |expr: &Calcit| -> Option<&'static str> {
     let Calcit::Tag(tag) = expr else { return None };
-    RUNTIME_TYPE_KINDS.iter().copied().find(|&kind| kind == tag.ref_str())
+    CalcitTypeAnnotation::RUNTIME_TYPE_KIND_TAGS
+      .iter()
+      .copied()
+      .find(|&kind| kind == tag.ref_str())
   };
   let (left, right) = (left?, right?);
   match (extract_type_of_local(left), extract_kind_tag(right)) {

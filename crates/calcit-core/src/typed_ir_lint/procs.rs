@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::calcit::type_annotation::unsolved_generic_names;
 use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitProc, CalcitTypeAnnotation as Ty, OpenTypeFamily};
 use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind as Kind, TypedLiteral};
 
@@ -10,8 +11,8 @@ use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::{Linter, LocalScope};
 use super::env::CoreLintEnv;
-use super::generics::{bind_generic_vars, build_type_var_subst, instantiate_poly_fn_against, mentions_any_type_var, subst_opt};
-use super::methods::{prepend_ty, unsolved_generic_names};
+use super::generics::{bind_generic_vars, build_type_var_subst, instantiate_poly_fn_against, mentions_any_type_var};
+use super::methods::prepend_ty;
 use super::stdlib::CORE_STDLIB_INDEX;
 use super::subtype::anon_enum_ty;
 
@@ -24,7 +25,7 @@ fn collect_shortcut_tails(
   unresolved: &HashSet<String>,
   out: &mut (Vec<Arc<Ty>>, Vec<Arc<Ty>>),
 ) -> bool {
-  crate::typed_ir::visit_shortcut_fold_tails(expr, scope, &|t| subst_opt(t, subst), &mut |ctrl_expr, ctrl, pay| {
+  crate::typed_ir::visit_shortcut_fold_tails(expr, scope, &|t| Ty::subst_type_vars_opt(t, subst), &mut |ctrl_expr, ctrl, pay| {
     if pay.contains_dynamic() || !env.is_subtype(ctrl, &Ty::Bool, c_ns) {
       return false;
     }
@@ -95,12 +96,15 @@ impl Linter<'_, '_> {
       return self.fail(ErrKind::DynamicLeakage, format!("{label} carries unsealed `Dynamic` operand"));
     }
     let (env, ns, ctx) = (self.env, self.ns, self.ctx);
-    let elem_ty = match env.unfold_type_alias(&arg_tys[0], ns).as_ref() {
-      Ty::List(e) | Ty::Set(e) => e.clone(),
-      Ty::Map(k, v) => Arc::new(Ty::Tuple(Arc::new(vec![k.clone(), v.clone()]))),
-      Ty::Tuple(slots) => self.join_homogeneous_elements(label, slots)?,
-      Ty::Never => Arc::new(Ty::Never),
-      _ => return self.fail_expect_type(&format!("{label} collection"), &arg_tys[0], "collection"),
+    let u_coll = env.unfold_type_alias(&arg_tys[0], ns);
+    let elem_ty = if let Some(e) = u_coll.collection_fold_item_type() {
+      e
+    } else {
+      match u_coll.as_ref() {
+        Ty::Tuple(slots) => self.join_homogeneous_elements(label, slots)?,
+        Ty::Never => Arc::new(Ty::Never),
+        _ => return self.fail_expect_type(&format!("{label} collection"), &arg_tys[0], "collection"),
+      }
     };
     let (init_ty, default_ty) = (&arg_tys[1], &arg_tys[2]);
     let cb_sig = env
@@ -135,7 +139,7 @@ impl Linter<'_, '_> {
         let _ = bind_generic_vars(env, &func.params[1].ty, &elem_ty, &poly_g, &mut subst, &c_ns);
       }
       func.params.iter().for_each(|p| {
-        fn_sc.insert((p.sym.clone(), p.idx), subst_opt(&p.ty, &subst));
+        fn_sc.insert((p.sym.clone(), p.idx), Ty::subst_type_vars_opt(&p.ty, &subst));
       });
       let unresolved = unsolved_generic_names(&poly_g, &subst);
       let mut out = (Vec::new(), Vec::new());
@@ -233,21 +237,11 @@ impl Linter<'_, '_> {
       };
     };
     let subst = build_type_var_subst(ed.generics(), &ta);
-    let slots = |slot: Option<usize>| -> Vec<Arc<Ty>> {
-      ed.variants()
-        .iter()
-        .flat_map(|v| match slot {
-          Some(k) => v.payload_types().get(k).into_iter().collect::<Vec<_>>(),
-          None => v.payload_types().iter().collect(),
-        })
-        .map(|p| subst_opt(p, &subst))
-        .collect()
-    };
     let is_anon = Ty::is_anonymous_enum_def(&ed);
     if let Some(k) = lit_idx
       && (!is_assoc || !is_anon)
     {
-      let ss = slots(Some(k - 1));
+      let ss = ed.payload_types_at_slot(Some(k - 1), &subst);
       if ss.is_empty() {
         return self.fail(
           ErrKind::InvalidEnumOp,
@@ -265,7 +259,7 @@ impl Linter<'_, '_> {
     }
     if !is_assoc {
       if ed.variants().len() == 1 && !ed.variants()[0].payload_types().is_empty() {
-        return self.join_homogeneous_elements(label, &slots(None));
+        return self.join_homogeneous_elements(label, &ed.payload_types_at_slot(None, &subst));
       }
       let eb = e_arg.to_brief_string();
       return self.fail(
@@ -274,7 +268,7 @@ impl Linter<'_, '_> {
       );
     }
     if !is_anon {
-      let all = slots(None);
+      let all = ed.payload_types_at_slot(None, &subst);
       if !all.is_empty()
         && !self.env.is_subtype(&arg_tys[2], &Ty::Tag, self.ns)
         && !all.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns))
@@ -303,11 +297,10 @@ impl Linter<'_, '_> {
     let foldl_norm: Vec<Arc<Ty>>;
     let arg_tys: &[Arc<Ty>] = if matches!(proc, CalcitProc::Foldl | CalcitProc::NativeListFoldl)
       && let Some(coll) = arg_tys.first()
-      && let Some(elem) = match env.unfold_type_alias(coll, ns).as_ref() {
-        Ty::Map(k, v) => Some(Arc::new(Ty::Tuple(Arc::new(vec![k.clone(), v.clone()])))),
-        Ty::Set(item) => Some(item.clone()),
-        _ => None,
-      } {
+      && let u_coll = env.unfold_type_alias(coll, ns)
+      && matches!(u_coll.as_ref(), Ty::Map(_, _) | Ty::Set(_))
+      && let Some(elem) = u_coll.collection_fold_item_type()
+    {
       foldl_norm = prepend_ty(&Arc::new(Ty::List(elem)), &arg_tys[1..]);
       &foldl_norm
     } else {
@@ -407,12 +400,7 @@ impl Linter<'_, '_> {
       | CalcitProc::NativeStructWith
       | CalcitProc::NativeStructWithAt
       | CalcitProc::NativeStructTryWith => {
-        let step = if proc == CalcitProc::NativeStructWithAt { 3 } else { 2 };
-        let ok = !arg_tys.is_empty()
-          && (arg_tys.len() - 1).is_multiple_of(step)
-          && (proc != CalcitProc::NativeStructAssoc || arg_tys.len() == 3)
-          && (proc != CalcitProc::NativeStructTryWith || arg_tys.len() >= 3);
-        if !ok {
+        if proc.struct_update_arity_ok(arg_tys.len()) != Some(true) {
           return self.fail_arity(format!(
             "`{}` expects valid field update arguments, got {}",
             proc.as_ref(),

@@ -39,8 +39,10 @@ pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;
 pub(crate) use self::nominal_source::{code_declares_data_definition, code_resolves_to_nominal_type_def, dedup_generic_names};
 pub(crate) use self::relations::{
-  CallTypeProof, build_type_var_subst, family_of_bound_trait, free_type_variable_names, insert_type_var_binding,
-  lexical_type_variables_in_forms, lookup_type_var_binding, mentions_any_type_var, proves_trait_bound, same_data_schema_annotation,
+  CallTypeProof, GenericBindContext, bind_generic_vars_with, build_type_var_subst, collect_bare_type_var_names,
+  collect_raw_type_var_names, collect_template_type_var_names, family_of_bound_trait, free_type_variable_names,
+  insert_type_var_binding, lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var,
+  proves_trait_bound, same_data_schema_annotation, unsolved_generic_names,
 };
 pub use self::relations::{TypeBoundaryReason, TypeProof};
 pub use self::runtime::{
@@ -1030,6 +1032,12 @@ impl CalcitTypeAnnotation {
     matches!(stripped, "Option" | "calcit.core/Option")
   }
 
+  /// Whether a bare or qualified `TypeRef` name denotes `calcit.core/Result`.
+  pub(crate) fn is_core_result_ref_name(name: &str) -> bool {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    matches!(stripped, "Result" | "calcit.core/Result")
+  }
+
   /// Extract the payload type of a nominal `calcit.core/Option<T>` annotation
   /// (either an applied `TypeRef` or a resolved `Enum`), without treating
   /// legacy `Nullable` wrappers as `Option`.
@@ -1040,6 +1048,88 @@ impl CalcitTypeAnnotation {
         Some(&args[0])
       }
       _ => None,
+    }
+  }
+
+  /// Extract `(Ok, Err)` payload types of a nominal `calcit.core/Result<Ok, Err>` annotation.
+  pub(crate) fn core_result_payloads(&self) -> Option<(&Arc<Self>, &Arc<Self>)> {
+    match self {
+      Self::TypeRef(name, args) if args.len() == 2 && Self::is_core_result_ref_name(name) => Some((&args[0], &args[1])),
+      Self::Enum(base, args) if args.len() == 2 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Result") => {
+        Some((&args[0], &args[1]))
+      }
+      _ => None,
+    }
+  }
+
+  /// Extract the inner payload type of `Option<T>`, treating an unparameterized
+  /// `Option` enum annotation as `Never`.
+  pub(crate) fn extract_option_inner(&self) -> Option<Arc<Self>> {
+    if let Some(inner) = self.core_option_payload() {
+      return Some(inner.clone());
+    }
+    match self {
+      Self::Enum(def, args)
+        if def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/Option") || def.name().ref_str() == "Option" =>
+      {
+        match args.as_slice() {
+          [inner] => Some(inner.clone()),
+          [] => Some(Arc::new(Self::Never)),
+          _ => None,
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Extract `(Ok, Err)` inner types of `Result<Ok, Err>`, treating an
+  /// unparameterized `Result` enum annotation as `(Never, Never)`.
+  pub(crate) fn extract_result_inners(&self) -> Option<(Arc<Self>, Arc<Self>)> {
+    if let Some((ok, err)) = self.core_result_payloads() {
+      return Some((ok.clone(), err.clone()));
+    }
+    match self {
+      Self::Enum(def, args)
+        if def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/Result") || def.name().ref_str() == "Result" =>
+      {
+        match args.as_slice() {
+          [ok, err] => Some((ok.clone(), err.clone())),
+          [] => {
+            let never = Arc::new(Self::Never);
+            Some((never.clone(), never))
+          }
+          _ => None,
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Canonical element type yielded when iterating or folding a collection
+  /// (`List<T>` / `Set<T>` -> `T`, `Map<K, V>` -> `Tuple<K, V>`).
+  pub(crate) fn collection_fold_item_type(&self) -> Option<Arc<Self>> {
+    match self {
+      Self::List(e) | Self::Set(e) => Some(e.clone()),
+      Self::Map(k, v) => Some(Arc::new(Self::Tuple(Arc::new(vec![k.clone(), v.clone()])))),
+      _ => None,
+    }
+  }
+
+  /// Substitute type variables only when `subst` is non-empty, avoiding cloning/rebuilding.
+  pub(crate) fn subst_type_vars_opt(ty: &Arc<Self>, subst: &TypeBindings) -> Arc<Self> {
+    if subst.is_empty() {
+      ty.clone()
+    } else {
+      ty.substitute_type_vars(subst)
+    }
+  }
+
+  /// Substitute type variables with `where`-bound awareness only when `subst` is non-empty.
+  pub(crate) fn subst_type_vars_with_bounds_opt(ty: &Arc<Self>, subst: &TypeBindings, bounds: &[CalcitGenericBound]) -> Arc<Self> {
+    if subst.is_empty() {
+      ty.clone()
+    } else {
+      ty.substitute_type_vars_with_where_bounds(subst, bounds)
     }
   }
 

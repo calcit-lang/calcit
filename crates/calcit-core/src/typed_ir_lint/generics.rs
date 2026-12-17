@@ -3,23 +3,44 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::calcit::type_annotation::{GenericBindContext, bind_generic_vars_with};
 pub(super) use crate::calcit::type_annotation::{
-  build_type_var_subst, insert_type_var_binding, lookup_type_var_binding as lookup_binding, mentions_any_type_var,
+  build_type_var_subst, insert_type_var_binding, lookup_type_var_binding as lookup_binding, lookup_type_var_bounds as lookup_tv_bounds,
+  mentions_any_type_var,
 };
 use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty};
 
 use super::defs::{LintCtx, Linter};
 use super::env::CoreLintEnv;
 
-pub(super) fn lookup_tv_bounds<'a>(map: &'a HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>, name: &str) -> Option<&'a Vec<Arc<CalcitTrait>>> {
-  map.get(Ty::canonical_type_var_name(name)).or_else(|| map.get(name))
+struct LintBindCtx<'a, 'b> {
+  env: &'b CoreLintEnv<'a>,
+  generics: &'b [Arc<str>],
+  ns: &'b str,
 }
 
-pub(super) fn subst_opt(ty: &Arc<Ty>, subst: &HashMap<Arc<str>, Arc<Ty>>) -> Arc<Ty> {
-  if subst.is_empty() {
-    ty.clone()
-  } else {
-    ty.substitute_type_vars(subst)
+impl GenericBindContext for LintBindCtx<'_, '_> {
+  fn unfold_template(&self, ty: &Ty) -> Arc<Ty> {
+    self.env.unfold_raw(ty, self.ns)
+  }
+  fn unfold_actual(&self, ty: &Arc<Ty>) -> Arc<Ty> {
+    self.env.unfold_type_alias(ty, self.ns)
+  }
+  fn resolve_struct_args(&self, _raw_actual: &Arc<Ty>, unfolded_actual: &Arc<Ty>) -> Option<Vec<Arc<Ty>>> {
+    self.env.resolve_struct(unfolded_actual, self.ns).map(|(_, a)| a)
+  }
+  fn resolve_enum_args(&self, _raw_actual: &Arc<Ty>, unfolded_actual: &Arc<Ty>) -> Option<Vec<Arc<Ty>>> {
+    self.env.resolve_enum(unfolded_actual, self.ns).map(|(_, a)| a)
+  }
+  fn resolve_fn(&self, _raw_actual: &Arc<Ty>, unfolded_actual: &Arc<Ty>) -> Option<Arc<CalcitFnTypeAnnotation>> {
+    self.env.resolve_to_fn(unfolded_actual, self.ns)
+  }
+  fn merge_binding(&self, existing: &Arc<Ty>, actual: &Arc<Ty>) -> Option<Arc<Ty>> {
+    self.env.join_types(existing, actual, self.ns)
+  }
+  fn should_bind_var(&self, name: &str) -> bool {
+    let bare = Ty::canonical_type_var_name(name);
+    self.generics.iter().any(|g| Ty::canonical_type_var_name(g) == bare)
   }
 }
 
@@ -51,7 +72,7 @@ pub(super) fn instantiate_poly_fn_against(
   let mut bindings = HashMap::new();
   for (idx, exp_p) in expected.arg_types.iter().enumerate() {
     if can_bind(exp_p) {
-      let Some(tmpl) = fresh_sig.arg_types.get(idx).or(fresh_sig.rest_type.as_ref()) else {
+      let Some(tmpl) = fresh_sig.expected_arg_type(idx) else {
         break;
       };
       if !bind_generic_vars(env, tmpl, exp_p, &fresh_names, &mut bindings, ns) {
@@ -111,71 +132,6 @@ pub(super) fn bind_generic_vars(
   bindings: &mut HashMap<Arc<str>, Arc<Ty>>,
   ns: &str,
 ) -> bool {
-  let (u_tmpl, u_act) = (env.unfold_raw(template, ns), env.unfold_type_alias(actual, ns));
-  let bind_slice = |ts: &[Arc<Ty>], acts: &[Arc<Ty>], b: &mut HashMap<_, _>| {
-    ts.len() == acts.len() && ts.iter().zip(acts).all(|(t, a)| bind_generic_vars(env, t, a, generics, b, ns))
-  };
-  match (u_tmpl.as_ref(), u_act.as_ref()) {
-    (Ty::TypeVar(name), _)
-      if generics
-        .iter()
-        .any(|g| Ty::canonical_type_var_name(g) == Ty::canonical_type_var_name(name)) =>
-    {
-      let bound = match lookup_binding(bindings, name) {
-        Some(existing) if existing == actual => return true,
-        Some(existing) => match env.join_types(existing, actual, ns) {
-          Some(j) => j,
-          None => return false,
-        },
-        None => actual.clone(),
-      };
-      insert_type_var_binding(bindings, name, bound);
-      true
-    }
-    (Ty::List(t), Ty::List(a)) | (Ty::Set(t), Ty::Set(a)) | (Ty::Ref(t, _), Ty::Ref(a, _)) | (Ty::Nullable(t), Ty::Nullable(a)) => {
-      bind_generic_vars(env, t, a, generics, bindings, ns)
-    }
-    (Ty::List(t), Ty::Tuple(slots)) => {
-      Ty::homogeneous_tuple_item(slots).is_none_or(|e| bind_generic_vars(env, t, e, generics, bindings, ns))
-    }
-    (Ty::Variadic(t), _) => bind_generic_vars(env, t, actual, generics, bindings, ns),
-    (Ty::Map(tk, tv), Ty::Map(ak, av)) => {
-      bind_generic_vars(env, tk, ak, generics, bindings, ns) && bind_generic_vars(env, tv, av, generics, bindings, ns)
-    }
-    (Ty::Tuple(ts), Ty::Tuple(acts)) if ts.len() == acts.len() => bind_slice(ts, acts, bindings),
-    (Ty::AssocType(base, assoc, t_args), _) => {
-      let proj = Ty::project_associated_type_with_args(base.substitute_type_vars(bindings), assoc.clone(), t_args.clone());
-      if proj.as_ref() != u_tmpl.as_ref() {
-        return bind_generic_vars(env, &proj, actual, generics, bindings, ns);
-      }
-      if let Ty::AssocType(ab, aa, a_args) = u_act.as_ref()
-        && assoc == aa
-        && t_args.len() == a_args.len()
-      {
-        return bind_generic_vars(env, base, ab, generics, bindings, ns) && bind_slice(t_args, a_args, bindings);
-      }
-      true
-    }
-    (Ty::Struct(_, t_args) | Ty::Enum(_, t_args) | Ty::TypeRef(_, t_args), _) if !t_args.is_empty() => {
-      let a_args = match u_tmpl.as_ref() {
-        Ty::Struct(_, _) => env.resolve_struct(&u_act, ns).map(|(_, a)| a),
-        Ty::Enum(_, _) => env.resolve_enum(&u_act, ns).map(|(_, a)| a),
-        _ => env
-          .resolve_struct(&u_act, ns)
-          .map(|(_, a)| a)
-          .or_else(|| env.resolve_enum(&u_act, ns).map(|(_, a)| a)),
-      };
-      a_args
-        .filter(|a| t_args.len() == a.len())
-        .is_none_or(|a| bind_slice(t_args, &a, bindings))
-    }
-    (Ty::Fn(ts), _) => env
-      .resolve_to_fn(&u_act, ns)
-      .filter(|a| ts.arg_types.len() == a.arg_types.len())
-      .is_none_or(|a| {
-        bind_slice(&ts.arg_types, &a.arg_types, bindings)
-          && bind_generic_vars(env, &ts.return_type, &a.return_type, generics, bindings, ns)
-      }),
-    _ => true,
-  }
+  let ctx = LintBindCtx { env, generics, ns };
+  bind_generic_vars_with(&ctx, template, actual, bindings)
 }

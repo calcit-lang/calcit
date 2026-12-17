@@ -10,7 +10,7 @@ use crate::program;
 use super::ast::{TypedExpr, TypedExprKind, TypedLiteral};
 use super::audit::is_dynamic_expr_type;
 use super::lower_expr::lower_expr;
-use super::lower_nominal::{core_result_type, infer_homogeneous_type};
+use super::lower_nominal::infer_homogeneous_type;
 use super::{current_lowering_ns, normalize_lexical_type_vars};
 
 pub(super) fn lower_data_shape_syntax_expr(
@@ -65,12 +65,12 @@ pub(super) fn lower_data_shape_syntax_expr(
     CalcitSyntax::ParseCirruEdnAs => ("parse-cirru-edn-as", resolved_target_ty),
     CalcitSyntax::TryParseCirruEdnAs => (
       "try-parse-cirru-edn-as",
-      core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
+      CalcitTypeAnnotation::core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
     ),
     CalcitSyntax::DecodeMapAs => ("decode-map-as", resolved_target_ty),
     CalcitSyntax::TryDecodeMapAs => (
       "try-decode-map-as",
-      core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
+      CalcitTypeAnnotation::core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
     ),
     CalcitSyntax::EncodeMapAs => ("encode-map-as", infer_encoded_map_return_type(&graph)),
     _ => unreachable!("non-data-shape syntax"),
