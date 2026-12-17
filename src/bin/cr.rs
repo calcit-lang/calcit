@@ -2498,9 +2498,17 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
   let (effects, blocking): (Vec<_>, Vec<_>) = blocking.into_iter().partition(|error| {
     matches!(
       error.code(),
-      Some(runner::preprocess::STATE_FEATURE_ERROR | runner::preprocess::IO_FEATURE_ERROR | runner::preprocess::DBG_IN_ENTRY_ERROR)
+      Some(
+        runner::preprocess::STATE_FEATURE_ERROR
+          | runner::preprocess::IO_FEATURE_ERROR
+          | runner::preprocess::DBG_IN_ENTRY_ERROR
+          | runner::preprocess::GLOBAL_STATE_ERROR
+      )
     )
   });
+  let (static_core_boundaries, blocking): (Vec<_>, Vec<_>) = blocking
+    .into_iter()
+    .partition(|error| error.code() == Some(runner::preprocess::STATIC_CORE_BOUNDARY_ERROR));
   let (dynamic_boundaries, blocking): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(runner::preprocess::DYNAMIC_BOUNDARY_ERROR));
@@ -2606,6 +2614,19 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     summaries.push(format!(
       "Found {} function(s) whose effects are not declared or not allowed by the entry `:feature-policy`; declare `:state` / `:io` in the `Fn` schema, or remove the debug output",
       effects.len()
+    ));
+  }
+  if !static_core_boundaries.is_empty() {
+    eprintln!(
+      "\n{} ({} static-core boundary errors)",
+      "Errors:".red(),
+      static_core_boundaries.len()
+    );
+    LocatedWarning::print_list(&static_core_boundaries);
+    summaries.push(format!(
+      "[{}] Found {} definition(s) violating the static-core / `:feature-policy` boundary (such as `:trap :error`); prefer total functions returning `Result<T, E>` or `Option<T>`",
+      runner::preprocess::STATIC_CORE_BOUNDARY_ERROR,
+      static_core_boundaries.len()
     ));
   }
   if !dynamic_boundaries.is_empty() {

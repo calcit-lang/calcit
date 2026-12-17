@@ -9,7 +9,7 @@
       :mode :native
       :reload-fn 'app.main/reload!
       :target :wasm
-      :feature-policy $ {} (:dynamic :error) (:global-state :error)
+      :feature-policy $ {} (:dynamic :error) (:global-state :error) (:trap :error)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'app.main

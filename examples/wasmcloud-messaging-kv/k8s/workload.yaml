@@ -1,0 +1,38 @@
+# wasmCloud v2 / Kubernetes-native WorkloadDeployment manifest.
+#
+# Push `build/component.wasm` as an OCI WASI Component artifact (for example via
+# `oras push` or `wash push`), update `spec.template.spec.components[0].image` to
+# your registry digest, and apply with `kubectl apply -f k8s/workload.yaml`.
+apiVersion: runtime.wasmcloud.dev/v1alpha1
+kind: WorkloadDeployment
+metadata:
+  name: calcit-wasmcloud-messaging-kv
+  labels:
+    app.kubernetes.io/name: calcit-wasmcloud-messaging-kv
+    app.kubernetes.io/component: wasi-component
+spec:
+  replicas: 2
+  template:
+    spec:
+      hostSelector:
+        workload-runtime: wasmcloud-v2
+      hostInterfaces:
+        - namespace: wasmcloud
+          package: messaging
+          interfaces:
+            - handler
+            - consumer
+          version: 0.2.0
+          config:
+            subscriptions: "kv.>"
+            nats_url: "nats://nats.default.svc.cluster.local:4222"
+        - namespace: wasi
+          package: keyvalue
+          interfaces:
+            - store
+          version: 0.2.0-draft
+          config:
+            redis_url: "redis://redis.default.svc.cluster.local:6379"
+      components:
+        - name: messaging-kv
+          image: ghcr.io/calcit-lang/examples/wasmcloud-messaging-kv:0.1.0

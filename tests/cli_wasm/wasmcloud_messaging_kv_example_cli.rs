@@ -132,30 +132,6 @@ fn find_wasm_tools_cli() -> Option<PathBuf> {
   probe.status.success().then(|| PathBuf::from("wasm-tools"))
 }
 
-fn find_wash_cli() -> Option<PathBuf> {
-  if let Some(cli) = std::env::var_os("WASH_CLI") {
-    let path = PathBuf::from(cli);
-    if path.is_file() {
-      return Some(path);
-    }
-  }
-  if let Ok(probe) = Command::new("wash").arg("--version").output()
-    && probe.status.success()
-  {
-    return Some(PathBuf::from("wash"));
-  }
-  if let Some(home) = std::env::var_os("HOME") {
-    let local = PathBuf::from(home).join(".local/bin/wash");
-    if local.is_file()
-      && let Ok(probe) = Command::new(&local).arg("--version").output()
-      && probe.status.success()
-    {
-      return Some(local);
-    }
-  }
-  None
-}
-
 fn assert_success(out: &Output, label: &str) {
   assert!(
     out.status.success(),
@@ -171,17 +147,23 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
   let example_dir = Path::new("examples/wasmcloud-messaging-kv");
   let snapshot_path = example_dir.join("calcit.cirru");
   let wit_dir = example_dir.join("wit");
-  let wadm_path = example_dir.join("wadm.yaml");
+  let legacy_wadm_path = example_dir.join("wadm.yaml");
+  let k8s_workload_path = example_dir.join("k8s/workload.yaml");
   let wasmcloud_toml_path = example_dir.join("wasmcloud.toml");
 
   assert!(snapshot_path.is_file(), "missing {}", snapshot_path.display());
   assert!(wit_dir.is_dir(), "missing {}", wit_dir.display());
-  assert!(wadm_path.is_file(), "missing {}", wadm_path.display());
+  assert!(
+    !legacy_wadm_path.exists(),
+    "legacy {} should be removed in favor of wasmCloud v2 Kubernetes manifest",
+    legacy_wadm_path.display()
+  );
+  assert!(k8s_workload_path.is_file(), "missing {}", k8s_workload_path.display());
   assert!(wasmcloud_toml_path.is_file(), "missing {}", wasmcloud_toml_path.display());
 
   let snapshot_str = snapshot_path.to_str().expect("utf8 snapshot path");
 
-  // 1. All-defs policy check (:dynamic :error, :global-state :error) + native :unit tests.
+  // 1. All-defs policy check (:dynamic :error, :global-state :error, :trap :error) + native :unit tests.
   let check_out = calcit_cmd(&[snapshot_str, "--check-only", "--all-defs"]);
   assert_success(&check_out, "examples/wasmcloud-messaging-kv --check-only --all-defs");
 
@@ -210,21 +192,26 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
   let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
   validator.validate_all(&core_bytes).expect("compiled core.wasm must validate");
 
-  // 4. Check wadm.yaml & wasmcloud.toml manifest invariants.
-  let wadm_text = std::fs::read_to_string(&wadm_path).expect("read wadm.yaml");
+  // 4. Check wasmCloud v2 Kubernetes workload manifest & wasmcloud.toml invariants.
+  let k8s_text = std::fs::read_to_string(&k8s_workload_path).expect("read k8s/workload.yaml");
   for expected in [
-    "image: file://./build/component.wasm",
+    "apiVersion: runtime.wasmcloud.dev/v1alpha1",
+    "kind: WorkloadDeployment",
+    "workload-runtime: wasmcloud-v2",
     "namespace: wasmcloud",
     "package: messaging",
-    "interfaces: [handler]",
-    "interfaces: [consumer]",
+    "- handler",
+    "- consumer",
     "namespace: wasi",
     "package: keyvalue",
-    "interfaces: [store]",
-    "type: spreadscaler",
+    "- store",
   ] {
-    assert!(wadm_text.contains(expected), "wadm.yaml missing `{expected}`");
+    assert!(k8s_text.contains(expected), "k8s/workload.yaml missing `{expected}`");
   }
+  assert!(
+    !k8s_text.contains("spreadscaler") && !k8s_text.contains("core.oam.dev"),
+    "k8s/workload.yaml must not contain legacy wadm/OAM constructs"
+  );
   let wasmcloud_toml = std::fs::read_to_string(&wasmcloud_toml_path).expect("read wasmcloud.toml");
   assert!(
     wasmcloud_toml.contains("build_artifact = \"build/component.wasm\""),
@@ -233,18 +220,7 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
 
   let require_live_tools = std::env::var("CALCIT_WASI_REQUIRE_LIVE_TOOLS").ok().as_deref() == Some("1");
 
-  // 5. Validate wadm.yaml live with `wash app validate` when available.
-  if let Some(wash) = find_wash_cli() {
-    let wadm_out = Command::new(&wash)
-      .args(["app", "validate", wadm_path.to_str().expect("utf8 wadm path")])
-      .output()
-      .expect("run wash app validate");
-    assert_success(&wadm_out, "wash app validate examples/wasmcloud-messaging-kv/wadm.yaml");
-  } else if require_live_tools {
-    panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires `wash` CLI to be available");
-  }
-
-  // 6. Embed WIT, wrap Component, validate, inspect WIT, and execute live in Wasmtime.
+  // 5. Embed WIT, wrap Component, validate, inspect WIT, and execute live in Wasmtime.
   let Some(wasm_tools) = find_wasm_tools_cli() else {
     if require_live_tools {
       panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires `wasm-tools` CLI to be available");
@@ -489,4 +465,109 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
     .get("stamped")
     .cloned();
   assert_eq!(persisted.as_deref(), Some(b"by-calcit".as_slice()));
+}
+
+#[test]
+fn wasm_component_trap_policy_blocks_raise_and_unwrap() {
+  let make_snapshot = |trap_policy: &str| {
+    format!(
+      r#"
+{{}}
+  :package |app
+  :entries $ {{}} $ :default
+    {{}}
+      :init-fn 'app.main/main!
+      :reload-fn 'app.main/main!
+      :mode :native
+      :target :wasm
+      :feature-policy $ {{}} (:dynamic :error) (:global-state :error) (:trap {trap_policy})
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'app.main
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'handler-raise $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defwasm-export handler-raise (x)
+            if (< x 0) (raise |negative-input) x
+          :schema $ quote $ Fn Number (-> Number)
+        'helper-unwrap $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn helper-unwrap (opt)
+            opt .unwrap
+          :schema $ quote $ Fn (Option Number) (-> Number)
+        'main! $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+    )
+  };
+
+  let tmp = TempDir::new().expect("tempdir");
+
+  // 1. `:trap :error` blocks both `--check-only --all-defs` and `wasm --boundary component`.
+  let err_snap = tmp.path().join("trap_error.cirru");
+  std::fs::write(&err_snap, make_snapshot(":error")).expect("write trap_error.cirru");
+  let err_snap_str = err_snap.to_str().expect("utf8 path");
+
+  let check_err = calcit_cmd(&[err_snap_str, "--check-only", "--all-defs"]);
+  assert!(!check_err.status.success(), "expected :trap :error to fail --check-only");
+  let check_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&check_err.stdout),
+    String::from_utf8_lossy(&check_err.stderr)
+  );
+  assert!(
+    check_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY in output:\n{check_combined}"
+  );
+
+  let wasm_out = tmp.path().join("err_core.wasm");
+  let wasm_err = calcit_cmd(&[
+    err_snap_str,
+    "wasm",
+    "--boundary",
+    "component",
+    "--output",
+    wasm_out.to_str().expect("utf8 wasm path"),
+  ]);
+  assert!(!wasm_err.status.success(), "expected :trap :error to block wasm component build");
+  let wasm_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&wasm_err.stdout),
+    String::from_utf8_lossy(&wasm_err.stderr)
+  );
+  assert!(
+    wasm_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY from wasm build:\n{wasm_combined}"
+  );
+
+  // 2. `:trap :warn` allows both `--check-only --all-defs` and `wasm --boundary component`.
+  let warn_snap = tmp.path().join("trap_warn.cirru");
+  std::fs::write(&warn_snap, make_snapshot(":warn")).expect("write trap_warn.cirru");
+  let warn_snap_str = warn_snap.to_str().expect("utf8 path");
+
+  let check_warn = calcit_cmd(&[warn_snap_str, "--check-only", "--all-defs"]);
+  assert_success(&check_warn, ":trap :warn --check-only --all-defs");
+  let warn_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&check_warn.stdout),
+    String::from_utf8_lossy(&check_warn.stderr)
+  );
+  assert!(
+    warn_combined.contains(":trap"),
+    "expected :trap warning note under :trap :warn:\n{warn_combined}"
+  );
+
+  let warn_wasm_out = tmp.path().join("warn_core.wasm");
+  let warn_wasm = calcit_cmd(&[
+    warn_snap_str,
+    "wasm",
+    "--boundary",
+    "component",
+    "--output",
+    warn_wasm_out.to_str().expect("utf8 wasm path"),
+  ]);
+  assert_success(&warn_wasm, ":trap :warn wasm --boundary component");
+  assert!(warn_wasm_out.is_file());
 }
