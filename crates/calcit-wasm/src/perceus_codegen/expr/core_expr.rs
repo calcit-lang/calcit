@@ -33,13 +33,13 @@ impl<'a> FnCodegen<'a> {
           CalcitProc::FnQuestion if !is_union => Some(eff.resolve_to_fn().is_some()),
           CalcitProc::StructQuestion if !is_union => {
             let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
-              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct));
             Some(ok)
           }
           CalcitProc::EnumQuestion if !is_union => {
             let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
               || is_anonymous_enum_type_or_def(None, eff.as_ref())
-              || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
+              || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Enum));
             Some(ok)
           }
           CalcitProc::NilQuestion

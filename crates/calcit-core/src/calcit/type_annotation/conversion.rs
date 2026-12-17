@@ -12,10 +12,8 @@ impl CalcitTypeAnnotation {
         let tag_name = tag.ref_str().trim_start_matches(':');
         if tag_name == "dynamic" {
           Self::Dynamic
-        } else if matches!(tag_name, "record" | "struct") {
-          Self::Custom(Arc::new(Calcit::tag("struct")))
-        } else if matches!(tag_name, "enum" | "trait" | "impl") {
-          Self::Custom(Arc::new(Calcit::tag(tag_name)))
+        } else if let Some(family) = OpenTypeFamily::from_tag_name(tag_name) {
+          Self::OpenFamily(family)
         } else if let Some(builtin) = Self::builtin_type_from_tag_name(tag_name) {
           builtin
         } else {
@@ -61,9 +59,12 @@ impl CalcitTypeAnnotation {
       Calcit::AnyBox(_) => Self::Any,
       Calcit::AnyRef(reference) if is_native_ffi_resource_ref(reference) => Self::FfiResource,
       Calcit::Method(_, crate::calcit::MethodKind::Invoke(_)) => Self::Method,
+      Calcit::UnionDef(union_def) => Self::Union(union_def.to_owned()),
       Calcit::Trait(trait_def) => Self::trait_bound(trait_def.to_owned()),
       Calcit::DynTrait(dyn_trait) => Self::DynTrait(dyn_trait.trait_def.to_owned()),
-      other => Self::Custom(Arc::new(other.to_owned())),
+      Calcit::Impl(impl_def) => Self::ImplDef(impl_def.to_owned()),
+      Calcit::Macro { .. } => Self::DynFn,
+      _ => Self::Dynamic,
     }
   }
 
@@ -228,7 +229,10 @@ impl CalcitTypeAnnotation {
         extra: vec![inner.to_calcit()].into(),
         sum_type: None,
       }),
-      Self::Custom(value) => value.as_ref().to_owned(),
+      Self::Union(union_def) => Calcit::UnionDef(union_def.clone()),
+      Self::TraitDef(trait_def) => Calcit::Trait(trait_def.clone()),
+      Self::ImplDef(impl_def) => Calcit::Impl(impl_def.clone()),
+      Self::OpenFamily(family) => Calcit::Tag(EdnTag::from(family.tag_name())),
       Self::Nullable(inner) => Calcit::Enum(CalcitEnumValue {
         tag: Arc::new(Calcit::Tag(EdnTag::from("js-nullish"))),
         extra: vec![inner.to_calcit()].into(),
@@ -457,15 +461,13 @@ impl CalcitTypeAnnotation {
           Edn::List(EdnListView(items))
         }
       }
-      // Custom Calcit values – do a best-effort Calcit→Edn conversion.
-      Self::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if Self::canonical_type_symbol_name(tag.ref_str()).is_some()) => {
-        let Calcit::Tag(tag) = value.as_ref() else { unreachable!() };
-        Edn::Symbol(Arc::from(
-          Self::canonical_type_symbol_name(tag.ref_str()).expect("known canonical type symbol"),
-        ))
-      }
-      Self::Custom(value) if matches!(value.as_ref(), Calcit::Trait(_)) => Edn::Symbol(Arc::from("Trait")),
-      Self::Custom(value) => calcit_type_to_edn(value.as_ref()),
+      Self::OpenFamily(family) => match family.symbol_name() {
+        Some(symbol) => Edn::Symbol(Arc::from(symbol)),
+        None => Edn::Tag(EdnTag::from(family.tag_name())),
+      },
+      Self::TraitDef(_) => Edn::Symbol(Arc::from("Trait")),
+      Self::ImplDef(_) => Edn::Symbol(Arc::from("Impl")),
+      Self::Union(union_def) => calcit_type_to_edn(&Calcit::UnionDef(union_def.clone())),
       Self::Enum(e, args) => {
         if args.is_empty() {
           Edn::Symbol(Arc::from(e.name().ref_str()))
@@ -519,10 +521,7 @@ impl CalcitTypeAnnotation {
   /// Concrete metadata is distinct from the capability of an implemented value.
   pub(crate) fn as_trait_definition(&self) -> Option<&CalcitTrait> {
     match self {
-      Self::Custom(value) => match value.as_ref() {
-        Calcit::Trait(definition) => Some(definition),
-        _ => None,
-      },
+      Self::TraitDef(definition) => Some(definition),
       _ => None,
     }
   }
@@ -611,7 +610,10 @@ impl CalcitTypeAnnotation {
         MacroSyntaxType::Expr(semantic) => format!("syntax-expr<{}>", semantic.describe_bounded(depth + 1, remaining)),
       },
       Self::Variadic(inner) => format!("variadic {}", inner.describe_bounded(depth + 1, remaining)),
-      Self::Custom(_) => "custom".to_string(),
+      Self::Union(union_def) => format!("union {}", union_def.name),
+      Self::TraitDef(trait_def) => format!("trait-def {}", trait_def.name),
+      Self::ImplDef(impl_def) => format!("impl-def {}", impl_def.name),
+      Self::OpenFamily(family) => family.tag_name().to_string(),
       Self::Nullable(inner) => format!("js-nullish<{}>", inner.describe_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
@@ -680,7 +682,10 @@ impl CalcitTypeAnnotation {
       Self::Fn(_) => 16,
       Self::Set(_) => 17,
       Self::Variadic(_) => 18,
-      Self::Custom(_) => 19,
+      Self::OpenFamily(_) => 19,
+      Self::Union(_) => 45,
+      Self::TraitDef(_) => 46,
+      Self::ImplDef(_) => 47,
       Self::Nullable(_) => 20,
       Self::Dynamic => 22,
       Self::TypeVar(_) => 23,

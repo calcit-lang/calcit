@@ -903,7 +903,7 @@ fn rejects_distinct_nominal_if_branches_and_bad_enum_assoc_update_and_forged_nth
   let user_ty = Arc::new(CalcitTypeAnnotation::struct_type(user_def.clone()));
 
   let mismatch_struct_if = TypedExpr {
-    ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))),
+    ty: Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)),
     kind: TypedExprKind::If {
       cond: Box::new(bool_lit(true)),
       then_branch: Box::new(TypedExpr {
@@ -1005,7 +1005,7 @@ fn rejects_distinct_nominal_if_branches_and_bad_enum_assoc_update_and_forged_nth
     "test.lint",
     "bad-struct-if",
     vec![],
-    Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))),
+    Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)),
     vec![mismatch_struct_if],
   );
   let errs1 = verify_typed_program(&program1).expect_err("must reject User vs Point if branches");
@@ -2079,7 +2079,7 @@ fn coderabbit_pr3289_soundness_regressions() {
       EdnTag::new("BranchJoin"),
       vec![Calcit::StructDef(s_def), Calcit::Tag(EdnTag::new("string"))],
     );
-    Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(u)))))
+    Arc::new(CalcitTypeAnnotation::Union(Arc::new(u)))
   };
   let join_a = make_branch_join(make_owned_point("a/Point"));
   let join_b = make_branch_join(make_owned_point("b/Point"));
@@ -2312,19 +2312,17 @@ fn coderabbit_pr3289_soundness_regressions() {
     "test.lint/Chain".to_owned(),
     (vec![], Arc::new(CalcitTypeAnnotation::List(chain_ref))),
   );
-  let chain_join = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
-    crate::calcit::CalcitUnionDef::new(
-      EdnTag::new("BranchJoin"),
-      vec![Calcit::Symbol {
-        sym: Arc::from("test.lint/Chain"),
-        info: Arc::new(crate::calcit::CalcitSymbolInfo {
-          at_ns: Arc::from("test.lint"),
-          at_def: Arc::from("Chain"),
-        }),
-        location: None,
-      }],
-    ),
-  )))));
+  let chain_join = Arc::new(CalcitTypeAnnotation::Union(Arc::new(crate::calcit::CalcitUnionDef::new(
+    EdnTag::new("BranchJoin"),
+    vec![Calcit::Symbol {
+      sym: Arc::from("test.lint/Chain"),
+      info: Arc::new(crate::calcit::CalcitSymbolInfo {
+        at_ns: Arc::from("test.lint"),
+        at_def: Arc::from("Chain"),
+      }),
+      location: None,
+    }],
+  ))));
   let chain_key = rec_env.structural_type_identity_key(&chain_join, "test.lint");
   assert!(
     chain_key.contains("rec<alias:test.lint/Chain<>>"),
@@ -2349,13 +2347,9 @@ fn coderabbit_pr3289_soundness_regressions() {
       location: None,
     };
     let union = crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), vec![type_symbol(&list_name), type_symbol(&tuple_name)]);
-    rec_env.type_aliases.insert(
-      name,
-      (
-        vec![],
-        Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(union))))),
-      ),
-    );
+    rec_env
+      .type_aliases
+      .insert(name, (vec![], Arc::new(CalcitTypeAnnotation::Union(Arc::new(union)))));
     rec_env
       .type_aliases
       .insert(list_name, (vec![], Arc::new(CalcitTypeAnnotation::List(type_ref.clone()))));
@@ -2369,7 +2363,7 @@ fn coderabbit_pr3289_soundness_regressions() {
 
   // 7c. `&impl::new` with a `Number` head must be rejected by CoreLint.
   let bad_impl_new = TypedExpr {
-    ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
+    ty: Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::ImplDef)),
     kind: TypedExprKind::CallProc {
       proc: CalcitProc::NativeImplNew,
       args: vec![num_lit(42.0)],

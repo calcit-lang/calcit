@@ -425,7 +425,7 @@ impl TypeRegistry {
       CalcitTypeAnnotation::BufList => {
         self.uses_buf_list = true;
       }
-      CalcitTypeAnnotation::Custom(_) => {
+      CalcitTypeAnnotation::OpenFamily(_) => {
         if let Some(expanded) = unwrap_schema_alias(ty) {
           self.collect_type(expanded.as_ref());
         }

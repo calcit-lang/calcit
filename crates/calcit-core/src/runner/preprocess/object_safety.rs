@@ -669,7 +669,10 @@ fn dyn_box_nested_open_type_reason_inner(
       visiting_slots.remove(slot_name);
       reason
     }
-    CalcitTypeAnnotation::Custom(_) => Some("untyped custom type"),
+    CalcitTypeAnnotation::OpenFamily(_) => Some("open family type"),
+    CalcitTypeAnnotation::Union(_) | CalcitTypeAnnotation::TraitDef(_) | CalcitTypeAnnotation::ImplDef(_) => {
+      Some("untyped custom type")
+    }
     CalcitTypeAnnotation::Nullable(_) => Some("nullable type"),
     CalcitTypeAnnotation::DynFn => Some("open `DynFn` function type"),
     CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),

@@ -295,13 +295,9 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
         CalcitTypeAnnotation::Nil => EnumPayloadEqClass::Nil,
         CalcitTypeAnnotation::Unit => EnumPayloadEqClass::Unit,
         CalcitTypeAnnotation::StructDef(_) => EnumPayloadEqClass::StructDef,
-        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct-def") => {
-          EnumPayloadEqClass::StructDef
-        }
+        CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::StructDef) => EnumPayloadEqClass::StructDef,
         CalcitTypeAnnotation::EnumDef(_) => EnumPayloadEqClass::EnumDef,
-        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum-def") => {
-          EnumPayloadEqClass::EnumDef
-        }
+        CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::EnumDef) => EnumPayloadEqClass::EnumDef,
         CalcitTypeAnnotation::Never => EnumPayloadEqClass::Never,
         _ => EnumPayloadEqClass::OtherI32,
       }

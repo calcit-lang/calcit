@@ -1899,22 +1899,31 @@ mod tests {
       number = Arc::new(CalcitTypeAnnotation::List(number));
       string = Arc::new(CalcitTypeAnnotation::List(string));
     }
-    for (old_schema, new_schema) in [
-      (schema("'Struct"), schema("'StructDef")),
-      (schema("'Trait"), schema("'StructDef")),
-      (schema("'StructDef"), schema("'EnumDef")),
+    for (old_schema, new_schema, expect_display_collision) in [
+      (schema("'Struct"), schema("'StructDef"), false),
+      (schema("'Trait"), schema("'StructDef"), false),
+      (schema("'StructDef"), schema("'EnumDef"), false),
       (
         schema(":: 'Fn $ {} (:args $ []) (:return 'Unit)"),
         schema(":: 'Fn $ {} (:args $ []) (:return 'Unit) (:features $ #{} :js-ffi)"),
+        true,
       ),
-      (DYNAMIC_TYPE.clone(), schema("'Dynamic")),
-      (number, string),
+      (DYNAMIC_TYPE.clone(), schema("'Dynamic"), true),
+      (number, string, true),
     ] {
-      assert_eq!(
-        old_schema.to_string(),
-        new_schema.to_string(),
-        "fixture must exercise a lossy display collision"
-      );
+      if expect_display_collision {
+        assert_eq!(
+          old_schema.to_string(),
+          new_schema.to_string(),
+          "fixture must exercise a lossy display collision"
+        );
+      } else {
+        assert_ne!(
+          old_schema.to_string(),
+          new_schema.to_string(),
+          "OpenTypeFamily variants should display distinctly"
+        );
+      }
       let mut old = fixture.clone();
       let mut new = fixture.clone();
       old

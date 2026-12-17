@@ -29,7 +29,16 @@ pub(super) fn is_family_member(actual: &CalcitTypeAnnotation, family: &str, capa
       .and_then(|items| items.get(name))
       .is_some_and(|capability| capability_has_family(capability, family));
   }
-  if actual.open_family_name().is_some() || matches!(actual, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Custom(_)) {
+  if actual.open_family_name().is_some()
+    || matches!(
+      actual,
+      CalcitTypeAnnotation::Dynamic
+        | CalcitTypeAnnotation::Union(_)
+        | CalcitTypeAnnotation::TraitDef(_)
+        | CalcitTypeAnnotation::ImplDef(_)
+        | CalcitTypeAnnotation::OpenFamily(_)
+    )
+  {
     return false;
   }
   CalcitTypeAnnotation::open_family_type(family).is_some_and(|node| actual.is_proven_for(&node))
@@ -317,25 +326,22 @@ impl CallTypeProof {
   /// peer describes the same runtime definition kind (`StructDef`, `EnumDef`,
   /// `Trait`, or `Impl`), without ever widening across unrelated kinds.
   pub(super) fn closed_definition_supertype(evidence: &[Arc<CalcitTypeAnnotation>]) -> Option<Arc<CalcitTypeAnnotation>> {
-    let kind_of = |annotation: &CalcitTypeAnnotation| -> Option<&'static str> {
+    let kind_of = |annotation: &CalcitTypeAnnotation| -> Option<OpenTypeFamily> {
       match annotation {
-        CalcitTypeAnnotation::StructDef(_) => Some("struct-def"),
-        CalcitTypeAnnotation::EnumDef(_) => Some("enum-def"),
-        CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
-          Calcit::Trait(_) => Some("trait"),
-          Calcit::Impl(_) => Some("impl"),
-          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "struct-def") => Some("struct-def"),
-          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "enum-def") => Some("enum-def"),
-          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "trait") => Some("trait"),
-          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "impl") => Some("impl"),
-          _ => None,
-        },
+        CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::StructDef) => {
+          Some(OpenTypeFamily::StructDef)
+        }
+        CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::EnumDef) => Some(OpenTypeFamily::EnumDef),
+        CalcitTypeAnnotation::TraitDef(_) | CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::TraitDef) => {
+          Some(OpenTypeFamily::TraitDef)
+        }
+        CalcitTypeAnnotation::ImplDef(_) | CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::ImplDef) => Some(OpenTypeFamily::ImplDef),
         _ => None,
       }
     };
     let first_kind = kind_of(evidence.first()?.as_ref())?;
     if evidence.iter().all(|item| kind_of(item.as_ref()) == Some(first_kind)) {
-      Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag(first_kind)))))
+      Some(Arc::new(CalcitTypeAnnotation::OpenFamily(first_kind)))
     } else {
       None
     }
@@ -1274,12 +1280,17 @@ pub(super) fn bounded_plain_type_relation<'a>(
         if actual_name != expected_name
           && (actual.expand_single_type_alias().is_some()
             || expected.expand_single_type_alias().is_some()
-            || (actual
-              .resolve_schema_alias()
-              .is_some_and(|a| !matches!(a.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_)))
-              && expected
-                .resolve_schema_alias()
-                .is_some_and(|e| !matches!(e.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_)))))
+            || (actual.resolve_schema_alias().is_some_and(|a| {
+              !matches!(
+                a.as_ref(),
+                Type::StructDef(_) | Type::EnumDef(_) | Type::TraitDef(_) | Type::ImplDef(_) | Type::OpenFamily(_)
+              )
+            }) && expected.resolve_schema_alias().is_some_and(|e| {
+              !matches!(
+                e.as_ref(),
+                Type::StructDef(_) | Type::EnumDef(_) | Type::TraitDef(_) | Type::ImplDef(_) | Type::OpenFamily(_)
+              )
+            })))
         {
           // Let the guarded alias-aware relation compare the expanded shapes.
           return Ok(None);
@@ -1409,8 +1420,14 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (_, Type::Macro(_))
       | (Type::Syntax(_), _)
       | (_, Type::Syntax(_))
-      | (Type::Custom(_), _)
-      | (_, Type::Custom(_))
+      | (Type::Union(_), _)
+      | (_, Type::Union(_))
+      | (Type::TraitDef(_), _)
+      | (_, Type::TraitDef(_))
+      | (Type::ImplDef(_), _)
+      | (_, Type::ImplDef(_))
+      | (Type::OpenFamily(_), _)
+      | (_, Type::OpenFamily(_))
       | (Type::DynTrait(_), _)
       | (_, Type::DynTrait(_))
       | (Type::TraitSet(_), _)

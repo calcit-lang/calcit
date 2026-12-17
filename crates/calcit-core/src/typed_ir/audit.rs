@@ -854,11 +854,9 @@ fn collect_nominal_type_edges(ty: &CalcitTypeAnnotation, current_ns: &Arc<str>, 
         collect_nominal_type_edges(x, current_ns, out);
       }
     }
-    CalcitTypeAnnotation::Custom(c) => {
-      if let Calcit::UnionDef(u) = c.as_ref() {
-        for x in u.members().iter() {
-          collect_nominal_type_edges(x, current_ns, out);
-        }
+    CalcitTypeAnnotation::Union(u) => {
+      for x in u.members().iter() {
+        collect_nominal_type_edges(x, current_ns, out);
       }
     }
     CalcitTypeAnnotation::Fn(f) => {

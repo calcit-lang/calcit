@@ -17,16 +17,10 @@ impl CalcitTypeAnnotation {
       Self::Unit | Self::Nil => Some("&core-scalar-impls"),
       Self::CirruQuote => Some("&core-cirru-quote-impls"),
       Self::Any => Some("&core-any-box-impls"),
-      Self::StructDef(_) | Self::EnumDef(_) | Self::Method => Some("&core-def-impls"),
-      Self::Custom(value)
-        if matches!(value.as_ref(), Calcit::UnionDef(_) | Calcit::Trait(_) | Calcit::Impl(_))
-          || matches!(
-            value.as_ref(),
-            Calcit::Tag(tag) if matches!(tag.ref_str(), "struct-def" | "enum-def" | "union-def" | "trait" | "impl")
-          ) =>
-      {
+      Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::Union(_) | Self::Method => {
         Some("&core-def-impls")
       }
+      Self::OpenFamily(family) if family.is_def_meta() => Some("&core-def-impls"),
       Self::TypeRef(..) => {
         let expanded = Self::expand_value_type_aliases(&Arc::new(self.clone()));
         if matches!(expanded.as_ref(), Self::TypeRef(..)) {
@@ -246,16 +240,12 @@ impl CalcitTypeAnnotation {
       (Self::Numeric(w1), Self::Numeric(w2)) => Some(w1 == w2),
       (Self::Numeric(_), Self::Number) => Some(true),
       (Self::Nil, Self::Nullable(_)) => Some(true),
-      (Self::StructDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "struct-def") => Some(true),
-      (Self::EnumDef(_), Self::Custom(c)) if Self::custom_keyword_matches(c, "enum-def") => Some(true),
-      (Self::TraitSet(traits), Self::Custom(c)) if traits.len() == 1 && Self::custom_keyword_matches(c, "trait") => Some(true),
-      (Self::Custom(c1), Self::Custom(c2))
-        if (matches!(c1.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin")
-          && Self::custom_keyword_matches(c2, "union-def"))
-          || (matches!(c1.as_ref(), Calcit::Impl(_)) && Self::custom_keyword_matches(c2, "impl")) =>
-      {
-        Some(true)
-      }
+      (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef)) => Some(true),
+      (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef)) => Some(true),
+      (Self::TraitSet(traits), Self::OpenFamily(OpenTypeFamily::TraitDef)) if traits.len() == 1 => Some(true),
+      (Self::TraitDef(_), Self::OpenFamily(OpenTypeFamily::TraitDef)) => Some(true),
+      (Self::ImplDef(_), Self::OpenFamily(OpenTypeFamily::ImplDef)) => Some(true),
+      (Self::Union(u), Self::OpenFamily(OpenTypeFamily::UnionDef)) if u.name.ref_str() != "BranchJoin" => Some(true),
       _ => None,
     }
   }
@@ -781,8 +771,14 @@ impl CalcitTypeAnnotation {
             return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
           }
           if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
-            && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-            && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+            && !matches!(
+              actual.as_ref(),
+              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
+            )
+            && !matches!(
+              expected.as_ref(),
+              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
+            )
           {
             let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, false) else {
               return false;
@@ -907,28 +903,20 @@ impl CalcitTypeAnnotation {
         })
       }),
       (actual, Self::TraitSet(expected)) => actual.satisfies_trait_bounds(expected.as_ref()),
-      (Self::Struct(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => true,
-      (Self::Enum(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "enum") => true,
-      (Self::TypeRef(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct-def") => {
-        self.resolve_to_struct().is_some()
-      }
-      (Self::TypeRef(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "enum-def") => {
-        self.resolve_to_enum().is_some()
-      }
+      (Self::Struct(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => true,
+      (Self::Enum(_, _), Self::OpenFamily(OpenTypeFamily::Enum)) => true,
+      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::StructDef)) => self.resolve_to_struct().is_some(),
+      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::EnumDef)) => self.resolve_to_enum().is_some(),
       (Self::StructDef(actual), Self::StructDef(expected)) => {
         Self::struct_nominal_match(actual, expected).unwrap_or_else(|| actual.name == expected.name)
       }
       (Self::EnumDef(actual), Self::EnumDef(expected)) => {
         Self::enum_nominal_match(actual, expected).unwrap_or_else(|| actual.name() == expected.name())
       }
-      (Self::StructDef(_), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct-def") => true,
-      (Self::EnumDef(_), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "enum-def") => true,
-      (Self::Custom(actual), Self::Custom(expected))
-        if (Self::custom_keyword_matches(expected, "impl") && matches!(actual.as_ref(), Calcit::Impl(_)))
-          || (Self::custom_keyword_matches(expected, "trait") && matches!(actual.as_ref(), Calcit::Trait(_))) =>
-      {
-        true
-      }
+      (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef)) => true,
+      (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef)) => true,
+      (Self::ImplDef(_), Self::OpenFamily(OpenTypeFamily::ImplDef)) => true,
+      (Self::TraitDef(_), Self::OpenFamily(OpenTypeFamily::TraitDef)) => true,
       // Function type matching: DynFn accepts non-`:pass` functions and satisfies concrete signatures;
       // a `:pass` callback cannot escape into an erased `AnyFn` (`DynFn`) contract (#2841).
       (Self::Fn(actual), Self::DynFn) => !actual.is_pass_callback(),
@@ -937,20 +925,16 @@ impl CalcitTypeAnnotation {
       (Self::Tag, Self::DynFn) | (Self::Tag, Self::Fn(_)) => true,
       (Self::Fn(a), Self::Fn(b)) => a.compatible_signature_with_bindings(b.as_ref(), bindings),
       (Self::Variadic(a), Self::Variadic(b)) => a.compatible_with_bindings(b, bindings),
-      (Self::Custom(a), Self::Custom(b)) if let (Calcit::Trait(actual), Calcit::Trait(expected)) = (a.as_ref(), b.as_ref()) => {
+      (Self::TraitDef(actual), Self::TraitDef(expected)) => {
         // The shared relation preserves qualified source placeholders and
         // keeps two evaluated nominal identities distinct.
         Self::trait_references_match(actual, expected)
       }
-      (Self::Custom(a), Self::Custom(b)) if let (Calcit::Impl(actual), Calcit::Impl(expected)) = (a.as_ref(), b.as_ref()) => {
-        Self::impl_references_match(actual, expected)
-      }
-      (Self::Custom(a), Self::Custom(b)) => a.as_ref() == b.as_ref(),
-      (type_ref @ Self::TypeRef(_, _), Self::Custom(expected)) | (Self::Custom(expected), type_ref @ Self::TypeRef(_, _))
-        if Self::custom_keyword_matches(expected, "struct") =>
-      {
-        type_ref.resolve_to_struct().is_some()
-      }
+      (Self::ImplDef(actual), Self::ImplDef(expected)) => Self::impl_references_match(actual, expected),
+      (Self::Union(a), Self::Union(b)) => a == b,
+      (Self::OpenFamily(a), Self::OpenFamily(b)) => a == b,
+      (type_ref @ Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::Struct))
+      | (Self::OpenFamily(OpenTypeFamily::Struct), type_ref @ Self::TypeRef(_, _)) => type_ref.resolve_to_struct().is_some(),
       // TypeRef schema resolution: when a TypeRef doesn't match any concrete type above,
       // try to resolve it as a type alias by looking up the definition's schema.
       (Self::TypeRef(name, args), other) => {
@@ -1219,15 +1203,13 @@ impl CalcitTypeAnnotation {
       },
       // A broad runtime family does not contradict a particular nominal
       // identity, but it cannot prove that identity without a checked boundary.
-      (Self::Custom(actual), expected)
-        if Self::custom_keyword_matches(actual, "struct")
-          && matches!(expected, Self::Struct(_, _) | Self::TypeRef(_, _))
-          && expected.resolve_to_struct().is_some() =>
+      (Self::OpenFamily(OpenTypeFamily::Struct), expected)
+        if matches!(expected, Self::Struct(_, _) | Self::TypeRef(_, _)) && expected.resolve_to_struct().is_some() =>
       {
         NeedsBoundary(Boundary::UnresolvedNominalIdentity)
       }
-      (Self::Struct(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => Proven,
-      (actual @ Self::TypeRef(_, _), Self::Custom(expected)) if Self::custom_keyword_matches(expected, "struct") => {
+      (Self::Struct(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => Proven,
+      (actual @ Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => {
         if actual.resolve_to_struct().is_some() {
           Proven
         } else {
@@ -1255,8 +1237,14 @@ impl CalcitTypeAnnotation {
             return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
           }
           if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
-            && !matches!(actual.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
-            && !matches!(expected.as_ref(), Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_))
+            && !matches!(
+              actual.as_ref(),
+              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
+            )
+            && !matches!(
+              expected.as_ref(),
+              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
+            )
           {
             let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, true) else {
               return NeedsBoundary(Boundary::RecursiveTypeAlias);

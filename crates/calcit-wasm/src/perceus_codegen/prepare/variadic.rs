@@ -173,11 +173,9 @@ pub(in crate::perceus_codegen) fn collect_nominal_owner_keys(ns: &str, ty: &Calc
         push_key(t.name.ref_str(), out);
       }
     }
-    CalcitTypeAnnotation::Custom(inner) => {
+    CalcitTypeAnnotation::OpenFamily(_) => {
       if let Some(unwrapped) = unwrap_schema_alias(ty) {
         collect_nominal_owner_keys(ns, unwrapped.as_ref(), out);
-      } else {
-        let _ = inner;
       }
     }
     _ => {}
@@ -1061,7 +1059,7 @@ pub(in crate::perceus_codegen) fn canonicalize_variadic_fn_ty(ty: &Arc<CalcitTyp
       name.clone(),
       Arc::new(args.iter().map(canonicalize_variadic_fn_ty).collect()),
     )),
-    CalcitTypeAnnotation::Custom(_) => {
+    CalcitTypeAnnotation::OpenFamily(_) => {
       if let Some(unwrapped) = unwrap_schema_alias(ty.as_ref())
         && unwrapped.resolve_to_fn().is_some_and(|s| s.rest_type.is_some())
       {

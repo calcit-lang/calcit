@@ -779,7 +779,8 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
         None
       }
     }
-    T::Custom(_) if expanded.open_family_name().is_none() => None,
+    T::Union(_) | T::TraitDef(_) | T::ImplDef(_) => None,
+    T::OpenFamily(_) if expanded.open_family_name().is_none() => None,
     T::Macro(_) | T::Syntax(_) | T::Variadic(_) => None,
     _ => Some(format!(
       "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",

@@ -174,7 +174,10 @@ fn binary_code_entry_normalizes_defexternal_schema_and_ffi() {
     "binary code should expand to deftrait"
   );
   assert!(
-    matches!(entry.schema.as_ref(), CalcitTypeAnnotation::Custom(marker) if marker.as_ref() == &Calcit::tag("trait")),
+    matches!(
+      entry.schema.as_ref(),
+      CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)
+    ),
     "binary schema should canonicalize to the trait marker, got {:?}",
     entry.schema
   );
@@ -186,7 +189,10 @@ fn defexternal_canonicalizes_write_schema_to_trait_marker() {
   let code = parse_one("defexternal T\n  :value 'String");
   let schema = normalize_schema_for_code(&code, &DYNAMIC_TYPE);
   assert!(
-    matches!(schema.as_ref(), CalcitTypeAnnotation::Custom(marker) if marker.as_ref() == &Calcit::tag("trait")),
+    matches!(
+      schema.as_ref(),
+      CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)
+    ),
     "defexternal should canonicalize to the trait marker"
   );
 }
@@ -918,7 +924,7 @@ fn test_validate_schema_for_write() {
     let schema = Cirru::Leaf(Arc::from(format!(":{kind}")));
     let annotation = parse_schema_annotation_for_write(&schema).unwrap_or_else(|error| panic!(":{kind} should parse: {error}"));
     assert!(
-      matches!(annotation.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), crate::calcit::Calcit::Tag(tag) if tag.ref_str() == kind)),
+      matches!(annotation.as_ref(), CalcitTypeAnnotation::OpenFamily(family) if family.tag_name() == kind),
       ":{kind} should keep its broad schema kind, got {annotation}"
     );
   }
@@ -2367,7 +2373,7 @@ fn data_definition_schema_uses_definition_kind_marker() {
     let code = Cirru::List(vec![Cirru::leaf(head)]);
     let normalized = normalize_schema_for_code(&code, &DYNAMIC_TYPE);
     assert!(
-      matches!(normalized.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if tag.ref_str() == marker)),
+      matches!(normalized.as_ref(), CalcitTypeAnnotation::OpenFamily(family) if family.tag_name() == marker),
       "{head} should normalize Dynamic to {marker}, got {normalized}"
     );
     assert!(
@@ -2380,7 +2386,7 @@ fn data_definition_schema_uses_definition_kind_marker() {
 #[test]
 fn explicit_data_definition_schema_is_not_overwritten() {
   let code = Cirru::List(vec![Cirru::leaf("defstruct")]);
-  let explicit = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))));
+  let explicit = Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct));
   assert_eq!(normalize_schema_for_code(&code, &explicit), explicit);
 }
 
@@ -2864,7 +2870,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
     assert!(matches!(
       signature.expansion,
       crate::calcit::MacroExpansionType::Expr(ref output)
-        if matches!(output.as_ref(), CalcitTypeAnnotation::Custom(value) if value.as_ref() == &Calcit::tag(expected_output))
+        if matches!(output.as_ref(), CalcitTypeAnnotation::OpenFamily(family) if family.tag_name() == expected_output)
     ));
   }
 
@@ -2926,7 +2932,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "struct-with" => assert!(matches!(
         signature.required_inputs.as_slice(),
         [crate::calcit::MacroSyntaxType::Expr(value)]
-          if matches!(value.as_ref(), CalcitTypeAnnotation::Custom(kind) if kind.as_ref() == &Calcit::tag("struct"))
+          if matches!(value.as_ref(), CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct))
       )),
       "swap!" => assert!(matches!(
         signature.required_inputs.as_slice(),
@@ -2941,7 +2947,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       assert!(matches!(
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref output)
-          if matches!(output.as_ref(), CalcitTypeAnnotation::Custom(kind) if kind.as_ref() == &Calcit::tag("struct"))
+          if matches!(output.as_ref(), CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct))
       ));
     } else if def_name == "swap!" {
       assert_eq!(signature.generics.as_slice(), &[Arc::from("T")]);
@@ -3175,7 +3181,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref inner)
           if inner.as_ref()
-            == &CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))
+            == &CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)
       ));
     } else {
       assert!(matches!(
@@ -3284,7 +3290,7 @@ fn test_save_snapshot_round_trip_keeps_real_world_schema_markers() {
 #[test]
 fn test_custom_kind_schema_tags_round_trip_instead_of_degrading_to_dynamic() {
   // Regression test: `:struct`/`:enum`/`:trait`/`:impl`/`:record` shorthand tags load
-  // into `CalcitTypeAnnotation::Custom(Arc<Calcit>)` (see `from_tag_name`). Any file
+  // into `CalcitTypeAnnotation::OpenFamily` (see `from_tag_name`). Any file
   // save previously coerced these back through `builtin_tag_name`, which doesn't know
   // about `Custom` and silently fell back to `:dynamic`, destroying the original kind
   // on every unrelated `calcit edit`/`calcit tree` write to the containing file.

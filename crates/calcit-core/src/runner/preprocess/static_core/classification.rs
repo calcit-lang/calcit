@@ -6,7 +6,7 @@ use cirru_parser::Cirru;
 
 use super::super::js_ffi::trait_is_external_object;
 use super::*;
-use crate::calcit::{self, Calcit, CalcitTypeAnnotation};
+use crate::calcit::{self, CalcitTypeAnnotation};
 use crate::ffi_boundary::is_js_syntax_procs;
 use crate::program;
 use crate::snapshot::{self, CodeEntry, SnapshotTarget};
@@ -175,9 +175,7 @@ pub(super) fn scan_type_boundary<T>(
     CalcitTypeAnnotation::Dynamic => on_hit(TypeBoundaryHit::Dynamic),
     CalcitTypeAnnotation::Nil => on_hit(TypeBoundaryHit::Nil),
     CalcitTypeAnnotation::DynFn => on_hit(TypeBoundaryHit::DynFn),
-    CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
-      on_hit(TypeBoundaryHit::AnyStructCustom)
-    }
+    CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::Struct) => on_hit(TypeBoundaryHit::AnyStructCustom),
     CalcitTypeAnnotation::DynTrait(trait_def) => scan_trait_boundary(trait_def.as_ref(), visited, on_hit),
     CalcitTypeAnnotation::TraitSet(traits) => {
       for trait_def in traits.iter() {

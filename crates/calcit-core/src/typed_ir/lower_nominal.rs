@@ -1107,10 +1107,7 @@ fn coerced_trial_expr_is_sound(expr: &TypedExpr, expected: &CalcitTypeAnnotation
 #[inline(never)]
 pub(super) fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTypeAnnotation>) {
   let union_def = expanded.resolve_to_union().or_else(|| match expanded.as_ref() {
-    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-      Calcit::UnionDef(u) => Some(u.clone()),
-      _ => None,
-    },
+    CalcitTypeAnnotation::Union(u) => Some(u.clone()),
     _ => None,
   });
   let Some(u) = union_def else {
@@ -1157,9 +1154,7 @@ pub(super) fn infer_map_val_type(entries: &[(TypedExpr, TypedExpr)], key_ty: &Ar
         if matches!(v.ty.as_ref(), CalcitTypeAnnotation::Never) {
           return true;
         }
-        if let CalcitTypeAnnotation::Custom(c) = v.ty.as_ref()
-          && let Calcit::UnionDef(inner_u) = c.as_ref()
-        {
+        if let CalcitTypeAnnotation::Union(inner_u) = v.ty.as_ref() {
           let decl_ns = inner_u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
           return inner_u.members().iter().all(|im| {
             let qm = if let Some(ns) = decl_ns {
@@ -1173,7 +1168,7 @@ pub(super) fn infer_map_val_type(entries: &[(TypedExpr, TypedExpr)], key_ty: &Ar
         reparsed.iter().any(|m| v.ty.as_ref().is_proven_for(m.as_ref()))
       });
       if all_entries_preserved {
-        return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(union_def)))));
+        return Arc::new(CalcitTypeAnnotation::Union(Arc::new(union_def)));
       }
     }
   }
@@ -1222,17 +1217,17 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::StructDef(_))
           && matches!(ty.as_ref(), CalcitTypeAnnotation::StructDef(_))
         {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def")))));
+          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::EnumDef(_))
           && matches!(ty.as_ref(), CalcitTypeAnnotation::EnumDef(_))
         {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def")))));
+          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)));
         } else if matches!(current.as_ref(), CalcitTypeAnnotation::TraitSet(_))
           && matches!(ty.as_ref(), CalcitTypeAnnotation::TraitSet(_))
         {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))));
+          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)));
         } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
+          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)));
         } else if is_adhoc_anonymous_enum_type(current) && is_adhoc_anonymous_enum_type(ty) {
           inferred = Some(Arc::new(CalcitTypeAnnotation::enum_type(
             crate::calcit::internal_anonymous_enum_def(),
@@ -1287,7 +1282,7 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
 }
 
 fn is_closed_struct_family_member(ty: &Arc<CalcitTypeAnnotation>) -> bool {
-  if matches!(ty.as_ref(), CalcitTypeAnnotation::Custom(inner) if matches!(inner.as_ref(), Calcit::Tag(t) if t.ref_str() == "struct")) {
+  if matches!(ty.as_ref(), CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)) {
     return true;
   }
   ty.resolve_to_struct().is_some() && !is_dynamic_expr_type(ty)
@@ -1400,10 +1395,7 @@ pub(super) fn resolve_trait_def_from_expr(expr: &Calcit, compiled: &program::Com
       match lookup_import_type(import, compiled).as_ref() {
         CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
         CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
-        CalcitTypeAnnotation::Custom(inner) => match inner.as_ref() {
-          Calcit::Trait(t) => Some(t.clone()),
-          _ => None,
-        },
+        CalcitTypeAnnotation::TraitDef(t) => Some(t.clone()),
         _ => None,
       }
     }

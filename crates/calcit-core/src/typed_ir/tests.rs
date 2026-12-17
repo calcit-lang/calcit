@@ -1177,7 +1177,7 @@ fn try_coerce_map_literal_to_union_rejects_mismatched_nested_list_elements() {
     EdnTag::new("Payload"),
     vec![branch_join_member_to_calcit(&map_member), Calcit::tag("string")],
   ));
-  let union_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(union_def))));
+  let union_ty = Arc::new(CalcitTypeAnnotation::Union(union_def));
 
   let bad_inner_list = TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
@@ -1281,11 +1281,8 @@ fn infer_map_val_type_preserves_struct_def_entries_via_family_marker() {
     ),
   ];
   let inferred = infer_map_val_type(&entries, &Arc::new(CalcitTypeAnnotation::Tag));
-  let CalcitTypeAnnotation::Custom(c) = inferred.as_ref() else {
+  let CalcitTypeAnnotation::Union(u) = inferred.as_ref() else {
     panic!("expected BranchJoin union, got {inferred:?}");
-  };
-  let Calcit::UnionDef(u) = c.as_ref() else {
-    panic!("expected UnionDef");
   };
   let members = u.members();
   assert!(
@@ -1364,7 +1361,7 @@ fn branch_join_preserves_named_union_member_alternatives() {
     )
     .with_definition_ref("demo", "Payload"),
   );
-  let named_union_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(named_union))));
+  let named_union_ty = Arc::new(CalcitTypeAnnotation::Union(named_union));
   let handler_ty = Arc::new(CalcitTypeAnnotation::Number);
 
   let mut join_forms = Vec::new();

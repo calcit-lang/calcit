@@ -546,7 +546,7 @@ fn static_core_checks_structural_open_families_and_calcit_fn_types() {
     "structural DynFn must be rejected"
   );
 
-  let fresh_any_struct = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))));
+  let fresh_any_struct = Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct));
   assert_eq!(fresh_any_struct.open_family_name(), None);
   assert!(
     find_non_static_core_type_reason(&fresh_any_struct, &mut HashSet::new()).is_some(),

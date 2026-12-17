@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{Calcit, CalcitEnumDef, CalcitStructDef, CalcitTypeAnnotation};
+use crate::calcit::{CalcitEnumDef, CalcitStructDef, CalcitTypeAnnotation};
 
 use super::ir::{PerceusDefKind, PerceusProgram};
 
@@ -43,7 +43,7 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::Method => RcOwnershipClass::UnboxedScalar,
 
-    CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(t) if matches!(t.ref_str(), "struct-def" | "enum-def")) => {
+    CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef | crate::calcit::OpenTypeFamily::EnumDef) => {
       RcOwnershipClass::UnboxedScalar
     }
 
@@ -72,7 +72,10 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::BufList
     | CalcitTypeAnnotation::CirruQuote
     | CalcitTypeAnnotation::Variadic(_)
-    | CalcitTypeAnnotation::Custom(_)
+    | CalcitTypeAnnotation::Union(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::OpenFamily(_)
     | CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::Nullable(_)
     | CalcitTypeAnnotation::Struct(_, _)

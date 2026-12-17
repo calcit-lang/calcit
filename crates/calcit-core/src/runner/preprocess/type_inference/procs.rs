@@ -49,12 +49,12 @@ pub(super) fn infer_proc_call_return_type(
   if matches!(proc, CalcitProc::NativeTraitNew)
     && let Some(trait_def) = infer_trait_value(xs, scope_types)
   {
-    return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(Arc::new(trait_def))))));
+    return Some(Arc::new(CalcitTypeAnnotation::TraitDef(Arc::new(trait_def))));
   }
   if matches!(proc, CalcitProc::NativeImplNew)
     && let Some(impl_def) = infer_impl_value(xs, scope_types)
   {
-    return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(impl_def))))));
+    return Some(Arc::new(CalcitTypeAnnotation::ImplDef(Arc::new(impl_def))));
   }
   if matches!(proc, CalcitProc::NativeStructImplTraits | CalcitProc::NativeEnumImplTraits)
     && let Some(inferred) = infer_impl_attachment_type(xs, scope_types)

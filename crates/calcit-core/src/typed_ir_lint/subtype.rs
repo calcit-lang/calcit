@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cirru_edn::EdnTag;
 
 use crate::calcit::{
-  Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, FnOpenReason, SchemaKind,
+  CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation, FnOpenReason, SchemaKind,
 };
 use crate::typed_ir::TypedFn;
 
@@ -34,12 +34,9 @@ impl<'a> CoreLintEnv<'a> {
   ) -> bool {
     let unfolded_actual = self.unfold_raw(raw_actual, current_ns);
     let unfolded_expected = self.unfold_raw(raw_expected, current_ns);
-    // A trait descriptor value (`Custom(Calcit::Trait)`) denotes the same type as `Trait(t)`.
+    // A trait descriptor value (`TraitDef`) denotes the same type as `TraitSet([t])`.
     let as_trait_ty = |ty: Arc<CalcitTypeAnnotation>| match ty.as_ref() {
-      CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-        Calcit::Trait(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
-        _ => ty,
-      },
+      CalcitTypeAnnotation::TraitDef(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
       _ => ty,
     };
     let unfolded_actual = as_trait_ty(unfolded_actual);
@@ -73,11 +70,13 @@ impl<'a> CoreLintEnv<'a> {
       return false;
     }
 
-    if let (CalcitTypeAnnotation::Custom(c1), CalcitTypeAnnotation::Custom(c2)) = (actual, expected)
-      && (c1 == c2
-        || (matches!(c1.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin")
-          && matches!(c2.as_ref(), Calcit::Tag(t) if t.ref_str() == "union-def")))
-    {
+    if matches!(
+      (actual, expected),
+      (
+        CalcitTypeAnnotation::Union(u),
+        CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::UnionDef)
+      ) if u.name.ref_str() != "BranchJoin"
+    ) {
       return true;
     }
 
@@ -214,11 +213,12 @@ impl<'a> CoreLintEnv<'a> {
       }
       (CalcitTypeAnnotation::StructDef(s1), CalcitTypeAnnotation::StructDef(s2)) => same_struct_identity(s1, s2),
       (CalcitTypeAnnotation::EnumDef(e1), CalcitTypeAnnotation::EnumDef(e2)) => same_enum_identity(e1, e2),
-      (CalcitTypeAnnotation::Tag, CalcitTypeAnnotation::Custom(c)) => {
-        matches!(c.as_ref(), Calcit::Tag(t) if t.ref_str() == "union-def")
-          || matches!(c.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin")
-      }
-      (CalcitTypeAnnotation::Custom(c1), CalcitTypeAnnotation::Custom(c2)) => c1 == c2,
+      (CalcitTypeAnnotation::Tag, CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::UnionDef)) => true,
+      (CalcitTypeAnnotation::Tag, CalcitTypeAnnotation::Union(u)) => u.name.ref_str() != "BranchJoin",
+      (CalcitTypeAnnotation::Union(u1), CalcitTypeAnnotation::Union(u2)) => u1 == u2,
+      (CalcitTypeAnnotation::TraitDef(t1), CalcitTypeAnnotation::TraitDef(t2)) => t1 == t2,
+      (CalcitTypeAnnotation::ImplDef(i1), CalcitTypeAnnotation::ImplDef(i2)) => i1 == i2,
+      (CalcitTypeAnnotation::OpenFamily(f1), CalcitTypeAnnotation::OpenFamily(f2)) => f1 == f2,
       (CalcitTypeAnnotation::Fn(f1), CalcitTypeAnnotation::Fn(f2)) => self.fn_is_subtype(f1, f2, current_ns, assumed_unions),
       (CalcitTypeAnnotation::TypeVar(v1), CalcitTypeAnnotation::TypeVar(v2)) => {
         canonical_type_var_name(v1) == canonical_type_var_name(v2)
@@ -443,7 +443,7 @@ impl<'a> CoreLintEnv<'a> {
     if (u_left.is_any_struct_family() && (u_right.is_any_struct_family() || self.resolve_struct(&u_right, current_ns).is_some()))
       || (u_right.is_any_struct_family() && self.resolve_struct(&u_left, current_ns).is_some())
     {
-      return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
+      return Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)));
     }
     if let Some((e1, _)) = self.resolve_enum(&u_left, current_ns)
       && let Some((e2, _)) = self.resolve_enum(&u_right, current_ns)
@@ -460,12 +460,12 @@ impl<'a> CoreLintEnv<'a> {
       return Some(Arc::new(CalcitTypeAnnotation::DynFn));
     }
     match (u_left.as_ref(), u_right.as_ref()) {
-      (CalcitTypeAnnotation::EnumDef(_), CalcitTypeAnnotation::EnumDef(_)) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(
-        Calcit::Tag(EdnTag::new("enum-def")),
-      )))),
-      (CalcitTypeAnnotation::StructDef(_), CalcitTypeAnnotation::StructDef(_)) => Some(Arc::new(CalcitTypeAnnotation::Custom(
-        Arc::new(Calcit::Tag(EdnTag::new("struct-def"))),
-      ))),
+      (CalcitTypeAnnotation::EnumDef(_), CalcitTypeAnnotation::EnumDef(_)) => {
+        Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)))
+      }
+      (CalcitTypeAnnotation::StructDef(_), CalcitTypeAnnotation::StructDef(_)) => {
+        Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)))
+      }
       (CalcitTypeAnnotation::Nil, other) | (other, CalcitTypeAnnotation::Nil) => {
         Some(CalcitTypeAnnotation::lift_with_nil(&Arc::new(other.clone())))
       }
@@ -777,16 +777,17 @@ pub(super) fn builtin_primitive_traits(ty: &CalcitTypeAnnotation) -> &'static [&
     CalcitTypeAnnotation::Buffer => "&core-buffer-impls",
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => return &["Debug", "Eq", "Hash"],
     CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList => "&core-ref-impls",
-    CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::TraitSet(_) => {
+    CalcitTypeAnnotation::StructDef(_)
+    | CalcitTypeAnnotation::EnumDef(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::TraitSet(_) => {
       return &["Debug", "Eq", "Hash", "Compare"];
     }
-    CalcitTypeAnnotation::Custom(c)
-      if matches!(
-        c.as_ref(),
-        Calcit::Tag(t) if matches!(t.ref_str(), "struct-def" | "enum-def" | "trait" | "impl" | "union-def")
-      ) || matches!(c.as_ref(), Calcit::Impl(_))
-        || matches!(c.as_ref(), Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin") =>
-    {
+    CalcitTypeAnnotation::OpenFamily(family) if family.is_def_meta() => {
+      return &["Debug", "Eq", "Hash", "Compare"];
+    }
+    CalcitTypeAnnotation::Union(u) if u.name.ref_str() != "BranchJoin" => {
       return &["Debug", "Eq", "Hash", "Compare"];
     }
     _ => return &[],

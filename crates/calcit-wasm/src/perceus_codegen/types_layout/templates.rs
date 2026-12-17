@@ -7,11 +7,7 @@ use super::super::*;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn is_encoded_data_type(ty: &CalcitTypeAnnotation) -> bool {
-  matches!(
-    ty,
-    CalcitTypeAnnotation::Custom(c)
-      if matches!(c.as_ref(), calcit_core::calcit::Calcit::Tag(t) if t.ref_str() == "encoded-data")
-  )
+  matches!(ty, CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::EncodedData))
 }
 
 pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {

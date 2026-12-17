@@ -208,8 +208,7 @@ pub(super) fn resolve_type_query_target(
     let annotation = program::lookup_def_schema(namespace, definition);
     let is_data_definition_marker = matches!(
       annotation.as_ref(),
-      CalcitTypeAnnotation::Custom(value)
-        if matches!(value.as_ref(), Calcit::Tag(tag) if matches!(tag.ref_str(), "struct-def" | "enum-def"))
+      CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::StructDef | calcit_core::OpenTypeFamily::EnumDef)
     );
     if !matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic) && !is_data_definition_marker {
       return Ok((annotation, "definition schema"));
@@ -865,7 +864,16 @@ pub fn type_at_confidence(annotation: Option<&CalcitTypeAnnotation>) -> &'static
     return "unknown";
   }
   let rendered = annotation.to_brief_string();
-  if rendered.contains("dynamic") || matches!(annotation, CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Custom(_)) {
+  if rendered.contains("dynamic")
+    || matches!(
+      annotation,
+      CalcitTypeAnnotation::DynFn
+        | CalcitTypeAnnotation::Union(_)
+        | CalcitTypeAnnotation::TraitDef(_)
+        | CalcitTypeAnnotation::ImplDef(_)
+        | CalcitTypeAnnotation::OpenFamily(_)
+    )
+  {
     "partial"
   } else if annotation.contains_type_var() {
     "generic"

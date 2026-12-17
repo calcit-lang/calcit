@@ -402,9 +402,7 @@ pub(super) fn extend_branch_join_member_forms(ty: &CalcitTypeAnnotation, out: &m
   if matches!(ty, CalcitTypeAnnotation::Never) {
     return;
   }
-  if let CalcitTypeAnnotation::Custom(c) = ty
-    && let Calcit::UnionDef(u) = c.as_ref()
-  {
+  if let CalcitTypeAnnotation::Union(u) = ty {
     let decl_ns = u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
     for member in u.members() {
       let qualified = if let Some(ns) = decl_ns {
@@ -470,25 +468,23 @@ pub(super) fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit 
     CalcitTypeAnnotation::StructDef(_) => quoted("StructDef"),
     CalcitTypeAnnotation::EnumDef(_) => quoted("EnumDef"),
     CalcitTypeAnnotation::TraitSet(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),
-    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-      Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin" => {
-        if let Some(def_ref) = u.definition_ref() {
-          quoted(def_ref)
-        } else {
-          let mut forms = Vec::new();
-          extend_branch_join_member_forms(ty, &mut forms);
-          Calcit::UnionDef(Arc::new(crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), forms)))
-        }
+    CalcitTypeAnnotation::Union(u) if u.name.ref_str() != "BranchJoin" => {
+      if let Some(def_ref) = u.definition_ref() {
+        quoted(def_ref)
+      } else {
+        let mut forms = Vec::new();
+        extend_branch_join_member_forms(ty, &mut forms);
+        Calcit::UnionDef(Arc::new(crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), forms)))
       }
-      Calcit::Impl(_) => quoted("Impl"),
-      Calcit::Tag(t) => match t.ref_str() {
-        "struct-def" => quoted("StructDef"),
-        "enum-def" => quoted("EnumDef"),
-        "union-def" => quoted("UnionDef"),
-        "trait" => quoted("Trait"),
-        "impl" => quoted("Impl"),
-        _ => ty.to_calcit(),
-      },
+    }
+    CalcitTypeAnnotation::TraitDef(_) => quoted("Trait"),
+    CalcitTypeAnnotation::ImplDef(_) => quoted("Impl"),
+    CalcitTypeAnnotation::OpenFamily(family) => match family {
+      crate::calcit::OpenTypeFamily::StructDef => quoted("StructDef"),
+      crate::calcit::OpenTypeFamily::EnumDef => quoted("EnumDef"),
+      crate::calcit::OpenTypeFamily::UnionDef => quoted("UnionDef"),
+      crate::calcit::OpenTypeFamily::TraitDef => quoted("Trait"),
+      crate::calcit::OpenTypeFamily::ImplDef => quoted("Impl"),
       _ => ty.to_calcit(),
     },
     CalcitTypeAnnotation::Struct(s, args) if !args.is_empty() => {

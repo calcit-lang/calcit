@@ -353,15 +353,17 @@ fn check_call(
   let mut argument_path = path.to_vec();
   argument_path.push(1);
   let annotation = inferred(source, namespace, definition, &argument_path, expressions);
-  let domain_proven = annotation.as_deref().is_some_and(|annotation| match (api.domain, annotation) {
-    (Domain::Map, CalcitTypeAnnotation::Map(..))
-    | (Domain::List, CalcitTypeAnnotation::List(_))
-    | (Domain::Set, CalcitTypeAnnotation::Set(_))
-    | (Domain::String, CalcitTypeAnnotation::String)
-    | (Domain::Enum, CalcitTypeAnnotation::Enum(..))
-    | (Domain::Struct, CalcitTypeAnnotation::Struct(..)) => true,
-    (Domain::Impl, CalcitTypeAnnotation::Custom(value)) => matches!(value.as_ref(), Calcit::Impl(_)),
-    _ => false,
+  let domain_proven = annotation.as_deref().is_some_and(|annotation| {
+    matches!(
+      (api.domain, annotation),
+      (Domain::Map, CalcitTypeAnnotation::Map(..))
+        | (Domain::List, CalcitTypeAnnotation::List(_))
+        | (Domain::Set, CalcitTypeAnnotation::Set(_))
+        | (Domain::String, CalcitTypeAnnotation::String)
+        | (Domain::Enum, CalcitTypeAnnotation::Enum(..))
+        | (Domain::Struct, CalcitTypeAnnotation::Struct(..))
+        | (Domain::Impl, CalcitTypeAnnotation::ImplDef(_))
+    )
   });
   if !domain_proven {
     return Ok(Some(

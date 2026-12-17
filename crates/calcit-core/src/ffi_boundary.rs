@@ -178,7 +178,10 @@ impl CalcitTypeAnnotation {
       | Self::BufList
       | Self::CirruQuote
       | Self::Variadic(_)
-      | Self::Custom(_)
+      | Self::Union(_)
+      | Self::TraitDef(_)
+      | Self::ImplDef(_)
+      | Self::OpenFamily(_)
       | Self::Dynamic
       | Self::Nullable(_)
       | Self::Struct(_, _)

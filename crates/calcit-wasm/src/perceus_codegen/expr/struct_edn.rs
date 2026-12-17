@@ -160,11 +160,11 @@ impl<'a> FnCodegen<'a> {
 
     let is_struct_def_ty = |t: &CalcitTypeAnnotation| -> bool {
       matches!(t, CalcitTypeAnnotation::StructDef(_))
-        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct-def"))
+        || matches!(t, CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::StructDef))
     };
     let is_any_struct_ty = |t: &CalcitTypeAnnotation| -> bool {
       matches!(t, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any)
-        || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(tag) if tag.ref_str() == "struct"))
+        || matches!(t, CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct))
     };
 
     // Helper: emit `struct_def_id` (0 if not a struct) for a runtime struct/StructDef operand.

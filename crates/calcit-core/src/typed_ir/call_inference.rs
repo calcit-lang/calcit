@@ -516,7 +516,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
       Calcit::UnionDef(_) => return Arc::new(CalcitTypeAnnotation::Tag),
       Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
-      Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i.clone())))),
+      Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::ImplDef(i.clone())),
       Calcit::List(items) => match items.first() {
         Some(Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits)) => {
           if let Some(s) = resolve_named_struct_def(ns, def_name, &def.schema, items) {
@@ -597,7 +597,7 @@ pub(super) fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(s)),
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(e)),
       Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::trait_bound(t)),
-      Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i)))),
+      Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::ImplDef(i)),
       _ => {}
     }
   }
@@ -757,11 +757,11 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
       .first()
       .and_then(|a| a.ty.resolve_to_struct())
       .map(|s| core_option_type(Arc::new(CalcitTypeAnnotation::StructDef(Arc::new(s)))))
-      .unwrap_or_else(|| core_option_type(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def")))))),
-    NativeStructNew | NativeStructImplTraits => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def")))),
-    NativeEnumNew | NativeEnumImplTraits => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def")))),
-    NativeTraitNew => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))),
-    NativeImplNew => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl")))),
+      .unwrap_or_else(|| core_option_type(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)))),
+    NativeStructNew | NativeStructImplTraits => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)),
+    NativeEnumNew | NativeEnumImplTraits => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)),
+    NativeTraitNew => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)),
+    NativeImplNew => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::ImplDef)),
     _ => proc
       .get_type_signature()
       .map(|sig| instantiate_proc_return_type(&sig.arg_types, &sig.return_type, args))

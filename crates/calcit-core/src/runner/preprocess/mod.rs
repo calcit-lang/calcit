@@ -349,11 +349,7 @@ fn warn_on_removed_data_api_call(
 /// An anonymous struct has a runtime field set but no nominal declaration from
 /// which the preprocessor can derive a required field type.
 fn is_anonymous_struct_type(type_info: &CalcitTypeAnnotation) -> bool {
-  matches!(
-    type_info,
-    CalcitTypeAnnotation::Custom(value)
-      if matches!(value.as_ref(), Calcit::Tag(tag) if matches!(tag.ref_str().trim_start_matches(':'), "record" | "struct"))
-  )
+  matches!(type_info, CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::Struct))
 }
 
 struct RequiredStructFieldWarningContext<'a> {

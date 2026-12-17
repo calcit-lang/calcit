@@ -168,9 +168,10 @@ pub(super) fn lower_try_expr(
       let mut join_forms = Vec::new();
       extend_branch_join_member_forms(&body_expr.ty, &mut join_forms);
       extend_branch_join_member_forms(&handler_ret_ty, &mut join_forms);
-      Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
-        crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), join_forms),
-      )))))
+      Arc::new(CalcitTypeAnnotation::Union(Arc::new(crate::calcit::CalcitUnionDef::new(
+        EdnTag::new("BranchJoin"),
+        join_forms,
+      ))))
     } else {
       merged
     }

@@ -36,8 +36,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use calcit::{
-  Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, ProcArity, ProcTypeSignature,
-  SyntaxTypeSignature,
+  Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, OpenTypeFamily, ProcArity,
+  ProcTypeSignature, SyntaxTypeSignature,
 };
 
 use crate::util::string::strip_shebang;
@@ -241,7 +241,10 @@ mod core_snapshot_tests {
         | CalcitTypeAnnotation::Tag
         | CalcitTypeAnnotation::Buffer
         | CalcitTypeAnnotation::CirruQuote
-        | CalcitTypeAnnotation::Custom(_) => Some(format!("{t:?}")),
+        | CalcitTypeAnnotation::Union(_)
+        | CalcitTypeAnnotation::TraitDef(_)
+        | CalcitTypeAnnotation::ImplDef(_)
+        | CalcitTypeAnnotation::OpenFamily(_) => Some(format!("{t:?}")),
         CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => Some("List".to_owned()),
         CalcitTypeAnnotation::Map(..) => Some("Map".to_owned()),
         CalcitTypeAnnotation::Set(_) => Some("Set".to_owned()),

@@ -596,7 +596,10 @@ pub fn static_method_descriptors(type_value: &CalcitTypeAnnotation) -> Option<Ve
   match type_value {
     CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::JsObject
-    | CalcitTypeAnnotation::Custom(_)
+    | CalcitTypeAnnotation::Union(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::OpenFamily(_)
     | CalcitTypeAnnotation::TypeRef(_, _)
     | CalcitTypeAnnotation::TypeSlot(_) => None,
     _ => Some(vec![]),

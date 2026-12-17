@@ -3033,10 +3033,7 @@ fn coherence_check_does_not_stop_at_originless_impl() {
   base_struct.impls = vec![originless];
   let mut scope_types = ScopeTypes::new();
   scope_types.insert(Arc::from("base"), Arc::new(CalcitTypeAnnotation::StructDef(Arc::new(base_struct))));
-  scope_types.insert(
-    Arc::from("child_impl"),
-    Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(child_impl)))),
-  );
+  scope_types.insert(Arc::from("child_impl"), Arc::new(CalcitTypeAnnotation::ImplDef(child_impl)));
   let base_ref = method_test_receiver(Arc::new(CalcitTypeAnnotation::Dynamic));
   let Calcit::Local(mut base_local) = base_ref else { unreachable!() };
   base_local.sym = Arc::from("base");
@@ -6891,7 +6888,7 @@ fn capture_free_non_nominal_impl_method_stays_on_runtime_dispatch() {
     values: Arc::new(vec![method.clone()]),
     associated_types: Arc::new(vec![]),
   };
-  let receiver = CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")));
+  let receiver = CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::Struct);
   assert!(
     pick_callable_from_method_entry(
       &method,
@@ -11844,10 +11841,7 @@ fn macro_pre_expansion_soundness_covers_quasiquote_traits_patterns_generics_and_
   let inferred_a1 = type_inference::infer_type_from_expr(&trait_form_a, &ScopeTypes::new()).expect("infer ta pass 1");
   let inferred_a2 = type_inference::infer_type_from_expr(&trait_form_a, &ScopeTypes::new()).expect("infer ta pass 2");
   let inferred_b = type_inference::infer_type_from_expr(&trait_form_b, &ScopeTypes::new()).expect("infer tb");
-  assert!(matches!(
-    inferred_a1.as_ref(),
-    CalcitTypeAnnotation::Custom(inner) if matches!(inner.as_ref(), Calcit::Trait(_))
-  ));
+  assert!(matches!(inferred_a1.as_ref(), CalcitTypeAnnotation::TraitDef(_)));
   assert!(
     inferred_a1.is_proven_for(&inferred_a2),
     "repeated inference on the same local &trait::new form must agree"

@@ -703,7 +703,7 @@ fn bootstrap_core_trait_names_match_core_impl_definitions() {
     (CalcitTypeAnnotation::Any, "&core-any-box-impls"),
     (CalcitTypeAnnotation::Buffer, "&core-buffer-impls"),
     (CalcitTypeAnnotation::BufList, "&core-buf-list-impls"),
-    (CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("union-def"))), "&core-def-impls"),
+    (CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::UnionDef), "&core-def-impls"),
     (
       infer_runtime_value_type(&Calcit::UnionDef(Arc::new(CalcitUnionDef::new(
         EdnTag::new("SampleUnion"),
@@ -713,8 +713,8 @@ fn bootstrap_core_trait_names_match_core_impl_definitions() {
       .clone(),
       "&core-def-impls",
     ),
-    (CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait"))), "&core-def-impls"),
-    (CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl"))), "&core-def-impls"),
+    (CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::TraitDef), "&core-def-impls"),
+    (CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::ImplDef), "&core-def-impls"),
     (CalcitTypeAnnotation::Method, "&core-def-impls"),
   ];
 
@@ -1190,11 +1190,11 @@ fn nominal_trait_matching_does_not_reverse_unqualified_placeholders() {
     "qualified definition identity keeps the intentional reverse-match path"
   );
 
-  let metadata = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(Arc::new(qualified_runtime.clone()))));
-  let source_metadata = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(Arc::new(qualified_placeholder))));
+  let metadata = CalcitTypeAnnotation::TraitDef(Arc::new(qualified_runtime.clone()));
+  let source_metadata = CalcitTypeAnnotation::TraitDef(Arc::new(qualified_placeholder));
   let other_runtime =
     CalcitTrait::new_runtime(EdnTag::new("DomElement"), vec![], vec![]).with_definition_ref("respo.dom", "DomElement");
-  let other_metadata = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(Arc::new(other_runtime))));
+  let other_metadata = CalcitTypeAnnotation::TraitDef(Arc::new(other_runtime));
   assert!(metadata.is_proven_for(&source_metadata));
   assert!(source_metadata.is_proven_for(&metadata));
   assert!(
@@ -1949,7 +1949,7 @@ fn call_type_proof_reconciles_distinct_definition_values_to_closed_meta_type() {
   let resolved_struct = struct_proof.result(&t).expect("distinct struct defs reconcile to StructDef");
   assert!(matches!(
     resolved_struct.as_ref(),
-    CalcitTypeAnnotation::Custom(tag) if CalcitTypeAnnotation::custom_keyword_matches(tag, "struct-def")
+    CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::StructDef)
   ));
   assert!(resolved_struct.satisfies_trait_bound(&CalcitTrait::new_reference("calcit.core/Eq")));
 
@@ -1958,7 +1958,7 @@ fn call_type_proof_reconciles_distinct_definition_values_to_closed_meta_type() {
   let resolved_enum = enum_proof.result(&t).expect("distinct enum defs reconcile to EnumDef");
   assert!(matches!(
     resolved_enum.as_ref(),
-    CalcitTypeAnnotation::Custom(tag) if CalcitTypeAnnotation::custom_keyword_matches(tag, "enum-def")
+    CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::EnumDef)
   ));
   assert!(resolved_enum.satisfies_trait_bound(&CalcitTrait::new_reference("calcit.core/Eq")));
 
@@ -1979,7 +1979,7 @@ fn call_type_proof_reconciles_distinct_definition_values_to_closed_meta_type() {
   never_and_struct_proof.prepare_inputs([(&*never, &*t), (&*left_struct, &*t), (&*right_struct, &*t)]);
   assert!(matches!(
     never_and_struct_proof.result(&t).as_deref(),
-    Some(CalcitTypeAnnotation::Custom(tag)) if CalcitTypeAnnotation::custom_keyword_matches(tag, "struct-def")
+    Some(CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::StructDef))
   ));
 }
 
@@ -2130,7 +2130,7 @@ fn recursive_type_slot_relation_is_rejected_and_scope_is_cleaned_up() {
     TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeSlot)
   );
 
-  for actual in [CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))] {
+  for actual in [CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::Struct)] {
     for expected in [recursive.clone(), CalcitTypeAnnotation::Nullable(Arc::new(recursive.clone()))] {
       let mut bindings = TypeBindings::new();
       assert_eq!(
@@ -3231,7 +3231,7 @@ fn proof_preserves_direction_when_the_expected_type_slot_resolves() {
   install_entry_type_slots(HashMap::from([(slot_name.clone(), concrete_struct.clone())]));
 
   let mut bindings = TypeBindings::new();
-  let anonymous = CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")));
+  let anonymous = CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::Struct);
   let slot = CalcitTypeAnnotation::TypeSlot(slot_name);
   let before = bindings.clone();
   assert_eq!(
@@ -4350,18 +4350,18 @@ fn closed_syntax_type_annotation_parses_roundtrips_and_enforces_directional_proo
 fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowering() {
   let show_tag = EdnTag::new("Show");
   let method_tag = EdnTag::new("show");
-  let pre_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+  let pre_lowered = CalcitTypeAnnotation::ImplDef(Arc::new(CalcitImpl {
     name: show_tag.clone(),
     origin: None,
     fields: Arc::new(vec![method_tag.clone()]),
     values: Arc::new(vec![Calcit::from(vec![symbol("fn"), Calcit::from(vec![symbol("self")])])]),
     associated_types: Arc::new(vec![]),
-  }))));
+  }));
   let show_trait = Arc::new(
     CalcitTrait::new_runtime(show_tag.clone(), vec![method_tag.clone()], vec![DYNAMIC_TYPE.clone()])
       .with_definition_ref("app.main", "Show"),
   );
-  let post_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+  let post_lowered = CalcitTypeAnnotation::ImplDef(Arc::new(CalcitImpl {
     name: show_tag,
     origin: Some(show_trait),
     fields: Arc::new(vec![method_tag]),
@@ -4371,7 +4371,7 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
       Calcit::from(vec![symbol("self")]),
     ])]),
     associated_types: Arc::new(vec![]),
-  }))));
+  }));
 
   assert!(
     post_lowered.is_proven_for(&pre_lowered),
@@ -4386,13 +4386,13 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
       .with_definition_ref("other.ns", "Show"),
   );
-  let conflicting_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+  let conflicting_impl = CalcitTypeAnnotation::ImplDef(Arc::new(CalcitImpl {
     name: EdnTag::new("Show"),
     origin: Some(conflicting_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
     associated_types: Arc::new(vec![]),
-  }))));
+  }));
   assert!(
     !post_lowered.is_proven_for(&conflicting_impl),
     "impls from distinct qualified trait definitions must not conflate"
@@ -4404,13 +4404,13 @@ fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowerin
     CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
       .with_definition_ref("app.main", "Show"),
   );
-  let reevaluated_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+  let reevaluated_impl = CalcitTypeAnnotation::ImplDef(Arc::new(CalcitImpl {
     name: EdnTag::new("Show"),
     origin: Some(reevaluated_show_trait),
     fields: Arc::new(vec![EdnTag::new("show")]),
     values: Arc::new(vec![Calcit::Nil]),
     associated_types: Arc::new(vec![]),
-  }))));
+  }));
   assert!(
     post_lowered.is_proven_for(&reevaluated_impl),
     "impls for the same nominal trait definition_ref must match across --check-only passes"

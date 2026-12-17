@@ -397,7 +397,7 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("struct?", args, 1)?;
         let eff = self.effective_type(&args[0]);
         let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
-          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct"));
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct));
         self.emit_static_type_predicate(&args[0], ok)
       }
       CalcitProc::EnumQuestion => {
@@ -405,7 +405,7 @@ impl<'a> FnCodegen<'a> {
         let eff = self.effective_type(&args[0]);
         let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
           || is_anonymous_enum_type_or_def(None, eff.as_ref())
-          || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
+          || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Enum));
         self.emit_static_type_predicate(&args[0], ok)
       }
       CalcitProc::Raise => {

@@ -364,7 +364,7 @@ fn lower_expr_inner(
       location: None,
     },
     Calcit::Impl(impl_def) => {
-      let impl_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(impl_def.clone()))));
+      let impl_ty = Arc::new(CalcitTypeAnnotation::ImplDef(impl_def.clone()));
       if impl_def.fields.is_empty() {
         TypedExpr {
           ty: impl_ty,
@@ -606,8 +606,10 @@ fn lower_list_expr(
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))
           || (is_dynamic_expr_type(&local_ty) && !is_dynamic_expr_type(&init.ty))
-          || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::Custom(inner) if matches!(inner.as_ref(), Calcit::Tag(t) if t.ref_str() == "struct"))
-            && init.ty.resolve_to_struct().is_some()
+          || (matches!(
+            local_ty.as_ref(),
+            CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)
+          ) && init.ty.resolve_to_struct().is_some()
             && !is_dynamic_expr_type(&init.ty))
           || (matches!(
             &init.kind,
@@ -625,7 +627,9 @@ fn lower_list_expr(
             CalcitTypeAnnotation::TraitSet(_)
               | CalcitTypeAnnotation::StructDef(_)
               | CalcitTypeAnnotation::EnumDef(_)
-              | CalcitTypeAnnotation::Custom(_)
+              | CalcitTypeAnnotation::TraitDef(_)
+              | CalcitTypeAnnotation::ImplDef(_)
+              | CalcitTypeAnnotation::OpenFamily(_)
           ));
         let ty = if !use_init_ty {
           coerce_expr_to_expected_type(&mut init, &local_ty);
@@ -926,9 +930,13 @@ fn lower_list_expr(
         }
       }
       let args = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
-      let tag_name = if is_struct { "struct-def" } else { "enum-def" };
+      let family = if is_struct {
+        crate::calcit::OpenTypeFamily::StructDef
+      } else {
+        crate::calcit::OpenTypeFamily::EnumDef
+      };
       TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag(tag_name)))),
+        ty: Arc::new(CalcitTypeAnnotation::OpenFamily(family)),
         kind: TypedExprKind::CallProc { proc: *proc, args },
         location: None,
       }
