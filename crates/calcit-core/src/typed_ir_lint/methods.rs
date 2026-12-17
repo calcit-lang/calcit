@@ -101,7 +101,14 @@ pub(super) fn verify_method_call(
     _ => ctx.env.resolve_trait(&unfolded, ctx.ns).into_iter().collect(),
   };
   for t in &traits {
-    if let Some(m_ty) = lookup_trait_method_type(t, clean)
+    let resolved_t = if t.methods.is_empty() && t.requires.is_empty() {
+      let key = t.definition_ref.as_deref().unwrap_or_else(|| t.name.ref_str());
+      ctx.env.lookup_trait_by_name(key, ctx.ns)
+    } else {
+      None
+    };
+    let effective_t = resolved_t.as_deref().unwrap_or_else(|| t.as_ref());
+    if let Some(m_ty) = lookup_trait_method_type(effective_t, clean)
       && let Some(sig) = ctx.env.resolve_to_fn(&m_ty, ctx.ns)
     {
       return verify_specialized_trait_method_call(ctx, &sig, recv_ty, arg_tys, expected_ret_hint, true, false, &label, errors);
@@ -133,9 +140,26 @@ pub(super) fn verify_method_call(
         return call_direct(CORE_NS, &helper, errors);
       }
     }
+    if let NominalTarget::Struct(sd) = &target
+      && sd.definition_ref.as_deref() == Some("calcit.core/FsPath")
+      && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
+      && let Some(m_ty) = lookup_trait_method_type(ct, clean)
+      && let Some(sig) = ctx.env.resolve_to_fn(&m_ty, CORE_NS)
+    {
+      return verify_specialized_trait_method_call(ctx, &sig, recv_ty, arg_tys, expected_ret_hint, false, false, &label, errors);
+    }
+  } else if matches!(unfolded.as_ref(), Ty::TypeRef(name, _) if name.as_ref() == "calcit.core/FsPath")
+    && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
+    && let Some(m_ty) = lookup_trait_method_type(ct, clean)
+    && let Some(sig) = ctx.env.resolve_to_fn(&m_ty, CORE_NS)
+  {
+    return verify_specialized_trait_method_call(ctx, &sig, recv_ty, arg_tys, expected_ret_hint, false, false, &label, errors);
   }
 
   // 3. Built-in primitive & collection methods from `core_snapshot`.
+  if matches!(unfolded.as_ref(), Ty::Tuple(_)) && clean == "empty?" && arg_tys.is_empty() {
+    return Some(Arc::new(Ty::Bool));
+  }
   if let Some(sym) = primitive_methods_symbol(&unfolded)
     && let Some((t_ns, t_def)) = CORE_STDLIB_INDEX.method_targets.get(&(sym.to_owned(), clean.to_owned()))
   {
@@ -212,6 +236,7 @@ fn try_resolve_nominal_impl_method(
 pub(super) fn lookup_trait_method_type(trait_def: &CalcitTrait, method_name: &str) -> Option<Arc<Ty>> {
   trait_def
     .method_index(method_name)
+    .or_else(|| trait_def.method_index(&format!(".{method_name}")))
     .and_then(|idx| trait_def.method_types.get(idx).cloned())
     .or_else(|| trait_def.requires.iter().find_map(|req| lookup_trait_method_type(req, method_name)))
 }

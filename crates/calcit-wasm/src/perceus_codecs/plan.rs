@@ -1236,10 +1236,10 @@ fn scan_expr_for_codecs(
     }
     PerceusExprKind::CallProc { proc, args } => {
       match proc {
-        CalcitProc::JsonStringify => {
+        CalcitProc::JsonStringify | CalcitProc::JsonPretty => {
           if let Some(a0) = args.first() {
             let a_eff = resolve_effective_expr_type(a0, local_types);
-            register_json_serializer_for_type(owner, &a_eff, false, plan, registry, 0)?;
+            register_json_serializer_for_type(owner, &a_eff, matches!(proc, CalcitProc::JsonPretty), plan, registry, 0)?;
           }
         }
         CalcitProc::FormatCirruEdn => {
@@ -1295,6 +1295,9 @@ fn scan_expr_for_codecs(
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
         }
+        "parse-float" => {
+          plan.uses_number_parse = true;
+        }
         "join-str" | "join-string" => {
           if extract_list_elem_type(recv_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {
             plan.uses_number_format = true;
@@ -1333,6 +1336,9 @@ fn scan_expr_for_codecs(
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
+        }
+        "parse-float" => {
+          plan.uses_number_parse = true;
         }
         "join-str" | "join-string"
           if extract_list_elem_type(recv_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) =>
@@ -1506,19 +1512,19 @@ fn scan_core_codec_op(
   registry: &mut TypeRegistry,
 ) -> Result<(), PerceusCodegenError> {
   match name {
-    "json:stringify" | "json-stringify" => {
+    "json:stringify" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
         register_json_serializer_for_type(owner, &a_eff, false, plan, registry, 0)?;
       }
     }
-    "json:pretty" | "json-pretty" => {
+    "json:pretty" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
         register_json_serializer_for_type(owner, &a_eff, true, plan, registry, 0)?;
       }
     }
-    "format-cirru-edn" | "edn:format" => {
+    "edn:format" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
         register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
@@ -1552,9 +1558,6 @@ fn scan_core_codec_op(
     "&number:format" | "format-number" => {
       plan.uses_number_format = true;
     }
-    "parse-float" => {
-      plan.uses_number_parse = true;
-    }
     "join-str" | "join-string" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
@@ -1566,7 +1569,7 @@ fn scan_core_codec_op(
     "json:parse" | "&try-parse-json-value" => {
       plan.uses_json_parse = true;
     }
-    "edn:parse" | "&edn:parse-pure" => {
+    "edn:parse" => {
       plan.uses_edn_value_parse = true;
     }
     "try-parse-cirru-edn-as" | "parse-cirru-edn-as" => {

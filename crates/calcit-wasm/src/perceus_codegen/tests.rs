@@ -2392,12 +2392,40 @@ fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
     "count",
     "json:stringify",
     "edn:parse",
-    "fs-path:write-text!",
-    "fs-path:write-bytes!",
+    "fs:path",
+    "wait-ms",
   ] {
     assert!(
       is_perceus_core_intrinsic(handled),
       "`{handled}` must be recognized as a core intrinsic"
+    );
+  }
+  // Surface facades desugared to `CallMethod` / `CallProc` in Core IR must no longer live in the intrinsic table.
+  for desugared in [
+    "empty?",
+    "first",
+    "last",
+    "rest",
+    "slice",
+    "get",
+    "strip-prefix",
+    "strip-suffix",
+    "str-find-index",
+    "parse-float",
+    "mapcat",
+    "find",
+    "find-index",
+    "map-indexed",
+    "&list:sort-by",
+    "filter-map-kv",
+    "buffer:to-utf8",
+    "fs-path:read-text",
+    "fs-path:write-text!",
+    "fs-path:write-bytes!",
+  ] {
+    assert!(
+      !is_perceus_core_intrinsic(desugared),
+      "`{desugared}` should be desugared in Core IR rather than handled as a WASM core intrinsic"
     );
   }
 }

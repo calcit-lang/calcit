@@ -339,6 +339,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".to-utf8-bytes", args, 0)?;
           self.emit_buffer_recode(receiver, DESC_BUFFER)
         }
+        "parse-float" => {
+          self.expect_arity(".parse-float", args, 0)?;
+          self.emit_parse_float_result(expr_ty, receiver)
+        }
         "empty" => {
           self.expect_arity(".empty", args, 0)?;
           self.emit_expr(receiver)?;

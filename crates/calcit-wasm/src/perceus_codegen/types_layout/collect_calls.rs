@@ -49,23 +49,17 @@ impl TypeRegistry {
     local_types: &mut LocalEffTypeMap,
   ) {
     if callee_ns.as_ref() == "calcit.core" {
-      if matches!(callee_def.as_ref(), "nth" | "first" | "last" | "get")
+      if callee_def.as_ref() == "nth"
         && let Some(first_arg) = args.first()
       {
         let recv_eff = resolve_effective_expr_type(first_arg, local_types);
         if let Some(elem_ty) = extract_list_elem_type(recv_eff.as_ref()) {
           self.collect_option_for_elem(elem_ty);
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) && matches!(callee_def.as_ref(), "first" | "nth") {
+        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
           self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
-        } else if callee_def.as_ref() == "get"
-          && let Some((_, val_ty)) = extract_map_kv_types(recv_eff.as_ref())
-        {
-          self.collect_option_for_elem(val_ty);
         }
       }
-      if matches!(callee_def.as_ref(), "rest" | "slice" | "concat" | "dissoc" | "assoc")
-        && args.iter().any(|a| expr_has_heap_list_elem(a, local_types))
-      {
+      if matches!(callee_def.as_ref(), "concat" | "dissoc" | "assoc") && args.iter().any(|a| expr_has_heap_list_elem(a, local_types)) {
         self.uses_heap_list = true;
       }
       if matches!(callee_def.as_ref(), "println" | "echo" | "eprintln") {
@@ -93,26 +87,10 @@ impl TypeRegistry {
           }
         }
       }
-      if matches!(callee_def.as_ref(), "find")
-        && let Some(first_arg) = args.first()
-        && let Some(elem_ty) = extract_list_elem_type(resolve_effective_expr_type(first_arg, local_types).as_ref())
-      {
-        self.collect_option_for_elem(elem_ty);
-      }
       if matches!(callee_def.as_ref(), "str-spaced" | "&str-spaced") {
         self.intern_string(b" ");
       }
-      if matches!(callee_def.as_ref(), "find-index" | "str-find-index")
-        || (matches!(callee_def.as_ref(), "min" | "max") && args.len() == 1)
-      {
-        self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));
-      }
-      if callee_def.as_ref() == "mapcat"
-        && extract_list_elem_type(eff_expr_ty.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed())
-      {
-        self.uses_heap_list = true;
-      }
-      if matches!(callee_def.as_ref(), "&list:sort-by" | "map-indexed" | "destruct-list" | "repeat") {
+      if matches!(callee_def.as_ref(), "destruct-list" | "repeat") {
         if callee_def.as_ref() == "repeat" {
           if let Some(first_arg) = args.first()
             && classify_ownership(resolve_effective_expr_type(first_arg, local_types).as_ref()).is_heap_managed()
@@ -128,12 +106,6 @@ impl TypeRegistry {
         if extract_list_elem_type(eff_expr_ty.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed()) {
           self.uses_heap_list = true;
         }
-      }
-      if callee_def.as_ref() == "filter-map-kv"
-        && let Some((kt, vt)) = extract_map_kv_types(eff_expr_ty.as_ref())
-        && (classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed())
-      {
-        self.uses_heap_map = true;
       }
       if callee_def.as_ref() == "update" {
         self.uses_any_box = true;
@@ -572,6 +544,17 @@ impl TypeRegistry {
     if clean_m == "flat-map" && ty_has_heap_list_elem(eff_expr_ty.as_ref()) {
       self.uses_heap_list = true;
     }
+    if matches!(clean_m, "rest" | "slice" | "sort-by" | "map-indexed")
+      && (ty_has_heap_list_elem(recv_eff.as_ref()) || ty_has_heap_list_elem(eff_expr_ty.as_ref()))
+    {
+      self.uses_heap_list = true;
+    }
+    if clean_m == "filter-map-kv" && ty_has_heap_map_kv(eff_expr_ty.as_ref()) {
+      self.uses_heap_map = true;
+    }
+    if clean_m == "count" && self.resolve_struct_template(None, recv_eff.as_ref()).is_some() {
+      self.register_struct_spec(None, recv_eff.as_ref(), None);
+    }
     if matches!(clean_m, "append" | "prepend") && args.first().is_some_and(|a| expr_is_heap_managed(a, local_types)) {
       self.uses_heap_list = true;
     }
@@ -611,7 +594,7 @@ impl TypeRegistry {
     if clean_m == "contains-field?" {
       self.register_struct_spec(None, recv_eff.as_ref(), None);
     }
-    if matches!(clean_m, "get" | "nth" | "first" | "last")
+    if matches!(clean_m, "get" | "nth" | "first" | "last" | "find")
       && let Some(elem_ty) = extract_list_elem_type(recv_eff.as_ref())
     {
       self.collect_option_for_elem(elem_ty);

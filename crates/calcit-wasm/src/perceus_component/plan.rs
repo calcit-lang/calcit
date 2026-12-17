@@ -1070,11 +1070,11 @@ fn scan_expr_wasi_usage(
               plan.uses_stderr = true;
             }
           }
-          "read-stdin-text" | "&read-stdin-text" => {
+          "read-stdin-text" => {
             require_wasi_component_capability(owner, "read-stdin-text", options, false)?;
             plan.uses_stdin = true;
           }
-          "wait-ms" | "&wait-ms" => {
+          "wait-ms" => {
             require_wasi_wait_capability(owner, callee_def.as_ref(), options)?;
             if options.boundary == WasmBoundary::Component {
               plan.uses_wait = true;
@@ -1082,40 +1082,21 @@ fn scan_expr_wasi_usage(
               plan.uses_preview1_poll = true;
             }
           }
-          "secure-random-bytes" | "&secure-random-bytes" => {
+          "secure-random-bytes" => {
             require_wasi_clock_or_random_capability(owner, callee_def.as_ref(), options)?;
-            if callee_def.as_ref() == "secure-random-bytes" {
-              let _ = registry.intern_string(b"secure-random-bytes failed");
-              let _ = registry.intern_string(b"secure-random-bytes expected an integer byte count in 0..65536");
-            }
+            let _ = registry.intern_string(b"secure-random-bytes failed");
+            let _ = registry.intern_string(b"secure-random-bytes expected an integer byte count in 0..65536");
             if options.boundary == WasmBoundary::Component {
               plan.uses_random = true;
             } else {
               plan.uses_preview1_random = true;
             }
           }
-          "fs:path" | "fs-path:to-string" => {
+          "fs:path" => {
             let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
             plan.fs_path_layout = ensure_struct_layout(registry, None, fsp.as_ref());
           }
-          "fs-path:read-text" | "fs-path:read-bytes" => {
-            require_wasi_wait_capability(owner, "FsPath .read-text", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_fs_read = true;
-            } else {
-              plan.uses_preview1_fs_read = true;
-              plan.needs_utf8_validator = true;
-            }
-          }
-          "fs-path:write-text" | "fs-path:write-text!" | "fs-path:write-bytes" | "fs-path:write-bytes!" => {
-            require_wasi_wait_capability(owner, "FsPath .write-text!", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_fs_write = true;
-            } else {
-              plan.uses_preview1_fs_write = true;
-            }
-          }
-          "&fs-read-dir" | "fs-path:read-dir" | "fs-path:walk-dir" | "try-read-dir" => {
+          "try-read-dir" => {
             require_wasi_wait_capability(owner, "&fs-read-dir", options)?;
             if options.boundary == WasmBoundary::Component {
               plan.uses_fs_read_dir = true;

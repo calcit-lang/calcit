@@ -349,6 +349,7 @@ function $callMethod(receiver, method, ...args) {
       case "to-set": return $listToSet(receiver);
       case "distinct": return $listDistinct(receiver);
       case "sort": return $listSort(receiver, args.length > 0 ? args[0] : $compare);
+      case "sort-by": return $listSortBy(receiver, args[0]);
       case "any?": return $any(receiver, args[0]);
       case "every?": return $every(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);

@@ -25,10 +25,6 @@ impl<'a> FnCodegen<'a> {
       ));
     };
     match intrinsic {
-      CoreCallIntrinsic::BufferToUtf8 => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_buffer_to_utf8(expr_ty, &args[0])
-      }
       CoreCallIntrinsic::Le => self.emit_numeric_chain_cmp(args, NativeCmpOp::Le, Instruction::F64Le, name),
       CoreCallIntrinsic::Ge => self.emit_numeric_chain_cmp(args, NativeCmpOp::Ge, Instruction::F64Ge, name),
       CoreCallIntrinsic::Sub => {
@@ -62,20 +58,12 @@ impl<'a> FnCodegen<'a> {
         Ok(())
       }
       CoreCallIntrinsic::Min => {
-        if args.len() == 1 {
-          self.emit_collection_min_max(expr_ty, &args[0], false)
-        } else {
-          self.expect_arity("min", args, 2)?;
-          self.emit_f64_min_max(&args[0], &args[1], false)
-        }
+        self.expect_arity("min", args, 2)?;
+        self.emit_f64_min_max(&args[0], &args[1], false)
       }
       CoreCallIntrinsic::Max => {
-        if args.len() == 1 {
-          self.emit_collection_min_max(expr_ty, &args[0], true)
-        } else {
-          self.expect_arity("max", args, 2)?;
-          self.emit_f64_min_max(&args[0], &args[1], true)
-        }
+        self.expect_arity("max", args, 2)?;
+        self.emit_f64_min_max(&args[0], &args[1], true)
       }
       CoreCallIntrinsic::AssertEq => {
         self.expect_arity("assert=", args, 2)?;
@@ -91,78 +79,7 @@ impl<'a> FnCodegen<'a> {
       }
       CoreCallIntrinsic::Count => {
         self.expect_arity("count", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        let recv_ty = recv_eff.as_ref();
-        if matches!(recv_ty, CalcitTypeAnnotation::String) {
-          self.emit_expr(&args[0])?;
-          self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
-          Ok(())
-        } else if matches!(recv_ty, CalcitTypeAnnotation::Buffer) {
-          self.emit_call_proc(expr_ty, CalcitProc::NativeStrUtf8ByteCount, args)
-        } else if is_anonymous_enum_type_or_def(None, recv_ty) {
-          self.emit_enum_count_proc(&args[0])
-        } else if extract_list_elem_type(recv_ty).is_some()
-          || extract_set_elem_type(recv_ty).is_some()
-          || extract_map_kv_types(recv_ty).is_some()
-        {
-          self.emit_list_count(&args[0])
-        } else if let Ok(s_layout) = self.resolve_struct_layout(None, recv_ty, None) {
-          let field_count = s_layout.fields.len() as f64;
-          self.emit_expr(&args[0])?;
-          self.emit(Instruction::Call(FN_RC_DROP));
-          self.emit(Instruction::F64Const(Ieee64::from(field_count)));
-          Ok(())
-        } else if let Ok(e_layout) = self.resolve_enum_layout(None, recv_ty, None) {
-          self.emit_expr(&args[0])?;
-          let r_tmp = self.alloc_local(ValType::I32);
-          self.emit(Instruction::LocalTee(r_tmp));
-          self.emit(Instruction::I32Load(mem_i32(8)));
-          let tag_tmp = self.alloc_local(ValType::I32);
-          self.emit(Instruction::LocalSet(tag_tmp));
-          self.emit(Instruction::LocalGet(r_tmp));
-          self.emit(Instruction::Call(FN_RC_DROP));
-
-          let mut open_ifs = 0usize;
-          for (v_idx, v_layout) in e_layout.variants.iter().enumerate() {
-            self.emit(Instruction::LocalGet(tag_tmp));
-            self.emit(Instruction::I32Const(v_idx as i32));
-            self.emit(Instruction::I32Eq);
-            self.emit(Instruction::If(BlockType::Result(ValType::F64)));
-            self.block_depth += 1;
-            open_ifs += 1;
-            self.emit(Instruction::F64Const(Ieee64::from((1 + v_layout.payloads.len()) as f64)));
-            self.emit(Instruction::Else);
-          }
-          self.emit(Instruction::F64Const(Ieee64::from(1.0)));
-          for _ in 0..open_ifs {
-            self.emit(Instruction::End);
-            self.block_depth -= 1;
-          }
-          Ok(())
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `count` receiver type `{recv_ty:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
-      CoreCallIntrinsic::Empty => {
-        self.expect_arity("empty?", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        let recv_ty = recv_eff.as_ref();
-        if matches!(recv_ty, CalcitTypeAnnotation::String) {
-          self.emit_call_proc(expr_ty, CalcitProc::NativeStrEmpty, args)
-        } else if extract_list_elem_type(recv_ty).is_some()
-          || extract_set_elem_type(recv_ty).is_some()
-          || extract_map_kv_types(recv_ty).is_some()
-        {
-          self.emit_list_empty(&args[0])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `empty?` receiver type `{recv_ty:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
+        self.emit_call_method(expr_ty, None, &args[0], "count", &[])
       }
       CoreCallIntrinsic::Nth => {
         self.expect_arity("nth", args, 2)?;
@@ -176,19 +93,6 @@ impl<'a> FnCodegen<'a> {
             self.owner,
             format!("unsupported `nth` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
-        }
-      }
-      CoreCallIntrinsic::Get => {
-        self.expect_arity("get", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_get_optional(expr_ty, &args[0], &args[1])
-        } else if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_nth_optional(expr_ty, &args[0], &args[1])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_nth_or_first(expr_ty, &args[0], Some(&args[1]))
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "get", &args[1..])
         }
       }
       CoreCallIntrinsic::Assoc => {
@@ -303,119 +207,20 @@ impl<'a> FnCodegen<'a> {
         }
       }
       CoreCallIntrinsic::Map => {
-        self.expect_arity(name, args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_map(expr_ty, &args[0], &args[1])
-        } else if name == "map" {
-          self.emit_call_method(expr_ty, None, &args[0], "map", &args[1..])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `{name}` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
+        self.expect_arity("map", args, 2)?;
+        self.emit_call_method(expr_ty, None, &args[0], "map", &args[1..])
       }
       CoreCallIntrinsic::Every => {
         self.expect_arity("every?", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some()
-          || extract_set_elem_type(recv_eff.as_ref()).is_some()
-          || extract_map_kv_types(recv_eff.as_ref()).is_some()
-        {
-          self.emit_collection_every_or_any(&args[0], &args[1], true)
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "every?", &args[1..])
-        }
+        self.emit_call_method(expr_ty, None, &args[0], "every?", &args[1..])
       }
       CoreCallIntrinsic::Any => {
         self.expect_arity("any?", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some()
-          || extract_set_elem_type(recv_eff.as_ref()).is_some()
-          || extract_map_kv_types(recv_eff.as_ref()).is_some()
-        {
-          self.emit_collection_every_or_any(&args[0], &args[1], false)
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "any?", &args[1..])
-        }
+        self.emit_call_method(expr_ty, None, &args[0], "any?", &args[1..])
       }
       CoreCallIntrinsic::Filter => {
-        self.expect_arity(name, args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() || extract_set_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_filter(expr_ty, &args[0], &args[1])
-        } else if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_filter(expr_ty, &args[0], &args[1])
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "filter", &args[1..])
-        }
-      }
-      CoreCallIntrinsic::First => {
-        self.expect_arity("first", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_edge_optional(expr_ty, &args[0], false)
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_nth_or_first(expr_ty, &args[0], None)
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `first` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
-      CoreCallIntrinsic::Last => {
-        self.expect_arity("last", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_edge_optional(expr_ty, &args[0], true)
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_last(expr_ty, &args[0])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `last` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
-      CoreCallIntrinsic::Rest => {
-        self.expect_arity("rest", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_rest(expr_ty, &args[0])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_rest(&args[0])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `rest` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
-      CoreCallIntrinsic::Slice => {
-        if args.len() < 2 || args.len() > 3 {
-          return Err(PerceusCodegenError::new(
-            self.owner,
-            format!("`slice` expects 2 or 3 arguments, got {}", args.len()),
-          ));
-        }
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_slice(args)
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_slice(args)
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "slice", &args[1..])
-        }
-      }
-      CoreCallIntrinsic::StripPrefix => {
-        self.expect_arity("strip-prefix", args, 2)?;
-        self.emit_str_strip_affix(&args[0], &args[1], false)
-      }
-      CoreCallIntrinsic::StripSuffix => {
-        self.expect_arity("strip-suffix", args, 2)?;
-        self.emit_str_strip_affix(&args[0], &args[1], true)
+        self.expect_arity("filter", args, 2)?;
+        self.emit_call_method(expr_ty, None, &args[0], "filter", &args[1..])
       }
       CoreCallIntrinsic::Concat => {
         if args.is_empty() {
@@ -449,39 +254,10 @@ impl<'a> FnCodegen<'a> {
         let eff = self.effective_type(&args[0]);
         self.emit_static_type_predicate(&args[0], extract_ref_payload_type(eff.as_ref()).is_some())
       }
-      CoreCallIntrinsic::StrFindIndex => {
-        self.expect_arity(name, args, 2)?;
-        self.emit_str_find_index_optional(expr_ty, &args[0], &args[1])
-      }
-      CoreCallIntrinsic::Mapcat => {
-        self.expect_arity(name, args, 2)?;
-        self.emit_list_flat_map(expr_ty, &args[0], &args[1])
-      }
       CoreCallIntrinsic::Repeat => self.emit_list_repeat(args),
-      CoreCallIntrinsic::SortBy => {
-        self.expect_arity(name, args, 2)?;
-        self.emit_list_sort_by(&args[0], &args[1])
-      }
-      CoreCallIntrinsic::Find => {
-        self.expect_arity("find", args, 2)?;
-        self.emit_list_find(expr_ty, &args[0], &args[1], false)
-      }
-      CoreCallIntrinsic::FindIndex => {
-        self.expect_arity("find-index", args, 2)?;
-        self.emit_list_find(expr_ty, &args[0], &args[1], true)
-      }
-      CoreCallIntrinsic::MapIndexed => {
-        self.expect_arity("map-indexed", args, 2)?;
-        self.emit_list_map_indexed(expr_ty, &args[0], &args[1])
-      }
       CoreCallIntrinsic::Each => {
         self.expect_arity("each", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_each(&args[0], &args[1])
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "each", &args[1..])
-        }
+        self.emit_call_method(expr_ty, None, &args[0], "each", &args[1..])
       }
       CoreCallIntrinsic::DestructList => {
         self.expect_arity("destruct-list", args, 1)?;
@@ -490,14 +266,6 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::DestructStr => {
         self.expect_arity("destruct-str", args, 1)?;
         self.emit_str_destruct(expr_ty, &args[0])
-      }
-      CoreCallIntrinsic::ParseFloat => {
-        self.expect_arity("parse-float", args, 1)?;
-        self.emit_parse_float_result(expr_ty, &args[0])
-      }
-      CoreCallIntrinsic::FilterMapKv => {
-        self.expect_arity("filter-map-kv", args, 2)?;
-        self.emit_map_filter_map_kv(expr_ty, &args[0], &args[1])
       }
       CoreCallIntrinsic::JoinString => {
         if args.len() == 2 {
