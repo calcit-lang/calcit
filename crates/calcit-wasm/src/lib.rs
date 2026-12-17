@@ -14,5 +14,5 @@ pub mod wasm_cli;
 
 pub use perceus_codegen::{PerceusCodegenError, PerceusWasmOptions, emit_perceus_program_to_wasm, emit_perceus_wasm_module};
 pub use perceus_validation::validate_perceus_target_in_program;
-pub use target::{WasiWorld, WasmBoundary, WasmTarget};
+pub use target::{Wasi02Version, WasiWorld, WasmBoundary, WasmTarget};
 pub use wasm_cli::{WasmCliOptions, run};

@@ -1,5 +1,8 @@
 use wasm_compose::graph::{Component, CompositionGraph, EncodeOptions};
 use wasm_encoder::Section;
+use wasm_encoder::reencode::{ReencodeComponent, RoundtripReencoder};
+
+use crate::Wasi02Version;
 
 pub(crate) const MODULE: &str = "calcit:http/upstream@0.1.0";
 
@@ -25,11 +28,15 @@ pub(crate) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
   core_imports_module(core, MODULE)
 }
 
-pub(crate) fn package_wasi_http_component(core: Vec<u8>, has_custom_imports: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn package_wasi_http_component(
+  core: Vec<u8>,
+  has_custom_imports: bool,
+  wasi_version: Wasi02Version,
+) -> Result<Vec<u8>, String> {
   if core_imports_upstream(&core)? {
-    package(core)
-  } else if core_imports_module(&core, "wasi:cli/environment@0.2.12")? {
-    package_service_component(core)
+    package(core, wasi_version)
+  } else if !wasi_version.is_default() || core_imports_module(&core, "wasi:cli/environment@0.2.12")? {
+    package_service_component(core, wasi_version)
   } else if has_custom_imports {
     calcit_bindgen::package_wasi_http_service(&core)
   } else {
@@ -37,10 +44,101 @@ pub(crate) fn package_wasi_http_component(core: Vec<u8>, has_custom_imports: boo
   }
 }
 
-fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u8>, String> {
+fn service_component_metadata(wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
+  let raw = include_bytes!("http-service.section");
+  if wasi_version.is_default() {
+    return Ok(raw.to_vec());
+  }
+  let decoded = wit_component::decode(raw).map_err(|e| format!("failed to decode embedded HTTP service WIT metadata: {e:#}"))?;
+  let (mut resolve, world) = match decoded {
+    wit_component::DecodedWasm::Component(resolve, world) => (resolve, world),
+    wit_component::DecodedWasm::WitPackage(resolve, pkg_id) => {
+      let world = resolve
+        .select_world(&[pkg_id], Some("outgoing"))
+        .map_err(|e| format!("failed to select embedded HTTP service world: {e:#}"))?;
+      (resolve, world)
+    }
+  };
+  for (_, pkg) in resolve.packages.iter_mut() {
+    if pkg.name.namespace == "wasi"
+      && let Some(v) = pkg.name.version.as_mut()
+      && v.major == 0
+      && v.minor == 2
+    {
+      v.patch = u64::from(wasi_version.patch());
+    }
+  }
+  resolve.package_names.clear();
+  for (id, pkg) in resolve.packages.iter() {
+    resolve.package_names.insert(pkg.name.clone(), id);
+  }
+  wit_component::metadata::encode(&resolve, world, wit_component::StringEncoding::UTF8, None)
+    .map_err(|e| format!("failed to re-encode HTTP service WIT metadata for WASI {wasi_version}: {e:#}"))
+}
+
+fn rewrite_transport_wasi_version(bytes: &[u8], wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
+  if wasi_version.is_default() {
+    return Ok(bytes.to_vec());
+  }
+  let mut out = wasm_encoder::Component::new();
+  let mut depth: usize = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+    let payload = payload.map_err(|e| format!("failed to parse embedded HTTP outgoing transport: {e}"))?;
+    match &payload {
+      wasmparser::Payload::Version { .. } => continue,
+      wasmparser::Payload::End(_) => {
+        depth = depth.saturating_sub(1);
+        continue;
+      }
+      _ => {}
+    }
+    let enters_nested = matches!(
+      payload,
+      wasmparser::Payload::ModuleSection { .. } | wasmparser::Payload::ComponentSection { .. }
+    );
+    if depth == 0 {
+      match payload {
+        wasmparser::Payload::ComponentImportSection(reader) => {
+          let mut imports = wasm_encoder::ComponentImportSection::new();
+          let mut reencoder = RoundtripReencoder;
+          for import in reader {
+            let import = import.map_err(|e| format!("failed to decode transport component import: {e}"))?;
+            let rewritten_name = if let Some(prefix) = import.name.name.strip_suffix("@0.2.12")
+              && prefix.starts_with("wasi:")
+            {
+              format!("{prefix}@{wasi_version}")
+            } else {
+              import.name.name.to_owned()
+            };
+            let ty = reencoder
+              .component_type_ref(import.ty)
+              .map_err(|e| format!("failed to reencode transport import type: {e}"))?;
+            imports.import(&rewritten_name, ty);
+          }
+          out.section(&imports);
+        }
+        other => {
+          if let Some((id, range)) = other.as_section() {
+            out.section(&wasm_encoder::RawSection {
+              id,
+              data: &bytes[range.start as usize..range.end as usize],
+            });
+          }
+        }
+      }
+    }
+    if enters_nested {
+      depth += 1;
+    }
+  }
+  Ok(out.finish())
+}
+
+fn encode_service_component(mut core: Vec<u8>, wasi_version: Wasi02Version, err_prefix: &str) -> Result<Vec<u8>, String> {
+  let metadata = service_component_metadata(wasi_version).map_err(|e| format!("{err_prefix}: {e}"))?;
   wasm_encoder::CustomSection {
     name: "component-type".into(),
-    data: include_bytes!("http-service.section").as_slice().into(),
+    data: metadata.into(),
   }
   .append_to(&mut core);
   let err = |e| format!("{err_prefix}: {e:#}");
@@ -52,16 +150,21 @@ fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u
     .map_err(err)
 }
 
-pub(crate) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
-  encode_service_component(core, "core module does not implement the WASI 0.2 HTTP service Canonical ABI")
+pub(crate) fn package_service_component(core: Vec<u8>, wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
+  encode_service_component(
+    core,
+    wasi_version,
+    &format!("core module does not implement the WASI {wasi_version} HTTP service Canonical ABI"),
+  )
 }
 
-pub(crate) fn package(core: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn package(core: Vec<u8>, wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
   let err = |e| format!("E_WASI_HTTP: {e:#}");
-  let service = encode_service_component(core, "E_WASI_HTTP")?;
+  let service = encode_service_component(core, wasi_version, "E_WASI_HTTP")?;
+  let transport_bytes = rewrite_transport_wasi_version(include_bytes!("http-outgoing.wasm"), wasi_version)?;
   let mut validator = wasmparser::Validator::new();
   let service = Component::from_bytes(&mut validator, "service", service).map_err(err)?;
-  let transport = Component::from_bytes(&mut validator, "transport", include_bytes!("http-outgoing.wasm").as_slice()).map_err(err)?;
+  let transport = Component::from_bytes(&mut validator, "transport", transport_bytes).map_err(err)?;
   let (input, _) = service.import_by_name(MODULE).ok_or("missing upstream service import")?;
   let (output, _, _) = transport.export_by_name(MODULE).ok_or("missing upstream transport export")?;
   let mut graph = CompositionGraph::new();

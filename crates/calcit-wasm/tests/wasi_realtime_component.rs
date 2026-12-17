@@ -182,6 +182,7 @@ fn wasi_realtime_world_packages_valid_component_and_executes_roundtrip() {
     check_only: true,
     boundary: WasmBoundary::Component,
     world: WasiWorld::Realtime,
+    wasi_version: None,
     emit_core: false,
   };
   run_isolated_wasi(&check_options).expect("--check-only succeeds for --world realtime");
@@ -291,6 +292,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
       check_only: !emit_core,
       boundary,
       world: WasiWorld::Realtime,
+      wasi_version: None,
       emit_core,
     })
   };

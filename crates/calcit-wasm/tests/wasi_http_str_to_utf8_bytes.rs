@@ -89,6 +89,7 @@ async fn wasi_http_world_encodes_utf8_bytes_and_round_trips() {
     check_only: false,
     boundary: WasmBoundary::Component,
     world: WasiWorld::Http,
+    wasi_version: None,
     emit_core: false,
   };
   wasm_cli::run(&options, WasmTarget::Wasi).expect("compile snapshot to WASI HTTP component");

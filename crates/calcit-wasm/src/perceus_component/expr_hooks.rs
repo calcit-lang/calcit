@@ -887,14 +887,16 @@ fn emit_wasi_clock_ms_expr(ctx: &mut PerceusWasmCtx<'_>, clock_id: i32) -> Resul
   if ctx.boundary == WasmBoundary::Component {
     if ctx.component.world == WasiWorld::Http {
       if clock_id == 1 {
-        let now_idx = ctx.component.imp("wasi:clocks/monotonic-clock@0.2.12", "now");
+        let mono_iface = ctx.component.wasi_version.interface("wasi:clocks/monotonic-clock");
+        let now_idx = ctx.component.imp(&mono_iface, "now");
         ctx.emit_raw(Instruction::Call(now_idx));
         ctx.emit(Instruction::F64ConvertI64U);
         ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
         ctx.emit(Instruction::F64Div);
         return Ok(());
       }
-      let now_idx = ctx.component.imp("wasi:clocks/wall-clock@0.2.12", "now");
+      let wall_iface = ctx.component.wasi_version.interface("wasi:clocks/wall-clock");
+      let now_idx = ctx.component.imp(&wall_iface, "now");
       ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
       ctx.emit_raw(Instruction::Call(now_idx));
       ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
@@ -1428,13 +1430,13 @@ fn emit_wasi_http_consume_stream_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perc
     ));
   }
 
-  let ht = "wasi:http/types@0.2.12";
-  let io_s = "wasi:io/streams@0.2.12";
-  let io_e = "wasi:io/error@0.2.12";
-  let in_stream_read = ctx.component.imp(io_s, "[method]input-stream.blocking-read");
-  let in_stream_drop = ctx.component.imp(io_s, "[resource-drop]input-stream");
-  let in_body_drop = ctx.component.imp(ht, "[resource-drop]incoming-body");
-  let error_drop = ctx.component.imp(io_e, "[resource-drop]error");
+  let ht = ctx.component.wasi_version.interface("wasi:http/types");
+  let io_s = ctx.component.wasi_version.interface("wasi:io/streams");
+  let io_e = ctx.component.wasi_version.interface("wasi:io/error");
+  let in_stream_read = ctx.component.imp(&io_s, "[method]input-stream.blocking-read");
+  let in_stream_drop = ctx.component.imp(&io_s, "[resource-drop]input-stream");
+  let in_body_drop = ctx.component.imp(&ht, "[resource-drop]incoming-body");
+  let error_drop = ctx.component.imp(&io_e, "[resource-drop]error");
   let realloc_idx = ctx.component.fn_cabi_realloc.expect("cabi_realloc");
   let free_idx = ctx.component.fn_cabi_free.expect("cabi_free");
   let buf_copy_idx = ctx.component.fn_buf_from_cabi.expect("buf_from_cabi");

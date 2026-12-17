@@ -62,6 +62,7 @@ fn main() -> Result<(), String> {
       check_only: cli_args.check_only,
       boundary: WasmBoundary::Native,
       world: WasiWorld::Command,
+      wasi_version: None,
       emit_core: false,
     },
     target,

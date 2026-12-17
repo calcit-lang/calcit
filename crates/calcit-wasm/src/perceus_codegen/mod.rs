@@ -108,8 +108,10 @@ pub struct PerceusWasmOptions {
   pub wasi: bool,
   /// Target ABI boundary (`Native` or `Component`).
   pub boundary: crate::WasmBoundary,
-  /// Target WASI world (`Command` or `Http`).
+  /// Target WASI world (`Command`, `Http`, or `Realtime`).
   pub world: crate::WasiWorld,
+  /// Target WASI 0.2.x version for `--world http` (`0.2.0` .. `0.2.12`, default `0.2.12`).
+  pub wasi_version: crate::Wasi02Version,
   /// When true on `boundary == Component`, emit the pre-packaging core WASM module instead of wrapping as a Component.
   pub emit_core: bool,
   /// Snapshot-owned namespaces belonging to the active entry package (used for `--world realtime` scoping).

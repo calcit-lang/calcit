@@ -63,7 +63,10 @@ pub(crate) fn prepare_component_for_program(
   if options.wasi && options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       "wasi",
-      "`calcit wasi --world http` targets `wasi:http/proxy@0.2.12` and requires `--boundary component`",
+      format!(
+        "`calcit wasi --world http` targets `wasi:http/proxy@{}` and requires `--boundary component`",
+        options.wasi_version
+      ),
     ));
   }
 
@@ -72,6 +75,7 @@ pub(crate) fn prepare_component_for_program(
     needs_utf8_validator: registry.uses_buffer_to_utf8,
     is_wasi: options.wasi,
     world: options.world,
+    wasi_version: options.wasi_version,
     ..Default::default()
   };
 
@@ -135,7 +139,10 @@ pub(crate) fn prepare_component_for_program(
                 if options.wasi && options.world == WasiWorld::Http {
                   return Err(PerceusCodegenError::new(
                     &owner,
-                    "E_WASI_HTTP: `calcit wasi --world http` only exports `wasi:http/incoming-handler@0.2.12`",
+                    format!(
+                      "E_WASI_HTTP: `calcit wasi --world http` only exports `{}`",
+                      options.wasi_version.interface("wasi:http/incoming-handler")
+                    ),
                   ));
                 }
                 let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
@@ -644,25 +651,26 @@ pub(crate) fn prepare_component_for_program(
           }
         }
         WasiWorld::Http => {
+          let v = plan.wasi_version;
           register_wasi_http_02_imports(&mut plan);
           if plan.uses_stdout {
-            plan.add_import("wasi:cli/stdout@0.2.12", "get-stdout", vec![], vec![ValType::I32]);
+            plan.add_import(&v.interface("wasi:cli/stdout"), "get-stdout", vec![], vec![ValType::I32]);
           }
           if plan.uses_stderr {
-            plan.add_import("wasi:cli/stderr@0.2.12", "get-stderr", vec![], vec![ValType::I32]);
+            plan.add_import(&v.interface("wasi:cli/stderr"), "get-stderr", vec![], vec![ValType::I32]);
           }
           if plan.uses_env {
-            plan.add_import("wasi:cli/environment@0.2.12", "get-environment", vec![ValType::I32], vec![]);
+            plan.add_import(&v.interface("wasi:cli/environment"), "get-environment", vec![ValType::I32], vec![]);
           }
           if plan.uses_monotonic_clock {
-            plan.add_import("wasi:clocks/monotonic-clock@0.2.12", "now", vec![], vec![ValType::I64]);
+            plan.add_import(&v.interface("wasi:clocks/monotonic-clock"), "now", vec![], vec![ValType::I64]);
           }
           if plan.uses_wall_clock {
-            plan.add_import("wasi:clocks/wall-clock@0.2.12", "now", vec![ValType::I32], vec![]);
+            plan.add_import(&v.interface("wasi:clocks/wall-clock"), "now", vec![ValType::I32], vec![]);
           }
           if plan.uses_random {
             plan.add_import(
-              "wasi:random/random@0.2.12",
+              &v.interface("wasi:random/random"),
               "get-random-bytes",
               vec![ValType::I64, ValType::I32],
               vec![],
@@ -814,9 +822,13 @@ fn register_wasi_03_stdio_imports(plan: &mut ComponentModulePlan, iface: &str) {
 }
 
 fn register_wasi_http_02_imports(plan: &mut ComponentModulePlan) {
-  let ht = "wasi:http/types@0.2.12";
-  let io_s = "wasi:io/streams@0.2.12";
-  let io_e = "wasi:io/error@0.2.12";
+  let v = plan.wasi_version;
+  let ht = v.interface("wasi:http/types");
+  let io_s = v.interface("wasi:io/streams");
+  let io_e = v.interface("wasi:io/error");
+  let ht = ht.as_str();
+  let io_s = io_s.as_str();
+  let io_e = io_e.as_str();
   plan.add_import(ht, "[resource-drop]incoming-request", vec![ValType::I32], vec![]);
   plan.add_import(ht, "[method]incoming-request.method", vec![ValType::I32, ValType::I32], vec![]);
   plan.add_import(

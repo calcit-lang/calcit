@@ -418,6 +418,7 @@ fn resolve_public_wasm_options(
     check_only: check_only || cli_args.check_only,
     boundary: calcit::wasm::WasmBoundary::Native,
     world: calcit::wasm::WasiWorld::Command,
+    wasi_version: None,
     emit_core: false,
   })
 }
@@ -698,6 +699,7 @@ fn run_cli() -> Result<(), String> {
         command.check_only,
       )?;
       options.world = command.world.parse()?;
+      options.wasi_version = command.wasi_version.as_deref().map(str::parse).transpose()?;
       options.emit_core = command.emit_core;
       options.boundary = command.boundary.parse()?;
       return calcit::wasm::wasm_cli::run_with_snapshot_hooks(
