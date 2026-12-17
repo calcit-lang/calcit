@@ -1627,3 +1627,51 @@ fn cli_wasm_perceus_compiles_and_passes_test_wasm_cirru_parity_suite() {
   assert!(stdout.contains("=== All WASM checks passed ==="));
   assert!(stdout.contains("Perceus __perceus_live_allocs() === 0"));
 }
+
+#[test]
+fn cli_wasm_perceus_rejects_open_generic_to_string_with_e_wasm_target() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_dir = root.path().join("wasm-out");
+
+  let snapshot = r#"{} (:package |open-to-string-wasm-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/open-to-string) (:mode :native) (:reload-fn 'demo.main/open-to-string)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'open-to-string $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export open-to-string (x) (to-string x)
+          :examples $ []
+          :schema $ quote $ Fn T (-> String) (:generics T) (:where $ T ToString)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      "wasm",
+      snapshot_path.to_str().expect("utf8"),
+      "--emit-path",
+      emit_dir.to_str().expect("utf8"),
+    ],
+  );
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    !out.status.success(),
+    "open generic `to-string` WASM export must fail with E_WASM_TARGET\nstderr:\n{stderr}"
+  );
+  assert!(
+    stderr.contains("E_WASM_TARGET:") && stderr.contains("calcit.core/to-string"),
+    "expected E_WASM_TARGET diagnostic referencing calcit.core/to-string, got:\n{stderr}"
+  );
+  assert!(
+    !emit_dir.join("program.wasm").exists(),
+    "rejected open generic export must not emit program.wasm"
+  );
+}
