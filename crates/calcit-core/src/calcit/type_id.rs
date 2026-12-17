@@ -78,12 +78,24 @@ pub fn canonical_type_hash(type_key: &str) -> u64 {
 /// `AnyStruct`, unresolved `TypeSlot`, bare non-external
 /// `Trait`/`TraitSet`, `Never` including `List Never` / `Option Never`, etc.)
 /// with `E_ANY_OPEN_TYPE`.
+pub type UnionKeyResolver<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)>;
+
 pub fn canonical_type_key(ty: &CalcitTypeAnnotation, default_ns: Option<&str>) -> Result<String, CanonicalTypeIdError> {
+  canonical_type_key_with_union_resolver(ty, default_ns, None)
+}
+
+/// Like [`canonical_type_key`], but allows callers (such as `typed_ir_lint`) to
+/// supply a self-contained closed-union resolver without consulting frontend caches.
+pub fn canonical_type_key_with_union_resolver(
+  ty: &CalcitTypeAnnotation,
+  default_ns: Option<&str>,
+  union_resolver: Option<UnionKeyResolver<'_>>,
+) -> Result<String, CanonicalTypeIdError> {
   let run = || {
     ty.validate_applied_type_args().map_err(CanonicalTypeIdError::open_type)?;
     let mut visiting = HashSet::new();
     let mut visited_aliases = Vec::new();
-    canonical_type_key_inner(ty, &mut visiting, &mut visited_aliases, 0)
+    canonical_type_key_inner(ty, &mut visiting, &mut visited_aliases, 0, union_resolver)
   };
   match default_ns {
     Some(ns) => with_type_annotation_warning_context(format!("{ns}/any-id"), run),
@@ -101,6 +113,7 @@ fn nominal_label(def_ref: Option<&str>, resolved_pair: Option<&(std::sync::Arc<s
   }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn canonical_nominal_args(
   kind: &str,
   name: &str,
@@ -109,6 +122,7 @@ fn canonical_nominal_args(
   visiting: &mut HashSet<String>,
   visited_aliases: &mut Vec<CalcitTypeAnnotation>,
   depth: usize,
+  union_resolver: Option<UnionKeyResolver<'_>>,
 ) -> Result<String, CanonicalTypeIdError> {
   if args.len() != expected_arity {
     return Err(CanonicalTypeIdError::open_type(format!(
@@ -118,7 +132,13 @@ fn canonical_nominal_args(
   }
   let mut encoded_args = Vec::with_capacity(args.len());
   for arg in args {
-    encoded_args.push(canonical_type_key_inner(arg.as_ref(), visiting, visited_aliases, depth + 1)?);
+    encoded_args.push(canonical_type_key_inner(
+      arg.as_ref(),
+      visiting,
+      visited_aliases,
+      depth + 1,
+      union_resolver,
+    )?);
   }
   Ok(format!("{kind}:{name}[{}]", encoded_args.join(",")))
 }
@@ -128,6 +148,7 @@ fn canonical_type_key_inner(
   visiting: &mut HashSet<String>,
   visited_aliases: &mut Vec<CalcitTypeAnnotation>,
   depth: usize,
+  union_resolver: Option<UnionKeyResolver<'_>>,
 ) -> Result<String, CanonicalTypeIdError> {
   if depth >= MAX_TYPE_ID_DEPTH {
     return Err(CanonicalTypeIdError::open_type(format!(
@@ -157,31 +178,37 @@ fn canonical_type_key_inner(
     CalcitTypeAnnotation::Any => Ok(String::from("any")),
 
     CalcitTypeAnnotation::List(elem) => {
-      let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("list<{inner}>"))
     }
     CalcitTypeAnnotation::Set(elem) => {
-      let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("set<{inner}>"))
     }
     CalcitTypeAnnotation::Ref(inner, _) => {
-      let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("ref<{inner_key}>"))
     }
     CalcitTypeAnnotation::Tuple(items) => {
       let mut parts = Vec::with_capacity(items.len());
       for item in items.iter() {
-        parts.push(canonical_type_key_inner(item.as_ref(), visiting, visited_aliases, depth + 1)?);
+        parts.push(canonical_type_key_inner(
+          item.as_ref(),
+          visiting,
+          visited_aliases,
+          depth + 1,
+          union_resolver,
+        )?);
       }
       Ok(format!("tuple<{}>", parts.join(",")))
     }
     CalcitTypeAnnotation::Map(k, v) => {
-      let k_key = canonical_type_key_inner(k.as_ref(), visiting, visited_aliases, depth + 1)?;
-      let v_key = canonical_type_key_inner(v.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let k_key = canonical_type_key_inner(k.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
+      let v_key = canonical_type_key_inner(v.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("map<{k_key},{v_key}>"))
     }
     CalcitTypeAnnotation::Nullable(inner) => {
-      let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("js-nullish<{inner_key}>"))
     }
 
@@ -199,13 +226,19 @@ fn canonical_type_key_inner(
       }
       let mut params = Vec::with_capacity(sig.arg_types.len() + usize::from(sig.rest_type.is_some()));
       for arg in &sig.arg_types {
-        params.push(canonical_type_key_inner(arg.as_ref(), visiting, visited_aliases, depth + 1)?);
+        params.push(canonical_type_key_inner(
+          arg.as_ref(),
+          visiting,
+          visited_aliases,
+          depth + 1,
+          union_resolver,
+        )?);
       }
       if let Some(rest) = &sig.rest_type {
-        let rest_key = canonical_type_key_inner(rest.as_ref(), visiting, visited_aliases, depth + 1)?;
+        let rest_key = canonical_type_key_inner(rest.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
         params.push(format!("...{rest_key}"));
       }
-      let ret_key = canonical_type_key_inner(sig.return_type.as_ref(), visiting, visited_aliases, depth + 1)?;
+      let ret_key = canonical_type_key_inner(sig.return_type.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       let mut features: Vec<&str> = sig
         .features
         .iter()
@@ -246,6 +279,7 @@ fn canonical_type_key_inner(
         visiting,
         visited_aliases,
         depth,
+        union_resolver,
       )
     }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
@@ -258,6 +292,7 @@ fn canonical_type_key_inner(
         visiting,
         visited_aliases,
         depth,
+        union_resolver,
       )
     }
 
@@ -269,7 +304,7 @@ fn canonical_type_key_inner(
         )));
       }
       let result = match resolve_type_slot(slot_name) {
-        Some(bound) => canonical_type_key_inner(bound.as_ref(), visiting, visited_aliases, depth + 1),
+        Some(bound) => canonical_type_key_inner(bound.as_ref(), visiting, visited_aliases, depth + 1, union_resolver),
         None => Err(CanonicalTypeIdError::open_type(format!(
           "unresolved type slot `'{slot_name}` is open and cannot be used with `Any`"
         ))),
@@ -286,11 +321,24 @@ fn canonical_type_key_inner(
           assoc.ref_str()
         )))
       } else {
-        canonical_type_key_inner(projected.as_ref(), visiting, visited_aliases, depth + 1)
+        canonical_type_key_inner(projected.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)
       }
     }
 
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
+      if args.is_empty()
+        && let Some((union_key, members)) = union_resolver.and_then(|r| r(raw_name))
+      {
+        let visit_key = format!("union:{union_key}");
+        if visiting.insert(visit_key.clone()) {
+          let check = members.iter().try_for_each(|member| {
+            canonical_type_key_inner(member.as_ref(), visiting, visited_aliases, depth + 1, union_resolver).map(|_| ())
+          });
+          visiting.remove(&visit_key);
+          check?;
+        }
+        return Ok(visit_key);
+      }
       if matches!(raw_name.trim_start_matches('\''), "JsValue" | "calcit.core/JsValue")
         && (raw_name.trim_start_matches('\'') == "calcit.core/JsValue"
           || ty
@@ -316,6 +364,7 @@ fn canonical_type_key_inner(
           visiting,
           visited_aliases,
           depth,
+          union_resolver,
         );
       }
       if let Some((enum_def, ref_pair)) = ty.resolve_to_enum_with_ref() {
@@ -332,6 +381,7 @@ fn canonical_type_key_inner(
           visiting,
           visited_aliases,
           depth,
+          union_resolver,
         );
       }
       if let Some(union_def) = ty.resolve_to_union() {
@@ -343,7 +393,7 @@ fn canonical_type_key_inner(
         if visiting.insert(visit_key.clone()) {
           let members = union_def.checked_members().map_err(CanonicalTypeIdError::open_type)?;
           let check = members.iter().try_for_each(|member| {
-            canonical_type_key_inner(member.annotation.as_ref(), visiting, visited_aliases, depth + 1).map(|_| ())
+            canonical_type_key_inner(member.annotation.as_ref(), visiting, visited_aliases, depth + 1, union_resolver).map(|_| ())
           });
           visiting.remove(&visit_key);
           check?;
@@ -360,7 +410,7 @@ fn canonical_type_key_inner(
           )));
         }
         visited_aliases.push(ty.clone());
-        let result = canonical_type_key_inner(aliased.as_ref(), visiting, visited_aliases, depth + 1);
+        let result = canonical_type_key_inner(aliased.as_ref(), visiting, visited_aliases, depth + 1, union_resolver);
         visited_aliases.pop();
         return result;
       }

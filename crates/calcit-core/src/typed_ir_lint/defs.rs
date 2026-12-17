@@ -198,47 +198,14 @@ fn verify_impl_method_against_trait(
   } else {
     CalcitTypeAnnotation::Fn(synth_fn.clone())
   };
-  let expected_fn_ty = CalcitTypeAnnotation::Fn(Arc::new(expected_trait_fn.clone()));
-  if env.is_subtype(&synth_fn_ty, &expected_fn_ty, ns) {
-    return;
-  }
-  let mut reported = false;
-  if synth_fn.generics.is_empty() && expected_trait_fn.generics.is_empty() {
-    for (idx, (a, e)) in synth_fn.arg_types.iter().zip(expected_trait_fn.arg_types.iter()).enumerate() {
-      if !env.types_equivalent(a, e, ns) {
-        mctx.type_err(
-          errors,
-          format!(
-            "impl method `{method_tag}` param #{idx} has type `{}`, expected `{}`",
-            a.to_brief_string(),
-            e.to_brief_string()
-          ),
-        );
-        reported = true;
-      }
-    }
-    if !env.is_subtype(&synth_fn.return_type, &expected_trait_fn.return_type, ns) {
-      mctx.type_err(
-        errors,
-        format!(
-          "impl method `{method_tag}` return type `{}` does not match trait return type `{}`",
-          synth_fn.return_type.to_brief_string(),
-          expected_trait_fn.return_type.to_brief_string()
-        ),
-      );
-      reported = true;
-    }
-  }
-  if !reported {
-    mctx.type_err(
-      errors,
-      format!(
-        "impl method `{method_tag}` signature `{}` does not match trait signature `{}`",
-        synth_fn_ty.to_brief_string(),
-        expected_fn_ty.to_brief_string()
-      ),
-    );
-  }
+  let expected_fn_ty = CalcitTypeAnnotation::Fn(Arc::new(expected_trait_fn));
+  mctx.check_subtype(errors, &synth_fn_ty, &expected_fn_ty, || {
+    format!(
+      "impl method `{method_tag}` signature `{}` does not match trait signature `{}`",
+      synth_fn_ty.to_brief_string(),
+      expected_fn_ty.to_brief_string()
+    )
+  });
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -445,12 +445,10 @@ impl<'a> CoreLintEnv<'a> {
     {
       return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
     }
-    if self
-      .resolve_enum(&u_left, current_ns)
-      .is_some_and(|(e, _)| CalcitTypeAnnotation::is_anonymous_enum_def(&e))
-      && self
-        .resolve_enum(&u_right, current_ns)
-        .is_some_and(|(e, _)| CalcitTypeAnnotation::is_anonymous_enum_def(&e))
+    if let Some((e1, _)) = self.resolve_enum(&u_left, current_ns)
+      && let Some((e2, _)) = self.resolve_enum(&u_right, current_ns)
+      && CalcitTypeAnnotation::is_anonymous_enum_def(&e1)
+      && CalcitTypeAnnotation::is_anonymous_enum_def(&e2)
     {
       return Some(Arc::new(CalcitTypeAnnotation::enum_type(
         crate::calcit::internal_anonymous_enum_def(),
@@ -661,16 +659,13 @@ impl<'a> CoreLintEnv<'a> {
     }
 
     if let Some((enum_def, _)) = self.resolve_enum(ty, current_ns) {
-      if has_attached_impl(enum_def.impls())
+      return has_attached_impl(enum_def.impls())
         || self.program_has_impl_for_nominal(expected_trait, None, Some(&enum_def))
         || (matches!(
           enum_def.definition_ref().map(AsRef::as_ref),
           Some("calcit.core/Option" | "calcit.core/Result")
         ) && has_core_trait(&["Mappable"]))
-      {
-        return true;
-      }
-      return has_core_trait(CalcitTypeAnnotation::BUILTIN_ENUM_TRAIT_NAMES);
+        || has_core_trait(CalcitTypeAnnotation::BUILTIN_ENUM_TRAIT_NAMES);
     }
 
     has_core_trait(builtin_primitive_traits(ty))

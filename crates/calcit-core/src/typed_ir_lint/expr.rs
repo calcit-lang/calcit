@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::{CORE_NS, Calcit, CalcitProc, CalcitTypeAnnotation, canonical_type_hash};
+use crate::calcit::{CORE_NS, Calcit, CalcitTypeAnnotation, canonical_type_hash};
 use crate::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedTypeValue};
 
 use super::calls::{CallLintArgs, lookup_global_value_type, proc_forwarder_arity, verify_direct_call};
 use super::defs::{FnVerifyCtx, LocalScope, insert_where_bounds, verify_typed_fn};
 use super::env::{CoreLintEnv, def_owner_ns};
-use super::generics::{bind_generic_vars, check_where_bounds, infer_buflist_elem_ty_for_lint};
+use super::generics::{bind_generic_vars, check_where_bounds};
 use super::match_check::verify_match_expr;
 use super::methods::{check_fn_signature_call, lookup_trait_method_type, verify_method_call};
 use super::narrowing::{
@@ -379,14 +379,6 @@ pub(super) fn verify_expr_inner(
         binding.ty.clone()
       };
       bind_fresh_local(&mut inner_scope, &binding.sym, binding.idx, scope_binding_ty);
-      if let TypedExprKind::CallProc {
-        proc: CalcitProc::NativeBufListNew,
-        args: init_args,
-      } = &init.kind
-      {
-        let elem_ty = infer_buflist_elem_ty_for_lint(ctx, binding.sym.as_ref(), binding.idx, init_args, body, &inner_scope);
-        inner_scope.insert((Arc::from(format!("#buflist:{}", binding.sym)), binding.idx), elem_ty);
-      }
 
       let body_ty = verify_seq(ctx, body, &inner_scope, report, errors)?;
       check_node_annotation(ctx, "`let` expression", &expr.ty, &body_ty, true, errors);

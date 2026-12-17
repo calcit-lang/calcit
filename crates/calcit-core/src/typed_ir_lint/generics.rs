@@ -1,10 +1,9 @@
-//! Polymorphic generic binding, `where`-bound checking, shortcut/nullable proof analysis,
-//! enum slot substitution, and `BufList` element inference helpers.
+//! Polymorphic generic binding, `where`-bound checking, and shortcut/nullable proof analysis.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitEnumDef, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitProc, CalcitTypeAnnotation};
+use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitProc, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern};
 
 use super::CoreLintError;
@@ -82,23 +81,21 @@ fn visit_shortcut_tails<F>(
   expr: &TypedExpr,
   subst: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
   local_scope: &LocalScope,
-  stop_on_never: bool,
   on_leaf: &mut F,
-) -> bool
-where
-  F: FnMut(&TypedExpr, &LocalScope) -> bool,
+) where
+  F: FnMut(&TypedExpr, &LocalScope),
 {
-  if stop_on_never && matches!(subst_opt(&expr.ty, subst).as_ref(), CalcitTypeAnnotation::Never) {
-    return true;
+  if matches!(subst_opt(&expr.ty, subst).as_ref(), CalcitTypeAnnotation::Never) {
+    return;
   }
   match &expr.kind {
-    TypedExprKind::Do(items) => items
-      .last()
-      .is_some_and(|tail| visit_shortcut_tails(tail, subst, local_scope, stop_on_never, on_leaf)),
+    TypedExprKind::Do(items) => {
+      if let Some(tail) = items.last() {
+        visit_shortcut_tails(tail, subst, local_scope, on_leaf);
+      }
+    }
     TypedExprKind::Let { binding, init, body } => {
-      let Some(tail) = body.last() else {
-        return false;
-      };
+      let Some(tail) = body.last() else { return };
       let mut inner_scope = local_scope.clone();
       let bind_ty = subst_opt(&binding.ty, subst);
       let init_ty = subst_opt(&init.ty, subst);
@@ -108,48 +105,46 @@ where
         bind_ty
       };
       inner_scope.insert((binding.sym.clone(), binding.idx), refined);
-      visit_shortcut_tails(tail, subst, &inner_scope, stop_on_never, on_leaf)
+      visit_shortcut_tails(tail, subst, &inner_scope, on_leaf);
     }
     TypedExprKind::If {
       then_branch, else_branch, ..
     } => {
-      visit_shortcut_tails(then_branch, subst, local_scope, stop_on_never, on_leaf)
-        && visit_shortcut_tails(else_branch, subst, local_scope, stop_on_never, on_leaf)
+      visit_shortcut_tails(then_branch, subst, local_scope, on_leaf);
+      visit_shortcut_tails(else_branch, subst, local_scope, on_leaf);
     }
     TypedExprKind::Match { arms, .. } => {
-      !arms.is_empty()
-        && arms.iter().all(|arm| {
-          let mut arm_scope = local_scope.clone();
-          if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-            for b in bindings {
-              arm_scope.insert((b.sym.clone(), b.idx), subst_opt(&b.ty, subst));
-            }
+      for arm in arms {
+        let mut arm_scope = local_scope.clone();
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            arm_scope.insert((b.sym.clone(), b.idx), subst_opt(&b.ty, subst));
           }
-          visit_shortcut_tails(&arm.body, subst, &arm_scope, stop_on_never, on_leaf)
-        })
+        }
+        visit_shortcut_tails(&arm.body, subst, &arm_scope, on_leaf);
+      }
     }
     _ => on_leaf(expr, local_scope),
   }
 }
 
-struct ResolvedShortcutReducer<'a> {
-  tail: &'a TypedExpr,
-  callee_ns: String,
-  subst: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
-  fn_scope: LocalScope,
+pub(super) struct ShortcutAnalysis {
+  pub(super) cont_tys: Vec<Arc<CalcitTypeAnnotation>>,
+  pub(super) shortcut_tys: Vec<Arc<CalcitTypeAnnotation>>,
+  pub(super) all_valid_leaves: bool,
+  pub(super) callee_ns: String,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_shortcut_reducer<'a>(
-  ctx: &FnVerifyCtx<'a, '_>,
-  reducer_expr: &'a TypedExpr,
+pub(super) fn analyze_shortcut_reducer(
+  ctx: &FnVerifyCtx<'_, '_>,
+  reducer_expr: &TypedExpr,
   poly_generics_override: Option<&[Arc<str>]>,
   extra_acc_ty: Option<&Arc<CalcitTypeAnnotation>>,
   init_ty: &Arc<CalcitTypeAnnotation>,
   elem_ty: &Arc<CalcitTypeAnnotation>,
   outer_scope: &LocalScope,
-) -> Option<ResolvedShortcutReducer<'a>> {
-  let (func, callee_ns, poly_generics, mut fn_scope): (&'a TypedFn, String, Vec<Arc<str>>, LocalScope) = match &reducer_expr.kind {
+) -> Option<ShortcutAnalysis> {
+  let (func, callee_ns, poly_generics, mut fn_scope): (&TypedFn, String, Vec<Arc<str>>, LocalScope) = match &reducer_expr.kind {
     TypedExprKind::Lambda(lambda) => {
       let generics = poly_generics_override
         .map(|g| g.to_vec())
@@ -183,19 +178,47 @@ fn resolve_shortcut_reducer<'a>(
     let _ = bind_generic_vars(ctx.env, &func.params[0].ty, init_ty, &poly_generics, &mut subst, &callee_ns);
     let _ = bind_generic_vars(ctx.env, &func.params[1].ty, elem_ty, &poly_generics, &mut subst, &callee_ns);
   }
-  fn_scope.insert(
-    (func.params[0].sym.clone(), func.params[0].idx),
-    subst_opt(&func.params[0].ty, &subst),
-  );
-  fn_scope.insert(
-    (func.params[1].sym.clone(), func.params[1].idx),
-    subst_opt(&func.params[1].ty, &subst),
-  );
-  Some(ResolvedShortcutReducer {
-    tail,
+  for p in &func.params {
+    fn_scope.insert((p.sym.clone(), p.idx), subst_opt(&p.ty, &subst));
+  }
+  let unresolved = unsolved_generic_names(&poly_generics, &subst);
+  let (mut cont_tys, mut shortcut_tys) = (Vec::new(), Vec::new());
+  let mut all_valid_leaves = true;
+  visit_shortcut_tails(tail, &subst, &fn_scope, &mut |leaf, scope| {
+    let TypedExprKind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args,
+    } = &leaf.kind
+    else {
+      all_valid_leaves = false;
+      return;
+    };
+    if args.len() != 2 {
+      all_valid_leaves = false;
+      return;
+    }
+    let ctrl_ty = resolve_local_or_subst(&args[0], &subst, scope);
+    let pay_ty = resolve_local_or_subst(&args[1], &subst, scope);
+    if contains_dynamic_type(&pay_ty) || !ctx.env.is_subtype(&ctrl_ty, &CalcitTypeAnnotation::Bool, &callee_ns) {
+      all_valid_leaves = false;
+      return;
+    }
+    if !matches!(pay_ty.as_ref(), CalcitTypeAnnotation::Never) && !mentions_any_type_var(&pay_ty, &unresolved) {
+      match &args[0].kind {
+        TypedExprKind::Literal(TypedLiteral::Bool(false)) => cont_tys.push(pay_ty),
+        TypedExprKind::Literal(TypedLiteral::Bool(true)) => shortcut_tys.push(pay_ty),
+        _ => {
+          cont_tys.push(pay_ty.clone());
+          shortcut_tys.push(pay_ty);
+        }
+      }
+    }
+  });
+  Some(ShortcutAnalysis {
+    cont_tys,
+    shortcut_tys,
+    all_valid_leaves,
     callee_ns,
-    subst,
-    fn_scope,
   })
 }
 
@@ -235,100 +258,6 @@ pub(super) fn join_nullable_aware(
   } else {
     Some(base)
   }
-}
-
-pub(super) fn collect_shortcut_payload_types(
-  ctx: &FnVerifyCtx<'_, '_>,
-  reducer_expr: &TypedExpr,
-  cb_sig: &CalcitFnTypeAnnotation,
-  init_ty: &Arc<CalcitTypeAnnotation>,
-  elem_ty: &Arc<CalcitTypeAnnotation>,
-  outer_scope: &LocalScope,
-) -> (Vec<Arc<CalcitTypeAnnotation>>, Vec<Arc<CalcitTypeAnnotation>>) {
-  let mut cont_out = Vec::new();
-  let mut shortcut_out = Vec::new();
-  let Some(resolved) = resolve_shortcut_reducer(ctx, reducer_expr, Some(&cb_sig.generics), None, init_ty, elem_ty, outer_scope) else {
-    return (cont_out, shortcut_out);
-  };
-  let unresolved = unsolved_generic_names(&cb_sig.generics, &resolved.subst);
-  visit_shortcut_tails(resolved.tail, &resolved.subst, &resolved.fn_scope, false, &mut |leaf, scope| {
-    if let TypedExprKind::CallProc {
-      proc: CalcitProc::NativeEnum,
-      args,
-    } = &leaf.kind
-      && args.len() == 2
-    {
-      let pay_ty = resolve_local_or_subst(&args[1], &resolved.subst, scope);
-      if !contains_dynamic_type(&pay_ty)
-        && !matches!(pay_ty.as_ref(), CalcitTypeAnnotation::Never)
-        && !mentions_any_type_var(&pay_ty, &unresolved)
-      {
-        match &args[0].kind {
-          TypedExprKind::Literal(TypedLiteral::Bool(false)) => cont_out.push(pay_ty),
-          TypedExprKind::Literal(TypedLiteral::Bool(true)) => shortcut_out.push(pay_ty),
-          _ => {
-            cont_out.push(pay_ty.clone());
-            shortcut_out.push(pay_ty);
-          }
-        }
-      }
-    }
-    true
-  });
-  (cont_out, shortcut_out)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn typed_shortcut_payload_is_proven(
-  ctx: &FnVerifyCtx<'_, '_>,
-  reducer_expr: &TypedExpr,
-  eff_cb: &CalcitFnTypeAnnotation,
-  cont_acc_ty: &Arc<CalcitTypeAnnotation>,
-  res_ty: &Arc<CalcitTypeAnnotation>,
-  init_ty: &Arc<CalcitTypeAnnotation>,
-  elem_ty: &Arc<CalcitTypeAnnotation>,
-  outer_scope: &LocalScope,
-) -> bool {
-  if contains_dynamic_type(res_ty) || eff_cb.is_async_invocation() {
-    return false;
-  }
-  if matches!(eff_cb.return_type.as_ref(), CalcitTypeAnnotation::Never) {
-    return match &reducer_expr.kind {
-      TypedExprKind::Lambda(f) => !f.is_async && f.rest_param.is_none() && f.params.len() == 2,
-      TypedExprKind::GlobalRef { ns, def, .. } => ctx
-        .env
-        .defs
-        .get(&(ns.clone(), def.clone()))
-        .is_some_and(|d| matches!(&d.kind, TypedDefKind::Function(f) if !f.is_async && f.rest_param.is_none() && f.params.len() == 2)),
-      _ => true,
-    };
-  }
-  let Some(resolved) = resolve_shortcut_reducer(ctx, reducer_expr, None, Some(cont_acc_ty), init_ty, elem_ty, outer_scope) else {
-    return false;
-  };
-  let check_ns = resolved.callee_ns.as_str();
-  visit_shortcut_tails(resolved.tail, &resolved.subst, &resolved.fn_scope, true, &mut |leaf, scope| {
-    let TypedExprKind::CallProc {
-      proc: CalcitProc::NativeEnum,
-      args,
-    } = &leaf.kind
-    else {
-      return false;
-    };
-    if args.len() != 2 {
-      return false;
-    }
-    let ctrl_ty = resolve_local_or_subst(&args[0], &resolved.subst, scope);
-    let pay_ty = resolve_local_or_subst(&args[1], &resolved.subst, scope);
-    if contains_dynamic_type(&pay_ty) || !ctx.env.is_subtype(&ctrl_ty, &CalcitTypeAnnotation::Bool, check_ns) {
-      return false;
-    }
-    match &args[0].kind {
-      TypedExprKind::Literal(TypedLiteral::Bool(true)) => ctx.env.is_subtype(&pay_ty, res_ty, check_ns),
-      TypedExprKind::Literal(TypedLiteral::Bool(false)) => ctx.env.is_subtype(&pay_ty, cont_acc_ty, check_ns),
-      _ => ctx.env.is_subtype(&pay_ty, cont_acc_ty, check_ns) && ctx.env.is_subtype(&pay_ty, res_ty, check_ns),
-    }
-  })
 }
 
 pub(super) fn mentions_any_type_var(ty: &CalcitTypeAnnotation, targets: &HashSet<String>) -> bool {
@@ -560,115 +489,5 @@ pub(super) fn extract_non_negative_int_literal(expr: &TypedExpr) -> Option<usize
     Some(*n as usize)
   } else {
     None
-  }
-}
-
-pub(super) fn resolve_enum_homogeneous_slot_type(
-  ctx: &FnVerifyCtx<'_, '_>,
-  enum_def: &CalcitEnumDef,
-  type_args: &[Arc<CalcitTypeAnnotation>],
-  lit_idx: Option<usize>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  if lit_idx == Some(0) {
-    return Some(Arc::new(CalcitTypeAnnotation::Tag));
-  }
-  let subst = build_type_var_subst(enum_def.generics(), type_args);
-  let mut acc: Option<Arc<CalcitTypeAnnotation>> = None;
-  for v in enum_def.variants() {
-    let slice = match lit_idx {
-      Some(k) => v.payload_types().get(k - 1).map(std::slice::from_ref).unwrap_or(&[]),
-      None => v.payload_types(),
-    };
-    for pt in slice {
-      let cand = subst_opt(pt, &subst);
-      acc = Some(match acc {
-        None => cand,
-        Some(prev) => ctx.env.join_types(&prev, &cand, ctx.ns)?,
-      });
-    }
-  }
-  acc
-}
-
-pub(super) fn infer_buflist_elem_ty_for_lint(
-  ctx: &FnVerifyCtx<'_, '_>,
-  target_sym: &str,
-  target_idx: u16,
-  init_args: &[TypedExpr],
-  body: &[TypedExpr],
-  scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
-) -> Arc<CalcitTypeAnnotation> {
-  let mut elems: Vec<Arc<CalcitTypeAnnotation>> = init_args.iter().map(|a| a.ty.clone()).collect();
-  for expr in body {
-    collect_buflist_pushes_for_lint(ctx, expr, target_sym, target_idx, scope, &mut elems);
-  }
-  let mut acc = Arc::new(CalcitTypeAnnotation::Never);
-  for el in elems {
-    if let Some(joined) = ctx.env.join_types(&acc, &el, ctx.ns) {
-      acc = joined;
-    }
-  }
-  acc
-}
-
-pub(super) fn collect_buflist_pushes_for_lint(
-  ctx: &FnVerifyCtx<'_, '_>,
-  expr: &TypedExpr,
-  target_sym: &str,
-  target_idx: u16,
-  scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
-  out: &mut Vec<Arc<CalcitTypeAnnotation>>,
-) {
-  match &expr.kind {
-    TypedExprKind::CallProc {
-      proc: proc @ (CalcitProc::NativeBufListPush | CalcitProc::NativeBufListConcat),
-      args,
-    } => {
-      if args.len() == 2
-        && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if sym.as_ref() == target_sym && *idx == target_idx)
-      {
-        let arg_ty = resolve_local_or_subst(&args[1], &HashMap::new(), scope);
-        let elem = match proc {
-          CalcitProc::NativeBufListPush => Some(arg_ty),
-          CalcitProc::NativeBufListConcat => match ctx.env.unfold_type_alias(&arg_ty, ctx.ns).as_ref() {
-            CalcitTypeAnnotation::List(inner) => Some(inner.clone()),
-            _ => None,
-          },
-          _ => None,
-        };
-        if let Some(el) = elem
-          && !contains_dynamic_type(&el)
-        {
-          out.push(el);
-        }
-      }
-      for a in args {
-        collect_buflist_pushes_for_lint(ctx, a, target_sym, target_idx, scope, out);
-      }
-    }
-    TypedExprKind::Let { binding, init, body } => {
-      collect_buflist_pushes_for_lint(ctx, init, target_sym, target_idx, scope, out);
-      if binding.sym.as_ref() == target_sym && binding.idx == target_idx {
-        return;
-      }
-      let mut next_scope = scope.clone();
-      next_scope.insert((binding.sym.clone(), binding.idx), binding.ty.clone());
-      for b in body {
-        collect_buflist_pushes_for_lint(ctx, b, target_sym, target_idx, &next_scope, out);
-      }
-    }
-    TypedExprKind::Lambda(f) => {
-      if f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx) {
-        return;
-      }
-      let mut next_scope = scope.clone();
-      for p in f.params.iter().chain(f.rest_param.iter()) {
-        next_scope.insert((p.sym.clone(), p.idx), p.ty.clone());
-      }
-      for item in &f.body {
-        collect_buflist_pushes_for_lint(ctx, item, target_sym, target_idx, &next_scope, out);
-      }
-    }
-    _ => expr.for_each_child(|child| collect_buflist_pushes_for_lint(ctx, child, target_sym, target_idx, scope, out)),
   }
 }

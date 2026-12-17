@@ -355,52 +355,40 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
     else_branch,
   } = &cond.kind
     && matches!(&else_branch.kind, TypedExprKind::Literal(TypedLiteral::Bool(false)))
+    && let TypedExprKind::CallProc { proc, args } = &outer_cond.kind
+    && let Some(TypedExprKind::Local { sym, idx }) = args.first().map(|e| &e.kind)
+    && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
   {
-    if let TypedExprKind::CallProc {
-      proc: CalcitProc::StructQuestion,
-      args,
-    } = &outer_cond.kind
-      && let Some(TypedExprKind::Local { sym, idx }) = args.first().map(|e| &e.kind)
-      && let TypedExprKind::CallProc {
-        proc: CalcitProc::NativeStructMatches,
-        args: inner_args,
-      } = &inner_cond.kind
-      && inner_args.len() == 2
-      && matches!(&inner_args[0].kind, TypedExprKind::Local { sym: s2, idx: i2 } if s2 == sym && i2 == idx)
-      && let Some((def_ns, def_name)) = extract_def_ref_pair(&inner_args[1])
-      && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
-    {
-      if let Some(target_ty) = narrow_to_struct(env, bound_ty, ns, &def_ns, &def_name) {
-        set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
+    let same_local = |e: &TypedExpr| matches!(&e.kind, TypedExprKind::Local { sym: s2, idx: i2 } if s2 == sym && i2 == idx);
+    let narrowed = match (proc, &inner_cond.kind) {
+      (
+        CalcitProc::StructQuestion,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeStructMatches,
+          args: a,
+        },
+      ) if a.len() == 2 && same_local(&a[0]) => {
+        extract_def_ref_pair(&a[1]).and_then(|(ns2, name2)| narrow_to_struct(env, bound_ty, ns, &ns2, &name2))
       }
-      return (then_scope, else_scope);
-    }
-
-    if let TypedExprKind::CallProc {
-      proc: CalcitProc::EnumQuestion,
-      args,
-    } = &outer_cond.kind
-      && let Some(TypedExprKind::Local { sym, idx }) = args.first().map(|e| &e.kind)
-      && let TypedExprKind::CallProc {
-        proc: CalcitProc::NativeEquals,
-        args: eq_args,
-      } = &inner_cond.kind
-      && eq_args.len() == 2
-      && matches!(
-        &eq_args[0].kind,
-        TypedExprKind::CallProc { proc: CalcitProc::NativeEnumDefinition, args: def_args }
-          if def_args.len() == 1
-            && matches!(&def_args[0].kind, TypedExprKind::Local { sym: s2, idx: i2 } if s2 == sym && i2 == idx)
-      )
-      && let TypedExprKind::EnumConstruct { variant, payloads, .. } = &eq_args[1].kind
-      && variant.ref_str() == "some"
-      && payloads.len() == 1
-      && let Some((def_ns, def_name)) = extract_def_ref_pair(&payloads[0])
-      && let Some(bound_ty) = scope.get(&(sym.clone(), *idx))
-    {
-      if let Some(target_ty) = narrow_to_enum(ctx, bound_ty, &def_ns, &def_name) {
-        set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
+      (
+        CalcitProc::EnumQuestion,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeEquals,
+          args: a,
+        },
+      ) if a.len() == 2
+        && matches!(&a[0].kind, TypedExprKind::CallProc { proc: CalcitProc::NativeEnumDefinition, args: d } if d.len() == 1 && same_local(&d[0]))
+        && matches!(&a[1].kind, TypedExprKind::EnumConstruct { variant, payloads, .. } if variant.ref_str() == "some" && payloads.len() == 1) =>
+      {
+        let TypedExprKind::EnumConstruct { payloads, .. } = &a[1].kind else {
+          unreachable!()
+        };
+        extract_def_ref_pair(&payloads[0]).and_then(|(ns2, name2)| narrow_to_enum(ctx, bound_ty, &ns2, &name2))
       }
+      _ => None,
+    };
+    if let Some(target_ty) = narrowed {
+      set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
       return (then_scope, else_scope);
     }
   }
