@@ -40,6 +40,7 @@ pub(crate) const IO_FEATURE: &str = "io";
 pub(crate) const DBG_POLICY: &str = "dbg";
 pub(crate) const GLOBAL_STATE_POLICY: &str = "global-state";
 pub(crate) const TRAP_POLICY: &str = "trap";
+pub(crate) const AMBIENT_IO_POLICY: &str = "ambient-io";
 
 pub const STATE_FEATURE_WARNING: &str = "W_STATE_FEATURE_REQUIRED";
 pub const STATE_FEATURE_ERROR: &str = "E_STATE_FEATURE_REQUIRED";
@@ -50,9 +51,11 @@ pub const DBG_IN_ENTRY_ERROR: &str = "E_DBG_IN_ENTRY";
 pub const GLOBAL_STATE_WARNING: &str = "W_GLOBAL_STATE_POLICY";
 pub const GLOBAL_STATE_ERROR: &str = "E_GLOBAL_STATE_POLICY";
 /// Reuses existing orthogonal codes (`W_PREPROCESS` / `E_STATIC_CORE_BOUNDARY`)
-/// for `:feature-policy (:trap :warn|:error)`.
+/// for `:feature-policy (:trap :warn|:error)` and `(:ambient-io :warn|:error)`.
 pub const TRAP_POLICY_WARNING: &str = "W_PREPROCESS";
 pub const TRAP_POLICY_ERROR: &str = super::static_core::STATIC_CORE_BOUNDARY_ERROR;
+pub const AMBIENT_IO_POLICY_WARNING: &str = "W_PREPROCESS";
+pub const AMBIENT_IO_POLICY_ERROR: &str = super::static_core::STATIC_CORE_BOUNDARY_ERROR;
 
 const DBG_PRINT_DEF: &str = "&dbg-print";
 
@@ -261,9 +264,10 @@ struct Checker<'a> {
   dbg_reported: bool,
   global_state_reported: bool,
   trap_reported: bool,
+  ambient_io_reported: bool,
   /// When checking `defwasm-export` or untyped helpers, enforce entry policies
-  /// (`:global-state` / `:trap`) without changing existing `:state`/`:io`
-  /// schema-declaration checks.
+  /// (`:global-state` / `:trap` / `:ambient-io`) without changing existing
+  /// `:state`/`:io` schema-declaration checks.
   only_entry_policies: bool,
   /// Inside a block that ends with `raise`, where `eprintln` reports the failure.
   failure_report: bool,
@@ -276,11 +280,13 @@ struct Checker<'a> {
 }
 
 /// Check one preprocessed top-level definition for effect declarations, `:dbg`,
-/// `:global-state`, and `:trap` policies.
+/// `:global-state`, `:trap`, and `:ambient-io` policies.
 pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<LocatedWarning> {
   let global_state_policy = program::configured_feature_policy(GLOBAL_STATE_POLICY).unwrap_or(FeaturePolicy::Allow);
   let trap_policy = program::configured_feature_policy(TRAP_POLICY).unwrap_or(FeaturePolicy::Allow);
-  let has_entry_policy = global_state_policy != FeaturePolicy::Allow || trap_policy != FeaturePolicy::Allow;
+  let ambient_io_policy = program::configured_feature_policy(AMBIENT_IO_POLICY).unwrap_or(FeaturePolicy::Allow);
+  let has_entry_policy =
+    global_state_policy != FeaturePolicy::Allow || trap_policy != FeaturePolicy::Allow || ambient_io_policy != FeaturePolicy::Allow;
   let is_top_level_defref = matches!(resolved, Calcit::Ref(..))
     || matches!(resolved, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _))));
   if is_top_level_defref {
@@ -325,6 +331,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
       dbg_reported: false,
       global_state_reported: false,
       trap_reported: false,
+      ambient_io_reported: false,
       only_entry_policies: true,
       failure_report: false,
       advisories: vec![],
@@ -385,6 +392,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     dbg_reported: false,
     global_state_reported: false,
     trap_reported: false,
+    ambient_io_reported: false,
     only_entry_policies,
     failure_report: false,
     advisories: vec![],
@@ -419,7 +427,11 @@ impl Checker<'_> {
           self.note_trap(scope, reason, near);
         }
         if let Some(effect) = proc_effect(proc) {
-          self.require(scope, effect, &format!("uses `{proc}`"), near);
+          let trigger = format!("uses `{proc}`");
+          if effect == Effect::Io {
+            self.note_ambient_io(scope, &trigger, near);
+          }
+          self.require(scope, effect, &trigger, near);
         }
       }
       Calcit::Registered(name) => {
@@ -427,7 +439,11 @@ impl Checker<'_> {
           return;
         }
         if let Some(effect) = registered_effect(name) {
-          self.require(scope, effect, &format!("uses `{name}`"), near);
+          let trigger = format!("uses `{name}`");
+          if effect == Effect::Io {
+            self.note_ambient_io(scope, &trigger, near);
+          }
+          self.require(scope, effect, &trigger, near);
         }
       }
       Calcit::Import(import) => {
@@ -1121,7 +1137,9 @@ impl Checker<'_> {
         "read-text" | "write-text!" | "read-bytes" | "write-bytes!" | "read-dir" | "walk-dir"
       )
     {
-      self.require(scope, Effect::Io, &format!("uses FsPath .{method_name}"), near);
+      let trigger = format!("uses FsPath .{method_name}");
+      self.note_ambient_io(scope, &trigger, near);
+      self.require(scope, Effect::Io, &trigger, near);
     }
     let resolved = super::resolve_trait_method_type(declaring, method_type.clone());
     let Some(signature) = resolved.resolve_to_nonoptional_fn() else {
@@ -1169,6 +1187,9 @@ impl Checker<'_> {
       schema_effects(lookup_non_core_import_schema(&import.ns, &import.def).as_ref())
     };
     self.via_dependency = has_source;
+    if core && declared.contains(&Effect::Io) {
+      self.note_ambient_io(scope, &format!("uses ambient host IO helper `{}/{}`", import.ns, import.def), near);
+    }
     for effect in [Effect::State, Effect::Io] {
       if declared.contains(&effect) {
         self.require(
@@ -1186,12 +1207,20 @@ impl Checker<'_> {
     match entry {
       Calcit::Proc(proc) => {
         if let Some(effect) = proc_effect(proc) {
-          self.require(scope, effect, &format!("uses `{proc}`"), near);
+          let trigger = format!("uses `{proc}`");
+          if effect == Effect::Io {
+            self.note_ambient_io(scope, &trigger, near);
+          }
+          self.require(scope, effect, &trigger, near);
         }
       }
       Calcit::Registered(name) => {
         if let Some(effect) = registered_effect(name) {
-          self.require(scope, effect, &format!("uses `{name}`"), near);
+          let trigger = format!("uses `{name}`");
+          if effect == Effect::Io {
+            self.note_ambient_io(scope, &trigger, near);
+          }
+          self.require(scope, effect, &trigger, near);
         }
       }
       Calcit::Import(import) => {
@@ -1214,6 +1243,9 @@ impl Checker<'_> {
           }
           effects
         };
+        if core && declared.contains(&Effect::Io) {
+          self.note_ambient_io(scope, &format!("uses ambient host IO helper `{}/{}`", info.def_ns, info.name), near);
+        }
         self.via_dependency = !core && program::has_def_code(&info.def_ns, &info.name);
         for effect in [Effect::State, Effect::Io] {
           if declared.contains(&effect) {
@@ -1497,6 +1529,31 @@ impl Checker<'_> {
       Some(code.to_owned()),
       Some(
         "WASM traps abort the component instance without structured errors; prefer total functions returning `Result<T, E>` or `Option<T>` (`match` / `let?` / `.unwrap-or`)".to_owned(),
+      ),
+    ));
+  }
+
+  fn note_ambient_io(&mut self, scope: &Scope, trigger: &str, near: Option<&NodeLocation>) {
+    let policy = program::configured_feature_policy(AMBIENT_IO_POLICY).unwrap_or(FeaturePolicy::Allow);
+    if policy == FeaturePolicy::Allow || self.ambient_io_reported {
+      return;
+    }
+    self.ambient_io_reported = true;
+    let (label, code) = if policy == FeaturePolicy::Error {
+      ("[Error]", AMBIENT_IO_POLICY_ERROR)
+    } else {
+      ("[Warn]", AMBIENT_IO_POLICY_WARNING)
+    };
+    let location = near.cloned().unwrap_or_else(|| self.fallback_location());
+    self.advisories.push(LocatedWarning::new_with_detail(
+      format!(
+        "{label} {} {trigger}, which the active entry's `:feature-policy` `:ambient-io` does not allow",
+        scope.owner
+      ),
+      location,
+      Some(code.to_owned()),
+      Some(
+        "cloud-native WASI components use explicit capability injection (`defwasm-import` for `wasi:logging`, `wasi:config`, `wasi:keyvalue`, `wasi:clocks`, etc.) instead of ambient `calcit.core` host IO primitives".to_owned(),
       ),
     ));
   }
@@ -2539,6 +2596,7 @@ mod tests {
       dbg_reported: false,
       global_state_reported: false,
       trap_reported: false,
+      ambient_io_reported: false,
       only_entry_policies: false,
       failure_report: false,
       advisories: vec![],
@@ -3041,6 +3099,118 @@ mod tests {
       assert!(
         collect_codes(FeaturePolicy::Error, def).is_empty(),
         "expected no error under :error for safe def {def}"
+      );
+    }
+  }
+
+  #[test]
+  fn ambient_io_policy_blocks_core_host_io_and_allows_capability_imports() {
+    if !crate::builtins::is_registered_proc("println") {
+      crate::builtins::register_import_proc("println", |_args, _call_stack| Ok(Calcit::Nil));
+    }
+    let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'demo.ambient/main!
+      :mode :native
+      :reload-fn 'demo.ambient/main!
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.ambient $ %{} 'FileEntry
+      :defs $ {}
+        'host-log $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defwasm-import host-log (ctx msg) |wasi:logging/logging |log
+          :schema $ quote $ Fn String String (-> Unit) (:features :io)
+        'uses-capability-import $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-capability-import (msg)
+            host-log |app msg
+          :schema $ quote $ Fn String (-> Unit) (:features :io)
+        'uses-println $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-println (msg)
+            println msg
+          :schema $ quote $ Fn String (-> Unit) (:features :io)
+        'uses-get-env $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-get-env (k)
+            get-env k |fallback
+          :schema $ quote $ Fn String (-> String) (:features :io)
+        'uses-unix-time $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-unix-time ()
+            unix-time-ms
+          :schema $ quote $ Fn (-> Number) (:features :io)
+        'uses-fspath-read $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-fspath-read (p)
+            let
+                path $ FsPath :value p
+              .read-text path
+          :schema $ quote $ Fn String (-> (Result String String)) (:features :io)
+        'wasm-export-println $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defwasm-export wasm-export-println (msg)
+            println msg
+          :schema $ quote $ Fn String (-> Unit)
+        'pure-fn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pure-fn (x)
+            + x 1
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ambient
+"#;
+    let _guard = load_test_snapshot(snapshot);
+
+    let ambient_defs = [
+      "uses-println",
+      "uses-get-env",
+      "uses-unix-time",
+      "uses-fspath-read",
+      "wasm-export-println",
+    ];
+    let allowed_defs = ["host-log", "uses-capability-import", "pure-fn", "main!"];
+
+    let collect_codes = |policy: FeaturePolicy, def: &str| -> Vec<String> {
+      program::configure_entry_feature_policy(&HashMap::from([(AMBIENT_IO_POLICY.to_owned(), policy)]));
+      let warnings = compile_def_warnings("demo.ambient", def);
+      program::configure_entry_feature_policy(&HashMap::new());
+      warnings.into_iter().filter_map(|w| w.code().map(str::to_owned)).collect()
+    };
+
+    // Default (`:allow`): no ambient-io diagnostics.
+    for def in ambient_defs.iter().chain(allowed_defs.iter()) {
+      assert!(
+        collect_codes(FeaturePolicy::Allow, def).is_empty(),
+        "expected no ambient-io diagnostics under :allow for {def}"
+      );
+    }
+
+    // `:warn` -> AMBIENT_IO_POLICY_WARNING (non-blocking) for ambient IO defs, empty for capability/pure defs.
+    for def in ambient_defs {
+      let codes = collect_codes(FeaturePolicy::Warn, def);
+      assert_eq!(codes, vec![AMBIENT_IO_POLICY_WARNING.to_owned()], "expected warning for {def}");
+      assert!(!is_blocking_code(AMBIENT_IO_POLICY_WARNING));
+    }
+    for def in allowed_defs {
+      assert!(
+        collect_codes(FeaturePolicy::Warn, def).is_empty(),
+        "expected no warning under :warn for capability/pure def {def}"
+      );
+    }
+
+    // `:error` -> AMBIENT_IO_POLICY_ERROR (blocking) for ambient IO defs, empty for capability/pure defs.
+    for def in ambient_defs {
+      let codes = collect_codes(FeaturePolicy::Error, def);
+      assert_eq!(codes, vec![AMBIENT_IO_POLICY_ERROR.to_owned()], "expected error for {def}");
+      assert!(is_blocking_code(AMBIENT_IO_POLICY_ERROR));
+    }
+    for def in allowed_defs {
+      assert!(
+        collect_codes(FeaturePolicy::Error, def).is_empty(),
+        "expected no error under :error for capability/pure def {def}"
       );
     }
   }

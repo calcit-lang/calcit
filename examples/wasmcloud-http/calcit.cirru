@@ -4,12 +4,12 @@
   :package |app
   :entries $ {} $ :default
     {}
-      :description "|Stateless Calcit Static Core WASI HTTP Component example for wasmCloud and wadm"
+      :description "|Stateless Calcit Static Core WASI HTTP Component example for wasmCloud v2 / Kubernetes"
       :init-fn 'app.main/handle
       :mode :native
       :reload-fn 'app.main/reload!
       :target :wasm
-      :feature-policy $ {} (:dynamic :error) (:global-state :error)
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'app.main

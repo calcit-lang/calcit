@@ -64,7 +64,7 @@ defn handle-request (req)
       :body $ HttpBody :text |not-found
 ```
 
-编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 `wadm.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）：
+编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 wasmCloud v2 Kubernetes `k8s/workload.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）：
 
 ```bash
 calcit wasi calcit.cirru --entry http --world http --emit-path out

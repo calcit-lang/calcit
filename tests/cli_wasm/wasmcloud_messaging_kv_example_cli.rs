@@ -163,7 +163,7 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
 
   let snapshot_str = snapshot_path.to_str().expect("utf8 snapshot path");
 
-  // 1. All-defs policy check (:dynamic :error, :global-state :error, :trap :error) + native :unit tests.
+  // 1. All-defs policy check (:ambient-io :error, :dynamic :error, :global-state :error, :trap :error) + native :unit tests.
   let check_out = calcit_cmd(&[snapshot_str, "--check-only", "--all-defs"]);
   assert_success(&check_out, "examples/wasmcloud-messaging-kv --check-only --all-defs");
 

@@ -1,0 +1,29 @@
+# wasmCloud v2 / Kubernetes-native WorkloadDeployment manifest.
+#
+# Push `build/component.wasm` as an OCI WASI Component artifact (for example via
+# `oras push` or `wash push`), update `spec.template.spec.components[0].image` to
+# your registry digest, and apply with `kubectl apply -f k8s/workload.yaml`.
+apiVersion: runtime.wasmcloud.dev/v1alpha1
+kind: WorkloadDeployment
+metadata:
+  name: calcit-wasmcloud-http
+  labels:
+    app.kubernetes.io/name: calcit-wasmcloud-http
+    app.kubernetes.io/component: wasi-component
+spec:
+  replicas: 2
+  template:
+    spec:
+      hostSelector:
+        workload-runtime: wasmcloud-v2
+      hostInterfaces:
+        - namespace: wasi
+          package: http
+          interfaces:
+            - incoming-handler
+          version: 0.2.12
+          config:
+            address: "0.0.0.0:8080"
+      components:
+        - name: http-component
+          image: ghcr.io/calcit-lang/examples/wasmcloud-http:0.1.0
