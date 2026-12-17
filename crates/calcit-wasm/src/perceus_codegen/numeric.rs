@@ -339,14 +339,6 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
-  pub(super) fn emit_native_one(&mut self, kind: NativeNumericKind) {
-    match kind {
-      NativeNumericKind::I32S | NativeNumericKind::I32U => self.emit(Instruction::I32Const(1)),
-      NativeNumericKind::I64S | NativeNumericKind::I64U => self.emit(Instruction::I64Const(1)),
-      NativeNumericKind::F32 => self.emit(Instruction::F32Const(Ieee32::from(1.0))),
-    }
-  }
-
   pub(super) fn emit_native_abs_i32(&mut self) {
     let x = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalTee(x));
@@ -525,31 +517,10 @@ impl<'a> FnCodegen<'a> {
 
   pub(super) fn can_emit_native_core_op(&mut self, name: &str, args: &[PerceusExpr], target: NativeNumericKind) -> bool {
     match CoreCallIntrinsic::from_name(name) {
-      Some(CoreCallIntrinsic::Add | CoreCallIntrinsic::Mul) => args.iter().all(|a| self.expr_is_native_compatible(a, target)),
       Some(CoreCallIntrinsic::Sub) => {
-        if args.is_empty() {
-          false
-        } else if args.len() == 1 {
-          (target.is_signed() || target == NativeNumericKind::F32) && self.expr_is_native_compatible(&args[0], target)
-        } else {
-          args.iter().all(|a| self.expr_is_native_compatible(a, target))
-        }
-      }
-      Some(CoreCallIntrinsic::Div) => {
-        if args.len() == 1 {
-          target == NativeNumericKind::F32 && self.expr_is_native_compatible(&args[0], target)
-        } else {
-          args.len() >= 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
-        }
-      }
-      Some(CoreCallIntrinsic::Inc | CoreCallIntrinsic::Dec) => args.len() == 1 && self.expr_is_native_compatible(&args[0], target),
-      Some(CoreCallIntrinsic::Negate) => {
         args.len() == 1 && (target.is_signed() || target == NativeNumericKind::F32) && self.expr_is_native_compatible(&args[0], target)
       }
       Some(CoreCallIntrinsic::Abs) => args.len() == 1 && self.expr_is_native_compatible(&args[0], target),
-      Some(CoreCallIntrinsic::Rem) => {
-        target.is_int() && args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
-      }
       _ => false,
     }
   }
@@ -861,70 +832,7 @@ impl<'a> FnCodegen<'a> {
         args,
       } if callee_ns.as_ref() == "calcit.core" && self.can_emit_native_core_op(callee_def.as_ref(), args, target) => {
         match CoreCallIntrinsic::from_name(callee_def.as_ref()).expect("guarded core op") {
-          CoreCallIntrinsic::Add => {
-            if args.is_empty() {
-              self.emit_native_zero(target);
-            } else {
-              self.emit_native_numeric_expr(&args[0], target)?;
-              for a in &args[1..] {
-                self.emit_native_numeric_expr(a, target)?;
-                self.emit(target.add_instr());
-              }
-            }
-          }
-          CoreCallIntrinsic::Mul => {
-            if args.is_empty() {
-              self.emit_native_one(target);
-            } else {
-              self.emit_native_numeric_expr(&args[0], target)?;
-              for a in &args[1..] {
-                self.emit_native_numeric_expr(a, target)?;
-                self.emit(target.mul_instr());
-              }
-            }
-          }
           CoreCallIntrinsic::Sub => {
-            if args.len() == 1 {
-              if target == NativeNumericKind::F32 {
-                self.emit_native_numeric_expr(&args[0], target)?;
-                self.emit(Instruction::F32Neg);
-              } else {
-                self.emit_native_zero(target);
-                self.emit_native_numeric_expr(&args[0], target)?;
-                self.emit(target.sub_instr());
-              }
-            } else {
-              self.emit_native_numeric_expr(&args[0], target)?;
-              for a in &args[1..] {
-                self.emit_native_numeric_expr(a, target)?;
-                self.emit(target.sub_instr());
-              }
-            }
-          }
-          CoreCallIntrinsic::Div => {
-            if args.len() == 1 {
-              self.emit_native_one(target);
-              self.emit_native_numeric_expr(&args[0], target)?;
-              self.emit(target.div_instr());
-            } else {
-              self.emit_native_numeric_expr(&args[0], target)?;
-              for a in &args[1..] {
-                self.emit_native_numeric_expr(a, target)?;
-                self.emit(target.div_instr());
-              }
-            }
-          }
-          CoreCallIntrinsic::Inc => {
-            self.emit_native_numeric_expr(&args[0], target)?;
-            self.emit_native_one(target);
-            self.emit(target.add_instr());
-          }
-          CoreCallIntrinsic::Dec => {
-            self.emit_native_numeric_expr(&args[0], target)?;
-            self.emit_native_one(target);
-            self.emit(target.sub_instr());
-          }
-          CoreCallIntrinsic::Negate => {
             if target == NativeNumericKind::F32 {
               self.emit_native_numeric_expr(&args[0], target)?;
               self.emit(Instruction::F32Neg);
@@ -942,9 +850,6 @@ impl<'a> FnCodegen<'a> {
               NativeNumericKind::I32S => self.emit_native_abs_i32(),
               NativeNumericKind::I64S => self.emit_native_abs_i64(),
             }
-          }
-          CoreCallIntrinsic::Rem => {
-            self.emit_native_rem_checked(&args[0], &args[1], target)?;
           }
           _ => unreachable!(),
         }

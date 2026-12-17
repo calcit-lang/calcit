@@ -160,11 +160,11 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&list:empty?", args, 1)?;
         self.emit_list_empty(&args[0])
       }
-      CalcitProc::Append | CalcitProc::NativeListAppend => {
+      CalcitProc::NativeListAppend => {
         self.expect_arity("append", args, 2)?;
         self.emit_list_push(&args[0], &args[1], false)
       }
-      CalcitProc::Prepend | CalcitProc::NativeListPrepend => {
+      CalcitProc::NativeListPrepend => {
         self.expect_arity("prepend", args, 2)?;
         self.emit_list_push(&args[0], &args[1], true)
       }
@@ -191,7 +191,7 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&list:rest", args, 1)?;
         self.emit_list_rest(expr_ty, &args[0])
       }
-      CalcitProc::Foldl | CalcitProc::NativeListFoldl => {
+      CalcitProc::NativeListFoldl => {
         self.expect_arity("foldl", args, 3)?;
         self.emit_list_foldl(expr_ty, &args[0], &args[1], &args[2])
       }
@@ -303,7 +303,7 @@ impl<'a> FnCodegen<'a> {
           self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::String))
         }
       }
-      CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
+      CalcitProc::ListQuestion => {
         self.expect_arity("list?", args, 1)?;
         let eff = self.effective_type(&args[0]);
         self.emit_static_type_predicate(
@@ -610,9 +610,9 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&str:pad-right", args, 3)?;
         self.emit_str_pad(&args[0], &args[1], &args[2], false)
       }
-      CalcitProc::Range | CalcitProc::NativeListRange => self.emit_list_range(args),
-      CalcitProc::Sort | CalcitProc::NativeListSort => self.emit_list_sort(args),
-      CalcitProc::Butlast | CalcitProc::NativeListButlast => {
+      CalcitProc::NativeListRange => self.emit_list_range(args),
+      CalcitProc::NativeListSort => self.emit_list_sort(args),
+      CalcitProc::NativeListButlast => {
         self.expect_arity("butlast", args, 1)?;
         self.emit_list_butlast(&args[0])
       }

@@ -81,7 +81,7 @@ impl TypeRegistry {
       }
       if matches!(
         callee_def.as_ref(),
-        "str" | "to-string" | "println" | "echo" | "eprintln" | "replace" | "join-string" | "&apply-proc"
+        "str" | "to-string" | "println" | "echo" | "eprintln" | "join-string" | "&apply-proc"
       ) {
         self.uses_str_format = true;
       }
@@ -122,22 +122,8 @@ impl TypeRegistry {
       {
         self.uses_heap_list = true;
       }
-      if matches!(
-        callee_def.as_ref(),
-        "butlast"
-          | "sort"
-          | "sort-by"
-          | "&list:sort-by"
-          | "map-indexed"
-          | "destruct-list"
-          | "range"
-          | "repeat"
-          | "split"
-          | "split-lines"
-      ) {
-        if matches!(callee_def.as_ref(), "split" | "split-lines") {
-          self.uses_heap_list = true;
-        } else if callee_def.as_ref() == "repeat" {
+      if matches!(callee_def.as_ref(), "&list:sort-by" | "map-indexed" | "destruct-list" | "repeat") {
+        if callee_def.as_ref() == "repeat" {
           if let Some(first_arg) = args.first()
             && classify_ownership(resolve_effective_expr_type(first_arg, local_types).as_ref()).is_heap_managed()
           {
@@ -158,12 +144,6 @@ impl TypeRegistry {
         && (classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed())
       {
         self.uses_heap_map = true;
-      }
-      if callee_def.as_ref() == "to-pairs" {
-        self.uses_heap_set = true;
-        if let Some(elem_ty) = extract_set_elem_type(eff_expr_ty.as_ref()) {
-          self.collect_type(elem_ty.as_ref());
-        }
       }
       if callee_def.as_ref() == "update" {
         self.uses_any_box = true;
@@ -221,41 +201,13 @@ impl TypeRegistry {
           self.uses_heap_list = true;
         }
       }
-      if matches!(callee_def.as_ref(), "contains-field?" | "internal/&core-contains-field-struct-impl")
-        && let Some(first_arg) = args.first()
-      {
-        let s_eff = resolve_effective_expr_type(first_arg, local_types);
-        self.register_struct_spec(None, s_eff.as_ref(), None);
-      }
-      if callee_def.as_ref() == "try-struct-assoc" {
-        self.collect_type(eff_expr_ty.as_ref());
-        if let Some(arg0) = args.first() {
-          let s_eff = resolve_effective_expr_type(arg0, local_types);
-          if let Some(idx) = self.register_struct_spec(None, s_eff.as_ref(), None) {
-            let field_names: Vec<EdnTag> = self.structs[idx].fields.iter().map(|f| f.tag.clone()).collect();
-            for f in &field_names {
-              self.intern_string(f.ref_str().as_bytes());
-            }
-          }
-        }
-        self.intern_string(b"&struct:try-with requires a struct value as prototype");
-        self.intern_string(b"&struct:try-with requires field in string/tag");
-        self.intern_string(b"&struct:try-with unexpected field");
-        self.intern_string(b"&struct:try-with field type mismatch");
-      }
-      if matches!(callee_def.as_ref(), "count" | "len")
+      if callee_def.as_ref() == "count"
         && let Some(first_arg) = args.first()
       {
         let s_eff = resolve_effective_expr_type(first_arg, local_types);
         if self.resolve_struct_template(None, s_eff.as_ref()).is_some() {
           self.register_struct_spec(None, s_eff.as_ref(), None);
         }
-      }
-      if matches!(callee_def.as_ref(), "append" | "prepend") && args.get(1).is_some_and(|a| expr_is_heap_managed(a, local_types)) {
-        self.uses_heap_list = true;
-      }
-      if callee_def.as_ref() == "include" && args[1..].iter().any(|a| expr_is_heap_managed(a, local_types)) {
-        self.uses_heap_set = true;
       }
       if callee_def.as_ref() == "assoc"
         && args.len() >= 3
@@ -265,12 +217,6 @@ impl TypeRegistry {
         && args[1..].iter().any(|a| expr_is_heap_managed(a, local_types))
       {
         self.uses_heap_map = true;
-      }
-      if callee_def.as_ref() == "ref" && args.first().is_some_and(|a| expr_is_heap_managed(a, local_types)) {
-        self.uses_heap_ref = true;
-      }
-      if callee_def.as_ref() == "reset!" && args.get(1).is_some_and(|a| expr_is_heap_managed(a, local_types)) {
-        self.uses_heap_ref = true;
       }
     }
     for a in args {
@@ -301,7 +247,7 @@ impl TypeRegistry {
           self.uses_heap_ref = true;
         }
       }
-      CalcitProc::Append | CalcitProc::Prepend | CalcitProc::NativeListAppend | CalcitProc::NativeListPrepend => {
+      CalcitProc::NativeListAppend | CalcitProc::NativeListPrepend => {
         if args.get(1).is_some_and(|a| expr_is_heap_managed(a, local_types)) {
           self.uses_heap_list = true;
         }
@@ -544,7 +490,10 @@ impl TypeRegistry {
         self.intern_string(b"&struct:try-with unexpected field");
         self.intern_string(b"&struct:try-with field type mismatch");
       }
-      CalcitProc::NativeStructGetName | CalcitProc::NativeStructFieldTag | CalcitProc::NativeStructMatches => {
+      CalcitProc::NativeStructGetName
+      | CalcitProc::NativeStructFieldTag
+      | CalcitProc::NativeStructMatches
+      | CalcitProc::NativeStructContains => {
         for a in args {
           let s_eff = resolve_effective_expr_type(a, local_types);
           self.register_struct_spec(None, s_eff.as_ref(), None);
@@ -586,9 +535,7 @@ impl TypeRegistry {
       | CalcitProc::NativeListAssocBefore
       | CalcitProc::NativeListAssocAfter
       | CalcitProc::NativeListButlast
-      | CalcitProc::Butlast
       | CalcitProc::NativeListSort
-      | CalcitProc::Sort
       | CalcitProc::NativeListDissoc => {
         if args.iter().any(|a| {
           let a_eff = resolve_effective_expr_type(a, local_types);

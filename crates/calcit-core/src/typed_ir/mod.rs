@@ -21,6 +21,7 @@ mod ast;
 mod audit;
 mod call_inference;
 mod data_shape;
+mod desugar;
 mod hof_specialize;
 mod js_ffi;
 mod lower_call;
@@ -41,6 +42,7 @@ pub use audit::{
   collect_reachable_typed_defs, extract_audit_owner, slice_reachable_typed_program, validate_reachable_typed_js_target,
 };
 pub(crate) use call_inference::synthesize_fs_read_dir_type_from_prototypes;
+pub use desugar::{desugar_typed_def, desugar_typed_expr, desugar_typed_program};
 pub use lower_program::{lower_compiled_program, lower_definition, resolve_bound_type_slots_in_type};
 
 struct SpeculativeInlineState {

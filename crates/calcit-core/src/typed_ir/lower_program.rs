@@ -988,6 +988,7 @@ pub fn lower_compiled_program(
   }
   let mut program = TypedProgram { modules, external_schemas };
   pad_trailing_option_calls_in_program(&mut program, compiled);
+  super::desugar::desugar_typed_program(&mut program);
   Ok(program)
 }
 
