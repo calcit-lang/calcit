@@ -1239,7 +1239,7 @@ impl CalcitTypeAnnotation {
     }
   }
 
-  fn builtin_type_from_tag_name(name: &str) -> Option<Self> {
+  pub(crate) fn builtin_type_from_tag_name(name: &str) -> Option<Self> {
     match name {
       // Keep the canonical EDN spelling used by compiler-generated hints.
       "never" => Some(Self::Never),
