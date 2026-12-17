@@ -14,7 +14,7 @@ use super::defs::{Linter, LocalScope};
 use super::env::def_owner_ns;
 use super::expr::qualify_and_subst;
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
-use super::subtype::{contains_dynamic_type, same_enum_identity};
+use super::subtype::same_enum_identity;
 
 impl Linter<'_, '_> {
   pub(super) fn verify_match_expr(
@@ -55,13 +55,13 @@ impl Linter<'_, '_> {
     };
 
     let en = resolved.name();
-    if let Some(exp_def) = explicit_enum_def
-      && !same_enum_identity(exp_def, &resolved)
-      && !(Ty::is_anonymous_enum_def(exp_def) && Ty::is_anonymous_enum_def(&resolved))
+    if let Some(ed) = explicit_enum_def
+      && !same_enum_identity(ed, &resolved)
+      && !(Ty::is_anonymous_enum_def(ed) && Ty::is_anonymous_enum_def(&resolved))
     {
       self.match_err(format!(
         "`match` carries enum_def `{}`, which disagrees with scrutinee enum `{en}`",
-        exp_def.name()
+        ed.name()
       ));
     }
     if arms.is_empty() {
@@ -85,18 +85,14 @@ impl Linter<'_, '_> {
         } => {
           let known_idx = resolved.variants().iter().position(|v| v.tag == *tag);
           let closed_payloads = if let Some(exp_idx) = known_idx.filter(|_| !is_open_adhoc) {
-            self.check_recorded_index(
-              ErrKind::InvalidMatch,
-              &format!("`match` arm #{arm_idx} variant `:{tag}` on `{en}`"),
-              exp_idx,
-              *variant_index,
-            );
+            let subj = format!("`match` arm #{arm_idx} variant `:{tag}` on `{en}`");
+            self.check_recorded_index(ErrKind::InvalidMatch, &subj, exp_idx, *variant_index);
             if !covered.insert(tag.clone()) {
               self.match_err(format!("duplicate `match` arm for variant `:{tag}` on enum `{en}`"));
             }
             let var_def = &resolved.variants()[exp_idx];
-            if bindings.len() != var_def.arity() {
-              let (bn, va) = (bindings.len(), var_def.arity());
+            let (bn, va) = (bindings.len(), var_def.arity());
+            if bn != va {
               self.match_err(format!(
                 "`match` arm `:{tag}` binds {bn} variable(s), but variant on `{en}` carries {va} payload(s)"
               ));
@@ -119,17 +115,13 @@ impl Linter<'_, '_> {
           };
 
           for (b_idx, b) in bindings.iter().enumerate() {
-            if contains_dynamic_type(&b.ty) {
+            if b.ty.contains_dynamic() {
               self.check_no_dynamic(&b.ty, self.allow_decode_dyn, &format!("`match` arm `:{tag}` binding `{}`", b.sym));
             } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
               let exp_ty = qualify_and_subst(env, enum_ns, raw_pt, &gen_bindings);
               if !matches!(exp_ty.as_ref(), Ty::Never) && !env.types_equivalent(&b.ty, &exp_ty, ns) {
-                self.expect_ty(
-                  ErrKind::InvalidMatch,
-                  &format!("`match` arm `:{tag}` binding `{}` (#{b_idx})", b.sym),
-                  &b.ty,
-                  &exp_ty,
-                );
+                let desc = format!("`match` arm `:{tag}` binding `{}` (#{b_idx})", b.sym);
+                self.expect_ty(ErrKind::InvalidMatch, &desc, &b.ty, &exp_ty);
               }
             }
             bind_fresh_local(&mut arm_scope, &b.sym, b.idx, b.ty.clone());

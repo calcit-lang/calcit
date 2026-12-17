@@ -450,6 +450,29 @@ impl CalcitTrait {
       .or_else(|| self.requires.iter().find_map(|req| req.lookup_method_type(name)))
   }
 
+  /// Check whether this trait directly matches or transitively requires `expected`.
+  pub fn proves_trait(&self, expected: &Self) -> bool {
+    let direct = match (self.definition_ref.as_deref(), expected.definition_ref.as_deref()) {
+      (Some(ra), Some(rb)) => ra == rb,
+      _ => self.name == expected.name,
+    };
+    direct || self.requires.iter().any(|req| req.proves_trait(expected))
+  }
+
+  /// Check whether this trait (and its required supertraits) is object-safe for `dyn:box`.
+  pub fn is_object_safe(&self) -> bool {
+    let has_self = |ty: &CalcitTypeAnnotation| {
+      ty.any_component(|n| matches!(n, CalcitTypeAnnotation::TypeVar(name) if name.trim_start_matches('\'') == "Self"))
+    };
+    self.method_types.iter().all(|m| {
+      m.resolve_to_fn().is_some_and(|sig| {
+        !sig.arg_types.is_empty()
+          && !sig.arg_types.iter().skip(1).any(|p| has_self(p))
+          && !sig.rest_type.as_deref().is_some_and(has_self)
+      })
+    }) && self.requires.iter().all(|req| req.is_object_safe())
+  }
+
   pub fn field_index(&self, name: &str) -> Option<usize> {
     self
       .methods

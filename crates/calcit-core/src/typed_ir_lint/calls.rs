@@ -11,7 +11,7 @@ use super::CoreLintErrorKind as ErrKind;
 use super::defs::Linter;
 use super::env::CoreLintEnv;
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{contains_dynamic_type, fn_type_from_typed_fn};
+use super::subtype::fn_type_from_typed_fn;
 
 pub(super) fn proc_forwarder_arity(func: &TypedFn) -> Option<crate::calcit::ProcArity> {
   if func.rest_param.is_some() || func.body.len() != 1 {
@@ -58,9 +58,7 @@ pub(super) fn lookup_global_value_type(env: &CoreLintEnv<'_>, ns: &str, def_name
       TypedDefKind::Const(e) => {
         if let Some(t) = env.traits.get(&full) {
           Arc::new(Ty::trait_bound(t.clone()))
-        } else if !matches!(def.schema.as_ref(), Ty::Dynamic)
-          && (contains_dynamic_type(&e.ty) || !env.is_subtype(&e.ty, &def.schema, ns))
-        {
+        } else if !matches!(def.schema.as_ref(), Ty::Dynamic) && (e.ty.contains_dynamic() || !env.is_subtype(&e.ty, &def.schema, ns)) {
           def.schema.clone()
         } else {
           e.ty.clone()
@@ -96,7 +94,7 @@ pub(super) fn lookup_global_value_type(env: &CoreLintEnv<'_>, ns: &str, def_name
   Some(found)
 }
 
-fn has_never(tys: &[Arc<Ty>]) -> bool {
+pub(super) fn has_never(tys: &[Arc<Ty>]) -> bool {
   tys.iter().any(|t| matches!(t.as_ref(), Ty::Never))
 }
 
@@ -170,7 +168,7 @@ impl Linter<'_, '_> {
             self.check_subtype_desc(&arg_tys[0], &Ty::String, &format!("`{callee_def}` input"));
           }
           self.check_subtype_desc(&arg_tys[1], &Ty::String, &format!("`{callee_def}` shape descriptor"));
-          return (self.allow_decode_dyn || !contains_dynamic_type(hint)).then(|| hint.clone());
+          return (self.allow_decode_dyn || !hint.contains_dynamic()).then(|| hint.clone());
         }
         _ => {}
       }
@@ -210,8 +208,8 @@ impl Linter<'_, '_> {
     } else if !is_core
       && let Some(ext) = env.external_schemas.get(&key)
       && let Some(sig) = env.resolve_to_fn(ext, callee_ns)
-      && (!contains_dynamic_type(ext)
-        || (self.js_target_mode && sig.open_reason.0 == Some(FnOpenReason::Decode) && !contains_dynamic_type(&sig.return_type)))
+      && (!ext.contains_dynamic()
+        || (self.js_target_mode && sig.open_reason.0 == Some(FnOpenReason::Decode) && !sig.return_type.contains_dynamic()))
     {
       (sig, false)
     } else {
@@ -243,7 +241,7 @@ impl Linter<'_, '_> {
   }
 
   fn verify_try_catch_direct_call(&mut self, arg_tys: &[Arc<Ty>], hint: &Arc<Ty>, label: &str) -> Option<Arc<Ty>> {
-    if !self.check_arity(label, arg_tys.len(), 2, Some(2)) || contains_dynamic_type(hint) {
+    if !self.check_arity(label, arg_tys.len(), 2, Some(2)) || hint.contains_dynamic() {
       return None;
     }
     let thunk = arg_tys[0]
@@ -260,11 +258,11 @@ impl Linter<'_, '_> {
       .or_else(|| self.fail_expect_type(&format!("{label} handler"), &arg_tys[1], "`Fn`"))?;
     let h_ret = self.check_fn_signature_call(&handler, None, false, &[Arc::new(Ty::String)], hint, &format!("{label} handler"))?;
     let b_ret = &thunk.return_type;
-    if let Some(joined) = self.env.join_types(b_ret, &h_ret, self.ns).filter(|j| !contains_dynamic_type(j)) {
+    if let Some(joined) = self.env.join_types(b_ret, &h_ret, self.ns).filter(|j| !j.contains_dynamic()) {
       return Some(joined);
     }
-    if !contains_dynamic_type(b_ret)
-      && !contains_dynamic_type(&h_ret)
+    if !b_ret.contains_dynamic()
+      && !h_ret.contains_dynamic()
       && self.env.is_subtype(b_ret, hint, self.ns)
       && self.env.is_subtype(&h_ret, hint, self.ns)
     {
@@ -286,10 +284,11 @@ impl Linter<'_, '_> {
       if has_never(fixed) || matches!(u_spread.as_ref(), Ty::Never) {
         return Some(Arc::new(Ty::Never));
       }
-      if matches!(u_spread.as_ref(), Ty::List(_) | Ty::Tuple(_) | Ty::Dynamic) {
-        return Some(Arc::new(Ty::Dynamic));
-      }
-      return self.fail_expect_type(&tail_desc, spread_ty, "`List<T>` or `Tuple`");
+      return if matches!(u_spread.as_ref(), Ty::List(_) | Ty::Tuple(_) | Ty::Dynamic) {
+        Some(Arc::new(Ty::Dynamic))
+      } else {
+        self.fail_expect_type(&tail_desc, spread_ty, "`List<T>` or `Tuple`")
+      };
     }
     let fn_sig = env
       .resolve_to_fn(callee_ty, ns)
@@ -339,10 +338,8 @@ impl Linter<'_, '_> {
     let CallLintArgs { raw_args, arg_tys, scope } = call_args;
     if !self.check_arity(label, arg_tys.len(), 2, None)
       || !self.check_subtype(&arg_tys[0], &Ty::String, || {
-        format!(
-          "{label} target name must synthesize `String`, got `{}`",
-          arg_tys[0].to_brief_string()
-        )
+        let ab = arg_tys[0].to_brief_string();
+        format!("{label} target name must synthesize `String`, got `{ab}`")
       })
     {
       return None;
@@ -350,12 +347,10 @@ impl Linter<'_, '_> {
     let (fixed, spread_ty) = (&arg_tys[1..arg_tys.len() - 1], &arg_tys[arg_tys.len() - 1]);
     let u_spread = self.env.unfold_type_alias(spread_ty, self.ns);
     if !matches!(u_spread.as_ref(), Ty::List(_) | Ty::Tuple(_) | Ty::Never) {
-      return self.fail_type(format!(
-        "{label} spread tail must be `List<T>` or `Tuple`, got `{}`",
-        spread_ty.to_brief_string()
-      ));
+      let sb = spread_ty.to_brief_string();
+      return self.fail_type(format!("{label} spread tail must be `List<T>` or `Tuple`, got `{sb}`"));
     }
-    if contains_dynamic_type(hint) {
+    if hint.contains_dynamic() {
       return None;
     }
     let is_method = callee_def == "&method-spread";
@@ -409,7 +404,7 @@ impl Linter<'_, '_> {
       let Some((recv, m_args)) = all_args.split_first() else {
         return self.fail_arity(format!("{label} requires a receiver argument"));
       };
-      if !is_tuple && contains_dynamic_type(recv) {
+      if !is_tuple && recv.contains_dynamic() {
         return self.fail(
           ErrKind::DynamicLeakage,
           format!("{label} receiver `{}` contains `Dynamic`", recv.to_brief_string()),
@@ -442,7 +437,7 @@ impl Linter<'_, '_> {
           ))
         } else if let Some(cs) = CORE_STDLIB_INDEX.schemas.get(&(Arc::from(CORE_NS), Arc::from(proc.as_ref())))
           && cs.resolve_to_fn().is_some()
-          && !contains_dynamic_type(cs)
+          && !cs.contains_dynamic()
         {
           let call: Vec<_> = std::iter::once(cs.clone())
             .chain(fixed.iter().cloned())
@@ -451,7 +446,7 @@ impl Linter<'_, '_> {
           Some((self.verify_call_spread_direct_call(&call, hint, label)?, true))
         } else if let Some(sig) = proc.get_type_signature() {
           self.check_proc_type_signature_args(&sig.arg_types, &all_args, true, label);
-          (!contains_dynamic_type(&sig.return_type) && !sig.return_type.contains_type_var()).then(|| (sig.return_type.clone(), false))
+          (!sig.return_type.contains_dynamic() && !sig.return_type.contains_type_var()).then(|| (sig.return_type.clone(), false))
         } else {
           None
         }
@@ -459,7 +454,7 @@ impl Linter<'_, '_> {
     };
 
     match synth_opt {
-      Some((ret, true)) if contains_dynamic_type(&ret) || ret.contains_type_var() => Some(hint.clone()),
+      Some((ret, true)) if ret.contains_dynamic() || ret.contains_type_var() => Some(hint.clone()),
       Some((ret, _)) => self.check_subtype_desc(&ret, hint, label).then_some(ret),
       None => Some(hint.clone()),
     }

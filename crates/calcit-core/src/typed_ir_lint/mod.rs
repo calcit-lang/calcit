@@ -1,14 +1,13 @@
 //! Independent, self-contained Core Lint type verifier for [`TypedProgram`].
 //!
 //! Operates directly on a lowered [`TypedProgram`] without consulting mutable
-//! frontend `preprocess` caches or `PROGRAM_CODE_DATA`, checking zero `Dynamic`
-//! leakage, lexical scope completeness, type preservation, nominal `Struct`/`Enum`
-//! ops, `Match` exhaustiveness, call arity/generics, `DynBox`, and `AnyBox`/`AnyDowncast`.
+//! frontend `preprocess` caches or `PROGRAM_CODE_DATA`.
 
 use std::fmt;
 
 use serde::Serialize;
 
+use crate::calcit::CalcitTypeAnnotation;
 use crate::typed_ir::TypedProgram;
 
 mod calls;
@@ -26,10 +25,13 @@ mod subtype;
 #[cfg(test)]
 mod tests;
 
-pub use subtype::contains_dynamic_type;
-
 use defs::{LintCtx, Linter};
 use env::CoreLintEnv;
+
+/// Recursively check whether a type annotation contains `Dynamic`.
+pub fn contains_dynamic_type(ty: &CalcitTypeAnnotation) -> bool {
+  ty.contains_dynamic()
+}
 
 /// Classification of type-safety violations reported by Core Lint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, strum_macros::IntoStaticStr)]
@@ -103,11 +105,9 @@ pub struct CoreLintReport {
 pub fn verify_typed_ir(program: &TypedProgram) -> Result<CoreLintReport, Vec<CoreLintError>> {
   verify_typed_program(program)
 }
-
 pub fn lint_typed_program(program: &TypedProgram) -> (CoreLintReport, Vec<CoreLintError>) {
   lint_typed_program_inner(program, false)
 }
-
 pub fn lint_typed_program_for_js(program: &TypedProgram) -> (CoreLintReport, Vec<CoreLintError>) {
   lint_typed_program_inner(program, true)
 }
