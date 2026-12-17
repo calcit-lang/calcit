@@ -24,31 +24,34 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.66.0-rc.4（预览版）：Native Typed IR 静态类型 `CallMethod` 抑制误报 `[warn-dyn-method]`
+## 0.66.0 正式版：诊断编码收敛、`:trap` / `:ambient-io` 策略、效果多态与 wasmCloud v2
 
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.4`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.3` 基础上修复一项 Native Typed IR 求值告警误报，并包含测试套件执行加速重构：
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.66.0`（npm 正式渠道 `latest`）。本版本将诊断编码收敛至 99 个正交编码，新增面向无状态 WASI / 云原生组件的 `:feature-policy (:trap ...)` 与 `(:ambient-io ...)` 门禁，补齐高阶集合回调的效果多态与词法 `:js-ffi` 能力继承，将 wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes `WorkloadDeployment`，并完成 Core IR 脱糖、类型关系引擎与测试套件的深度统一。
 
-- **静态类型 `CallMethod` 不再误报 `[warn-dyn-method]`**：修复 Native Typed IR 求值器在执行已静态确定接收者类型的 `CallMethod` 时仍触发动态方法查找告警的问题，解除 `Respo/respo.calcit`（`test/cursor-keys.test.mjs` 及全量测试零误报）阻塞。
+### 新增语言与工具链能力
 
-## 0.66.0-rc.3（预览版）：Native 运行时允许不透明 `:external-object` 宿主 trait
+- **新增 `:feature-policy (:trap :allow|:warn|:error)` 与 `(:ambient-io :allow|:warn|:error)` 云原生边界策略**：
+  - `:trap`（默认 `:allow`）用于约束无状态 WASI / wasmCloud 组件或严格服务入口不依赖不可恢复运行时 trap；开启 `:trap :warn`（非阻断 `W_PREPROCESS`）或 `:trap :error`（阻断 `E_STATIC_CORE_BOUNDARY`）后，编译器会拦截 `raise`、`unreachable!`、`quit!`、`&list:nth`、`&enum:nth`、`option:unwrap`、`result:unwrap`、`&get-raw` 与 `.unwrap` 等易触发 trap 的调用（覆盖普通 `defn`、`defwasm-export` 与未标注 schema 的辅助函数；编译期 `defmacro` 不受影响）。
+  - `:ambient-io`（默认 `:allow`）用于禁止入口直接访问环境隐式宿主 I/O（如直接文件/标准流/时钟/环境变量原语，引导通过显式 WIT 能力接口注入）；开启 `:ambient-io :warn`（`W_PREPROCESS`）或 `:ambient-io :error`（`E_STATIC_CORE_BOUNDARY`）可在编译期拦截。
+  - 可通过 `calcit config set feature-policy.trap error` / `calcit config set feature-policy.ambient-io error` 配置；建议改用返回 `Result<T, E>` 或 `Option<T>` 的全函数及显式 WIT 能力导入。详见 [效果边界](../features/effects.md)。
+- **高阶集合回调效果多态与词法 `:js-ffi` 能力继承**：
+  - `foldl`、`sort`、`map` 等集合高阶函数在调用点特化时完整保留回调槽位的 `(:features :pass)` 效果多态传播，避免合法效果回调触发多余告警。
+  - 嵌套回调与宏生成的局部定义自动继承外层函数的词法能力（如 `:js-ffi`），无需为每个内联回调重复标注 `:js-ffi`；传递性效果（`:state` / `:io`）仍由效果检查器独立追踪，不隐式放宽。
+- **wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes**：
+  - [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/) 与 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/) 均已从已弃用的 `wadm.yaml`（wasmCloud v1）迁移至 Kubernetes 原生 `k8s/workload.yaml`（`runtime.wasmcloud.dev/v1alpha1` `WorkloadDeployment`），并开启 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`。详见 [WASM Component 边界](../installation/wasm-component-boundary.md)。
 
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.3`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.2` 基础上修复一项 Native 运行时类型注解校验问题：
+### 破坏性变更与迁移（脚本与 CI 断言）
 
-- **允许不透明 `:external-object` 宿主 trait**：修复 Native 运行时 `value_matches_type_annotation` 拒绝不透明 `:external-object` 宿主 trait（如浏览器 DOM / Event 等外部对象类型注解）的问题，解除 `Respo/respo.calcit` Native 测试阻塞。
+- **诊断编码收敛至 99 个正交编码（375 → 232 → 99）**：
+  - 在 `0.65.0`（375 → 232）基础上继续合并重叠诊断码，全仓库源码诊断编码最终收敛为 **99** 个，按 **6** 大正交分类（`type`、`boundary`、`effect`、`syntax`、`backend`、`cli`）组织（详见 [诊断编码索引](../diagnostic-codes.md)）。
+  - **迁移方式**：若自定义脚本、lint 工具或 CI 测试精确匹配已合并的细分诊断码（例如旧 `E_WASM_*` 子码统一收敛至 `E_WASM_TARGET` / `E_WASM_CAPABILITY`，旧结构体/枚举/联合类型子码收敛至 `E_STRUCT_CONTRACT` / `E_ENUM_CONTRACT` / `E_UNION_CONTRACT`），请对照 [诊断编码索引](../diagnostic-codes.md) 更新断言。
 
-## 0.66.0-rc.2（预览版）：Core IR 脱糖保留二元数值 `&min`/`&max`
+### 0.66.0 稳定化修复与编译器统一（含 rc.1–rc.4）
 
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.2`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.1` 基础上修复一项 Core IR 脱糖回归：
-
-- **保留二元数值 `&min`/`&max`**：修复 Core IR 脱糖阶段误将二元数值 `&min`/`&max` 展开或改写的问题，确保 JS 与 WASM 后端一致保留二元数值最值语义，解除 `Respo/respo.calcit`、`WebGPU-Art/lagopus` 与 `Phlox-GL/phlox` 的构建/运行阻塞。
-
-## 0.66.0-rc.1（预览版）：诊断编码收敛与编译器管线统一
-
-本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。本版本聚焦编译器深度精简与效果多态补齐：
-
-- **诊断编码收敛至 99 个正交编码**：诊断编码由 `375` 个收敛至 `99` 个（降幅 `73.6%`），统一归入 6 大正交类别；若脚本或 CI 断言旧的细分诊断码，需按最新正交编码表更新。
-- **高阶集合回调效果多态与词法 `:js-ffi` 能力继承**：在集合高阶函数中自动传播回调效果并支持词法作用域内的 `:js-ffi` 能力继承，减少显式标注与误报。
-- **编译器内部架构统一**：`typed_ir_lint/` 精简 `51.8%`（`10,911 → 5,260 LOC`）并引入共享 `Linter` / `CalcitTrait` 校验辅助；移除 `CalcitTypeAnnotation::Trait` 与 `Custom(Arc<Calcit>)` 并统一 `compatibility.rs` / `fn_type.rs` 类型关系引擎；跨 4 阶段统一 `typed_ir/desugar.rs` Core IR 脱糖层，JS/WASM 双后端净减 `1,328` 行特判代码。
+- **静态类型 `CallMethod` 不再误报 `[warn-dyn-method]`**（`rc.4`）：Native Typed IR 求值器在执行已静态确定接收者类型的 `CallMethod` 时不再触发动态方法查找告警。
+- **Native 运行时允许不透明 `:external-object` 宿主 trait**（`rc.3`）：`value_matches_type_annotation` 正确接受不透明 `:external-object` 宿主 trait（如浏览器 DOM / Event 等外部对象类型注解）。
+- **Core IR 脱糖保留二元数值 `&min`/`&max`**（`rc.2`）：JS 与 WASM 后端一致保留二元数值最值语义，并修复 `Never` 与 `AnyStruct` 接收者上的 `.empty?` 检查（`rc.1`）。
+- **编译器管线与测试套件统一**：完成 `typed_ir/desugar.rs` 跨阶段统一（涵盖集合、HOF、WASI 与 `ToString` 门面脱糖）、`typed_ir_lint/` 与类型关系引擎精简；主仓库 75 个 Rust 集成测试二进制合并为 7 个主题测试套件（`cli_core`、`cli_types`、`cli_edit_fix`、`cli_query_docs`、`cli_js`、`cli_wasm`、`cli_wasi`），并引入 `calcit::test_support` 进程内辅助以加速本地与 CI 回归。
 
 ## 0.65.0 正式版：编译器深度精简与破坏性收敛
 

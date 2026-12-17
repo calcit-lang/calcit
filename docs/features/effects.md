@@ -81,7 +81,7 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 ```
 
 - 具名函数在引用处就算（见上文第 3 条）。
-- 自带 `hint-fn` 并声明了效果的 lambda，或类型带 feature 的局部 `Fn`（包括经局部 `each` / `map` 别名、内联 `:pass` lambda、`where` trait 方法、`&trait-call` 或条件/局部表达式传入的回调），传进 `:pass` 位置时都算外层函数的使用。
+- 自带 `hint-fn` 并声明了效果的 lambda，或类型带 feature 的局部 `Fn`（包括经局部 `each` / `map` 别名、内联 `:pass` lambda、`foldl` / `sort` 等集合高阶特化调用、`where` trait 方法、`&trait-call` 或条件/局部表达式传入的回调），传进 `:pass` 位置时都算外层函数的使用。
 - 没有自己 `hint-fn` 的 lambda 不带 `:state` / `:io`，它的效果本来就算在外层函数上，因此可以放进任何 `Fn` 位置。
 - 类型声明为 `(:features :pass)` 的回调参数只能在当前函数内直接调用（含变参展开调用）或继续转发给另一个 `(:features :pass)` 槽位，不能逃逸并保存到不带 `:pass` 的 `Fn` 或 `AnyFn` 字段、参数或返回值中。
 
@@ -92,20 +92,22 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 - `Ref` 上的方法调用 `.deref` 与函数形式 `deref` 一样按局部/全局来源区分 `:state`；用户自定义结构体上的纯 `.deref` 方法不受影响。
 - 已解析的 `&trait-call`、受 `where` 约束的 trait 方法（含 `:pass` 回调槽位）以及名义类型实例上的具体 `impl` 方法（包含 `FsPath` 的文件/目录方法）。
 
-`:js-ffi` 仍是词法规则：只约束函数自己的函数体，调用 FFI 包装函数不需要声明。`:state` / `:io` 描述调用方能观察到的行为，所以会向调用方传递。
+`:js-ffi` 是词法能力规则：只约束函数自己的函数体，调用 FFI 包装函数不需要声明；嵌套回调与宏生成的局部定义会自动继承外层函数的词法能力（如 `:js-ffi`），无需为每个内联回调重复标注。`:state` / `:io` 描述调用方能观察到的行为，因此不按词法继承，而是由效果检查器向调用方传递。
 
 ## entry 策略
 
 entry 的 `:feature-policy` 控制检查强度，取值 `:allow`、`:warn`、`:error`：
 
 ```cirru.no-check
-:feature-policy $ {} (:state :error) (:io :error) (:dbg :error) (:dynamic :error) (:global-state :error)
+:feature-policy $ {} (:state :error) (:io :error) (:dbg :error) (:dynamic :error) (:global-state :error) (:trap :error) (:ambient-io :error)
 ```
 
 - entry 未写 `:state` / `:io` 时按 `:error`：报 `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`，检查失败。
 - 未写 `:dynamic` 的入口默认按 `:error` 检查，对未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct`、`unsafe-coerce`、`::`/`%::`、`?{}` 与未注解 `defref` 报 `E_DYNAMIC_BOUNDARY_REQUIRED`；遗留项目迁移期可显式设 `:dynamic :warn`（报 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:dynamic :allow` 过渡。
-- `:global-state` 默认为 `:allow`；设为 `:warn` 时对顶层 `defref` 声明、顶层 `def` 初始化以及读写全局可变状态的函数（含未写 `Fn` schema 的辅助函数、`defwasm-export` 与已声明 `(:features :state)` 的函数）报 `W_GLOBAL_STATE_POLICY`，设为 `:error` 时报 `E_GLOBAL_STATE_POLICY`（函数内通过 `ref` 创建的局部可变引用不受影响），适合 wasmCloud / `wadm` 等需要水平扩缩容的无状态组件入口。
-- 设为 `:warn` 时报 `W_STATE_FEATURE_REQUIRED` / `W_IO_FEATURE_REQUIRED` / `W_DYNAMIC_BOUNDARY_REQUIRED` / `W_GLOBAL_STATE_POLICY`，检查仍然通过；设为 `:allow` 时不检查。
+- `:global-state` 默认为 `:allow`；设为 `:warn` 时对顶层 `defref` 声明、顶层 `def` 初始化以及读写全局可变状态的函数（含未写 `Fn` schema 的辅助函数、`defwasm-export` 与已声明 `(:features :state)` 的函数）报 `W_GLOBAL_STATE_POLICY`，设为 `:error` 时报 `E_GLOBAL_STATE_POLICY`（函数内通过 `ref` 创建的局部可变引用不受影响），适合 wasmCloud v2 / Kubernetes 等需要水平扩缩容的无状态组件入口。
+- `:trap` 默认为 `:allow`；设为 `:warn` 时报 `W_PREPROCESS`，设为 `:error` 时报 `E_STATIC_CORE_BOUNDARY`。开启后会拦截 `raise`、`unreachable!`、`quit!`、`&list:nth`、`&enum:nth`、`option:unwrap`、`result:unwrap`、`&get-raw` 与 `.unwrap` 等易触发运行时 trap 的调用（覆盖普通 `defn`、`defwasm-export` 与未写 `Fn` schema 的辅助函数；编译期 `defmacro` 不受影响），引导无状态服务与 WASI 组件使用返回 `Result<T, E>` 或 `Option<T>` 的全函数（`match` / `let?` / `.get` / `.unwrap-or` / `.unwrap-or-else`）。
+- `:ambient-io` 默认为 `:allow`；设为 `:warn` 时报 `W_PREPROCESS`，设为 `:error` 时报 `E_STATIC_CORE_BOUNDARY`。开启后会拦截入口内直接调用环境隐式宿主 I/O（如标准流、文件、时钟、环境变量等 `:io` 原语，覆盖普通 `defn`、`defwasm-export` 与未写 `Fn` schema 的辅助函数），引导云原生无状态组件通过显式 WIT 能力接口获取外部资源。
+- 设为 `:warn` 时报对应警告，检查仍然通过；设为 `:allow` 时不检查。
 - 同一函数的同一 feature 只报第一处。
 
 ```bash
@@ -113,6 +115,8 @@ calcit config set feature-policy.state error
 calcit config set feature-policy.io error
 calcit config set feature-policy.dynamic error
 calcit config set feature-policy.global-state error
+calcit config set feature-policy.trap error
+calcit config set feature-policy.ambient-io error
 ```
 
 ## 批量补声明

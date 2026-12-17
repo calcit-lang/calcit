@@ -208,7 +208,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 ### `pairs-map` 的输入合同（`0.64.0` 起已弃用）
 
-> `pairs-map` 与 `.pairs-map` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）；新代码请改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）。以下为存量迁移期的输入校验合同：
+> `pairs-map` 与 `.pairs-map` 已于 `0.65.0` 物理移除（继续调用报 `E_REMOVED_CORE_FUNCTION` / `E_REMOVED_SYNTAX`）；请改用带类型的 `foldl` + `.assoc`（例如从空 `Map<K, V>` 出发折叠 `List<Tuple<K, V>>`）或 `&list:to-map`。以下为历史迁移参考：
 
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：
 
@@ -623,7 +623,7 @@ reason/payload 使用方法级泛型，因此不会为了宿主编码而抹掉�
 
 ## get-in / assoc-in / update-in（`0.64.0` 起已弃用）
 
-> `get-in`、`assoc-in`、`update-in` 与 `dissoc-in` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）。新代码对固定字段业务数据优先定义名义 `defstruct` 并使用 `(:field value)` / `.with`，对嵌套 `Map` / `List` 改用显式 `.get` / `match` 链与带类型的递归更新（`.assoc` / `.dissoc`）。以下为存量迁移期的行为说明：
+> `get-in`、`assoc-in`、`update-in` 与 `dissoc-in` 已于 `0.65.0` 物理移除（继续调用报 `E_REMOVED_CORE_FUNCTION`）。固定字段业务数据定义名义 `defstruct` 并使用 `(:field value)` / `.with`，嵌套 `Map` / `List` 改用显式 `.get` / `match` 链与带类型的递归更新（`.assoc` / `.dissoc`）。以下为历史迁移参考：
 
 `get-in` 是可能失败的开放数据访问，返回 `Result<T, PathError>`；开放输入通常为 `Result<Dynamic, PathError>`。路径缺失或遍历到 nil 返回 `PathError :missing`，中间值形状错误返回 `PathError :shape message`，不能都按旧 Option 的缺失分支处理。当接收者是完整类型的嵌套 Map、路径是非空字面量时，编译器会保留叶子类型，并把路径访问/重建展开为类型化链；调用参数仍按源码顺序各求值一次。`update-in` 的 updater 仍接收 `Option<Leaf>`，重建结果保留同质 Map 类型。空路径查询返回成功的非 nil 接收者；空路径更新仍用 Option 传递整个接收者，回调输出可以是不同类型。版本边界和错误处理见[路径查询迁移](run/upgrade.md#get-in-result)。
 

@@ -73,7 +73,7 @@ pub unsafe extern "C" fn sha256_hex_calcit_ffi_v1(
 }
 ```
 
-> 注：以上 Rust 函数为示意骨架（`compute_sha256_hex_stub` 需替换为真实的 Cirru EDN 参数解析与 SHA-256 摘要实现），成功返回 `0` 时必须向 `*out` 写入可通过 `calcit_ffi_buffer_free` 释放的有效 UTF-8 Cirru EDN 字节缓冲；完整宿主编解码实现可参考仓库 [`src/wasm/ffi_abi.rs`](../../src/wasm/ffi_abi.rs) 或使用 `calcit_native_ffi` crate。
+> 注：以上 Rust 函数为示意骨架（`compute_sha256_hex_stub` 需替换为真实的 Cirru EDN 参数解析与 SHA-256 摘要实现），成功返回 `0` 时必须向 `*out` 写入可通过 `calcit_ffi_buffer_free` 释放的有效 UTF-8 Cirru EDN 字节缓冲；完整宿主编解码实现可参考仓库 [`crates/calcit-core/src/wasm/ffi_abi.rs`](../../crates/calcit-core/src/wasm/ffi_abi.rs) 或使用 `calcit_native_ffi` crate。
 
 Calcit 侧调用（动态库实例按路径自动缓存）：
 

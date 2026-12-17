@@ -135,7 +135,7 @@ caps                                  # 安装并同步 deps.cirru 依赖
 在项目根目录使用 `deps.cirru` 声明依赖（推荐使用已发布的 SemVer tag）：
 
 ```cirru.no-check
-{} (:calcit-version |0.63.0)
+{} (:calcit-version |0.66.0)
   :dependencies $ {}
     |calcit-lang/memof |0.0.67
     |calcit-lang/js-ffi |0.2.47
@@ -199,7 +199,7 @@ yarn try-wasm
 
 ## 延伸阅读与资源
 
-- [语言总览](docs/intro.md) · [类型使用指南](docs/type-guidance.md) · [升级指南](docs/run/upgrade.md)
+- [语言总览](docs/intro.md) · [速查手册](docs/quick-reference.md) · [类型使用指南](docs/type-guidance.md) · [诊断编码索引](docs/diagnostic-codes.md) · [升级指南](docs/run/upgrade.md)
 - 历史渊源与迁移对照：[从 Clojure / ClojureScript 迁移到 Calcit](docs/intro/from-clojure.md)
 - 开发日志与讨论：https://github.com/calcit-lang/calcit/discussions
 - 视频记录：https://space.bilibili.com/14227306/channel/seriesdetail?sid=281171
