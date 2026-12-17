@@ -39,6 +39,7 @@ pub(crate) const STATE_FEATURE: &str = "state";
 pub(crate) const IO_FEATURE: &str = "io";
 pub(crate) const DBG_POLICY: &str = "dbg";
 pub(crate) const GLOBAL_STATE_POLICY: &str = "global-state";
+pub(crate) const TRAP_POLICY: &str = "trap";
 
 pub const STATE_FEATURE_WARNING: &str = "W_STATE_FEATURE_REQUIRED";
 pub const STATE_FEATURE_ERROR: &str = "E_STATE_FEATURE_REQUIRED";
@@ -48,6 +49,10 @@ pub const DBG_IN_ENTRY_WARNING: &str = "W_DBG_IN_ENTRY";
 pub const DBG_IN_ENTRY_ERROR: &str = "E_DBG_IN_ENTRY";
 pub const GLOBAL_STATE_WARNING: &str = "W_GLOBAL_STATE_POLICY";
 pub const GLOBAL_STATE_ERROR: &str = "E_GLOBAL_STATE_POLICY";
+/// Reuses existing orthogonal codes (`W_PREPROCESS` / `E_STATIC_CORE_BOUNDARY`)
+/// for `:feature-policy (:trap :warn|:error)`.
+pub const TRAP_POLICY_WARNING: &str = "W_PREPROCESS";
+pub const TRAP_POLICY_ERROR: &str = super::static_core::STATIC_CORE_BOUNDARY_ERROR;
 
 const DBG_PRINT_DEF: &str = "&dbg-print";
 
@@ -255,9 +260,11 @@ struct Checker<'a> {
   reported: HashSet<(String, Effect)>,
   dbg_reported: bool,
   global_state_reported: bool,
-  /// When checking `defwasm-export`, enforce `:global-state` without changing
-  /// existing `:state`/`:io` schema-declaration checks.
-  only_global_state: bool,
+  trap_reported: bool,
+  /// When checking `defwasm-export` or untyped helpers, enforce entry policies
+  /// (`:global-state` / `:trap`) without changing existing `:state`/`:io`
+  /// schema-declaration checks.
+  only_entry_policies: bool,
   /// Inside a block that ends with `raise`, where `eprintln` reports the failure.
   failure_report: bool,
   advisories: Vec<LocatedWarning>,
@@ -269,9 +276,11 @@ struct Checker<'a> {
 }
 
 /// Check one preprocessed top-level definition for effect declarations, `:dbg`,
-/// and `:global-state` policies.
+/// `:global-state`, and `:trap` policies.
 pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<LocatedWarning> {
   let global_state_policy = program::configured_feature_policy(GLOBAL_STATE_POLICY).unwrap_or(FeaturePolicy::Allow);
+  let trap_policy = program::configured_feature_policy(TRAP_POLICY).unwrap_or(FeaturePolicy::Allow);
+  let has_entry_policy = global_state_policy != FeaturePolicy::Allow || trap_policy != FeaturePolicy::Allow;
   let is_top_level_defref = matches!(resolved, Calcit::Ref(..))
     || matches!(resolved, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _))));
   if is_top_level_defref {
@@ -302,7 +311,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     return vec![];
   }
   if !is_defn && !is_wasm_export {
-    if global_state_policy == FeaturePolicy::Allow {
+    if !has_entry_policy {
       return vec![];
     }
     let mut checker = Checker {
@@ -315,7 +324,8 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
       reported: HashSet::new(),
       dbg_reported: false,
       global_state_reported: false,
-      only_global_state: true,
+      trap_reported: false,
+      only_entry_policies: true,
       failure_report: false,
       advisories: vec![],
       summary: None,
@@ -334,25 +344,25 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
   let dbg_policy = program::configured_feature_policy(DBG_POLICY).unwrap_or(FeaturePolicy::Allow);
   let record = recording();
   if is_wasm_export {
-    if global_state_policy == FeaturePolicy::Allow {
+    if !has_entry_policy {
       return vec![];
     }
   } else if !record
     && state_policy == FeaturePolicy::Allow
     && io_policy == FeaturePolicy::Allow
     && dbg_policy == FeaturePolicy::Allow
-    && global_state_policy == FeaturePolicy::Allow
+    && !has_entry_policy
   {
     return vec![];
   }
   // Only a structured `Fn` schema can declare `:state` / `:io` features;
-  // untyped helpers still participate in `:global-state` enforcement when enabled.
+  // untyped helpers still participate in `:global-state` and `:trap` enforcement when enabled.
   let schema = super::resolve_namespace_type_refs_for_body(program::lookup_def_schema(ns, def), ns);
   let signature = schema.resolve_to_fn();
-  if signature.is_none() && global_state_policy == FeaturePolicy::Allow {
+  if signature.is_none() && !has_entry_policy {
     return vec![];
   }
-  let only_global_state = is_wasm_export || signature.is_none();
+  let only_entry_policies = is_wasm_export || signature.is_none();
   let mut scope_types = super::ScopeTypes::new();
   if let Some(sig) = signature.as_ref() {
     scope_types.bind_function_generics(sig.as_ref(), ns);
@@ -374,10 +384,11 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     reported: HashSet::new(),
     dbg_reported: false,
     global_state_reported: false,
-    only_global_state,
+    trap_reported: false,
+    only_entry_policies,
     failure_report: false,
     advisories: vec![],
-    summary: (!only_global_state && record).then(EffectSummary::default),
+    summary: (!only_entry_policies && record).then(EffectSummary::default),
     via_dependency: false,
   };
   let scope = Scope {
@@ -404,6 +415,9 @@ impl Checker<'_> {
   fn walk(&mut self, form: &Calcit, scope: &Scope, near: Option<&NodeLocation>) {
     match form {
       Calcit::Proc(proc) => {
+        if let Some(reason) = proc_trap_reason(proc) {
+          self.note_trap(scope, reason, near);
+        }
         if let Some(effect) = proc_effect(proc) {
           self.require(scope, effect, &format!("uses `{proc}`"), near);
         }
@@ -421,7 +435,15 @@ impl Checker<'_> {
           self.note_dbg(near);
           return;
         }
+        if let Some(reason) = import_trap_reason(import) {
+          self.note_trap(scope, reason, near);
+        }
         self.charge_import_effects(import, scope, near);
+      }
+      Calcit::Method(method_name, MethodKind::Invoke(_) | MethodKind::InvokeNative) => {
+        if let Some(reason) = method_trap_reason(method_name.as_ref()) {
+          self.note_trap(scope, reason, near);
+        }
       }
       Calcit::List(items) => self.walk_list(items, scope, near),
       _ => {}
@@ -569,6 +591,9 @@ impl Checker<'_> {
         }
       }
       Some(Calcit::Method(method_name, MethodKind::Invoke(receiver_hint))) => {
+        if let Some(reason) = method_trap_reason(method_name.as_ref()) {
+          self.note_trap(scope, reason, near);
+        }
         let call_args: Vec<&Calcit> = items.iter().skip(1).collect();
         let handled_receiver = self.charge_method_call_effects(method_name.as_ref(), receiver_hint, &call_args, scope, near);
         let skip_count = if handled_receiver { 2 } else { 1 };
@@ -1383,7 +1408,7 @@ impl Checker<'_> {
     if effect == Effect::State {
       self.note_global_state(scope, trigger, near);
     }
-    if self.only_global_state {
+    if self.only_entry_policies {
       return;
     }
     if scope.top
@@ -1451,8 +1476,33 @@ impl Checker<'_> {
     ));
   }
 
+  fn note_trap(&mut self, scope: &Scope, trigger: &str, near: Option<&NodeLocation>) {
+    let policy = program::configured_feature_policy(TRAP_POLICY).unwrap_or(FeaturePolicy::Allow);
+    if policy == FeaturePolicy::Allow || self.trap_reported {
+      return;
+    }
+    self.trap_reported = true;
+    let (label, code) = if policy == FeaturePolicy::Error {
+      ("[Error]", TRAP_POLICY_ERROR)
+    } else {
+      ("[Warn]", TRAP_POLICY_WARNING)
+    };
+    let location = near.cloned().unwrap_or_else(|| self.fallback_location());
+    self.advisories.push(LocatedWarning::new_with_detail(
+      format!(
+        "{label} {} {trigger}, which the active entry's `:feature-policy` `:trap` does not allow",
+        scope.owner
+      ),
+      location,
+      Some(code.to_owned()),
+      Some(
+        "WASM traps abort the component instance without structured errors; prefer total functions returning `Result<T, E>` or `Option<T>` (`match` / `let?` / `.unwrap-or`)".to_owned(),
+      ),
+    ));
+  }
+
   fn note_dbg(&mut self, near: Option<&NodeLocation>) {
-    if self.only_global_state {
+    if self.only_entry_policies {
       return;
     }
     let policy = program::configured_feature_policy(DBG_POLICY).unwrap_or(FeaturePolicy::Allow);
@@ -1761,11 +1811,49 @@ fn is_ref_constructor(form: &Calcit) -> bool {
   matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Proc(CalcitProc::Ref))))
 }
 
+/// Trap-prone runtime procs disallowed when `:feature-policy (:trap :warn|:error)` is active.
+fn proc_trap_reason(proc: &CalcitProc) -> Option<&'static str> {
+  use CalcitProc::*;
+  match proc {
+    Raise => Some("uses `raise` (untyped trap); return `Result<T, E>` or `Option<T>` instead"),
+    Unreachable | NativeUnreachable => {
+      Some("uses `unreachable!` (explicit trap); handle all cases explicitly or return `Result<T, E>`")
+    }
+    Quit => Some("uses `quit!` (abrupt process/instance termination); return `Result<T, E>` instead"),
+    NativeListNth => Some("uses `&list:nth` (traps on out-of-bounds index); use `.get` returning `Option<T>` instead"),
+    NativeEnumNth => Some("uses `&enum:nth` (traps on out-of-bounds payload index); use `match` instead"),
+    _ => None,
+  }
+}
+
+/// Trap-prone core helpers disallowed when `:feature-policy (:trap :warn|:error)` is active.
+fn import_trap_reason(import: &CalcitImport) -> Option<&'static str> {
+  if import.ns.as_ref() != crate::calcit::CORE_NS {
+    return None;
+  }
+  match import.def.as_ref() {
+    "option:unwrap" => {
+      Some("calls `option:unwrap` (traps on `None`); use `match`, `if-let`, `.unwrap-or`, or `.unwrap-or-else` instead")
+    }
+    "result:unwrap" => Some("calls `result:unwrap` (traps on `Err`); use `match`, `let?`, `.unwrap-or`, or `.unwrap-or-else` instead"),
+    "&get-raw" => Some("calls `&get-raw` (traps on missing key or out-of-bounds index); use `.get` returning `Option<T>` instead"),
+    _ => None,
+  }
+}
+
+/// Trap-prone method calls disallowed when `:feature-policy (:trap :warn|:error)` is active.
+fn method_trap_reason(method: &str) -> Option<&'static str> {
+  match method {
+    "unwrap" => Some("calls `.unwrap` (traps on `None` / `Err`); use `match`, `let?`, `.unwrap-or`, or `.unwrap-or-else` instead"),
+    _ => None,
+  }
+}
+
 /// Blocking codes among this module's diagnostics.
 pub(crate) fn is_blocking_code(code: &str) -> bool {
   matches!(
     code,
-    STATE_FEATURE_ERROR | IO_FEATURE_ERROR | DBG_IN_ENTRY_ERROR | GLOBAL_STATE_ERROR
+    STATE_FEATURE_ERROR | IO_FEATURE_ERROR | DBG_IN_ENTRY_ERROR | GLOBAL_STATE_ERROR | TRAP_POLICY_ERROR
   )
 }
 
@@ -2450,7 +2538,8 @@ mod tests {
       reported: HashSet::new(),
       dbg_reported: false,
       global_state_reported: false,
-      only_global_state: false,
+      trap_reported: false,
+      only_entry_policies: false,
       failure_report: false,
       advisories: vec![],
       summary: None,
@@ -2847,5 +2936,112 @@ mod tests {
     assert_eq!(pure_defn_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
     let pure_fn_err = compile_result("rejected-pure-fn-callback").expect_err("pure caller with fn js-ffi must fail");
     assert_eq!(pure_fn_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+  }
+
+  #[test]
+  fn trap_policy_checks_raise_unwrap_raw_index_and_allows_total_functions() {
+    let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.trap/main!) (:reload-fn 'demo.trap/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.trap
+    %{} 'FileEntry
+      :defs $ {}
+        'uses-raise $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-raise (x)
+            if (< x 0) (raise |negative) x
+          :schema $ quote $ Fn Number (-> Number)
+        'uses-unreachable $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-unreachable (x)
+            if (= x 0) (unreachable! |zero) x
+          :schema $ quote $ Fn Number (-> Number)
+        'uses-option-unwrap $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-option-unwrap (opt)
+            opt .unwrap
+          :schema $ quote $ Fn (Option Number) (-> Number)
+        'uses-result-unwrap $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-result-unwrap (res)
+            res .unwrap
+          :schema $ quote $ Fn (Result Number String) (-> Number)
+        'uses-raw-list-nth $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-raw-list-nth (xs)
+            &list:nth xs 0
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'wasm-export-raise $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defwasm-export wasm-export-raise (x)
+            if (< x 0) (raise |bad) x
+          :schema $ quote $ Fn Number (-> Number)
+        'total-safe-fn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn total-safe-fn (opt xs)
+            let
+                a $ opt .unwrap-or 0
+                b $ match (xs .get 0)
+                  (:some n) n
+                  (:none) 0
+              + a b
+          :schema $ quote $ Fn (Option Number) (List Number) (-> Number)
+        'compile-time-macro $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defmacro compile-time-macro (x)
+            if (list? x) x (raise |expected-list)
+          :schema $ quote $ Macro Syntax (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trap
+"#;
+    let _guard = load_test_snapshot(snapshot);
+
+    let trap_defs = [
+      "uses-raise",
+      "uses-unreachable",
+      "uses-option-unwrap",
+      "uses-result-unwrap",
+      "uses-raw-list-nth",
+      "wasm-export-raise",
+    ];
+    let safe_defs = ["total-safe-fn", "compile-time-macro", "main!"];
+
+    let collect_codes = |policy: FeaturePolicy, def: &str| -> Vec<String> {
+      program::configure_entry_feature_policy(&HashMap::from([(TRAP_POLICY.to_owned(), policy)]));
+      let warnings = compile_def_warnings("demo.trap", def);
+      program::configure_entry_feature_policy(&HashMap::new());
+      warnings.into_iter().filter_map(|w| w.code().map(str::to_owned)).collect()
+    };
+
+    // Default (`:allow`): no trap diagnostics.
+    for def in trap_defs.iter().chain(safe_defs.iter()) {
+      assert!(
+        collect_codes(FeaturePolicy::Allow, def).is_empty(),
+        "expected no trap diagnostics under :allow for {def}"
+      );
+    }
+
+    // `:warn` -> TRAP_POLICY_WARNING (non-blocking) for trap defs, empty for safe defs.
+    for def in trap_defs {
+      let codes = collect_codes(FeaturePolicy::Warn, def);
+      assert_eq!(codes, vec![TRAP_POLICY_WARNING.to_owned()], "expected warning for {def}");
+      assert!(!is_blocking_code(TRAP_POLICY_WARNING));
+    }
+    for def in safe_defs {
+      assert!(
+        collect_codes(FeaturePolicy::Warn, def).is_empty(),
+        "expected no warning under :warn for safe def {def}"
+      );
+    }
+
+    // `:error` -> TRAP_POLICY_ERROR (blocking) for trap defs, empty for safe defs.
+    for def in trap_defs {
+      let codes = collect_codes(FeaturePolicy::Error, def);
+      assert_eq!(codes, vec![TRAP_POLICY_ERROR.to_owned()], "expected error for {def}");
+      assert!(is_blocking_code(TRAP_POLICY_ERROR));
+    }
+    for def in safe_defs {
+      assert!(
+        collect_codes(FeaturePolicy::Error, def).is_empty(),
+        "expected no error under :error for safe def {def}"
+      );
+    }
   }
 }

@@ -66,7 +66,7 @@
 | `E_VAR` | `E_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
 | `I_SCHEMA_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/cli_handlers/fix/schema_synthesis.rs`<br>`crates/calcit-cli/src/type_coverage/weak_types.rs` |
 | `I_SCHEMA_INFERRED` | `I_` | `crates/calcit-cli/src/cli_handlers/query/context.rs` |
-| `W_PREPROCESS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs`<br>`crates/calcit-cli/src/verification.rs` |
+| `W_PREPROCESS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs`<br>`crates/calcit-cli/src/verification.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
 | `W_REDUNDANT_HINT_FN` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs` |
 | `W_TYPE_AT_UNRESOLVED` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
 | `W_TYPE_COVERAGE_GAPS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/context.rs`<br>`crates/calcit-cli/src/type_coverage/entry_analysis.rs`<br>`crates/calcit-cli/src/type_coverage/report.rs` |
