@@ -433,13 +433,7 @@ fn warn_required_struct_field_type(
   let message = format!(
     "[Error] required field access `(:{field_name} value)` needs a statically typed Struct with a declared `:{field_name}` field, but the receiver is `{receiver_type_text}` at {file_ns}/{def_name}. Define the Struct and narrow/unwrap the receiver first; use `(get value :{field_name})` only when absence is intentional and handle the returned Option"
   );
-  gen_check_warning_code_at(
-    message,
-    "E_REQUIRED_STRUCT_FIELD_TYPE",
-    file_ns,
-    attributable_location,
-    check_warnings,
-  );
+  gen_check_warning_code_at(message, "E_STRUCT_CONTRACT", file_ns, attributable_location, check_warnings);
 }
 
 /// Extract type information from a Calcit definition
@@ -535,7 +529,7 @@ fn validate_predicate_guard(
       stack,
       Some(NodeLocation::new(ns.into(), def.into(), Arc::new(vec![]))),
     )
-    .with_code("E_PREDICATE_GUARD_UNPROVEN")
+    .with_code("E_ASSERT_TYPE_UNPROVEN")
   };
   if signature.is_async_invocation()
     || CalcitTypeAnnotation::function_form_marks_async(source)
@@ -706,11 +700,10 @@ fn ensure_ns_def_preprocessed(
       if matches!(&code, Calcit::List(items) if matches!(items.first(), Some(Calcit::List(_)))) {
         let location = Some(NodeLocation::new(ns.into(), def.into(), Arc::new(vec![])));
         let source = crate::data::cirru::calcit_to_cirru(&code).map_err(|message| {
-          CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, location.clone())
-            .with_code("E_DEFINITION_ROOT_INVALID")
+          CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, location.clone()).with_code("E_SYNTAX")
         })?;
         crate::snapshot::validate_definition_root(&source, &format!("{ns}/{def}")).map_err(|message| {
-          CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, location).with_code("E_DEFINITION_ROOT_INVALID")
+          CalcitErr::use_msg_stack_location(CalcitErrKind::Syntax, message, call_stack, location).with_code("E_SYNTAX")
         })?;
       }
       let _definition_context = DefinitionContextScope::enter(ns, def, &code);
@@ -771,7 +764,7 @@ fn ensure_ns_def_preprocessed(
           call_stack,
           Some(loc),
         )
-        .with_code("E_UNKNOWN_DEFINITION"),
+        .with_code("E_UNKNOWN_SYMBOL"),
       )
     }
   });
@@ -974,7 +967,7 @@ pub fn compile_source_def_for_snapshot(
         call_stack,
         Some(loc),
       )
-      .with_code("E_UNKNOWN_DEFINITION"),
+      .with_code("E_UNKNOWN_SYMBOL"),
     );
   };
 
@@ -1221,7 +1214,7 @@ fn preprocess_expr_unguarded(
                   call_stack,
                   expr.get_location(),
                 )
-                .with_code("E_UNKNOWN_NAMESPACE"),
+                .with_code("E_UNKNOWN_SYMBOL"),
               )
             }
           } else if is_registered_proc(def) {
@@ -1271,7 +1264,7 @@ fn preprocess_expr_unguarded(
                   call_stack,
                   expr.get_location(),
                 )
-                .with_code("E_UNKNOWN_NAMESPACE"),
+                .with_code("E_UNKNOWN_SYMBOL"),
               );
             }
             if target_ns.as_ref() == calcit::CORE_NS && def_part.as_ref() == "tag-match" {
@@ -1344,7 +1337,7 @@ fn preprocess_expr_unguarded(
                 call_stack,
                 expr.get_location(),
               )
-              .with_code("E_UNKNOWN_NAMESPACE"),
+              .with_code("E_UNKNOWN_SYMBOL"),
             )
           }
         }
@@ -1678,7 +1671,7 @@ fn preprocess_expr_unguarded(
       eprintln!("unknown expr: {expr}");
       gen_check_warning_code(
         format!("[Error] unexpected data during preprocess: {expr:?}"),
-        "E_UNEXPECTED_PREPROCESS_DATA",
+        "E_PREPROCESS",
         file_ns,
         check_warnings,
       );
@@ -1703,7 +1696,7 @@ fn removed_tag_match_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitE
   CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Syntax,
     "`tag-match` was removed from the Calcit 0.14.16 surface; use native `match`. For existing source, run Calcit 0.14.15 `calcit fix --rule tag-match-to-match-v1` before upgrading to 0.14.16 or later",
-    "E_REMOVED_TAG_MATCH",
+    "E_REMOVED_SYNTAX",
     call_stack,
     expr.get_location(),
   )
@@ -1730,7 +1723,7 @@ fn reject_known_non_list_spreads(
         CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Arity,
           "spread operand must be a List: expected a List after `&`, got no operand; pass a List containing the arguments intended for this call",
-          "E_SPREAD_TYPE_MISMATCH",
+          "E_FN_ARG_TYPE_MISMATCH",
           call_stack,
           marker.get_location().or_else(|| call_location.clone()),
         )
@@ -1750,7 +1743,7 @@ fn reject_known_non_list_spreads(
           expected.to_brief_string(),
           actual.to_brief_string(),
         ),
-        "E_SPREAD_TYPE_MISMATCH",
+        "E_FN_ARG_TYPE_MISMATCH",
         call_stack,
         arg.get_location().or_else(|| call_location.clone()),
       ));

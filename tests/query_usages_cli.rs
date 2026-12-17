@@ -250,6 +250,6 @@ fn usages_and_context_reject_legacy_require_lists() {
       String::from_utf8_lossy(&output.stdout),
       String::from_utf8_lossy(&output.stderr)
     );
-    assert!(combined.contains("E_LEGACY_REQUIRE_LIST"), "{args:?}:\n{combined}");
+    assert!(combined.contains("E_LEGACY_SYNTAX"), "{args:?}:\n{combined}");
   }
 }

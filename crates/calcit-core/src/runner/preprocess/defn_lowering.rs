@@ -57,7 +57,7 @@ pub(super) fn reject_strict_nil_for_unit_return(
     format!(
       "function `{file_ns}/{def_name}` declares Unit but returns nil; replace the returned nil or legacy `;nil` with `&unit`, or end the body with an effect that already returns Unit"
     ),
-    "E_NIL_FOR_UNIT",
+    "E_NIL_LITERAL_FORBIDDEN",
     call_stack,
     find_preferred_macro_location(call_stack)
       .or(call_location)
@@ -452,7 +452,7 @@ pub(super) fn reject_strict_bare_enum_constructor_value(
       produced_type.to_brief_string(),
       constructor,
     ),
-    "E_BARE_ENUM_CONSTRUCTOR_VALUE",
+    "E_ENUM_CONTRACT",
     call_stack,
     value.get_location().or(fallback_location),
   ))
@@ -500,7 +500,7 @@ pub(super) fn reject_strict_bare_enum_constructor_comparison(
       produced_type.to_brief_string(),
       constructor,
     ),
-    "E_BARE_ENUM_CONSTRUCTOR_VALUE",
+    "E_ENUM_CONTRACT",
     call_stack,
     value.get_location().or_else(|| head.get_location()),
   ))
@@ -1219,7 +1219,7 @@ pub fn preprocess_defn(
         return Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           "legacy `?` optional parameter syntax was removed in 0.48.0; remove `?`, declare trailing parameters as Option<T>, and omit trailing arguments or pass `Option :some value` / `Option :none` explicitly",
-          "E_LEGACY_OPTIONAL_PARAM",
+          "E_LEGACY_TYPE_SYNTAX",
           ctx.call_stack,
           find_preferred_macro_location(ctx.call_stack).or_else(|| Some(definition_location.clone())),
         ));
@@ -1300,7 +1300,7 @@ pub fn preprocess_defn(
               ctx.call_stack,
               y.get_location(),
             )
-            .with_code("E_DEFN_HEADER"),
+            .with_code("E_SYNTAX"),
           ),
         }
       })?;
@@ -1338,7 +1338,7 @@ pub fn preprocess_defn(
             ctx.call_stack,
             Some(definition_location.clone()),
           )
-          .with_code("E_DEFN_HEADER"),
+          .with_code("E_SYNTAX"),
         );
       }
       let lexical_generics = body_types.generic_names();
@@ -1397,7 +1397,7 @@ pub fn preprocess_defn(
         return Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           reason,
-          "E_DECODE_BOUNDARY_SHAPE",
+          "E_CODEC_DERIVE",
           ctx.call_stack,
           body_fn_hint_location,
         ));
@@ -2423,7 +2423,7 @@ pub fn preprocess_defn(
         ctx.call_stack,
         a.get_location().or_else(|| b.get_location()),
       )
-      .with_code("E_DEFN_HEADER"),
+      .with_code("E_SYNTAX"),
     ),
     (a, b) => {
       let loc = a
@@ -2436,7 +2436,7 @@ pub fn preprocess_defn(
           ctx.call_stack,
           loc,
         )
-        .with_code("E_DEFN_HEADER"),
+        .with_code("E_SYNTAX"),
       )
     }
   }

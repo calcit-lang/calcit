@@ -377,7 +377,7 @@ try {
     const rejected = spawnSync(binary, [negativeSnapshot, "--init-fn", "test-nil.main/rejected-rest", "--check-only", "js"],
       { cwd: fixture, encoding: "utf8" });
     assert.notEqual(rejected.status, 0, `reject ${name} before host execution`);
-    assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_METHOD_ARG_TYPE_MISMATCH/);
+    assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
     assert.match(`${rejected.stdout}\n${rejected.stderr}`, /test-nil\.main\/rejected-rest/);
     assert.match(`${rejected.stdout}\n${rejected.stderr}`, diagnostic);
     const proof = spawnSync(binary, [negativeSnapshot, "fix", "--workflow", "strict", "--verify", "--format", "json"],
@@ -387,7 +387,7 @@ try {
     const diagnostics = JSON.parse(proof.stdout).diagnostics;
     const expectedProofCode = name === "wrong-prefix-before-spreads"
       ? /E_CALL_ARGUMENT_UNPROVEN/
-      : /(?:E_METHOD_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_MISMATCH)/;
+      : /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH)/;
     assert.ok(diagnostics.some(item => item.definition === "test-nil.main/rejected-rest"
       && expectedProofCode.test(item.code)), `retain a source argument diagnostic for ${name}: ${JSON.stringify(diagnostics)}`);
     if (name === "wrong-prefix-before-spreads") {

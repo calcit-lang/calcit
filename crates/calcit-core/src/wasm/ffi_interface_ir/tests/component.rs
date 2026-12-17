@@ -391,7 +391,7 @@ fn component_contract_rewrites_diagnostic_versions_in_messages_and_suggestions()
   let diagnostic = report
     .diagnostics
     .iter()
-    .find(|item| item.code == "E_FFI_IR_UNSUPPORTED_TYPE")
+    .find(|item| item.code == "E_FFI_IR_DECLARATION")
     .expect("type argument arity diagnostic");
   assert_eq!(diagnostic.phase, "component-interface-ir");
   assert!(diagnostic.suggestion.contains("Component Interface IR v4"));
@@ -520,7 +520,7 @@ fn component_ir_v4_still_rejects_named_union_and_native_ffi_resource() {
   assert_eq!(report.summary.supported, 0);
   assert_eq!(report.summary.unsupported, 2);
   for def in &report.interface.definitions {
-    assert_eq!(def.diagnostic_codes, vec!["E_FFI_IR_UNSUPPORTED_TYPE"]);
+    assert_eq!(def.diagnostic_codes, vec!["E_FFI_IR_DECLARATION"]);
   }
 }
 

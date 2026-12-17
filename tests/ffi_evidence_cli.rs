@@ -149,7 +149,7 @@ fn ffi_evidence_rejects_legacy_require_lists_and_succeeds_after_format() {
   std::fs::copy("tests/fixtures/ffi-boundary-evidence.cirru", &snapshot).expect("copy canonical fixture");
   let canonical = run_calcit(&snapshot, &["analyze", "weak-types", "--ffi-evidence", "--format", "json"]);
   assert_success(&canonical);
-  assert!(!String::from_utf8_lossy(&canonical.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+  assert!(!String::from_utf8_lossy(&canonical.stderr).contains("E_LEGACY_SYNTAX"));
   let canonical: serde_json::Value = serde_json::from_slice(&canonical.stdout).unwrap();
 
   let queried = run_calcit(&snapshot, &["query", "ns", "ffi-evidence.main", "--format", "json"]);
@@ -172,7 +172,7 @@ fn ffi_evidence_rejects_legacy_require_lists_and_succeeds_after_format() {
   );
   assert!(!rejected.status.success(), "edit imports must reject legacy `[]`");
   assert!(
-    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_SYNTAX"),
     "{}",
     String::from_utf8_lossy(&rejected.stderr)
   );
@@ -187,7 +187,7 @@ fn ffi_evidence_rejects_legacy_require_lists_and_succeeds_after_format() {
   let analyze_err = run_calcit(&snapshot, &["analyze", "weak-types", "--ffi-evidence", "--format", "json"]);
   assert!(!analyze_err.status.success(), "analyze must reject legacy `[]`");
   assert!(
-    String::from_utf8_lossy(&analyze_err.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    String::from_utf8_lossy(&analyze_err.stderr).contains("E_LEGACY_SYNTAX"),
     "{}",
     String::from_utf8_lossy(&analyze_err.stderr)
   );

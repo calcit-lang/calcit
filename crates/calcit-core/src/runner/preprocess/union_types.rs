@@ -653,7 +653,7 @@ pub(super) fn reject_inline_union_schema(
     format!(
       "{ns}/{def_name} writes an inline `Union` in its schema; declare the union with `defunion Name MemberA MemberB` and refer to it by name"
     ),
-    "E_UNION_INLINE",
+    "E_UNION_MEMBER_INVALID",
     call_stack,
     location,
   ))

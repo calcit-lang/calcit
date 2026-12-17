@@ -156,7 +156,7 @@ fn preprocess_list_call_at(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       "partial Struct constructors `%{}?` and `&%{}?` have been removed; use `%{}` and provide every field explicitly, using `Option :none` for fields declared as Option<T>",
-      "E_PARTIAL_STRUCT_NIL_FILL",
+      "E_NIL_LITERAL_FORBIDDEN",
       call_stack,
       call_location,
     ));
@@ -185,14 +185,14 @@ fn preprocess_list_call_at(
           CalcitErrKind::Type,
           format!("%{{}} _ expects (:field value) entries, but received: {entry}"),
         )
-        .map_err(|error| error.with_code("E_RECORD_LITERAL_ENTRY"));
+        .map_err(|error| error.with_code("E_SYNTAX"));
       };
       if pair.len() != 2 {
         return CalcitErr::err_str(
           CalcitErrKind::Arity,
           format!("%{{}} _ expects (:field value) entries, but received: {entry}"),
         )
-        .map_err(|error| error.with_code("E_RECORD_LITERAL_ENTRY"));
+        .map_err(|error| error.with_code("E_SYNTAX"));
       }
       items.extend(pair.iter().cloned());
     }
@@ -546,15 +546,15 @@ fn preprocess_list_call_at(
           }
           CalcitSyntax::ArgSpread => {
             CalcitErr::err_nodes(CalcitErrKind::Syntax, "`&` cannot be preprocessed as operator", &xs.to_vec())
-              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+              .map_err(|error| error.with_code("E_SYNTAX"))
           }
           CalcitSyntax::MacroInterpolate => {
             CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~` cannot be preprocessed as operator", &xs.to_vec())
-              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+              .map_err(|error| error.with_code("E_SYNTAX"))
           }
           CalcitSyntax::MacroInterpolateSpread => {
             CalcitErr::err_nodes(CalcitErrKind::Syntax, "`~@` cannot be preprocessed as operator", &xs.to_vec())
-              .map_err(|error| error.with_code("E_SYNTAX_MARKER_AS_OPERATOR"))
+              .map_err(|error| error.with_code("E_SYNTAX"))
           }
         }
       }
@@ -565,7 +565,7 @@ fn preprocess_list_call_at(
           call_stack,
           head.get_location(),
         )
-        .with_code("E_UNEXPECTED_PREPROCESS_DATA"),
+        .with_code("E_PREPROCESS"),
       ),
 
       Calcit::Method(_, _)
@@ -1508,7 +1508,7 @@ fn preprocess_list_call_at(
                     call_stack,
                     source_location_in_namespace(source, file_ns).or_else(|| call_location.clone()),
                   )
-                  .with_code("E_TRAIT_METHOD_SIGNATURE"),
+                  .with_code("E_INVALID_TRAIT_SCHEMA"),
                 );
               }
               object_safety::reject_non_object_safe_dyn_traits_in_deftrait(
@@ -1520,10 +1520,10 @@ fn preprocess_list_call_at(
                 call_location.as_ref(),
               )?;
               type_inference::check_trait_requires_declaration(&processed_args, scope_types, file_ns, &signature_owner)
-                .map(|message| (message, "E_TRAIT_REQUIRES"))
+                .map(|message| (message, "E_INVALID_TRAIT_SCHEMA"))
                 .or_else(|| {
                   type_inference::check_trait_associated_types_declaration(&processed_args, scope_types, file_ns, &signature_owner)
-                    .map(|message| (message, "E_TRAIT_ASSOC_TYPE_UNKNOWN"))
+                    .map(|message| (message, "E_TRAIT_ASSOC_TYPE"))
                 })
             }
             CalcitProc::NativeImplNew => type_inference::check_impl_associated_types_declaration(&processed_args, scope_types)
@@ -1740,7 +1740,7 @@ fn preprocess_list_call_at(
         {
           register_type_slot(slot_name).map_err(|msg| {
             CalcitErr::use_msg_stack_location(CalcitErrKind::Unexpected, msg, call_stack, head.get_location())
-              .with_code("E_TYPE_SLOT_DUPLICATE")
+              .with_code("E_UNBOUND_TYPE_SLOT")
           })?;
         }
         // Handle &inspect-type: print type information for the given symbol
@@ -1783,7 +1783,7 @@ fn preprocess_list_call_at(
               && matches!(*type_info, CalcitTypeAnnotation::Dynamic)
             {
               let msg = format!("&inspect-type failed to infer type for {first_arg}");
-              gen_check_warning_code_at(msg, "E_INSPECT_TYPE_DYNAMIC", file_ns, head.get_location(), check_warnings);
+              gen_check_warning_code_at(msg, "E_BROAD_TYPE", file_ns, head.get_location(), check_warnings);
             }
           }
           // Return Unit for &inspect-type

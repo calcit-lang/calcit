@@ -250,10 +250,10 @@ fn rejects_invalid_union_shapes_in_native_ir_v4() {
       .diagnostic_codes
       .clone()
   };
-  assert_eq!(by_def("use-single"), vec!["E_FFI_IR_UNSUPPORTED_TYPE"]);
-  assert_eq!(by_def("use-dup"), vec!["E_FFI_IR_UNSUPPORTED_TYPE"]);
-  assert_eq!(by_def("use-bad-dyn"), vec!["E_FFI_IR_UNSUPPORTED_TYPE"]);
-  assert_eq!(by_def("use-applied"), vec!["E_FFI_IR_UNSUPPORTED_TYPE"]);
+  assert_eq!(by_def("use-single"), vec!["E_FFI_IR_DECLARATION"]);
+  assert_eq!(by_def("use-dup"), vec!["E_FFI_IR_DECLARATION"]);
+  assert_eq!(by_def("use-bad-dyn"), vec!["E_FFI_IR_DECLARATION"]);
+  assert_eq!(by_def("use-applied"), vec!["E_FFI_IR_DECLARATION"]);
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn classifies_core_host_managed_capabilities_separately_from_missing_declaration
     report
       .diagnostics
       .iter()
-      .all(|diagnostic| diagnostic.code == "E_FFI_IR_UNSUPPORTED_TYPE")
+      .all(|diagnostic| diagnostic.code == "E_FFI_IR_DECLARATION")
   );
   assert_eq!(
     report
@@ -422,7 +422,7 @@ fn rejects_declaration_type_argument_arity_mismatch() {
 
   assert_eq!(report.summary.unsupported, 1);
   assert!(report.interface.definitions[0].signature.is_none());
-  assert!(diagnostic_codes(&report).contains("E_FFI_IR_UNSUPPORTED_TYPE"));
+  assert!(diagnostic_codes(&report).contains("E_FFI_IR_DECLARATION"));
 }
 
 #[test]
@@ -569,19 +569,19 @@ fn emits_deterministic_diagnostics_without_dynamic_fallback() {
   assert_eq!(report.summary.unsupported, 1);
   assert!(report.interface.definitions[0].signature.is_none());
   let codes = diagnostic_codes(&report);
-  assert!(codes.contains("E_FFI_IR_UNSUPPORTED_TYPE"));
   assert!(codes.contains("E_FFI_IR_DECLARATION"));
   assert_eq!(
     report
       .diagnostics
       .iter()
-      .filter(|diagnostic| diagnostic.code == "E_FFI_IR_UNSUPPORTED_TYPE")
+      .filter(|diagnostic| diagnostic.code == "E_FFI_IR_DECLARATION")
       .map(|diagnostic| diagnostic.path.as_str())
       .collect::<Vec<_>>(),
     [
       "signature.parameters.0.type",
       "signature.parameters.1.type.item",
-      "signature.result"
+      "signature.result",
+      "lowering.backend"
     ]
   );
 }
@@ -624,7 +624,7 @@ fn classifies_typed_and_untyped_callbacks_with_stable_paths() {
     report
       .diagnostics
       .iter()
-      .all(|diagnostic| diagnostic.code == "E_FFI_IR_UNSUPPORTED_TYPE")
+      .all(|diagnostic| diagnostic.code == "E_FFI_IR_DECLARATION")
   );
   assert_eq!(
     report
@@ -664,7 +664,7 @@ fn preserves_macro_kind_when_classifying_nested_function_annotations() {
   assert_eq!(report.summary.supported, 0);
   assert_eq!(report.summary.unsupported, 1);
   assert_eq!(report.summary.diagnostics, 1);
-  assert_eq!(report.diagnostics[0].code, "E_FFI_IR_UNSUPPORTED_TYPE");
+  assert_eq!(report.diagnostics[0].code, "E_FFI_IR_DECLARATION");
   assert_eq!(report.diagnostics[0].path, "signature.parameters.0.type");
   assert!(report.diagnostics[0].message.contains("macro schema"));
   assert!(

@@ -162,7 +162,7 @@ wrapper，也不需要把类型放宽为 Dynamic。
 
 作为函数实参的集合字面量同样逐项检查，泛型参数按已绑定的类型代入。例如 `base` 为
 `Map Tag CssValue` 时，`.merge base $ {} (:display :block) (:height true)` 的第二个
-参数报 `E_METHOD_ARG_TYPE_MISMATCH`（函数写法 `merge` 报 `E_FN_ARG_TYPE_MISMATCH`），
+参数报 `E_FN_ARG_TYPE_MISMATCH`（函数写法 `merge` 报 `E_FN_ARG_TYPE_MISMATCH`），
 不再因为混合推导成 `Map Tag Dynamic` 而通过（#2589）。
 
 ## 空集合作累加初值
@@ -182,7 +182,7 @@ schema 写 `Fn (List Task) (-> (Set String))` 即可通过，不需要 `assert-t
 
 `(.call-args f ([] x y))` 可以使用列表字面量中各个位置的证据；长度未知的参数包和含展开标记的列表沿用原有分派。接收者是名义对象时，其同名方法仍按对象自己的合同检查。
 
-动态 `apply`（`E_REMOVED_CORE_FUNCTION`）与用户侧 `defn`/`fn` 变长参数 `& args`（`E_REMOVED_USER_VARIADIC`）已于 `0.65.0` 移除；新代码统一使用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 参数省略（`defmacro` 的 `& args` 不受影响）。
+动态 `apply`（`E_REMOVED_CORE_FUNCTION`）与用户侧 `defn`/`fn` 变长参数 `& args`（`E_REMOVED_SYNTAX`）已于 `0.65.0` 移除；新代码统一使用直接调用、显式 `List<T>` 参数或尾部 `Option<T>` 参数省略（`defmacro` 的 `& args` 不受影响）。
 
 类型化方法的接收者关系先由实际接收者证明，再用于检查其余参数与推导结果。
 trait 方法中的隐式接收者变量与普通泛型代换复用同一关系，不会因为未写在
@@ -202,7 +202,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 ### 集合遍历与 `filter` / `includes?` 的接收者
 
-- **`any?` / `every?` / `each`**：运行时只接受 `List`、`Set`、`Map`（以及同为底层 List 的 `Tuple`）。对已知不属于集合家族的封闭类型（例如 `Number`、`String`、`nil`、名义 `Struct`/`Enum` 或 `(Dyn Trait)`）会在调用点报 `E_CALL_ARGUMENT_MISMATCH`。合法集合继续按元素或 `Tuple K V` 键值对检查回调参数、短路、`Bool` 返回（`any?` / `every?`）与 `:pass` 效果；空列表 `[]` 的 `any?` / `every?` 仍分别返回 `false` / `true`。
+- **`any?` / `every?` / `each`**：运行时只接受 `List`、`Set`、`Map`（以及同为底层 List 的 `Tuple`）。对已知不属于集合家族的封闭类型（例如 `Number`、`String`、`nil`、名义 `Struct`/`Enum` 或 `(Dyn Trait)`）会在调用点报 `E_FN_ARG_TYPE_MISMATCH`。合法集合继续按元素或 `Tuple K V` 键值对检查回调参数、短路、`Bool` 返回（`any?` / `every?`）与 `:pass` 效果；空列表 `[]` 的 `any?` / `every?` 仍分别返回 `false` / `true`。
 - **`filter` / `includes?`**：除内建集合分支外（`includes?` 亦支持 `String` 子串匹配），在运行时会通过 `.filter` / `.includes?` 进行方法派发。缺少对应方法的已知封闭接收者（如 `filter 42 ...`、`filter |text ...`、`includes? 42 :x`）在调用点报 `E_UNKNOWN_METHOD`；提供合法自定义 `.filter` 或 `.includes?` 方法的名义 `Struct`/`Enum` 与 `(Dyn Trait)` 仍按各自方法签名检查参数、元数及返回值（`includes?` 仍要求返回 `Bool`）。
 - **显式开放边界**：标注为 `Dynamic`（如 `Fn Dynamic (-> Bool) (:open :reflect)`）的接收者继续保留运行时分派与失败行为，不因未命中某个 `:cases` 分支而一律拒绝。
 
@@ -213,7 +213,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：
 
 - **已证明的二项元组**：`List (Tuple K V)`（或同型二项元组组成的同型 `Tuple`）推导为 `Map K V`；由合法键值对组成的异构 `Tuple` 推导为 `Map Dynamic Dynamic`。
-- **已知非法输入**：非 List 接收者（如 `pairs-map 42` 报 `E_FN_ARG_TYPE_MISMATCH`，`.pairs-map 42` 报 `E_UNKNOWN_METHOD`），以及元素已知不是二项 List/Tuple 的输入（例如 `List Number`、`List (Option Number)`、长度不为 `2` 的定长 `Tuple`、或字面量 `([] ...)` 中的非键值对/错误长度字面量元素），在调用点直接报告 `E_CALL_ARGUMENT_MISMATCH`。外层期望的 `Map` 类型不会反推输入合法。
+- **已知非法输入**：非 List 接收者（如 `pairs-map 42` 报 `E_FN_ARG_TYPE_MISMATCH`，`.pairs-map 42` 报 `E_UNKNOWN_METHOD`），以及元素已知不是二项 List/Tuple 的输入（例如 `List Number`、`List (Option Number)`、长度不为 `2` 的定长 `Tuple`、或字面量 `([] ...)` 中的非键值对/错误长度字面量元素），在调用点直接报告 `E_FN_ARG_TYPE_MISMATCH`。外层期望的 `Map` 类型不会反推输入合法。
 - **运行前形状未知的开放输入**：普通 `List (List T)` 推导为 `Map T T`（不凭元素类型假定长度为 `2`），`List Dynamic` 与空列表 `[]` 保持 `Map Dynamic Dynamic`；这些调用仍可通过静态检查，并在运行时逐项校验长度（失败报 `expects pair for pairs-map`）。
 
 **迁移**：原先在 `try` 中直接传入 `([] 1)`、`([] ([] :a))`、`([] ([] :a 1 2))` 等静态字面量错误输入的测试，应改为断言调用点编译诊断；开放边界的逐项失败测试应传入类型标注为 `List Dynamic` 或 `List (List T)` 的值。
@@ -295,7 +295,7 @@ let
   assert= 0 $ .unwrap-or (deref cell) 0
 ```
 
-同一个 Ref 经局部别名写入 `Option :some |wrong` 时，同样报告 `E_RESET_ARG_TYPE_MISMATCH`。省略上下文时，`ref (Option :none)` 的 payload 槽固定为 Never，下面的写入会被拒绝，诊断会给出上面的初始化写法：
+同一个 Ref 经局部别名写入 `Option :some |wrong` 时，同样报告 `E_FN_ARG_TYPE_MISMATCH`。省略上下文时，`ref (Option :none)` 的 payload 槽固定为 Never，下面的写入会被拒绝，诊断会给出上面的初始化写法：
 
 ```cirru.no-check
 let
@@ -309,7 +309,7 @@ let
 
 ## JavaScript 可空值的容器合同
 
-> 自 `0.64.0` 起，用户命名空间禁止在类型位置书写 `Nil` / `:nil`（`E_NIL_TYPE_FORBIDDEN`），普通表达式禁止裸 `nil` 字面量（`E_NIL_LITERAL_FORBIDDEN`）与普通 `nil->option`（`E_LEGACY_NIL_USAGE`）。下方涉及裸 `nil` 的 `JsNullish<T>` 写法仅适用于显式标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)` 的边界函数；Calcit 内部缺失值统一使用 `Option<T>`（`Some` / `None`），无返回值使用 `Unit`（`&unit`）。
+> 自 `0.64.0` 起，用户命名空间禁止在类型位置书写 `Nil` / `:nil`（`E_NIL_LITERAL_FORBIDDEN`），普通表达式禁止裸 `nil` 字面量（`E_NIL_LITERAL_FORBIDDEN`）与普通 `nil->option`（`E_LEGACY_NIL_USAGE`）。下方涉及裸 `nil` 的 `JsNullish<T>` 写法仅适用于显式标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)` 的边界函数；Calcit 内部缺失值统一使用 `Option<T>`（`Some` / `None`），无返回值使用 `Unit`（`&unit`）。
 
 `JsNullish<T>` 表示 JavaScript 边界上可能缺席的值。已经证明为 `T` 的值和 `nil` 可以进入这个合同；同一关系递归适用于不可变 List、Map 与 Set，不需要逐层插入转换。例如一个保存 `Map<Tag,JsNullish<Number>>` 的 Struct 字段可以接收 `{} (:count 1)` 或 `{} (:count nil)`，具体回调同样可以存入可空回调表，其参数、返回值和 arity 仍按完整签名检查。
 
@@ -367,7 +367,7 @@ assert-type store $ quote $ reel.typed/State app.schema/Op app.schema/Store
 defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 ```
 
-确实接受该族任意成员的位置写 `AnyFn`、`AnyStruct`：它们和裸 `Fn`、`Struct` 是同一个类型，检查、调用和运行时字段校验都一样，只是表明这里有意开放，不报 `E_BROAD_TYPE`（旧的 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除并报 `E_REMOVED_ANONYMOUS_ENUM`，请改用名义 `defenum` / `defunion` / `Option` / `Result` 或 trait `:where` 约束）。
+确实接受该族任意成员的位置写 `AnyFn`、`AnyStruct`：它们和裸 `Fn`、`Struct` 是同一个类型，检查、调用和运行时字段校验都一样，只是表明这里有意开放，不报 `E_BROAD_TYPE`（旧的 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除并报 `E_REMOVED_SYNTAX`，请改用名义 `defenum` / `defunion` / `Option` / `Result` 或 trait `:where` 约束）。
 
 ```cirru.no-check
 ; 任意参数个数的回调，例如 memo 辅助函数
@@ -417,9 +417,9 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 :schema $ quote $ Ref Dynamic (:open :host)
 ```
 
-公开可用理由为 `:reflect`、`:decode` 和 `:host` 三种（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_OPEN_CACHE`），不改变类型关系：带与不带 `:open` 的同一签名或 `Ref` 在静态类型关系里是等价类型，而格式化、Snapshot 持久化与类型覆盖审计会保留该边界说明。`--static-core` 仍会按 `E_STATIC_CORE_BOUNDARY` 拒绝显式标记为开放边界的 `Ref`。
+公开可用理由为 `:reflect`、`:decode` 和 `:host` 三种（旧 `(:open :cache)` 已在 `0.63.0` 移除并报 `E_REMOVED_SYNTAX`），不改变类型关系：带与不带 `:open` 的同一签名或 `Ref` 在静态类型关系里是等价类型，而格式化、Snapshot 持久化与类型覆盖审计会保留该边界说明。`--static-core` 仍会按 `E_STATIC_CORE_BOUNDARY` 拒绝显式标记为开放边界的 `Ref`。
 
-`calcit.core` 另有保留理由 `:intrinsic`，标在由检查器按接收者或内建规则决定类型的函数上，例如 `filter`、`first`、`get`、`assoc`、`each`。其中 12 个纯数据分派的核心函数（`first`、`last`、`get`、`any?`、`every?`、`each`、`filter`、`map`、`dissoc`、`includes?`、`pairs-map`、`&list:sort-by`）已将按接收者特化的签名直接写在 schema 的 `:cases` 子句中；`any?`、`every?`、`each` 在 `Map K V` 接收者上也已统一为 `Tuple K V` 回调入参。其余涉及字段查找或路径算子的核心函数仍保留内建规则。项目代码在 `Fn` 或 `Ref` 中均不能使用 `:intrinsic`，写了会报 `E_OPEN_WITHOUT_REASON`。
+`calcit.core` 另有保留理由 `:intrinsic`，标在由检查器按接收者或内建规则决定类型的函数上，例如 `filter`、`first`、`get`、`assoc`、`each`。其中 12 个纯数据分派的核心函数（`first`、`last`、`get`、`any?`、`every?`、`each`、`filter`、`map`、`dissoc`、`includes?`、`pairs-map`、`&list:sort-by`）已将按接收者特化的签名直接写在 schema 的 `:cases` 子句中；`any?`、`every?`、`each` 在 `Map K V` 接收者上也已统一为 `Tuple K V` 回调入参。其余涉及字段查找或路径算子的核心函数仍保留内建规则。项目代码在 `Fn` 或 `Ref` 中均不能使用 `:intrinsic`，写了会报 `E_BROAD_TYPE`。
 
 ### 按接收者特化的 `:cases` 签名
 
@@ -442,7 +442,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 `calcit analyze weak-types` 把带 `:open` 理由的签名或 `Ref` 里的开放槽位归到 `intentional-open`，不计入 `unresolved` 债务，也不让该定义的 coverage 降为 partial（例如显式声明 `Ref Dynamic (:open :host)` 的 `defref`）；`--intent intentional-open` 可以单独列出这些位置。
 
-0.39.0 起，`Fn` 签名里的 `AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
+0.39.0 起，`Fn` 签名里的 `AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_BROAD_TYPE` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
 
 在强类型上下文位置，未写 `hint-fn` 的匿名 `fn` 回调同样会继承期望入参类型（包含 `Struct` 构造字段及 `assoc` 字段更新、`Map K (Fn ...)` 字面量与 `assoc` 条目、`Some` / `Result :ok` / `Result :err` 与泛型 `Enum` 构造载荷，以及泛型高阶调用中由外层期望结果或后续实参确定的回调输入），同时保持原有的返回证明与严格检查约束不变。
 
@@ -513,7 +513,7 @@ calcit edit def app.schema/Pair --code 'quote $ deftype Pair (:generics A B) (Tu
 calcit edit def app.schema/Labeler --code 'quote $ deftype Labeler (:generics T) (Fn T (-> String))'
 ```
 
-之后在 schema、`hint-fn`（包括直接用 `hint-fn Labeler` 或 `hint-fn (Labeler Number)` 展开函数类型别名）、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_TYPE_ALIAS_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
+之后在 schema、`hint-fn`（包括直接用 `hint-fn Labeler` 或 `hint-fn (Labeler Number)` 展开函数类型别名）、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
 
 别名定义的运行时值是 quote 后的类型表达式，例如 `Vec3` 求值为 `(quote $ Tuple Number Number Number)`，只用于查看，不要当作业务数据使用。
 
@@ -661,7 +661,7 @@ Profile :name |Ada
 参数必须是 `:field value` 对，必填字段不能省略；末尾声明为 `Option<T>`
 的字段可以省略，Calcit 会补成 `Option :none`。需要显式控制所有字段时使用
 `%{} Profile ...` 并完整提供字段。`%{}?` 与底层 `&%{}?` 已退役，
-会以 `E_PARTIAL_STRUCT_NIL_FILL` 拒绝；不要用隐式 `nil`
+会以 `E_NIL_LITERAL_FORBIDDEN` 拒绝；不要用隐式 `nil`
 模拟可缺失字段。
 
 已知 Enum 定义时使用头部调用：
@@ -672,7 +672,7 @@ Some value
 Result :err message
 ```
 
-Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_DYNAMIC_STYLE`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
+Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_TYPE_SYNTAX`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
 
 ## 封闭 JSON 值（JsonValue）
 
@@ -790,7 +790,7 @@ let
     (:none) (assert= true false)
 ```
 
-`any:box` 在编译期推导值类型并展开 `deftype` 别名，递归拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、`AnyFn`/`AnyStruct`、未解析的 `TypeSlot`、非外部裸 `Trait` 与包含 `Never`（如裸 `[]`、`None`）的开放或非单态类型（报 `E_ANY_OPEN_TYPE`）。`any:downcast` 要求首个实参已证明为 `Any`（非 `Any` 或 `Dynamic` 报 `E_ANY_DOWNCAST_RECEIVER`），按精确 `TypeId` 比对（例如 `Int32` 与 `Number` 互不匹配，`defunion` 仅匹配其自身联合类型）。`Any` 只静态实现 `Debug`（统一输出 `(&any-box)`），不静态实现 `Eq` / `Hash` / `Compare`，而运行时的 `=` 与 `&hash` 在 Native、JS 和 WASM 上均按 `(type_id, value)` 比较与哈希。
+`any:box` 在编译期推导值类型并展开 `deftype` 别名，递归拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、`AnyFn`/`AnyStruct`、未解析的 `TypeSlot`、非外部裸 `Trait` 与包含 `Never`（如裸 `[]`、`None`）的开放或非单态类型（报 `E_ANY_OPEN_TYPE`）。`any:downcast` 要求首个实参已证明为 `Any`（非 `Any` 或 `Dynamic` 报 `E_ANY_OPEN_TYPE`），按精确 `TypeId` 比对（例如 `Int32` 与 `Number` 互不匹配，`defunion` 仅匹配其自身联合类型）。`Any` 只静态实现 `Debug`（统一输出 `(&any-box)`），不静态实现 `Eq` / `Hash` / `Compare`，而运行时的 `=` 与 `&hash` 在 Native、JS 和 WASM 上均按 `(type_id, value)` 比较与哈希。
 
 在泛型函数（`:generics T`）内对类型参数 `T` 调用 `any:box` 或 `any:downcast` 会被拒绝（`E_ANY_OPEN_TYPE`），这是封闭 `Any` 的健壮性不变量：Native 与 JS 后端采用泛型擦除，运行时值并不保留完整静态类型（例如空列表 `[]` 无法区分 `List Number` 与 `List String`、`None` 无法区分 `Option Number` 与 `Option String`、JS 数值擦除 `Int32`/`Number`），不能在无单态证据的情况下安全生成规范 `TypeId`。需要通用缓存或异构容器时，请在单态调用点（或通过 `defmacro` 在调用点展开 `any:box` / `any:downcast`）完成装箱与解箱，再把 `Any` 传入通用函数。
 

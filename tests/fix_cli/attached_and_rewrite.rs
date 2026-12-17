@@ -1383,7 +1383,7 @@ fn named_constructor_fix_migrates_qualified_quasiquote_templates() {
   let before_stderr = String::from_utf8_lossy(&before_run.stderr);
   assert!(
     !before_run.status.success()
-      && (before_stderr.contains("E_REMOVED_CORE_FUNCTION") || before_stderr.contains("E_LEGACY_DYNAMIC_STYLE")),
+      && (before_stderr.contains("E_REMOVED_CORE_FUNCTION") || before_stderr.contains("E_LEGACY_TYPE_SYNTAX")),
     "original template must fail before fix:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&before_run.stdout),
     before_stderr

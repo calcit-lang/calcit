@@ -174,7 +174,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   编译器 trace 必须确认原型解析到 `calcit.core` 的同名定义。
 - `named-struct-constructor-v1` 把能静态解析到项目 `defstruct` 的 `%{} Person (:name name)` 改为
   `Person :name name`，并保持字段表达式的原始求值顺序。0.52.0 起检查会对这类写法报阻断错误
-  `E_LEGACY_DYNAMIC_STYLE`。
+  `E_LEGACY_TYPE_SYNTAX`。
 - 两条 named constructor 规则也改写 `quasiquote` 模板中（`~` / `~@` 之外）的构造：模板在每次展开时才编译，
   因此不依赖编译器 trace，而是按宏所在 namespace 静态解析原型并检查字段完整性。带 namespace 前缀的原型
   （如 `schema/Effect`）在展开处仍按宏所在 namespace 解析，属于 `machine-applicable`；无前缀原型在展开处
@@ -283,11 +283,11 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   缺证据的 producer 保留 `E_FN_RETURN_UNPROVEN`、真实 source owner、path、fingerprint 与编译栈；
   wrapper 的返回声明不能代替 producer body 证明。所选 scope 不含真实 owner 时直接失败，扩大显式 scope 后重查。
   调用具体参数契约时，动态值或未知实参缺少证明会报告 `E_CALL_ARGUMENT_UNPROVEN`，不能借用 callee 的返回声明。
-  字面量列表的 `&` 展开逐项复用参数证明；无法静态确定参数布局的展开保留为人工 review，已确定的类型矛盾以 `E_CALL_ARGUMENT_MISMATCH` 阻断审计。
+  字面量列表的 `&` 展开逐项复用参数证明；无法静态确定参数布局的展开保留为人工 review，已确定的类型矛盾以 `E_FN_ARG_TYPE_MISMATCH` 阻断审计。
   显式开放参数仍允许传递 Dynamic；decoder 成功分支提供的真实类型证据可以用于具体调用。
   独立证明的 identity 和显式 `Dynamic -> Dynamic` 不产生建议；矛盾返回或未解决的断言、强转边界阻止审计，不能被隐藏。
   短路 fold 使用 initial/default 的共同累积契约，并检查实际 reducer 的 Bool 控制位和各分支 payload。
-  可读取的预处理函数体能提供证据；宽泛的返回声明不证明这些槽位（开放 `AnyEnum` / 裸 `Enum` 类型注解已在 `0.63.0` 移除并报 `E_REMOVED_ANONYMOUS_ENUM`）。开放 callback、未知 payload
+  可读取的预处理函数体能提供证据；宽泛的返回声明不证明这些槽位（开放 `AnyEnum` / 裸 `Enum` 类型注解已在 `0.63.0` 移除并报 `E_REMOVED_SYNTAX`）。开放 callback、未知 payload
   或无法追溯实现的值仍需 review；依赖函数自己的证明错误不会因为 fold 获得具体类型而被隐藏。
   replacement 为空，`--apply` 不修改代码或业务契约。只有 producer 实现可独立证明且缺少 schema 时，
   才另用现有 `synthesize-schema-v1` 审阅 metadata 候选；它仍执行独立证据、调用点一致性与原子写入门禁。

@@ -687,7 +687,7 @@ fn runtime_impl_traits_enforces_requires_on_struct_values() {
   let plain_def = Calcit::StructDef(Arc::new(CalcitStructDef::from_fields(EdnTag::new("Widget"), vec![])));
 
   let err = struct_impl_traits(&[plain_def.clone(), child_impl.clone()]).expect_err("plain struct without parent must fail");
-  assert_eq!(err.code(), Some("E_IMPL_MISSING_REQUIRED_TRAIT"), "{err:?}");
+  assert_eq!(err.code(), Some("E_MISSING_TRAIT_IMPL"), "{err:?}");
 
   let decorated = struct_impl_traits(&[plain_def, parent_impl]).expect("attach parent impl");
   struct_impl_traits(&[decorated, child_impl]).expect("decorated struct with parent impl attaches child impl");

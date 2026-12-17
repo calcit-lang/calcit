@@ -59,7 +59,7 @@ leads_to:
 
 The public, human-facing form is distinct from macro-expanded core definitions and JS/native/WASI lowering names. Type schemas and receiver resolution—not punctuation alone—establish a method's contract. Keep Calcit's kebab-case, `?` predicates, and meaningful `!` effects; Rust is a model for clear roles, not a mandate to copy Rust syntax. Deprecated constructors may remain during migration, but Agent-facing examples should show one preferred spelling. Ambiguous or shadowed calls require manual review rather than an unproven rewrite.
 
-`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_HOST_VALUE_EQUALITY` 与 WASM `E_WASM_NIL_TYPE_EVIDENCE` 边界。
+`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_HOST_VALUE_EQUALITY` 与 WASM `E_WASM_TARGET` 边界。
 
 | 遇到的写法 | 新代码首选 | 迁移与限制 |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ String 的 `.len`（旧 `.count` 方法已在 0.29.0 删除）、`.get/.nth/.sli
 
 `Contains` 不能直接别名成一个新 trait：它曾横跨索引、键、字段与成员。#1454 先为上述命题建立具体签名，逐一迁移 builtin 与已定位的自定义 impl；0.29.0 起 List、String、Map 与 Set 已不实现 `Contains`，只剩 Struct 与 Enum，其旧 bound 和具名 trait-call 在兼容窗口保持原契约。泛型接收者有唯一 `where T: Contains` 来源时，调用应绑定该 trait，而非仅按实例上同名方法查找；具体接收者同时实现多个同名 trait 时，仍需显式 `&trait-call` 消歧。0.28.x 的 `core-predicate-method-v1` 仅覆盖已证明的 builtin receiver 和同一实现，普通用户自定义同名方法及 trait-bound 泛型调用不自动改写；该规则已在 0.29.0 随旧方法退役。不得把泛型 `Contains<T,K>` 草率替换成更宽 Dynamic 或猜测性的 trait 联集。
 
-前置缺陷不能由改名掩盖：WASM 的 false/0 误判已经改为依据静态类型证据 lowering；具体参数及直接调用的泛型 helper 会单态化，无法证明类型的开放导出或一等函数边界则以 `E_WASM_NIL_TYPE_EVIDENCE` 拒绝。native、JS、core WASM 与 WASI Component 共享同一组 Calcit 定义测试；详细迁移边界见[升级说明](../run/upgrade.md#wasm-的-nil-类型证据)。在此基础上，`non-nil?` 已成为首选名字，旧 `some?` 已在 0.29.0 删除；残留调用报告未知名字并提示 `non-nil?`，迁移规则 `core-non-nil-predicate-v1` 仅 0.28.x 的 CLI 提供。`round?` 的近零/无穷差异已由共享测试修复，`integer?/.integer?` 复用该语义；函数及 Number 方法的显式迁移规则见 [fix 文档](../run/fix.md)。List/String 索引和 Map 键/值的新方法已提供，对应的旧 builtin 方法已在 0.29.0 删除；Struct/Enum 与 `Contains` trait 的迁移仍由 [#1482](https://github.com/calcit-lang/calcit/issues/1482) 跟踪。
+前置缺陷不能由改名掩盖：WASM 的 false/0 误判已经改为依据静态类型证据 lowering；具体参数及直接调用的泛型 helper 会单态化，无法证明类型的开放导出或一等函数边界则以 `E_WASM_TARGET` 拒绝。native、JS、core WASM 与 WASI Component 共享同一组 Calcit 定义测试；详细迁移边界见[升级说明](../run/upgrade.md#wasm-的-nil-类型证据)。在此基础上，`non-nil?` 已成为首选名字，旧 `some?` 已在 0.29.0 删除；残留调用报告未知名字并提示 `non-nil?`，迁移规则 `core-non-nil-predicate-v1` 仅 0.28.x 的 CLI 提供。`round?` 的近零/无穷差异已由共享测试修复，`integer?/.integer?` 复用该语义；函数及 Number 方法的显式迁移规则见 [fix 文档](../run/fix.md)。List/String 索引和 Map 键/值的新方法已提供，对应的旧 builtin 方法已在 0.29.0 删除；Struct/Enum 与 `Contains` trait 的迁移仍由 [#1482](https://github.com/calcit-lang/calcit/issues/1482) 跟踪。
 
 下面是**当前旧契约的反例**，说明为什么不能只凭词形替换；对应 definition `:tests` 会随等价迁移一起保留这些断言：
 
@@ -371,4 +371,4 @@ Result 的 `result:ok?` / `result:err?` / `result:unwrap-or` 沿用单独的 `co
 
 - std 0.2.37 发布的是源码模块，不代表预编译 dylib 已发布。
 - 当前发布版组合的回归验证不代表所有下游已完成迁移。
-- `get-in` 遍历混合值 Map 后的开放 nil 判断目前在 WASM/WASI 报 `E_WASM_NIL_TYPE_EVIDENCE`，不表示该路径已具备跨后端支持。
+- `get-in` 遍历混合值 Map 后的开放 nil 判断目前在 WASM/WASI 报 `E_WASM_TARGET`，不表示该路径已具备跨后端支持。

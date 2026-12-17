@@ -216,7 +216,7 @@ pub(in super::super) fn check_struct_method_args(
         format!(
           "[Error] Method `.{method_name}` expects {expected_count} args (including receiver), got {actual_with_receiver} in call at {file_ns}/{def_name}"
         ),
-        "E_METHOD_ARITY",
+        "E_ARITY",
         file_ns,
         check_warnings,
       );
@@ -251,7 +251,7 @@ pub(in super::super) fn check_struct_method_args(
             "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name} (implementation {implementation_name})",
             idx + 2,
           ),
-          "E_METHOD_ARG_TYPE_MISMATCH",
+          "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
           call_location.clone(),
           check_warnings,
@@ -397,7 +397,7 @@ pub(in super::super) fn check_struct_method_args(
       format!(
         "[Error] Method `.{method_name}` expects {expected_count} args (including receiver), got {actual_with_receiver} in call at {file_ns}/{def_name}"
       ),
-      "E_METHOD_ARITY",
+      "E_ARITY",
       file_ns,
       check_warnings,
     );
@@ -452,7 +452,7 @@ pub(in super::super) fn check_struct_method_args(
             "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}{migration}",
             idx + 2 // +2 because idx is 0-based and we skip receiver (arg 1)
           ),
-          "E_METHOD_ARG_TYPE_MISMATCH",
+          "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
           call_location.clone(),
           check_warnings,
@@ -833,7 +833,7 @@ pub(in super::super) fn validate_explicit_trait_call(
     let arity = checked_signature.call_arity();
     if actual_count < arity.min || arity.max.is_some_and(|maximum| actual_count > maximum) {
       return Err(reject(
-        "E_METHOD_ARITY",
+        "E_ARITY",
         format!(
           "&trait-call {} .{method_name} expects {}..{} argument(s) including receiver, got {actual_count}",
           trait_def.origin_label(),
@@ -847,7 +847,7 @@ pub(in super::super) fn validate_explicit_trait_call(
   }
   let receiver = args.get(2).ok_or_else(|| {
     reject(
-      "E_METHOD_ARITY",
+      "E_ARITY",
       "&trait-call requires a receiver after its trait and method".to_owned(),
       head.get_location(),
     )

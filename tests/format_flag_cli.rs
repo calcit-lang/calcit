@@ -528,7 +528,7 @@ fn query_defs_enumerates_names_filters_and_signatures_without_snapshot_parsing()
 fn query_defs_errors_keep_structured_stdout_and_reject_unknown_formats() {
   for format in ["edn", "json"] {
     for (namespace, tag, expected_code) in [
-      ("missing.namespace", "unit", "E_QUERY_TARGET_NOT_FOUND"),
+      ("missing.namespace", "unit", "E_QUERY_FAILED"),
       ("test-effects-graph.main", ":", "E_QUERY_FAILED"),
     ] {
       let output = run(&["query", "defs", namespace, "--tag", tag, "--format", format]);
@@ -845,7 +845,7 @@ fn program_diff_normalizes_legacy_type_storage_in_git_baseline() {
   assert!(unsupported.stdout.is_empty());
   let message = stderr(&unsupported);
   assert!(
-    message.contains("read-only `edit format` normalization does not support") && message.contains("E_LEGACY_OPTIONAL_TYPE"),
+    message.contains("read-only `edit format` normalization does not support") && message.contains("E_LEGACY_TYPE_SYNTAX"),
     "{message}"
   );
 }

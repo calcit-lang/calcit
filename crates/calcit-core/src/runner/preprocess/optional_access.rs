@@ -439,7 +439,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
           "`get` cannot use statically resolved Struct receiver `{}`; use `(:field value)` so the declared field is checked, or keep the receiver explicitly Dynamic for optional runtime lookup.",
           receiver_type.to_brief_string()
         ),
-        "E_STRUCT_FIELD_OPTIONAL_LOOKUP",
+        "E_STRUCT_CONTRACT",
         call_stack,
         receiver_expr.get_location().or(call_location),
       ))

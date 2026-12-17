@@ -241,7 +241,7 @@
       |calcit.core/let{}#destructures-struct-fields-by-name "|unsupported: local StructDef construction reaches &struct-def:new, rejected by shared WASM codegen"
       |calcit.core/map-list-kv#preserves-iteration-effects-and-failure "|unsupported: E_WASM_TARGET: test catches runtime errors"
       |calcit.core/monotonic-time-ms#keeps-monotonic-milliseconds "|unsupported: E_WASM_CAPABILITY: monotonic-time-ms is unavailable for the core WASM target"
-      |calcit.core/non-nil?#distinguishes-nil-from-values-and-option-variants "|replay: outside calcit.core, testing non-nil? on Option values is rejected by E_OPTION_NIL_CHECK"
+      |calcit.core/non-nil?#distinguishes-nil-from-values-and-option-variants "|replay: outside calcit.core, testing non-nil? on Option values is rejected by E_OPTION_ERASED_TO_NIL"
       |calcit.core/parse-cirru#returns-cirru-quote-tree "|unsupported: unsupported proc in WASM: parse-cirru"
       |calcit.core/parse-cirru-list#returns-nested-text-lines "|unsupported: unsupported proc in WASM: parse-cirru-list"
       |calcit.core/quote#function-tail-values "|unsupported: unsupported runtime quote value in WASM"

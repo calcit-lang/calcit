@@ -353,10 +353,7 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(
-    err.contains("E_WASI_HTTP") && err.contains("E_COMPONENT_ABI_UNSUPPORTED_TYPE"),
-    "{err}"
-  );
+  assert!(err.contains("E_WASI_HTTP") && err.contains("E_COMPONENT_IR_CONTRACT"), "{err}");
 }
 
 #[tokio::test]

@@ -642,7 +642,7 @@ fn scan_structural_candidates(
     variants.dedup();
     if variants.len() >= 2 {
       dispatch.push(DispatchCandidate {
-        diagnostic_code: "I_DISPATCH_CANDIDATE_EVIDENCE",
+        diagnostic_code: "I_SCHEMA_CANDIDATE_EVIDENCE",
         suggested_name: format!("{}-dispatch", definition.rsplit('/').next().unwrap_or(definition)),
         confidence: "usage-derived",
         variants,
@@ -704,7 +704,7 @@ pub(crate) fn collect_structural_candidates(
         .iter()
         .any(|field| field.observed_types.iter().any(|observed| observed == "Unknown"));
       MapShapeCandidate {
-        diagnostic_code: "I_MAP_SHAPE_CANDIDATE_EVIDENCE",
+        diagnostic_code: "I_SCHEMA_CANDIDATE_EVIDENCE",
         suggested_name: format!(
           "record-{}",
           fields

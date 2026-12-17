@@ -120,7 +120,7 @@
           :schema $ quote $ Fn Number Number (-> Bool)
           :tags $ #{} :internal
         '&= $ %{} 'CodeEntry
-          :doc "|Open-boundary structural deep-equality predicate `(&= a b)` without an `Eq` constraint.\nCompares scalars by value (`0` equals `-0`, `NaN` equals `NaN`), collections, structs, enums (including anonymous `::` tuples), `CirruQuote`, and `Buffer` recursively by structure/value, and `Fn`, `Ref`, and `BufList` by identity/path. Rejects host handles (`ExternalObject` / `FfiResource`) statically with `E_HOST_VALUE_EQUALITY` (use `identical?`). Supported across Native, JS, and WASM (WASM requires non-colliding or boxed scalar ABI evidence and rejects colliding unboxed `Dynamic` scalars with `E_WASM_NIL_TYPE_EVIDENCE`)."
+          :doc "|Open-boundary structural deep-equality predicate `(&= a b)` without an `Eq` constraint.\nCompares scalars by value (`0` equals `-0`, `NaN` equals `NaN`), collections, structs, enums (including anonymous `::` tuples), `CirruQuote`, and `Buffer` recursively by structure/value, and `Fn`, `Ref`, and `BufList` by identity/path. Rejects host handles (`ExternalObject` / `FfiResource`) statically with `E_HOST_VALUE_EQUALITY` (use `identical?`). Supported across Native, JS, and WASM (WASM requires non-colliding or boxed scalar ABI evidence and rejects colliding unboxed `Dynamic` scalars with `E_WASM_TARGET`)."
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ &= (assert-type :k Dynamic) (assert-type :k Dynamic)
@@ -8960,7 +8960,7 @@
                 _ 0
             :tags $ #{} :core :unit
         'defimpl $ %{} 'CodeEntry
-          :doc "|macro for implementing a trait for a struct or enum\nSyntax: (defimpl Type Trait (:types (Item T) ...) (.method value) ...)\nParams: Type (struct/enum definition symbol), Trait (nominal trait symbol), optional (:types ...) associated type bindings, method pairs\nReturns: impl value\nNotes: declare the type and its `defimpl` at the top level and list the trait in `(:impls Trait …)` so the compiler attaches it automatically from the type's or trait's namespace; `(Dyn Trait)` (`dyn:box`) only boxes values whose type already implements the trait. The retired `defimpl ImplName Trait` form fails with E_LEGACY_DEFIMPL_NAME; legacy tag names/origins fail with E_LEGACY_DEFIMPL_TAG.\nExpands to &impl::new"
+          :doc "|macro for implementing a trait for a struct or enum\nSyntax: (defimpl Type Trait (:types (Item T) ...) (.method value) ...)\nParams: Type (struct/enum definition symbol), Trait (nominal trait symbol), optional (:types ...) associated type bindings, method pairs\nReturns: impl value\nNotes: declare the type and its `defimpl` at the top level and list the trait in `(:impls Trait …)` so the compiler attaches it automatically from the type's or trait's namespace; `(Dyn Trait)` (`dyn:box`) only boxes values whose type already implements the trait. The retired `defimpl ImplName Trait` form fails with E_LEGACY_SYNTAX; legacy tag names/origins fail with E_LEGACY_DEFIMPL_TAG.\nExpands to &impl::new"
           :code $ quote $ defmacro defimpl (name trait & pairs)
             if
               not $ symbol? name
@@ -10038,7 +10038,7 @@
                     , Bool
               :tags $ #{} :core :unit
         'encode-map-as $ %{} 'CodeEntry
-          :doc "|Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_ENCODER_DERIVE; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `calcit.js/to-js-data` on the result to write it out."
+          :doc "|Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_CODEC_DERIVE; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `calcit.js/to-js-data` on the result to write it out."
           :code $ quote $ def encode-map-as &runtime-implementation
           :examples $ [] $ quote
             assert=
@@ -11640,7 +11640,7 @@
               assert= (wrap-hash o) (.hash o)
             :tags $ #{} :core :unit
         'hint-fn $ %{} 'CodeEntry
-          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (hint-fn schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 hint-fn 后面，不需要 quote：`hint-fn $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `hint-fn Async`。旧的 Map 写法和带 quote 的写法仍可读取，`calcit edit format` 会改写为这种写法。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 hint-fn 写在该函数体中。\n0.32.0 已删除两参数形式 (hint-fn f schema)，写出时报 E_LEGACY_HINT_FN_TARGET；把类型移到定义 f 的函数体内。\n限制：错误 wrapper、参数数量、旧子句写法会在预处理时拒绝。声明合同不替代动态值的可调用性证明。"
+          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (hint-fn schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 hint-fn 后面，不需要 quote：`hint-fn $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `hint-fn Async`。旧的 Map 写法和带 quote 的写法仍可读取，`calcit edit format` 会改写为这种写法。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 hint-fn 写在该函数体中。\n0.32.0 已删除两参数形式 (hint-fn f schema)，写出时报 E_LEGACY_SYNTAX；把类型移到定义 f 的函数体内。\n限制：错误 wrapper、参数数量、旧子句写法会在预处理时拒绝。声明合同不替代动态值的可调用性证明。"
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ let
@@ -14653,7 +14653,7 @@
               assert-type (parse-cirru-list "|a b") (List CirruNode)
             :tags $ #{} :core :unit
         'parse-float $ %{} 'CodeEntry
-          :doc "|把完整数字文本解析为 Result<Number,String>。成功值包括有限数、NaN、inf、Infinity（支持符号与大小写变体）；无效文本的 :err 保留原输入。WASM 若将 parse-float 本身列为显式导出或入口 target，会因 E_WASM_NIL_TYPE_EVIDENCE 在代码生成阶段失败；若仅作为未支持依赖保留，生成的 stub 被调用时才陷阱。"
+          :doc "|把完整数字文本解析为 Result<Number,String>。成功值包括有限数、NaN、inf、Infinity（支持符号与大小写变体）；无效文本的 :err 保留原输入。WASM 若将 parse-float 本身列为显式导出或入口 target，会因 E_WASM_TARGET 在代码生成阶段失败；若仅作为未支持依赖保留，生成的 stub 被调用时才陷阱。"
           :code $ quote $ defn parse-float (source)
             match (&parse-float source)
               (:some parsed) (Result :ok parsed)

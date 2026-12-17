@@ -269,7 +269,7 @@ pub(in super::super) fn validate_method_call(
       ),
       call_stack,
       head.get_location(),
-    ).with_code("E_SHOW_NOT_IMPLEMENTED"));
+    ).with_code("E_MISSING_TRAIT_IMPL"));
   }
 
   // String keeps its core `Countable` impl so `count` and trait-bound calls still
@@ -307,7 +307,7 @@ pub(in super::super) fn validate_method_call(
           "strict method `.{method_name}` resolves only through originless legacy impl bag `{}`; define a nominal trait with `deftrait`/`defimpl`, or call a typed named function directly",
           candidate.impl_value.name()
         ),
-        "E_ORIGINLESS_METHOD_DISPATCH",
+        "E_UNKNOWN_METHOD",
         call_stack,
         head.get_location(),
       ));
@@ -343,7 +343,7 @@ pub(in super::super) fn validate_method_call(
         call_stack,
         head.get_location(),
       )
-      .with_code("E_METHOD_RECEIVER_LOAD_FAILED"),
+      .with_code("E_UNKNOWN_METHOD"),
     );
   }
 
@@ -430,7 +430,7 @@ pub(in super::super) fn warn_on_dynamic_call_head(
   let message = format!(
     "[Error] calling {label}, whose type is Dynamic, in {file_ns}; it fails at runtime unless it is a function: narrow it with `(if (fn? f) (f ...) ...)` or give it an Fn schema"
   );
-  gen_check_warning_with_location_code(message, "E_DYNAMIC_CALL", location, check_warnings);
+  gen_check_warning_with_location_code(message, "E_DYNAMIC_METHOD_DISPATCH", location, check_warnings);
 }
 
 /// Check if an expression's inferred type is callable, and warn if not

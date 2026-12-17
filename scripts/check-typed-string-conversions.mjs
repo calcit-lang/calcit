@@ -200,7 +200,7 @@ try {
   const rejectedTagOutput = join(output, "rejected-tag-export");
   const rejectedTag = spawnSync(binary, ["wasm", wasmSnapshot, "--emit-path", rejectedTagOutput], { encoding: "utf8" });
   assert.notEqual(rejectedTag.status, 0, "an unsupported public Tag conversion must reject before runtime");
-  assert.match(rejectedTag.stderr, /E_WASM_TARGET: reachable `calcit\.core\/to-tag` cannot compile/);
+  assert.match(rejectedTag.stderr, /E_WASM_TARGET: reachable `test-wasm\.main\/test-to-tag` cannot compile/);
   assert.match(rejectedTag.stderr, /E_WASM_TAG_CONVERSION/);
   await assert.rejects(readFile(join(rejectedTagOutput, "program.wasm")), { code: "ENOENT" });
   // Keep the negative export separate so supported conversion exports run unchanged.
@@ -270,7 +270,7 @@ try {
   execFileSync(binary, [openTraitSnapshot, "edit", "schema", "test-wasm.main/test-to-string-open", "--input-format", "cirru", "--code", "quote $ Fn T (-> String) (:generics T) (:where $ T ToString)"], { stdio: "pipe" });
   const openTrait = spawnSync(binary, ["wasm", openTraitSnapshot, "--emit-path", join(output, "open-trait-wasm")], { encoding: "utf8" });
   assert.notEqual(openTrait.status, 0, "a generic WASM export cannot choose a trait implementation without concrete type evidence");
-  assert.match(openTrait.stderr, /E_WASM_TRAIT_TYPE_EVIDENCE:.*calcit\.core\/to-string/);
+  assert.match(openTrait.stderr, /E_WASM_TARGET:.*calcit\.core\/to-string/);
 
   const firstClassSnapshot = join(output, "first-class-trait.cirru");
   await copyFile("calcit/test-wasm.cirru", firstClassSnapshot);
@@ -296,7 +296,7 @@ try {
   const firstClassOpenOutput = join(output, "first-class-open-trait-wasm");
   const firstClassOpen = spawnSync(binary, ["wasm", firstClassSnapshot, "--emit-path", firstClassOpenOutput], { encoding: "utf8" });
   assert.notEqual(firstClassOpen.status, 0, "a generic alias cannot invent concrete receiver evidence");
-  assert.match(firstClassOpen.stderr, /E_WASM_TRAIT_TYPE_EVIDENCE/);
+  assert.match(firstClassOpen.stderr, /E_WASM_TARGET/);
   await assert.rejects(readFile(join(firstClassOpenOutput, "program.wasm")), { code: "ENOENT" });
 
   const spreadSnapshot = join(output, "spread-trait.cirru");

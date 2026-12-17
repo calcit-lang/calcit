@@ -95,7 +95,7 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
   :schema $ quote $ Fn String (-> String)
 ```
 
-编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突；若同一导出符号（含 `cabi_post_*`、回调或保留的 `memory`/`cabi_realloc`）发生冲突，编译期会以 `E_WASM_EXPORT_COLLISION` 拒绝。
+编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突；若同一导出符号（含 `cabi_post_*`、回调或保留的 `memory`/`cabi_realloc`）发生冲突，编译期会以 `E_COMPONENT_IR_CONTRACT` 拒绝。
 
 命名接口导出同样完整支持 record、variant、`Option`/`Result`、`List`、`Tuple`、`Char`、`flags`、WIT `resource`（`own<T>`/`borrow<T>`）以及超过 16 个展平参数的 `param_ptr` 溢出。封装完成后可直接在 wasmCloud `wadm.yaml` 中按 `namespace`/`package`/`interfaces` 路由（例如 NATS messaging provider 链接到导出 `wasmcloud:messaging/handler@0.2.0` 的组件）：
 
@@ -138,7 +138,7 @@ Struct 参数按字段 flat shape 展开，多结果返回使用 Canonical ABI r
 
 自 `0.64.0` 起，Component Canonical ABI 支持受控的 WIT `resource` 句柄（`own<T>` 与 `borrow<T>`），用于无泄露、确定性地跨越宿主接口持有不透明资源（例如 KV bucket、文件描述符或连接句柄）：
 
-- **资源声明**：在命名空间顶层声明一个**零字段** `defstruct`，并在定义元数据 `:ffi` 中标注 `:wasm` 的 `:interface` 与 `:resource` 名称（含字段的资源声明报 `E_WASM_RESOURCE`，元数据缺失或非法报 `E_WASM_RESOURCE`）：
+- **资源声明**：在命名空间顶层声明一个**零字段** `defstruct`，并在定义元数据 `:ffi` 中标注 `:wasm` 的 `:interface` 与 `:resource` 名称（含字段的资源声明报 `E_COMPONENT_IR_CONTRACT`，元数据缺失或非法报 `E_COMPONENT_IR_CONTRACT`）：
 
 ```cirru.no-check
 'Bucket $ %{} 'CodeEntry (:doc "|Opaque WIT resource handle")
@@ -151,7 +151,7 @@ Struct 参数按字段 flat shape 展开，多结果返回使用 Canonical ABI r
 - **构造与方法导入**：使用 `defwasm-import` 按 WIT Canonical 名称引入构造器与方法（如 `|[constructor]bucket`、`|[method]bucket.get`、`|[method]bucket.set`）。
 - **借用与所有权转移（`borrow<T>` vs `own<T>`）**：
   - `defwasm-import` 与 `defwasm-export` 中的资源参数默认按 `borrow<T>` 传递，调用方保留所有权；
-  - 需要按 `own<T>` 转移所有权的参数，在 `:ffi` 的 `:wasm` 元数据中通过 `:own-params` 声明零基参数下标（例如 `:ffi $ {} (:wasm $ {} (:own-params $ [] 0))`；下标越界、指向非资源参数，或对 `[method]` 导入将作为接收者的 0 号参数标为 `own` 时，编译期均报 `E_WASM_RESOURCE`——WIT resource 方法的接收者始终按 `borrow<T>` 借用 `self`）；
+  - 需要按 `own<T>` 转移所有权的参数，在 `:ffi` 的 `:wasm` 元数据中通过 `:own-params` 声明零基参数下标（例如 `:ffi $ {} (:wasm $ {} (:own-params $ [] 0))`；下标越界、指向非资源参数，或对 `[method]` 导入将作为接收者的 0 号参数标为 `own` 时，编译期均报 `E_COMPONENT_IR_CONTRACT`——WIT resource 方法的接收者始终按 `borrow<T>` 借用 `self`）；
   - 函数返回值中的资源（直接返回或包装在 `Option<T>` / `Result<T, E>` 中）统一按 `own<T>` 转移给调用方。
 - **确定性释放与运行期安全**：Perceus RC 在拥有型句柄引用计数归零时自动调用 `[resource-drop]<resource>` 释放资源；将已移动（moved）句柄再次使用，或试图把 `borrow<T>` 句柄转交给要求 `own<T>` 的消费者，均会在运行期确定性触发 trap，不产生悬垂句柄或重复释放。
 

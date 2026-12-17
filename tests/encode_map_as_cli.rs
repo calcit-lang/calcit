@@ -42,6 +42,6 @@ fn values_of_another_type_are_rejected_before_running() {
   for value in ["1", "({} (:code 1))", "(Option :some 1)"] {
     let (ok, text) = eval(&format!("encode-map-as {value} RuntimeMapResponse\n"));
     assert!(!ok, "{value} should be rejected:\n{text}");
-    assert!(text.contains("E_ENCODER_DERIVE"), "{value}:\n{text}");
+    assert!(text.contains("E_CODEC_DERIVE"), "{value}:\n{text}");
   }
 }

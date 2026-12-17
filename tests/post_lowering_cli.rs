@@ -471,7 +471,7 @@ fn semantic_query_entry_selects_modules_slots_policy_and_search_override() {
     );
     assert!(!absent.status.success(), "isolated entry must not inherit default modules");
     let report: serde_json::Value = serde_json::from_slice(&absent.stdout).unwrap();
-    assert_eq!(report["diagnostics"][0]["code"], "E_QUERY_TARGET_NOT_FOUND");
+    assert_eq!(report["diagnostics"][0]["code"], "E_QUERY_FAILED");
   }
   for (top, local, expected) in [
     ("default", None, 1),

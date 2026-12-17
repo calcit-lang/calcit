@@ -478,19 +478,14 @@ fn selected_trait_rest_contract_survives_explicit_spread() {
       "wrong-explicit-rest",
       "&trait-call RestBoxOps :sum box |numbers items",
       "String",
-      "E_METHOD_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
-    (
-      "wrong-method-rest",
-      ".sum box |numbers items",
-      "String",
-      "E_METHOD_ARG_TYPE_MISMATCH",
-    ),
+    ("wrong-method-rest", ".sum box |numbers items", "String", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "wrong-explicit-prefix",
       "&trait-call RestBoxOps :sum box 1 items",
       "Number",
-      "E_METHOD_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "unproven-method-spread",
@@ -498,12 +493,7 @@ fn selected_trait_rest_contract_survives_explicit_spread() {
       "Number",
       "E_CALL_ARGUMENT_UNPROVEN",
     ),
-    (
-      "missing-method-prefix",
-      "&trait-call RestBoxOps :sum box",
-      "Number",
-      "E_METHOD_ARITY",
-    ),
+    ("missing-method-prefix", "&trait-call RestBoxOps :sum box", "Number", "E_ARITY"),
   ] {
     let target = format!("test-traits.main/{name}");
     let ops = serde_json::json!([

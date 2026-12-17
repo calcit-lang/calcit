@@ -12,7 +12,7 @@ use crate::call_stack::CallStackList;
 use crate::program;
 
 pub(crate) const TRAIT_AS_TYPE_ERROR: &str = "E_TRAIT_AS_TYPE";
-pub(crate) const TRAIT_ASSOC_TYPE_UNKNOWN_ERROR: &str = "E_TRAIT_ASSOC_TYPE_UNKNOWN";
+pub(crate) const TRAIT_ASSOC_TYPE_UNKNOWN_ERROR: &str = "E_TRAIT_ASSOC_TYPE";
 
 /// A type reference that resolves to a trait definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +179,7 @@ pub(super) fn reject_unknown_assoc_type_projections(
   Ok(())
 }
 
-pub(crate) const TRAIT_SELF_RECEIVER_ERROR: &str = "E_TRAIT_SELF_RECEIVER";
+pub(crate) const TRAIT_SELF_RECEIVER_ERROR: &str = "E_INVALID_TRAIT_SCHEMA";
 
 /// Method signatures of a `deftrait` call: `(name, type form)` for each
 /// `.method` member; `(requires …)` clauses and `:field` members are skipped.

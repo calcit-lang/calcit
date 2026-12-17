@@ -287,7 +287,7 @@ pub(crate) fn check_proc_arg_types(
               expected_rest_type.as_ref(),
               actual_type.as_ref(),
             ),
-            "E_PROC_ARG_TYPE_MISMATCH",
+            "E_FN_ARG_TYPE_MISMATCH",
             file_ns,
             warning_location,
             check_warnings,
@@ -318,7 +318,7 @@ pub(crate) fn check_proc_arg_types(
           expected_type.as_ref(),
           actual_type.as_ref(),
         ),
-        "E_PROC_ARG_TYPE_MISMATCH",
+        "E_FN_ARG_TYPE_MISMATCH",
         file_ns,
         warning_location,
         check_warnings,
@@ -343,7 +343,7 @@ pub(crate) fn check_proc_arg_types(
         scope_types,
         file_ns,
         call_location,
-        warning_code: "E_PROC_ARG_TYPE_MISMATCH",
+        warning_code: "E_FN_ARG_TYPE_MISMATCH",
         check_warnings,
       };
       check_generic_trait_bounds_with_declared(&ctx, &bindings, Some((calcit::CORE_NS, &declared_schema)));
@@ -601,7 +601,7 @@ pub(in super::super::super) fn check_reset_arg_types(
     scope_types,
     file_ns,
     call_location: head_form.get_location(),
-    warning_code: "E_RESET_ARG_TYPE_MISMATCH",
+    warning_code: "E_FN_ARG_TYPE_MISMATCH",
     check_warnings,
   };
   let message = |index, expected: &str, actual: &str, expr: String| {
@@ -682,7 +682,7 @@ pub(crate) fn check_resolved_fn_call_arg_types(
   call_info: &CallTypeCheckInfo<'_>,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
-  if check_fn_call_arity(head_form, fn_annot, args, call_info, "E_LOCAL_FN_ARG_TYPE_MISMATCH", check_warnings) {
+  if check_fn_call_arity(head_form, fn_annot, args, call_info, "E_FN_ARG_TYPE_MISMATCH", check_warnings) {
     return;
   }
   if fn_annot.arg_types.is_empty() && fn_annot.rest_type.is_none() {
@@ -704,7 +704,7 @@ pub(crate) fn check_resolved_fn_call_arg_types(
     scope_types,
     file_ns: call_info.file_ns,
     call_location: call_info.call_location.clone(),
-    warning_code: "E_LOCAL_FN_ARG_TYPE_MISMATCH",
+    warning_code: "E_FN_ARG_TYPE_MISMATCH",
     check_warnings,
   };
   check_arg_types_loop(ctx, |arg_idx, expected_str, actual_str, expr_str| {
@@ -805,7 +805,7 @@ pub(in super::super::super) fn check_method_call_arg_types_with_declared(
         call_info.file_ns,
         call_info.def_name
       ),
-      "E_METHOD_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
       call_info.file_ns,
       call_info.call_location.clone(),
       check_warnings,
@@ -831,7 +831,7 @@ pub(in super::super::super) fn check_method_call_arg_types_with_declared(
       scope_types,
       file_ns: call_info.file_ns,
       call_location: call_info.call_location.clone(),
-      warning_code: "E_METHOD_ARG_TYPE_MISMATCH",
+      warning_code: "E_FN_ARG_TYPE_MISMATCH",
       check_warnings,
     },
     declared,
@@ -998,7 +998,7 @@ pub(crate) fn check_recur_arg_types(
     scope_types,
     file_ns,
     call_location,
-    warning_code: "E_RECUR_ARG_TYPE_MISMATCH",
+    warning_code: "E_FN_ARG_TYPE_MISMATCH",
     check_warnings,
   };
   let message = |index, expected: &str, actual: &str, expression| {

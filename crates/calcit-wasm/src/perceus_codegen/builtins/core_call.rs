@@ -437,7 +437,7 @@ impl<'a> FnCodegen<'a> {
         if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
           return Err(PerceusCodegenError::new(
             self.owner.to_owned(),
-            format!("E_WASM_TRAIT_TYPE_EVIDENCE: `calcit.core/to-string` requires concrete receiver type evidence, got `{eff}`"),
+            format!("E_WASM_TARGET: `calcit.core/to-string` requires concrete receiver type evidence, got `{eff}`"),
           ));
         }
         self.emit_call_proc(expr_ty, CalcitProc::TurnString, args)

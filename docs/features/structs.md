@@ -21,7 +21,7 @@ parent: core/features
 
 - **定义**：`defstruct User (:id Number) (:name String) (:role Tag :member)`
 - **构造**：`User :id 1 :name |Ada`
-- **读取与解构**：`(:name u)`、`u.:name`（名义 Struct 与 `defexternal` 可用；普通 `Map` 与动态接收者上的 `.:field` 已在 `0.63.0` 移除并报 `E_REMOVED_TAG_ACCESS`）、`let{} (id name) u ...`
+- **读取与解构**：`(:name u)`、`u.:name`（名义 Struct 与 `defexternal` 可用；普通 `Map` 与动态接收者上的 `.:field` 已在 `0.63.0` 移除并报 `E_REMOVED_SYNTAX`）、`let{} (id name) u ...`
 - **不可变更新**：`assoc u :name |Lin`、`struct-with u (:name |Lin) (:role :admin)`、受检动态更新 `try-struct-assoc`
 - **边界转换与分支**：`struct-match v ...`、`try-struct->map`（`(:open :decode)` FFI 边界）、顶层 `(:impls TraitA)` + `defimpl User TraitA ...`
 
@@ -129,4 +129,4 @@ manhattan $ {} (:x 3) (:y 4)
 - **索引降级**：类型已知时，`(:f s)` 编译为 `&struct:nth s idx`，`struct-with` 编译为 `&struct:with-at`，跳过运行期字段名二分查找。
 - **受检边界接口**：在 Native `(:open :decode)` FFI 边界接收 wire Struct 时，使用 `try-struct->map`（非抛错返回 `Option (Map Tag Dynamic)`）配合 `decode-map-as` 替代已移除的 `struct?`；对需按运行期字段名更新的受检场景使用 `try-struct-assoc`（返回 `Result`）。
 - **无公开位置索引**：`Struct` 不提供公开 `.nth` 方法（字段物理顺序不属于跨后端公开契约）。
-- **顶层声明与淘汰写法**：`defstruct` 与 `defimpl` 必须位于命名空间顶层，函数体内局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`；匿名 `%{} _` 报 `E_LEGACY_DYNAMIC_STYLE`；`struct?` 已在 `0.62.0` 移除（`E_REMOVED_CORE_FUNCTION`）。
+- **顶层声明与淘汰写法**：`defstruct` 与 `defimpl` 必须位于命名空间顶层，函数体内局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`；匿名 `%{} _` 报 `E_LEGACY_TYPE_SYNTAX`；`struct?` 已在 `0.62.0` 移除（`E_REMOVED_CORE_FUNCTION`）。

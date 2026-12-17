@@ -234,7 +234,7 @@ pub(super) fn unknown_type_name_error(
   )
 }
 
-pub(crate) const TYPE_ALIAS_ARITY_ERROR: &str = "E_TYPE_ALIAS_ARITY";
+pub(crate) const TYPE_ALIAS_ARITY_ERROR: &str = "E_ARITY";
 
 /// A `deftype` reference applied to the wrong number of type arguments:
 /// `(path, name, generics, actual)`.

@@ -94,7 +94,7 @@ fn callback_parameters_keep_their_callable_signature() {
     );
     assert_eq!(output.status.success(), accepted, "{text}");
     if !accepted {
-      assert!(text.contains("E_LOCAL_FN_ARG_TYPE_MISMATCH"), "{text}");
+      assert!(text.contains("E_FN_ARG_TYPE_MISMATCH"), "{text}");
     }
   }
 }

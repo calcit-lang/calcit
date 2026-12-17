@@ -283,7 +283,7 @@ fn logging_macro_preserves_profile_and_workflow_report_channels() {
           .as_array()
           .unwrap()
           .iter()
-          .any(|diagnostic| diagnostic["code"] == "E_PROC_ARG_TYPE_MISMATCH"),
+          .any(|diagnostic| diagnostic["code"] == "E_FN_ARG_TYPE_MISMATCH"),
         "{report}"
       );
     } else {
@@ -465,7 +465,7 @@ fn verification_rejects_duplicate_normalized_host_requirement_keys() {
   let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
   assert!(!output.status.success());
   let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout should contain one JSON value");
-  assert_eq!(value["diagnostics"][0]["code"], "E_VERIFY_CONFIG");
+  assert_eq!(value["diagnostics"][0]["code"], "E_CONFIG_INVALID");
   assert!(
     value["diagnostics"][0]["message"]
       .as_str()
@@ -488,7 +488,7 @@ fn invalid_profile_configuration_fails_before_checks_with_json_diagnostic() {
   assert_eq!(value["data"]["status"], "failed");
   assert_eq!(value["data"]["checks"].as_array().map(Vec::len), Some(0));
   assert!(value["revision"].as_str().is_some_and(|revision| revision.starts_with("md5:")));
-  assert_eq!(value["diagnostics"][0]["code"], "E_VERIFY_CONFIG");
+  assert_eq!(value["diagnostics"][0]["code"], "E_CONFIG_INVALID");
   assert!(
     value["diagnostics"][0]["message"]
       .as_str()
@@ -505,7 +505,7 @@ fn invalid_profile_configuration_fails_before_checks_with_json_diagnostic() {
   let Edn::List(diagnostics) = edn_map_field(&edn, "diagnostics") else {
     panic!("EDN diagnostics should be a list");
   };
-  assert_eq!(edn_map_field(&diagnostics.0[0], "code"), &Edn::str("E_VERIFY_CONFIG"));
+  assert_eq!(edn_map_field(&diagnostics.0[0], "code"), &Edn::str("E_CONFIG_INVALID"));
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn obsolete_dynamic_method_profile_gate_has_a_read_only_migration_hint() {
   let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
   assert!(!output.status.success());
   let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("failure should remain one JSON envelope");
-  assert_eq!(value["diagnostics"][0]["code"], "E_VERIFY_CONFIG");
+  assert_eq!(value["diagnostics"][0]["code"], "E_CONFIG_INVALID");
   assert!(value["diagnostics"][0]["message"].as_str().is_some_and(|message| {
     message.contains("replace it with `strict` and behavior tests") && message.contains("analyze weak-types --only dynamic-method")
   }));
@@ -534,7 +534,7 @@ fn obsolete_quality_profile_gate_points_to_strict_checks() {
   let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
   assert!(!output.status.success());
   let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("failure should remain one JSON envelope");
-  assert_eq!(value["diagnostics"][0]["code"], "E_VERIFY_CONFIG");
+  assert_eq!(value["diagnostics"][0]["code"], "E_CONFIG_INVALID");
   assert!(value["diagnostics"][0]["message"].as_str().is_some_and(|message| {
     message.contains("replace it with `strict` and behavior tests") && !message.contains("analyze quality")
   }));

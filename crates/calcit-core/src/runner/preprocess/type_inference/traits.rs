@@ -756,7 +756,7 @@ pub(crate) fn check_impl_attachment_coherence(args: &CalcitList, scope_types: &S
       });
       if !attached {
         return Some((
-          "E_IMPL_MISSING_REQUIRED_TRAIT",
+          "E_MISSING_TRAIT_IMPL",
           format!(
             "an impl of trait {} requires an impl of trait {} on the same type; attach one before or with it",
             origin.origin_label(),
@@ -828,8 +828,8 @@ pub(crate) fn check_impl_associated_types_declaration(args: &CalcitList, scope_t
     Ok(()) => None,
     Err(err) => {
       let code = match err.code() {
-        Some("E_TRAIT_ASSOC_TYPE_MISSING") => "E_TRAIT_ASSOC_TYPE_MISSING",
-        _ => "E_TRAIT_ASSOC_TYPE_UNKNOWN",
+        Some("E_TRAIT_ASSOC_TYPE") => "E_TRAIT_ASSOC_TYPE",
+        _ => "E_TRAIT_ASSOC_TYPE",
       };
       Some((code, err.msg))
     }

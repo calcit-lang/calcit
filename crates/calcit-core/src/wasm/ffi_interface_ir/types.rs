@@ -156,7 +156,7 @@ fn resolve_local_declaration<'a>(
       return Err(Box::new(diagnostic(
         definition,
         path,
-        "E_FFI_IR_UNSUPPORTED_TYPE",
+        "E_FFI_IR_DECLARATION",
         format!(
           "FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent named union `{id}` at `{path}`; the declaration exists, but unions are not part of the IR yet."
         ),
@@ -176,7 +176,7 @@ fn resolve_local_declaration<'a>(
       Some(capability) => Err(Box::new(diagnostic(
         definition,
         path,
-        "E_FFI_IR_UNSUPPORTED_TYPE",
+        "E_FFI_IR_DECLARATION",
         format!(
           "FFI Interface IR v{FFI_INTERFACE_IR_VERSION} deliberately does not represent host-managed core capability `{capability}` at `{path}`."
         ),
@@ -224,7 +224,7 @@ fn nominal_type(
         return Err(Box::new(diagnostic(
           definition,
           path,
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!(
             "ReadableByteStream expects no type arguments at `{path}`, but received {}.",
             arguments.len()
@@ -238,7 +238,7 @@ fn nominal_type(
       return Err(Box::new(diagnostic(
         definition,
         path,
-        "E_FFI_IR_UNSUPPORTED_TYPE",
+        "E_FFI_IR_DECLARATION",
         "ReadableByteStream is only available at the Component boundary.",
         "Keep native and JavaScript FFI signatures on concrete Buffer values, or expose this definition through defwasm-export.",
       )));
@@ -248,7 +248,7 @@ fn nominal_type(
         return Err(Box::new(diagnostic(
           definition,
           path,
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!(
             "StreamConsumeError expects no type arguments at `{path}`, but received {}.",
             arguments.len()
@@ -272,14 +272,14 @@ fn nominal_type(
       ("Option", _) => Err(Box::new(diagnostic(
         definition,
         path,
-        "E_FFI_IR_UNSUPPORTED_TYPE",
+        "E_FFI_IR_DECLARATION",
         format!("Option expects 1 type argument at `{path}`, but received {}.", converted.len()),
         "Use Option<T> with exactly one generator-safe item type.",
       ))),
       ("Result", _) => Err(Box::new(diagnostic(
         definition,
         path,
-        "E_FFI_IR_UNSUPPORTED_TYPE",
+        "E_FFI_IR_DECLARATION",
         format!("Result expects 2 type arguments at `{path}`, but received {}.", converted.len()),
         "Use Result<T, E> with exactly one success type and one error type.",
       ))),
@@ -293,7 +293,7 @@ fn nominal_type(
     return Err(Box::new(diagnostic(
       definition,
       path,
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!(
         "Type declaration `{}` expects {expected_arity} argument(s) at `{path}`, but received {}.",
         declaration.id(),
@@ -347,7 +347,7 @@ fn convert_type(
         Err(Box::new(diagnostic(
           definition,
           path,
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent native FfiResource at `{path}` on this boundary."),
           "Native FfiResource is tied to the native resource-v1 dylib protocol; keep Component boundaries on value types or wait for WIT resource lowering.",
         )))
@@ -361,7 +361,7 @@ fn convert_type(
         return Err(Box::new(diagnostic(
           definition,
           path,
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent an empty Tuple at `{path}`."),
           "Provide at least one element type for Tuple, or use Unit for an empty result.",
         )));
@@ -396,21 +396,21 @@ fn convert_type(
     CalcitTypeAnnotation::Dynamic => Err(Box::new(diagnostic(
       definition,
       path,
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot generate an open Dynamic type at `{path}`."),
       "Replace Dynamic at the raw binding with a concrete generator-safe type or a declared local Struct/Enum. If the payload is intentionally open, keep it behind a handwritten adapter and validate or decode it before entering typed business code.",
     ))),
     CalcitTypeAnnotation::Fn(signature) if signature.fn_kind == SchemaKind::Macro => Err(Box::new(diagnostic(
       definition,
       path,
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent a macro schema at `{path}`."),
       "Keep macros outside runtime FFI signatures. Expose a runtime Fn only when it is an actual callback boundary, or move compile-time orchestration into handwritten Calcit code.",
     ))),
     CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Err(Box::new(diagnostic(
       definition,
       path,
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!(
         "FFI Interface IR v{FFI_INTERFACE_IR_VERSION} does not model callback type `{}` at `{path}`.",
         annotation.to_brief_string()
@@ -420,7 +420,7 @@ fn convert_type(
     unsupported => Err(Box::new(diagnostic(
       definition,
       path,
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!(
         "FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent Calcit type `{}` at `{path}`.",
         unsupported.to_brief_string()
@@ -443,7 +443,7 @@ pub(super) fn convert_signature(
     return Err(vec![diagnostic(
       definition,
       "logical_schema",
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!(
         "FFI Interface IR v{FFI_INTERFACE_IR_VERSION} currently exports function schemas, but `{definition}` has `{}`.",
         entry.schema.to_brief_string()
@@ -457,7 +457,7 @@ pub(super) fn convert_signature(
     diagnostics.push(diagnostic(
       definition,
       "logical_schema.kind",
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       "Macro-kind function schemas cannot be exported as runtime FFI calls.",
       "Use a runtime Fn schema for the raw FFI binding.",
     ));
@@ -466,7 +466,7 @@ pub(super) fn convert_signature(
     diagnostics.push(diagnostic(
       definition,
       "logical_schema.generics",
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!("Generic and trait-bounded FFI call signatures are not part of Interface IR v{FFI_INTERFACE_IR_VERSION}."),
       "Expose a monomorphic raw binding and keep generic normalization in handwritten Calcit code.",
     ));
@@ -475,7 +475,7 @@ pub(super) fn convert_signature(
     diagnostics.push(diagnostic(
       definition,
       "logical_schema.rest",
-      "E_FFI_IR_UNSUPPORTED_TYPE",
+      "E_FFI_IR_DECLARATION",
       format!("Variadic FFI call signatures are not part of Interface IR v{FFI_INTERFACE_IR_VERSION}."),
       "Expose a fixed-arity raw binding, using a typed List or Tuple when the host needs multiple values.",
     ));
@@ -738,7 +738,7 @@ pub(super) fn convert_declaration(
         return Err(vec![diagnostic(
           owner_definition,
           format!("declarations.{id}"),
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent named union `{id}`."),
           "Keep union-typed values behind a handwritten adapter.",
         )]);
@@ -748,7 +748,7 @@ pub(super) fn convert_declaration(
         diagnostics.push(diagnostic(
           owner_definition,
           format!("declarations.{id}.members"),
-          "E_FFI_IR_UNSUPPORTED_TYPE",
+          "E_FFI_IR_DECLARATION",
           format!(
             "Named union `{id}` must declare at least 2 members to export in FFI Interface IR v{FFI_INTERFACE_IR_VERSION}, got {}.",
             parsed_members.len()
@@ -769,7 +769,7 @@ pub(super) fn convert_declaration(
               diagnostics.push(diagnostic(
                 owner_definition,
                 format!("declarations.{id}.members.{index}"),
-                "E_FFI_IR_UNSUPPORTED_TYPE",
+                "E_FFI_IR_DECLARATION",
                 format!("Named union `{id}` repeats an identical member type at index {index}."),
                 "Keep every member of a `defunion` distinct.",
               ));

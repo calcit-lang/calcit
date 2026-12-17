@@ -88,7 +88,7 @@ fn legacy_require_list_markers_are_rejected_and_migrated_by_edit_format() {
   );
   assert!(!rejected_edit.status.success(), "legacy `[]` in edit imports must fail");
   let edit_stderr = String::from_utf8_lossy(&rejected_edit.stderr);
-  assert!(edit_stderr.contains("E_LEGACY_REQUIRE_LIST"), "stderr:\n{edit_stderr}");
+  assert!(edit_stderr.contains("E_LEGACY_SYNTAX"), "stderr:\n{edit_stderr}");
 
   // Install canonical import first, update main!, then inject legacy `[]` directly on disk
   // to verify loader rejection and `edit format` migration.
@@ -150,21 +150,21 @@ fn legacy_require_list_markers_are_rejected_and_migrated_by_edit_format() {
     String::from_utf8_lossy(&checked_json.stdout),
     String::from_utf8_lossy(&checked_json.stderr)
   );
-  assert!(combined_checked.contains("E_LEGACY_REQUIRE_LIST"), "output:\n{combined_checked}");
+  assert!(combined_checked.contains("E_LEGACY_SYNTAX"), "output:\n{combined_checked}");
   let checked_human = run_calcit(&snapshot, &["--check-only"]);
   assert!(!checked_human.status.success(), "check-only must reject legacy `[]` in :require");
   assert!(
-    String::from_utf8_lossy(&checked_human.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    String::from_utf8_lossy(&checked_human.stderr).contains("E_LEGACY_SYNTAX"),
     "stderr:\n{}",
     String::from_utf8_lossy(&checked_human.stderr)
   );
   let native_run = run_calcit(&snapshot, &[]);
   assert!(!native_run.status.success(), "native run must reject legacy `[]` in :require");
-  assert!(String::from_utf8_lossy(&native_run.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+  assert!(String::from_utf8_lossy(&native_run.stderr).contains("E_LEGACY_SYNTAX"));
   let emit_path = directory.path().join("js-out");
   let js_run = run_calcit(&snapshot, &["--emit-path", emit_path.to_str().unwrap(), "js"]);
   assert!(!js_run.status.success(), "JS generation must reject legacy `[]` in :require");
-  assert!(String::from_utf8_lossy(&js_run.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+  assert!(String::from_utf8_lossy(&js_run.stderr).contains("E_LEGACY_SYNTAX"));
 
   let formatted = run_calcit(&snapshot, &["edit", "format"]);
   assert_success(&formatted, "edit format migrates legacy `[]` in :require");
@@ -176,7 +176,7 @@ fn legacy_require_list_markers_are_rejected_and_migrated_by_edit_format() {
 
   let checked = run_calcit(&snapshot, &["--check-only"]);
   assert_success(&checked, "canonical import strict check after edit format");
-  assert!(!String::from_utf8_lossy(&checked.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+  assert!(!String::from_utf8_lossy(&checked.stderr).contains("E_LEGACY_SYNTAX"));
   assert_success(&run_calcit(&snapshot, &[]), "native execution after edit format");
   assert_success(
     &run_calcit(&snapshot, &["--emit-path", emit_path.to_str().unwrap(), "js"]),

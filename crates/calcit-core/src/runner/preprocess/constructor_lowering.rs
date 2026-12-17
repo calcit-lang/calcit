@@ -62,7 +62,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
           file_ns,
           def_name,
         ),
-        "E_STRUCT_CONSTRUCTOR_ARGS",
+        "E_STRUCT_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -95,7 +95,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
               "[Error] struct constructor rewrite skipped for `{}`: duplicate field `:{}` at {}/{}",
               struct_def.name, key, file_ns, def_name,
             ),
-            "E_STRUCT_CONSTRUCTOR_ARGS",
+            "E_STRUCT_CONTRACT",
             file_ns,
             check_warnings,
           );
@@ -109,7 +109,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
             file_ns,
             def_name,
           ),
-          "E_STRUCT_CONSTRUCTOR_ARGS",
+          "E_STRUCT_CONTRACT",
           file_ns,
           check_warnings,
         );
@@ -130,7 +130,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
             "[Error] struct constructor rewrite skipped for `{}`: required field `:{}` is missing at {}/{}",
             struct_def.name, field, file_ns, def_name,
           ),
-          "E_STRUCT_CONSTRUCTOR_ARGS",
+          "E_STRUCT_CONTRACT",
           file_ns,
           check_warnings,
         );

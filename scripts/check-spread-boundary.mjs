@@ -42,7 +42,7 @@ try {
         { ...options, env: { ...process.env, CALCIT_PROOF_AUDIT: audit } });
       assert.ifError(rejected.error);
       assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
-      assert.match(rejected.stderr, /E_PROC_ARG_TYPE_MISMATCH/);
+      assert.match(rejected.stderr, /E_FN_ARG_TYPE_MISMATCH/);
       assert.doesNotMatch(rejected.stdout, /^spread-must-not-run\r?$/m);
     }
   }
@@ -78,7 +78,7 @@ try {
           env: { ...process.env, CALCIT_PROOF_AUDIT: audit } });
         assert.ifError(rejected.error);
         assert.equal(rejected.status, 1, `${call}: ${args[0]} audit=${audit}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(rejected.stdout + rejected.stderr, /E_PROC_ARG_TYPE_MISMATCH/);
+        assert.match(rejected.stdout + rejected.stderr, /E_FN_ARG_TYPE_MISMATCH/);
         assert.match(rejected.stdout + rejected.stderr,
           args.includes("--all-defs") ? /app\.main\/main!/ : /app\.main\/main!.*@\d/);
         assert.doesNotMatch(rejected.stdout, /^spread-must-not-run\r?$/m);
@@ -154,7 +154,7 @@ try {
   const variadicWasm = spawnSync(binary, [wasmSnapshot, "--emit-path", join(project, "variadic-wasm"), "wasm"], options);
   assert.ifError(variadicWasm.error);
   assert.equal(variadicWasm.status, 1, variadicWasm.stdout + variadicWasm.stderr);
-  assert.match(variadicWasm.stdout + variadicWasm.stderr, /E_REMOVED_USER_VARIADIC/);
+  assert.match(variadicWasm.stdout + variadicWasm.stderr, /E_REMOVED_SYNTAX/);
   run("config", "set", "init-fn", "calcit.spread-evidence/run-tests");
   run("config", "set", "reload-fn", "calcit.spread-evidence/run-tests");
 
@@ -188,7 +188,7 @@ try {
       const result = spawnSync(binary, ["--emit-path", output, snapshot, ...mode], options);
       if (result.error) throw result.error;
       assert.equal(result.status, 1, `${expression} ${mode}\n${result.stdout}\n${result.stderr}`);
-      assert.ok(result.stderr.includes("E_SPREAD_TYPE_MISMATCH"), `${expression}\n${result.stderr}`);
+      assert.ok(result.stderr.includes("E_FN_ARG_TYPE_MISMATCH"), `${expression}\n${result.stderr}`);
       assert.ok(result.stderr.includes("calcit.spread-evidence/run-tests"), result.stderr);
       assert.ok(result.stderr.includes("expected") && result.stderr.includes("got"), result.stderr);
       assert.equal(result.stderr.includes(".to-list"), isSet, result.stderr);

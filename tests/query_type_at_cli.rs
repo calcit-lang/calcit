@@ -130,11 +130,7 @@ fn field_calls_report_the_field_type_not_the_receiver_type() {
   // A map field call still warns that the field may be missing.
   for (target, inferred, codes) in [
     ("app.main/point-x", "Number", vec![]),
-    (
-      "app.main/map-a",
-      "calcit.core/Option Number",
-      vec!["E_REQUIRED_STRUCT_FIELD_TYPE".to_owned()],
-    ),
+    ("app.main/map-a", "calcit.core/Option Number", vec!["E_STRUCT_CONTRACT".to_owned()]),
   ] {
     let (_, report) = type_at_in("tests/fixtures/type-at-field-call.cirru", target, "@3");
     assert_eq!(report["data"]["inferred_type"], inferred, "{target}");

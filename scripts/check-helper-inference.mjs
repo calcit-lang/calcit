@@ -45,7 +45,7 @@ try {
   assert.equal(context.data.schema, null);
   assert.equal(context.data.inferred_schema, type.data.inferred_type);
   assert.ok(context.diagnostics.some((d) => d.code === "I_SCHEMA_INFERRED"));
-  assert.ok(!context.diagnostics.some((d) => d.code === "W_TYPE_COVERAGE_NONE" || d.code === "W_DYNAMIC_TYPE_UNRESOLVED"));
+  assert.ok(!context.diagnostics.some((d) => d.code === "W_TYPE_COVERAGE_GAPS" || d.code === "W_DYNAMIC_TYPE_DEBT"));
   const lengthsType = query("type-at", "app.main/helper-lengths", "--path", "code");
   const lengthsContext = query("context", "app.main/helper-lengths");
   assert.match(lengthsType.data.inferred_type, /List Number/);
@@ -90,7 +90,7 @@ try {
     const result = spawnSync(binary, [bad, "--init-fn", "app.main/bad", "--check-only"], { encoding: "utf8", timeout: 60000 });
     assert.ifError(result.error);
     assert.equal(result.status, 1, `${label} must fail closed:\n${result.stdout}\n${result.stderr}`);
-    assert.match(result.stderr, /E_WHOLE_DYNAMIC_PUBLIC_SCHEMA|E_PROC_ARG_TYPE_MISMATCH|expects type|errors during preprocessing/);
+    assert.match(result.stderr, /E_BROAD_TYPE|E_FN_ARG_TYPE_MISMATCH|expects type|errors during preprocessing/);
     {
       const original = await readFile(bad, "utf8");
       const coverage = JSON.parse(run(bad, "analyze", "weak-types", "--only", "coverage", "--ns", "app.main", "--format", "json"));

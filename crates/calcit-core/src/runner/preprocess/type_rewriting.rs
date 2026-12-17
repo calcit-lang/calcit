@@ -214,7 +214,7 @@ fn try_rewrite_single_map_to_struct(
           arg_idx + 1,
           chunk[0]
         ),
-        "E_STRUCT_CONSTRUCTOR_ARGS",
+        "E_STRUCT_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -307,7 +307,7 @@ fn try_rewrite_single_loose_struct_to_struct(
           arg_idx + 1,
           chunk[0]
         ),
-        "E_STRUCT_CONSTRUCTOR_ARGS",
+        "E_STRUCT_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -622,7 +622,7 @@ pub(crate) fn coerce_tag_literal(
       ),
     ),
     TagCoercion::NeedsPayload { enum_name, arity } => (
-      "E_ENUM_PAYLOAD_ARITY",
+      "E_ENUM_CONTRACT",
       format!(
         "{enum_name} variant `:{tag}` takes {arity} payload(s), so a bare tag cannot build it ({position}, at {file_ns}/{def_name}); write `{enum_name} :{tag} …`"
       ),

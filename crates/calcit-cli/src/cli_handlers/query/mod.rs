@@ -332,12 +332,14 @@ fn query_failure_code(command: &str, error: &str) -> &'static str {
   let legacy_tag = format!("[{}]", snapshot::LEGACY_TYPE_SYNTAX_CODE);
   if error.starts_with(&legacy_tag) || (error.starts_with("Failed to load Snapshot ") && error.contains(&legacy_tag)) {
     snapshot::LEGACY_TYPE_SYNTAX_CODE
-  } else if command == "query.type" && (error.starts_with("Unknown builtin type") || error.contains("Failed to parse type")) {
-    "E_QUERY_INVALID_TYPE"
-  } else if error.starts_with("Path index") || error.starts_with("Invalid path") || error.starts_with("Invalid start path") {
-    "E_QUERY_INVALID_PATH"
-  } else if error.contains("not found") || error.contains("does not exist") {
-    "E_QUERY_TARGET_NOT_FOUND"
+  } else if (command == "query.type" && (error.starts_with("Unknown builtin type") || error.contains("Failed to parse type")))
+    || error.starts_with("Path index")
+    || error.starts_with("Invalid path")
+    || error.starts_with("Invalid start path")
+    || error.contains("not found")
+    || error.contains("does not exist")
+  {
+    "E_QUERY_FAILED"
   } else if error.contains("preprocess") || error.contains("compile") {
     "E_PREPROCESS"
   } else {

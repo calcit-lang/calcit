@@ -760,7 +760,7 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
   let home = tmp.path().join("home");
   fs::create_dir_all(&home).expect("create home");
 
-  // 1. `(:open :cache)` on `Ref` fails with `E_REMOVED_OPEN_CACHE` and migration hint.
+  // 1. `(:open :cache)` on `Ref` fails with `E_REMOVED_SYNTAX` and migration hint.
   let open_cache_ref = tmp.path().join("removed_open_cache_ref.cirru");
   write_snapshot(
     &open_cache_ref,
@@ -800,11 +800,11 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
   );
   assert!(!output.status.success(), "Ref (:open :cache) must fail:\n{combined}");
   assert!(
-    combined.contains("E_REMOVED_OPEN_CACHE") && combined.contains("RefSafe"),
-    "expected E_REMOVED_OPEN_CACHE with RefSafe migration hint:\n{combined}"
+    combined.contains("E_REMOVED_SYNTAX") && combined.contains("RefSafe"),
+    "expected E_REMOVED_SYNTAX with RefSafe migration hint:\n{combined}"
   );
 
-  // 2. `(:open :cache)` on `Fn` fails with `E_REMOVED_OPEN_CACHE`.
+  // 2. `(:open :cache)` on `Fn` fails with `E_REMOVED_SYNTAX`.
   let open_cache_fn = tmp.path().join("removed_open_cache_fn.cirru");
   write_snapshot(
     &open_cache_fn,
@@ -844,8 +844,8 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
   );
   assert!(!output.status.success(), "Fn (:open :cache) must fail:\n{combined}");
   assert!(
-    combined.contains("E_REMOVED_OPEN_CACHE"),
-    "expected E_REMOVED_OPEN_CACHE on Fn:\n{combined}"
+    combined.contains("E_REMOVED_SYNTAX"),
+    "expected E_REMOVED_SYNTAX on Fn:\n{combined}"
   );
 
   // 3. Local `defstruct`, `defenum`, `defunion`, and `quasiquote` `~` interpolations fail with `E_LOCAL_NOMINAL_FORBIDDEN`.
@@ -963,7 +963,7 @@ fn removed_watch_and_map_tag_access_emit_clear_migration_errors() {
     "expected 0.63.0 migration hints for add-watch! and remove-watch! in:\n{watch_combined}"
   );
 
-  // 2. Postfix `m.:a` on Map emits `E_REMOVED_TAG_ACCESS` with migration hint.
+  // 2. Postfix `m.:a` on Map emits `E_REMOVED_SYNTAX` with migration hint.
   let tag_snapshot = tmp.path().join("removed_tag_access.cirru");
   write_snapshot(
     &tag_snapshot,
@@ -1009,8 +1009,8 @@ fn removed_watch_and_map_tag_access_emit_clear_migration_errors() {
     "removed map .:a shorthand must fail check:\n{tag_combined}"
   );
   assert!(
-    tag_combined.contains("E_REMOVED_TAG_ACCESS"),
-    "expected E_REMOVED_TAG_ACCESS in:\n{tag_combined}"
+    tag_combined.contains("E_REMOVED_SYNTAX"),
+    "expected E_REMOVED_SYNTAX in:\n{tag_combined}"
   );
   assert!(
     tag_combined.contains(".get m :a") && tag_combined.contains("0.63.0"),

@@ -643,7 +643,7 @@ fn strict_workflow_surfaces_ffi_boundary_defexternal_skeletons() {
       .as_array()
       .unwrap()
       .iter()
-      .any(|item| item["code"] == "E_UNTYPED_JS_OBJECT_ACCESS")
+      .any(|item| item["code"] == "E_JS_FFI_CONTRACT")
   );
   let boundaries = report["data"]["workflow"]["review_required"]["ffi_boundaries"]
     .as_array()

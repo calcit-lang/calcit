@@ -369,9 +369,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
   assert!(!encode_check.status.success(), "encode-map-as must reject Regex with FfiResource");
   let encode_stderr = String::from_utf8_lossy(&encode_check.stderr);
   assert!(
-    encode_stderr.contains("E_ENCODER_DERIVE")
-      || encode_stderr.contains("non-serializable")
-      || encode_stderr.contains("E_ENCODER_DERIVE"),
+    encode_stderr.contains("E_CODEC_DERIVE") || encode_stderr.contains("non-serializable") || encode_stderr.contains("E_CODEC_DERIVE"),
     "expected encoder rejection, got:\n{encode_stderr}"
   );
 
@@ -394,8 +392,8 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
   );
   let parse_stderr = String::from_utf8_lossy(&parse_check.stderr);
   assert!(
-    parse_stderr.contains("E_DECODER_DERIVE") && parse_stderr.contains("non-serializable"),
-    "expected E_DECODER_DERIVE non-serializable error, got:\n{parse_stderr}"
+    parse_stderr.contains("E_CODEC_DERIVE") && parse_stderr.contains("non-serializable"),
+    "expected E_CODEC_DERIVE non-serializable error, got:\n{parse_stderr}"
   );
 
   // 7. Direct construction of Regex with String (or unchecked Dynamic) fails statically.

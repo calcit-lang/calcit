@@ -62,7 +62,7 @@ pub(in super::super) fn reject_opaque_component_handle_construction(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     msg,
-    "E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION",
+    "E_COMPONENT_IR_CONTRACT",
     call_stack,
     location,
   ))

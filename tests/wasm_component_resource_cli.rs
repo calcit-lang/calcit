@@ -600,7 +600,7 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
     .validate_all(&cmd_wasm)
     .expect("wasi --emit-core with WIT resource must validate");
 
-  // 2. Direct construction `(Bucket)` is rejected with E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION.
+  // 2. Direct construction `(Bucket)` is rejected with E_COMPONENT_IR_CONTRACT.
   let bad_construct = tmp.path().join("bad-construct.cirru");
   let bad_construct_src = r#"
 {}
@@ -640,11 +640,11 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
   assert!(!bad_construct_res.status.success(), "direct construction of WIT resource must fail");
   let stderr = String::from_utf8_lossy(&bad_construct_res.stderr);
   assert!(
-    stderr.contains("E_OPAQUE_COMPONENT_HANDLE_CONSTRUCTION") || stderr.contains("opaque WIT resource handle"),
+    stderr.contains("E_COMPONENT_IR_CONTRACT") || stderr.contains("opaque WIT resource handle"),
     "unexpected stderr for direct resource construction:\n{stderr}"
   );
 
-  // 3. WIT resource struct with fields is rejected with E_WASM_RESOURCE.
+  // 3. WIT resource struct with fields is rejected with E_COMPONENT_IR_CONTRACT.
   let bad_fields = tmp.path().join("bad-fields.cirru");
   let bad_fields_src = r#"
 {}
@@ -690,9 +690,12 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
   let bad_fields_res = calcit_cmd(&[bad_fields.to_str().unwrap(), "wasm", "--boundary", "component", "--check-only"]);
   assert!(!bad_fields_res.status.success(), "resource struct with fields must fail");
   let stderr = String::from_utf8_lossy(&bad_fields_res.stderr);
-  assert!(stderr.contains("E_WASM_RESOURCE"), "expected E_WASM_RESOURCE, got:\n{stderr}");
+  assert!(
+    stderr.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{stderr}"
+  );
 
-  // 4. Marking `[method]` receiver param 0 in `:own-params` is rejected with E_WASM_RESOURCE.
+  // 4. Marking `[method]` receiver param 0 in `:own-params` is rejected with E_COMPONENT_IR_CONTRACT.
   let bad_method_own = tmp.path().join("bad-method-own.cirru");
   let bad_method_own_src = r#"
 {}
@@ -737,5 +740,8 @@ fn wit_resource_wasi_command_emit_core_and_negative_guards() {
   let bad_method_res = calcit_cmd(&[bad_method_own.to_str().unwrap(), "wasm", "--boundary", "component", "--check-only"]);
   assert!(!bad_method_res.status.success(), "marking [method] self as own must fail");
   let stderr = String::from_utf8_lossy(&bad_method_res.stderr);
-  assert!(stderr.contains("E_WASM_RESOURCE"), "expected E_WASM_RESOURCE, got:\n{stderr}");
+  assert!(
+    stderr.contains("E_COMPONENT_IR_CONTRACT"),
+    "expected E_COMPONENT_IR_CONTRACT, got:\n{stderr}"
+  );
 }

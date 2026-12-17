@@ -307,7 +307,7 @@ fn builtin_constructor_arity(head: &str) -> Option<usize> {
 }
 
 /// Diagnostic code for the retired `AnyEnum` / anonymous enum type (removed in 0.63.0).
-pub const REMOVED_ANONYMOUS_ENUM_ERROR: &str = "E_REMOVED_ANONYMOUS_ENUM";
+pub const REMOVED_ANONYMOUS_ENUM_ERROR: &str = "E_REMOVED_SYNTAX";
 
 pub fn removed_anonymous_enum_message(spelling: &str) -> String {
   format!(
@@ -316,7 +316,7 @@ pub fn removed_anonymous_enum_message(spelling: &str) -> String {
 }
 
 /// Diagnostic code for the retired `(:open :cache)` open-boundary reason (removed in 0.63.0).
-pub const REMOVED_OPEN_CACHE_ERROR: &str = "E_REMOVED_OPEN_CACHE";
+pub const REMOVED_OPEN_CACHE_ERROR: &str = "E_REMOVED_SYNTAX";
 
 pub fn removed_open_cache_ref_message() -> String {
   format!(

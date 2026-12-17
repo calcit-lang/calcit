@@ -564,7 +564,7 @@ fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> C
     Ok(lookup) => {
       for (path, err) in lookup.unreadable_files {
         diagnostics.push(ContextDiagnostic {
-          code: "I_DOC_INDEX_UNAVAILABLE".to_owned(),
+          code: "I_CONTEXT_UNAVAILABLE".to_owned(),
           phase: "documentation",
           severity: "info",
           message: format!("Failed to read documentation file '{path}': {err}"),
@@ -589,7 +589,7 @@ fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> C
     }
     Err(error) => {
       diagnostics.push(ContextDiagnostic {
-        code: "I_DOC_INDEX_UNAVAILABLE".to_owned(),
+        code: "I_CONTEXT_UNAVAILABLE".to_owned(),
         phase: "documentation",
         severity: "info",
         message: error.lines().next().unwrap_or(&error).to_owned(),
@@ -649,7 +649,7 @@ fn weak_type_diagnostics(entry: &snapshot::CodeEntry, budget: usize) -> Vec<Cont
         code: if intentional {
           "I_DYNAMIC_TYPE_INTENTIONAL".to_owned()
         } else {
-          "W_DYNAMIC_TYPE_UNRESOLVED".to_owned()
+          "W_DYNAMIC_TYPE_DEBT".to_owned()
         },
         phase: "static-analysis",
         severity: if intentional { "info" } else { "warning" },
@@ -690,7 +690,7 @@ pub(super) fn build_regular_context(
   let mut diagnostics = weak_type_diagnostics(entry, opts.budget);
   if matches!(&entry.code, Cirru::Leaf(_)) {
     diagnostics.push(ContextDiagnostic {
-      code: "I_SOURCE_BODY_UNAVAILABLE".to_owned(),
+      code: "I_CONTEXT_UNAVAILABLE".to_owned(),
       phase: "source",
       severity: "info",
       message: "definition has a leaf placeholder rather than a source body".to_owned(),
@@ -703,7 +703,7 @@ pub(super) fn build_regular_context(
     diagnostics.insert(
       0,
       ContextDiagnostic {
-        code: "W_TYPE_COVERAGE_NONE".to_owned(),
+        code: "W_TYPE_COVERAGE_GAPS".to_owned(),
         phase: "static-analysis",
         severity: "warning",
         message: "definition has no trusted static type coverage".to_owned(),
@@ -784,7 +784,7 @@ pub(super) fn build_regular_context(
       Ok(items) => items,
       Err(error) => {
         diagnostics.push(ContextDiagnostic {
-          code: "W_DEPENDENCY_ANALYSIS_FAILED".to_owned(),
+          code: "W_STATIC_METADATA_UNAVAILABLE".to_owned(),
           phase: "static-analysis",
           severity: "warning",
           message: error,

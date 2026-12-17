@@ -225,7 +225,7 @@ fn calling_a_dynamic_value_requires_fn_narrowing() {
     let warnings = warnings.borrow();
     let dynamic_calls = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_DYNAMIC_CALL"))
+      .filter(|warning| warning.code() == Some("E_DYNAMIC_METHOD_DISPATCH"))
       .collect::<Vec<_>>();
     // The unnarrowed variable, the computed head and the caller-written head
     // that `->` moves into place report; `fn?` and an Fn schema prove the head.
@@ -426,7 +426,7 @@ fn nil_branch_live_payload_still_checks_against_the_contract() {
         "wrong-argument-payload",
         false,
         "fn (flag) (hint-fn $ Fn Bool (-> Unit)) $ let ((take $ fn (v) (hint-fn $ Fn (JsNullish Number) (-> Unit)) &unit)) $ take $ if flag |bad nil".to_owned(),
-        Some("E_LOCAL_FN_ARG_TYPE_MISMATCH"),
+        Some("E_FN_ARG_TYPE_MISMATCH"),
       ),
     ];
     for (label, strict, function, expected_code) in cases {
@@ -815,11 +815,11 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
     let advisories = runner::preprocess::take_advisories();
     let notes = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE"))
+      .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
     // All three written `%{}` forms (`%{} Point`, dynamic `%{} L`, and `%{} _`)
-    // report `E_LEGACY_DYNAMIC_STYLE`, while the direct constructor `Point :x 1 :y 2`
+    // report `E_LEGACY_TYPE_SYNTAX`, while the direct constructor `Point :x 1 :y 2`
     // (which lowers internally through `%{}`) is not noted.
     assert_eq!(notes.len(), 3, "{advisories:?}");
     assert!(
@@ -834,12 +834,12 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
       warnings
         .borrow()
         .iter()
-        .all(|warning| warning.code() != Some("E_LEGACY_DYNAMIC_STYLE")),
+        .all(|warning| warning.code() != Some("E_LEGACY_TYPE_SYNTAX")),
       "the advisory belongs to the post-preprocess advisory partition"
     );
     let (blocking, _) = runner::preprocess::split_blocking_advisories(advisories);
     assert!(
-      blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE")),
+      blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX")),
       "known-struct `%{{}}` must block strict checks: {blocking:?}"
     );
   });
@@ -859,9 +859,9 @@ fn bare_enum_and_loose_struct_are_banned_in_user_code() {
     ] {
       let entries = load_snippet_entries(snippet);
       let err = run_check_only(&entries).expect_err(&format!("{label} must be rejected in user code"));
-      assert!(err.contains("E_LEGACY_DYNAMIC_STYLE"), "{label}: {err}");
+      assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "{label}: {err}");
       assert!(
-        err.contains(expected_fragment) || err.contains("E_LEGACY_DYNAMIC_STYLE"),
+        err.contains(expected_fragment) || err.contains("E_LEGACY_TYPE_SYNTAX"),
         "{label}: {err}"
       );
     }
@@ -1091,7 +1091,7 @@ fn option_erased_in_a_js_nullish_function_initializer_is_not_exempt() {
 }
 
 /// #2233: legacy `Optional<T>` was removed in 0.33.0. Loading a Snapshot that
-/// still spells it fails once with `E_LEGACY_OPTIONAL_TYPE`, listing every
+/// still spells it fails once with `E_LEGACY_TYPE_SYNTAX`, listing every
 /// position (struct fields, enum payloads, a `def` value schema, a local
 /// `hint-fn`, `assert-type` and a decoder target) while the `Option<T>` forms
 /// stay unlisted.
@@ -1102,7 +1102,7 @@ fn legacy_optional_is_rejected_when_loading() {
   let data = cirru_edn::parse(&content).expect("parse fixture");
   let error = snapshot::load_snapshot_data(&data, path).expect_err("legacy Optional must fail the load");
   assert!(
-    error.contains("[E_LEGACY_OPTIONAL_TYPE]") && error.contains("removed in 0.33.0"),
+    error.contains("[E_LEGACY_TYPE_SYNTAX]") && error.contains("removed in 0.33.0"),
     "{error}"
   );
   for listed in [
@@ -1300,7 +1300,7 @@ fn type_fail_tuple_reads_and_list_operations_report_tuple_diagnostics() {
       // Shape-rebuilding traits need the value used as `List T` first.
       ("rest t", "E_GENERIC_WHERE_BOUND_MISMATCH"),
       // A tuple read still goes through the ordinary proc arity check.
-      ("&list:nth t 0 1", "E_PROC_ARG_TYPE_MISMATCH"),
+      ("&list:nth t 0 1", "E_FN_ARG_TYPE_MISMATCH"),
       // Only a Number index reads a homogeneous tuple as `List T`.
       (
         "let ((h (assert-type ([] 1 2) (quote $ Tuple Number Number)))) (&list:nth h :bad)",
@@ -1459,7 +1459,7 @@ fn strict_type_fail_union_rules_report_stable_codes() {
       ("calcit/type-fail/union-member-dup-kind.cirru", "E_UNION_MEMBER_INVALID"),
       ("calcit/type-fail/union-dup-pattern-name.cirru", "E_UNION_MEMBER_INVALID"),
       ("calcit/type-fail/union-unused-invalid.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-inline.cirru", "E_UNION_INLINE"),
+      ("calcit/type-fail/union-inline.cirru", "E_UNION_MEMBER_INVALID"),
       ("calcit/type-fail/union-where-bound.cirru", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ];
     let _strict = StrictTypesReset::enabled();
@@ -1557,7 +1557,7 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
 
-    // 1. `Nil` / `:nil` in user type positions must fail with E_NIL_TYPE_FORBIDDEN.
+    // 1. `Nil` / `:nil` in user type positions must fail with E_NIL_LITERAL_FORBIDDEN.
     for (label, snippet) in [
       ("assert-type Nil", "defn main! () (assert-type &unit Nil)"),
       ("assert-type :nil", "defn main! () (assert-type &unit :nil)"),
@@ -1569,7 +1569,7 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
       let err = run_check_only(&entries).expect_err(&format!("{label} must reject Nil type"));
       assert!(
         err.contains(snapshot::NIL_TYPE_FORBIDDEN_ERROR),
-        "{label}: expected E_NIL_TYPE_FORBIDDEN, got: {err}"
+        "{label}: expected E_NIL_LITERAL_FORBIDDEN, got: {err}"
       );
     }
 

@@ -104,7 +104,7 @@ calcit calcit.cirru analyze quality --baseline config/calcit-quality.cirru
 
 `%{}?` 与底层 `&%{}?` 已退役，`--compat-types` 也不再恢复其隐式 `nil` 补字段行为。
 旧代码应改用完整的 `%{}` 构造；确实可能缺失的字段先声明为 `Option<T>`，再显式提供
-`Option :none`，不能由编译器猜测业务默认值。旧调用会给出 `E_PARTIAL_STRUCT_NIL_FILL` 迁移错误。
+`Option :none`，不能由编译器猜测业务默认值。旧调用会给出 `E_NIL_LITERAL_FORBIDDEN` 迁移错误。
 
 基于 String path 的 `try-read-file path` 与 `try-write-file path content` 包装已移除。
 分别改为 `.read-text (fs:path path)` 与 `.write-text! (fs:path path) content`，仍返回相同的

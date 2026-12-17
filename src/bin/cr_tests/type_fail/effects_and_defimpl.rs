@@ -498,7 +498,7 @@ defn main! ()
 }
 
 /// A `deftype` alias applied to the wrong number of type arguments fails
-/// with `E_TYPE_ALIAS_ARITY`; a value that breaks the aliased shape is an
+/// with `E_ARITY`; a value that breaks the aliased shape is an
 /// ordinary argument mismatch (#2725).
 #[test]
 fn strict_type_fail_deftype_alias_checks_arity_and_shape() {
@@ -506,7 +506,7 @@ fn strict_type_fail_deftype_alias_checks_arity_and_shape() {
     let _strict = StrictTypesReset::enabled();
     let entries = load_fixture_entries("calcit/type-fail/deftype-arity.cirru");
     let err = run_check_only(&entries).expect_err("deftype arity");
-    assert!(err.contains("E_TYPE_ALIAS_ARITY"), "{err}");
+    assert!(err.contains("E_ARITY"), "{err}");
     assert!(err.contains("`(Pair A B)`"), "{err}");
 
     let entries = load_fixture_entries("calcit/type-fail/deftype-shape-mismatch.cirru");
@@ -520,7 +520,7 @@ fn strict_type_fail_deftrait_self_receiver_and_self_reference() {
     let _strict = StrictTypesReset::enabled();
     let entries = load_fixture_entries("calcit/type-fail/trait-self-receiver.cirru");
     let err = run_check_only(&entries).expect_err("a Self trait method must take Self first");
-    assert!(err.contains("E_TRAIT_SELF_RECEIVER"), "{err}");
+    assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
     assert!(err.contains("`.make`"), "{err}");
 
     let entries = load_fixture_entries("calcit/type-fail/trait-names-itself.cirru");
@@ -566,8 +566,8 @@ fn strict_type_fail_nominal_method_shares_receiver_payload_type() {
       let result =
         runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
       let warnings = warnings.into_inner();
-      let mismatch = matches!(&result, Err(err) if err.code.as_deref() == Some("E_METHOD_ARG_TYPE_MISMATCH"))
-        || warnings.iter().any(|warning| warning.code() == Some("E_METHOD_ARG_TYPE_MISMATCH"));
+      let mismatch = matches!(&result, Err(err) if err.code.as_deref() == Some("E_FN_ARG_TYPE_MISMATCH"))
+        || warnings.iter().any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH"));
       if should_reject {
         assert!(
           mismatch,
@@ -602,8 +602,8 @@ fn strict_type_fail_nominal_method_keeps_callback_generics_independent() {
       let warnings = warnings.into_inner();
       if should_reject {
         assert!(
-          matches!(&result, Err(err) if err.code.as_deref() == Some("E_METHOD_ARG_TYPE_MISMATCH"))
-            || warnings.iter().any(|warning| warning.code() == Some("E_METHOD_ARG_TYPE_MISMATCH")),
+          matches!(&result, Err(err) if err.code.as_deref() == Some("E_FN_ARG_TYPE_MISMATCH"))
+            || warnings.iter().any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
           "expected the method to reject a monomorphic callback, got {result:?}, {warnings:?}"
         );
       } else {
@@ -675,11 +675,11 @@ fn strict_type_fail_defimpl_alias_generic_and_local_nominal_contracts() {
       &CallStackList::default(),
     );
     assert!(
-      matches!(&local_arg_res, Err(err) if matches!(err.code.as_deref(), Some("E_METHOD_ARG_TYPE_MISMATCH" | "E_LOCAL_FN_ARG_TYPE_MISMATCH")))
+      matches!(&local_arg_res, Err(err) if err.code.as_deref() == Some("E_FN_ARG_TYPE_MISMATCH"))
         || local_arg_warnings
           .borrow()
           .iter()
-          .any(|warning| matches!(warning.code(), Some("E_METHOD_ARG_TYPE_MISMATCH" | "E_LOCAL_FN_ARG_TYPE_MISMATCH"))),
+          .any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
       "expected nominal trait method call with wrong argument type to fail, got res={local_arg_res:?}, warnings={:?}",
       local_arg_warnings.borrow()
     );
@@ -828,8 +828,8 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
 
     // 2. `not` rejects non-Bool inputs statically via callable contract diagnostics.
     for (label, snippet, expected_code) in [
-      ("not Nil", "not nil", "E_PROC_ARG_TYPE_MISMATCH"),
-      ("not Unit", "not &unit", "E_PROC_ARG_TYPE_MISMATCH"),
+      ("not Nil", "not nil", "E_FN_ARG_TYPE_MISMATCH"),
+      ("not Unit", "not &unit", "E_FN_ARG_TYPE_MISMATCH"),
       (
         "not Dynamic",
         "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Bool)\n  not x\n\ndefn main! () (probe nil)",
@@ -858,8 +858,8 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
       runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
         .unwrap_or_else(|err| panic!("not Nullable should preprocess with warning: {err}"));
       assert!(
-        warnings.borrow().iter().any(|w| w.code() == Some("E_PROC_ARG_TYPE_MISMATCH")),
-        "not Nullable expected E_PROC_ARG_TYPE_MISMATCH, got {:?}",
+        warnings.borrow().iter().any(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH")),
+        "not Nullable expected E_FN_ARG_TYPE_MISMATCH, got {:?}",
         warnings.borrow()
       );
     }
@@ -999,11 +999,11 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
     ] {
       let warnings = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, bad_def, &warnings, &CallStackList::default())
-        .expect_err(&format!("{bad_def} must be rejected by E_WASM_BOUNDARY_DYNAMIC"));
+        .expect_err(&format!("{bad_def} must be rejected by E_WASM_TARGET"));
       assert_eq!(
         err.code.as_deref(),
-        Some("E_WASM_BOUNDARY_DYNAMIC"),
-        "expected E_WASM_BOUNDARY_DYNAMIC for {bad_def}, got {err}"
+        Some("E_WASM_TARGET"),
+        "expected E_WASM_TARGET for {bad_def}, got {err}"
       );
     }
 
@@ -1017,8 +1017,8 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
     .expect_err("schema-less zero-arg defwasm-export in project ns must still require a schema");
     assert_eq!(
       project_zero_err.code.as_deref(),
-      Some("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA"),
-      "expected E_WHOLE_DYNAMIC_PUBLIC_SCHEMA for zero-unhinted-project, got {project_zero_err}"
+      Some("E_BROAD_TYPE"),
+      "expected E_BROAD_TYPE for zero-unhinted-project, got {project_zero_err}"
     );
 
     for ok_def in ["zero-typed", "export-partial-hint", "export-alias-ok"] {
@@ -1036,8 +1036,8 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
     runner::preprocess::ensure_ns_def_compiled("lib.wasm", "zero-unhinted", &lib_warnings, &CallStackList::default())
       .expect("schema-less zero-arg defwasm-export must remain allowed");
     assert!(
-      lib_warnings.borrow().iter().all(|w| w.code() != Some("E_WASM_BOUNDARY_DYNAMIC")),
-      "unexpected E_WASM_BOUNDARY_DYNAMIC warning: {:?}",
+      lib_warnings.borrow().iter().all(|w| w.code() != Some("E_WASM_TARGET")),
+      "unexpected E_WASM_TARGET warning: {:?}",
       lib_warnings.borrow()
     );
   });

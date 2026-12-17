@@ -49,7 +49,7 @@ pub const DYNAMIC_BOUNDARY_WARNING: &str = "W_DYNAMIC_BOUNDARY_REQUIRED";
 pub const DYNAMIC_BOUNDARY_ERROR: &str = "E_DYNAMIC_BOUNDARY_REQUIRED";
 /// Blocking compile-time error emitted when user code uses retired `try`
 /// outside `calcit.core`, `calcit.test`, and `:tests` expressions (removed in 0.65.0).
-pub const REMOVED_TRY_ERROR: &str = "E_REMOVED_TRY";
+pub const REMOVED_TRY_ERROR: &str = "E_REMOVED_SYNTAX";
 /// Error code for local non-top-level nominal declarations (`defstruct`/`defenum`/`defunion`/`impl-traits`)
 /// inside function bodies or local expressions (removed in 0.63.0).
 pub const LOCAL_NOMINAL_FORBIDDEN_ERROR: &str = "E_LOCAL_NOMINAL_FORBIDDEN";

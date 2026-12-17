@@ -554,14 +554,14 @@ mod type_query_tests {
         .map(|(_, contract)| contract.clone())
         .unwrap_or_else(|| panic!("struct method {name} should be discoverable"))
     };
-    // Strict dispatch through an originless legacy impl bag fails with E_ORIGINLESS_METHOD_DISPATCH (#2441).
+    // Strict dispatch through an originless legacy impl bag fails with E_UNKNOWN_METHOD (#2441).
     let custom_op = status_of(".custom-op");
     assert_eq!(custom_op.status, "open", "{custom_op:?}");
     let detail = custom_op
       .detail
       .as_deref()
       .expect("originless method should explain the strict rejection");
-    assert!(detail.contains("E_ORIGINLESS_METHOD_DISPATCH"), "{detail}");
+    assert!(detail.contains("E_UNKNOWN_METHOD"), "{detail}");
     assert!(detail.contains("LegacyBag"), "{detail}");
     assert_eq!(
       runner::preprocess::static_method_contract(&any_struct_ty, ".custom-op").status,
@@ -1295,7 +1295,7 @@ mod type_query_tests {
       "code@3.1",
     )
     .expect("number should not satisfy string");
-    assert_eq!(mismatch.code, "W_TYPE_AT_EXPECTED_MISMATCH");
+    assert_eq!(mismatch.code, "W_TYPE_AT_UNRESOLVED");
     assert_eq!(mismatch.path.as_deref(), Some("code@3.1"));
 
     assert!(

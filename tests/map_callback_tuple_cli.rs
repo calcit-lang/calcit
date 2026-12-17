@@ -64,7 +64,7 @@ fn callbacks_declared_over_open_lists_are_rejected() {
     ),
     (
       ".filter m $ fn (pair) (hint-fn $ Fn (List String) (-> Bool)) true",
-      "E_METHOD_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "map m $ fn (pair) (hint-fn $ Fn (Tuple Tag Number) (-> $ List Dynamic)) ([] (&list:nth pair 0) 2)",

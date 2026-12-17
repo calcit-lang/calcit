@@ -436,7 +436,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   let bad_world = calcit(&["tests/fixtures/wasi-http-proxy.cirru", "wasi", "--world", "bogus"], out.path());
   assert!(!bad_world.status.success());
   let bad_world_err = String::from_utf8_lossy(&bad_world.stderr);
-  assert!(bad_world_err.contains("E_WASI_WORLD"), "{bad_world_err}");
+  assert!(bad_world_err.contains("E_WASI_COMMAND"), "{bad_world_err}");
   assert!(!out.path().join("program.wasm").exists());
 
   let native_http = calcit(
@@ -452,10 +452,10 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   assert!(!native_http.status.success());
   let native_http_err = String::from_utf8_lossy(&native_http.stderr);
-  assert!(native_http_err.contains("E_WASI_WORLD"), "{native_http_err}");
+  assert!(native_http_err.contains("E_WASI_COMMAND"), "{native_http_err}");
   assert!(!out.path().join("program.wasm").exists());
 
-  // --world http --boundary native --check-only on a zero-arg command entry must report E_WASI_WORLD, not E_WASI_HTTP.
+  // --world http --boundary native --check-only on a zero-arg command entry must report E_WASI_COMMAND, not E_WASI_HTTP.
   let native_check_cmd = calcit(
     &[
       "tests/fixtures/wasi-command-03.cirru",
@@ -470,7 +470,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   assert!(!native_check_cmd.status.success());
   let native_check_cmd_err = String::from_utf8_lossy(&native_check_cmd.stderr);
-  assert!(native_check_cmd_err.contains("E_WASI_WORLD"), "{native_check_cmd_err}");
+  assert!(native_check_cmd_err.contains("E_WASI_COMMAND"), "{native_check_cmd_err}");
   assert!(!native_check_cmd_err.contains("E_WASI_HTTP"), "{native_check_cmd_err}");
 
   let dir = tempfile::tempdir().expect("temp fixture directory");
@@ -505,10 +505,7 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
   );
   assert!(!res.status.success());
   let err = String::from_utf8_lossy(&res.stderr);
-  assert!(
-    err.contains("E_WHOLE_DYNAMIC_PUBLIC_SCHEMA") || err.contains("E_WASI_HTTP"),
-    "{err}"
-  );
+  assert!(err.contains("E_BROAD_TYPE") || err.contains("E_WASI_HTTP"), "{err}");
 
   // Wrong parameter type
   let wrong_param = copy_entry("wrong-param.cirru");
@@ -1644,7 +1641,7 @@ fn wasi_http_output_flag_writes_single_file_and_rejects_conflicts() {
     "unexpected top-level conflict stderr:\n{top_conflict_stderr}"
   );
 
-  // Trailing slash or existing directory path in --output must fail with E_WASM_OUTPUT_PATH.
+  // Trailing slash or existing directory path in --output must fail with E_WASM_TARGET.
   let existing_dir = tmp.path().join("existing-dir");
   fs::create_dir_all(&existing_dir).expect("create existing dir");
   for bad_output in [std::ffi::OsStr::new("build/dir/"), existing_dir.as_os_str()] {
@@ -1664,8 +1661,8 @@ fn wasi_http_output_flag_writes_single_file_and_rejects_conflicts() {
     assert!(!dir_output.status.success(), "directory --output {bad_output:?} must fail");
     let dir_stderr = String::from_utf8_lossy(&dir_output.stderr);
     assert!(
-      dir_stderr.contains("E_WASM_OUTPUT_PATH"),
-      "expected E_WASM_OUTPUT_PATH for directory --output {bad_output:?}:\n{dir_stderr}"
+      dir_stderr.contains("E_WASM_TARGET"),
+      "expected E_WASM_TARGET for directory --output {bad_output:?}:\n{dir_stderr}"
     );
   }
 }

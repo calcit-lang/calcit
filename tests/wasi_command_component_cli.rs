@@ -789,7 +789,7 @@ fn wasi_and_wasm_retire_try_with_structured_diagnostic() {
   );
   assert!(!wasi_direct_out.status.success(), "WASI must reject direct `try`");
   let wasi_direct_stderr = String::from_utf8_lossy(&wasi_direct_out.stderr);
-  assert!(wasi_direct_stderr.contains("E_REMOVED_TRY"), "{wasi_direct_stderr}");
+  assert!(wasi_direct_stderr.contains("E_REMOVED_SYNTAX"), "{wasi_direct_stderr}");
   assert!(wasi_direct_stderr.contains("Result"), "{wasi_direct_stderr}");
   assert!(!output.join("program.wasm").exists());
 
@@ -839,7 +839,7 @@ fn wasi_and_wasm_retire_try_with_structured_diagnostic() {
   );
   assert!(!wasi_helper_out.status.success(), "WASI must reject reachable `try` helper");
   let wasi_helper_stderr = String::from_utf8_lossy(&wasi_helper_out.stderr);
-  assert!(wasi_helper_stderr.contains("E_REMOVED_TRY"), "{wasi_helper_stderr}");
+  assert!(wasi_helper_stderr.contains("E_REMOVED_SYNTAX"), "{wasi_helper_stderr}");
   assert!(!output.join("program.wasm").exists());
 
   let core_wasm = directory.path().join("core-wasm.cirru");
@@ -853,7 +853,7 @@ fn wasi_and_wasm_retire_try_with_structured_diagnostic() {
   let wasm_out = calcit(&[core_wasm.to_str().expect("utf8 path"), "wasm"], &output);
   assert!(!wasm_out.status.success(), "core WASM must reject `try`");
   let wasm_stderr = String::from_utf8_lossy(&wasm_out.stderr);
-  assert!(wasm_stderr.contains("E_REMOVED_TRY"), "{wasm_stderr}");
+  assert!(wasm_stderr.contains("E_REMOVED_SYNTAX"), "{wasm_stderr}");
   assert!(wasm_stderr.contains("Result"), "{wasm_stderr}");
   assert!(!output.join("program.wasm").exists());
 }

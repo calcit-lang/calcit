@@ -187,7 +187,7 @@ fn nominal_write_proof_checks_method_value_without_rewriting_source() {
     );
     assert!(!output.status.success());
     assert!(
-      String::from_utf8_lossy(&output.stderr).contains("E_CALL_ARGUMENT_MISMATCH"),
+      String::from_utf8_lossy(&output.stderr).contains("E_FN_ARG_TYPE_MISMATCH"),
       "{}",
       String::from_utf8_lossy(&output.stderr)
     );
@@ -422,12 +422,12 @@ fn callable_contract_proof_preserves_open_storage_and_reviews_concrete_use() {
     assert_eq!(fs::read(&snapshot).unwrap(), original, "proof audit must preserve source bytes");
   }
   for (name, expected_error) in [
-    ("wrong-signature", "E_CALL_ARGUMENT_MISMATCH"),
+    ("wrong-signature", "E_FN_ARG_TYPE_MISMATCH"),
     ("unknown-invocation", "E_FN_RETURN_UNPROVEN"),
     ("foreign-owner", "outside the selected project scope"),
     ("unscoped", "E_UNSCOPED_UNSAFE_COERCE"),
     ("borrowed-feature", "E_UNSCOPED_UNSAFE_COERCE"),
-    ("sync-for-async", "E_CALL_ARGUMENT_MISMATCH"),
+    ("sync-for-async", "E_FN_ARG_TYPE_MISMATCH"),
   ] {
     let output = run_fix(
       &snapshot,
@@ -813,7 +813,7 @@ fn concrete_return_proof_navigates_the_implementation_without_writing() {
     if name == "wrong-rest-spread" {
       // A definite contradiction is a hard compiler error, not a migration suggestion.
       let stderr = String::from_utf8_lossy(&output.stderr);
-      assert!(stderr.contains("E_CALL_ARGUMENT_MISMATCH"), "{stderr}");
+      assert!(stderr.contains("E_FN_ARG_TYPE_MISMATCH"), "{stderr}");
       assert!(stderr.contains("wrong-rest-spread @3.3"), "{stderr}");
       assert!(output.stdout.is_empty());
       assert_eq!(fs::read(&snapshot).unwrap(), original);
@@ -950,7 +950,7 @@ fn concrete_return_proof_navigates_the_implementation_without_writing() {
     ],
   );
   assert!(!mismatch.status.success());
-  assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E_CALL_ARGUMENT_MISMATCH"));
+  assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E_FN_ARG_TYPE_MISMATCH"));
   assert_eq!(fs::read(&snapshot).unwrap(), original);
   assert_success(
     &run_calcit(
@@ -983,7 +983,7 @@ fn concrete_return_proof_navigates_the_implementation_without_writing() {
     ],
   );
   assert!(!mismatch.status.success());
-  assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E_CALL_ARGUMENT_MISMATCH"));
+  assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E_FN_ARG_TYPE_MISMATCH"));
   assert_eq!(fs::read(&snapshot).unwrap(), original);
 }
 
@@ -1041,7 +1041,7 @@ fn concrete_return_proof_rejects_a_known_spread_argument_contradiction() {
     ],
   );
   assert!(!output.status.success());
-  assert!(String::from_utf8_lossy(&output.stderr).contains("E_PROC_ARG_TYPE_MISMATCH"));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("E_FN_ARG_TYPE_MISMATCH"));
   assert_eq!(fs::read(&snapshot).unwrap(), original);
 }
 

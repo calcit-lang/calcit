@@ -807,7 +807,7 @@ fn output_value(
   let diagnostics = error
     .map(|message| {
       vec![serde_json::json!({
-        "code": "E_VERIFY_CONFIG",
+        "code": "E_CONFIG_INVALID",
         "phase": "configuration",
         "severity": "error",
         "message": message,

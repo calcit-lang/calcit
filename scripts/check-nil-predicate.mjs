@@ -17,7 +17,7 @@ assert.deepEqual(canonicalTests.map(test => test.name).sort(), [
   "distinguishes-nil-from-values-and-option-variants", "typed-callers-preserve-non-nil-semantics",
 ]);
 // #2653 / 0.47.0 (#2973): in a project namespace, `non-nil?` on Option literals
-// fails with E_OPTION_NIL_CHECK and `non-nil?` on concrete non-nullable types
+// fails with E_OPTION_ERASED_TO_NIL and `non-nil?` on concrete non-nullable types
 // fails with E_LEGACY_NIL_USAGE, so the project-namespace replay drops those
 // direct assertions and concrete `typed-bool`/`typed-number` bindings while
 // verifying generic helpers and checking concrete rejection explicitly below.
@@ -178,7 +178,7 @@ try {
   });
   assert.ifError(rejected.error);
   assert.notEqual(rejected.status, 0, "an unbound generic nil check must fail closed");
-  assert.match(rejected.stderr, /E_WASM_NIL_TYPE_EVIDENCE/);
+  assert.match(rejected.stderr, /E_WASM_TARGET/);
   assert.match(rejected.stderr, /open-nil/);
 
   const spreadSnapshot = join(fixture, "spread.cirru");
@@ -196,7 +196,7 @@ try {
   ], { encoding: "utf8", timeout: 60000 });
   assert.ifError(spreadRejected.error);
   assert.notEqual(spreadRejected.status, 0, "a spread call must not bypass nil specialization");
-  assert.match(spreadRejected.stderr, /E_WASM_NIL_TYPE_EVIDENCE/);
+  assert.match(spreadRejected.stderr, /E_WASM_TARGET/);
   assert.match(spreadRejected.stderr, /spread call/);
 
   const shadowSnapshot = join(fixture, "shadow.cirru");

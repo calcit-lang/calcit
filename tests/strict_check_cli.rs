@@ -339,7 +339,7 @@ fn enum_slot_accepts_nominal_enum_but_rejects_other_values() {
     String::from_utf8_lossy(&rejected.stdout),
     String::from_utf8_lossy(&rejected.stderr)
   );
-  assert!(output.contains("E_LOCAL_FN_ARG_TYPE_MISMATCH"), "{output}");
+  assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     String::from_utf8_lossy(&rejected.stdout),
     String::from_utf8_lossy(&rejected.stderr)
   );
-  assert!(output.contains("E_LOCAL_FN_ARG_TYPE_MISMATCH"), "{output}");
+  assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
   );
   let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
   assert!(!rejected.status.success(), "AnyStruct must reject Number");
-  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_LOCAL_FN_ARG_TYPE_MISMATCH"));
+  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_FN_ARG_TYPE_MISMATCH"));
 
   assert_success(
     &run_calcit(
@@ -565,7 +565,7 @@ fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
     !rejected.status.success(),
     "a nominal slot must reject a different struct with the same fields"
   );
-  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_LOCAL_FN_ARG_TYPE_MISMATCH"));
+  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_FN_ARG_TYPE_MISMATCH"));
 }
 
 #[test]
@@ -1637,7 +1637,7 @@ fn recur_arguments_follow_the_lexical_function_contract() {
     .expect("diagnostics should be an array");
   let mismatches = diagnostics
     .iter()
-    .filter(|diagnostic| diagnostic["code"] == "E_RECUR_ARG_TYPE_MISMATCH")
+    .filter(|diagnostic| diagnostic["code"] == "E_FN_ARG_TYPE_MISMATCH")
     .collect::<Vec<_>>();
   assert_eq!(mismatches.len(), 2, "report: {report}");
   assert_eq!(mismatches[0]["expected"], ":string");
@@ -1660,7 +1660,7 @@ fn recur_arguments_follow_the_lexical_function_contract() {
     .as_array()
     .expect("diagnostics should be an array")
     .iter()
-    .filter(|diagnostic| diagnostic["code"] == "E_RECUR_ARG_TYPE_MISMATCH")
+    .filter(|diagnostic| diagnostic["code"] == "E_FN_ARG_TYPE_MISMATCH")
     .collect::<Vec<_>>();
   assert_eq!(recur_diagnostics.len(), 2, "report: {report}");
   assert_eq!(recur_diagnostics[0]["location"]["def"], "typed-recur");
@@ -1694,7 +1694,7 @@ fn recur_arguments_follow_the_lexical_function_contract() {
     .as_array()
     .expect("diagnostics should be an array")
     .iter()
-    .filter(|diagnostic| diagnostic["code"] == "E_RECUR_ARG_TYPE_MISMATCH")
+    .filter(|diagnostic| diagnostic["code"] == "E_FN_ARG_TYPE_MISMATCH")
     .map(|diagnostic| diagnostic["path"].clone())
     .collect::<Vec<_>>();
   assert_eq!(
@@ -1844,7 +1844,7 @@ fn decoder_derivation_failures_are_reported_as_root_failures() {
       .find(|row| row["definition"] == name)
       .unwrap();
     assert_eq!(row["status"], "failed", "{row}");
-    assert_eq!(row["diagnostics"][0]["code"], "E_DECODER_DERIVE", "{row}");
+    assert_eq!(row["diagnostics"][0]["code"], "E_CODEC_DERIVE", "{row}");
     assert!(!row["diagnostics"][0]["path"].as_array().unwrap().is_empty(), "{row}");
   }
 }
@@ -2103,7 +2103,7 @@ fn typed_map_decoder_expands_deftype_aliases_and_bound_slots() {
     "an alias must not make open data eligible for closed EDN decoding"
   );
   let diagnostic = format!("{}{}", String::from_utf8_lossy(&open.stdout), String::from_utf8_lossy(&open.stderr));
-  assert!(diagnostic.contains("E_DECODER_DERIVE"), "{diagnostic}");
+  assert!(diagnostic.contains("E_CODEC_DERIVE"), "{diagnostic}");
 }
 
 fn edit_def_at(snapshot: &Path, target: &str, code: &str) {
@@ -2359,7 +2359,7 @@ fn map_get_primitive_rejects_an_incompatible_known_key() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(!output.status.success(), "accepted a String key for a Map<Tag, Number>");
   assert!(
-    stderr.contains("E_PROC_ARG_TYPE_MISMATCH") && stderr.contains("Proc `&map:get` arg 2 expects type `:tag`, but got `:string`"),
+    stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("Proc `&map:get` arg 2 expects type `:tag`, but got `:string`"),
     "{stderr}"
   );
 }
@@ -2383,7 +2383,7 @@ fn each_method_keeps_the_element_callback_relation() {
       fixture
         .replace(typed_callback, "hint-fn $ Fn String (-> Unit)")
         .replace("assert |kind $ = (:kind r) :font", ", &unit"),
-      "E_METHOD_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "open receiver",
@@ -2682,7 +2682,7 @@ fn list_insertions_reject_a_known_incompatible_item() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "accepted {expression}");
     assert!(
-      stderr.contains("E_PROC_ARG_TYPE_MISMATCH") && stderr.contains("arg 2 expects type `:number`, but got `:string`"),
+      stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("arg 2 expects type `:number`, but got `:string`"),
       "{expression}: {stderr}"
     );
   }
@@ -2739,7 +2739,7 @@ fn later_union_argument_widens_generic_binding() {
     ("(merge-maps ({} (:width 10)) words)", "E_FN_ARG_TYPE_MISMATCH", "map<tag, string>"),
     (
       "(&merge ({} (:width 10)) words)",
-      "E_PROC_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
       "in call at app.main/main!",
     ),
     ("(same-ref r1 r2)", "E_FN_ARG_TYPE_MISMATCH", "ref<"),
@@ -2811,7 +2811,7 @@ fn set_growth_procs_reject_mismatched_concrete_members() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{expression} must fail");
     assert!(
-      stderr.contains("E_PROC_ARG_TYPE_MISMATCH") && stderr.contains("number") && stderr.contains("string"),
+      stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("number") && stderr.contains("string"),
       "{expression}: {stderr}"
     );
   }
@@ -3162,7 +3162,7 @@ fn bare_broad_types_fail_the_check_and_block_dependents() {
   let output = run_calcit(&snapshot, &["--check-only"]);
   assert!(!output.status.success(), "an unreasoned AnyFn must fail the check");
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("[E_OPEN_WITHOUT_REASON] [Error]"), "stderr:\n{stderr}");
+  assert!(stderr.contains("[E_BROAD_TYPE] [Error]"), "stderr:\n{stderr}");
   let output = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
   assert!(!output.status.success(), "an unreasoned AnyFn must fail the strict check");
   let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("strict check json");
@@ -3172,7 +3172,7 @@ fn bare_broad_types_fail_the_check_and_block_dependents() {
     .find(|row| row["definition"] == "app.main/broad")
     .expect("broad definition row");
   assert_eq!(broad["status"], "failed");
-  assert_eq!(broad["diagnostics"][0]["code"], "E_OPEN_WITHOUT_REASON");
+  assert_eq!(broad["diagnostics"][0]["code"], "E_BROAD_TYPE");
 }
 
 #[test]
@@ -3313,8 +3313,8 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
   );
   let result = run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]);
   assert!(
-    !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_REMOVED_USER_VARIADIC"),
-    "user variadic trait impl must fail with E_REMOVED_USER_VARIADIC: {result:?}"
+    !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_REMOVED_SYNTAX"),
+    "user variadic trait impl must fail with E_REMOVED_SYNTAX: {result:?}"
   );
 }
 
@@ -3355,34 +3355,34 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
   );
   let target = "test-traits.main/test-qualified-contains-boundary";
   for (expr, code) in [
-    ("any? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("every? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("each 42 (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? 42 (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? 42 (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each 42 (fn (x) &unit)", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter 42 (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? 42 :x", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("every? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("each |text (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? |text (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? |text (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each |text (fn (x) &unit)", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter |text (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? |text 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("every? &unit (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("each &unit (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? &unit (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? &unit (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each &unit (fn (x) &unit)", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter &unit (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? &unit :x", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? (Person0 :name |Ada) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("every? (Some 1) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
-    ("each (Some 1) (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? (Person0 :name |Ada) (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? (Some 1) (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each (Some 1) (fn (x) &unit)", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter (Person0 :name |Ada) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? (Person0 :name |Ada) :Ada", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter (Some 1) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? (Some 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? (dyn:box ([] 1) Debug) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? (dyn:box ([] 1) Debug) (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter (dyn:box 42 Debug) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? (dyn:box 42 Debug) :x", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
-      "E_CALL_ARGUMENT_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
@@ -3392,12 +3392,12 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
       "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
-    ("let ((pred any?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("let ((pred every?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
-    ("let ((pred each)) (pred 42 (fn (x) &unit))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred any?)) (pred 42 (fn (x) true))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((pred every?)) (pred 42 (fn (x) true))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((pred each)) (pred 42 (fn (x) &unit))", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((pred filter)) (pred 42 (fn (x) true))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("let ((pred includes?)) (pred 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
-    ("any? & ([] 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("any? & ([] 42 (fn (x) true))", "E_FN_ARG_TYPE_MISMATCH"),
     ("filter & ([] 42 (fn (x) true))", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
     ("any? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3408,7 +3408,7 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (any? x (fn (_y) true))))) true",
-      "E_CALL_ARGUMENT_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
@@ -3444,7 +3444,7 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
-      "E_CALL_ARGUMENT_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
@@ -3536,12 +3536,12 @@ fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
   }
 
   for (body, code) in [
-    ("let ((f (fn (v) (&+ v 1)))) (f |bad)", "E_PROC_ARG_TYPE_MISMATCH"),
+    ("let ((f (fn (v) (&+ v 1)))) (f |bad)", "E_FN_ARG_TYPE_MISMATCH"),
     ("let ((f (fn (v) v))) (f |bad)", "E_FN_RETURN_TYPE_MISMATCH"),
-    ("let ((f (fn (v) (&+ v 1)))) (f 41) (f |bad)", "E_PROC_ARG_TYPE_MISMATCH"),
+    ("let ((f (fn (v) (&+ v 1)))) (f 41) (f |bad)", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "let ((f (fn (v) (hint-fn (Fn Number (-> Number))) v))) (f |bad)",
-      "E_LOCAL_FN_ARG_TYPE_MISMATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("let ((f (fn (v) (&+ v 1))) (fs ([] f))) 42", "E_CALL_ARGUMENT_UNPROVEN"),
     (
@@ -4923,12 +4923,8 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     ("first & $ [] & ([] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
     ("let ((pred first)) (pred & $ [] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
     ("let ((pred get)) (pred & $ [] 42 :x)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    (
-      "let ((pred get)) (pred (Item :value 1) :value)",
-      "E_STRUCT_FIELD_OPTIONAL_LOOKUP",
-      vec![3, 2],
-    ),
-    ("get & $ [] (Item :value 1) :value", "E_STRUCT_FIELD_OPTIONAL_LOOKUP", vec![3]),
+    ("let ((pred get)) (pred (Item :value 1) :value)", "E_STRUCT_CONTRACT", vec![3, 2]),
+    ("get & $ [] (Item :value 1) :value", "E_STRUCT_CONTRACT", vec![3]),
     ("get & $ [] ({} (:a 1)) 123", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
     (
       "let ((k (assert-type :a Dynamic))) (get & $ [] ({} (:a 1)) k)",
@@ -6853,7 +6849,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !bad_cast_all.status.success(),
     "wrong try-js-cast arity inside isolated :js-ffi helper must fail --all-defs"
   );
-  assert!(String::from_utf8_lossy(&bad_cast_all.stdout).contains("E_JS_CAST_INVALID"));
+  assert!(String::from_utf8_lossy(&bad_cast_all.stdout).contains("E_JS_FFI_CONTRACT"));
   let bad_cast_ns = run_calcit(
     &bad_cast_arity_snapshot,
     &["--check-only", "--ns", "repro.core", "--format", "json"],
@@ -6862,7 +6858,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !bad_cast_ns.status.success(),
     "wrong try-js-cast arity inside isolated :js-ffi helper must fail --ns"
   );
-  assert!(String::from_utf8_lossy(&bad_cast_ns.stdout).contains("E_JS_CAST_INVALID"));
+  assert!(String::from_utf8_lossy(&bad_cast_ns.stdout).contains("E_JS_FFI_CONTRACT"));
 
   // 4. Negative guard (a): calling `to-js` from `:native` `main!` fails `--check-only`, `--all-defs`, and `--ns`.
   let reachable_violation = directory.0.join("reachable-from-native.cirru");
@@ -7635,7 +7631,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !macro_unselected_bad.status.success(),
     "error inside unselected macro-reached :js-ffi adapter must fail --ns repro.wrap"
   );
-  assert!(String::from_utf8_lossy(&macro_unselected_bad.stdout).contains("E_UNTYPED_JS_OBJECT_ACCESS"));
+  assert!(String::from_utf8_lossy(&macro_unselected_bad.stdout).contains("E_JS_FFI_CONTRACT"));
 }
 
 #[test]
@@ -8003,10 +7999,7 @@ fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
     let res = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
     assert!(!res.status.success(), "{label} must fail check-only");
     let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
-    assert!(
-      out.contains("E_REMOVED_ANONYMOUS_ENUM"),
-      "{label}: expected E_REMOVED_ANONYMOUS_ENUM:\n{out}"
-    );
+    assert!(out.contains("E_REMOVED_SYNTAX"), "{label}: expected E_REMOVED_SYNTAX:\n{out}");
   }
 }
 
@@ -8092,20 +8085,20 @@ fn retired_try_apply_and_user_variadic_fail_with_compile_time_errors() {
   };
 
   assert!(
-    has_diag("app.main/var-defn", "E_REMOVED_USER_VARIADIC", "var-defn"),
-    "expected E_REMOVED_USER_VARIADIC on app.main/var-defn, got: {definitions:#?}"
+    has_diag("app.main/var-defn", "E_REMOVED_SYNTAX", "var-defn"),
+    "expected E_REMOVED_SYNTAX on app.main/var-defn, got: {definitions:#?}"
   );
   assert!(
-    has_diag("app.main/use-var-fn", "E_REMOVED_USER_VARIADIC", "& args"),
-    "expected E_REMOVED_USER_VARIADIC on app.main/use-var-fn, got: {definitions:#?}"
+    has_diag("app.main/use-var-fn", "E_REMOVED_SYNTAX", "& args"),
+    "expected E_REMOVED_SYNTAX on app.main/use-var-fn, got: {definitions:#?}"
   );
   assert!(
     has_diag("app.main/use-apply", "E_REMOVED_CORE_FUNCTION", "apply"),
     "expected E_REMOVED_CORE_FUNCTION on app.main/use-apply, got: {definitions:#?}"
   );
   assert!(
-    has_diag("app.main/use-try", "E_REMOVED_TRY", "Result<T, E>"),
-    "expected E_REMOVED_TRY on app.main/use-try, got: {definitions:#?}"
+    has_diag("app.main/use-try", "E_REMOVED_SYNTAX", "Result<T, E>"),
+    "expected E_REMOVED_SYNTAX on app.main/use-try, got: {definitions:#?}"
   );
   for ok_def in ["app.main/my-macro", "app.main/opt-ok", "app.main/main!"] {
     let row = definitions

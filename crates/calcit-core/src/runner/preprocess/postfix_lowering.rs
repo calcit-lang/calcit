@@ -13,7 +13,7 @@ pub(super) fn try_preprocess_tag_access_head(
 ) -> Result<Option<Calcit>, CalcitErr> {
   // `.:field receiver` (and `receiver.:field`) is receiver-first shorthand for
   // external-object properties and nominal Struct fields. Legacy Map / dynamic
-  // `m.:field` shorthand was removed in 0.63.0 (`E_REMOVED_TAG_ACCESS`).
+  // `m.:field` shorthand was removed in 0.63.0 (`E_REMOVED_SYNTAX`).
   if let Calcit::Method(field_name, calcit::MethodKind::TagAccess) = head_form {
     if args.len() == 1 {
       let receiver_type = resolve_type_value(&args[0], scope_types).or_else(|| {
@@ -47,7 +47,7 @@ pub(super) fn try_preprocess_tag_access_head(
       format!(
         "postfix `.:{field_name}` map-key / dynamic shorthand was removed in 0.63.0; use `(.get m :{field_name})` for explicit `Option<V>` lookup or define a nominal `defstruct` (and use `(:{field_name} x)` or `x.:{field_name}` on a typed Struct)"
       ),
-      "E_REMOVED_TAG_ACCESS",
+      "E_REMOVED_SYNTAX",
       call_stack,
       head_form.get_location().or_else(|| args.first().and_then(Calcit::get_location)),
     ));
@@ -344,7 +344,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                     "postfix nominal method `.{method_name}` cannot be statically specialized because its receiver source is {}; provide a statically known {receiver_requirement} schema or call {helper_hint} at an explicit open boundary",
                     receiver_cause.label(),
                   ),
-                  "E_DYNAMIC_POSTFIX_METHOD",
+                  "E_DYNAMIC_METHOD_DISPATCH",
                   call_stack,
                   location,
                 ));
@@ -353,7 +353,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                 "[Error] postfix nominal method `.{method_name}` requires a statically known {receiver_requirement} receiver in {file_ns}/{def_name}, but its receiver source is {}; narrow it with a schema/assertion before using method syntax, or call {helper_hint} at an intentional Dynamic boundary",
                 receiver_cause.label(),
               );
-              gen_check_warning_code_at(message, "E_DYNAMIC_POSTFIX_METHOD", file_ns, location, check_warnings);
+              gen_check_warning_code_at(message, "E_DYNAMIC_METHOD_DISPATCH", file_ns, location, check_warnings);
             } else {
               if strict_types_enabled() && should_emit_project_source_lint(file_ns) {
                 return Err(CalcitErr::use_msg_stack_location_with_code(
@@ -363,7 +363,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                     receiver_cause.label(),
                     receiver_cause.migration(),
                   ),
-                  "E_DYNAMIC_POSTFIX_METHOD",
+                  "E_DYNAMIC_METHOD_DISPATCH",
                   call_stack,
                   location,
                 ));

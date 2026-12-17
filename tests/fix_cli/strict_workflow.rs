@@ -1404,7 +1404,7 @@ fn strict_workflow_still_rejects_invalid_callback_in_inferred_entry() {
       .as_array()
       .unwrap()
       .iter()
-      .any(|diagnostic| diagnostic["code"] == "E_CALL_ARGUMENT_MISMATCH"),
+      .any(|diagnostic| diagnostic["code"] == "E_FN_ARG_TYPE_MISMATCH"),
     "{report}"
   );
 }

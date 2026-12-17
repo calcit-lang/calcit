@@ -960,10 +960,10 @@ fn query_and_edit_can_open_and_migrate_legacy_nil_schema_while_strict_load_rejec
   // Strict snapshot load (used by --check-only / run / js / wasm / eval) must still reject Nil schema.
   let parsed_before = super::read_snapshot_edn(&path_str).expect("parse legacy EDN");
   let strict_err = calcit_core::snapshot::load_snapshot_data(&parsed_before, &path_str)
-    .expect_err("strict load must reject legacy Nil schema with E_NIL_TYPE_FORBIDDEN");
+    .expect_err("strict load must reject legacy Nil schema with E_NIL_LITERAL_FORBIDDEN");
   assert!(
     strict_err.contains(calcit_core::snapshot::NIL_TYPE_FORBIDDEN_ERROR),
-    "expected E_NIL_TYPE_FORBIDDEN, got: {strict_err}"
+    "expected E_NIL_LITERAL_FORBIDDEN, got: {strict_err}"
   );
 
   // Source tools (query / edit / tree / cursor) must be able to open the snapshot to inspect & migrate it.

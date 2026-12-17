@@ -66,7 +66,7 @@ Symbol 字面量 `'team-id` 推断为 `Symbol`，所以在 `defunion RouteSegmen
 
 这些规则在 `defunion` 声明处就会检查，即使还没有代码用到这个类型。
 
-schema 里不能内联写 `Union A B`，会报 `E_UNION_INLINE`，必须先用 `defunion` 起名。
+schema 里不能内联写 `Union A B`，会报 `E_UNION_MEMBER_INVALID`，必须先用 `defunion` 起名。
 
 ## 递归 union
 

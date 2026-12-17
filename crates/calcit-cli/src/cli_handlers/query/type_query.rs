@@ -915,7 +915,7 @@ pub(super) fn type_at_expected_mismatch_diagnostic(
     return None;
   }
   Some(ContextDiagnostic {
-    code: "W_TYPE_AT_EXPECTED_MISMATCH".to_owned(),
+    code: "W_TYPE_AT_UNRESOLVED".to_owned(),
     phase: "type-check",
     severity: "warning",
     message: format!(

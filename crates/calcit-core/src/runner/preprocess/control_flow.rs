@@ -1375,7 +1375,7 @@ pub(super) fn process_match(
                   ctx.file_ns,
                   ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
                 ),
-                "E_MATCH_PAYLOAD_ARITY",
+                "E_MATCH_SHAPE",
                 ctx.file_ns,
                 ctx.check_warnings,
               );

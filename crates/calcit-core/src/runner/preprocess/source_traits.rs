@@ -164,7 +164,7 @@ pub(crate) fn resolve_trait_reference_target(form: &Calcit, file_ns: &str) -> Op
 }
 
 /// Source-backed parents of a trait; unresolved references are left to the
-/// declaration check, which reports them with `E_TRAIT_REQUIRES`.
+/// declaration check, which reports them with `E_INVALID_TRAIT_SCHEMA`.
 pub(super) fn resolve_trait_requires_from_source<'a>(
   parents: impl Iterator<Item = &'a Calcit>,
   file_ns: &str,

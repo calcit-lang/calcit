@@ -388,7 +388,7 @@ impl<'a> FnCodegen<'a> {
         if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
           return Err(PerceusCodegenError::new(
             self.owner.to_owned(),
-            format!("E_WASM_NIL_TYPE_EVIDENCE: nil? requires a statically proven argument type in the current scalar ABI, got `{eff}`"),
+            format!("E_WASM_TARGET: nil? requires a statically proven argument type in the current scalar ABI, got `{eff}`"),
           ));
         }
         self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Nil))
