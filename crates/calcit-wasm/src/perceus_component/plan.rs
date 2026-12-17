@@ -305,6 +305,7 @@ pub(crate) fn prepare_component_for_program(
                   }
                   params.push(resolved);
                 }
+                let param_names = pf.params.iter().map(|p| p.sym.to_string()).collect();
                 let result = resolve_cabi_type_with_ownership(&owner, &pf.return_ty, registry, true).map_err(wrap_cabi_err)?;
                 plan.import_adapters.insert(
                   owner.clone(),
@@ -312,6 +313,7 @@ pub(crate) fn prepare_component_for_program(
                     module: resolved_module,
                     symbol: resolved_symbol,
                     is_async,
+                    param_names,
                     params,
                     result,
                     host_import_idx: 0,

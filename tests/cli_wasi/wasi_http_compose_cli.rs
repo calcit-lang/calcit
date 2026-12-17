@@ -409,8 +409,59 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   let wasm_stderr = String::from_utf8_lossy(&wasm_err.stderr);
   assert!(wasm_stderr.contains("--emit-core"), "{wasm_stderr}");
 
-  // 2. Omitting --emit-core on --world http still rejects arbitrary custom imports with an actionable hint.
-  let without_emit_core = calcit_emit(&[compose_snapshot.to_str().unwrap(), "wasi", "--world", "http"], tmp.path());
+  // 2a. Valid WIT custom import (`demo:crypto/signer@0.1.0`) without `--emit-core` now auto-assembles
+  //     a validated Component directly on `--world http`.
+  let direct_comp_dir = tmp.path().join("http-direct-component");
+  let direct_comp_ok = calcit_emit(&[compose_snapshot.to_str().unwrap(), "wasi", "--world", "http"], &direct_comp_dir);
+  assert!(
+    direct_comp_ok.status.success(),
+    "expected auto-assembled Component on --world http, got:\n{}",
+    String::from_utf8_lossy(&direct_comp_ok.stderr)
+  );
+  let direct_comp_bytes = fs::read(direct_comp_dir.join("program.wasm")).expect("read auto-assembled component");
+  assert!(
+    wasmparser::Parser::is_component(&direct_comp_bytes),
+    "expected WebAssembly Component from automatic WIT world assembly"
+  );
+  let direct_engine = wasmtime::Engine::default();
+  let direct_component =
+    wasmtime::component::Component::new(&direct_engine, &direct_comp_bytes).expect("auto-assembled component must validate");
+  let direct_comp_ty = direct_component.component_type();
+  let direct_imports: Vec<&str> = direct_comp_ty.imports(&direct_engine).map(|(n, _)| n).collect();
+  let direct_exports: Vec<&str> = direct_comp_ty.exports(&direct_engine).map(|(n, _)| n).collect();
+  assert!(
+    direct_imports.contains(&"demo:crypto/signer@0.1.0"),
+    "auto-assembled component must import demo:crypto/signer@0.1.0: {direct_imports:?}"
+  );
+  assert_eq!(direct_exports, vec!["wasi:http/incoming-handler@0.2.12"]);
+
+  // 2b. Non-WIT module names without `--emit-core` on `--world http` still fail with E_WASM_CAPABILITY and `--emit-core` hint.
+  let non_wit_http = tmp.path().join("non-wit-http.cirru");
+  fs::write(
+    &non_wit_http,
+    r#"
+{}
+  :about "|test snapshot"
+  :package |app
+  :entries $ {} $ :default
+    {} (:description "|non-wit import in http check") (:init-fn 'app.main/handle) (:mode :native) (:reload-fn 'app.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'raw-call $ %{} 'CodeEntry (:doc |) (:code $ quote $ defwasm-import raw-call (x) |raw_host |call) (:examples $ [])
+          :schema $ quote $ Fn String (-> String)
+        'handle $ %{} 'CodeEntry (:doc |) (:code $ quote $ defn handle (req) (Result :ok (HttpResponse :status 200 :headers ([]) :body (HttpBody :text (raw-call (:path req)))))) (:examples $ [])
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |) (:code $ quote $ defn reload! () &unit) (:examples $ [])
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |) (:code $ quote $ ns app.main)
+"#,
+  )
+  .expect("write non-wit-http snapshot");
+  let without_emit_core = calcit_emit(&[non_wit_http.to_str().unwrap(), "wasi", "--world", "http"], tmp.path());
   assert!(!without_emit_core.status.success());
   let without_stderr = String::from_utf8_lossy(&without_emit_core.stderr);
   assert!(without_stderr.contains("E_WASM_CAPABILITY"), "{without_stderr}");
@@ -788,6 +839,48 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     validate.status.success(),
     "validate composed component failed: {}",
     String::from_utf8_lossy(&validate.stderr)
+  );
+
+  // 4b. Verify the directly auto-assembled `calcit wasi --world http` Component (without `--emit-core`
+  //     or handwritten WIT) also composes cleanly with the Rust `signer` provider and validates.
+  let direct_svc = work.path().join("direct-service.wasm");
+  let emit_direct = calcit_raw(&[
+    snapshot,
+    "wasi",
+    "--world",
+    "http",
+    "--output",
+    direct_svc.to_str().expect("utf8 direct svc"),
+  ]);
+  assert!(
+    emit_direct.status.success(),
+    "direct auto-assembled wasi --world http failed: {}",
+    String::from_utf8_lossy(&emit_direct.stderr)
+  );
+  let direct_composed = work.path().join("direct-composed.wasm");
+  let compose_direct = Command::new(&wasm_tools)
+    .arg("compose")
+    .arg(&direct_svc)
+    .arg("-d")
+    .arg(&signer_component)
+    .arg("-o")
+    .arg(&direct_composed)
+    .output()
+    .expect("compose direct auto-assembled service");
+  assert!(
+    compose_direct.status.success(),
+    "compose direct auto-assembled service failed: {}",
+    String::from_utf8_lossy(&compose_direct.stderr)
+  );
+  let validate_direct = Command::new(&wasm_tools)
+    .args(["validate", "--features", "all"])
+    .arg(&direct_composed)
+    .output()
+    .expect("validate direct composed component");
+  assert!(
+    validate_direct.status.success(),
+    "validate direct composed component failed: {}",
+    String::from_utf8_lossy(&validate_direct.stderr)
   );
 
   // 5. Run live `wasmtime serve --addr 127.0.0.1:0` under 8 MiB memory cap and verify all routes + instance reuse.

@@ -638,13 +638,14 @@ pub(super) struct CabiExportAdapter {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CabiImportAdapter {
-  pub(super) module: String,
-  pub(super) symbol: String,
-  pub(super) is_async: bool,
-  pub(super) params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
-  pub(super) result: (CabiType, Arc<CalcitTypeAnnotation>),
-  pub(super) host_import_idx: u32,
+pub(crate) struct CabiImportAdapter {
+  pub(crate) module: String,
+  pub(crate) symbol: String,
+  pub(crate) is_async: bool,
+  pub(crate) param_names: Vec<String>,
+  pub(crate) params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
+  pub(crate) result: (CabiType, Arc<CalcitTypeAnnotation>),
+  pub(crate) host_import_idx: u32,
 }
 
 pub(super) fn format_export_symbol(interface: Option<&str>, symbol: &str) -> String {

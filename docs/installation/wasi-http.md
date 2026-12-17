@@ -177,13 +177,33 @@ bash profiling/wasi-http-stream/run.sh
 
 完整数据库联动与流式验收标准见 [`profiling/wasi-http-stream/README.md`](../../profiling/wasi-http-stream/README.md)。
 
-## 6. 组合外部第三方 Component（`--emit-core`）
+## 6. 通用 `defwasm-import` 自动 WIT world 组装与外部组合
 
-当 `wasi` 微型服务或命令行需要调用第三方 Component 时，可为 `calcit wasi`（默认 `--boundary component`）传入 `--emit-core` 跳过内置封装并输出 Canonical ABI core module，再使用标准 `wasm-tools component embed` / `new` / `compose` 与外部组件组合：
+`calcit wasi --world http` 支持直接消费任意符合 WIT 标识规范（`<namespace>:<package>/<interface>[@<semver>]`）的同步 `defwasm-import` 能力接口，并在打包阶段根据闭合 Canonical ABI 类型自动组装对应的 WIT world、record、enum、variant、受控 `resource` 句柄及跨接口 `use` 引用，无需 `--emit-core` 或手写外部 `.wit` 文件即可直接产出可部署的 WASI Component：
 
-- 仅支持位于 Component boundary 且使用受支持 Canonical ABI 类型的 `defwasm-import` 接口。
-- `--world http` 仅接受同步（sync）自定义导入，拒绝异步导入。
-- `--world command` 同时接受同步与异步（async）自定义导入。
+- 标准云原生能力接口示例：`wasi:logging/logging@0.1.0-draft`、`wasi:config/store@0.2.0-draft`、`wasi:config/runtime@0.2.0-draft`、`wasi:keyvalue/store@0.2.0-draft`（含 `resource bucket`）、`wasmcloud:messaging/consumer@0.2.0` 以及自定义业务 RPC 接口（如 `demo:crypto/signer@0.1.0`）。
+- 与 `--wasi-version <0.2.x>`、`calcit:http/upstream@0.1.0` 出站组合以及 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)` 协同工作；用户自定义接口声明的版本（如 `@0.1.0-draft`、`@0.2.0-draft`）保持原样，仅编译器管理的 WASI 0.2 HTTP/IO/CLI/Clocks/Random 随 `--wasi-version` 同步切换。
+- 仅在入口实际可达的 `defwasm-import` 会被编入最终 Component 的导入表；未引用导入会被自动裁剪。
+- 全无 payload 的 `defenum` 自动映射为 WIT `enum`（匹配 `wasi:logging/logging` 的 `level` 等接口），含 payload 的 `defenum` 映射为 WIT `variant`，`defstruct` 映射为 WIT `record`（保持源码字段声明顺序）。
+
+```cirru.no-check
+defenum Level (:trace) (:debug) (:info) (:warn) (:error) (:critical)
+defenum ConfigError (:upstream String) (:io String)
+
+defwasm-import host-log (level context message) |wasi:logging/logging@0.1.0-draft |log
+defwasm-import config-get (key) |wasi:config/store@0.2.0-draft |get
+```
+
+```bash
+# 直接产出带自动组装 WIT world 的标准 WASI Component（可直接部署到 wasmCloud v2 或交给 wasm-tools compose）
+calcit calcit.cirru wasi --world http --wasi-version 0.2.0 --output build/component.wasm
+wasm-tools compose build/component.wasm -d target/external-provider.wasm -o target/composed.wasm
+```
+
+当需要使用外部手工维护的 WIT world、导入非 WIT 模块名，或在 `--world command` 下组合第三方异步 Component 时，仍可为 `calcit wasi`（默认 `--boundary component`）传入 `--emit-core` 跳过内置封装并输出 Canonical ABI core module，再配合 `wasm-tools component embed` / `new` / `compose` 完成封装：
+
+- `--world http` 仅接受同步（sync）自定义导入，拒绝异步导入（`E_WASI_HTTP`）；非 WIT 模块名在不传 `--emit-core` 时报 `E_WASM_CAPABILITY`，非法 WIT 符号或资源方法接收者不匹配报 `E_COMPONENT_IR_CONTRACT`。
+- `--world command` 配合 `--emit-core` 同时接受同步与异步（async）自定义导入。
 - 两种 world 均不允许自定义导入覆盖编译器管理的 WASI 命名空间（如 `wasi:http/*`、`wasi:io/*`、`wasi:clocks/*`、`wasi:cli/*`、`[export]wasi:cli/*`、`wasi:random/*`、`wasi:filesystem/*`、`wasi:sockets/*`）。
 
 ```bash
@@ -199,5 +219,5 @@ wasmtime serve --addr 127.0.0.1:8080 target/composed.wasm
 ## 限制
 
 - 默认 `calcit wasi --world http` 当前产出 WASI Preview 2 `incoming-handler@0.2.12` 组件以兼容主流宿主；WASI 0.3 原生流式服务通过独立组件组合路径交付。
-- `--world http` 中的 `get-env` 仅提供只读进程启动环境变量视图（`wasi:cli/environment@0.2.12`），不提供动态刷新键值配置（未来按需扩展 `wasi:config/store`）。
+- `--world http` 中的 `get-env` 仅提供只读进程启动环境变量视图（`wasi:cli/environment@0.2.12`）；需要动态键值配置或云原生能力注入时，直接通过 `defwasm-import` 导入 `wasi:config/store`、`wasi:logging/logging` 或 `wasi:keyvalue/store`。
 - 有界出站接口不支持任意动态域名跳转、裸 Socket 或跳过 `max-response-bytes` 上限。

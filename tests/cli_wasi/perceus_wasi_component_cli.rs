@@ -2124,7 +2124,8 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
     )
   };
 
-  // 1. Arbitrary custom import without `--emit-core` must fail with `E_WASM_CAPABILITY`.
+  // 1a. Valid WIT custom import (`acme:service/rpc@0.1.0`) without `--emit-core` now succeeds
+  // via automatic WIT world assembly and emits a validated Component.
   let custom_snap = work.path().join("http-custom.cirru");
   fs::write(
     &custom_snap,
@@ -2140,9 +2141,31 @@ fn cli_wasi_http_perceus_enforces_db_and_upstream_import_contracts_and_prunes_un
     home.path(),
     &["wasi", custom_snap.to_str().unwrap(), "--world", "http", "--check-only"],
   );
-  assert!(!custom_out.status.success());
-  let custom_err = String::from_utf8_lossy(&custom_out.stderr);
-  assert!(custom_err.contains("E_WASM_CAPABILITY"), "{custom_err}");
+  assert!(
+    custom_out.status.success(),
+    "valid WIT custom import should auto-assemble on --world http:\n{}",
+    String::from_utf8_lossy(&custom_out.stderr)
+  );
+
+  // 1b. Non-WIT custom module name (`raw_host`) without `--emit-core` must fail with `E_WASM_CAPABILITY`.
+  let non_wit_snap = work.path().join("http-non-wit.cirru");
+  fs::write(
+    &non_wit_snap,
+    make_http_snap(
+      r#"        'custom-call $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import custom-call (x) |raw_host |call
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)"#,
+    ),
+  )
+  .unwrap();
+  let non_wit_out = run_calcit(
+    home.path(),
+    &["wasi", non_wit_snap.to_str().unwrap(), "--world", "http", "--check-only"],
+  );
+  assert!(!non_wit_out.status.success());
+  let non_wit_err = String::from_utf8_lossy(&non_wit_out.stderr);
+  assert!(non_wit_err.contains("E_WASM_CAPABILITY"), "{non_wit_err}");
 
   // 2. Reserved `wasi:*` import with `--emit-core` must fail with `E_WASI_HTTP`.
   let reserved_snap = work.path().join("http-reserved.cirru");

@@ -31,8 +31,8 @@ use crate::perceus_codegen::{
 };
 use crate::{Wasi02Version, WasiWorld};
 
-pub(crate) use cabi_types::CabiType;
-use cabi_types::{CabiExportAdapter, CabiImportAdapter};
+use cabi_types::CabiExportAdapter;
+pub(crate) use cabi_types::{CabiImportAdapter, CabiType};
 pub(crate) use expr_hooks::{
   emit_component_raise_spread_stderr, emit_component_raise_stderr, emit_component_stdio_line, is_wasi_core_intrinsic,
   try_emit_wasi_core_call, try_emit_wasi_method, try_emit_wasi_proc,
@@ -735,8 +735,9 @@ pub(crate) fn package_perceus_component(
   match options.world {
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
     WasiWorld::Http => {
-      let has_non_upstream_custom_imports = plan.import_adapters.values().any(|a| a.module != crate::http_outgoing::MODULE);
-      crate::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports, options.wasi_version)
+      let mut custom_imports: Vec<&CabiImportAdapter> = plan.import_adapters.values().collect();
+      custom_imports.sort_by(|a, b| (&a.module, &a.symbol).cmp(&(&b.module, &b.symbol)));
+      crate::http_outgoing::package_wasi_http_component(bytes, &custom_imports, options.wasi_version)
         .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e))
     }
     WasiWorld::Realtime => {

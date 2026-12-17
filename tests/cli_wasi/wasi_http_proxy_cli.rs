@@ -2920,3 +2920,773 @@ fn http_proxy_wasi_version_020_emits_consistent_component_core_db_upstream_and_s
     );
   }
 }
+
+mod cloud_native_wit_host {
+  use std::collections::HashMap;
+  use std::sync::{Arc, Mutex};
+
+  use wasmtime::component::{HasSelf, Linker, Resource, ResourceAny, ResourceType, Val};
+  use wasmtime::{Store, StoreContextMut};
+
+  pub struct BucketRep;
+  pub struct IncomingReqRep;
+  pub struct IncomingBodyRep;
+  pub struct InputStreamRep;
+  pub struct FieldsRep;
+  pub struct OutgoingRespRep;
+  pub struct OutgoingBodyRep;
+  pub struct OutputStreamRep;
+  pub struct OutparamRep;
+  pub struct IoErrorRep;
+
+  wasmtime::component::bindgen!({
+    inline: r#"
+      package test:cloud-host@0.1.0;
+
+      world cloud-capabilities {
+        import wasi:logging/logging@0.1.0-draft;
+        import wasi:config/store@0.2.0-draft;
+        import wasi:keyvalue/store@0.2.0-draft;
+        import wasmcloud:messaging/consumer@0.2.0;
+      }
+
+      package wasi:logging@0.1.0-draft {
+        interface logging {
+          enum level {
+            trace,
+            debug,
+            info,
+            warn,
+            error,
+            critical,
+          }
+          log: func(level: level, context: string, message: string);
+        }
+      }
+
+      package wasi:config@0.2.0-draft {
+        interface store {
+          variant error {
+            upstream(string),
+            io(string),
+          }
+          get: func(key: string) -> result<option<string>, error>;
+        }
+      }
+
+      package wasi:keyvalue@0.2.0-draft {
+        interface store {
+          variant error {
+            no-such-store,
+            access-denied,
+            other(string),
+          }
+          resource bucket {
+            get: func(key: string) -> result<option<list<u8>>, error>;
+            set: func(key: string, value: list<u8>) -> result<_, error>;
+          }
+          open: func(identifier: string) -> result<bucket, error>;
+        }
+      }
+
+      package wasmcloud:messaging@0.2.0 {
+        interface consumer {
+          record broker-message {
+            subject: string,
+            body: list<u8>,
+            reply-to: option<string>,
+          }
+          publish: func(msg: broker-message) -> result<_, string>;
+        }
+      }
+    "#,
+    world: "test:cloud-host/cloud-capabilities@0.1.0",
+    with: {
+      "wasi:keyvalue/store@0.2.0-draft.bucket": BucketRep,
+    },
+  });
+
+  type KvBacking = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+  #[derive(Default)]
+  pub struct CloudHostState {
+    pub logs: Vec<(String, String, String)>,
+    pub config: HashMap<String, String>,
+    pub kv_stores: HashMap<String, KvBacking>,
+    pub live_buckets: HashMap<u32, KvBacking>,
+    pub next_id: u32,
+    pub buckets_created: usize,
+    pub buckets_dropped: usize,
+    pub published: Vec<(String, Vec<u8>, Option<String>)>,
+
+    // Minimal WASI 0.2 HTTP host state for driving `wasi:http/incoming-handler@0.2.0#handle`.
+    pub req_path: String,
+    pub req_body_chunks: Vec<Vec<u8>>,
+    pub fields: HashMap<u32, Vec<(String, Vec<u8>)>>,
+    pub resp_status: u16,
+    pub resp_body: Vec<u8>,
+    pub outparam_set: bool,
+  }
+
+  impl CloudHostState {
+    fn next_handle(&mut self) -> u32 {
+      self.next_id += 1;
+      self.next_id
+    }
+  }
+
+  impl wasi::logging::logging::Host for CloudHostState {
+    fn log(&mut self, level: wasi::logging::logging::Level, context: String, message: String) {
+      let level_str = match level {
+        wasi::logging::logging::Level::Trace => "trace",
+        wasi::logging::logging::Level::Debug => "debug",
+        wasi::logging::logging::Level::Info => "info",
+        wasi::logging::logging::Level::Warn => "warn",
+        wasi::logging::logging::Level::Error => "error",
+        wasi::logging::logging::Level::Critical => "critical",
+      };
+      self.logs.push((level_str.to_owned(), context, message));
+    }
+  }
+
+  impl wasi::config::store::Host for CloudHostState {
+    fn get(&mut self, key: String) -> Result<Option<String>, wasi::config::store::Error> {
+      if key == "BROKEN_KEY" {
+        return Err(wasi::config::store::Error::Upstream("config backend offline".to_owned()));
+      }
+      Ok(self.config.get(&key).cloned())
+    }
+  }
+
+  impl wasi::keyvalue::store::Host for CloudHostState {
+    fn open(&mut self, identifier: String) -> Result<Resource<BucketRep>, wasi::keyvalue::store::Error> {
+      if identifier.is_empty() {
+        return Err(wasi::keyvalue::store::Error::NoSuchStore);
+      }
+      let backing = self
+        .kv_stores
+        .entry(identifier)
+        .or_insert_with(|| Arc::new(Mutex::new(HashMap::new())))
+        .clone();
+      let id = self.next_handle();
+      self.live_buckets.insert(id, backing);
+      self.buckets_created += 1;
+      Ok(Resource::new_own(id))
+    }
+  }
+
+  impl wasi::keyvalue::store::HostBucket for CloudHostState {
+    fn get(&mut self, self_: Resource<BucketRep>, key: String) -> Result<Option<Vec<u8>>, wasi::keyvalue::store::Error> {
+      let backing = self.live_buckets.get(&self_.rep()).expect("live bucket for get");
+      Ok(backing.lock().expect("lock kv").get(&key).cloned())
+    }
+
+    fn set(&mut self, self_: Resource<BucketRep>, key: String, value: Vec<u8>) -> Result<(), wasi::keyvalue::store::Error> {
+      let backing = self.live_buckets.get(&self_.rep()).expect("live bucket for set");
+      backing.lock().expect("lock kv").insert(key, value);
+      Ok(())
+    }
+
+    fn drop(&mut self, rep: Resource<BucketRep>) -> wasmtime::Result<()> {
+      let removed = self.live_buckets.remove(&rep.rep());
+      assert!(removed.is_some(), "double-drop or unknown bucket {}", rep.rep());
+      self.buckets_dropped += 1;
+      Ok(())
+    }
+  }
+
+  impl wasmcloud::messaging::consumer::Host for CloudHostState {
+    fn publish(&mut self, msg: wasmcloud::messaging::consumer::BrokerMessage) -> Result<(), String> {
+      self.published.push((msg.subject, msg.body, msg.reply_to));
+      Ok(())
+    }
+  }
+
+  fn drop_val_resources(store: &mut StoreContextMut<'_, CloudHostState>, val: &Val) -> wasmtime::Result<()> {
+    match val {
+      Val::Resource(r) => r.resource_drop(store)?,
+      Val::Option(Some(inner)) => drop_val_resources(store, inner)?,
+      Val::Result(Ok(Some(inner))) | Val::Result(Err(Some(inner))) => drop_val_resources(store, inner)?,
+      Val::Tuple(items) | Val::List(items) => {
+        for item in items {
+          drop_val_resources(store, item)?;
+        }
+      }
+      _ => {}
+    }
+    Ok(())
+  }
+
+  pub fn add_all_to_linker(linker: &mut Linker<CloudHostState>) -> wasmtime::Result<()> {
+    CloudCapabilities::add_to_linker::<_, HasSelf<_>>(linker, |s| s)?;
+
+    // Register WASI 0.2.0 IO + HTTP host stubs so we can invoke `wasi:http/incoming-handler@0.2.0#handle` directly.
+    {
+      let mut io_err = linker.instance("wasi:io/error@0.2.0")?;
+      io_err.resource("error", ResourceType::host::<IoErrorRep>(), |_, _| Ok(()))?;
+    }
+    {
+      let mut io_streams = linker.instance("wasi:io/streams@0.2.0")?;
+      io_streams.resource("input-stream", ResourceType::host::<InputStreamRep>(), |_, _| Ok(()))?;
+      io_streams.resource("output-stream", ResourceType::host::<OutputStreamRep>(), |_, _| Ok(()))?;
+      io_streams.func_new("[method]input-stream.blocking-read", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let state = store.data_mut();
+        if let Some(chunk) = state.req_body_chunks.pop() {
+          let bytes: Vec<Val> = chunk.into_iter().map(Val::U8).collect();
+          results[0] = Val::Result(Ok(Some(Box::new(Val::List(bytes)))));
+        } else {
+          results[0] = Val::Result(Err(Some(Box::new(Val::Variant("closed".to_owned(), None)))));
+        }
+        Ok(())
+      })?;
+      io_streams.func_new("[method]output-stream.blocking-write-and-flush", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let Val::List(bytes) = &args[1] else {
+          wasmtime::bail!("expected list<u8> write buffer");
+        };
+        let data: Vec<u8> = bytes
+          .iter()
+          .map(|v| match v {
+            Val::U8(b) => *b,
+            _ => unreachable!("list<u8> element"),
+          })
+          .collect();
+        store.data_mut().resp_body.extend_from_slice(&data);
+        results[0] = Val::Result(Ok(None));
+        Ok(())
+      })?;
+    }
+    {
+      let mut http_types = linker.instance("wasi:http/types@0.2.0")?;
+      http_types.resource("fields", ResourceType::host::<FieldsRep>(), |mut store, rep| {
+        store.data_mut().fields.remove(&rep);
+        Ok(())
+      })?;
+      http_types.resource("incoming-request", ResourceType::host::<IncomingReqRep>(), |_, _| Ok(()))?;
+      http_types.resource("incoming-body", ResourceType::host::<IncomingBodyRep>(), |_, _| Ok(()))?;
+      http_types.resource("outgoing-response", ResourceType::host::<OutgoingRespRep>(), |_, _| Ok(()))?;
+      http_types.resource("outgoing-body", ResourceType::host::<OutgoingBodyRep>(), |_, _| Ok(()))?;
+      http_types.resource("response-outparam", ResourceType::host::<OutparamRep>(), |_, _| Ok(()))?;
+
+      http_types.func_new("[constructor]fields", |mut store, _ty, _args, results| {
+        let id = store.data_mut().next_handle();
+        store.data_mut().fields.insert(id, Vec::new());
+        let res = ResourceAny::try_from_resource(Resource::<FieldsRep>::new_own(id), &mut store)?;
+        results[0] = Val::Resource(res);
+        Ok(())
+      })?;
+      http_types.func_new("[method]fields.entries", |mut store, _ty, args, results| {
+        let Val::Resource(r) = args[0] else {
+          wasmtime::bail!("expected fields resource");
+        };
+        let typed = r.try_into_resource::<FieldsRep>(&mut store)?;
+        let entries = store
+          .data()
+          .fields
+          .get(&typed.rep())
+          .cloned()
+          .unwrap_or_default()
+          .into_iter()
+          .map(|(k, v)| Val::Tuple(vec![Val::String(k), Val::List(v.into_iter().map(Val::U8).collect())]))
+          .collect();
+        results[0] = Val::List(entries);
+        Ok(())
+      })?;
+      http_types.func_new("[method]fields.append", |mut store, _ty, args, results| {
+        let Val::Resource(r) = args[0] else {
+          wasmtime::bail!("expected fields resource");
+        };
+        let typed = r.try_into_resource::<FieldsRep>(&mut store)?;
+        let Val::String(name) = &args[1] else {
+          wasmtime::bail!("expected header name");
+        };
+        let Val::List(val) = &args[2] else {
+          wasmtime::bail!("expected header value");
+        };
+        let bytes: Vec<u8> = val
+          .iter()
+          .map(|b| match b {
+            Val::U8(x) => *x,
+            _ => unreachable!(),
+          })
+          .collect();
+        store.data_mut().fields.entry(typed.rep()).or_default().push((name.clone(), bytes));
+        results[0] = Val::Result(Ok(None));
+        Ok(())
+      })?;
+      http_types.func_new("[method]incoming-request.method", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        results[0] = Val::Variant("get".to_owned(), None);
+        Ok(())
+      })?;
+      http_types.func_new("[method]incoming-request.path-with-query", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        results[0] = Val::Option(Some(Box::new(Val::String(store.data().req_path.clone()))));
+        Ok(())
+      })?;
+      http_types.func_new("[method]incoming-request.headers", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        store.data_mut().fields.insert(id, Vec::new());
+        let res = ResourceAny::try_from_resource(Resource::<FieldsRep>::new_own(id), &mut store)?;
+        results[0] = Val::Resource(res);
+        Ok(())
+      })?;
+      http_types.func_new("[method]incoming-request.consume", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        let res = ResourceAny::try_from_resource(Resource::<IncomingBodyRep>::new_own(id), &mut store)?;
+        results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(res)))));
+        Ok(())
+      })?;
+      http_types.func_new("[method]incoming-body.stream", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        let res = ResourceAny::try_from_resource(Resource::<InputStreamRep>::new_own(id), &mut store)?;
+        results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(res)))));
+        Ok(())
+      })?;
+      http_types.func_new("[constructor]outgoing-response", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        let res = ResourceAny::try_from_resource(Resource::<OutgoingRespRep>::new_own(id), &mut store)?;
+        results[0] = Val::Resource(res);
+        Ok(())
+      })?;
+      http_types.func_new("[method]outgoing-response.set-status-code", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let Val::U16(code) = args[1] else {
+          wasmtime::bail!("expected u16 status code");
+        };
+        store.data_mut().resp_status = code;
+        results[0] = Val::Result(Ok(None));
+        Ok(())
+      })?;
+      http_types.func_new("[method]outgoing-response.body", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        let res = ResourceAny::try_from_resource(Resource::<OutgoingBodyRep>::new_own(id), &mut store)?;
+        results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(res)))));
+        Ok(())
+      })?;
+      http_types.func_new("[method]outgoing-body.write", |mut store, _ty, args, results| {
+        drop_val_resources(&mut store, &args[0])?;
+        let id = store.data_mut().next_handle();
+        let res = ResourceAny::try_from_resource(Resource::<OutputStreamRep>::new_own(id), &mut store)?;
+        results[0] = Val::Result(Ok(Some(Box::new(Val::Resource(res)))));
+        Ok(())
+      })?;
+      http_types.func_new("[static]outgoing-body.finish", |mut store, _ty, args, results| {
+        for arg in args {
+          drop_val_resources(&mut store, arg)?;
+        }
+        results[0] = Val::Result(Ok(None));
+        Ok(())
+      })?;
+      http_types.func_new("[static]response-outparam.set", |mut store, _ty, args, _results| {
+        for arg in args {
+          drop_val_resources(&mut store, arg)?;
+        }
+        store.data_mut().outparam_set = true;
+        Ok(())
+      })?;
+    }
+    Ok(())
+  }
+
+  pub fn invoke_http_request(store: &mut Store<CloudHostState>, instance: &wasmtime::component::Instance, path: &str) -> (u16, String) {
+    let mut ctx: StoreContextMut<'_, CloudHostState> = store.into();
+    ctx.data_mut().req_path = path.to_owned();
+    ctx.data_mut().req_body_chunks.clear();
+    ctx.data_mut().resp_status = 0;
+    ctx.data_mut().resp_body.clear();
+    ctx.data_mut().outparam_set = false;
+    let req_id = ctx.data_mut().next_handle();
+    let out_id = ctx.data_mut().next_handle();
+    let req_res = ResourceAny::try_from_resource(Resource::<IncomingReqRep>::new_own(req_id), &mut ctx).expect("req resource");
+    let out_res = ResourceAny::try_from_resource(Resource::<OutparamRep>::new_own(out_id), &mut ctx).expect("out resource");
+
+    let iface_idx = instance
+      .get_export_index(&mut ctx, None, "wasi:http/incoming-handler@0.2.0")
+      .expect("wasi:http/incoming-handler@0.2.0 export");
+    let handle_idx = instance
+      .get_export_index(&mut ctx, Some(&iface_idx), "handle")
+      .expect("handle export");
+    let handle_fn = instance.get_func(&mut ctx, handle_idx).expect("handle func");
+    handle_fn
+      .call(&mut ctx, &[Val::Resource(req_res), Val::Resource(out_res)], &mut [])
+      .expect("call incoming-handler#handle");
+    assert!(ctx.data().outparam_set, "handler must set response-outparam");
+    let status = ctx.data().resp_status;
+    let body = String::from_utf8(ctx.data().resp_body.clone()).expect("UTF-8 response body");
+    (status, body)
+  }
+}
+
+#[test]
+fn http_proxy_auto_assembles_standard_cloud_native_wit_capabilities_and_executes_in_wasmtime() {
+  let work = tempfile::tempdir().expect("tempdir");
+  let snap_path = work.path().join("cloud-native-http.cirru");
+  fs::write(
+    &snap_path,
+    r#"
+{} (:about "|Stateless HTTP component consuming wasi:logging, wasi:config, wasi:keyvalue, and wasmcloud:messaging via automatic WIT world assembly")
+  :package |cloud-http
+  :entries $ {}
+    :default $ {} (:description "|cloud-native HTTP handler") (:init-fn 'cloud-http.main/handle) (:mode :native) (:reload-fn 'cloud-http.main/reload!) (:target :wasm)
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'cloud-http.main $ %{} 'FileEntry
+      :defs $ {}
+        'Level $ %{} 'CodeEntry (:doc "|wasi:logging/logging level enum")
+          :code $ quote $ defenum Level (:trace) (:debug) (:info) (:warn) (:error) (:critical)
+          :examples $ []
+          :schema $ quote EnumDef
+        'ConfigError $ %{} 'CodeEntry (:doc "|wasi:config/store error variant")
+          :code $ quote $ defenum ConfigError (:upstream String) (:io String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'KvError $ %{} 'CodeEntry (:doc "|wasi:keyvalue/store error variant")
+          :code $ quote $ defenum KvError (:no-such-store) (:access-denied) (:other String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Bucket $ %{} 'CodeEntry (:doc "|wasi:keyvalue/store opaque resource handle")
+          :code $ quote $ defstruct Bucket
+          :examples $ []
+          :ffi $ {} (:wasm $ {} (:interface |wasi:keyvalue/store@0.2.0-draft) (:resource |bucket))
+          :schema $ quote StructDef
+        'BrokerMessage $ %{} 'CodeEntry (:doc "|wasmcloud:messaging/consumer message record")
+          :code $ quote $ defstruct BrokerMessage (:subject String) (:body Buffer) (:reply-to (Option String))
+          :examples $ []
+          :schema $ quote StructDef
+        'host-log $ %{} 'CodeEntry (:doc "|Emit structured log via wasi:logging/logging")
+          :code $ quote $ defwasm-import host-log (level context message) |wasi:logging/logging@0.1.0-draft |log
+          :examples $ []
+          :schema $ quote $ Fn Level String String (-> Unit)
+        'config-get $ %{} 'CodeEntry (:doc "|Read runtime config via wasi:config/store")
+          :code $ quote $ defwasm-import config-get (key) |wasi:config/store@0.2.0-draft |get
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result (Option String) ConfigError))
+        'kv-open $ %{} 'CodeEntry (:doc "|Open KV bucket handle")
+          :code $ quote $ defwasm-import kv-open (identifier) |wasi:keyvalue/store@0.2.0-draft |open
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result Bucket KvError))
+        'kv-get $ %{} 'CodeEntry (:doc "|Read bytes from borrowed KV bucket")
+          :code $ quote $ defwasm-import kv-get (b key) |wasi:keyvalue/store@0.2.0-draft |[method]bucket.get
+          :examples $ []
+          :schema $ quote $ Fn Bucket String (-> (Result (Option Buffer) KvError))
+        'kv-set $ %{} 'CodeEntry (:doc "|Write bytes to borrowed KV bucket")
+          :code $ quote $ defwasm-import kv-set (b key value) |wasi:keyvalue/store@0.2.0-draft |[method]bucket.set
+          :examples $ []
+          :schema $ quote $ Fn Bucket String Buffer (-> (Result Unit KvError))
+        'msg-publish $ %{} 'CodeEntry (:doc "|Publish message via wasmcloud:messaging/consumer")
+          :code $ quote $ defwasm-import msg-publish (msg) |wasmcloud:messaging/consumer@0.2.0 |publish
+          :examples $ []
+          :schema $ quote $ Fn BrokerMessage (-> (Result Unit String))
+        'respond $ %{} 'CodeEntry (:doc "|Build plain text HTTP response")
+          :code $ quote $ defn respond (status text)
+            Result :ok $ HttpResponse :status status :headers ([]) :body (HttpBody :text text)
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> (Result HttpResponse String))
+        'handle $ %{} 'CodeEntry (:doc "|Stateless HTTP handler consuming all 4 standard WASI/wasmCloud capabilities")
+          :code $ quote $ defn handle (req)
+            let
+                path (:path req)
+                _ (host-log (Level :info) |http-handler path)
+                greeting $ match (config-get |GREETING)
+                  (:ok opt) $ match opt
+                    (:some val) val
+                    (:none) |fallback
+                  (:err _) |config-error
+              match (kv-open |default)
+                (:err _) (respond 503 |kv-open-failed)
+                (:ok bucket)
+                  let
+                      payload (.to-utf8-bytes path)
+                    match (kv-set bucket |last-path payload)
+                      (:err _) (respond 500 |kv-set-failed)
+                      (:ok _)
+                        match (kv-get bucket |last-path)
+                          (:err _) (respond 500 |kv-get-failed)
+                          (:ok opt-bytes)
+                            let
+                                stored-bytes $ match opt-bytes
+                                  (:some bs) bs
+                                  (:none) (.to-utf8-bytes |missing)
+                                stored-text $ match (.to-utf8 stored-bytes)
+                                  (:ok s) s
+                                  (:err _) |bad-utf8
+                                msg $ BrokerMessage :subject |events.http :body stored-bytes :reply-to (Option :none)
+                              match (msg-publish msg)
+                                (:ok _) (respond 200 (str greeting |: stored-text))
+                                (:err err-msg) (respond 502 err-msg)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns cloud-http.main
+"#,
+  )
+  .expect("write cloud-native-http snapshot");
+
+  let snap_str = snap_path.to_str().expect("utf8 snap path");
+
+  // 1. Strict cloud-native policy check passes (:ambient-io, :dynamic, :global-state, :trap all :error).
+  let check_res = calcit_raw(&[snap_str, "--check-only", "--all-defs"]);
+  assert!(
+    check_res.status.success(),
+    "static-core check failed:\n{}\n{}",
+    String::from_utf8_lossy(&check_res.stdout),
+    String::from_utf8_lossy(&check_res.stderr)
+  );
+
+  // 2. Compile directly to a WASI 0.2.0 Component (NO `--emit-core`, NO external WIT, NO `wasm-tools`).
+  let comp_a = work.path().join("component-a.wasm");
+  let comp_b = work.path().join("component-b.wasm");
+  for out_path in [&comp_a, &comp_b] {
+    let build = calcit_raw(&[
+      snap_str,
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+      "--output",
+      out_path.to_str().expect("utf8 output path"),
+    ]);
+    assert!(
+      build.status.success(),
+      "auto-assembled WASI 0.2.0 HTTP component build failed:\n{}\n{}",
+      String::from_utf8_lossy(&build.stdout),
+      String::from_utf8_lossy(&build.stderr)
+    );
+  }
+  let bytes_a = fs::read(&comp_a).expect("read component-a.wasm");
+  let bytes_b = fs::read(&comp_b).expect("read component-b.wasm");
+  assert_eq!(bytes_a, bytes_b, "auto-assembled WASI HTTP Component must be byte-deterministic");
+  assert!(wasmparser::Parser::is_component(&bytes_a), "expected WebAssembly Component");
+
+  let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
+  validator
+    .validate_all(&bytes_a)
+    .expect("auto-assembled Component must pass wasmparser validation");
+
+  // 3. Inspect imports & exports in Wasmtime and execute live HTTP requests across all 4 capabilities!
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  let engine = Engine::new(&config).expect("create Wasmtime engine");
+  let component = Component::new(&engine, &bytes_a).expect("Wasmtime must compile auto-assembled Component");
+  let comp_ty = component.component_type();
+  let imports: Vec<&str> = comp_ty.imports(&engine).map(|(n, _)| n).collect();
+  let exports: Vec<&str> = comp_ty.exports(&engine).map(|(n, _)| n).collect();
+  for expected_import in [
+    "wasi:http/types@0.2.0",
+    "wasi:io/streams@0.2.0",
+    "wasi:io/error@0.2.0",
+    "wasi:logging/logging@0.1.0-draft",
+    "wasi:config/store@0.2.0-draft",
+    "wasi:keyvalue/store@0.2.0-draft",
+    "wasmcloud:messaging/consumer@0.2.0",
+  ] {
+    assert!(
+      imports.contains(&expected_import),
+      "missing expected auto-assembled import `{expected_import}` in {imports:?}"
+    );
+  }
+  assert!(
+    !imports.iter().any(|n| n.contains("@0.2.12")),
+    "WASI 0.2.0 component must not leak @0.2.12 imports: {imports:?}"
+  );
+  assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.0"]);
+
+  let mut linker: wasmtime::component::Linker<cloud_native_wit_host::CloudHostState> = wasmtime::component::Linker::new(&engine);
+  cloud_native_wit_host::add_all_to_linker(&mut linker).expect("bind WASI + cloud-native host interfaces");
+
+  let mut state = cloud_native_wit_host::CloudHostState::default();
+  state.config.insert("GREETING".to_owned(), "welcome".to_owned());
+  let mut store = wasmtime::Store::new(&engine, state);
+  let instance = linker
+    .instantiate(&mut store, &component)
+    .expect("instantiate auto-assembled cloud-native Component against strict bindgen host");
+
+  let (status_1, body_1) = cloud_native_wit_host::invoke_http_request(&mut store, &instance, "/orders/1");
+  assert_eq!((status_1, body_1.as_str()), (200, "welcome:/orders/1"));
+
+  let (status_2, body_2) = cloud_native_wit_host::invoke_http_request(&mut store, &instance, "/orders/2");
+  assert_eq!((status_2, body_2.as_str()), (200, "welcome:/orders/2"));
+
+  let host = store.data();
+  assert_eq!(
+    host.logs,
+    vec![
+      ("info".to_owned(), "http-handler".to_owned(), "/orders/1".to_owned()),
+      ("info".to_owned(), "http-handler".to_owned(), "/orders/2".to_owned()),
+    ],
+    "wasi:logging/logging must receive structured enum levels and messages"
+  );
+  assert_eq!(host.buckets_created, 2, "expected 2 opened KV buckets");
+  assert_eq!(host.buckets_dropped, 2, "Perceus RC must deterministically drop every KV bucket");
+  assert!(host.live_buckets.is_empty(), "zero KV bucket handles may remain live");
+  let last_val = host.kv_stores["default"].lock().expect("lock kv").get("last-path").cloned();
+  assert_eq!(last_val.as_deref(), Some(&b"/orders/2"[..]));
+  assert_eq!(
+    host.published,
+    vec![
+      ("events.http".to_owned(), b"/orders/1".to_vec(), None),
+      ("events.http".to_owned(), b"/orders/2".to_vec(), None),
+    ],
+    "wasmcloud:messaging/consumer must receive published BrokerMessage records"
+  );
+
+  // 4. Combined `calcit:http/upstream@0.1.0` + `wasi:logging/logging@0.1.0-draft` composes
+  //    `http-outgoing.wasm` while preserving the auto-assembled logging import on the outer Component.
+  let combo_snap = work.path().join("upstream-plus-logging.cirru");
+  fs::write(
+    &combo_snap,
+    r#"
+{} (:about "|HTTP component combining built-in calcit:http/upstream with auto-assembled wasi:logging")
+  :package |combo
+  :entries $ {}
+    :default $ {} (:description "|combo") (:init-fn 'combo.main/handle) (:mode :native) (:reload-fn 'combo.main/reload!) (:target :wasm)
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'combo.main $ %{} 'FileEntry
+      :defs $ {}
+        'Level $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Level (:trace) (:debug) (:info) (:warn) (:error) (:critical)
+          :examples $ []
+          :schema $ quote EnumDef
+        'UpstreamMethod $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum UpstreamMethod (:get) (:post)
+          :examples $ []
+          :schema $ quote EnumDef
+        'UpstreamHeader $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct UpstreamHeader (:name String) (:value Buffer)
+          :examples $ []
+          :schema $ quote StructDef
+        'UpstreamResp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct UpstreamResp (:body Buffer) (:headers (List UpstreamHeader)) (:status UInt16)
+          :examples $ []
+          :schema $ quote StructDef
+        'UpstreamErr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum UpstreamErr (:capability-denied) (:deadline) (:invalid-limit) (:invalid-target) (:request-too-large) (:response-too-large) (:transport String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'host-log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-log (level context message) |wasi:logging/logging@0.1.0-draft |log
+          :examples $ []
+          :schema $ quote $ Fn Level String String (-> Unit)
+        'send-upstream $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import send-upstream (method path body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send
+          :examples $ []
+          :schema $ quote $ Fn UpstreamMethod String Buffer UInt32 UInt32 (-> (Result UpstreamResp UpstreamErr))
+        'handle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            let
+                _ (host-log (Level :info) |upstream (:path req))
+                _ $ match (number->uint32 1000)
+                  (:ok timeout)
+                    match (number->uint32 1024)
+                      (:ok limit) (send-upstream (UpstreamMethod :get) |/ping (.to-utf8-bytes |) timeout limit)
+                      (:err _) (Result :err (UpstreamErr :invalid-limit))
+                  (:err _) (Result :err (UpstreamErr :invalid-limit))
+              Result :ok $ HttpResponse :status 200 :headers ([]) :body (HttpBody :text |ok)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns combo.main
+"#,
+  )
+  .expect("write combo snapshot");
+  let combo_out = work.path().join("combo.wasm");
+  let combo_build = calcit_raw(&[
+    combo_snap.to_str().expect("utf8 combo snap"),
+    "wasi",
+    "--world",
+    "http",
+    "--wasi-version",
+    "0.2.0",
+    "--output",
+    combo_out.to_str().expect("utf8 combo out"),
+  ]);
+  assert!(
+    combo_build.status.success(),
+    "upstream + wasi:logging combo failed:\n{}\n{}",
+    String::from_utf8_lossy(&combo_build.stdout),
+    String::from_utf8_lossy(&combo_build.stderr)
+  );
+  let combo_bytes = fs::read(&combo_out).expect("read combo.wasm");
+  let combo_comp = Component::new(&engine, &combo_bytes).expect("valid composed upstream+logging Component");
+  let combo_comp_ty = combo_comp.component_type();
+  let combo_imports: Vec<&str> = combo_comp_ty.imports(&engine).map(|(n, _)| n).collect();
+  assert!(
+    combo_imports.contains(&"wasi:logging/logging@0.1.0-draft")
+      && combo_imports.contains(&"wasi:http/outgoing-handler@0.2.0")
+      && combo_imports.contains(&"wasi:http/types@0.2.0"),
+    "combo Component missing expected imports: {combo_imports:?}"
+  );
+  assert!(
+    !combo_imports.contains(&"calcit:http/upstream@0.1.0"),
+    "calcit:http/upstream@0.1.0 must be satisfied internally by composition: {combo_imports:?}"
+  );
+
+  // 5. Negative check: invalid resource method receiver (`[method]bucket.get` taking String as param 0)
+  //    must be rejected cleanly with E_COMPONENT_IR_CONTRACT.
+  let bad_method_snap = work.path().join("bad-method.cirru");
+  fs::write(
+    &bad_method_snap,
+    r#"
+{} (:about "|invalid resource method receiver")
+  :package |bad
+  :entries $ {}
+    :default $ {} (:description "|bad") (:init-fn 'bad.main/handle) (:mode :native) (:reload-fn 'bad.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'bad.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import bad-get (key) |wasi:keyvalue/store@0.2.0-draft |[method]bucket.get
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'handle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            Result :ok $ HttpResponse :status 200 :headers ([]) :body (HttpBody :text (bad-get (:path req)))
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns bad.main
+"#,
+  )
+  .expect("write bad-method snapshot");
+  let bad_method_res = calcit_raw(&[
+    bad_method_snap.to_str().expect("utf8 bad-method snap"),
+    "wasi",
+    "--world",
+    "http",
+    "--check-only",
+  ]);
+  assert!(!bad_method_res.status.success(), "expected bad resource method to fail");
+  let bad_method_err = String::from_utf8_lossy(&bad_method_res.stderr);
+  assert!(
+    bad_method_err.contains("E_COMPONENT_IR_CONTRACT") && bad_method_err.contains("borrowed resource `bucket`"),
+    "unexpected bad-method stderr:\n{bad_method_err}"
+  );
+}

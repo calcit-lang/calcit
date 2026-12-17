@@ -386,6 +386,7 @@ dependencies = [
  "colored",
  "http",
  "rpds",
+ "semver",
  "tempfile",
  "tokio",
  "wasm-compose",
@@ -393,6 +394,7 @@ dependencies = [
  "wasmparser 0.258.0",
  "wasmtime",
  "wit-component 0.258.0",
+ "wit-parser 0.258.0",
 ]
 
 [[package]]

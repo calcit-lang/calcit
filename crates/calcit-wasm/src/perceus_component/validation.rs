@@ -385,31 +385,35 @@ pub(super) fn validate_perceus_http_imports(
       continue;
     }
     if !matches!(adapter.module.as_str(), PERCEUS_WASI_DB_SQL_MODULE | PERCEUS_WASI_DB_KV_MODULE) {
-      if allow_custom_imports {
-        if is_perceus_reserved_wasi_http_module(&adapter.module) {
+      if is_perceus_reserved_wasi_http_module(&adapter.module) {
+        return Err(PerceusCodegenError::new(
+          owner,
+          format!(
+            "E_WASI_HTTP: `{owner}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
+            adapter.module
+          ),
+        ));
+      }
+      if adapter.is_async {
+        return Err(PerceusCodegenError::new(
+          owner,
+          format!("E_WASI_HTTP: async `defwasm-import` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
+        ));
+      }
+      if !allow_custom_imports {
+        if let Err(err) = crate::wit_world::parse_wit_interface_path(&adapter.module) {
           return Err(PerceusCodegenError::new(
             owner,
             format!(
-              "E_WASI_HTTP: `{owner}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
+              "E_WASM_CAPABILITY: `{owner}` declares non-WIT WASM import `{}` ({err}); `calcit wasi --world http` automatically assembles valid WIT interfaces `<namespace>:<package>/<interface>[@<semver>]` (pass `--emit-core` to emit a composable core module)",
               adapter.module
             ),
           ));
         }
-        if adapter.is_async {
-          return Err(PerceusCodegenError::new(
-            owner,
-            format!("E_WASI_HTTP: async `defwasm-import` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
-          ));
-        }
-        continue;
+        crate::wit_world::validate_custom_wit_import(owner, adapter)
+          .map_err(|e| PerceusCodegenError::new(owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?;
       }
-      return Err(PerceusCodegenError::new(
-        owner,
-        format!(
-          "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http` (pass `--emit-core` to emit a composable core module)",
-          adapter.module
-        ),
-      ));
+      continue;
     }
 
     let context = format!("{owner} ({}.{})", adapter.module, adapter.symbol);

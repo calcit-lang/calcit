@@ -144,7 +144,7 @@ WASM/WASI/Component ABI、FFI Interface IR、Native Typed IR 与目标后端限�
 
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
-| `E_COMPONENT_IR_CONTRACT` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/type_safety.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/component.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/component.rs`<br>`crates/calcit-wasm/src/perceus_component/cabi_types.rs`<br>`crates/calcit-wasm/src/perceus_component/expr_hooks.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs`<br>`crates/calcit-wasm/src/perceus_component/validation.rs` |
+| `E_COMPONENT_IR_CONTRACT` | `E_` | `crates/calcit-core/src/runner/preprocess/nominal_checks/type_safety.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/component.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/component.rs`<br>`crates/calcit-wasm/src/perceus_component/cabi_types.rs`<br>`crates/calcit-wasm/src/perceus_component/expr_hooks.rs`<br>`crates/calcit-wasm/src/perceus_component/plan.rs`<br>`crates/calcit-wasm/src/perceus_component/validation.rs`<br>`crates/calcit-wasm/src/wit_world.rs` |
 | `E_FFI_IR_DECLARATION` | `E_` | `crates/calcit-core/src/wasm/ffi_interface_ir/lowering.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/component.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/tests/ffi.rs`<br>`crates/calcit-core/src/wasm/ffi_interface_ir/types.rs` |
 | `E_NATIVE_TYPED_IR` | `E_` | `crates/calcit-core/src/typed_ir_eval/mod.rs` |
 | `E_TARGET_MISMATCH` | `E_` | `crates/calcit-cli/src/public_api_check.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs`<br>`crates/calcit-core/src/snapshot.rs` |
