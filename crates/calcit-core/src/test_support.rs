@@ -26,6 +26,8 @@ pub struct CheckOptions {
   pub strict_types: bool,
   /// Enable default proof audit (default: `false`).
   pub proof_audit: bool,
+  /// Run user definition checks inside `with_assertion_proof`, matching `fix --rule *-proof-v1` (default: `false`).
+  pub assertion_proof: bool,
   /// Check every definition in all project namespaces, like `--check-only --all-defs` (default: `false`).
   pub check_all_defs: bool,
   /// Optional named entry to select from the snapshot (default: `:default`).
@@ -41,6 +43,7 @@ impl Default for CheckOptions {
     Self {
       strict_types: true,
       proof_audit: false,
+      assertion_proof: false,
       check_all_defs: false,
       selected_entry: None,
       extra_files: Vec::new(),
@@ -61,6 +64,11 @@ impl CheckOptions {
 
   pub fn with_proof_audit(mut self, enabled: bool) -> Self {
     self.proof_audit = enabled;
+    self
+  }
+
+  pub fn with_assertion_proof(mut self, enabled: bool) -> Self {
+    self.assertion_proof = enabled;
     self
   }
 
@@ -298,29 +306,36 @@ impl InProcessSession {
     let warnings = RefCell::new(LocatedWarning::default_list());
     let mut fatal_error: Option<CalcitErr> = None;
 
-    if let Err(err) = runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &warnings, &CallStackList::default()) {
-      fatal_error = Some(err);
-    }
+    let mut run_user_checks = || {
+      if let Err(err) = runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &warnings, &CallStackList::default()) {
+        fatal_error = Some(err);
+      }
 
-    if fatal_error.is_none()
-      && (reload_ns != init_ns || reload_def != init_def)
-      && program::has_def_code(&reload_ns, &reload_def)
-      && let Err(err) = runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &warnings, &CallStackList::default())
-    {
-      fatal_error = Some(err);
-    }
+      if fatal_error.is_none()
+        && (reload_ns != init_ns || reload_def != init_def)
+        && program::has_def_code(&reload_ns, &reload_def)
+        && let Err(err) = runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &warnings, &CallStackList::default())
+      {
+        fatal_error = Some(err);
+      }
 
-    if fatal_error.is_none() && options.check_all_defs {
-      let mut sorted_namespaces: Vec<&String> = project_namespaces.iter().collect();
-      sorted_namespaces.sort();
-      'all_defs: for ns in sorted_namespaces {
-        for def_name in program::list_source_def_names(ns) {
-          if let Err(err) = runner::preprocess::ensure_ns_def_compiled(ns, &def_name, &warnings, &CallStackList::default()) {
-            fatal_error = Some(err);
-            break 'all_defs;
+      if fatal_error.is_none() && options.check_all_defs {
+        let mut sorted_namespaces: Vec<&String> = project_namespaces.iter().collect();
+        sorted_namespaces.sort();
+        'all_defs: for ns in sorted_namespaces {
+          for def_name in program::list_source_def_names(ns) {
+            if let Err(err) = runner::preprocess::ensure_ns_def_compiled(ns, &def_name, &warnings, &CallStackList::default()) {
+              fatal_error = Some(err);
+              break 'all_defs;
+            }
           }
         }
       }
+    };
+    if options.assertion_proof {
+      runner::preprocess::with_assertion_proof(run_user_checks);
+    } else {
+      run_user_checks();
     }
 
     let (blocking_advisories, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
