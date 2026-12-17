@@ -29,6 +29,8 @@ mod generic_tuple_alias_cli;
 mod incremental_analysis_cli;
 #[path = "cli_types/inferred_dynamic_cli.rs"]
 mod inferred_dynamic_cli;
+#[path = "cli_types/known_assertion_in_process_p6.rs"]
+mod known_assertion_in_process_p6;
 #[path = "cli_types/known_assertion_rejections_cli.rs"]
 mod known_assertion_rejections_cli;
 #[path = "cli_types/map_callback_tuple_cli.rs"]
