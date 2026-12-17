@@ -390,6 +390,53 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       }
       return;
     }
+    ("=", 1) => {
+      let arg = args.pop().expect("arity checked");
+      let t = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Bool),
+        TypedExprKind::Literal(TypedLiteral::Bool(true)),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, t]);
+      return;
+    }
+    ("read-stdin-text", 0) => {
+      let result_ty = match crate::program::lookup_runtime_ready(CORE_NS, "Result") {
+        Some(crate::calcit::Calcit::EnumDef(ed)) => Arc::new(CalcitTypeAnnotation::EnumDef(ed)),
+        _ => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)),
+      };
+      let result_ref = TypedExpr::new(
+        result_ty,
+        TypedExprKind::GlobalRef {
+          ns: Arc::from(CORE_NS),
+          def: Arc::from("Result"),
+          def_id: None,
+        },
+      )
+      .with_location(loc.clone());
+      let err_msg = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::String),
+        TypedExprKind::Literal(TypedLiteral::Str(Arc::from(
+          "read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB",
+        ))),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::CallProc {
+        proc: CalcitProc::NativeReadStdinText,
+        args: vec![result_ref, err_msg],
+      };
+      return;
+    }
+    (other, 1) if other.starts_with("&option:empty?:impl-") || other.starts_with("&result:empty?:impl-") => {
+      let arg = args.pop().expect("arity checked");
+      let f = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Bool),
+        TypedExprKind::Literal(TypedLiteral::Bool(false)),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::Do(vec![arg, f]);
+      return;
+    }
     _ => {}
   }
 
@@ -749,12 +796,36 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
     ("parse-float", 1) => Some("parse-float"),
 
     // Collection & sequence facades
+    (
+      "count"
+      | "len"
+      | "internal/&core-len-list-impl"
+      | "internal/&core-len-map-impl"
+      | "internal/&core-len-set-impl"
+      | "internal/&core-len-string-impl"
+      | "internal/&core-countable-list-impl"
+      | "internal/&core-countable-map-impl"
+      | "internal/&core-countable-set-impl"
+      | "internal/&core-countable-string-impl"
+      | "internal/&core-countable-struct-impl",
+      1,
+    ) => Some("count"),
     ("empty?", 1) => Some("empty?"),
     ("first", 1) => Some("first"),
     ("last", 1) => Some("last"),
     ("rest", 1) => Some("rest"),
     ("slice" | "internal/&slice-list" | "&slice-list" | "internal/&slice-string" | "&slice-string", 2 | 3) => Some("slice"),
     ("get", 2) => Some("get"),
+    ("assoc", n) if n >= 3 && n % 2 == 1 => Some("assoc"),
+    ("dissoc", n) if n >= 2 => Some("dissoc"),
+    ("update", 3) => Some("update"),
+    ("includes?", 2) => Some("includes?"),
+    ("contains-index?", 2) => Some("contains-index?"),
+    ("map" | "&list:map", 2) => Some("map"),
+    ("filter" | "&list:filter", 2) => Some("filter"),
+    ("every?" | "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?", 2) => Some("every?"),
+    ("any?" | "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?", 2) => Some("any?"),
+    ("each" | "&iter-list-each" | "&iter-set-each" | "&iter-map-each", 2) => Some("each"),
     ("mapcat" | "flat-map", 2) => Some("flat-map"),
     ("find", 2) => Some("find"),
     ("find-index", 2) => Some("find-index"),
@@ -770,20 +841,6 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
 
 fn canonicalize_core_alias(def_name: &str) -> Option<&'static str> {
   match def_name {
-    "len"
-    | "internal/&core-len-list-impl"
-    | "internal/&core-len-map-impl"
-    | "internal/&core-len-set-impl"
-    | "internal/&core-len-string-impl"
-    | "internal/&core-countable-list-impl"
-    | "internal/&core-countable-map-impl"
-    | "internal/&core-countable-set-impl"
-    | "internal/&core-countable-string-impl"
-    | "internal/&core-countable-struct-impl" => Some("count"),
-    "&list:filter" => Some("filter"),
-    "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?" => Some("every?"),
-    "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?" => Some("any?"),
-    "&iter-list-each" | "&iter-set-each" | "&iter-map-each" => Some("each"),
     "&<=" => Some("<="),
     "&>=" => Some(">="),
     "&min" | "&list:min" | "&set:min" => Some("min"),
@@ -975,7 +1032,24 @@ mod tests {
     desugar_typed_expr(&mut len_call);
     assert!(matches!(
       &len_call.kind,
-      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "count"
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "count" && args.is_empty()
+    ));
+
+    let mut map_call = core_call("&list:map", vec![num_lit(0.0), num_lit(1.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut map_call);
+    assert!(matches!(
+      &map_call.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "map" && args.len() == 1
+    ));
+
+    let mut stdin_call = core_call("read-stdin-text", vec![], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut stdin_call);
+    assert!(matches!(
+      &stdin_call.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeReadStdinText,
+        args
+      } if args.len() == 2
     ));
 
     let mut max_call = core_call("&list:max", vec![num_lit(0.0)], CalcitTypeAnnotation::Dynamic);

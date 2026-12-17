@@ -714,6 +714,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".to-map", args, 0)?;
           return self.emit_struct_to_map(expr_ty, receiver);
         }
+        "update" => {
+          self.expect_arity(".update", args, 2)?;
+          return self.emit_core_update(expr_ty, receiver, &args[0], &args[1]);
+        }
         _ => {}
       }
     }
@@ -845,13 +849,23 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".contains?", args, 1)?;
           return self.emit_enum_contains(receiver, &args[0], method == "contains-index?");
         }
+        "update" => {
+          self.expect_arity(".update", args, 2)?;
+          return self.emit_core_update(expr_ty, receiver, &args[0], &args[1]);
+        }
         _ => {}
       }
     }
 
-    if is_anonymous_enum_type_or_def(None, recv_ty) && matches!(method, "contains?" | "contains-index?") {
-      self.expect_arity(".contains?", args, 1)?;
-      return self.emit_enum_contains(receiver, &args[0], method == "contains-index?");
+    if is_anonymous_enum_type_or_def(None, recv_ty) {
+      if matches!(method, "contains?" | "contains-index?") {
+        self.expect_arity(".contains?", args, 1)?;
+        return self.emit_enum_contains(receiver, &args[0], method == "contains-index?");
+      }
+      if method == "update" {
+        self.expect_arity(".update", args, 2)?;
+        return self.emit_core_update(expr_ty, receiver, &args[0], &args[1]);
+      }
     }
 
     if args.is_empty()
@@ -891,6 +905,29 @@ impl<'a> FnCodegen<'a> {
       if self.registry.resolve_enum_template(None, recv_ty).is_some() || is_anonymous_enum_type_or_def(None, recv_ty) {
         return self.emit_enum_count_proc(receiver);
       }
+    }
+
+    if matches!(recv_ty, CalcitTypeAnnotation::Dynamic) && matches!(method, "assoc" | "dissoc" | "contains?" | "contains-index?") {
+      for item in std::iter::once(receiver).chain(args.iter()) {
+        let a_eff = self.effective_type(item);
+        self.emit_expr(item)?;
+        if effective_ownership(item.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
+          self.emit(Instruction::Call(FN_RC_DROP));
+        } else {
+          self.emit(Instruction::Drop);
+        }
+      }
+      if matches!(method, "contains?" | "contains-index?") {
+        self.emit(Instruction::I32Const(0));
+      } else {
+        self.emit(Instruction::Unreachable);
+      }
+      return Ok(());
+    }
+    if matches!(recv_ty, CalcitTypeAnnotation::Never) && matches!(method, "contains?" | "contains-index?") {
+      self.emit_expr(receiver)?;
+      self.emit(Instruction::Unreachable);
+      return Ok(());
     }
 
     Err(PerceusCodegenError::new(

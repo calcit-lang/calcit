@@ -412,7 +412,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("min", [a, b]) => format!("Math.min({a}, {b})"),
     ("max", [a, b]) => format!("Math.max({a}, {b})"),
     ("-", [x]) => format!("(-({x}))"),
-    ("=", [_]) => "true".to_owned(),
     ("=", xs) if xs.len() > 2 => format!("$eqAll({})", xs.join(", ")),
     ("<", xs) if xs.len() > 2 => format!("$ltChain({})", xs.join(", ")),
     (">", xs) if xs.len() > 2 => format!("$gtChain({})", xs.join(", ")),
@@ -455,17 +454,12 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("fs:path", [p]) => format!("Object.freeze({{ __struct: \"calcit.core/FsPath\", value: {p} }})"),
     ("try-read-dir", [p]) => format!("$tryReadDirStrings({p})"),
     ("try-read-dir", [p, rec]) => format!("$tryReadDirStrings({p}, {rec})"),
-    ("read-stdin-text", []) => {
-      "$readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\")".to_owned()
-    }
     ("wait-ms", [ms]) => format!("$waitMs({ms}, \"wait-ms failed\")"),
     ("secure-random-bytes", [size]) => format!("$secureRandomBytes({size}, \"secure-random-bytes failed\")"),
     ("dbg", [x]) => format!("$dbg({x})"),
     ("dbg", [label, x]) => format!("$dbgLabeled({label}, {x})"),
     ("assert", [cond]) => format!("$assert({cond}, \"assertion failed\")"),
     ("assert", [cond, msg]) => format!("$assert({cond}, {msg})"),
-    (other, [opt]) if other.starts_with("&option:empty?:impl-") => format!("(({opt}), false)"),
-    (other, [res]) if other.starts_with("&result:empty?:impl-") => format!("(({res}), false)"),
     _ => {
       if let Some((helper, arity)) = core_runtime_helper(def)
         && arity.contains(&emitted.len())

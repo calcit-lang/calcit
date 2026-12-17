@@ -656,6 +656,73 @@ impl<'a> MonoState<'a> {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
         let clean = method.trim_start_matches('.').trim_start_matches(':');
+        // Adapt a local alias to variadic `calcit.core/+` passed as a unary callback to `.map`.
+        if clean == "map"
+          && args.len() == 1
+          && let TypedExprKind::Local { idx, sym } = &args[0].kind
+          && self
+            .local_core_aliases
+            .get(&(*idx, sym.clone()))
+            .and_then(|s| s.last())
+            .and_then(|o| o.as_ref())
+            .is_some_and(|(ns, def)| ns.as_ref() == "calcit.core" && def.as_ref() == "+")
+        {
+          let elem_ty = extract_list_elem_type(receiver.ty.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Number));
+          let p_sym: Arc<str> = Arc::from("__plus_unary_x");
+          let p_idx = 59_500u16;
+          args[0] = TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+              generics: Arc::new(Vec::new()),
+              where_bounds: Arc::new(Vec::new()),
+              arg_types: vec![elem_ty.clone()],
+              rest_type: None,
+              return_type: elem_ty.clone(),
+              fn_kind: Default::default(),
+              features: Arc::new(HashSet::new()),
+              runtime_arity: None,
+              open_reason: Default::default(),
+              guard: None,
+              cases: Arc::new(Vec::new()),
+            }))),
+            kind: TypedExprKind::Lambda(TypedFn {
+              params: vec![calcit_core::typed_ir::TypedParam {
+                sym: p_sym.clone(),
+                idx: p_idx,
+                ty: elem_ty.clone(),
+              }],
+              rest_param: None,
+              return_ty: elem_ty.clone(),
+              body: vec![TypedExpr {
+                ty: elem_ty,
+                kind: TypedExprKind::Local { sym: p_sym, idx: p_idx },
+                location: None,
+              }],
+              export_kind: TypedExportKind::Normal,
+              is_async: false,
+            }),
+            location: None,
+          };
+        }
+        // Specialize local polymorphic lambdas passed as callbacks to higher-order collection/Option methods.
+        if self.local_lambda_depth < 8 && args.len() == 1 && matches!(clean, "map" | "filter" | "any?" | "every?" | "flat-map" | "each")
+        {
+          let coll_ty = receiver.ty.clone();
+          let cb_elem_ty = extract_list_elem_type(coll_ty.as_ref())
+            .or_else(|| extract_set_elem_type(coll_ty.as_ref()))
+            .or_else(|| {
+              extract_map_kv_types(coll_ty.as_ref()).map(|(k, v)| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k, v]))))
+            })
+            .or_else(|| {
+              if coll_ty.is_option_type() {
+                extract_applied_type_args(coll_ty.as_ref()).into_iter().next()
+              } else {
+                None
+              }
+            });
+          if let Some(elem_ty) = cb_elem_ty {
+            self.try_specialize_local_lambda_expr(&mut args[0], &[elem_ty], bindings, local_env);
+          }
+        }
         if let Some((impl_ns, tmpl_def)) = self.lookup_poly_impl_method(&receiver.ty, clean) {
           let mut all_arg_tys = Vec::with_capacity(args.len() + 1);
           all_arg_tys.push(receiver.ty.clone());
@@ -708,91 +775,8 @@ impl<'a> MonoState<'a> {
         for a in args.iter_mut() {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
-        // Adapt a local alias to variadic `calcit.core/+` passed as a unary callback to `map`/`&list:map`.
-        if callee_ns.as_ref() == "calcit.core"
-          && matches!(callee_def.as_ref(), "map" | "&list:map")
-          && args.len() == 2
-          && let TypedExprKind::Local { idx, sym } = &args[1].kind
-          && self
-            .local_core_aliases
-            .get(&(*idx, sym.clone()))
-            .and_then(|s| s.last())
-            .and_then(|o| o.as_ref())
-            .is_some_and(|(ns, def)| ns.as_ref() == "calcit.core" && def.as_ref() == "+")
-        {
-          let elem_ty = extract_list_elem_type(args[0].ty.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Number));
-          let p_sym: Arc<str> = Arc::from("__plus_unary_x");
-          let p_idx = 59_500u16;
-          args[1] = TypedExpr {
-            ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-              generics: Arc::new(Vec::new()),
-              where_bounds: Arc::new(Vec::new()),
-              arg_types: vec![elem_ty.clone()],
-              rest_type: None,
-              return_type: elem_ty.clone(),
-              fn_kind: Default::default(),
-              features: Arc::new(HashSet::new()),
-              runtime_arity: None,
-              open_reason: Default::default(),
-              guard: None,
-              cases: Arc::new(Vec::new()),
-            }))),
-            kind: TypedExprKind::Lambda(TypedFn {
-              params: vec![calcit_core::typed_ir::TypedParam {
-                sym: p_sym.clone(),
-                idx: p_idx,
-                ty: elem_ty.clone(),
-              }],
-              rest_param: None,
-              return_ty: elem_ty.clone(),
-              body: vec![TypedExpr {
-                ty: elem_ty,
-                kind: TypedExprKind::Local { sym: p_sym, idx: p_idx },
-                location: None,
-              }],
-              export_kind: TypedExportKind::Normal,
-              is_async: false,
-            }),
-            location: None,
-          };
-        }
-        // Specialize local polymorphic lambdas passed as callbacks to core higher-order calls.
-        if self.local_lambda_depth < 8
-          && callee_ns.as_ref() == "calcit.core"
-          && args.len() >= 2
-          && matches!(
-            callee_def.as_ref(),
-            "map" | "&list:map" | "filter" | "&list:filter" | "any?" | "every?" | "mapcat" | "flat-map" | "each" | "for-each"
-          )
-        {
-          let coll_ty = args[0].ty.clone();
-          let cb_elem_ty = extract_list_elem_type(coll_ty.as_ref())
-            .or_else(|| extract_set_elem_type(coll_ty.as_ref()))
-            .or_else(|| {
-              extract_map_kv_types(coll_ty.as_ref()).map(|(k, v)| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k, v]))))
-            })
-            .or_else(|| {
-              if coll_ty.is_option_type() {
-                extract_applied_type_args(coll_ty.as_ref()).into_iter().next()
-              } else {
-                None
-              }
-            });
-          if let Some(elem_ty) = cb_elem_ty {
-            self.try_specialize_local_lambda_expr(&mut args[1], &[elem_ty], bindings, local_env);
-          }
-        }
         let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| a.ty.clone()).collect();
-        if callee_ns.as_ref() == "calcit.core"
-          && callee_def.as_ref() == "map"
-          && args.len() == 2
-          && let Some((impl_ns, tmpl_def)) = self.lookup_poly_impl_method(&args[0].ty, "map")
-          && let Some((spec_def, spec_ret)) = self.instantiate_call(&impl_ns, &tmpl_def, self_owner, &arg_tys)
-        {
-          *callee_ns = impl_ns;
-          *callee_def = spec_def;
-          expr.ty = merge_type_evidence(&expr.ty, &spec_ret);
-        } else if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
+        if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
           if let Some(spec_entry) = self.specialized.get(&(callee_ns.clone(), spec_def.clone())).cloned()
             && let TypedDefKind::Function(spec_fn) = &spec_entry.kind
           {

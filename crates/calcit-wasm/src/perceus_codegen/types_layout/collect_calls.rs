@@ -59,7 +59,7 @@ impl TypeRegistry {
           self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
         }
       }
-      if matches!(callee_def.as_ref(), "concat" | "dissoc" | "assoc") && args.iter().any(|a| expr_has_heap_list_elem(a, local_types)) {
+      if callee_def.as_ref() == "concat" && args.iter().any(|a| expr_has_heap_list_elem(a, local_types)) {
         self.uses_heap_list = true;
       }
       if matches!(callee_def.as_ref(), "println" | "echo" | "eprintln") {
@@ -107,15 +107,6 @@ impl TypeRegistry {
           self.uses_heap_list = true;
         }
       }
-      if callee_def.as_ref() == "update" {
-        self.uses_any_box = true;
-        self.uses_anon_enum = true;
-        self.uses_heap_list = true;
-        self.uses_heap_map = true;
-        if let Some(key) = self.resolve_canonical_any_key(&CalcitTypeAnnotation::Number, "") {
-          self.intern_any_type_id(key);
-        }
-      }
       if callee_def.as_ref() == "decode-map-as" {
         self.uses_any_box = true;
         if let Some(key) = self.resolve_canonical_any_key(eff_expr_ty.as_ref(), "") {
@@ -159,23 +150,6 @@ impl TypeRegistry {
         if extract_list_elem_type(eff_expr_ty.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed()) {
           self.uses_heap_list = true;
         }
-      }
-      if callee_def.as_ref() == "count"
-        && let Some(first_arg) = args.first()
-      {
-        let s_eff = resolve_effective_expr_type(first_arg, local_types);
-        if self.resolve_struct_template(None, s_eff.as_ref()).is_some() {
-          self.register_struct_spec(None, s_eff.as_ref(), None);
-        }
-      }
-      if callee_def.as_ref() == "assoc"
-        && args.len() >= 3
-        && args
-          .first()
-          .is_some_and(|r| extract_map_kv_types(resolve_effective_expr_type(r, local_types).as_ref()).is_some())
-        && args[1..].iter().any(|a| expr_is_heap_managed(a, local_types))
-      {
-        self.uses_heap_map = true;
       }
     }
     for a in args {
@@ -561,11 +535,23 @@ impl TypeRegistry {
     if clean_m == "include" && args.iter().any(|a| expr_is_heap_managed(a, local_types)) {
       self.uses_heap_set = true;
     }
+    if matches!(clean_m, "assoc" | "dissoc") && ty_has_heap_list_elem(recv_eff.as_ref()) {
+      self.uses_heap_list = true;
+    }
     if clean_m == "assoc"
       && extract_map_kv_types(recv_eff.as_ref()).is_some()
       && args.iter().any(|a| expr_is_heap_managed(a, local_types))
     {
       self.uses_heap_map = true;
+    }
+    if clean_m == "update" {
+      self.uses_any_box = true;
+      self.uses_anon_enum = true;
+      self.uses_heap_list = true;
+      self.uses_heap_map = true;
+      if let Some(key) = self.resolve_canonical_any_key(&CalcitTypeAnnotation::Number, "") {
+        self.intern_any_type_id(key);
+      }
     }
     if clean_m == "find-index" {
       self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));

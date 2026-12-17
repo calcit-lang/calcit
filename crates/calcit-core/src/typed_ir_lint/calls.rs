@@ -172,21 +172,6 @@ impl Linter<'_, '_> {
           self.check_subtype_desc(&arg_tys[1], &Ty::String, &format!("`{callee_def}` shape descriptor"));
           return (self.allow_decode_dyn || !contains_dynamic_type(hint)).then(|| hint.clone());
         }
-        "update" if arg_tys.len() == 3 => {
-          let cb = env
-            .resolve_to_fn(&arg_tys[2], ns)
-            .or_else(|| self.fail_expect_type("`update`", &arg_tys[2], "unary callback `Fn`"))?;
-          let ar = cb.call_arity();
-          let ok = self.check_arity("`update` callback", 1, ar.min, ar.max) && (self.allow_decode_dyn || !contains_dynamic_type(hint));
-          return ok.then(|| hint.clone());
-        }
-        "includes?" if arg_tys.len() == 2 && matches!(env.unfold_type_alias(&arg_tys[0], ns).as_ref(), Ty::Tuple(_)) => {
-          if !self.allow_decode_dyn && (contains_dynamic_type(&arg_tys[0]) || contains_dynamic_type(&arg_tys[1])) {
-            let (a, b) = (arg_tys[0].to_brief_string(), arg_tys[1].to_brief_string());
-            self.dyn_err(format!("`includes?` compares unsealed dynamic operands `{a}` and `{b}`"));
-          }
-          return Some(Arc::new(Ty::Bool));
-        }
         _ => {}
       }
     }

@@ -231,8 +231,25 @@ impl Linter<'_, '_> {
     }
 
     // 3. Built-in primitive & collection methods from `core_snapshot`.
-    if matches!(unfolded.as_ref(), Ty::Tuple(_)) && clean == "empty?" && arg_tys.is_empty() {
-      return Some(Arc::new(Ty::Bool));
+    if clean == "update" && arg_tys.len() == 2 {
+      let cb = env
+        .resolve_to_fn(&arg_tys[1], ns)
+        .or_else(|| self.fail_expect_type("`update`", &arg_tys[1], "unary callback `Fn`"))?;
+      let ar = cb.call_arity();
+      let ok = self.check_arity("`update` callback", 1, ar.min, ar.max) && (self.allow_decode_dyn || !contains_dynamic_type(hint));
+      return ok.then(|| hint.clone());
+    }
+    if matches!(unfolded.as_ref(), Ty::Tuple(_)) {
+      if clean == "empty?" && arg_tys.is_empty() {
+        return Some(Arc::new(Ty::Bool));
+      }
+      if clean == "includes?" && arg_tys.len() == 1 {
+        if !self.allow_decode_dyn && (contains_dynamic_type(recv_ty) || contains_dynamic_type(&arg_tys[0])) {
+          let (a, b) = (recv_ty.to_brief_string(), arg_tys[0].to_brief_string());
+          self.dyn_err(format!("`includes?` compares unsealed dynamic operands `{a}` and `{b}`"));
+        }
+        return Some(Arc::new(Ty::Bool));
+      }
     }
     if let Some(sym) = primitive_methods_symbol(&unfolded)
       && let Some((t_ns, t_def)) = CORE_STDLIB_INDEX.method_targets.get(&(sym.to_owned(), clean.to_owned()))

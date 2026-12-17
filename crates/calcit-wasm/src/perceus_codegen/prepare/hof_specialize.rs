@@ -718,52 +718,12 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
             specialize_lambda_with_arg_types(arg, &sig.arg_types, fn_param_sigs, local_env);
           }
         }
-      } else if callee_ns.as_ref() == "calcit.core" {
-        match callee_def.as_ref() {
-          "filter" | "map" | "&list:map" | "each" | "every?" | "any?" if args.len() == 2 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()).or_else(|| extract_set_elem_type(args[0].ty.as_ref())) {
-              specialize_lambda_with_arg_types(&mut args[1], &[et], fn_param_sigs, local_env);
-            } else if let Some((kt, vt)) = extract_map_kv_types(args[0].ty.as_ref()) {
-              let pair_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![kt, vt])));
-              specialize_lambda_with_arg_types(&mut args[1], &[pair_ty], fn_param_sigs, local_env);
-            }
-          }
-          "foldl" | "reduce" if args.len() == 3 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
-              let init_ty = args[1].ty.clone();
-              specialize_lambda_with_arg_types(&mut args[2], &[init_ty, et], fn_param_sigs, local_env);
-            }
-          }
-          "sort" if args.len() == 2 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[1], &[et.clone(), et], fn_param_sigs, local_env);
-            }
-          }
-          "swap!" if args.len() == 2 => {
-            if let Some(rt) = extract_ref_payload_type(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[1], &[rt], fn_param_sigs, local_env);
-            }
-          }
-          "update" if args.len() == 3 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[2], &[et], fn_param_sigs, local_env);
-            } else if let Some((_, vt)) = extract_map_kv_types(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[2], &[vt], fn_param_sigs, local_env);
-            } else if let Some(e_def) = args[0].ty.resolve_to_enum()
-              && e_def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
-              && let Some(v0) = e_def.variants().first()
-            {
-              if v0.payload_types.len() == 1 {
-                specialize_lambda_with_arg_types(&mut args[2], &[v0.payload_types[0].clone()], fn_param_sigs, local_env);
-              } else if let Some(first_pt) = v0.payload_types.first()
-                && v0.payload_types.iter().all(|pt| pt == first_pt)
-              {
-                specialize_lambda_with_arg_types(&mut args[2], std::slice::from_ref(first_pt), fn_param_sigs, local_env);
-              }
-            }
-          }
-          _ => {}
-        }
+      } else if callee_ns.as_ref() == "calcit.core"
+        && callee_def.as_ref() == "swap!"
+        && args.len() == 2
+        && let Some(rt) = extract_ref_payload_type(args[0].ty.as_ref())
+      {
+        specialize_lambda_with_arg_types(&mut args[1], &[rt], fn_param_sigs, local_env);
       }
     }
     TypedExprKind::CallMethod { receiver, method, args } => {
@@ -817,6 +777,24 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
         "sort-by" if args.len() == 1 => {
           if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()) {
             specialize_lambda_with_arg_types(&mut args[0], &[et], fn_param_sigs, local_env);
+          }
+        }
+        "update" if args.len() == 2 => {
+          if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()) {
+            specialize_lambda_with_arg_types(&mut args[1], &[et], fn_param_sigs, local_env);
+          } else if let Some((_, vt)) = extract_map_kv_types(receiver.ty.as_ref()) {
+            specialize_lambda_with_arg_types(&mut args[1], &[vt], fn_param_sigs, local_env);
+          } else if let Some(e_def) = receiver.ty.resolve_to_enum()
+            && e_def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
+            && let Some(v0) = e_def.variants().first()
+          {
+            if v0.payload_types.len() == 1 {
+              specialize_lambda_with_arg_types(&mut args[1], &[v0.payload_types[0].clone()], fn_param_sigs, local_env);
+            } else if let Some(first_pt) = v0.payload_types.first()
+              && v0.payload_types.iter().all(|pt| pt == first_pt)
+            {
+              specialize_lambda_with_arg_types(&mut args[1], std::slice::from_ref(first_pt), fn_param_sigs, local_env);
+            }
           }
         }
         _ => {}
