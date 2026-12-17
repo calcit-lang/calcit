@@ -89,6 +89,9 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       if let Some(nominal) = expected.resolve_to_enum() {
         return matches!(value, Calcit::Enum(actual) if actual.sum_type.as_ref().is_some_and(|actual| actual.same_nominal_definition(&nominal)));
       }
+      if expected.resolve_to_external_object_trait_with_ref().is_some() {
+        return true;
+      }
       // A union admits any value that matches one of its members.
       if let Some(union_def) = expected.resolve_to_union() {
         return union_def.checked_members().is_ok_and(|members| {
@@ -129,18 +132,23 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       Calcit::DynTrait(dt) => CalcitTypeAnnotation::trait_references_match(&dt.trait_def, expected_trait.as_ref()),
       _ => false,
     },
-    CalcitTypeAnnotation::TraitSet(traits) => match value {
-      Calcit::Struct(r) => traits
-        .iter()
-        .all(|trait_def| r.struct_ref.impls.iter().any(|imp| imp.matches_trait_reference(trait_def.as_ref()))),
-      Calcit::Enum(t) => traits
-        .iter()
-        .all(|trait_def| t.impls().iter().any(|imp| imp.matches_trait_reference(trait_def.as_ref()))),
-      Calcit::DynTrait(dt) => traits
-        .iter()
-        .all(|trait_def| CalcitTypeAnnotation::trait_annotation_proves(&dt.trait_def, trait_def.as_ref())),
-      _ => false,
-    },
+    CalcitTypeAnnotation::TraitSet(traits) => {
+      if expected.resolve_to_external_object_trait_with_ref().is_some() {
+        return true;
+      }
+      match value {
+        Calcit::Struct(r) => traits
+          .iter()
+          .all(|trait_def| r.struct_ref.impls.iter().any(|imp| imp.matches_trait_reference(trait_def.as_ref()))),
+        Calcit::Enum(t) => traits
+          .iter()
+          .all(|trait_def| t.impls().iter().any(|imp| imp.matches_trait_reference(trait_def.as_ref()))),
+        Calcit::DynTrait(dt) => traits
+          .iter()
+          .all(|trait_def| CalcitTypeAnnotation::trait_annotation_proves(&dt.trait_def, trait_def.as_ref())),
+        _ => false,
+      }
+    }
     CalcitTypeAnnotation::OpenFamily(family) => match family {
       OpenTypeFamily::Struct => matches!(value, Calcit::Struct(_)),
       OpenTypeFamily::Enum => matches!(value, Calcit::Enum(_)),
