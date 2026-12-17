@@ -98,9 +98,9 @@ pub(super) fn check_union_declaration(
   } else {
     return Ok(());
   };
-  check_result.map(|_| ()).map_err(|message| {
-    CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_UNION_MEMBER_INVALID", call_stack, None)
-  })
+  check_result
+    .map(|_| ())
+    .map_err(|message| CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_UNION_CONTRACT", call_stack, None))
 }
 
 /// Whether any branch uses a type pattern `(Name binding)`, i.e. a pattern
@@ -270,7 +270,7 @@ pub(super) fn lower_union_match(
     .unwrap_or_else(|| union_def.name.ref_str().to_owned());
   let members = union_def
     .checked_members()
-    .map_err(|message| union_error(message, "E_UNION_MEMBER_INVALID", ctx, args.first()))?;
+    .map_err(|message| union_error(message, "E_UNION_CONTRACT", ctx, args.first()))?;
 
   // (member index, binding, body)
   let mut arms: Vec<(usize, Option<Calcit>, &Calcit)> = vec![];
@@ -279,7 +279,7 @@ pub(super) fn lower_union_match(
     let Calcit::List(pair) = branch else {
       return Err(union_error(
         format!("match branch expected a 2-element list (pattern body), got: {branch}"),
-        "E_MATCH_PATTERN_TYPE",
+        "E_MATCH_SHAPE",
         ctx,
         Some(branch),
       ));
@@ -287,7 +287,7 @@ pub(super) fn lower_union_match(
     if pair.len() != 2 {
       return Err(union_error(
         format!("match branch expected a 2-element list (pattern body), got: {branch}"),
-        "E_MATCH_PATTERN_TYPE",
+        "E_MATCH_SHAPE",
         ctx,
         Some(branch),
       ));
@@ -297,7 +297,7 @@ pub(super) fn lower_union_match(
         if idx + 1 != args.len() {
           return Err(union_error(
             "match wildcard `_` must be the last branch".to_owned(),
-            "E_MATCH_PATTERN_TYPE",
+            "E_MATCH_SHAPE",
             ctx,
             Some(&pair[0]),
           ));
@@ -311,7 +311,7 @@ pub(super) fn lower_union_match(
               "match on union {union_name} takes type patterns such as `(String s)`; tag patterns are for enums, got: {}",
               pair[0]
             ),
-            "E_MATCH_PATTERN_TYPE",
+            "E_MATCH_SHAPE",
             ctx,
             Some(&pair[0]),
           ));
@@ -332,7 +332,7 @@ pub(super) fn lower_union_match(
               "`{type_name}` is not a member of union {union_name}; members are [{}]",
               names.join(", ")
             ),
-            "E_MATCH_PATTERN_TYPE",
+            "E_MATCH_SHAPE",
             ctx,
             Some(&pair[0]),
           ));
@@ -340,7 +340,7 @@ pub(super) fn lower_union_match(
         if arms.iter().any(|(seen, _, _)| *seen == member_index) {
           return Err(union_error(
             format!("duplicate branch for member `{type_name}` of union {union_name}"),
-            "E_MATCH_PATTERN_TYPE",
+            "E_MATCH_SHAPE",
             ctx,
             Some(&pair[0]),
           ));
@@ -348,7 +348,7 @@ pub(super) fn lower_union_match(
         if pattern.len() > 2 {
           return Err(union_error(
             format!("type pattern `{}` binds at most one name", pair[0]),
-            "E_MATCH_PATTERN_TYPE",
+            "E_MATCH_SHAPE",
             ctx,
             Some(&pair[0]),
           ));
@@ -360,7 +360,7 @@ pub(super) fn lower_union_match(
           Some(other) => {
             return Err(union_error(
               format!("type pattern binding must be a symbol, got: {other}"),
-              "E_MATCH_PATTERN_TYPE",
+              "E_MATCH_SHAPE",
               ctx,
               Some(other),
             ));
@@ -371,7 +371,7 @@ pub(super) fn lower_union_match(
       other => {
         return Err(union_error(
           format!("match on union {union_name} takes type patterns such as `(String s)`, got: {other}"),
-          "E_MATCH_PATTERN_TYPE",
+          "E_MATCH_SHAPE",
           ctx,
           Some(other),
         ));
@@ -565,7 +565,7 @@ pub(super) fn reject_union_value_use(
           "`{name}` on a value of union {} does not narrow it; take the union apart with `match` type patterns such as `(String s)`",
           union_def.name
         ),
-        "E_UNION_REQUIRES_MATCH",
+        "E_UNION_CONTRACT",
       );
     }
   } else if matches!(name, "=" | "&=" | "not=" | "identical?") {
@@ -578,7 +578,7 @@ pub(super) fn reject_union_value_use(
           "`{name}` compares a value of union {} with a literal; take the union apart with `match` first and compare the member value",
           union_def.name
         ),
-        "E_UNION_REQUIRES_MATCH",
+        "E_UNION_CONTRACT",
       );
     }
   } else if matches!(name, "str" | "&turn-string" | "turn-string")
@@ -590,7 +590,7 @@ pub(super) fn reject_union_value_use(
         "`{name}` does not accept a value of union {}; take it apart with `match` and convert the member value",
         union_def.name
       ),
-      "E_UNION_REQUIRES_MATCH",
+      "E_UNION_CONTRACT",
     );
   }
   Ok(())
@@ -612,7 +612,7 @@ pub(super) fn reject_union_method_receiver(
       "`.{method_name}` is called on a value of union {}, which has no methods or fields; take it apart with `match` type patterns first",
       union_def.name
     ),
-    "E_UNION_REQUIRES_MATCH",
+    "E_UNION_CONTRACT",
     call_stack,
     receiver.get_location(),
   ))
@@ -653,7 +653,7 @@ pub(super) fn reject_inline_union_schema(
     format!(
       "{ns}/{def_name} writes an inline `Union` in its schema; declare the union with `defunion Name MemberA MemberB` and refer to it by name"
     ),
-    "E_UNION_MEMBER_INVALID",
+    "E_UNION_CONTRACT",
     call_stack,
     location,
   ))

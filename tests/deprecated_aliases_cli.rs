@@ -213,7 +213,7 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   let strict_args = ["--check-only", "--all-defs", "--format", "json"];
   let strict_before = run_calcit(snapshot, &strict_args);
   // The fixture keeps its erasures on purpose: since 0.36.0 (#2124) each
-  // proven one is an E_OPTION_ERASED_TO_NIL error that fails its definition,
+  // proven one is an E_NIL_LITERAL_FORBIDDEN error that fails its definition,
   // and the view must not change that verdict.
   assert_ne!(
     strict_before.status.code(),
@@ -226,10 +226,9 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   collect_codes(&strict_report["data"]["definitions"], &mut codes);
   assert!(!codes.is_empty(), "the kept erasures should be reported as errors");
   assert!(
-    codes.iter().all(|code| matches!(
-      code.as_str(),
-      "E_OPTION_ERASED_TO_NIL" | "E_LEGACY_NIL_USAGE" | "E_NIL_LITERAL_FORBIDDEN"
-    )),
+    codes
+      .iter()
+      .all(|code| matches!(code.as_str(), "E_NIL_LITERAL_FORBIDDEN" | "E_LEGACY_NIL_USAGE")),
     "{codes:?}"
   );
   let failed = strict_report["data"]["definitions"]

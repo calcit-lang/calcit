@@ -268,8 +268,8 @@ fn literal_equality_narrows_only_the_true_branch() {
 }
 
 /// #1554: a value-position use of a branch without an else (or an explicit nil
-/// join) is a strict `E_IMPLICIT_NIL_BRANCH` at a call argument or a concrete
-/// return, an advisory at a `let` binding, and a `W_IMPLICIT_NIL_BRANCH` warning
+/// join) is a strict `E_NIL_LITERAL_FORBIDDEN` at a call argument or a concrete
+/// return, an advisory at a `let` binding, and a `W_NIL_TYPE_DEBT` warning
 /// in non-strict mode; statement position, an explicit else and an `Option`
 /// result stay silent.
 #[test]
@@ -296,7 +296,7 @@ fn value_position_nil_branch_is_a_strict_error() {
     ] {
       let (result, _, _) = compile(function);
       let err = result.expect_err(&format!("{label}: a value-position nil branch is a strict error"));
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{label}: {err:?}");
       assert!(err.msg.contains("Option :some value"), "{label}: {err:?}");
       let reason = if missing_else { "without an else" } else { "`nil` while another" };
       assert!(err.msg.contains(reason), "{label}: {err:?}");
@@ -329,7 +329,7 @@ fn value_position_nil_branch_is_a_strict_error() {
     ] {
       let (result, _, _) = compile(function);
       let err = result.expect_err(&format!("{label}: a `let` nil branch is a strict error"));
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{label}: {err:?}");
       assert!(err.msg.contains("let binding"), "{label}: {err:?}");
     }
 
@@ -355,7 +355,7 @@ fn value_position_nil_branch_is_a_strict_error() {
     assert!(result.is_ok(), "compat mode does not block: {result:?}");
     assert!(warnings.iter().all(|w| !is_implicit(w.code())), "{warnings:?}");
     assert!(
-      advisories.iter().any(|a| a.code() == Some("W_IMPLICIT_NIL_BRANCH")),
+      advisories.iter().any(|a| a.code() == Some("W_NIL_TYPE_DEBT")),
       "compat mode keeps the warning: {advisories:?}"
     );
     // Compatibility mode binds a nil join as an open value, not a nullable `T`.
@@ -368,7 +368,7 @@ fn value_position_nil_branch_is_a_strict_error() {
       "an open binding is not checked as a nullable Number: {warnings:?}"
     );
     assert!(
-      advisories.iter().any(|a| a.code() == Some("W_IMPLICIT_NIL_BRANCH")),
+      advisories.iter().any(|a| a.code() == Some("W_NIL_TYPE_DEBT")),
       "compat mode notes the let nil branch: {advisories:?}"
     );
   });
@@ -397,7 +397,7 @@ fn library_macro_wrapping_caller_form_reports_implicit_nil_at_the_caller() {
 
     let (result, _, _) = compile("(str |x (maybe flag |b))");
     let err = result.expect_err("a library macro wrapping the caller's form in an else-less `if` is reported");
-    assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
+    assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{err:?}");
     let location = err.location.as_ref().expect("the error points at the caller");
     assert_eq!(location.ns.as_ref(), "app.main", "{err:?}");
 
@@ -420,7 +420,7 @@ fn nil_branch_live_payload_still_checks_against_the_contract() {
       ("wrong-live-payload", false, nullable_return("(if flag |bad nil)"), Some("E_FN_RETURN_TYPE_MISMATCH")),
       ("wrong-reversed-payload", false, nullable_return("(if flag nil |bad)"), Some("E_FN_RETURN_TYPE_MISMATCH")),
       // 2-arg `if` false branch yields Unit, so in strict mode branches (String, Unit) mismatch JsNullish<Number>.
-      ("missing-else-payload", true, nullable_return("(if flag |bad)"), Some("E_BRANCH_TYPE_MISMATCH")),
+      ("missing-else-payload", true, nullable_return("(if flag |bad)"), Some("E_FN_RETURN_TYPE_MISMATCH")),
       ("matching-payload", false, nullable_return("(if flag 7 nil)"), None),
       (
         "wrong-argument-payload",
@@ -461,68 +461,68 @@ fn nil_branch_live_payload_still_checks_against_the_contract() {
 /// `tests/fixtures/nil-branch-contracts.cirru`. A nil-yielding branch keeps its
 /// inferred nullable evidence for every contract check (returns, function /
 /// local / proc / method arguments, struct fields, `assert-type`, callbacks,
-/// `let` / `do` / nested bodies and `.?-field`), so `E_IMPLICIT_NIL_BRANCH` may
+/// `let` / `do` / nested bodies and `.?-field`), so `E_NIL_LITERAL_FORBIDDEN` may
 /// reject more programs than main but must never accept one that main rejected.
 /// Columns: case, rejected on main, rejected now, the `IMPLICIT_NIL_BRANCH` code
 /// reported (`E_` as the error, `W_` as an advisory), or `None` when the case
 /// keeps another diagnostic or none.
 const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
-  ("ret-if-noelse", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-if-niljoin", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("ret-if-noelse", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-if-niljoin", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("ret-when", true, true, None),
   ("ret-cond", true, true, None),
   ("ret-case", true, true, None),
-  ("ret-nested-if", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-nested-if-else-nil", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-let-body", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-do-body", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-ok-match", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-option", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-option-bad", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-local", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-defn", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-defn-niljoin", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("ret-nested-if", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-nested-if-else-nil", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-let-body", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-do-body", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-ok-match", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-option", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-option-bad", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-local", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-defn", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-defn-niljoin", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("arg-defn-when", true, true, None),
-  ("arg-defn-nested", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-proc-add", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-proc-plus", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-proc-strcount", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-method-slice", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-method-slice-recv", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-method-count", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("struct-field", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("struct-field-pct", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("list-literal", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("map-callback", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("hof-typed-fn-arg", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("assert-type", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-ret", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-arg-defn", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-ok-arg", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-fn-literal", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-list", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-cross-def", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("arg-defn-nested", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-proc-add", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-proc-plus", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-proc-strcount", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-method-slice", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-method-slice-recv", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-method-count", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("struct-field", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("struct-field-pct", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("list-literal", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("map-callback", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("hof-typed-fn-arg", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("assert-type", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-ret", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-arg-defn", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-ok-arg", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-fn-literal", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-list", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-cross-def", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("let-cross-def2", false, true, None),
-  ("direct-cross-def", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-nilq", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-bound-plus", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-bool-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("ret-string-niljoin-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("direct-cross-def", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-nilq", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("let-bound-plus", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-bool-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("ret-string-niljoin-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("ret-cond2", true, true, None),
-  ("arg-defn-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-defn-niljoin-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-local-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("arg-method-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("struct-ctor-bad", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("struct-ctor-nil", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("struct-pct-nil", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("list-ret-ok", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("list-arg", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("tuple-arg", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("arg-defn-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-defn-niljoin-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-local-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("arg-method-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("struct-ctor-bad", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("struct-ctor-nil", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("struct-pct-nil", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("list-ret-ok", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("list-arg", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("tuple-arg", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   // 2-arg `if` yields `&unit` (not `nil`), so it cannot fill `List (JsNullish Number)`.
-  ("list-arg-nullable", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("map-callback-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("hof-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("list-arg-nullable", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("map-callback-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("hof-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("qfield-nilq", false, true, None),
   ("qfield-take-str", true, true, None),
   ("qfield-let-take-str", true, true, None),
@@ -530,20 +530,20 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("qfield-js-present", false, false, None),
   ("qfield-js-nullish-option", false, false, None),
   ("qfield-str-concat", false, false, None),
-  ("m-slice-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("m-slice-bad", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("m-slice-ok2", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("local-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("local-ret-typed-fn-literal", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("m-slice-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("m-slice-bad", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("m-slice-ok2", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("local-ok", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("local-ret-typed-fn-literal", true, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   // 2-arg `if` false branch yields Unit (not nil), so it neither satisfies
   // JsNullish<Number> nor can be bridged via `nil->option`.
   ("n3-jsnullish-ret", false, true, None),
   ("n3-jsnullish-ret-join", false, false, None),
-  ("n3-jsnullish-arg", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("n3-dynamic-ret", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("n3-let-value", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("n3-jsnullish-arg", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("n3-dynamic-ret", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
+  ("n3-let-value", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
   ("n3-statement", false, false, None),
-  ("n3-nil-option", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
+  ("n3-nil-option", false, true, Some("E_NIL_LITERAL_FORBIDDEN")),
 ];
 
 #[test]
@@ -562,12 +562,12 @@ fn nil_branch_contracts_keep_every_main_rejection() {
       let error_code = result.as_ref().err().and_then(|err| err.code.clone());
       let advisory = runner::preprocess::take_advisories()
         .iter()
-        .find(|note| note.code() == Some("W_IMPLICIT_NIL_BRANCH"))
+        .find(|note| note.code() == Some("W_NIL_TYPE_DEBT"))
         .map(|note| note.code().unwrap_or_default().to_owned());
-      let implicit_error = error_code.filter(|code| matches!(code.as_str(), "E_IMPLICIT_NIL_BRANCH" | "E_NIL_LITERAL_FORBIDDEN"));
+      let implicit_error = error_code.filter(|code| matches!(code.as_str(), "E_NIL_LITERAL_FORBIDDEN"));
       let actual_code = implicit_error.or(advisory);
       let code_matches = actual_code.as_deref() == *code
-        || (*code == Some("E_IMPLICIT_NIL_BRANCH") && actual_code.as_deref() == Some("E_NIL_LITERAL_FORBIDDEN"));
+        || (*code == Some("E_NIL_LITERAL_FORBIDDEN") && actual_code.as_deref() == Some("E_NIL_LITERAL_FORBIDDEN"));
       if actual_rejected != *rejected || !code_matches {
         mismatches.push(format!(
           "{label}: rejected={actual_rejected} (expected {rejected}), code={actual_code:?} (expected {code:?}), result={result:?}, warnings={:?}",
@@ -600,7 +600,7 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, target_def, &warnings, &CallStackList::default())
         .expect_err(&format!("{label} must reject 2-arg if in value position"));
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{label}: {err:?}");
     }
 
     for (label, snippet, target_def) in [
@@ -678,7 +678,7 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
 
       let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-dyn", &warnings, &CallStackList::default())
         .expect_err("deftype DynAlias def must reject missing-else 2-arg if");
-      assert_eq!(dyn_err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{dyn_err:?}");
+      assert_eq!(dyn_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{dyn_err:?}");
     }
   });
 }
@@ -726,7 +726,7 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
         .expect_err(&format!("{label}: value-producing if branch must not return from -> Unit"));
-      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{label}: {err:?}");
     }
 
     for (label, snippet) in [
@@ -784,13 +784,13 @@ fn unwrap_or_nil_on_an_open_option_reports_the_erasure() {
     // advisories, and the check splits it out as a blocking error (#2124).
     let warnings = warnings.borrow();
     assert!(
-      warnings.iter().all(|warning| warning.code() != Some("E_OPTION_ERASED_TO_NIL")),
+      warnings.iter().all(|warning| warning.code() != Some("E_NIL_LITERAL_FORBIDDEN")),
       "{warnings:?}"
     );
     let advisories = runner::preprocess::take_advisories();
     let erased = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_OPTION_ERASED_TO_NIL"))
+      .filter(|advisory| advisory.code() == Some("E_NIL_LITERAL_FORBIDDEN"))
       .collect::<Vec<_>>();
     // The method in both call forms, the direct call and the `(:none) nil` branch report; keeping
     // the Option, choosing a concrete default or declaring a `JsNullish`
@@ -815,11 +815,11 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
     let advisories = runner::preprocess::take_advisories();
     let notes = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
+      .filter(|advisory| advisory.code() == Some("E_LEGACY_SYNTAX"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
     // All three written `%{}` forms (`%{} Point`, dynamic `%{} L`, and `%{} _`)
-    // report `E_LEGACY_TYPE_SYNTAX`, while the direct constructor `Point :x 1 :y 2`
+    // report `E_LEGACY_SYNTAX`, while the direct constructor `Point :x 1 :y 2`
     // (which lowers internally through `%{}`) is not noted.
     assert_eq!(notes.len(), 3, "{advisories:?}");
     assert!(
@@ -831,15 +831,12 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
     assert!(notes.iter().any(|note| note.contains("dynamic `%{}`")), "{notes:?}");
     assert!(notes.iter().any(|note| note.contains("`%{} _`")), "{notes:?}");
     assert!(
-      warnings
-        .borrow()
-        .iter()
-        .all(|warning| warning.code() != Some("E_LEGACY_TYPE_SYNTAX")),
+      warnings.borrow().iter().all(|warning| warning.code() != Some("E_LEGACY_SYNTAX")),
       "the advisory belongs to the post-preprocess advisory partition"
     );
     let (blocking, _) = runner::preprocess::split_blocking_advisories(advisories);
     assert!(
-      blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX")),
+      blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_SYNTAX")),
       "known-struct `%{{}}` must block strict checks: {blocking:?}"
     );
   });
@@ -859,11 +856,8 @@ fn bare_enum_and_loose_struct_are_banned_in_user_code() {
     ] {
       let entries = load_snippet_entries(snippet);
       let err = run_check_only(&entries).expect_err(&format!("{label} must be rejected in user code"));
-      assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "{label}: {err}");
-      assert!(
-        err.contains(expected_fragment) || err.contains("E_LEGACY_TYPE_SYNTAX"),
-        "{label}: {err}"
-      );
+      assert!(err.contains("E_LEGACY_SYNTAX"), "{label}: {err}");
+      assert!(err.contains(expected_fragment) || err.contains("E_LEGACY_SYNTAX"), "{label}: {err}");
     }
   });
 }
@@ -883,7 +877,7 @@ fn legacy_decoder_target_type_blocks_checks() {
     let advisories = runner::preprocess::take_advisories();
     let legacy = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
+      .filter(|advisory| advisory.code() == Some("E_LEGACY_SYNTAX"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
     // The compact `quote $ List Number` target is already canonical.
@@ -894,7 +888,7 @@ fn legacy_decoder_target_type_blocks_checks() {
     assert_eq!(
       blocking
         .iter()
-        .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
+        .filter(|advisory| advisory.code() == Some("E_LEGACY_SYNTAX"))
         .count(),
       2,
       "legacy decoder target types must block checks: {blocking:?}"
@@ -945,7 +939,7 @@ fn legacy_quoted_declaration_types_are_rejected() {
   assert!(
     messages
       .iter()
-      .all(|message| message.contains("E_LEGACY_TYPE_SYNTAX") && message.contains("calcit <snapshot> edit format")),
+      .all(|message| message.contains("E_LEGACY_SYNTAX") && message.contains("calcit <snapshot> edit format")),
     "{messages:?}"
   );
 
@@ -968,7 +962,7 @@ fn option_erased_to_nil_is_exempt_only_as_a_direct_host_argument() {
     let advisories = runner::preprocess::take_advisories();
     let mut erased = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_OPTION_ERASED_TO_NIL"))
+      .filter(|advisory| advisory.code() == Some("E_NIL_LITERAL_FORBIDDEN"))
       .map(|advisory| advisory.location().def.to_string())
       .collect::<Vec<_>>();
     erased.sort();
@@ -1013,7 +1007,7 @@ fn option_erased_to_nil_suggests_rewrites_that_keep_results() {
     let advisories = runner::preprocess::take_advisories();
     let hints = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_OPTION_ERASED_TO_NIL"))
+      .filter(|advisory| advisory.code() == Some("E_NIL_LITERAL_FORBIDDEN"))
       .map(|advisory| advisory.hint().map(str::to_owned))
       .collect::<Vec<_>>();
     assert_eq!(
@@ -1053,7 +1047,7 @@ fn option_erased_to_nil_rewrites_only_core_consumers() {
     let advisories = runner::preprocess::take_advisories();
     let hints = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_OPTION_ERASED_TO_NIL"))
+      .filter(|advisory| advisory.code() == Some("E_NIL_LITERAL_FORBIDDEN"))
       .map(|advisory| advisory.hint().map(str::to_owned))
       .collect::<Vec<_>>();
     assert_eq!(hints, [None, None], "{advisories:?}");
@@ -1075,7 +1069,7 @@ fn option_erased_in_a_js_nullish_function_initializer_is_not_exempt() {
     let advisories = runner::preprocess::take_advisories();
     let erased = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("E_OPTION_ERASED_TO_NIL"))
+      .filter(|advisory| advisory.code() == Some("E_NIL_LITERAL_FORBIDDEN"))
       .collect::<Vec<_>>();
     assert_eq!(erased.len(), 1, "{advisories:?}");
     assert_eq!(erased[0].location().def.as_ref(), "main!", "{advisories:?}");
@@ -1091,7 +1085,7 @@ fn option_erased_in_a_js_nullish_function_initializer_is_not_exempt() {
 }
 
 /// #2233: legacy `Optional<T>` was removed in 0.33.0. Loading a Snapshot that
-/// still spells it fails once with `E_LEGACY_TYPE_SYNTAX`, listing every
+/// still spells it fails once with `E_LEGACY_SYNTAX`, listing every
 /// position (struct fields, enum payloads, a `def` value schema, a local
 /// `hint-fn`, `assert-type` and a decoder target) while the `Option<T>` forms
 /// stay unlisted.
@@ -1102,7 +1096,7 @@ fn legacy_optional_is_rejected_when_loading() {
   let data = cirru_edn::parse(&content).expect("parse fixture");
   let error = snapshot::load_snapshot_data(&data, path).expect_err("legacy Optional must fail the load");
   assert!(
-    error.contains("[E_LEGACY_TYPE_SYNTAX]") && error.contains("removed in 0.33.0"),
+    error.contains("[E_LEGACY_SYNTAX]") && error.contains("removed in 0.33.0"),
     "{error}"
   );
   for listed in [
@@ -1132,11 +1126,11 @@ fn constant_truthy_conditions_report_with_replacement_guidance() {
     let warnings = warnings.borrow();
     let truthy = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_CONSTANT_TRUTHY_CONDITION"))
+      .filter(|warning| warning.code() == Some("E_NON_BOOL_CONDITION"))
       .collect::<Vec<_>>();
     // Every constant-truthy operand across `if`, `when`, `and`, and `or`
     // (including value-looking fallbacks like `|fallback` and tail `(count xs)`)
-    // reports `E_CONSTANT_TRUTHY_CONDITION`; only the Bool tests stay quiet.
+    // reports `E_NON_BOOL_CONDITION`; only the Bool tests stay quiet.
     assert_eq!(truthy.len(), 8, "expected eight constant-truthy conditions, got: {warnings:?}");
     assert_eq!(
       truthy.iter().filter(|warning| warning.message().contains("type Number")).count(),
@@ -1252,7 +1246,7 @@ fn type_fail_compact_type_expr_reports_syntax_errors() {
       let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
         .expect_err(code);
       let message = error.to_string();
-      assert!(message.contains("E_TYPE_EXPR_SYNTAX"), "{code}: unexpected error {message}");
+      assert!(message.contains("E_SYNTAX"), "{code}: unexpected error {message}");
       assert!(message.contains(expected), "{code}: expected `{expected}` in {message}");
     }
 
@@ -1393,7 +1387,7 @@ fn strict_type_fail_self_outside_defimpl_hint() {
   });
 }
 
-/// A plain trait in a type position is rejected with `E_TRAIT_AS_TYPE` and
+/// A plain trait in a type position is rejected with `E_INVALID_TRAIT_SCHEMA` and
 /// points to the `:where` bound (or `assert-traits`) that states the capability.
 #[test]
 fn strict_type_fail_trait_as_type_points_to_where_bound() {
@@ -1424,7 +1418,10 @@ fn strict_type_fail_trait_as_type_points_to_where_bound() {
     for (fixture, place, hint) in cases {
       let entries = load_fixture_entries(fixture);
       let err = run_check_only(&entries).expect_err(fixture);
-      assert!(err.contains("E_TRAIT_AS_TYPE"), "{fixture} should report E_TRAIT_AS_TYPE: {err}");
+      assert!(
+        err.contains("E_INVALID_TRAIT_SCHEMA"),
+        "{fixture} should report E_INVALID_TRAIT_SCHEMA: {err}"
+      );
       assert!(err.contains(place), "{fixture} should point at {place}: {err}");
       assert!(err.contains(hint), "{fixture} should suggest {hint}: {err}");
     }
@@ -1440,26 +1437,26 @@ fn strict_type_fail_union_rules_report_stable_codes() {
   run_with_large_stack(|| {
     let cases = [
       ("calcit/type-fail/union-not-exhaustive.cirru", "E_MATCH_NOT_EXHAUSTIVE"),
-      ("calcit/type-fail/union-unknown-member.cirru", "E_MATCH_PATTERN_TYPE"),
-      ("calcit/type-fail/union-tag-pattern.cirru", "E_MATCH_PATTERN_TYPE"),
-      ("calcit/type-fail/union-type-pattern-on-dynamic.cirru", "E_MATCH_PATTERN_TYPE"),
-      ("calcit/type-fail/union-predicate.cirru", "E_UNION_REQUIRES_MATCH"),
-      ("calcit/type-fail/union-literal-eq.cirru", "E_UNION_REQUIRES_MATCH"),
-      ("calcit/type-fail/union-str.cirru", "E_UNION_REQUIRES_MATCH"),
-      ("calcit/type-fail/union-method.cirru", "E_UNION_REQUIRES_MATCH"),
-      ("calcit/type-fail/union-postfix-method.cirru", "E_UNION_REQUIRES_MATCH"),
+      ("calcit/type-fail/union-unknown-member.cirru", "E_MATCH_SHAPE"),
+      ("calcit/type-fail/union-tag-pattern.cirru", "E_MATCH_SHAPE"),
+      ("calcit/type-fail/union-type-pattern-on-dynamic.cirru", "E_MATCH_SHAPE"),
+      ("calcit/type-fail/union-predicate.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-literal-eq.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-str.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-method.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-postfix-method.cirru", "E_UNION_CONTRACT"),
       ("calcit/type-fail/union-to-string.cirru", "E_FN_ARG_TYPE_MISMATCH"),
       ("calcit/type-fail/union-member-not-in-union.cirru", "E_FN_ARG_TYPE_MISMATCH"),
       ("calcit/type-fail/union-dynamic-to-union.cirru", "E_CALL_ARGUMENT_UNPROVEN"),
-      ("calcit/type-fail/union-member-dynamic.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-member-result.cirru", "E_UNION_MEMBER_INVALID"),
+      ("calcit/type-fail/union-member-dynamic.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-member-result.cirru", "E_UNION_CONTRACT"),
       ("calcit/type-fail/union-option-nil.cirru", "E_NIL_LITERAL_FORBIDDEN"),
       ("calcit/type-fail/union-js-nullish-other.cirru", "E_FN_ARG_TYPE_MISMATCH"),
-      ("calcit/type-fail/union-self-member.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-member-dup-kind.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-dup-pattern-name.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-unused-invalid.cirru", "E_UNION_MEMBER_INVALID"),
-      ("calcit/type-fail/union-inline.cirru", "E_UNION_MEMBER_INVALID"),
+      ("calcit/type-fail/union-self-member.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-member-dup-kind.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-dup-pattern-name.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-unused-invalid.cirru", "E_UNION_CONTRACT"),
+      ("calcit/type-fail/union-inline.cirru", "E_UNION_CONTRACT"),
       ("calcit/type-fail/union-where-bound.cirru", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ];
     let _strict = StrictTypesReset::enabled();

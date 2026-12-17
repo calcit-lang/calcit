@@ -517,7 +517,7 @@ pub fn trait_new(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     let assoc_types = trait_associated_types_from_value(assoc_form, &trait_def.name)?;
     trait_def = trait_def.with_associated_types(assoc_types).map_err(|message| {
       let mut error = CalcitErr::use_str(CalcitErrKind::Type, message);
-      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
+      error.code = Some(String::from("E_INVALID_TRAIT_SCHEMA"));
       error
     })?;
   }
@@ -621,7 +621,7 @@ pub(crate) fn validate_trait_self_assoc_projections(trait_def: &CalcitTrait) -> 
     });
     if let Some(message) = bad {
       let mut error = CalcitErr::use_str(CalcitErrKind::Type, message);
-      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
+      error.code = Some(String::from("E_INVALID_TRAIT_SCHEMA"));
       return Err(error);
     }
   }

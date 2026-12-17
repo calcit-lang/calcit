@@ -26,7 +26,7 @@ parent: core/features
 
 ## 定义
 
-`defunion` 只能写成具名顶层定义（函数体内局部 `defunion` 报 `E_LOCAL_NOMINAL_FORBIDDEN`），至少两个成员：
+`defunion` 只能写成具名顶层定义（函数体内局部 `defunion` 报 `E_STATIC_CORE_BOUNDARY`），至少两个成员：
 
 ```cirru.no-check
 defstruct Point (:x Number) (:y Number)
@@ -53,7 +53,7 @@ Symbol 字面量 `'team-id` 推断为 `Symbol`，所以在 `defunion RouteSegmen
 
 成员按运行时种类区分，每种种类至多出现一次：一个 union 里只能有一个 List（或 Tuple）成员、一个 Map 成员、一个 Fn 成员、一个 external-object 宿主 trait 成员（共享 `:js-object` 运行时种类），struct 和 enum 按定义区分。这样运行时只需浅层判断就能选出唯一成员。
 
-下列成员会报 `E_UNION_MEMBER_INVALID`：
+下列成员会报 `E_UNION_CONTRACT`：
 
 - 任何深度的 `Dynamic`，包括裸 `List`、`Map`、`Fn`，以及 `Map Tag Dynamic`；
 - `Nil` / `Unit`、`Never`、数值细化类型；
@@ -66,7 +66,7 @@ Symbol 字面量 `'team-id` 推断为 `Symbol`，所以在 `defunion RouteSegmen
 
 这些规则在 `defunion` 声明处就会检查，即使还没有代码用到这个类型。
 
-schema 里不能内联写 `Union A B`，会报 `E_UNION_MEMBER_INVALID`，必须先用 `defunion` 起名。
+schema 里不能内联写 `Union A B`，会报 `E_UNION_CONTRACT`，必须先用 `defunion` 起名。
 
 ## 递归 union
 
@@ -89,7 +89,7 @@ defn tree-total (t)
 - 有期望类型时，`[] 1 ([] 2 3)` 这样的嵌套字面量直接按 `Tree` 检查；
 - 运行时判断只看外层种类；受检解码（`parse-cirru-edn-as` 等）会逐层解码，错误给出出错的位置；
 - 两个递归 union 之间也能比较：`Map Tag NumericTree` 可以传给 `Map Tag MixedTree`（`NumericTree` 的每个成员都在 `MixedTree` 里），反过来则报类型不匹配；
-- 直接把自己当成员（`defunion A String A`）或者只经过其他 union 绕回自己，展开不会终止，报 `E_UNION_MEMBER_INVALID`。
+- 直接把自己当成员（`defunion A String A`）或者只经过其他 union 绕回自己，展开不会终止，报 `E_UNION_CONTRACT`。
 
 struct 字段同样可以引用自己所在的 struct，例如 `defstruct Node (:data Number) (:children (Map Tag Node))`。
 
@@ -114,8 +114,8 @@ defn describe (g)
 
 规则：
 
-- 只有被匹配值的静态类型是 union 时才能写类型模式。Dynamic 或未知类型上写类型模式报 `E_MATCH_PATTERN_TYPE`；union 上写 Tag 模式也报这个错，两类模式不混用。
-- 成员名是内置类型名（`String`、`Number`、`List`、`Map`、`Fn`、`Tuple` 等），或具名 struct / enum / external-object trait 成员的定义名。嵌套 union 会展平，模式使用展平后的具体成员名。例如 `defunion Text String Number` 和 `defunion Node Text Point` 中，`Node` 的分支使用 `String`、`Number` 和 `Point`。写 `(Text text)` 会报 `E_MATCH_PATTERN_TYPE`。
+- 只有被匹配值的静态类型是 union 时才能写类型模式。Dynamic 或未知类型上写类型模式报 `E_MATCH_SHAPE`；union 上写 Tag 模式也报这个错，两类模式不混用。
+- 成员名是内置类型名（`String`、`Number`、`List`、`Map`、`Fn`、`Tuple` 等），或具名 struct / enum / external-object trait 成员的定义名。嵌套 union 会展平，模式使用展平后的具体成员名。例如 `defunion Text String Number` 和 `defunion Node Text Point` 中，`Node` 的分支使用 `String`、`Number` 和 `Point`。写 `(Text text)` 会报 `E_MATCH_SHAPE`。
 - struct / enum 的构造器别名及导入名，以及 external-object trait 的限定名或导入别名也可以作为模式，按已有名义定义身份解析。别名与原定义覆盖同一成员，不能各写一个分支；同字段的其他定义不会因此成为成员。
 - 分支要覆盖全部成员，否则报 `E_MATCH_NOT_EXHAUSTIVE`；`_` 可以兜住剩下的成员，所有成员都已覆盖时 `_` 会得到一条不可达警告。
 - 分支里的绑定带着成员的具体类型，后续方法调用和字段访问照常检查。
@@ -175,9 +175,9 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 | 写法                                     | 错误码                   |
 | ---------------------------------------- | ------------------------ |
-| `string? v`、`number? v` 等类型谓词      | `E_UNION_REQUIRES_MATCH`      |
-| `= v \|a`、`not= v 1` 等与字面量比较     | `E_UNION_REQUIRES_MATCH`     |
-| `str v`、`.method v` 方法调用           | `E_UNION_REQUIRES_MATCH` |
+| `string? v`、`number? v` 等类型谓词      | `E_UNION_CONTRACT`      |
+| `= v \|a`、`not= v 1` 等与字面量比较     | `E_UNION_CONTRACT`     |
+| `str v`、`.method v` 方法调用           | `E_UNION_CONTRACT` |
 | 传给具体成员类型的参数                   | `E_FN_ARG_TYPE_MISMATCH` |
 
 类型谓词不会让推断收窄，留着只会造成误解，所以直接报错。与字面量的相等比较同理，之后会在类型层面统一限制 equality。
@@ -186,7 +186,7 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 `defunion` 求值得到一个 `UnionDef` 值（内部 `&type-of` 为 `:union-def`）。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 在运行时匹配 JS 宿主对象（不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配），`FfiResource` 通过受检资源租约判定（只匹配 Native 受管理的 `FfiResource`，保持原租约引用计数不释放；在 JS 上恒为 `false`，使同 union 的 `String` 等值分支仍可正常匹配）。
 
-含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_TARGET`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_TARGET`。
+含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_FN_ARG_TYPE_MISMATCH`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_TARGET`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_TARGET`。
 
 ## 相关文档
 

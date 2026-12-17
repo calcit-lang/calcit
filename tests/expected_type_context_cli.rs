@@ -128,14 +128,14 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "([] :red :green)",
       "([] :red :grene)",
       "list-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
     (
       "(if c :red :green)",
       "(if c :red :grene)",
       "if-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "value in a typed position",
     ),
     (
@@ -145,14 +145,14 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "E_ENUM_CONTRACT",
       "collection member",
     ),
-    ("(|a :red)", "(|a :rde)", "map-typo", "E_ENUM_TAG_UNKNOWN", "collection member"),
-    ("(= c :red)", "(= c :rde)", "eq-typo", "E_ENUM_TAG_UNKNOWN", "arg 2 of `=`"),
-    ("(= :red c)", "(= :rde c)", "eq-lhs-typo", "E_ENUM_TAG_UNKNOWN", "arg 1 of `=`"),
+    ("(|a :red)", "(|a :rde)", "map-typo", "E_ENUM_CONTRACT", "collection member"),
+    ("(= c :red)", "(= c :rde)", "eq-typo", "E_ENUM_CONTRACT", "arg 2 of `=`"),
+    ("(= :red c)", "(= :rde c)", "eq-lhs-typo", "E_ENUM_CONTRACT", "arg 1 of `=`"),
     (
       "(same? :red (Color :red))",
       "(same? :rde (Color :red))",
       "same-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "arg 1 of `same?`",
     ),
     (
@@ -176,12 +176,12 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "arg 2 expects type `:tag`, but got `:number`",
       "calcit.core/=",
     ),
-    ("(Some :red)", "(Some :rde)", "some-typo", "E_ENUM_TAG_UNKNOWN", "variant payload"),
+    ("(Some :red)", "(Some :rde)", "some-typo", "E_ENUM_CONTRACT", "variant payload"),
     (
       "(Swatch :color :green)",
       "(Swatch :color :grene)",
       "struct-field-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "field `:color` of struct `Swatch`",
     ),
     (
@@ -195,43 +195,43 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(:zero) :red",
       "(:zero) :rde",
       "match-arg-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "value in a typed position",
     ),
     (
       "(:zero) :green",
       "(:zero) :grene",
       "match-return-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "return value",
     ),
-    ("0 :red", "0 :rde", "literal-match-typo", "E_ENUM_TAG_UNKNOWN", "return value"),
+    ("0 :red", "0 :rde", "literal-match-typo", "E_ENUM_CONTRACT", "return value"),
     (
       "(String s) :green",
       "(String s) :grene",
       "union-match-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "return value",
     ),
     (
       "(.unwrap-or o :red)",
       "(.unwrap-or o :rde)",
       "method-arg-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "method argument",
     ),
     (
       "f :green",
       "f :grene",
       "local-fn-arg-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "argument of a local function",
     ),
     (
       "([] :green 1)",
       "([] :grene 1)",
       "tuple-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
     (
@@ -245,7 +245,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(fn (n) :green)",
       "(fn (n) :grene)",
       "callback-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "callback result",
     ),
     (
@@ -266,7 +266,7 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(recur (&- n 1) :green)",
       "(recur (&- n 1) :grene)",
       "recur-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "recur argument",
     ),
     (
@@ -287,14 +287,14 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(pick :green)",
       "(pick :grene)",
       "generic-slot-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "arg 1 of `pick`",
     ),
     (
       "(pick ([] :green :green :red))",
       "(pick ([] :green :grene :red))",
       "generic-literal-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "collection member",
     ),
   ] {
@@ -323,7 +323,7 @@ fn collection_aliases_offer_member_types_without_weakening_checks() {
   let source = source.replacen("([] :red :green)", "([] :red :grene)", 1);
   let (ok, text) = check(&source, "collection-alias-typo");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN") && text.contains("collection member"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT") && text.contains("collection member"), "{text}");
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn generic_constructor_context_propagates_order_independently() {
       "= (Some :red)\n              Some $ Color :red",
       "= (Some :rde)\n              Some $ Color :red",
       "some-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (
@@ -403,28 +403,28 @@ fn generic_constructor_context_propagates_order_independently() {
       "= (Result :ok :red)\n              Result :ok $ Color :red",
       "= (Result :ok :rde)\n              Result :ok $ Color :red",
       "result-ok-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (
       "= (Result :err :red)\n              Result :err $ Color :red",
       "= (Result :err :rde)\n              Result :err $ Color :red",
       "result-err-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (
       "= (BoxEnum :val :red)\n              BoxEnum :val $ Color :red",
       "= (BoxEnum :val :rde)\n              BoxEnum :val $ Color :red",
       "generic-enum-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "variant payload",
     ),
     (
       "= (Box :val :red)\n              Box :val $ Color :red",
       "= (Box :val :rde)\n              Box :val $ Color :red",
       "generic-struct-lhs-typo",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       "field `:val` of struct `Box`",
     ),
     (

@@ -101,7 +101,7 @@ pub(super) fn canonicalize_code_type_syntax(node: &Cirru) -> (Cirru, usize) {
 }
 
 /// Heads whose second argument is a decode or cast target type. `edit format`
-/// migrates these, while loading only reports them as `W_LEGACY_TYPE_SYNTAX`.
+/// migrates these, while loading only reports them as `W_LEGACY_SYNTAX`.
 pub(super) const DECODER_TYPE_HEADS: [&str; 7] = [
   "decode-map-as",
   "encode-map-as",
@@ -1373,7 +1373,7 @@ pub(super) fn option_shorthand_names_bound(node: &Cirru) -> bool {
 /// Load a read-only historical Snapshot (for example a Git baseline) for comparison.
 ///
 /// Content accepted by the strict loader is returned unchanged. When the strict loader
-/// rejects retired type storage (`E_LEGACY_TYPE_SYNTAX` / `E_LEGACY_TYPE_SYNTAX`), the
+/// rejects retired type storage (`E_LEGACY_SYNTAX` / `E_LEGACY_SYNTAX`), the
 /// content is normalized in memory through the same steps `calcit edit format` uses
 /// ([`load_snapshot_data_for_format`], [`canonicalize_snapshot_type_syntax`],
 /// [`render_snapshot_content`]) and the rendered text is reloaded strictly, so callers

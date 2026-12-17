@@ -59,7 +59,7 @@ leads_to:
 
 The public, human-facing form is distinct from macro-expanded core definitions and JS/native/WASI lowering names. Type schemas and receiver resolution—not punctuation alone—establish a method's contract. Keep Calcit's kebab-case, `?` predicates, and meaningful `!` effects; Rust is a model for clear roles, not a mandate to copy Rust syntax. Deprecated constructors may remain during migration, but Agent-facing examples should show one preferred spelling. Ambiguous or shadowed calls require manual review rather than an unproven rewrite.
 
-`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_HOST_VALUE_EQUALITY` 与 WASM `E_WASM_TARGET` 边界。
+`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_FN_ARG_TYPE_MISMATCH` 与 WASM `E_WASM_TARGET` 边界。
 
 | 遇到的写法 | 新代码首选 | 迁移与限制 |
 | --- | --- | --- |
@@ -98,8 +98,8 @@ String 的 `.len`（旧 `.count` 方法已在 0.29.0 删除）、`.get/.nth/.sli
 | --- | --- | --- |
 | `some?: T -> Bool`，仅排除 nil；Option none 也为 true | **已提供** `non-nil?: T -> Bool`；`some?` 已在 0.29.0 删除 | 等价改名，不改成 Option `.some?`；WASM 已以类型证据修复 false/0 误判；迁移规则 `core-non-nil-predicate-v1` 仅 0.28.x 的 CLI 提供 |
 | Option `.some?/.none?: Option<T> -> Bool`；Result `.ok?/.err?: Result<T,E> -> Bool` | **保留**，判断名义 variant | 空值、false 和 nil payload 不改变 variant；既有 helper 退场条件仍适用 |
-| List/String `.contains?: (receiver, Number) -> Bool`，检查索引 | **已提供** `.contains-index?`，签名与原有错误行为不变；旧 `.contains?` 已在 0.29.0 删除 | List 的负数/小数/非有限索引返回 false；String 的负数/小数报错、越界返回 false。它不是元素或子串查询；旧调用报 `E_RETIRED_METHOD`，自动迁移需用 0.28.x 的 CLI 运行 `core-predicate-method-v1` |
-| Map `.contains?: (Map<K,V>, K) -> Bool`；`.includes?: (Map<K,V>, V) -> Bool` | **已提供** `.contains-key?`、`.contains-value?`，分别接收 K/V；旧 Map `.contains?` 与 `.includes?` 已在 0.29.0 删除 | 即使 K 与 V 同型，两种命题也不同；旧调用报 `E_RETIRED_METHOD`，自动迁移需用 0.28.x 的 CLI 运行 `core-predicate-method-v1` |
+| List/String `.contains?: (receiver, Number) -> Bool`，检查索引 | **已提供** `.contains-index?`，签名与原有错误行为不变；旧 `.contains?` 已在 0.29.0 删除 | List 的负数/小数/非有限索引返回 false；String 的负数/小数报错、越界返回 false。它不是元素或子串查询；旧调用报 `E_REMOVED_SYNTAX`，自动迁移需用 0.28.x 的 CLI 运行 `core-predicate-method-v1` |
+| Map `.contains?: (Map<K,V>, K) -> Bool`；`.includes?: (Map<K,V>, V) -> Bool` | **已提供** `.contains-key?`、`.contains-value?`，分别接收 K/V；旧 Map `.contains?` 与 `.includes?` 已在 0.29.0 删除 | 即使 K 与 V 同型，两种命题也不同；旧调用报 `E_REMOVED_SYNTAX`，自动迁移需用 0.28.x 的 CLI 运行 `core-predicate-method-v1` |
 | Struct `.contains?` 检查字段；Enum `.contains?` 检查 tag 与 payload 位置 | Struct **已提供** `.contains-field? Tag -> Bool` 与 `contains-field? Struct Tag -> Bool`；Enum **已提供** `.contains-index? Number -> Bool` | Struct 新接口仅以 Tag 字段名承诺跨目标一致；旧底层 `&struct:contains?` 在 native/JS 还接受 String/Symbol，但不据此扩大新接口类型。Enum 的 0 是 tag，1 起是 payload；新方法仅接受非负有限整数，旧 `.contains?` 会将范围内小数误判为存在，不可无条件自动迁移。自定义 `Contains` 仍需单独证明 |
 | String `.includes?: (String, String) -> Bool`；List/Set `.includes?: (C<T>, T) -> Bool` | **保留** `.includes?`；Set 的同义入口 `.contains?` 已在 0.29.0 删除 | String 是子串，其余为成员；前缀函数 `contains?` / `includes?` 仍接受 Map 与 Set |
 | `round?: Number -> Bool`，有限且无小数部分 | **已提供** `integer?/.integer?`；Number `.round?` 已于 0.29.0 删除，函数 `round?` 已于 0.31.0 删除 | 新入口复用已验证语义：NaN/±Infinity false，-0 true，非零小数 false；近零/Infinity 的旧行为变化见 [升级说明](../run/upgrade.md#整数谓词的跨目标语义修复)。Bool 不等于 Int refinement 证明；升级前用 0.30.x 的 `core-integer-predicate-v1` 迁移 reader 解析出的内建 `round?` 调用；开放接收者和用户方法不自动改写 |
@@ -138,8 +138,8 @@ do
 
 | 当前入口与签名/行为 | 决策与目标签名 | 迁移边界 |
 | --- | --- | --- |
-| List/Map/Set/String `count/.count` 与 `Len/.len: C -> Number` 重叠 | **保留并首选** `.len`，收敛 Countable 的这些用途；String `.count` 方法已在 0.29.0 删除 | 参数单次求值；String 仍按标量，函数 `count` 与 Countable 约束仍接受 String。用户 Countable impl/bound 单独迁移；Struct 字段数与 Enum payload 数 **暂缓**，不把所有 count 当容器长度；**已退场**：0.31.0 起 List/Map/Set 具体接收者上的 `.count` 报 `E_RETIRED_METHOD` 并给出 `.len`；函数 `count` 与 `Countable` 约束（含泛型 `x .count`）继续可用。迁移需在升级前用 0.30.x 的 CLI 运行 `core-collection-len-v1`。 |
-| List `.add/.append: (List<T>, T) -> List<T>`；底层 Add trait 是两 List 组合 | **保留** `.append` 与 `.concat`，退场 List 单元素 `.add` 别名 | 先解决 originless `.add` 遮蔽；旧入口失效后也不能静默暴露另一种参数语义。名义 `Add` 调用/泛型界限保留单独验证；**已退场**：0.31.0 起 List `.add` 报 `E_RETIRED_METHOD` 并给出 `.append`；名义 `Add` 调用与泛型界限保持不变。迁移需在升级前用 0.30.x 的 CLI 运行 `core-list-add-v1`。 |
+| List/Map/Set/String `count/.count` 与 `Len/.len: C -> Number` 重叠 | **保留并首选** `.len`，收敛 Countable 的这些用途；String `.count` 方法已在 0.29.0 删除 | 参数单次求值；String 仍按标量，函数 `count` 与 Countable 约束仍接受 String。用户 Countable impl/bound 单独迁移；Struct 字段数与 Enum payload 数 **暂缓**，不把所有 count 当容器长度；**已退场**：0.31.0 起 List/Map/Set 具体接收者上的 `.count` 报 `E_REMOVED_SYNTAX` 并给出 `.len`；函数 `count` 与 `Countable` 约束（含泛型 `x .count`）继续可用。迁移需在升级前用 0.30.x 的 CLI 运行 `core-collection-len-v1`。 |
+| List `.add/.append: (List<T>, T) -> List<T>`；底层 Add trait 是两 List 组合 | **保留** `.append` 与 `.concat`，退场 List 单元素 `.add` 别名 | 先解决 originless `.add` 遮蔽；旧入口失效后也不能静默暴露另一种参数语义。名义 `Add` 调用/泛型界限保留单独验证；**已退场**：0.31.0 起 List `.add` 报 `E_REMOVED_SYNTAX` 并给出 `.append`；名义 `Add` 调用与泛型界限保持不变。迁移需在升级前用 0.30.x 的 CLI 运行 `core-list-add-v1`。 |
 | Map `.assoc: (Map<K,V>, K,V) -> Map<K,V>` / `.dissoc: (Map<K,V>, K, & K) -> Map<K,V>`；Set `include/exclude` 返回新 Set | **本阶段首选**现有持久集合入口；不新增 Map/Set `.insert/.remove`，见 [#1479](https://github.com/calcit-lang/calcit/issues/1479) | Rust 同名方法可能暗示原地修改与不同返回值。Set `.add` 与 Map `.add` 已在 0.29.0 删除：Set 改用 `.include`；Map `.add` 只验证二元 List entry 的形状，不能证明 key/value 为 K/V，需人工改成 `.assoc key value` |
 | `foldl/.foldl/foldl'/reduce/.reduce: (List<T>, U, (U,T)->U) -> U` | **已引入** seeded `.fold`；`foldl'` 与 List `.reduce` 已在 0.29.0 删除，前缀 `reduce` 与 `.foldl` 的退场留给 [#1458](https://github.com/calcit-lang/calcit/issues/1458) | 保持左到右、空 List 返回初值、异类型 accumulator、callback 次数；不把旧 reduce 换成无初值语义。新方法证明不弱于现有 `.reduce` |
 | `join/.join: (List<T>, T) -> List<T>` | **已引入** `intersperse/.intersperse`；`.join` 方法已在 0.29.0 删除，前缀 `join` 已在 0.31.0 删除 | 只插入同类型分隔项，保持空/单项/重复值/顺序；不改成 String 返回，也不与 `join-string` 混用 |
@@ -154,7 +154,7 @@ do
 
 Map/Set 更新均返回新集合，不修改原接收者。Map `.assoc key value` 替换已有 key，`.dissoc key` 忽略不存在的 key；Set `.include item` 去重，`.exclude item` 忽略不存在的元素，二者还接受更多同型元素。空集合遵循相同规则。Set `.add` 与 `.include` 是同一实现；Map `.add ([] key value)` 则先断言 entry 恰为二元 List，非法形状会失败，且无法从 `List<T>` 证明 key/value 分别符合 K/V。因此 Map `.add` 既不是 `.assoc` 的同签名别名，也不使 Map 实现 `Add` trait；`where T: Add` 的泛型调用会拒绝 Map，用户自定义的 `Add` impl 仍按其名义 trait 派发。
 
-0.28.0 保留可精确查询的旧 Map `.add` 作为人工兼容入口，不提供自动改写。#1458 的消费者盘点确认已知活跃下游默认分支没有调用后，0.29.0 删除了该方法，写下它会得到 `E_RETIRED_METHOD` 并提示改用 `.assoc key value`。
+0.28.0 保留可精确查询的旧 Map `.add` 作为人工兼容入口，不提供自动改写。#1458 的消费者盘点确认已知活跃下游默认分支没有调用后，0.29.0 删除了该方法，写下它会得到 `E_REMOVED_SYNTAX` 并提示改用 `.assoc key value`。
 
 历史基线曾出现 `query type "quote $ List Number"` 的 `.reduce` 为 proven、`.append/.foldl` 为 open；目前这些方法已能从公开泛型 schema 获得 proven 契约。seeded `.fold` 也保持 `U, (U,T)->U -> U` 的 proven 方法契约；List 的旧 `.reduce` 已在 0.29.0 删除，自动迁移需用 0.28.x 的 CLI 运行 `core-list-fold-v1`。前缀 `reduce`、自定义 trait 和开放接收者不按名字批量改写，不能用 primitive 替换用户方法测试来绕过。
 
@@ -172,7 +172,7 @@ Map 与 Set 的 `.mappend` 已在 0.29.0 删除，分别改用 `.merge` 与 `.un
 
 List 的位置读取使用 `.get`：`List<T>` 的 `.get` 接收 Number 并返回 `Option<T>`，空表或越界返回 `none`；旧 `.nth` 已在 0.29.0 删除。`get` 前缀函数仍承担 Map、开放 Struct 等更广的查找语义。不要据名字把 Map/String/Enum 的 `get/nth` 批量互换，也不要把按 predicate 的 `.find/.find-index` 或按值的 `.index-of` 当作位置读取。
 
-具体 List 的旧 `.nth index` 调用需用 0.28.x 的 CLI 运行 `core-list-get-v1` 迁移到 `.get index`；当前 CLI 只报告 `E_RETIRED_METHOD`。String/Enum 的 `.nth` 不受影响。
+具体 List 的旧 `.nth index` 调用需用 0.28.x 的 CLI 运行 `core-list-get-v1` 迁移到 `.get index`；当前 CLI 只报告 `E_REMOVED_SYNTAX`。String/Enum 的 `.nth` 不受影响。
 
 ```cirru
 do
@@ -223,7 +223,7 @@ do
 | 构造 `atom` / `defatom` | **已提供** `ref` / `defref` 作为 `Ref<T>` 的构造名，与谓词 `ref?` 一致；`atom` 与 `defatom` 已在 0.31.0 删除 | native、JS 与 WASM/WASI 支持局部 Ref 的创建和读写；WASM/WASI 需要 payload 为无环 `RefSafe` 且存储类型可确定；`core-ref-constructor-v1` 随 `defatom` 退场 |
 | `reset!/swap!`；旧 `add-watch!/remove-watch!` | `reset!/swap!` 直接写入 `Ref<T>`；旧 `add-watch/remove-watch` 已在 0.31.0 删除，`add-watch!/remove-watch!` 已在 0.63.0 移除（报 `E_REMOVED_CORE_FUNCTION`） | Ref 写入返回写入值 `T`；不再在 Ref 内部维护隐式 watcher 回调表，状态联动改由显式更新/分派函数在写入后调用纯投影或更新回调 |
 | FsPath `.write-text!`；js-ffi `write-text!` | core **已提供** `.write-text!`，旧 `.write-text` 已于 0.29.0 删除；模块 **保留**已有 `!` | core 仍 `(FsPath,String)->Result<Unit,String>`；0.28.x 的 `core-effect-method-v1` 可在类型与来源已证明时改写旧调用；js-ffi 原有 Unit/throw/async 契约不因命名一致而自动统一 |
-| FfiTask `.cancel/.cancel-with`；FfiResponse 旧 `.resolve/.reject` | **已提供** `.cancel!/.cancel-with!/.resolve!/.reject!`；FfiTask 与 FfiResponse 旧名均已删除 | 新旧方法共用宿主实现，保持泛型、签名、exactly-once、释放与失败行为；native FFI 生命周期能力仅在 native 提供；JS 调用明确抛出包含操作名的 capability 错误，不把缺失能力当作 Unit 成功；**已退场**：0.31.0 起 FfiTask `.cancel/.cancel-with` 报 `E_RETIRED_METHOD` 并给出 `.cancel!/.cancel-with!`。迁移需在升级前用 0.30.x 的 CLI 运行 `core-effect-method-v1`。 |
+| FfiTask `.cancel/.cancel-with`；FfiResponse 旧 `.resolve/.reject` | **已提供** `.cancel!/.cancel-with!/.resolve!/.reject!`；FfiTask 与 FfiResponse 旧名均已删除 | 新旧方法共用宿主实现，保持泛型、签名、exactly-once、释放与失败行为；native FFI 生命周期能力仅在 native 提供；JS 调用明确抛出包含操作名的 capability 错误，不把缺失能力当作 Unit 成功；**已退场**：0.31.0 起 FfiTask `.cancel/.cancel-with` 报 `E_REMOVED_SYNTAX` 并给出 `.cancel!/.cancel-with!`。迁移需在升级前用 0.30.x 的 CLI 运行 `core-effect-method-v1`。 |
 | `.read-text/.read-dir/.walk-dir`、`get-args/get-env`；std `read-file!/read-dir!/walk-dir!` | **保留**core 查询名字；std 的首选 `read-file/read-dir/walk-dir` 已随模块 **0.2.36** 首次发布 | 已核验的历史稳定组合为 [std 0.2.37](https://github.com/calcit-lang/calcit.std/releases/tag/0.2.37) 与 Calcit **0.28.0**，保持原参数、返回与失败模型，已验证 native 文本读取、目录枚举、递归读取与 FFI 生命周期。历史 [0.2.36](https://github.com/calcit-lang/calcit.std/releases/tag/0.2.36) 配套 **0.28.0-alpha.3**，其 tag 与预发布工具链要求不随新版本改写 |
 | `cpu-time: () -> Number` 实际为单调毫秒；`unix-time-ms` | **已提供** `monotonic-time-ms: () -> Number`；自 0.29.0 起直接是内建时钟，旧 `cpu-time` 已删除，`unix-time-ms` 保留 | 只在同一运行内比较经过时间；native、JS、WASI Preview 1 可用，WASI 0.3 command 时钟仍明确不支持。std `get-time!/get-timestamp` 先核对返回模型再定映射 |
 | std `set-timeout/set-interval/on-ctrl-c` | **已提供** `set-timeout!`、`set-interval!`、`on-ctrl-c!`，随 [std 0.2.40](https://github.com/calcit-lang/calcit.std/releases/tag/0.2.40) 预发布，配套 Calcit **0.29.0-alpha.27**；旧名保留为带弃用标记的同一函数引用 | 参数、callback 类型和次数、返回的 `FfiTask`、取消与退出行为不变；仅改 Calcit-facing 名称，不改 native symbol。这是 native 模块能力，不新增 JS/WASM/WASI 支持；迁移见[升级指南](../run/upgrade.md#std-定时器与信号订阅命名) |

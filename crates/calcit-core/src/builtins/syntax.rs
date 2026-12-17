@@ -1066,7 +1066,7 @@ pub fn any_downcast(
           CalcitErr::use_msg_stack_location_with_code(
             CalcitErrKind::Type,
             format!("invalid compact type expression: {msg}"),
-            "E_TYPE_EXPR_SYNTAX",
+            "E_SYNTAX",
             call_stack,
             raw_form.get_location(),
           )

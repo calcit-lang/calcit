@@ -304,13 +304,13 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
     let text = combined_output(&out);
     assert!(!out.status.success(), "(Any Number) should fail:\n{text}");
-    assert!(text.contains("E_TYPE_EXPR_SYNTAX"), "{text}");
+    assert!(text.contains("E_SYNTAX"), "{text}");
   }
   for (label, target_expr, expected_code) in [
     ("alias-too-many-args", "(MyOpt Number String)", "E_ARITY"),
     ("alias-missing-arg-bare", "MyOpt", "E_ARITY"),
-    ("alias-empty-app", "(MyOpt)", "E_TYPE_EXPR_SYNTAX"),
-    ("non-generic-struct-with-arg", "(Counter Number)", "E_TYPE_EXPR_SYNTAX"),
+    ("alias-empty-app", "(MyOpt)", "E_SYNTAX"),
+    ("non-generic-struct-with-arg", "(Counter Number)", "E_SYNTAX"),
   ] {
     let dir = TestDirectory::create();
     let snapshot = dir.snapshot();
@@ -902,10 +902,7 @@ fn any_box_dyn_trait_cross_ns_and_hash_work_on_native_and_js_and_reject_unsafe_t
     let res = run_calcit(&snapshot, &["--check-only"]);
     let text = combined_output(&res);
     assert!(!res.status.success(), "{label} should fail:\n{text}");
-    assert!(
-      text.contains("E_TRAIT_NOT_OBJECT_SAFE"),
-      "{label} expected E_TRAIT_NOT_OBJECT_SAFE:\n{text}"
-    );
+    assert!(text.contains("E_DYN_BOX_TYPE"), "{label} expected E_DYN_BOX_TYPE:\n{text}");
   }
 }
 

@@ -77,7 +77,7 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
   for args in [vec!["--check-only"], vec!["--check-only", "--ns", "demo.main"]] {
     let (ok, text) = check_with(&legacy, "value-alias-rejected", &args);
     assert!(!ok, "{args:?}:\n{text}");
-    assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{args:?}:\n{text}");
+    assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{args:?}:\n{text}");
     assert!(text.contains("deftype Vec3 $ Tuple Number Number Number"), "{args:?}:\n{text}");
   }
 
@@ -101,7 +101,7 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
   }
   let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
   assert!(text.contains("v-count") && text.contains("hint-fn"), "{text}");
 }
 
@@ -110,7 +110,7 @@ fn deftype_alias_checks_like_the_value_alias() {
   let source = fs::read_to_string(FIXTURE).unwrap();
   let (ok, text) = check(&source, "deftype");
   assert!(ok, "{text}");
-  assert!(!text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(!text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
   for def in ["v-add", "v-len2", "v-count"] {
     assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
   }

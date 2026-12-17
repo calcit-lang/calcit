@@ -26,10 +26,7 @@ fn type_fail_struct_update_after_option_match_rejects_invalid_fields_and_values(
         warnings.borrow()
       );
       assert!(
-        warnings
-          .borrow()
-          .iter()
-          .all(|warning| warning.code() != Some("E_NOMINAL_ENUM_LEGACY_USE")),
+        warnings.borrow().iter().all(|warning| warning.code() != Some("E_ENUM_CONTRACT")),
         "stored values must use ordinary field diagnostics, not nullable-receiver warnings"
       );
     }
@@ -79,8 +76,8 @@ fn type_fail_tag_access_shorthand_matches_tag_call_diagnostics() {
     let call = collect(":missing ev");
     assert_eq!(shorthand, call, "shorthand and tag call must report identical diagnostics");
     assert!(
-      shorthand.iter().any(|(code, _)| code.as_deref() == Some("E_UNKNOWN_STRUCT_FIELD")),
-      "unknown field must be reported with E_UNKNOWN_STRUCT_FIELD: {shorthand:?}"
+      shorthand.iter().any(|(code, _)| code.as_deref() == Some("E_STRUCT_CONTRACT")),
+      "unknown field must be reported with E_STRUCT_CONTRACT: {shorthand:?}"
     );
   });
 }
@@ -167,7 +164,7 @@ fn removed_map_kv_method_points_to_filter_map_kv() {
         let err = run_check_only(&entries).expect_err(&format!(
           "the removed `.map-kv` method must not resolve (strict={strict}): {snippet}"
         ));
-        assert!(err.contains("E_RETIRED_METHOD"), "missing retirement diagnostic: {err}");
+        assert!(err.contains("E_REMOVED_SYNTAX"), "missing retirement diagnostic: {err}");
         assert!(err.contains("`.filter-map-kv`"), "missing replacement spelling: {err}");
       }
     }
@@ -193,7 +190,7 @@ fn local_method_sharing_a_retired_core_name_still_dispatches() {
       ] {
         let entries = load_snippet_entries(snippet);
         let err = run_check_only(&entries).expect_err(&format!("core `.write-text` must stay retired (strict={strict}): {snippet}"));
-        assert!(err.contains("E_RETIRED_METHOD"), "missing retirement diagnostic: {err}");
+        assert!(err.contains("E_REMOVED_SYNTAX"), "missing retirement diagnostic: {err}");
         assert!(err.contains("`.write-text!`"), "missing replacement spelling: {err}");
       }
     }
@@ -1216,7 +1213,7 @@ fn strict_mode_keeps_source_optional_parameter_validation_under_macro_ancestry()
     let _strict = StrictTypesReset::enabled();
 
     let err = run_check_only(&entries).expect_err("source-owned optional parameters must stay invalid under macro ancestry");
-    assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "unexpected strict error: {err}");
+    assert!(err.contains("E_LEGACY_SYNTAX"), "unexpected strict error: {err}");
   });
 }
 
@@ -1229,7 +1226,7 @@ fn if_join_rejects_mismatched_number_and_option_branches() {
     let _strict = StrictTypesReset::enabled();
     let err = run_check_only(&entries).expect_err("T and Option<T> branches must not silently coerce");
     assert!(
-      err.contains("E_BRANCH_TYPE_MISMATCH") || err.contains("E_CALL_ARGUMENT_UNPROVEN"),
+      err.contains("E_FN_RETURN_TYPE_MISMATCH") || err.contains("E_CALL_ARGUMENT_UNPROVEN"),
       "unexpected strict error for mismatched Number vs Option<Number> branch: {err}"
     );
   });
@@ -1242,7 +1239,7 @@ fn non_diverging_if_branch_still_cannot_enter_an_option_contract() {
       load_snippet_entries("defn main! ()\n  let\n      value $ if (> 1 0) (Option :some 1) |wrong\n    option:unwrap value");
     let _strict = StrictTypesReset::enabled();
     let error = run_check_only(&entries).expect_err("a returning String branch must not be treated like raise");
-    assert!(error.contains("E_DYNAMIC_NOMINAL_ARGUMENT"), "unexpected error: {error}");
+    assert!(error.contains("E_CALL_ARGUMENT_UNPROVEN"), "unexpected error: {error}");
   });
 }
 

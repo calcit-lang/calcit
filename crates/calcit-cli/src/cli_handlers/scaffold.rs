@@ -989,7 +989,7 @@ mod tests {
     );
     let error = parse_architecture_plan(&invalid).expect_err("retired schema syntax should be rejected");
     assert!(
-      error.contains("E_LEGACY_TYPE_SYNTAX") && error.contains("quote $ Fn Number (-> Number)"),
+      error.contains("E_LEGACY_SYNTAX") && error.contains("quote $ Fn Number (-> Number)"),
       "unexpected error: {error}"
     );
   }

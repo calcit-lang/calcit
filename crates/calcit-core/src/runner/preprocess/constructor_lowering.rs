@@ -83,7 +83,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
               file_ns,
               def_name,
             ),
-            "E_UNKNOWN_STRUCT_FIELD",
+            "E_STRUCT_CONTRACT",
             file_ns,
             check_warnings,
           );
@@ -191,7 +191,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
           file_ns,
           def_name
         ),
-        "E_ENUM_TAG_UNKNOWN",
+        "E_ENUM_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -206,7 +206,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
           file_ns,
           def_name,
         ),
-        "E_ENUM_TAG_UNKNOWN",
+        "E_ENUM_CONTRACT",
         file_ns,
         check_warnings,
       );
@@ -224,7 +224,7 @@ pub(super) fn try_rewrite_struct_enum_constructor_head_call(
           file_ns,
           def_name,
         ),
-        "E_ENUM_TAG_UNKNOWN",
+        "E_ENUM_CONTRACT",
         file_ns,
         check_warnings,
       );

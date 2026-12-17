@@ -1,7 +1,7 @@
 use super::*;
 
 /// Error code for type syntax that `calcit edit format` rewrites into the compact quote form.
-pub const LEGACY_TYPE_SYNTAX_WARNING: &str = "W_LEGACY_TYPE_SYNTAX";
+pub const LEGACY_TYPE_SYNTAX_WARNING: &str = "W_LEGACY_SYNTAX";
 /// Legacy `nil`-oriented helpers (`either`, `;nil`, `non-nil!`, `keys-non-nil`, `merge-non-nil`, `nil->option`)
 /// and `nil?`/`non-nil?` checks on concrete non-nullable types.
 pub const LEGACY_NIL_USAGE_ERROR: &str = "E_LEGACY_NIL_USAGE";
@@ -15,10 +15,10 @@ pub const RUNTIME_TYPE_PREDICATE_ERROR: &str = "E_RUNTIME_TYPE_PREDICATE";
 pub const RUNTIME_TYPE_PREDICATE_WARNING: &str = "W_RUNTIME_TYPE_PREDICATE";
 /// Legacy dynamic styles (`impl-traits`, `%{} _`, `%::`) replaced by nominal `defstruct`/`defenum`
 /// direct constructors, top-level `(:impls …)` + `defimpl`, or `(Dyn Trait)`.
-pub const LEGACY_DYNAMIC_STYLE_ERROR: &str = "E_LEGACY_TYPE_SYNTAX";
+pub const LEGACY_DYNAMIC_STYLE_ERROR: &str = "E_LEGACY_SYNTAX";
 /// User-space variadic `& args` parameters in `defn` / `fn` outside `calcit.core`, `calcit.internal`, and `defmacro` (removed in 0.65.0).
 pub const REMOVED_USER_VARIADIC_ERROR: &str = "E_REMOVED_SYNTAX";
-pub const LEGACY_TYPE_SYNTAX_CODE: &str = "E_LEGACY_TYPE_SYNTAX";
+pub const LEGACY_TYPE_SYNTAX_CODE: &str = "E_LEGACY_SYNTAX";
 
 /// One-line Cirru for diagnostics: nested lists in parentheses, a trailing
 /// non-clause list after `$`.
@@ -190,7 +190,7 @@ pub(super) fn check_raw_schema_syntax(files: &Edn, path: &str) -> Result<(), Str
 }
 
 /// Error code for the legacy `Optional<T>` type removed in 0.33.0.
-pub const LEGACY_OPTIONAL_TYPE_CODE: &str = "E_LEGACY_TYPE_SYNTAX";
+pub const LEGACY_OPTIONAL_TYPE_CODE: &str = "E_LEGACY_SYNTAX";
 
 pub(super) fn is_legacy_optional_leaf(value: &str) -> bool {
   matches!(value.trim_start_matches('\''), "Optional" | "calcit.core/Optional")
@@ -810,11 +810,11 @@ pub const BROAD_TYPE_ERROR: &str = "E_BROAD_TYPE";
 /// `match … (:none) nil` in project code (blocking since 0.36.0, #2124).
 /// Real host boundaries (`JsNullish` parameters and returns, direct JS host
 /// calls) stay exempt.
-pub const OPTION_ERASED_ERROR: &str = "E_OPTION_ERASED_TO_NIL";
+pub const OPTION_ERASED_ERROR: &str = "E_NIL_LITERAL_FORBIDDEN";
 
 /// Error code for `nil?`, `non-nil?`, `either` or a truthiness test on an
 /// Option value in project code (blocking since 0.41.0, #2653).
-pub const OPTION_NIL_CHECK_ERROR: &str = "E_OPTION_ERASED_TO_NIL";
+pub const OPTION_NIL_CHECK_ERROR: &str = "E_NIL_LITERAL_FORBIDDEN";
 
 pub const OPEN_FAMILY_WARNING: &str = "W_OPEN_FAMILY";
 

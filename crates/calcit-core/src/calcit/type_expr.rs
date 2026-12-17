@@ -122,7 +122,7 @@ pub fn desugar_bare_form(form: &Calcit) -> Option<Result<Calcit, String>> {
 /// Whether `payload` is written as a bare compact type expression: a list whose
 /// head ends in an uppercase name (see `desugar_bare_form`). Grammar errors
 /// inside it are left to the type-expression parser, so `List number` still
-/// reports `E_TYPE_EXPR_SYNTAX` instead of reading as a legacy form.
+/// reports `E_SYNTAX` instead of reading as a legacy form.
 /// How many of the forms after the name of a `defstruct` / `defenum` are the
 /// leading `(:generics T …)` and `(:where (T Debug) …)` clauses (#2700). They
 /// hold type variables and bounds, not members, so source readers skip them.

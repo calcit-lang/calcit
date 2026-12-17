@@ -610,13 +610,13 @@ fn let_try_and_let_some_reject_mismatched_err_types_and_wrong_shapes() {
         "    Result :ok (&+ a b)",
       ),
       "quote $ Fn (-> (Result Number String))",
-      "E_BRANCH_TYPE_MISMATCH",
+      "E_FN_RETURN_TYPE_MISMATCH",
     ),
     (
       "option-passed-to-let-try",
       concat!("quote $ defn main! ()\n", "  let?\n", "      a $ Some 1\n", "    Result :ok a",),
       "quote $ Fn (-> (Result Number String))",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
     ),
     (
       "result-passed-to-let-some",
@@ -627,7 +627,7 @@ fn let_try_and_let_some_reject_mismatched_err_types_and_wrong_shapes() {
         "    Some a",
       ),
       "quote $ Fn (-> (Option Number))",
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
     ),
     (
       "non-result-body-in-let-try",
@@ -638,13 +638,13 @@ fn let_try_and_let_some_reject_mismatched_err_types_and_wrong_shapes() {
         "    , a",
       ),
       "quote $ Fn (-> (Result Number String))",
-      "E_BRANCH_TYPE_MISMATCH",
+      "E_FN_RETURN_TYPE_MISMATCH",
     ),
     (
       "non-option-body-in-let-some",
       concat!("quote $ defn main! ()\n", "  let-some?\n", "      a $ Some 1\n", "    , a",),
       "quote $ Fn (-> (Option Number))",
-      "E_BRANCH_TYPE_MISMATCH",
+      "E_FN_RETURN_TYPE_MISMATCH",
     ),
     (
       "malformed-binding-pair",

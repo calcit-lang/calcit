@@ -1725,7 +1725,7 @@ fn assign_unwired_entry_owner(
 
   // 3. Unambiguous `:ffi :target` referenced by the definition's transitive call
   // graph or schemas. Conflicting targets (len > 1) fall back to the selected entry
-  // so `E_JS_FFI_TARGET_MISMATCH` is still reported.
+  // so `E_TARGET_MISMATCH` is still reported.
   if referenced_targets.len() == 1
     && let Some(&target) = referenced_targets.first()
   {

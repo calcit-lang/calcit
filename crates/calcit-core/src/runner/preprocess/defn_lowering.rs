@@ -283,8 +283,8 @@ pub(super) fn check_function_return_nil_branch(
   )
 }
 
-/// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; internal compatibility/analysis
-/// modes (`strict_types_enabled() == false`) only note `W_IMPLICIT_NIL_BRANCH`.
+/// Strict checking reports `E_NIL_LITERAL_FORBIDDEN`; internal compatibility/analysis
+/// modes (`strict_types_enabled() == false`) only note `W_NIL_TYPE_DEBT`.
 pub(super) fn check_value_position_nil_branch(
   value: &Calcit,
   context: &str,
@@ -320,7 +320,7 @@ pub(super) fn check_value_position_nil_branch(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       message,
-      "E_IMPLICIT_NIL_BRANCH",
+      "E_NIL_LITERAL_FORBIDDEN",
       call_stack,
       Some(location),
     ));
@@ -328,7 +328,7 @@ pub(super) fn check_value_position_nil_branch(
   push_advisory(LocatedWarning::new_with_detail(
     format!("[Warn] {message}"),
     location,
-    Some("W_IMPLICIT_NIL_BRANCH".to_owned()),
+    Some("W_NIL_TYPE_DEBT".to_owned()),
     None,
   ));
   Ok(())
@@ -1219,7 +1219,7 @@ pub fn preprocess_defn(
         return Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           "legacy `?` optional parameter syntax was removed in 0.48.0; remove `?`, declare trailing parameters as Option<T>, and omit trailing arguments or pass `Option :some value` / `Option :none` explicitly",
-          "E_LEGACY_TYPE_SYNTAX",
+          "E_LEGACY_SYNTAX",
           ctx.call_stack,
           find_preferred_macro_location(ctx.call_stack).or_else(|| Some(definition_location.clone())),
         ));
@@ -2454,7 +2454,7 @@ pub(super) fn check_symbol(sym: &str, args: &CalcitList, location: NodeLocation,
   if is_proc_name(sym) || CalcitSyntax::is_valid(sym) || program::has_def_code(calcit::CORE_NS, sym) {
     gen_check_warning_with_location_code(
       format!("[Error] local binding `{sym}` shadowed `calcit.core/{sym}`, with {args}"),
-      "E_SHADOWED_CORE_NAME",
+      "E_PREPROCESS",
       location,
       check_warnings,
     );

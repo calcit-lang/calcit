@@ -336,7 +336,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
         && expected != target
       {
         diagnostics.push(json!({
-          "code": "E_JS_FFI_TARGET_MISMATCH",
+          "code": "E_TARGET_MISMATCH",
           "phase": "target",
           "severity": "error",
           "definition": id,
@@ -500,7 +500,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     }
   }
 
-  // Blocking advisories (`E_BROAD_TYPE`, `E_OPTION_ERASED_TO_NIL`,
+  // Blocking advisories (`E_BROAD_TYPE`, `E_NIL_LITERAL_FORBIDDEN`,
   // `E_UNBOUND_TYPE_SLOT`) fail the selected definition that reports them. An
   // open type slot is reported at the dependency that declares it, but only
   // when a checked definition reaches it, so it fails the scoped check too.

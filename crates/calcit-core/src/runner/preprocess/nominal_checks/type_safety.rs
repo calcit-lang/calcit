@@ -284,7 +284,7 @@ pub(in super::super) fn reject_cyclic_ref_types_in_definition(
       format!(
         "`Ref<{inner_str}>` in `{ns}/{def}` violates static cycle-free `RefSafe` invariant: {reason}. Store only acyclic pure values (scalars, String, Buffer, List, Set, Map, Tuple, Option, Result, or RefSafe nominal Struct/Enum ADTs) inside `Ref`"
       ),
-      "E_REF_CYCLE_UNSAFE",
+      "E_SCHEMA_DEF_MISMATCH",
       call_stack,
       loc.or_else(|| def_location.clone()),
     )
@@ -465,7 +465,7 @@ pub(in super::super) fn reject_non_hashable_collection_types_in_definition(
       format!(
         "function-valued type `{key_str}` cannot be used as a {role} in `{ns}/{def}` because functions do not implement structural `Eq`/`Hash`; use a hashable key (e.g. `Tag`, `String`, `Number`, or nominal `Struct`/`Enum`) instead"
       ),
-      "E_NON_HASHABLE_KEY",
+      "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
       loc.or_else(|| def_location.clone()),
     )

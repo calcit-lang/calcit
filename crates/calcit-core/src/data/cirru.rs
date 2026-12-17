@@ -38,7 +38,7 @@ fn desugar_compact_hint_fn(ys: &[Cirru]) -> Option<Result<Cirru, String>> {
     _ => return None,
   };
   if let Some(marker) = crate::calcit::type_expr::desugar_async_hint(payload) {
-    return Some(marker.map_err(|message| format!("[E_TYPE_EXPR_SYNTAX] invalid compact type expression in hint-fn: {message}")));
+    return Some(marker.map_err(|message| format!("[E_SYNTAX] invalid compact type expression in hint-fn: {message}")));
   }
   if !matches!(payload, Cirru::List(items) if items.first() == Some(&Cirru::leaf("Fn")))
     || !crate::calcit::type_expr::is_compact_payload(payload)
@@ -48,9 +48,7 @@ fn desugar_compact_hint_fn(ys: &[Cirru]) -> Option<Result<Cirru, String>> {
   match crate::calcit::type_expr::desugar_type_expr(payload) {
     Ok(Cirru::List(canonical)) if canonical.len() == 3 => Some(Ok(canonical[2].to_owned())),
     Ok(_) => None,
-    Err(message) => Some(Err(format!(
-      "[E_TYPE_EXPR_SYNTAX] invalid compact type expression in hint-fn: {message}"
-    ))),
+    Err(message) => Some(Err(format!("[E_SYNTAX] invalid compact type expression in hint-fn: {message}"))),
   }
 }
 
@@ -67,7 +65,7 @@ fn desugar_quoted_compact_type(node: &Cirru) -> Option<Result<Cirru, String>> {
   }
   Some(
     crate::calcit::type_expr::desugar_type_expr(&payload)
-      .map_err(|message| format!("[E_TYPE_EXPR_SYNTAX] invalid compact type expression: {message}")),
+      .map_err(|message| format!("[E_SYNTAX] invalid compact type expression: {message}")),
   )
 }
 
@@ -728,6 +726,6 @@ mod tests {
     assert_eq!(ffi.to_string(), ffi_map.to_string());
 
     let error = code_to_calcit(&parse("hint-fn $ Fn Number (:bogus)"), "app", "f", vec![]).expect_err("malformed hint");
-    assert!(error.contains("E_TYPE_EXPR_SYNTAX"), "{error}");
+    assert!(error.contains("E_SYNTAX"), "{error}");
   }
 }

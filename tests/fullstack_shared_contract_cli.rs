@@ -507,7 +507,7 @@ fn contract_drift_fails_static_check_on_both_browser_and_wasi() {
       "rename-order-resp-field",
       "app.contract/OrderResp",
       "quote $ defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32) (:memo $ Option String)",
-      "E_UNKNOWN_STRUCT_FIELD",
+      "E_STRUCT_CONTRACT",
     ),
     (
       "remove-option-optionality",

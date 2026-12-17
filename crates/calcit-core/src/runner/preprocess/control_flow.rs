@@ -918,7 +918,7 @@ pub(super) fn try_lower_literal_match(
             file_ns,
             ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
           ),
-          "E_MATCH_PATTERN_TYPE",
+          "E_MATCH_SHAPE",
           file_ns,
           ctx.check_warnings,
         );
@@ -1224,7 +1224,7 @@ pub(super) fn process_match(
           .map(|annotation| annotation.to_brief_string())
           .unwrap_or_else(|| "unknown".to_owned())
       ),
-      "E_MATCH_PATTERN_TYPE",
+      "E_MATCH_SHAPE",
       ctx.call_stack,
       args.first().and_then(|value| value.get_location()),
     ));
@@ -1390,7 +1390,7 @@ pub(super) fn process_match(
                 ctx.file_ns,
                 ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
               ),
-              "E_ENUM_TAG_UNKNOWN",
+              "E_ENUM_CONTRACT",
               ctx.file_ns,
               ctx.check_warnings,
             );

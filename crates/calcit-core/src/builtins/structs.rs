@@ -146,7 +146,7 @@ pub(crate) fn validate_trait_impl_associated_types(
         missing.join(", ")
       ),
     );
-    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
+    error.code = Some(String::from("E_INVALID_TRAIT_SCHEMA"));
     return Err(error);
   }
   let unexpected: Vec<&str> = associated_types
@@ -163,7 +163,7 @@ pub(crate) fn validate_trait_impl_associated_types(
         unexpected.join(", ")
       ),
     );
-    error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
+    error.code = Some(String::from("E_INVALID_TRAIT_SCHEMA"));
     return Err(error);
   }
   for binding in associated_types {
@@ -180,7 +180,7 @@ pub(crate) fn validate_trait_impl_associated_types(
           binding.arity()
         ),
       );
-      error.code = Some(String::from("E_TRAIT_ASSOC_TYPE"));
+      error.code = Some(String::from("E_INVALID_TRAIT_SCHEMA"));
       return Err(error);
     }
   }
@@ -565,7 +565,7 @@ pub fn new_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
             return Err(CalcitErr::use_msg_stack_location_with_code(
               CalcitErrKind::Type,
               format!("&struct-def:new field `{field_name}` has invalid compact type expression: {message}"),
-              "E_TYPE_EXPR_SYNTAX",
+              "E_SYNTAX",
               &crate::call_stack::CallStackList::default(),
               type_expr
                 .get_location()
@@ -1886,7 +1886,7 @@ mod tests {
     };
     for code in ["quote $ List number", "quote $ list Number"] {
       let error = new_struct(&[Calcit::tag("Foo"), field(code)]).expect_err(code);
-      assert_eq!(error.code(), Some("E_TYPE_EXPR_SYNTAX"), "unexpected error: {error}");
+      assert_eq!(error.code(), Some("E_SYNTAX"), "unexpected error: {error}");
       assert!(error.location.is_some(), "{code}: error should carry the field location");
     }
     let Calcit::StructDef(def) = new_struct(&[Calcit::tag("Foo"), field("quote $ List Number")]).expect("compact field type") else {

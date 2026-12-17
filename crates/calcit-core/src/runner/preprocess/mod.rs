@@ -1203,7 +1203,7 @@ fn preprocess_expr_unguarded(
                     call_stack,
                     expr.get_location(),
                   )
-                  .with_code("E_JS_FFI_TARGET_MISMATCH"),
+                  .with_code("E_TARGET_MISMATCH"),
                 )
               }
             } else {
@@ -1254,7 +1254,7 @@ fn preprocess_expr_unguarded(
                     call_stack,
                     expr.get_location(),
                   )
-                  .with_code("E_JS_FFI_TARGET_MISMATCH"),
+                  .with_code("E_TARGET_MISMATCH"),
                 );
               }
               return Err(

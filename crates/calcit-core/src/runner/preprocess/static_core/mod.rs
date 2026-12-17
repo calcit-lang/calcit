@@ -52,7 +52,7 @@ pub const DYNAMIC_BOUNDARY_ERROR: &str = "E_DYNAMIC_BOUNDARY_REQUIRED";
 pub const REMOVED_TRY_ERROR: &str = "E_REMOVED_SYNTAX";
 /// Error code for local non-top-level nominal declarations (`defstruct`/`defenum`/`defunion`/`impl-traits`)
 /// inside function bodies or local expressions (removed in 0.63.0).
-pub const LOCAL_NOMINAL_FORBIDDEN_ERROR: &str = "E_LOCAL_NOMINAL_FORBIDDEN";
+pub const LOCAL_NOMINAL_FORBIDDEN_ERROR: &str = "E_STATIC_CORE_BOUNDARY";
 
 static STATIC_CORE_MODE: AtomicBool = AtomicBool::new(false);
 static STATIC_CORE_GUARD_STATE: Mutex<StaticCoreGuardState> = Mutex::new(StaticCoreGuardState {

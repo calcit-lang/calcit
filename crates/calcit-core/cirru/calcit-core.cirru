@@ -120,7 +120,7 @@
           :schema $ quote $ Fn Number Number (-> Bool)
           :tags $ #{} :internal
         '&= $ %{} 'CodeEntry
-          :doc "|Open-boundary structural deep-equality predicate `(&= a b)` without an `Eq` constraint.\nCompares scalars by value (`0` equals `-0`, `NaN` equals `NaN`), collections, structs, enums (including anonymous `::` tuples), `CirruQuote`, and `Buffer` recursively by structure/value, and `Fn`, `Ref`, and `BufList` by identity/path. Rejects host handles (`ExternalObject` / `FfiResource`) statically with `E_HOST_VALUE_EQUALITY` (use `identical?`). Supported across Native, JS, and WASM (WASM requires non-colliding or boxed scalar ABI evidence and rejects colliding unboxed `Dynamic` scalars with `E_WASM_TARGET`)."
+          :doc "|Open-boundary structural deep-equality predicate `(&= a b)` without an `Eq` constraint.\nCompares scalars by value (`0` equals `-0`, `NaN` equals `NaN`), collections, structs, enums (including anonymous `::` tuples), `CirruQuote`, and `Buffer` recursively by structure/value, and `Fn`, `Ref`, and `BufList` by identity/path. Rejects host handles (`ExternalObject` / `FfiResource`) statically with `E_FN_ARG_TYPE_MISMATCH` (use `identical?`). Supported across Native, JS, and WASM (WASM requires non-colliding or boxed scalar ABI evidence and rejects colliding unboxed `Dynamic` scalars with `E_WASM_TARGET`)."
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ &= (assert-type :k Dynamic) (assert-type :k Dynamic)
@@ -9379,7 +9379,7 @@
           :schema $ quote $ Fn Tag (-> Unit)
           :tags $ #{} :builtin :internal :meta :state :syntax
         'defunion $ %{} 'CodeEntry
-          :doc "|定义闭合的无标签联合类型：(defunion Name MemberA MemberB ...)，成员按类型语法读取，如 `String`；复合类型直接写，如 `List Number`（0.37.0 起带 quote 的 `quote $ List Number` 加载时报 E_LEGACY_TYPE_SYNTAX）。运行时值没有包装，联合类型的值就是某个成员的值；使用前必须用 match 的类型模式拆出成员。成员至少两个，不能是 Dynamic、Nil、Option，每种运行时类型最多出现一次。"
+          :doc "|定义闭合的无标签联合类型：(defunion Name MemberA MemberB ...)，成员按类型语法读取，如 `String`；复合类型直接写，如 `List Number`（0.37.0 起带 quote 的 `quote $ List Number` 加载时报 E_LEGACY_SYNTAX）。运行时值没有包装，联合类型的值就是某个成员的值；使用前必须用 match 的类型模式拆出成员。成员至少两个，不能是 Dynamic、Nil、Option，每种运行时类型最多出现一次。"
           :code $ quote $ defmacro defunion (name & members)
             assert "|defunion expects name as tag/symbol" $ or (tag? name) (symbol? name)
             assert "|defunion expects at least two member types" $ &>= (&list:count members) 2
@@ -13263,7 +13263,7 @@
                   assert= ([] 8 7) tail
             :tags $ #{} :core :unit
         'let{} $ %{} 'CodeEntry
-          :doc "|Destructures a statically typed Struct by field name: `let{} (id text) task body` binds each name to the required field read `(:name task)`, so every binding keeps the declared field type. A name that is not a field of the Struct is a check-time error (`E_UNKNOWN_STRUCT_FIELD`); a receiver that is not a known Struct is reported like `(:field value)`. The data expression is evaluated once."
+          :doc "|Destructures a statically typed Struct by field name: `let{} (id text) task body` binds each name to the required field read `(:name task)`, so every binding keeps the declared field type. A name that is not a field of the Struct is a check-time error (`E_STRUCT_CONTRACT`); a receiver that is not a known Struct is reported like `(:field value)`. The data expression is evaluated once."
           :code $ quote $ defmacro let{} (fields data & body)
             if
               not $ and (list? fields) (internal/&iter-list-every? fields symbol?)

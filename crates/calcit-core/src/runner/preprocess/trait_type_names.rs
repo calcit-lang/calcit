@@ -1,4 +1,4 @@
-//! `E_TRAIT_AS_TYPE`: a trait name written where a type is expected. A trait
+//! `E_INVALID_TRAIT_SCHEMA`: a trait name written where a type is expected. A trait
 //! describes a capability that an implementation is statically selected for;
 //! it is not a value type, so `Fn Labeled (-> String)` used to reject every
 //! implementor. The capability is written as a bound on a type parameter:
@@ -11,8 +11,8 @@ use crate::calcit::{CalcitErr, CalcitErrKind, CalcitTypeAnnotation, NodeLocation
 use crate::call_stack::CallStackList;
 use crate::program;
 
-pub(crate) const TRAIT_AS_TYPE_ERROR: &str = "E_TRAIT_AS_TYPE";
-pub(crate) const TRAIT_ASSOC_TYPE_UNKNOWN_ERROR: &str = "E_TRAIT_ASSOC_TYPE";
+pub(crate) const TRAIT_AS_TYPE_ERROR: &str = "E_INVALID_TRAIT_SCHEMA";
+pub(crate) const TRAIT_ASSOC_TYPE_UNKNOWN_ERROR: &str = "E_INVALID_TRAIT_SCHEMA";
 
 /// A type reference that resolves to a trait definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +41,7 @@ fn type_name_is_trait(file_ns: &str, name: &str) -> bool {
 
 /// Find the first trait name used as a type in `annotation`.
 /// `(Dyn Trait)` holds a trait intentionally in trait-object position and is checked
-/// separately for object safety rather than `E_TRAIT_AS_TYPE`.
+/// separately for object safety rather than `E_INVALID_TRAIT_SCHEMA`.
 pub(super) fn find_trait_type_name(annotation: &Arc<CalcitTypeAnnotation>, file_ns: &str, path: &str) -> Option<TraitTypeName> {
   super::find_schema_annotation_with(
     annotation,

@@ -528,7 +528,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
   let cases = [
     (
       "ref-fn-schema",
-      "E_REF_CYCLE_UNSAFE",
+      "E_SCHEMA_DEF_MISMATCH",
       r#"'*cb $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *cb (fn (x) (hint-fn $ Fn Number (-> Number)) x)
           :examples $ []
@@ -536,7 +536,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
     ),
     (
       "ref-any-schema",
-      "E_REF_CYCLE_UNSAFE",
+      "E_SCHEMA_DEF_MISMATCH",
       r#"'*erased $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *erased (any:box 1)
           :examples $ []
@@ -544,7 +544,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
     ),
     (
       "local-ref-fn",
-      "E_REF_CYCLE_UNSAFE",
+      "E_SCHEMA_DEF_MISMATCH",
       r#"'mk $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mk ()
             let
@@ -556,7 +556,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
     ),
     (
       "struct-with-fn-in-ref",
-      "E_REF_CYCLE_UNSAFE",
+      "E_SCHEMA_DEF_MISMATCH",
       r#"'CbHolder $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct CbHolder (:cb (Fn Number (-> Number)))
           :examples $ []
@@ -613,8 +613,8 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
       "default --check-only must accept `{label}` on tracing-GC host:\n{default_combined}"
     );
     assert!(
-      !default_combined.contains("E_REF_CYCLE_UNSAFE"),
-      "default --check-only must not emit E_REF_CYCLE_UNSAFE on `{label}`:\n{default_combined}"
+      !default_combined.contains("E_SCHEMA_DEF_MISMATCH"),
+      "default --check-only must not emit E_SCHEMA_DEF_MISMATCH on `{label}`:\n{default_combined}"
     );
 
     // 2. --static-core enforces Perceus RefSafe cycle-freedom and rejects all cases.
@@ -748,8 +748,8 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
     );
     assert!(!output.status.success(), "preprocessing must reject `{label}`:\n{combined}");
     assert!(
-      combined.contains("E_NON_HASHABLE_KEY"),
-      "expected E_NON_HASHABLE_KEY on `{label}`, got:\n{combined}"
+      combined.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "expected E_FN_ARG_TYPE_MISMATCH on `{label}`, got:\n{combined}"
     );
   }
 }
@@ -848,7 +848,7 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
     "expected E_REMOVED_SYNTAX on Fn:\n{combined}"
   );
 
-  // 3. Local `defstruct`, `defenum`, `defunion`, and `quasiquote` `~` interpolations fail with `E_LOCAL_NOMINAL_FORBIDDEN`.
+  // 3. Local `defstruct`, `defenum`, `defunion`, and `quasiquote` `~` interpolations fail with `E_STATIC_CORE_BOUNDARY`.
   for (kind, decl) in [
     ("defstruct", "LocalPoint $ defstruct LocalPoint (:x Number)"),
     ("defenum", "LocalColor $ defenum LocalColor (:red) (:blue)"),
@@ -899,8 +899,8 @@ fn removed_open_cache_and_local_nominals_emit_clear_migration_errors() {
     );
     assert!(!output.status.success(), "local {kind} must fail:\n{combined}");
     assert!(
-      combined.contains("E_LOCAL_NOMINAL_FORBIDDEN") && combined.contains(&format!("local non-top-level `{kind}`")),
-      "expected E_LOCAL_NOMINAL_FORBIDDEN for local {kind}:\n{combined}"
+      combined.contains("E_STATIC_CORE_BOUNDARY") && combined.contains(&format!("local non-top-level `{kind}`")),
+      "expected E_STATIC_CORE_BOUNDARY for local {kind}:\n{combined}"
     );
   }
 }

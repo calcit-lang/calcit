@@ -715,7 +715,7 @@ pub(super) fn build_regular_context(
   }
   for issue in &coverage.schema_issues {
     diagnostics.push(ContextDiagnostic {
-      code: "W_SCHEMA_MISMATCH".to_owned(),
+      code: "W_TYPE_COVERAGE_GAPS".to_owned(),
       phase: "static-analysis",
       severity: "warning",
       message: issue.clone(),

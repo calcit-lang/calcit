@@ -796,7 +796,7 @@ fn branch_type_mismatch(
   let mut error = CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     format!("Function `{file_ns}/{def_name}` returns `{expected}`, but its branches have no common type: {branches}"),
-    "E_BRANCH_TYPE_MISMATCH",
+    "E_FN_RETURN_TYPE_MISMATCH",
     &crate::call_stack::CallStackList::default(),
     location,
   );

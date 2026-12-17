@@ -172,7 +172,7 @@ const channels = [
   ["E_", "Error：阻断检查、运行、测试与 codegen"],
   ["W_", "Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--deny-migration-warnings` 可将降级迁移警告升格为阻断错误，且被引用依赖触发的 `W_JS_FFI_UNTYPED_ACCESS` 在常规检查中也会直接阻断"],
   ["I_", "Info：报告与证据，不影响检查结果"],
-  ["P_", "按需/依赖动态方法分析：在 `analyze weak-types --only dynamic-method` 只读盘点以及常规检查（如被引用依赖触发的 `P_DYNAMIC_POSTFIX_METHOD` 会作为错误阻断）中报告"],
+  ["P_", "按需/依赖动态方法分析：在 `analyze weak-types --only dynamic-method` 只读盘点以及常规检查（如被引用依赖触发的 `P_DYNAMIC_METHOD_DISPATCH` 会作为错误阻断）中报告"],
 ];
 
 // Six canonical, orthogonal diagnostic categories (#3425, #3426).
@@ -191,9 +191,6 @@ const validCategoryIds = new Set(categories.map(([id]) => id));
 const exactCategories = new Map([
   // type
   ["E_ARITY", "type"],
-  ["E_BRANCH_TYPE_MISMATCH", "type"],
-  ["E_COND_MISSING_DEFAULT", "type"],
-  ["E_CONSTANT_TRUTHY_CONDITION", "type"],
   ["E_DUPLICATE_TRAIT_IMPL", "type"],
   ["E_DYN_BOX_TYPE", "type"],
   ["E_ERASED_GENERIC_RELATION", "type"],
@@ -201,43 +198,28 @@ const exactCategories = new Map([
   ["E_INVALID_TRAIT_SCHEMA", "type"],
   ["E_MISSING_TRAIT_IMPL", "type"],
   ["E_NON_BOOL_CONDITION", "type"],
-  ["E_NON_HASHABLE_KEY", "type"],
   ["E_OPTION_HELPER_CALL", "type"],
   ["E_PREPROCESS", "type"],
-  ["E_RAW_PRIMITIVE_IN_TYPED_CODE", "type"],
-  ["E_REF_CYCLE_UNSAFE", "type"],
   ["E_SCHEMA_DEF_MISMATCH", "type"],
-  ["E_SHADOWED_CORE_NAME", "type"],
   ["E_TUPLE_INDEX", "type"],
   ["E_TYPE", "type"],
   ["E_UNBOUND_TYPE_SLOT", "type"],
   ["E_UNEXPECTED", "type"],
   ["E_UNIMPLEMENTED", "type"],
-  ["E_UNPROVEN_TRAIT_CALL", "type"],
-  ["E_UNSUPPORTED_INDEXED_RECEIVER", "type"],
-  ["E_VALUE_TYPE_ALIAS", "type"],
   ["E_VAR", "type"],
   ["I_SCHEMA_CANDIDATE_EVIDENCE", "type"],
   ["I_SCHEMA_INFERRED", "type"],
   ["W_PREPROCESS", "type"],
   ["W_REDUNDANT_HINT_FN", "type"],
-  ["W_SCHEMA_MISMATCH", "type"],
-  ["W_SCHEMA_MISSING", "type"],
-  ["W_UNRESOLVED_TYPE_SLOT", "type"],
 
   // boundary
   ["E_BROAD_TYPE", "boundary"],
   ["E_CODEC_DERIVE", "boundary"],
-  ["E_HOST_VALUE_EQUALITY", "boundary"],
-  ["E_IMPLICIT_NIL_BRANCH", "boundary"],
   ["E_LEGACY_NIL_USAGE", "boundary"],
-  ["E_LOCAL_NOMINAL_FORBIDDEN", "boundary"],
-  ["E_OPTION_ERASED_TO_NIL", "boundary"],
   ["E_RUNTIME_TYPE_PREDICATE", "boundary"],
   ["E_STATIC_CORE_BOUNDARY", "boundary"],
   ["E_UNSCOPED_UNSAFE_COERCE", "boundary"],
   ["I_FFI_BOUNDARY_EVIDENCE", "boundary"],
-  ["W_IMPLICIT_NIL_BRANCH", "boundary"],
   ["W_OPEN_FAMILY", "boundary"],
   ["W_RUNTIME_TYPE_PREDICATE", "boundary"],
 
@@ -256,12 +238,9 @@ const exactCategories = new Map([
 
   // syntax
   ["E_MACRO_CONTRACT", "syntax"],
-  ["E_RETIRED_METHOD", "syntax"],
-  ["E_TYPE_EXPR_SYNTAX", "syntax"],
 
   // backend
-  ["E_JS_FFI_TARGET_MISMATCH", "backend"],
-  ["E_MODULE_TARGET_INCOMPATIBLE", "backend"],
+  ["E_TARGET_MISMATCH", "backend"],
 
   // cli
   ["E_WORKFLOW_OUTPUT", "cli"],

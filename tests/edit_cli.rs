@@ -912,13 +912,13 @@ fn format_and_weak_types_distinguish_member_names_from_legacy_type_aliases() {
   fs::write(&snapshot, source.replacen(":any $ Fn $ -> Bool", ":any :any", 1)).unwrap();
   let rejected = run_calcit(&snapshot, &weak_args);
   assert!(!rejected.status.success(), "strict load must reject the retired tag");
-  assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_TYPE_SYNTAX"));
+  assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_SYNTAX"));
   let format_rejected = run_calcit(&snapshot, &["edit", "format"]);
   assert!(
     !format_rejected.status.success(),
     "edit format must also reject the retired :any type alias"
   );
-  assert!(String::from_utf8_lossy(&format_rejected.stderr).contains("E_LEGACY_TYPE_SYNTAX"));
+  assert!(String::from_utf8_lossy(&format_rejected.stderr).contains("E_LEGACY_SYNTAX"));
 }
 
 #[test]
@@ -3904,9 +3904,11 @@ fn union_alias_patterns_reject_other_definitions_and_duplicate_members() {
     assert!(!output.status.success(), "invalid nominal pattern must be rejected");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("public check JSON");
     assert!(
-      report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
-        diagnostic["code"] == "E_MATCH_PATTERN_TYPE" && diagnostic["message"].as_str().unwrap().contains(expected)
-      }),
+      report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|diagnostic| { diagnostic["code"] == "E_MATCH_SHAPE" && diagnostic["message"].as_str().unwrap().contains(expected) }),
       "expected nominal-pattern diagnostic: {report}"
     );
   }

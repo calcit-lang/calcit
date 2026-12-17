@@ -408,7 +408,7 @@ pub(super) fn validate_js_ffi_target(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     message,
-    "E_JS_FFI_TARGET_MISMATCH",
+    "E_TARGET_MISMATCH",
     call_stack,
     location,
   ))
@@ -514,7 +514,7 @@ pub(super) fn validate_js_backend_target(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     message,
-    "E_JS_FFI_TARGET_MISMATCH",
+    "E_TARGET_MISMATCH",
     call_stack,
     location,
   ))

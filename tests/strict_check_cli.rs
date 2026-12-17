@@ -378,13 +378,16 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     "reference the value alias in a schema",
   );
   let legacy = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!legacy.status.success(), "the value alias must be rejected with E_VALUE_TYPE_ALIAS");
+  assert!(
+    !legacy.status.success(),
+    "the value alias must be rejected with E_UNKNOWN_TYPE_NAME"
+  );
   let legacy_text = format!(
     "{}{}",
     String::from_utf8_lossy(&legacy.stdout),
     String::from_utf8_lossy(&legacy.stderr)
   );
-  assert!(legacy_text.contains("E_VALUE_TYPE_ALIAS"), "{legacy_text}");
+  assert!(legacy_text.contains("E_UNKNOWN_TYPE_NAME"), "{legacy_text}");
   assert!(legacy_text.contains("deftype ViewDispatch $ AnyStruct"), "{legacy_text}");
   assert_success(
     &run_calcit(
@@ -409,7 +412,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     String::from_utf8_lossy(&rejected.stdout),
     String::from_utf8_lossy(&rejected.stderr)
   );
-  assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
   assert!(text.contains("deftype ViewDispatch $ AnyStruct"), "{text}");
   for args in [
     vec![
@@ -590,7 +593,7 @@ fn enum_payload_lambdas_take_the_declared_payload_type() {
       .and_then(|rest| rest.split("\n## ").next())
       .unwrap_or_default();
     assert!(
-      section.contains("E_UNKNOWN_STRUCT_FIELD") && section.contains("`:titel`"),
+      section.contains("E_STRUCT_CONTRACT") && section.contains("`:titel`"),
       "{definition} reports the unknown field of `Task`:\n{output}"
     );
   }
@@ -632,7 +635,7 @@ fn option_fn_field_lambdas_take_the_payload_type() {
       .and_then(|rest| rest.split("\n## ").next())
       .unwrap_or_default();
     assert!(
-      section.contains("E_UNKNOWN_STRUCT_FIELD") && section.contains("`:xx`"),
+      section.contains("E_STRUCT_CONTRACT") && section.contains("`:xx`"),
       "{definition} reports the unknown field of `Click`:\n{output}"
     );
   }
@@ -2439,7 +2442,7 @@ fn keep_going_and_all_defs_fail_on_an_option_erased_to_nil() {
   assert_eq!(statuses["app.main/erase-field"], "failed");
   let advisories = report["data"]["advisories"].as_array().expect("advisories should be an array");
   assert!(
-    advisories.iter().all(|item| item["code"] != "E_OPTION_ERASED_TO_NIL"),
+    advisories.iter().all(|item| item["code"] != "E_NIL_LITERAL_FORBIDDEN"),
     "the error is not repeated as a note: {advisories:?}"
   );
 
@@ -2450,7 +2453,7 @@ fn keep_going_and_all_defs_fail_on_an_option_erased_to_nil() {
     String::from_utf8_lossy(&human.stdout),
     String::from_utf8_lossy(&human.stderr)
   );
-  assert!(output.contains("E_OPTION_ERASED_TO_NIL"), "output:\n{output}");
+  assert!(output.contains("E_NIL_LITERAL_FORBIDDEN"), "output:\n{output}");
 
   // The entry-reachable keep-going report never reaches erase-field.
   let reachable = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
@@ -2508,7 +2511,12 @@ fn option_erased_diagnostics(report: &serde_json::Value) -> Vec<serde_json::Valu
     .expect("definitions should be an array")
     .iter()
     .flat_map(|item| item["diagnostics"].as_array().cloned().unwrap_or_default())
-    .filter(|item| item["code"] == "E_OPTION_ERASED_TO_NIL")
+    .filter(|item| {
+      item["code"] == "E_NIL_LITERAL_FORBIDDEN"
+        && item["message"]
+          .as_str()
+          .is_some_and(|message| message.contains("turns an Option back into nil"))
+    })
     .collect()
 }
 
@@ -2903,7 +2911,7 @@ fn incremental_check_reports_snapshot_level_diagnostics() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-      stderr.contains("[E_LEGACY_TYPE_SYNTAX]") && stderr.contains("bare `& T`"),
+      stderr.contains("[E_LEGACY_SYNTAX]") && stderr.contains("bare `& T`"),
       "{run} stderr:\n{stderr}"
     );
   }
@@ -2951,7 +2959,7 @@ fn string_type_slot_bindings_are_rejected_until_edit_format() {
   assert!(!output.status.success(), "a string type-slot binding must fail to load");
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(
-    stderr.contains("[E_LEGACY_TYPE_SYNTAX]") && stderr.contains("type slot `:payload` is bound with the string"),
+    stderr.contains("[E_LEGACY_SYNTAX]") && stderr.contains("type slot `:payload` is bound with the string"),
     "stderr:\n{stderr}"
   );
 
@@ -3010,7 +3018,7 @@ fn quoted_compound_types_are_rejected_until_edit_format() {
   assert!(!output.status.success(), "a quoted compound type must fail to load");
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert!(
-    stderr.contains("[E_LEGACY_TYPE_SYNTAX] app.main/xs quotes the compound type `quote $ List Number`")
+    stderr.contains("[E_LEGACY_SYNTAX] app.main/xs quotes the compound type `quote $ List Number`")
       && stderr.contains("Write `List Number` instead"),
     "stderr:\n{stderr}"
   );
@@ -3833,7 +3841,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
   let rejected_browser = run_calcit(&browser_calls_node, &["--check-only", "--all-defs", "--format", "json"]);
   assert!(!rejected_browser.status.success(), "browser calling node FFI must fail");
   let browser_stdout = String::from_utf8_lossy(&rejected_browser.stdout);
-  assert!(browser_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{browser_stdout}");
+  assert!(browser_stdout.contains("E_TARGET_MISMATCH"), "{browser_stdout}");
 
   // 3. Real cross-target bug: shared helper (reached by both browser and node) uses browser FFI -> rejected under node.
   let shared_uses_browser = directory.0.join("shared-uses-browser.cirru");
@@ -3860,7 +3868,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
     "shared helper using browser FFI must fail when reached by node entry"
   );
   let shared_stdout = String::from_utf8_lossy(&rejected_shared.stdout);
-  assert!(shared_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{shared_stdout}");
+  assert!(shared_stdout.contains("E_TARGET_MISMATCH"), "{shared_stdout}");
 
   // 4. Real cross-target bug: unwired definition in Node-owned namespace calls browser FFI -> rejected.
   let unwired_cross_target = directory.0.join("unwired-cross-target.cirru");
@@ -3887,7 +3895,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
     "unwired server helper calling browser FFI must fail"
   );
   let unwired_stdout = String::from_utf8_lossy(&rejected_unwired.stdout);
-  assert!(unwired_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{unwired_stdout}");
+  assert!(unwired_stdout.contains("E_TARGET_MISMATCH"), "{unwired_stdout}");
 
   // 5. Real cross-target bug: unwired definition in draft namespace mixes browser and node FFI -> rejected.
   let unwired_mixed = directory.0.join("unwired-mixed.cirru");
@@ -3910,7 +3918,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
     "unwired draft definition mixing browser and node FFI must fail"
   );
   let mixed_stdout = String::from_utf8_lossy(&rejected_mixed.stdout);
-  assert!(mixed_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{mixed_stdout}");
+  assert!(mixed_stdout.contains("E_TARGET_MISMATCH"), "{mixed_stdout}");
 
   // 6. Single-entry browser-only project still rejects unwired Node FFI definitions.
   let single_entry = directory.0.join("single-entry-browser.cirru");
@@ -3928,7 +3936,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
     "single-entry browser project must still reject node FFI definitions"
   );
   let single_stdout = String::from_utf8_lossy(&rejected_single.stdout);
-  assert!(single_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{single_stdout}");
+  assert!(single_stdout.contains("E_TARGET_MISMATCH"), "{single_stdout}");
 
   // 7. Quoted symbols naming another target's FFI do not create false call edges.
   let quoted_symbol = directory.0.join("quoted-symbol.cirru");
@@ -4552,10 +4560,10 @@ fn retired_dynamic_path_helpers_and_pairs_map_report_removal_errors() {
     ("dissoc-in ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
     ("contains-in? ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
     ("pairs-map ([] ([] :a 1))", "E_REMOVED_CORE_FUNCTION"),
-    (".get-in ({} (:a 1)) ([] :a)", "E_RETIRED_METHOD"),
-    (".get-in ([] 1 2) ([] 0)", "E_RETIRED_METHOD"),
-    (".pairs-map ([] ([] :a 1))", "E_RETIRED_METHOD"),
-    ("([] ([] :a 1)) .pairs-map", "E_RETIRED_METHOD"),
+    (".get-in ({} (:a 1)) ([] :a)", "E_REMOVED_SYNTAX"),
+    (".get-in ([] 1 2) ([] 0)", "E_REMOVED_SYNTAX"),
+    (".pairs-map ([] ([] :a 1))", "E_REMOVED_SYNTAX"),
+    ("([] ([] :a 1)) .pairs-map", "E_REMOVED_SYNTAX"),
   ] {
     let form = format!("quote $ defn probe () $ {expr}");
     assert_success(
@@ -4851,7 +4859,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     String::from_utf8_lossy(&node_run.stdout)
   );
 
-  // Dynamic spreads stay on the existing spread proof/runtime boundary rather than failing E_UNSUPPORTED_INDEXED_RECEIVER.
+  // Dynamic spreads stay on the existing spread proof/runtime boundary rather than failing E_FN_ARG_TYPE_MISMATCH.
   let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4)))) (do (assert= (Some 4) (first & dyn-good)) &unit)";
   assert_success(
     &run_calcit(
@@ -4906,23 +4914,23 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
   );
 
   for (expr, expected_code, expected_path_prefix) in [
-    ("first 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("last 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("nth 42 0", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("get 42 :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("let ((pred first)) (pred 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("let ((pred last)) (pred 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("let ((pred nth)) (pred 42 0)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("let ((pred get)) (pred 42 :x)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("let ((a first) (b a)) (b 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("first & $ [] 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("last & $ [] 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("nth & $ [] 42 0", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("get & $ [] 42 :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("get 42 & $ [] :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("first & $ [] & ([] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
-    ("let ((pred first)) (pred & $ [] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
-    ("let ((pred get)) (pred & $ [] 42 :x)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("first 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("last 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("nth 42 0", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("get 42 :x", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("let ((pred first)) (pred 42)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("let ((pred last)) (pred 42)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("let ((pred nth)) (pred 42 0)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("let ((pred get)) (pred 42 :x)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("let ((a first) (b a)) (b 42)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("first & $ [] 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("last & $ [] 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("nth & $ [] 42 0", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("get & $ [] 42 :x", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("get 42 & $ [] :x", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("first & $ [] & ([] 42)", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("let ((pred first)) (pred & $ [] 42)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
+    ("let ((pred get)) (pred & $ [] 42 :x)", "E_FN_ARG_TYPE_MISMATCH", vec![3, 2]),
     ("let ((pred get)) (pred (Item :value 1) :value)", "E_STRUCT_CONTRACT", vec![3, 2]),
     ("get & $ [] (Item :value 1) :value", "E_STRUCT_CONTRACT", vec![3]),
     ("get & $ [] ({} (:a 1)) 123", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
@@ -5010,7 +5018,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
       .find(|row| row["definition"] == "demo.main/probe-arg")
       .unwrap();
     let diagnostic = &row["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "E_UNSUPPORTED_INDEXED_RECEIVER", "{body}: {row}");
+    assert_eq!(diagnostic["code"], "E_FN_ARG_TYPE_MISMATCH", "{body}: {row}");
     let actual_path: Vec<u64> = diagnostic["path"]
       .as_array()
       .unwrap()
@@ -6170,13 +6178,13 @@ fn calcit_js_namespace_and_fix_rule_isolate_js_syntax_procs() {
   let qj: serde_json::Value = serde_json::from_slice(&q.stdout).expect("parse query json");
   assert_eq!(qj["data"]["layer"], "js-ffi-boundary", "{qj}");
 
-  // 2. Native mode rejects `calcit.js/*` explicitly with E_JS_FFI_TARGET_MISMATCH.
+  // 2. Native mode rejects `calcit.js/*` explicitly with E_TARGET_MISMATCH.
   let native_fail = run_calcit(&snapshot, &["--entry", "native", "--check-only"]);
   assert!(!native_fail.status.success(), "native mode must reject calcit.js/*");
   let native_err = String::from_utf8_lossy(&native_fail.stderr);
   assert!(
-    native_err.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH in:\n{native_err}"
+    native_err.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH in:\n{native_err}"
   );
 
   // 3. `calcit fix --rule js-ffi-namespace-v1` rewrites bare JS procs while preserving locals & quotes.
@@ -6276,7 +6284,7 @@ fn module_targets_metadata_validates_snapshot_and_blocks_incompatible_modules() 
   let cfg_json: serde_json::Value = serde_json::from_slice(&cfg.stdout).expect("parse config json");
   assert_eq!(cfg_json["data"]["targets"], serde_json::json!(["browser", "node"]));
 
-  // 2. Wasm entry loading a browser/node-only module fails with E_MODULE_TARGET_INCOMPATIBLE.
+  // 2. Wasm entry loading a browser/node-only module fails with E_TARGET_MISMATCH.
   fs::write(
     &app_snapshot,
     r#"{} (:package |app)
@@ -6304,10 +6312,7 @@ fn module_targets_metadata_validates_snapshot_and_blocks_incompatible_modules() 
   let bad = run_calcit(&app_snapshot, &["--check-only"]);
   assert!(!bad.status.success(), "wasm entry must reject browser/node-only module");
   let bad_err = String::from_utf8_lossy(&bad.stderr);
-  assert!(
-    bad_err.contains("E_MODULE_TARGET_INCOMPATIBLE"),
-    "expected E_MODULE_TARGET_INCOMPATIBLE in:\n{bad_err}"
-  );
+  assert!(bad_err.contains("E_TARGET_MISMATCH"), "expected E_TARGET_MISMATCH in:\n{bad_err}");
 
   // 3. Wasm entry loading a `:wasm`-compatible module passes.
   assert_success(
@@ -6615,7 +6620,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   let initial_repro = r#"{}
-  :about "|repro for E_JS_FFI_TARGET_MISMATCH with --check-only --all-defs and --ns"
+  :about "|repro for E_TARGET_MISMATCH with --check-only --all-defs and --ns"
   :package |repro
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)
@@ -6791,7 +6796,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let bad_nullish_all_json: serde_json::Value = serde_json::from_slice(&bad_nullish_all.stdout).expect("parse nullish all-defs json");
   let bad_nullish_all_str = String::from_utf8_lossy(&bad_nullish_all.stdout);
-  assert!(!bad_nullish_all_str.contains("E_JS_FFI_TARGET_MISMATCH"), "{bad_nullish_all_str}");
+  assert!(!bad_nullish_all_str.contains("E_TARGET_MISMATCH"), "{bad_nullish_all_str}");
   let to_js_all_row = bad_nullish_all_json["data"]["definitions"]
     .as_array()
     .unwrap()
@@ -6815,7 +6820,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let bad_nullish_ns_json: serde_json::Value = serde_json::from_slice(&bad_nullish_ns.stdout).expect("parse nullish ns json");
   let bad_nullish_ns_str = String::from_utf8_lossy(&bad_nullish_ns.stdout);
-  assert!(!bad_nullish_ns_str.contains("E_JS_FFI_TARGET_MISMATCH"), "{bad_nullish_ns_str}");
+  assert!(!bad_nullish_ns_str.contains("E_TARGET_MISMATCH"), "{bad_nullish_ns_str}");
   assert!(
     bad_nullish_ns_json["diagnostics"].as_array().unwrap().iter().any(|diag| {
       (diag["definition"] == "repro.core/to-js" || diag["location"]["def"] == "to-js")
@@ -6882,7 +6887,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     String::from_utf8_lossy(&reachable_plain.stdout),
     String::from_utf8_lossy(&reachable_plain.stderr)
   );
-  assert!(reachable_plain_out.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_plain_out}");
+  assert!(reachable_plain_out.contains("E_TARGET_MISMATCH"), "{reachable_plain_out}");
 
   let reachable_all_defs = run_calcit(&reachable_violation, &["--check-only", "--all-defs", "--format", "json"]);
   assert!(
@@ -6890,7 +6895,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "native main! calling to-js must fail --check-only --all-defs"
   );
   let reachable_all_stdout = String::from_utf8_lossy(&reachable_all_defs.stdout);
-  assert!(reachable_all_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_all_stdout}");
+  assert!(reachable_all_stdout.contains("E_TARGET_MISMATCH"), "{reachable_all_stdout}");
 
   let reachable_ns = run_calcit(&reachable_violation, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
@@ -6898,7 +6903,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "to-js reachable from native main! must also fail --check-only --ns repro.core"
   );
   let reachable_ns_stdout = String::from_utf8_lossy(&reachable_ns.stdout);
-  assert!(reachable_ns_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{reachable_ns_stdout}");
+  assert!(reachable_ns_stdout.contains("E_TARGET_MISMATCH"), "{reachable_ns_stdout}");
 
   // 5. Negative guard (b): unreachable function calling `calcit.js/js-array` WITHOUT `(:features :js-ffi)` fails `--all-defs` and `--ns`.
   let missing_feature = directory.0.join("missing-js-ffi-feature.cirru");
@@ -6939,7 +6944,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "unreachable calcit.js/* without (:features :js-ffi) must fail --all-defs"
   );
   let missing_all_stdout = String::from_utf8_lossy(&missing_all_defs.stdout);
-  assert!(missing_all_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{missing_all_stdout}");
+  assert!(missing_all_stdout.contains("E_TARGET_MISMATCH"), "{missing_all_stdout}");
 
   let missing_ns = run_calcit(&missing_feature, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
@@ -6947,7 +6952,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "unreachable calcit.js/* without (:features :js-ffi) must fail --ns"
   );
   let missing_ns_stdout = String::from_utf8_lossy(&missing_ns.stdout);
-  assert!(missing_ns_stdout.contains("E_JS_FFI_TARGET_MISMATCH"), "{missing_ns_stdout}");
+  assert!(missing_ns_stdout.contains("E_TARGET_MISMATCH"), "{missing_ns_stdout}");
 
   // 6. Negative guard (c): `--static-core` STILL rejects `to-js` in both `--all-defs` and `--ns`!
   let static_core_all_defs = run_calcit(&snapshot, &["--static-core", "--check-only", "--all-defs", "--format", "json"]);
@@ -7058,7 +7063,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
 
   // 9. Unreachable `:js-ffi` adapter declaring `:ffi {:target :node}` passes `--all-defs` and `--ns`
   //    under a `:native` entry AND under a dual `:browser` + `:native` project with no `:node` entry,
-  //    while a `:browser` adapter calling that `:node` adapter still fails with `E_JS_FFI_TARGET_MISMATCH`!
+  //    while a `:browser` adapter calling that `:node` adapter still fails with `E_TARGET_MISMATCH`!
   let node_ffi_snapshot = directory.0.join("node-ffi-isolated.cirru");
   fs::write(
     &node_ffi_snapshot,
@@ -7124,7 +7129,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     "isolated :ffi :target :node adapter must not be misassigned to :browser entry when :native entry exists",
   );
 
-  // Browser adapter (`:ffi {:target :browser}`) calling already-compiled `a-node-js` must fail with `E_JS_FFI_TARGET_MISMATCH`!
+  // Browser adapter (`:ffi {:target :browser}`) calling already-compiled `a-node-js` must fail with `E_TARGET_MISMATCH`!
   let cross_js_mismatch = directory.0.join("browser-calls-cached-node.cirru");
   fs::write(
     &cross_js_mismatch,
@@ -7139,13 +7144,13 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !cross_js_all.status.success(),
     "browser adapter calling cached node adapter must fail --all-defs"
   );
-  assert!(String::from_utf8_lossy(&cross_js_all.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&cross_js_all.stdout).contains("E_TARGET_MISMATCH"));
   let cross_js_ns = run_calcit(&cross_js_mismatch, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
     !cross_js_ns.status.success(),
     "browser adapter calling cached node adapter must fail --ns"
   );
-  assert!(String::from_utf8_lossy(&cross_js_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&cross_js_ns.stdout).contains("E_TARGET_MISMATCH"));
 
   // 10. `--init-fn` CLI override, macro-expanded call from `:native`, and alternate `:native` entry `:modules`
   //     all prevent false isolation on `--check-only --ns` and `--all-defs`!
@@ -7183,7 +7188,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !init_override_ns.status.success(),
     "--init-fn override reaching to-js must fail --ns"
   );
-  assert!(String::from_utf8_lossy(&init_override_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&init_override_ns.stdout).contains("E_TARGET_MISMATCH"));
 
   let macro_reach_snapshot = directory.0.join("macro-reach-native.cirru");
   fs::copy(&snapshot, &macro_reach_snapshot).expect("copy migrated snapshot for macro reachability");
@@ -7232,7 +7237,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
       String::from_utf8_lossy(&macro_out.stdout),
       String::from_utf8_lossy(&macro_out.stderr)
     );
-    assert!(combined.contains("E_JS_FFI_TARGET_MISMATCH"), "{args:?}:\n{combined}");
+    assert!(combined.contains("E_TARGET_MISMATCH"), "{args:?}:\n{combined}");
   }
 
   let alt_mod_file = directory.0.join("alt-entry-mod.cirru");
@@ -7283,7 +7288,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   let alt_entry_json: serde_json::Value = serde_json::from_slice(&alt_entry_ns.stdout).expect("parse alt-entry ns json");
   assert_eq!(alt_entry_json["data"]["summary"]["definitions_selected"], 2, "{alt_entry_json}");
-  assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_TARGET_MISMATCH"));
 
   // 11. Incomplete non-JS entry scan (earlier hard error before macro call `(emit-to-js 1)`)
   //     must conservatively decline JS isolation rather than trusting a partial reachability set.
@@ -7313,7 +7318,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     !incomplete_scan_ns.status.success(),
     "incomplete native reachability scan must decline JS isolation for --ns repro.core"
   );
-  assert!(String::from_utf8_lossy(&incomplete_scan_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&incomplete_scan_ns.stdout).contains("E_TARGET_MISMATCH"));
 
   // 12. Per-entry macro-discovered roots in multi-entry `--all-defs` stay on the entry that reached them
   //     (`:wasm` allows `:dbg`, `:default` `:native` forbids `:dbg`).

@@ -45,7 +45,7 @@ let
 
 ## 2. 0.64.0 变更：用户代码禁止裸 `::` 构造
 
-自 `0.64.0` 起，用户命名空间中所有裸 `::` 构造（包括传给具名 `defenum` 参数的位置）统一在预处理阶段报 `E_LEGACY_TYPE_SYNTAX` 错误，请直接使用具名枚举的直接构造器：
+自 `0.64.0` 起，用户命名空间中所有裸 `::` 构造（包括传给具名 `defenum` 参数的位置）统一在预处理阶段报 `E_LEGACY_SYNTAX` 错误，请直接使用具名枚举的直接构造器：
 
 ```cirru
 defenum Shape (:circle Number) (:rect Number Number)
@@ -73,5 +73,5 @@ let
 
 ## 限制
 
-- 用户代码中的裸 `::`、动态 `%{}` 与 `?{}` 统一报 `E_LEGACY_TYPE_SYNTAX`，非顶层局部 `defenum` 报 `E_LOCAL_NOMINAL_FORBIDDEN`。
+- 用户代码中的裸 `::`、动态 `%{}` 与 `?{}` 统一报 `E_LEGACY_SYNTAX`，非顶层局部 `defenum` 报 `E_STATIC_CORE_BOUNDARY`。
 - 低层 `::` 仅保留给内置 `calcit.core` / `calcit.internal` 实现，不对用户代码开放。

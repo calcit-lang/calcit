@@ -221,7 +221,7 @@ fn collect_dynamic_method_findings(
 ) -> Vec<LocatedWarning> {
   let mut unique = BTreeMap::new();
   for (occurrence_index, warning) in warnings.into_iter().enumerate() {
-    if !matches!(warning.code(), Some("P_DYNAMIC_METHOD_DISPATCH" | "P_DYNAMIC_POSTFIX_METHOD")) {
+    if warning.code() != Some("P_DYNAMIC_METHOD_DISPATCH") {
       continue;
     }
     let location = warning.location();
@@ -3536,7 +3536,7 @@ mod tests {
       warning("app.main", "P_DYNAMIC_METHOD_DISPATCH", vec![]),
       warning("app.main", "P_DYNAMIC_METHOD_DISPATCH", vec![]),
       warning("app.main", "W_JS_FFI_UNTYPED_ACCESS", vec![2]),
-      warning("dep.lib", "P_DYNAMIC_POSTFIX_METHOD", vec![3]),
+      warning("dep.lib", "P_DYNAMIC_METHOD_DISPATCH", vec![3]),
     ];
 
     let project_only = collect_dynamic_method_findings(warnings.clone(), false, &project_namespaces);
@@ -3780,7 +3780,7 @@ mod tests {
     let mut missing = code_entry(defmacro_code(&["form"]), CalcitTypeAnnotation::Dynamic);
     missing.schema = calcit::calcit::DYNAMIC_TYPE.clone();
     let row = type_coverage::analyze_code_entry("app.main", "missing-schema", &missing);
-    assert!(row.schema_issues.iter().any(|issue| issue.starts_with("[W_SCHEMA_MISSING]")));
+    assert!(row.schema_issues.iter().any(|issue| issue.starts_with("[W_TYPE_COVERAGE_GAPS]")));
 
     let partially_typed = code_entry(defmacro_code(&["form"]), fn_schema_annotation(SchemaKind::Macro, 1, false));
     let row = type_coverage::analyze_code_entry("app.main", "expand-form", &partially_typed);
@@ -4337,7 +4337,7 @@ mod tests {
 
     let coverage = type_coverage::analyze_code_entry("app.main", "dispatch!", &entry);
     assert_eq!(coverage.level, type_coverage::CoverageLevel::Partial);
-    assert!(coverage.schema_issues.iter().any(|issue| issue.contains("W_UNRESOLVED_TYPE_SLOT")));
+    assert!(coverage.schema_issues.iter().any(|issue| issue.contains("W_TYPE_COVERAGE_GAPS")));
 
     calcit::calcit::configure_entry_type_slots(&std::collections::HashMap::from([(
       "dispatch-op".to_owned(),

@@ -130,7 +130,7 @@ pub(in super::super) fn reject_raw_primitive_in_strict_source(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     format!("raw primitive {primitive} is not allowed in strict project source; {migration}"),
-    "E_RAW_PRIMITIVE_IN_TYPED_CODE",
+    "E_STRUCT_CONTRACT",
     call_stack,
     location,
   ))
@@ -240,7 +240,7 @@ pub(in super::super) fn warn_on_raw_struct_index_access(
   );
   gen_check_warning_code_at(
     message,
-    "E_STRUCT_RAW_ACCESS",
+    "E_STRUCT_CONTRACT",
     file_ns,
     field
       .and_then(Calcit::get_location)
@@ -275,7 +275,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
   let receiver_type = resolve_type_value(receiver, scope_types);
   let (code, message) = match receiver_type.as_deref().and_then(CalcitTypeAnnotation::resolve_to_struct) {
     Some(_) => (
-      "E_STRUCT_RAW_ACCESS",
+      "E_STRUCT_CONTRACT",
       format!(
         "[Error] direct `&struct:get` for field `{field_text}` in {file_ns} bypasses the typed source syntax. Use `({field_text} value)` or `value.{field_text}` so the checker exposes the declared field type and lowers the read to indexed `&struct:nth` access"
       ),
@@ -286,7 +286,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
         .map(CalcitTypeAnnotation::to_brief_string)
         .unwrap_or_else(|| ":unknown".to_owned());
       (
-        "E_STRUCT_RAW_ACCESS",
+        "E_STRUCT_CONTRACT",
         format!(
           "[Error] direct `&struct:get` for field `{field_text}` in {file_ns} has unresolved nominal receiver `{type_text}`. Its declaration namespace or dependency could not be recovered, so the field cannot be checked or specialized. Keep/restore a qualified schema such as `'app.schema/Type`, then use `({field_text} value)` or `value.{field_text}`; do not use `&struct:get` to hide an unresolved TypeRef"
         ),
@@ -298,7 +298,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
         .map(CalcitTypeAnnotation::to_brief_string)
         .unwrap_or_else(|| ":unknown".to_owned());
       (
-        "E_STRUCT_RAW_ACCESS",
+        "E_STRUCT_CONTRACT",
         format!(
           "[Error] direct `&struct:get` for field `{field_text}` in {file_ns} has receiver type `{type_text}`, so the field cannot be statically checked or specialized. Add/narrow a named Struct schema, then use `({field_text} value)` or `value.{field_text}`; reserve `&struct:get` for an intentional reusable `defimpl` or core/runtime boundary"
         ),
@@ -781,7 +781,7 @@ pub(in super::super) fn check_field_in_struct_at(
         .collect::<Vec<_>>()
         .join(", ")
     ),
-    "E_UNKNOWN_STRUCT_FIELD",
+    "E_STRUCT_CONTRACT",
     file_ns,
     source_location
       .or_else(|| field_arg.get_location())
@@ -829,7 +829,7 @@ pub(crate) fn check_enum_construction(
         enum_proto.name(),
         available_variants.join(", ")
       ),
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       file_ns,
       check_warnings,
     );

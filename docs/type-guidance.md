@@ -70,18 +70,18 @@ quote $ Macro (Expr T)
 
 旧写法已关闭：Snapshot 加载遇到能用精简写法等价表达的 `::`/`{}` 类型或旧 tag schema
 （如 `:schema :number`、`:schema $ :: 'Fn $ {} …`、`assert-type xs $ :: 'List 'Number`）时报告
-`E_LEGACY_TYPE_SYNTAX`，并给出对应写法。`edit format` 本身仍能读取旧写法，旧项目或已发布的依赖先执行一次
+`E_LEGACY_SYNTAX`，并给出对应写法。`edit format` 本身仍能读取旧写法，旧项目或已发布的依赖先执行一次
 `calcit <snapshot> edit format` 再升级。`edit schema`、`edit def` 等编辑命令仍接受旧写法的输入，但一律以精简写法写入；
-`edit schema` 会给出 `W_LEGACY_TYPE_SYNTAX` 提示：
+`edit schema` 会给出 `W_LEGACY_SYNTAX` 提示：
 
 解码与转换的目标类型（`decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as`、`js-cast`
-的第二个参数）里的旧写法，在 0.52.0 起检查时报告阻断错误 `E_LEGACY_TYPE_SYNTAX`，并给出精简写法；
+的第二个参数）里的旧写法，在 0.52.0 起检查时报告阻断错误 `E_LEGACY_SYNTAX`，并给出精简写法；
 `edit format` 与其他位置一样把它们改写，例如 `decode-map-as raw $ :: 'List 'Dynamic` 改为
 `decode-map-as raw $ List Dynamic`，`parse-cirru-edn-as text :number` 改为 `parse-cirru-edn-as text 'Number`。
 
 ```bash
 calcit app.cirru edit schema app.main/f --code "quote $ :: 'Fn $ {} (:args $ [] 'Number) (:return 'Number)"
-# ⚠️  [W_LEGACY_TYPE_SYNTAX] the `::`/`{}` schema syntax `:: 'Fn …` is retired; write `quote $ Fn Number (-> Number)` instead.
+# ⚠️  [W_LEGACY_SYNTAX] the `::`/`{}` schema syntax `:: 'Fn …` is retired; write `quote $ Fn Number (-> Number)` instead.
 ```
 
 单个类型名（内建名或 `app.main/Person` 这样的具名类型）存为 `quote Name`，type slot 写作 `*name`。
@@ -94,11 +94,11 @@ calcit app.cirru edit schema app.main/f --code "quote $ :: 'Fn $ {} (:args $ [] 
 - 其余子句以 tag 开头，各占一行或写在括号里：`:generics T U`、`:where (T Trait…)`、`:async`、`:features :js-ffi`。
   `:where` 只能约束本层 `:generics` 声明的变量，内层 `Fn` 不能重复声明外层的变量。
 
-语法错误在预处理时报告 `E_TYPE_EXPR_SYNTAX`，例如：
+语法错误在预处理时报告 `E_SYNTAX`，例如：
 
 ```bash
 calcit eval 'assert-type ([] 1) $ List number'
-# [E_TYPE_EXPR_SYNTAX] invalid compact type expression: `number` is not a type name; …
+# [E_SYNTAX] invalid compact type expression: `number` is not a type name; …
 ```
 
 ### 限制
@@ -223,7 +223,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 `assoc`、`update` 与 `dissoc` 按已知接收者的静态类型检查允许的操作、键/值类型与参数数目，保留容器类型与元素关系、受支持的 `Struct`/`Enum` 写入、回调输入/返回检查及参数单次求值语义：
 
 - **允许的静态接收者与参数合同**：
-  - `assoc`（3 个参数）与 `update`（3 个参数）支持 `List<T>`（含按 `List<T>` 读取的同构 `Tuple`）、`Map<K,V>`、`Struct` 与 `Enum`。`List` 要求 `Number` 索引与 `T` 值 / `T -> T` 回调；`Map` 要求 `K` 键与 `V` 值 / `V -> V` 回调；`Struct` 在 `assoc` 中要求存在的 `Tag`/`String` 字段及匹配字段类型的值（保留字段类型检查与 `E_UNKNOWN_STRUCT_FIELD`），在 `update` 中要求 `Tag` 字段键并在已知字段上按 `Field -> Field` 检查回调（缺失字段 `Tag` 仍按运行时语义原样跳过）；`Enum` 要求 `Number` 索引。
+  - `assoc`（3 个参数）与 `update`（3 个参数）支持 `List<T>`（含按 `List<T>` 读取的同构 `Tuple`）、`Map<K,V>`、`Struct` 与 `Enum`。`List` 要求 `Number` 索引与 `T` 值 / `T -> T` 回调；`Map` 要求 `K` 键与 `V` 值 / `V -> V` 回调；`Struct` 在 `assoc` 中要求存在的 `Tag`/`String` 字段及匹配字段类型的值（保留字段类型检查与 `E_STRUCT_CONTRACT`），在 `update` 中要求 `Tag` 字段键并在已知字段上按 `Field -> Field` 检查回调（缺失字段 `Tag` 仍按运行时语义原样跳过）；`Enum` 要求 `Number` 索引。
   - `dissoc` 仅支持 `List<T>`（含同构 `Tuple`）与 `Map<K,V>`：`List` 必须传入**恰好 1 个** `Number` 索引（2 个参数，含接收者）；`Map` 必须传入**至少 1 个** `K` 键（`>= 2` 个参数，含接收者），允许多键连续删除。
 - **静态拒绝的已知非法输入**：
   - 对非集合/非受支持封闭接收者（如 `Number`、`String`、`Bool`、`Nil`、`Set`、异构 `Tuple`、`Any`、`(Dyn Trait)`、或 `dissoc` 上的 `Struct`/`Enum`）调用 `assoc`、`update` 或 `dissoc`，直接在调用点报 `E_FN_ARG_TYPE_MISMATCH`（方法形式 `.assoc` / `.update` / `.dissoc` 报 `E_UNKNOWN_METHOD`）。
@@ -305,7 +305,7 @@ let
 
 这样 Ref 的类型只由构造位置决定，与后续写入的出现顺序无关，也不会把尚未推导的槽当作 Dynamic。`loop` 参数可以从 `recur` 输入推导空变体的 payload，但 Ref 不按写入推导。
 
-**目标后端作用域（`RefSafe` 无环不变量）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下，`Ref<T>` 会严格执行 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`），拒绝存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 或包含这些字段的名义类型）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`，不再需要已于 `0.63.0` 移除的 `(:open :cache)` 豁免。
+**目标后端作用域（`RefSafe` 无环不变量）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下，`Ref<T>` 会严格执行 `RefSafe` 校验（`E_SCHEMA_DEF_MISMATCH`），拒绝存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 或包含这些字段的名义类型）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`，不再需要已于 `0.63.0` 移除的 `(:open :cache)` 豁免。
 
 ## JavaScript 可空值的容器合同
 
@@ -517,7 +517,7 @@ calcit edit def app.schema/Labeler --code 'quote $ deftype Labeler (:generics T)
 
 别名定义的运行时值是 quote 后的类型表达式，例如 `Vec3` 求值为 `(quote $ Tuple Number Number Number)`，只用于查看，不要当作业务数据使用。
 
-旧写法里用值定义充当类型别名（`def Items $ []` 配 `List Number` 等具体或组合 schema，或 `defn` 配 `Fn` schema；`Dynamic`、`Custom`、`StructDef`、`EnumDef` 和 `Trait` 等开放或名义定义 schema 除外）已于 0.58.0 退役，在项目源码的 `schema`、`hint-fn` 和 `assert-type` 里引用时直接报 `E_VALUE_TYPE_ALIAS` 并提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
+旧写法里用值定义充当类型别名（`def Items $ []` 配 `List Number` 等具体或组合 schema，或 `defn` 配 `Fn` schema；`Dynamic`、`Custom`、`StructDef`、`EnumDef` 和 `Trait` 等开放或名义定义 schema 除外）已于 0.58.0 退役，在项目源码的 `schema`、`hint-fn` 和 `assert-type` 里引用时直接报 `E_UNKNOWN_TYPE_NAME` 并提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
 
 限制：
 
@@ -601,7 +601,7 @@ let
 `.read-dir`、`.walk-dir` 或 `.write-text!`，这些方法返回 `Result<...,String>`。
 String 本身不携带文件系统语义；旧 `try-read-file` / `try-write-file` 已退役，
 先通过 `fs:path` 构造路径再调用 `.read-text` / `.write-text!`。旧 `.write-text` 已在 0.29.0 退役，
-调用会报告 `E_RETIRED_METHOD`；`try-read-dir` 与底层 raising procedures 暂留为兼容入口。
+调用会报告 `E_REMOVED_SYNTAX`；`try-read-dir` 与底层 raising procedures 暂留为兼容入口。
 各入口的迁移窗口和保留原因见[升级指南](run/upgrade.md)，首选命名与失败合同见[API 角色](features/api-roles.md)。
 这些文件效果支持 native 与生成的 JavaScript。WASI 0.3 Component command 目前支持基于
 preopen 的 `.read-text` / `.write-text!`（UTF-8，最多 4 MiB）。写入采用 create + truncate，
@@ -672,7 +672,7 @@ Some value
 Result :err message
 ```
 
-Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_TYPE_SYNTAX`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
+Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_SYNTAX`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
 
 ## 封闭 JSON 值（JsonValue）
 

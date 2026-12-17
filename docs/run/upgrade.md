@@ -38,7 +38,7 @@ related:
 
 - **物理移除动态深路径门面 `get-in`、`assoc-in`、`update-in`、`dissoc-in`、`contains-in?` 与 `pairs-map`（含 `.get-in` / `.pairs-map` 方法形式）**：
   - 上述在 `0.64.0` 标记弃用的标准库函数已从 `calcit.core` 中移除，同时删除编译器内部 `path_lowering.rs` 及 JS/WASM 对应运行时代码（`{,}` 宏改为直接展开至 `&{}`）。
-  - 继续调用上述函数会在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）；继续调用 `.get-in`（`Map`/`List`）或 `.pairs-map`（`List`）方法会报 `E_RETIRED_METHOD`。
+  - 继续调用上述函数会在预处理期直接报 `E_REMOVED_CORE_FUNCTION`（提示 `0.65.0` 移除与迁移路径）；继续调用 `.get-in`（`Map`/`List`）或 `.pairs-map`（`List`）方法会报 `E_REMOVED_SYNTAX`。
   - 原 `W_DEPRECATED_CORE_CALL` 警告与 `E_STRUCT_PATH_OPERATION` 诊断一并退役。
   - **迁移方式**：
     - 固定字段业务数据定义名义 `defstruct`，读取使用 `(:field value)`，更新使用 `.with` / `try-struct-assoc`，可选字段使用 `Option<T>`；
@@ -108,7 +108,7 @@ related:
 - **`foldr-shortcut` 回调契约收敛为具名 `ControlFlow<U>`**（不再接受 `:: Bool acc` 匿名枚举，标准库待迁移 Dynamic 位置清零）：
   - `calcit.core/foldr-shortcut` 改为纯 Calcit 泛型定义，签名收敛为 `Fn (List T) U U (Fn U T (-> (ControlFlow U)) (:features :pass)) (-> U)`；`docs/core-dynamic-classification.md` 待迁移位置由此降至 **0**（`migrate: 0`）。
   - **迁移方式**：将 reducer 中的 `(:: true value)` 改为 `(ControlFlow :break value)`，将 `(:: false next)` 改为 `(ControlFlow :continue next)`；耗尽列表时仍返回第三个参数 `default-value`。
-- **用户代码禁止裸 `::`、动态 `%{}` 与 `?{}` 构造**（预处理直接报 `E_LEGACY_TYPE_SYNTAX`）：
+- **用户代码禁止裸 `::`、动态 `%{}` 与 `?{}` 构造**（预处理直接报 `E_LEGACY_SYNTAX`）：
   - 在内置 `calcit.core` / `calcit.internal` 之外的用户命名空间中，禁止直接调用裸 `::`（匿名枚举构造）、非具名/动态原型 `%{}`（如 `%{} proto (:x 1)` 或 `%{} _`）以及 `?{}` 匿名结构体构造；Snapshot 存储格式中的 `%{} 'CodeEntry` 等 EDN 记录字面量不受影响。
   - **迁移方式**：
     - 裸 `::` 构造改用顶层 `defenum` 直接构造器（如 `Result :ok value`、`Some x`、`MyEnum :tag payload`）；
@@ -139,7 +139,7 @@ related:
 ### 新增语言、工具链与运行时能力
 
 - **Trait 关联类型与核心集合门面体系（`Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable`）**：
-  - `deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_TRAIT_ASSOC_TYPE`，未声明或非法投影报 `E_TRAIT_ASSOC_TYPE`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。
+  - `deftrait` 支持 `(:types Item ...)` 声明关联类型并在方法签名中使用 `Self::Item`；`defimpl` 通过 `(:types (Item ConcreteType) ...)` 绑定实现类型（缺失报 `E_INVALID_TRAIT_SCHEMA`，未声明或非法投影报 `E_INVALID_TRAIT_SCHEMA`）；`:where`-bounded 泛型函数支持 `T::Item` 投影并在 Native、Typed-IR JS 与 Perceus WASM 上完成静态解析与单态化。
   - 标准库新增六个内建关联类型 Trait 并收敛对应集合门面契约，支持自定义 `defstruct` / `defenum` 实现：
     - `Sequence`（`(:types Item)`，方法 `.first` / `.last` / `.nth`）：收敛 `first` / `last` / `nth`；
     - `Lookup`（`(:types Key Value)`，方法 `.get`）：为 `List` / `String` / `Map` / `Enum` 提供统一查询并收敛 `get`；
@@ -184,12 +184,12 @@ related:
     - 对 `Map` 改用显式返回 `Option<V>` 的 `(.get m :field)`（或 `get m :field`），再通过 `match` / `if-let` / `.unwrap-or` 处理缺失值；
     - 对固定字段集合的业务数据，定义名义 `defstruct` 后继续使用 `(:field value)` 或 `value.:field`。
 - **移除 `(:open :cache)` 开放边界理由**（schema 解析与校验直接报 `E_REMOVED_SYNTAX` 并提示迁移方式）：
-  - 自 `0.62.0` 将 `E_REF_CYCLE_UNSAFE`（`RefSafe` 无环校验）按目标后端作用域限定在 `calcit wasm`、`calcit wasi` 与 `--static-core` 后，默认 Native 与 Browser JS 目标已允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`，不再需要 `(:open :cache)` 豁免。
+  - 自 `0.62.0` 将 `E_SCHEMA_DEF_MISMATCH`（`RefSafe` 无环校验）按目标后端作用域限定在 `calcit wasm`、`calcit wasi` 与 `--static-core` 后，默认 Native 与 Browser JS 目标已允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`，不再需要 `(:open :cache)` 豁免。
   - **迁移方式**：
     - Native / Browser JS 目标上的 `Ref` 直接移除 `(:open :cache)`，改用具体 `Ref <Type>`（或 `Ref (Map Tag Any)` / `Ref (Dyn Trait)`）；确需显式宿主开放边界的 `Ref` 可改用 `(:open :host)`；
     - WASM / WASI 与 `--static-core` 目标上的 `Ref` 改用无环 `RefSafe` 负载（标量、`String`、`Buffer`、`List`、`Set`、`Map`、`Tuple`、`Option`、`Result` 或无环名义 `Struct`/`Enum`）；
     - 函数签名上的 `(:open :cache)` 迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)`、具体名义类型，或按实际边界改为 `(:open :decode)` / `(:open :reflect)` / `(:open :host)`。
-- **禁止函数体或局部表达式内的非顶层名义类型声明**（预处理直接报 `E_LOCAL_NOMINAL_FORBIDDEN`）：
+- **禁止函数体或局部表达式内的非顶层名义类型声明**（预处理直接报 `E_STATIC_CORE_BOUNDARY`）：
   - 不再允许在 `defn`、`fn`、`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`。
   - **迁移方式**：将局部 `defstruct` / `defenum` / `defunion` 提升到命名空间顶层，并将 trait 实现声明为顶层 `defimpl` 配合 `(:impls ...)`。
 - **移除 `AnyEnum` 与裸 `Enum`（`CalcitTypeAnnotation::AnonymousEnum`）类型注解及 `:where (T AnyEnum)` 族约束**（类型解析与 schema 校验直接报 `E_REMOVED_SYNTAX`）：
@@ -229,8 +229,8 @@ related:
 - **物理移除 7 个已弃用开放解析与动态反射 API**：
   - 预处理直接拒绝 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）、`type-of`、`struct?`、`turn-tag`（报 `E_REMOVED_CORE_FUNCTION` 并提示迁移目标），统一改用封闭 `json:parse` / `edn:parse`、`try-parse-cirru-edn-as`、名义 `match`、`any:downcast` 与 `to-tag`。具体迁移命令见下方 `0.62.0-rc.1` 小节。
 - **按目标作用域执行的健全性守卫与类型推导增强**：
-  - `E_REF_CYCLE_UNSAFE`（`RefSafe` 无环校验）按目标后端作用域在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认 Native 与 Browser JS 目标允许具体 `Ref<T>` 持有闭包、`Any` 或 `Dyn Trait`（现有 `(:open :cache)` 保持解析兼容并给出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示）。
-  - `E_NON_HASHABLE_KEY` 在编译期拒绝将函数/闭包作为 `Map` 键或 `Set` 元素。
+  - `E_SCHEMA_DEF_MISMATCH`（`RefSafe` 无环校验）按目标后端作用域在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认 Native 与 Browser JS 目标允许具体 `Ref<T>` 持有闭包、`Any` 或 `Dyn Trait`（现有 `(:open :cache)` 保持解析兼容并给出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示）。
+  - `E_FN_ARG_TYPE_MISMATCH` 在编译期拒绝将函数/闭包作为 `Map` 键或 `Set` 元素。
   - `hint-fn` 支持展开 `deftype` 定义的函数类型别名，并在 `match` 分支中统一 `Option<Union>` 结果类型；TypedIR 在调用点统一补全缺省尾部 `Option :none` 参数。
 - **纯度感知优化、Native 严格验证与跨端测试**：
   - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并新增 `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1` Native Typed Core IR 严格验证原型。
@@ -244,7 +244,7 @@ related:
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-rc.2`。npm 的预发布渠道为 `next`。本版本在 `0.62.0-rc.1` 基础上收敛 `RefSafe` 校验目标范围并修复多处解码、JS 代码生成与递归联合类型检查问题，无新增破坏性变更：
 
-- **`E_REF_CYCLE_UNSAFE` 收敛至静态核心与 WASM/WASI 目标**：
+- **`E_SCHEMA_DEF_MISMATCH` 收敛至静态核心与 WASM/WASI 目标**：
   - `RefSafe` 无环校验改为仅在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认浏览器 JS 与 Native 目标重新允许具名 `Ref<T>` 持有闭包（`Fn` / `DynFn`）、`Any`、`Dyn Trait` 以及包含这类字段的名义类型，同时继续保持 `(:open :cache)` 标注兼容。
 - **EDN 解码、JS 运行时与 Typed-IR 缺陷修复**：
   - 修复 `try-parse-cirru-edn-as` 在嵌套类型中使用未限定类型名时的命名空间解析问题。
@@ -290,8 +290,8 @@ related:
   - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并接入 Native 侧验证入口：可通过 `--strict-typed-ir` 或 `CALCIT_NATIVE_TYPED_IR=1` 启用 Native Typed Core IR 严格验证原型，提前暴露无法对齐 Typed Core IR 的边界问题。
 
 - **Static-WASM 语言健全性守卫升级、遗留动态特性弃用提醒与跨端体验完善**：
-  - **按目标后端作用域执行 `RefSafe` 无环校验（`E_REF_CYCLE_UNSAFE`）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下严格执行 `RefSafe` 校验，拒绝在 `Ref<T>` 中存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`、未收窄 `Dynamic` 及包含这些字段的名义 `Struct`/`Enum`/`Union`）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许在具体 `Ref<T>` 中存放闭包、`Any` 或 `Dyn Trait`，无需额外添加 `(:open :cache)`。现有 `(:open :cache)` 标注仍保持解析兼容（并输出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示），确保已迁移项目零破坏通过。
-  - **编译期拒绝函数值作为 `Map` 键或 `Set` 元素（`E_NON_HASHABLE_KEY`）**：函数/闭包（`Fn`/`AnyFn`）没有结构化的 `Eq`/`Hash` 实现，预处理阶段直接拒绝在 `{}`、`assoc`/`&map:assoc`、`#{}`、`include`/`&include` 及 `Map`/`Set` 类型注解中将其作为键或元素；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
+  - **按目标后端作用域执行 `RefSafe` 无环校验（`E_SCHEMA_DEF_MISMATCH`）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 模式下严格执行 `RefSafe` 校验，拒绝在 `Ref<T>` 中存放可成环负载（嵌套 `Ref`、闭包 `Fn`/`DynFn`、存在类型 `Any`、trait 对象 `Dyn Trait`、未收窄 `Dynamic` 及包含这些字段的名义 `Struct`/`Enum`/`Union`）；默认 Native 与 Browser JS 目标（由宿主追踪式 GC 托管）允许在具体 `Ref<T>` 中存放闭包、`Any` 或 `Dyn Trait`，无需额外添加 `(:open :cache)`。现有 `(:open :cache)` 标注仍保持解析兼容（并输出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示），确保已迁移项目零破坏通过。
+  - **编译期拒绝函数值作为 `Map` 键或 `Set` 元素（`E_FN_ARG_TYPE_MISMATCH`）**：函数/闭包（`Fn`/`AnyFn`）没有结构化的 `Eq`/`Hash` 实现，预处理阶段直接拒绝在 `{}`、`assoc`/`&map:assoc`、`#{}`、`include`/`&include` 及 `Map`/`Set` 类型注解中将其作为键或元素；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
   - **遗留动态写法新增非阻断弃用告警（`W_DEPRECATED_LEGACY_DYNAMIC`）**：
     - `(:open :cache)`：默认 Native / Browser JS 目标可直接使用具体 `Ref<T>`，无需 `(:open :cache)`；面向 WASM/WASI 与 `--static-core` 的 `Ref` 边界建议迁移为 `RefSafe` 无环负载（标量、`String`、`Buffer`、`List`、`Set`、`Map`、`Tuple`、`Option`、`Result` 或无环名义 `Struct`/`Enum`）；函数边界建议迁移为封闭 `Any`（`any:box`/`any:downcast`）、`(Dyn Trait)` 或具体名义类型。
     - `add-watch!` / `remove-watch!`：与无环 Perceus RC 不兼容，建议改用显式纯更新函数与确定性状态投影。
@@ -578,7 +578,7 @@ calcit config set --entry <name> feature-policy.global-state error
 ```
 
   - `--static-core` 同步收紧对 `add-watch!` / `remove-watch!`、`calcit.core/js-object`、限定/别名 `calcit.core/js-*` 语法原语与动态 `%{}` / `&%{}` 的拦截，并输出指向 `Result`、具名 `defstruct`/`defenum`、纯 `updater` 与 `calcit.js/*` 的迁移提示。完整对照见 [Static Portable Core](../features/static-portable-core.md) 与 [能力效应边界](../features/effects.md)。
-- **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
+- **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_TARGET_MISMATCH`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
 - **统一 Typed Core IR、精简 JS 预览与 Perceus RC 分析/原型**：
   - 新增 `calcit <entry> js --typed-ir [--emit-path <dir>]` 预览入口，直接从统一 Typed Core IR 生成 ES Module `.mjs` 与 `main.mjs`（默认 `calcit js` 路径保持不变），并通过 Native / WASM / `js --typed-ir` 三后端一致性测试验证。
   - 新增 `calcit analyze typed-ir [--ns <ns>] [--strict] [--format human|edn|json]`，检查静态核心 IR 纯净度并输出 Perceus 引用计数与原地复用统计（`total-dups`、`total-drops`、`total-reuses`、`verified`）。
@@ -606,7 +606,7 @@ calcit config set --entry <name> feature-policy.global-state error
   - 新增零运行时开销的早返回绑定宏 `let?`（`Result<T, E>` 流水线）与 `let-some?`（`Option<T>` 流水线），展开为卫生 `&let` 与嵌套 `match`，无需额外闭包或 `try`，可直接用于 `--static-core` 与 `calcit wasi`。
   - 补全 `Option` ↔ `Result` 桥接与惰性解包方法：`Option` 新增 `.ok-or`、`.ok-or-else`、`.unwrap-or-else`；`Result` 新增 `.ok`、`.err`、`.unwrap`、`.unwrap-or-else`。
 - **物理移除遗留 `:any` 类型别名（#3143）**：
-  - 不再把类型位置、`:schema`、`query type`、`assert-type`、`unsafe-coerce` 与解码/强转目标中的 `:any`（以及 `'any`）当作 `Dynamic` 解析；所有类型边界统一拒绝并报 `E_LEGACY_TYPE_SYNTAX`（`edit format`、`W_LEGACY_ANY` 与 `W_LEGACY_ANY_ALIAS` 同步移除）。
+  - 不再把类型位置、`:schema`、`query type`、`assert-type`、`unsafe-coerce` 与解码/强转目标中的 `:any`（以及 `'any`）当作 `Dynamic` 解析；所有类型边界统一拒绝并报 `E_LEGACY_SYNTAX`（`edit format`、`W_LEGACY_ANY` 与 `W_LEGACY_ANY_ALIAS` 同步移除）。
   - 闭合装箱名义类型 `Any`（`any:box` / `any:downcast` / `:any-box`）与显式 `'Dynamic`（以及 `:dynamic`）保持不变；`defstruct` 字段名、`defenum` 变体名、`deftrait` 成员名、`:features` 标签及普通数据字面量中的 `:any` 标签仍按普通 tag 保留。
   - **迁移方式**：若边界确实需要开放类型，显式写 `'Dynamic`（并配合 `(:open ...)` 或解码器）；若参数与返回值共享类型或依赖能力，改用具体类型、`:generics` 类型变量或 trait `:where` 约束。
 - **缺少匹配名义布局证明的 `&struct:nth` 升级为默认阻断错误 `E_STRUCT_INDEX_RAW_ACCESS`（#3143）**：
@@ -619,9 +619,9 @@ calcit config set --entry <name> feature-policy.global-state error
   - 导入规则前缀或 `:refer` 名称列表中的 `[]`（如 `[] respo.cursor :refer $ [] update-state-tree`）不再只打印 warning，而是直接被 `extract_import_rule` / `validate_import_rules` 及 `edit imports` / `edit add-import` / `edit ns` 拒绝（`;` 注释行除外）。
   - **迁移方式**：请直接写成 `respo.core :refer $ render! clear-cache!`、`respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
 - **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口（#3144）**：
-  - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_IMPLICIT_NIL_BRANCH`。
+  - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_NIL_LITERAL_FORBIDDEN`。
   - **迁移方式**：仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
-- **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_VALUE_TYPE_ALIAS`（#3144）**：
+- **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_UNKNOWN_TYPE_NAME`（#3144）**：
   - 在 `schema`、`hint-fn` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
   - **迁移方式**：请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
 - **集合契约收紧、显式 `:open :cache` 与 JS 封闭代码生成特化（#3120, #3125, #3135–#3139, #3152, #3158, #3126, #3110）**：
@@ -675,11 +675,11 @@ calcit <entry.cirru> --check-only --all-defs
   - JS 后端：`_$n_compare` 对齐 Rust `Cirru` 全序（`Leaf < List`、Unicode 序、长度规则）与 `Recur` tag 比较，并移除不安全的 `default` `<`/`>` 回退。
 - **泛型分支归并与回调推导泛化、移除裸 `T + Option<T>` 隐式分支提升**：
   - `merge_if_branch_types` 统一支持任意参数化名义 `defenum` / `defstruct` 与同型 `TypeRef` 的槽位递归归并（含未填充的 `Never` 槽位），并在调用点左到右传播已绑定泛型给后续匿名回调；移除编译器内针对 `calcit.core/Option` 与 `Result` 的特判补丁及多余核心函数特化规则，`.each` 方法与直接 `(each ...)` 调用在开放接收者下统一通过 `:cases` 报告 `E_ERASED_GENERIC_RELATION`。
-  - **破坏性收紧**：不再把 `(if cond value (Option :some x))` 中的裸值 `T` 隐式提升为 `Option<T>`，改为在分支合流阶段直接报 `E_BRANCH_TYPE_MISMATCH`。请显式用 `Option :some value` 包装具体分支，或先解包/转换再合流；`&list:apply` 错误消息中的参数变量也从内部占位 `'ListApplyOutput` 收敛为签名原本的 `'U`。
-- **已知顶层 `defstruct` 上的 `%{} Struct` 升格为阻断错误 `E_LEGACY_TYPE_SYNTAX`**：
+  - **破坏性收紧**：不再把 `(if cond value (Option :some x))` 中的裸值 `T` 隐式提升为 `Option<T>`，改为在分支合流阶段直接报 `E_FN_RETURN_TYPE_MISMATCH`。请显式用 `Option :some value` 包装具体分支，或先解包/转换再合流；`&list:apply` 错误消息中的参数变量也从内部占位 `'ListApplyOutput` 收敛为签名原本的 `'U`。
+- **已知顶层 `defstruct` 上的 `%{} Struct` 升格为阻断错误 `E_LEGACY_SYNTAX`**：
   - 原非阻断提示 `W_PERCENT_STRUCT_LITERAL` 移除，直接阻断检查；`%{}` 保留给动态 prototype（如局部 `let` 绑定的 prototype 或 `%{} _`）。迁移命令：`calcit <snapshot> fix --rule named-struct-constructor-v1 --apply`。
-- **解码与强转目标的旧 `::`/tag 写法升格为阻断错误 `E_LEGACY_TYPE_SYNTAX`**：
-  - `decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as` 与 `js-cast` 第二个参数中使用 `::`/`tag` 旧写法的调用，检查时从原非阻断 `W_LEGACY_TYPE_SYNTAX` 升格为 `E_LEGACY_TYPE_SYNTAX` 阻断；`edit schema` CLI 输入仍兼容接受并输出 `W_LEGACY_TYPE_SYNTAX` 提示、同时以精简写法写回。迁移命令：`calcit <snapshot> edit format`。
+- **解码与强转目标的旧 `::`/tag 写法升格为阻断错误 `E_LEGACY_SYNTAX`**：
+  - `decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as` 与 `js-cast` 第二个参数中使用 `::`/`tag` 旧写法的调用，检查时从原非阻断 `W_LEGACY_SYNTAX` 升格为 `E_LEGACY_SYNTAX` 阻断；`edit schema` CLI 输入仍兼容接受并输出 `W_LEGACY_SYNTAX` 提示、同时以精简写法写回。迁移命令：`calcit <snapshot> edit format`。
 - **删除已弃用的 `--strict-types` CLI 参数**：
   - 传入 `--strict-types` 将在参数解析前明确报错并退出（严格诊断早已默认开启，需要预检入口请改用 `--check-only`）。
 - **删除旧 fix 规则的退役提示**：
@@ -754,7 +754,7 @@ calcit test --entry <your-entry>
 
 ## 0.48.0 物理移除旧 `nil` / `?` 语法与动态 `impl-traits` / `%::` 构造（#2994, #2995）
 
-- **移除 `?` 可选参数语法（`E_LEGACY_TYPE_SYNTAX` / `E_DEF_PARAM_SHAPE`）**：函数与宏参数列表不再支持 `?`；请改为显式 `Option<T>` 尾参并利用尾部 `Option` 省略语法，或显式传入 `Option :some value` / `Option :none`。review-only 规则 `calcit fix --rule optional-parameters-v1` 已同步退役。
+- **移除 `?` 可选参数语法（`E_LEGACY_SYNTAX` / `E_DEF_PARAM_SHAPE`）**：函数与宏参数列表不再支持 `?`；请改为显式 `Option<T>` 尾参并利用尾部 `Option` 省略语法，或显式传入 `Option :some value` / `Option :none`。review-only 规则 `calcit fix --rule optional-parameters-v1` 已同步退役。
 - **从 `calcit.core`、Native、`@calcit/procs` 与 WASM 物理移除 6 个旧 `nil` 助手（`E_REMOVED_CORE_FUNCTION`）**：
   - `;nil` -> `&unit`（无值语句）或 `Option :none`（表示缺失）；仍可使用 `calcit fix --rule legacy-comment-nil-v1` 自动安全改写空 `(;nil)`。
   - `either` -> `Option<T>` 配合 `.unwrap-or`、`if-let` 或 `match`；旧源码迁移桥接可使用 `calcit fix --rule core-absence-to-public-v1`。
@@ -776,7 +776,7 @@ calcit test --entry <your-entry>
 - **`non-nil!` 标为兼容旧入口**：文档明确提示新代码使用 `Option<T>` 配合 `match`、`if-let`、`.unwrap-or` 或 `.unwrap`。
 - **遗留 `nil` 助手、非空具体类型的 `nil?`/`non-nil?`、局部 `impl-traits` 与 `%{} _`/`%::` 升级为默认阻断 Error**：
   - `E_LEGACY_NIL_USAGE`（阻断错误）：`;nil`（改用 `&unit` 或 `Option :none`）、`either`（改用 `Option<T>` `.unwrap-or`/`if-let`/`match`）、`non-nil!`（改用 `Option<T>` `.unwrap`/`.unwrap-or`/`match`）、`keys-non-nil` / `merge-non-nil` / `&merge-non-nil`（改用 `Option<V>` 字段或省略缺失键），以及参数静态类型已知为非空具体类型（排除 `Dynamic`、`Nullable`、`Nil`、`TypeVar`、`TypeSlot`、`JsObject`、`Option`、`JsNullish`）的 `nil?` / `non-nil?` 死检查（移除多余判空或使用 `Option<T>`）。带 `:deprecated` 标签的核心定义也可通过 `calcit analyze weak-types --only deprecated-call` 集中盘点。
-  - `E_LEGACY_TYPE_SYNTAX`（阻断错误）：`%{} _`（改用具名 `defstruct` 直接构造器）、`%::`（具名 enum 改用直接构造器 `Enum :variant …`，或先用 `calcit fix --rule named-enum-constructor-v1` 自动改写；匿名 enum 改用 `:: :tag …`），以及局部 `impl-traits` / `&struct:impl-traits` / `&enum:impl-traits` / `&struct-def:impl-traits` / `&enum-def:impl-traits`（改为顶层 `(:impls …)` + `defimpl`，需要动态多态时改用 `(Dyn Trait)` / `dyn:box`）。
+  - `E_LEGACY_SYNTAX`（阻断错误）：`%{} _`（改用具名 `defstruct` 直接构造器）、`%::`（具名 enum 改用直接构造器 `Enum :variant …`，或先用 `calcit fix --rule named-enum-constructor-v1` 自动改写；匿名 enum 改用 `:: :tag …`），以及局部 `impl-traits` / `&struct:impl-traits` / `&enum:impl-traits` / `&struct-def:impl-traits` / `&enum-def:impl-traits`（改为顶层 `(:impls …)` + `defimpl`，需要动态多态时改用 `(Dyn Trait)` / `dyn:box`）。
   - **保留为非阻断 Warning（`Notes:`）**：`W_RUNTIME_TYPE_PREDICATE`（针对开放 `Dynamic` / `Nullable` 的 `nil?`/`non-nil?` 以及 `type-of`、`data-view`、`bool?`/`number?`/`string?`/`list?`/`map?`/`struct?`/`enum?` 等运行时谓词）。
 - **迁移盘点、严格阻断与安全 `;nil` 自动修复工具链**：
   - 使用 `calcit analyze weak-types --only legacy-migration [--summary-only] [--format edn|json]` 集中扫描项目中的全部 `legacy-nil`（`;nil`、`either`、`non-nil!`、`keys-non-nil`、`merge-non-nil`、`&merge-non-nil`）、`legacy-dynamic-style`（`%{} _`、`%::`、局部 `impl-traits` 系列）与 `runtime-type-predicate` 调用点（无需严格编译通过即可盘点）。
@@ -815,7 +815,7 @@ assert= 5 $ (\ + 2 %) 3
   - 若原本在值位置依赖双参数 `if` 在假分支返回 `nil`，请显式补齐三参数 `else` 分支（如 `if cond val nil`），或改用 `Option :some` / `Option :none`。
   - `trim` 双参数模式与 JS `&compare` 统一按 Unicode 标量语义与码点顺序比较（例如 `U+E000` 小于 `U+1F600` `"😀"`）。
 - **核心 `Hash` Trait 与 `Eq`/`Hash` 泛型收紧（#2942、#2950、#2958）**：新增核心 `Hash` trait 并补齐 `Buffer` / `BufList` / `Unit` / `Numeric` / `Method` 等内建 `Eq`/`Compare`/`Hash`/`Debug` 实现；`=`, `not=`, `/=`, `&list:includes?`, `includes?` 与 `distinct-values` 要求相应泛型参数满足 `:where $ T Eq`（或 `Eq` + `Hash`）；跨端统一 `identical?`（Native `DynTrait` 与 `Fn` 按指针/引用身份比较、`String` 在 WASM 按内容比较），请避免对 `JsObject`、`Fn` 或开放 `Dynamic` 直接调用 `=`。
-  - 若历史状态对比（`Dynamic` 与 `false`、`nil` 或异构值比较）触发 `E_GENERIC_WHERE_BOUND_MISMATCH`：优先收窄后再用 `=`（例如 `(and (bool? value) (= value false))`、`(nil? value)` 或 `decode-map-as`）；若业务确实需要在未收窄的开放边界上做值比较（如持久化补丁对比含额外元数据与 `CirruQuote` 的开放 `Struct`/`Map`），使用受支持且已去掉 `:internal` 标记的二元深比较 `&=`。`&=` 在 Native 与 JS 上按结构深度比较，在 WASM 上保留 `E_WASM_TARGET` 标量碰撞守卫，且三端均以 `E_HOST_VALUE_EQUALITY` 拒绝宿主句柄（宿主对象改用 `identical?`）。仅当需要引用身份语义时使用 `identical?`：它对列表、映射、集合、结构体、枚举值（含 `Option`）与引用按引用比较，独立构造的相等容器结果为 `false`；标量（`nil`、布尔、数字、字符串、标签）仍按值比较，例如 `identical? value false`。需要保留原值的异构 Cirru EDN 去重与排序见[类型指南](../type-guidance.md#异构-edn-集合去重)的 `edn:distinct` 与 `edn:sort`。
+  - 若历史状态对比（`Dynamic` 与 `false`、`nil` 或异构值比较）触发 `E_GENERIC_WHERE_BOUND_MISMATCH`：优先收窄后再用 `=`（例如 `(and (bool? value) (= value false))`、`(nil? value)` 或 `decode-map-as`）；若业务确实需要在未收窄的开放边界上做值比较（如持久化补丁对比含额外元数据与 `CirruQuote` 的开放 `Struct`/`Map`），使用受支持且已去掉 `:internal` 标记的二元深比较 `&=`。`&=` 在 Native 与 JS 上按结构深度比较，在 WASM 上保留 `E_WASM_TARGET` 标量碰撞守卫，且三端均以 `E_FN_ARG_TYPE_MISMATCH` 拒绝宿主句柄（宿主对象改用 `identical?`）。仅当需要引用身份语义时使用 `identical?`：它对列表、映射、集合、结构体、枚举值（含 `Option`）与引用按引用比较，独立构造的相等容器结果为 `false`；标量（`nil`、布尔、数字、字符串、标签）仍按值比较，例如 `identical? value false`。需要保留原值的异构 Cirru EDN 去重与排序见[类型指南](../type-guidance.md#异构-edn-集合去重)的 `edn:distinct` 与 `edn:sort`。
   - 与 JavaScript 宿主 `undefined` / `null` 判等时，改用 `js-nullish?` / `js-present?`（仅当确实需要按引用语义比对宿主对象身份时使用 `identical?`），避免直接对 `JsObject` / `JsNullish` 调用 `=`。
 
 ```cirru
@@ -949,7 +949,7 @@ deftrait Shape $ .scale $ Fn Self Number (-> Self)
 
 旧写法照常可用。两处会变成错误：
 
-- 签名里写 trait 自己的名字，例如 `deftrait Labeled $ .label $ Fn Labeled (-> String)`，报 `E_TRAIT_AS_TYPE`，改成 `Fn Self (-> String)`。之前这样写不报错，但实现者传不进去。
+- 签名里写 trait 自己的名字，例如 `deftrait Labeled $ .label $ Fn Labeled (-> String)`，报 `E_INVALID_TRAIT_SCHEMA`，改成 `Fn Self (-> String)`。之前这样写不报错，但实现者传不进去。
 - 用了 `Self` 的 trait，每个方法的第一个参数都必须是 `Self`，否则报 `E_INVALID_TRAIT_SCHEMA`。
 
 core 的 `Add`、`Eq`、`Show`、`Len` 等改用 `Self` 书写，签名含义不变。
@@ -992,7 +992,7 @@ deftype Vec3 $ Tuple Number Number Number
 deftype Pair (:generics A B) (Tuple A B)
 ```
 
-原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.58.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name> --clear` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
+原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.58.0** 起该写法已正式退役并升级为阻断错误 `E_UNKNOWN_TYPE_NAME`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name> --clear` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
 
 带泛型的别名必须给齐类型参数，写成 `(Pair Number String)`；个数不对时报 `E_ARITY`。
 
@@ -1008,14 +1008,14 @@ deftype Pair (:generics A B) (Tuple A B)
 
 | 0.41 编码 | 0.42 编码 |
 | --- | --- |
-| `W_CONSTANT_TRUTHY_CONDITION` | `E_CONSTANT_TRUTHY_CONDITION` |
+| `W_CONSTANT_TRUTHY_CONDITION` | `E_NON_BOOL_CONDITION` |
 | `W_CORE_FN_ARG_TYPE_MISMATCH` | `E_CORE_FN_ARG_TYPE_MISMATCH` |
 | `W_DYNAMIC_CALL` | `E_DYNAMIC_METHOD_DISPATCH` |
 | `W_DYNAMIC_NOMINAL_METHOD_RECEIVER` | `E_DYNAMIC_NOMINAL_METHOD_RECEIVER` |
 | `W_FN_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
 | `W_FN_RETURN_TYPE_MISMATCH` | `E_FN_RETURN_TYPE_MISMATCH` |
 | `W_GENERIC_WHERE_BOUND_MISMATCH` | `E_GENERIC_WHERE_BOUND_MISMATCH` |
-| `W_HOST_VALUE_EQUALITY` | `E_HOST_VALUE_EQUALITY` |
+| `W_HOST_VALUE_EQUALITY` | `E_FN_ARG_TYPE_MISMATCH` |
 | `W_JS_FFI_FEATURE_REQUIRED` | `E_JS_FFI_FEATURE_REQUIRED` |
 | `W_JS_FFI_FIELD_READONLY` | `E_JS_FFI_FIELD_READONLY` |
 | `W_JS_FFI_FIELD_TYPE_MISMATCH` | `E_JS_FFI_FIELD_TYPE_MISMATCH` |
@@ -1024,7 +1024,7 @@ deftype Pair (:generics A B) (Tuple A B)
 | `W_JS_FFI_UNKNOWN_FIELD` | `E_JS_FFI_UNKNOWN_FIELD` |
 | `W_LOCAL_FN_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
 | `W_METHOD_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
-| `W_NOMINAL_ENUM_LEGACY_USE` | `E_NOMINAL_ENUM_LEGACY_USE` |
+| `W_NOMINAL_ENUM_LEGACY_USE` | `E_ENUM_CONTRACT` |
 | `W_OPTION_HELPER_CALL` | `E_OPTION_HELPER_CALL` |
 | `W_PROC_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
 | `W_RECUR_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
@@ -1033,12 +1033,12 @@ deftype Pair (:generics A B) (Tuple A B)
 | `W_RESET_ARG_TYPE_MISMATCH` | `E_FN_ARG_TYPE_MISMATCH` |
 | `W_STRUCT_DYNAMIC_RAW_ACCESS` | `E_STRUCT_DYNAMIC_RAW_ACCESS` |
 | `W_STRUCT_PATH_OPERATION` | `E_STRUCT_PATH_OPERATION` |
-| `W_STRUCT_RAW_ACCESS` | `E_STRUCT_RAW_ACCESS` |
+| `W_STRUCT_RAW_ACCESS` | `E_STRUCT_CONTRACT` |
 | `W_TODO` | `E_TODO` |
 | `W_TUPLE_INDEX` | `E_TUPLE_INDEX` |
-| `W_UNKNOWN_STRUCT_FIELD` | `E_UNKNOWN_STRUCT_FIELD` |
+| `W_UNKNOWN_STRUCT_FIELD` | `E_STRUCT_CONTRACT` |
 
-按编码过滤 `--format json` 输出或 stderr 的脚本需要换成新名字；CLI 没有接受编码名的参数，不保留旧名别名。`Notes:` 下列出、检查仍通过的 `W_` 提示（如 `W_PERCENT_STRUCT_LITERAL`、`W_IMPLICIT_NIL_BRANCH`）不变；`--warn-dyn-method` 才报告的 `W_JS_FFI_UNTYPED_ACCESS`、`W_STRUCT_INDEX_RAW_ACCESS` 和 `P_*` 也不变（它们属于按需开启的分析通道，消息仍以 `[Warn]` 开头）。
+按编码过滤 `--format json` 输出或 stderr 的脚本需要换成新名字；CLI 没有接受编码名的参数，不保留旧名别名。`Notes:` 下列出、检查仍通过的 `W_` 提示（如 `W_PERCENT_STRUCT_LITERAL`、`W_NIL_TYPE_DEBT`）不变；`--warn-dyn-method` 才报告的 `W_JS_FFI_UNTYPED_ACCESS`、`W_STRUCT_INDEX_RAW_ACCESS` 和 `P_*` 也不变（它们属于按需开启的分析通道，消息仍以 `[Warn]` 开头）。
 
 ## 0.42.0 效果边界 `:features :state` / `:io`（#2710）
 
@@ -1078,9 +1078,9 @@ defenum Result (:generics T E) (:ok T) (:err E)
 
 0.41.0 的位置式写法 `defstruct Box ([] T)` 和其后的 `{} $ T Debug` 仍可加载，`calcit edit format` 会把它们改写成子句（同时去掉类型变量上的 quote），0.43.0 删除旧写法。只写 `(:where …)` 而没有前面的 `(:generics …)` 会报错。字段或变体不能在开头位置取名 `:generics` / `:where`。
 
-## 0.41.1 trait 写在类型位置报 `E_TRAIT_AS_TYPE`（#2696）
+## 0.41.1 trait 写在类型位置报 `E_INVALID_TRAIT_SCHEMA`（#2696）
 
-schema、`hint-fn` 和 `assert-type` 里直接写普通 trait 名（例如 `Fn Labeled (-> String)`）现在报 `E_TRAIT_AS_TYPE`。以前这种写法能通过定义检查，但调用时会拒绝所有实现了该 trait 的值，文档描述的“接收者必须实现该 trait”并不成立。改成泛型参数加 `:where` 约束：
+schema、`hint-fn` 和 `assert-type` 里直接写普通 trait 名（例如 `Fn Labeled (-> String)`）现在报 `E_INVALID_TRAIT_SCHEMA`。以前这种写法能通过定义检查，但调用时会拒绝所有实现了该 trait 的值，文档描述的“接收者必须实现该 trait”并不成立。改成泛型参数加 `:where` 约束：
 
 ```cirru.no-check
 ; 旧
@@ -1114,9 +1114,9 @@ core 新增 `Some` 和 `None`：`Some x` 等价于 `Option :some x`，`None` 等
 
 因为 core 定义优先于同命名空间的定义，项目里自己定义的 `Some` / `None`（大写开头，少见）会被 core 版本遮蔽，需要改名。
 
-## 0.41.0 Option 上的 nil 判断改为错误 `E_OPTION_ERASED_TO_NIL`（#2653）
+## 0.41.0 Option 上的 nil 判断改为错误 `E_NIL_LITERAL_FORBIDDEN`（#2653）
 
-`None` 是一个值，不是 nil，所以在 Option 值上用 `nil?`、`non-nil?`、`either`，或把 Option 直接放进 `if` / `when` / `or` / `and` 的条件，结果永远是同一个分支。以前这些写法只报 `W_NOMINAL_ENUM_LEGACY_USE` 警告，0.41.0 起在项目代码里报 `E_OPTION_ERASED_TO_NIL` 错误，和 `E_OPTION_ERASED_TO_NIL` 一样让 `--check-only` 失败、在 `--all-defs` 报告里把定义计为 `failed`。依赖库里的代码不检查。
+`None` 是一个值，不是 nil，所以在 Option 值上用 `nil?`、`non-nil?`、`either`，或把 Option 直接放进 `if` / `when` / `or` / `and` 的条件，结果永远是同一个分支。以前这些写法只报 `W_NOMINAL_ENUM_LEGACY_USE` 警告，0.41.0 起在项目代码里报 `E_NIL_LITERAL_FORBIDDEN` 错误，和 `E_NIL_LITERAL_FORBIDDEN` 一样让 `--check-only` 失败、在 `--all-defs` 报告里把定义计为 `failed`。依赖库里的代码不检查。
 
 按意图改写：
 
@@ -1170,7 +1170,7 @@ Struct 定义在项目里时，`calcit fix --rule named-struct-constructor-v1` �
 
 1. 从 CI、`package.json` 脚本和 Makefile 中删掉 `--compat-types`。
 2. 运行 `calcit --check-only`，逐项修复报告的类型诊断。需要先看完整清单时用 `calcit --check-only --keep-going`。
-3. 旧的 `?` 参数（`E_LEGACY_TYPE_SYNTAX`）改为末尾的 `Option<T>` 参数；不带 else 的分支（`E_IMPLICIT_NIL_BRANCH`）改为返回 `Option` 或补上 else 值，见 [strict-nil-migration.md](strict-nil-migration.md)。
+3. 旧的 `?` 参数（`E_LEGACY_SYNTAX`）改为末尾的 `Option<T>` 参数；不带 else 的分支（`E_NIL_LITERAL_FORBIDDEN`）改为返回 `Option` 或补上 else 值，见 [strict-nil-migration.md](strict-nil-migration.md)。
 4. 程序确实要用开放 `Dynamic` 写法、只想跳过断言证明审计时，用 `--no-proof-audit`；其他严格诊断仍然生效。
 
 `calcit analyze weak-types --only dynamic-method` 仍会列出严格检查会拒绝的全部动态方法调用。它是只读的迁移清单，不决定代码能否通过。`--warn-dyn-method` 与 `--strict-types` 只是重申默认行为。
@@ -1235,7 +1235,7 @@ lambda 直接传给已声明 callback 类型的位置、写在返回位置，或
 
 ## 0.37.0 删除裸 `& T` rest 写法和字符串 type slot 绑定
 
-0.36.x 用 Notes 提示的两种旧写法，0.37.0 起加载 Snapshot 时直接报 `E_LEGACY_TYPE_SYNTAX`，依赖库也算：
+0.36.x 用 Notes 提示的两种旧写法，0.37.0 起加载 Snapshot 时直接报 `E_LEGACY_SYNTAX`，依赖库也算：
 
 - `:schema` 里 `Fn` / `Macro` 的 rest 参数写成裸的 `& T`（如 `Fn Number & Number (-> Number)`），要写成分组 `Fn Number (& Number) (-> Number)`。`W_FN_REST_SPELLING` 随之移除。函数体里 `hint-fn` 等类型位置的旧写法暂时照常读取。
 - entry 的 `:type-slots` 绑定写成字符串（`|app.schema/Op`）或 tag `:dynamic`，或 slot 名不是 tag，要写成 `:dispatch-op 'app.schema/Op` / `Dynamic`。`W_TYPE_SLOT_STRING` 随之移除。
@@ -1244,7 +1244,7 @@ lambda 直接传给已声明 callback 类型的位置、写在返回位置，或
 
 ## 0.37.0 删除带 quote 的复合类型写法（#2583）
 
-只放类型的位置（`assert-type`、`unsafe-coerce`、`decode-map-as` 等解码目标和 `encode-map-as` 编码目标、`defstruct` 字段、`defenum` 载荷、`defunion` 成员、`deftrait` 方法类型）里写成 `quote $ List Number` 的复合类型，0.37.0 起加载 Snapshot 时报 `E_LEGACY_TYPE_SYNTAX`，依赖库里的定义、`:examples` 和 `:tests` 也算；`calcit eval` 片段同样拒绝。0.36.x 的 `W_QUOTED_COMPOUND_TYPE` Notes 随之移除。
+只放类型的位置（`assert-type`、`unsafe-coerce`、`decode-map-as` 等解码目标和 `encode-map-as` 编码目标、`defstruct` 字段、`defenum` 载荷、`defunion` 成员、`deftrait` 方法类型）里写成 `quote $ List Number` 的复合类型，0.37.0 起加载 Snapshot 时报 `E_LEGACY_SYNTAX`，依赖库里的定义、`:examples` 和 `:tests` 也算；`calcit eval` 片段同样拒绝。0.36.x 的 `W_QUOTED_COMPOUND_TYPE` Notes 随之移除。
 
 迁移：用 0.37.0 运行 `calcit calcit.cirru edit format`，它把这些位置写成裸的 `List Number`，`:tests` 也一起改写。裸写法从 0.35.2 起可用，所以迁移后的库仍能被 0.35.2 / 0.36.x 加载。
 
@@ -1276,9 +1276,9 @@ calcit calcit.cirru config set-type-slot --entry test :dispatch-op app.test-sche
 
 还没有具体 Op 的库（例如只在 demo 里用 slot 的组件库），给 demo/test entry 定义一个占位的 `defenum`，而不是绑定 `Dynamic`。
 
-## 0.36.0 Option 擦除回 nil 改为错误 `E_OPTION_ERASED_TO_NIL`（#2124）
+## 0.36.0 Option 擦除回 nil 改为错误 `E_NIL_LITERAL_FORBIDDEN`（#2124）
 
-项目自身代码里把已证明的 Option 变回 nil 的写法，即 `.unwrap-or X nil`、`option:unwrap-or X nil` 和 `match` 的 `(:none) nil` 分支，不再是 `W_OPTION_ERASED_TO_NIL` Notes，而是 `E_OPTION_ERASED_TO_NIL` 错误：`--check-only` 失败，`--all-defs` / `--ns` 把写它的定义计为 failed，运行和 JS 编译前的默认证明预检也会拒绝。写在项目宏体里的擦除报在宏定义上，修一次即可。依赖库和 core 里的写法不报，所以下游不必等上游发布。
+项目自身代码里把已证明的 Option 变回 nil 的写法，即 `.unwrap-or X nil`、`option:unwrap-or X nil` 和 `match` 的 `(:none) nil` 分支，不再是 `W_OPTION_ERASED_TO_NIL` Notes，而是 `E_NIL_LITERAL_FORBIDDEN` 错误：`--check-only` 失败，`--all-defs` / `--ns` 把写它的定义计为 failed，运行和 JS 编译前的默认证明预检也会拒绝。写在项目宏体里的擦除报在宏定义上，修一次即可。依赖库和 core 里的写法不报，所以下游不必等上游发布。
 
 免报位置不变（见下方 0.35.0 一节）：直接作为 JS 宿主调用或 `JsNullish` 形参的实参，以及声明返回 `JsNullish` 的函数的尾部返回值。
 
@@ -1288,7 +1288,7 @@ calcit calcit.cirru config set-type-slot --entry test :dispatch-op app.test-sche
 - 其他情况保留 Option 继续传递，用 `match` 处理两个分支，或给出具体的默认值，例如 `.unwrap-or x |` 代替 `.unwrap-or x nil`。
 - 确实要把 nil 交给 JS 的，改成直接作为宿主调用的实参，或交给形参声明为 `JsNullish<T>` 的适配函数。
 
-可以先用 `calcit <snapshot> --check-only --all-defs --format json` 列出全部位置（`data.definitions[].diagnostics` 里 `code` 为 `E_OPTION_ERASED_TO_NIL` 的项）。
+可以先用 `calcit <snapshot> --check-only --all-defs --format json` 列出全部位置（`data.definitions[].diagnostics` 里 `code` 为 `E_NIL_LITERAL_FORBIDDEN` 的项）。
 
 ## 0.36.0 裸 `Fn` / `Struct` / `Enum` 改为错误 `E_BROAD_TYPE`（#2504）
 
@@ -1308,7 +1308,7 @@ calcit calcit.cirru config set-type-slot --entry test :dispatch-op app.test-sche
 
 ## 0.35.0 `W_OPTION_ERASED_TO_NIL` 按位置免报并给出改写（#2565）
 
-当时仍是 Notes，不影响检查结论；0.36.0 起改为 `E_OPTION_ERASED_TO_NIL` 错误（#2124，见上）。
+当时仍是 Notes，不影响检查结论；0.36.0 起改为 `E_NIL_LITERAL_FORBIDDEN` 错误（#2124，见上）。
 
 - 免报按值实际去向判断：作为 JS 宿主调用或 `JsNullish` 形参的实参时免报，经过 `if` / `match` 分支、`let` / `do` 尾部或 `->` 这类宏展开到达也算，例如 `js/console.log $ if c (.unwrap-or x nil) 0`。中间被普通调用消费（`js/f $ str (.unwrap-or x nil)`）或绑定到局部时照常报告。
 - 被擦除的值只被 `or`、`if`、`nil?`、`non-nil?` 测试时，hint 给出保持结果的 `match` 改写，例如 `or (.unwrap-or x nil) d` → `match x ((:some v) (or v d)) ((:none) d)`。Some、Some nil、Some false、None 的结果和 fallback 的求值次数都不变，可以直接替换；其他用法没有 hint，需要作者决定默认值或改为传递 Option。没有 else 分支的 `if`、fallback 引用了 `match` 在 `:some` 分支绑定的同名变量、或 `or` / `if` 是局部或项目里的同名绑定时，也不给 hint；同名的局部 `do` / `let` 是普通调用，经过它到达宿主的值不再免报。
@@ -1340,7 +1340,7 @@ deftrait Show $ .show $ Fn T (-> String) (:generics T)
 
 覆盖 `assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`decode-map-as`（及 `try-` 版本）的类型参数，以及
 `defstruct` 字段类型、`defenum` 载荷、`defunion` 成员和 `deftrait` 方法类型。两种写法读出的类型和生成的 JS 相同，原来的
-`quote $ List Number` 照常可用；`calcit edit format` 会把它们改成不带 quote 的写法（附带的 `:tests` 保持原样）。（这是 0.35.x 的说明；0.37.0 起带 quote 的写法加载时报 `E_LEGACY_TYPE_SYNTAX`，`edit format` 也改写 `:tests`，见 [0.37.0 一节](#0370-删除带-quote-的复合类型写法2583)。）
+`quote $ List Number` 照常可用；`calcit edit format` 会把它们改成不带 quote 的写法（附带的 `:tests` 保持原样）。（这是 0.35.x 的说明；0.37.0 起带 quote 的写法加载时报 `E_LEGACY_SYNTAX`，`edit format` 也改写 `:tests`，见 [0.37.0 一节](#0370-删除带-quote-的复合类型写法2583)。）
 表头最后一段以小写开头的限定名（如 `app.lib/box`）与函数调用写法相同，仍写 quote。
 
 注意保留 `$` 或括号：`defenum Shape (:some List Number)` 是两个 payload `List`、`Number`；
@@ -1352,7 +1352,7 @@ deftrait Show $ .show $ Fn T (-> String) (:generics T)
 加载 Snapshot 时报错，`eval` 片段在检查前报错：
 
 ```text
-[E_LEGACY_TYPE_SYNTAX] app.schema/Point quotes the type name `'Number` in a data declaration; 0.35.0 removed this spelling (#2516). Write `Number` instead, or run `calcit calcit.cirru edit format` to migrate the Snapshot.
+[E_LEGACY_SYNTAX] app.schema/Point quotes the type name `'Number` in a data declaration; 0.35.0 removed this spelling (#2516). Write `Number` instead, or run `calcit calcit.cirru edit format` to migrate the Snapshot.
 ```
 
 改法：运行一次 `calcit <snapshot> edit format`。从 0.35.0 起它也改写 `:tests` 里的声明（0.34.4 的 `edit format` 不改测试）。
@@ -1451,7 +1451,7 @@ defstruct Box ([] T)
 calcit <snapshot> edit format
 ```
 
-它只改这三个声明宏里的类型名：`'Number` 改为 `Number`，`[] 'T` 改为 `[] T`，`{} $ 'T Debug` 改为 `{} $ T Debug`。复合类型 `quote $ List Number` 保持原样，`assert-type`、`:schema`、`deftrait` 等其他类型位置也保持原样。附带的 `:tests` 不改，方便保留旧写法的兼容测试；需要的话手动改。宏或代码生成器里拼出的 `defstruct` 需要手动改为不带 quote 的写法。（这是 0.35.x 的说明；0.37.0 起带 quote 的写法加载时报 `E_LEGACY_TYPE_SYNTAX`，`edit format` 也改写 `:tests`，见 [0.37.0 一节](#0370-删除带-quote-的复合类型写法2583)。）
+它只改这三个声明宏里的类型名：`'Number` 改为 `Number`，`[] 'T` 改为 `[] T`，`{} $ 'T Debug` 改为 `{} $ T Debug`。复合类型 `quote $ List Number` 保持原样，`assert-type`、`:schema`、`deftrait` 等其他类型位置也保持原样。附带的 `:tests` 不改，方便保留旧写法的兼容测试；需要的话手动改。宏或代码生成器里拼出的 `defstruct` 需要手动改为不带 quote 的写法。（这是 0.35.x 的说明；0.37.0 起带 quote 的写法加载时报 `E_LEGACY_SYNTAX`，`edit format` 也改写 `:tests`，见 [0.37.0 一节](#0370-删除带-quote-的复合类型写法2583)。）
 
 ## 0.34.0 `--check-only --ns` 运行默认证明审计（#2506）
 
@@ -1468,10 +1468,10 @@ calcit <snapshot> edit format
 
 ## 0.33.0 删除 `'Optional` 公共 schema 与旧 Optional 类型（#2233）
 
-0.33.0 删除旧 `Optional<T>`。Snapshot 里任何一处写出 `Optional`（`'Optional`、`calcit.core/Optional`、`(:: 'Optional T)`、`:optional` 字段头）都会在加载时报 `E_LEGACY_TYPE_SYNTAX`，检查、运行、编辑与格式化都不会继续。错误最多列出 20 处命中（超出部分只给数量），每处带定义路径、所在位置（`:schema`、`:code`、`:examples`、`:tests`）和原写法。同一个 schema 或代码形式里有多处时只列第一处，所以改完后要重新加载，直到不再报错。例如：
+0.33.0 删除旧 `Optional<T>`。Snapshot 里任何一处写出 `Optional`（`'Optional`、`calcit.core/Optional`、`(:: 'Optional T)`、`:optional` 字段头）都会在加载时报 `E_LEGACY_SYNTAX`，检查、运行、编辑与格式化都不会继续。错误最多列出 20 处命中（超出部分只给数量），每处带定义路径、所在位置（`:schema`、`:code`、`:examples`、`:tests`）和原写法。同一个 schema 或代码形式里有多处时只列第一处，所以改完后要重新加载，直到不再报错。例如：
 
 ```text
-[E_LEGACY_TYPE_SYNTAX] legacy `Optional<T>` was removed in 0.33.0, but `calcit.cirru` still uses it:
+[E_LEGACY_SYNTAX] legacy `Optional<T>` was removed in 0.33.0, but `calcit.cirru` still uses it:
   - app.main/legacy :schema `Optional String`
 ```
 
@@ -1481,13 +1481,13 @@ calcit <snapshot> edit format
 
 - `optionally` 的退场提示（tombstone）。0.33.0 起它是普通的未定义名字。
 - `analyze weak-types --intent declared-optional` 与质量基线的 `declaredOptional` 计数。传入 `declared-optional` 会报错并说明已删除；旧基线文件里的 `:declaredOptional` 仍可读取，但不再参与比较，也不再写出。`analyze weak-types` 的 JSON / EDN 报告去掉 `summary.intents.declared-optional`，`schema_version` 随之从 8 升到 9，按版本号解析报告的脚本需要一起更新。
-- `E_LEGACY_OPTIONAL_SCHEMA` 与 `W_LEGACY_OPTIONAL_TYPE` 两条过渡诊断，由加载期的 `E_LEGACY_TYPE_SYNTAX` 取代。
+- `E_LEGACY_OPTIONAL_SCHEMA` 与 `W_LEGACY_OPTIONAL_TYPE` 两条过渡诊断，由加载期的 `E_LEGACY_SYNTAX` 取代。
 
 本版本不新增自动改写规则，`calcit fix` 不会改 schema：`Optional<T>` 混合了“Calcit 内缺失”和“宿主 nil”两种语义，只能逐处选择。
 
 ### 迁移步骤
 
-1. 用 0.32.x 的 `calcit` 定位：`calcit calcit.cirru --check-only` 的 `Notes:` 列出 `W_LEGACY_OPTIONAL_TYPE`，严格模式下公共函数 schema 报 `E_LEGACY_OPTIONAL_SCHEMA`。也可以直接用 0.33.0 加载一次，读 `E_LEGACY_TYPE_SYNTAX` 列出的位置。
+1. 用 0.32.x 的 `calcit` 定位：`calcit calcit.cirru --check-only` 的 `Notes:` 列出 `W_LEGACY_OPTIONAL_TYPE`，严格模式下公共函数 schema 报 `E_LEGACY_OPTIONAL_SCHEMA`。也可以直接用 0.33.0 加载一次，读 `E_LEGACY_SYNTAX` 列出的位置。
 2. 按语义逐处选择新类型：Calcit 内的缺失值用 `Option<T>`，失败原因用 `Result<T,E>`，副作用用 `Unit`，只有 JS 宿主边界才用 `JsNullish<T>`。业务默认值、`Dynamic` 放宽与 `unsafe-coerce` 不由工具选择。
 3. 0.33.0 无法加载仍含 `Optional` 的 Snapshot，所以用 0.32.x 的 `calcit edit schema` 与 `calcit tree` 系列命令完成改写（建议写成一个 `edit transaction`，先 dry-run，再带返回的 revision 应用），再升级到 0.33.0 运行测试与目标后端检查。
 
@@ -1505,7 +1505,7 @@ calcit <snapshot> edit format
 
 ### 限制
 
-- 无 else 的 `if` / `when`，以及 `nil` 与具体值的分支合并，不再有可书写的类型。严格模式（默认）下，凡是用到它的值都报 `E_IMPLICIT_NIL_BRANCH`：调用和方法实参、声明了具体返回类型的函数结尾，以及 0.33.0 新增的 `let` 初始化。`let ((v (if c x))) ...` 这类写法要改成 `nil->option`、`Option :some` / `Option :none`，或补上 else。`--compat-types` 下只给 `W_IMPLICIT_NIL_BRANCH` 提示，`let` 绑定按 Dynamic 处理。见 [值位置的无 else 分支与 nil 合并改为严格错误](#0310-值位置的无-else-分支与-nil-合并改为严格错误)。
+- 无 else 的 `if` / `when`，以及 `nil` 与具体值的分支合并，不再有可书写的类型。严格模式（默认）下，凡是用到它的值都报 `E_NIL_LITERAL_FORBIDDEN`：调用和方法实参、声明了具体返回类型的函数结尾，以及 0.33.0 新增的 `let` 初始化。`let ((v (if c x))) ...` 这类写法要改成 `nil->option`、`Option :some` / `Option :none`，或补上 else。`--compat-types` 下只给 `W_NIL_TYPE_DEBT` 提示，`let` 绑定按 Dynamic 处理。见 [值位置的无 else 分支与 nil 合并改为严格错误](#0310-值位置的无-else-分支与-nil-合并改为严格错误)。
 - 仍然允许的位置：结果被丢弃的语句位置、`nil->option` 的实参（得到 `Option<T>`）、声明为 `JsNullish<T>` 的参数与返回值（逐个分支检查 payload）、`Dynamic` 返回。编译器在这些位置内部保留分支的 payload 作为检查证据，但它不是类型，schema 写不出来，也不能作为 struct 字段或解码目标的数据合同。
 - 删除前已对已知下游（Respo/alerts.calcit、Phlox-GL/phlox、Erigeron/edn-renderer、TopixIM/diary 等）完成迁移；未列出的仓库、私有仓库与非默认分支不在普查范围内，升级前请先按上面的步骤自查。
 - core 内部 `&` 原语的 schema 不属于公共 API，不在本节范围。
@@ -1609,7 +1609,7 @@ lambda 体里再调用别的 let lambda 时会继续逐层检查，遇到递归�
 现在检查时对这些位置报告非阻塞提示，`edit format` 会改写它们：
 
 ```text
-[W_LEGACY_TYPE_SYNTAX] [Warn] the `decode-map-as` target type `:: 'List 'Dynamic` uses the retired `::`/tag type syntax; write `quote $ List Dynamic` instead, or run `calcit edit format` to migrate the Snapshot
+[W_LEGACY_SYNTAX] [Warn] the `decode-map-as` target type `:: 'List 'Dynamic` uses the retired `::`/tag type syntax; write `quote $ List Dynamic` instead, or run `calcit edit format` to migrate the Snapshot
 ```
 
 迁移命令：
@@ -1666,7 +1666,7 @@ JS 发射原先专门为这个 native-only helper 做的可达性检查（拒绝
 ## 0.32.0 类型签名只用 quote 精简写法（#2450）
 
 Snapshot 里的 `:schema` 和代码类型位置不再接受 `:: 'Fn $ {} (:args …) (:return …)`、`:: 'List 'Number`、
-`:number` 这类旧写法，加载时报 `E_LEGACY_TYPE_SYNTAX` 并给出对应的精简写法。迁移命令：
+`:number` 这类旧写法，加载时报 `E_LEGACY_SYNTAX` 并给出对应的精简写法。迁移命令：
 
 ```bash
 calcit <snapshot> edit format
@@ -1675,7 +1675,7 @@ calcit <snapshot> edit format
 它把 `:schema` 改为 `quote $ Fn String (-> Number)`，把 `assert-type`、`defstruct`、`defenum`、`deftrait`
 里的类型改为 `quote $ List Number`，把 `hint-fn` 改为不带 quote 的 `hint-fn $ Fn String (-> Number)`
 （只标记异步时为 `hint-fn Async`）。值引用（如 `:: 'List Person`）和只写部分字段的 hint 保持原样。
-`calcit edit schema` 等编辑命令仍接受旧写法，写回时存为精简写法，并提示 `W_LEGACY_TYPE_SYNTAX`。
+`calcit edit schema` 等编辑命令仍接受旧写法，写回时存为精简写法，并提示 `W_LEGACY_SYNTAX`。
 （0.35.0 起复合类型也可以不写 quote，见上文 #2581、#2582。）
 
 `calcit query type`、`query type-at`、`query schema`、`query def`、`query peek`、`query defs --signatures` 和 `query context`
@@ -2110,7 +2110,7 @@ defn call-value (f args)
 
 ## 0.31.0 值位置的无 else 分支与 nil 合并改为严格错误
 
-无 else 的 `if` / `when`，以及一支是 `nil`、另一支有具体值的 `if`，作为调用或方法实参、或作为声明了具体返回类型的函数结尾时，严格模式（默认）报 `E_IMPLICIT_NIL_BRANCH`，`--check-only` 与运行都会失败。`--compat-types` 下降为 `W_IMPLICIT_NIL_BRANCH`，只在 Notes 中列出。`let` 初始化只列出 `W_IMPLICIT_NIL_BRANCH` 提示，不阻塞：绑定后的值仍可用 `nil?` 收窄或交给可空参数，而每一处非可空的使用都已在使用点被拒绝。没有默认分支的 `case` / `cond` 在未匹配时抛出错误，不会得到 nil，因此不在此列。类型检查的其余结果与 0.30 相同：这类分支在 0.33.0 删除 `Optional<T>` 之前仍按旧 `Optional<T>` 合并参与所有合同检查，因此原本被拒绝的程序仍被拒绝，部分原本按 `W_*_TYPE_MISMATCH` 报告的位置改报 `E_IMPLICIT_NIL_BRANCH`。
+无 else 的 `if` / `when`，以及一支是 `nil`、另一支有具体值的 `if`，作为调用或方法实参、或作为声明了具体返回类型的函数结尾时，严格模式（默认）报 `E_NIL_LITERAL_FORBIDDEN`，`--check-only` 与运行都会失败。`--compat-types` 下降为 `W_NIL_TYPE_DEBT`，只在 Notes 中列出。`let` 初始化只列出 `W_NIL_TYPE_DEBT` 提示，不阻塞：绑定后的值仍可用 `nil?` 收窄或交给可空参数，而每一处非可空的使用都已在使用点被拒绝。没有默认分支的 `case` / `cond` 在未匹配时抛出错误，不会得到 nil，因此不在此列。类型检查的其余结果与 0.30 相同：这类分支在 0.33.0 删除 `Optional<T>` 之前仍按旧 `Optional<T>` 合并参与所有合同检查，因此原本被拒绝的程序仍被拒绝，部分原本按 `W_*_TYPE_MISMATCH` 报告的位置改报 `E_NIL_LITERAL_FORBIDDEN`。
 
 | 旧写法 | 新写法 |
 | --- | --- |
@@ -2346,7 +2346,7 @@ Emptyable 的方法合同为 `Self -> Self`；这里的 `Self` 是方法声明�
 
 函数 `count` 与 `Countable` 约束（包括泛型代码里的 `x .count`）、String / Struct / Enum 的 `Countable` 实现不变；名义 `Add` 调用与泛型界限也不变。
 
-升级前仍用 0.30.x 的 CLI 迁移：依次运行 `calcit calcit.cirru fix --rule core-list-add-v1`、`core-collection-len-v1`、`core-effect-method-v1`（均加 `--include-attached --format edn`），预览后带 `--expect-revision` 应用。残留调用在检查时报告 `E_RETIRED_METHOD`，信息里给出改写方式。
+升级前仍用 0.30.x 的 CLI 迁移：依次运行 `calcit calcit.cirru fix --rule core-list-add-v1`、`core-collection-len-v1`、`core-effect-method-v1`（均加 `--include-attached --format edn`），预览后带 `--expect-revision` 应用。残留调用在检查时报告 `E_REMOVED_SYNTAX`，信息里给出改写方式。
 
 ## 0.31.0 删除已弃用的兼容宏
 
@@ -2622,7 +2622,7 @@ calcit calcit.cirru fix --workflow strict --format edn
 List/String `.contains?`，Number `.round?`、FsPath `.write-text`、FfiResponse `.resolve` / `.reject`，List `.reduce` / `.bind` / `.join-str` / `.nth`、Map/Set `.mappend`、Set `.add`、Map/Set `.contains?`、Map `.includes?`，以及函数 `some?`、`join-str`、String `.count` 的迁移规则在目标 CLI 中已退役或缩小范围，应先阅读本页“兼容入口的退场节奏”，用匹配项目的
 0.28.x CLI 预览、携带 revision 应用并运行原测试。已发布的 0.28.x CLI 没有 `--include-attached` 与 `--pattern`，
 桥梁只迁移 definition `:code`，预览的 `:manual-review-regions` 会列出 `|tests` 与 `|examples`；这两处的旧写法在第 9 步由目标
-CLI 的 `E_RETIRED_METHOD` 等诊断定位后逐处改写。若已安装目标 CLI，可通过原已发布 CLI 的绝对路径执行旧阶段，
+CLI 的 `E_REMOVED_SYNTAX` 等诊断定位后逐处改写。若已安装目标 CLI，可通过原已发布 CLI 的绝对路径执行旧阶段，
 不修改版本 pin 来绕过校验。各桥梁的适用范围见下文 [历史迁移桥梁](#历史迁移桥梁)。
 
 ### 3–4. 版本更新、安装与工具链核对
@@ -3062,7 +3062,7 @@ List/Enum 中合法的 nil 元素仍是 `some nil`，不被当作缺失。底层
 
 `contains?` 的旧方法形式依接收者表示不同命题，不能全局替换：List/String 检查索引，Map 检查键，Set 检查成员；Map 的旧 `.includes?` 则检查值。新代码首选 List/String `.contains-index?`、Map `.contains-key?` / `.contains-value?`，Set 成员保留 `.includes?`。String `.includes?` 判断子串，List `.includes?` 判断元素，均不得与索引判断混用。
 
-List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.0 删除（见下文“兼容入口的退场节奏”），写下它们会得到 `E_RETIRED_METHOD`。下面描述 0.28.x 上的迁移：已证明旧新方法同属 core 实现时，用 0.28.x 的 CLI 显式预览 `calcit calcit.cirru fix --rule core-predicate-method-v1 --format edn`，审阅建议和 revision 后再应用。规则不迁移 Struct/Enum、`Contains` trait、自定义同名方法、开放接收者或 attached `:tests` / `:examples`；这些位置需要人工检查。Struct/Enum 的 `.contains?` 在 0.29.0 仍可用。完整边界见 [API 命名角色](../features/api-roles.md#谓词与成员查询) 与 [fix 规则](fix.md)。
+List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.0 删除（见下文“兼容入口的退场节奏”），写下它们会得到 `E_REMOVED_SYNTAX`。下面描述 0.28.x 上的迁移：已证明旧新方法同属 core 实现时，用 0.28.x 的 CLI 显式预览 `calcit calcit.cirru fix --rule core-predicate-method-v1 --format edn`，审阅建议和 revision 后再应用。规则不迁移 Struct/Enum、`Contains` trait、自定义同名方法、开放接收者或 attached `:tests` / `:examples`；这些位置需要人工检查。Struct/Enum 的 `.contains?` 在 0.29.0 仍可用。完整边界见 [API 命名角色](../features/api-roles.md#谓词与成员查询) 与 [fix 规则](fix.md)。
 
 ## 兼容入口的退场节奏
 
@@ -3075,7 +3075,7 @@ List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.
 
 ### 0.29.0 已删除：`.join`、Map `.values`、List/String `.contains?`
 
-下面三组旧方法在 0.28.0 按 Rust/Clojure 习惯书写时能通过类型检查，但结果与直觉不符，已在 0.29.0 删除。写下它们会得到 `E_RETIRED_METHOD`，信息里给出首选替代；List 与 String 同时不再实现 `Contains` trait；Map 与 Set 也随后移出（见下文），需要该 trait 的泛型约束只剩 Struct 与 Enum，其余接收者请直接调用具名方法。
+下面三组旧方法在 0.28.0 按 Rust/Clojure 习惯书写时能通过类型检查，但结果与直觉不符，已在 0.29.0 删除。写下它们会得到 `E_REMOVED_SYNTAX`，信息里给出首选替代；List 与 String 同时不再实现 `Contains` trait；Map 与 Set 也随后移出（见下文），需要该 trait 的泛型约束只剩 Struct 与 Enum，其余接收者请直接调用具名方法。
 
 | 已删除 | 0.28 的行为 | 首选替代 | 迁移（使用 0.28.x 的 CLI） |
 |---|---|---|---|
@@ -3083,13 +3083,13 @@ List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.
 | Map `.values` | 值重复时只剩去重后的 Set 元素 | `.distinct-values` | `calcit calcit.cirru fix --rule core-map-distinct-values-v1 --format edn` |
 | List/String `.contains?` | 判断下标，不判断成员 | `.contains-index?`；成员判断用 `.includes?` | `calcit calcit.cirru fix --rule core-predicate-method-v1 --format edn` |
 
-三条迁移规则随旧方法一起退役：0.29.0 的 CLI 不再提供 `core-list-intersperse-v1`、`core-map-distinct-values-v1`，`core-predicate-method-v1` 的 Map/Set 部分也已退役（见下文），`core-api-0.28-v1` preset 因此先由 15 条规则减为 13 条。升级顺序是先在原工具链（0.28.x）上预览并应用这些规则，审阅 revision、再次预览并运行项目测试，然后才升级依赖和 CLI；规则只处理接收者类型已证明的方法调用，函数形式的 `join` / `vals`（仍可用，改名由 `core-function-alias-v1` 负责）、Dynamic 接收者与一等函数引用需要人工审阅。来不及迁移的项目会在严格检查时看到 `E_RETIRED_METHOD`，按提示逐处改名即可。
+三条迁移规则随旧方法一起退役：0.29.0 的 CLI 不再提供 `core-list-intersperse-v1`、`core-map-distinct-values-v1`，`core-predicate-method-v1` 的 Map/Set 部分也已退役（见下文），`core-api-0.28-v1` preset 因此先由 15 条规则减为 13 条。升级顺序是先在原工具链（0.28.x）上预览并应用这些规则，审阅 revision、再次预览并运行项目测试，然后才升级依赖和 CLI；规则只处理接收者类型已证明的方法调用，函数形式的 `join` / `vals`（仍可用，改名由 `core-function-alias-v1` 负责）、Dynamic 接收者与一等函数引用需要人工审阅。来不及迁移的项目会在严格检查时看到 `E_REMOVED_SYNTAX`，按提示逐处改名即可。
 
 函数形式 `contains?` 不变：List 按下标、String 按下标、Map 按键、Set 按成员，调用方式与结果同 0.28。函数形式 `includes?` 也不变，Map 仍按值判断。
 
 ### 0.29.0 已删除：同实现的方法别名 `.round?`、`.write-text`、`.resolve`、`.reject`
 
-下面四个方法别名与首选方法指向同一实现、同一类型契约，0.28.0 起已有对应的首选写法与 guarded fix rule，已知活跃下游默认分支没有真实调用，因此在 0.29.0 删除。写下它们会得到 `E_RETIRED_METHOD`，信息里给出首选替代。函数 `round?` 当时不受影响，后来在 0.31.0 删除。
+下面四个方法别名与首选方法指向同一实现、同一类型契约，0.28.0 起已有对应的首选写法与 guarded fix rule，已知活跃下游默认分支没有真实调用，因此在 0.29.0 删除。写下它们会得到 `E_REMOVED_SYNTAX`，信息里给出首选替代。函数 `round?` 当时不受影响，后来在 0.31.0 删除。
 
 | 已删除 | 首选替代 | 迁移（使用 0.28.x 的 CLI） |
 |---|---|---|
@@ -3101,7 +3101,7 @@ List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.
 
 ### 0.29.0 已删除：List/Map/Set 方法别名与 `foldl'`
 
-下面的旧入口在 0.27.0 / 0.28.0 正式版中已有首选写法，方法别名也已有 guarded fix rule；已知活跃下游默认分支没有调用，因此在 0.29.0 删除。除 Map `.add` 外，旧方法与首选方法指向同一 core 实现。写下这些方法会得到 `E_RETIRED_METHOD`，信息里给出首选替代；`foldl'` 已从 core 删除，按未定义名字报错。
+下面的旧入口在 0.27.0 / 0.28.0 正式版中已有首选写法，方法别名也已有 guarded fix rule；已知活跃下游默认分支没有调用，因此在 0.29.0 删除。除 Map `.add` 外，旧方法与首选方法指向同一 core 实现。写下这些方法会得到 `E_REMOVED_SYNTAX`，信息里给出首选替代；`foldl'` 已从 core 删除，按未定义名字报错。
 
 | 已删除 | 首选替代 | 迁移（使用 0.28.x 的 CLI） |
 |---|---|---|
@@ -3120,7 +3120,7 @@ List/String/Fn 的 `.mappend`、String/Enum 的 `.nth` 与 Fn 的 `.bind` 不受
 
 ### 0.29.0 已删除：Map/Set `.contains?` 与 Map `.includes?`
 
-Map 的两个谓词方法名分别检查键和值，Set `.contains?` 与 `.includes?` 是同一实现；0.28.0 起已有具名的首选方法与 guarded fix rule，已知活跃下游默认分支没有调用，因此在 0.29.0 删除。写下它们会得到 `E_RETIRED_METHOD`，信息里给出首选替代。
+Map 的两个谓词方法名分别检查键和值，Set `.contains?` 与 `.includes?` 是同一实现；0.28.0 起已有具名的首选方法与 guarded fix rule，已知活跃下游默认分支没有调用，因此在 0.29.0 删除。写下它们会得到 `E_REMOVED_SYNTAX`，信息里给出首选替代。
 
 | 已删除 | 0.28 的行为 | 首选替代 | 迁移（使用 0.28.x 的 CLI） |
 |---|---|---|---|
@@ -3144,7 +3144,7 @@ Map 与 Set 同时不再实现 `Contains` trait。schema `:where` 中 `'T 'Conta
 | 函数 `cpu-time` | `monotonic-time-ms` | 人工改写 |
 | String `.count` | `.len`，同样按 Unicode 标量计数 | 使用 0.28.x 的 CLI：`calcit calcit.cirru fix --rule core-collection-len-v1 --format edn`；紧凑写法 `text.count` 需人工改写 |
 
-残留的函数调用在检查时报告未知名字，告警末尾给出首选写法，例如 `` `some?` was removed from calcit.core in 0.29.0, use `non-nil?` ``；残留的 String `.count` 得到 `E_RETIRED_METHOD`。函数 `count`、`&trait-call Countable :count` 与 `where T: Countable` 的泛型调用仍接受 String；List、Map、Set、Struct 与 Enum 的 `.count` 不受影响。宏 `with-cpu-time` 保留原名，展开后改为调用 `monotonic-time-ms`。
+残留的函数调用在检查时报告未知名字，告警末尾给出首选写法，例如 `` `some?` was removed from calcit.core in 0.29.0, use `non-nil?` ``；残留的 String `.count` 得到 `E_REMOVED_SYNTAX`。函数 `count`、`&trait-call Countable :count` 与 `where T: Countable` 的泛型调用仍接受 String；List、Map、Set、Struct 与 Enum 的 `.count` 不受影响。宏 `with-cpu-time` 保留原名，展开后改为调用 `monotonic-time-ms`。
 
 `core-non-nil-predicate-v1` 随 `some?` 整条退役：0.29.0 的 CLI 用 `--rule` 指定它时会提示改用 0.28.x 的 CLI。`core-api-0.28-v1` preset 由 6 条规则减为 5 条，`core-api-0.29-v1` 由 7 条减为 6 条。`core-function-alias-v1` 继续迁移 `optionally`、`join` 与 `vals`；`core-collection-len-v1` 继续迁移 List、Map、Set 的 `.count`。升级顺序同上：先在 0.28.x 上预览、应用并运行项目测试，再升级 CLI。
 
@@ -3367,7 +3367,7 @@ calcit calcit.cirru fix --preset core-api-0.29-v1 --include-attached --format ed
 
 | 变体 | 当前仍在使用的位置 | 结论 |
 |---|---|---|
-| `Optional` | 本仓库中的类型解析、推导（无 else 的 `if`、`nil` 分支合并）、struct 字段缺省与分析器词汇；2026-10-19 扫描到的少量下游默认分支 schema（未覆盖的仓库不算零，删除前重新普查） | 0.33.0 已删除，见 [0.33.0 删除 `'Optional` 公共 schema 与旧 Optional 类型](#033-删除-optional-公共-schema-与旧-optional-类型)。加载时报 `E_LEGACY_TYPE_SYNTAX`；无 else 分支的推导结果改为 schema 写不出的内部 `T?` |
+| `Optional` | 本仓库中的类型解析、推导（无 else 的 `if`、`nil` 分支合并）、struct 字段缺省与分析器词汇；2026-10-19 扫描到的少量下游默认分支 schema（未覆盖的仓库不算零，删除前重新普查） | 0.33.0 已删除，见 [0.33.0 删除 `'Optional` 公共 schema 与旧 Optional 类型](#033-删除-optional-公共-schema-与旧-optional-类型)。加载时报 `E_LEGACY_SYNTAX`；无 else 分支的推导结果改为 schema 写不出的内部 `T?` |
 | `Custom` | `'Struct`、`'StructDef`、`'EnumDef`、`'Trait`、`'Impl` 作为 schema 标记，在 110 个下游仓库的 `*.cirru` 中出现（`'Trait` 440 处、`'StructDef` 434 处）；`Calcit::Impl` 的推断结果与 `from_calcit` 的兜底也使用它 | 保留。需要先为这些标记提供专用变体或明确诊断，再删除兜底 |
 | `DynFn` | 19 个下游仓库的 `calcit.cirru` 在 `:args` 等位置写裸 `'Fn`（87 行，含 Respo/respo.calcit、Respo/alerts.calcit、mvc-works/ws-edn.calcit、Termina/termina）；内置 proc 与 `E_FFI_IR_CALLBACK_TYPE` 诊断也依赖它 | 保留。是否表示为参数与返回均为 Dynamic 的 `Fn`，须先让证明与诊断对两者保持一致 |
 | `StructValue` / `EnumValue` 与 `StructDef` / `EnumDef` | 前者描述值的推断类型，后者描述 `defstruct` / `defenum` 产生的一等定义值，分支语义不同 | 保留，没有可合并的重复分支 |
@@ -3479,7 +3479,7 @@ let
 
 旧的 `&map:to-list` 生成异构的 `[key value]` 列表；即使输入是 `Map<K,V>`，
 该列表的成员也不能同时被推断为 `K` 和 `V`。把它解构后直接传给接受具名 Struct 的函数，
-可能遇到 `E_DYNAMIC_NOMINAL_ARGUMENT`。此处不应给旧原语伪造一个同质列表类型，也不要用
+可能遇到 `E_CALL_ARGUMENT_UNPROVEN`。此处不应给旧原语伪造一个同质列表类型，也不要用
 `assert-type` 将未经证明的动态值硬转为具名类型。
 
 需要保留类型时，改用 `map-entries`。它返回 `List<MapEntry<K,V>>`，条目提供 `:key` 与
@@ -3659,7 +3659,7 @@ ns app.main $ :require
 使用页首 [当前升级闭环](#当前升级闭环) 的唯一命令清单；下文 Step A–E 展开其中第 3–4 步，Step F 展开第 8–10 步。
 项目自己的 test/build 命令从 `package.json` 和 CI 读取，Vite 或某种静态分析报告不是所有项目的默认升级门禁。
 
-旧项目遇到 `E_LEGACY_TYPE_SYNTAX` 时，可先按单个定义检查原始 `?` 参数：
+旧项目遇到 `E_LEGACY_SYNTAX` 时，可先按单个定义检查原始 `?` 参数：
 
 ```bash
 calcit calcit.cirru fix --rule optional-parameters-v1 --ns app.main --def legacy-helper --format edn
@@ -3914,13 +3914,13 @@ Struct 字段是定义的一部分，因此已知 struct 上的 `:field` 和 `.f
 | `get-env` | `Option<String>` | 未设置的环境变量是 `Option :none` |
 
 不要用 `str` 掩盖尚未处理的 `Option<T>` / `Result<T,E>`。默认 strict mode 会以
-`E_NOMINAL_ENUM_LEGACY_USE` 拒绝这种隐式转换；先用 `match`、`.unwrap-or` 或对应 helper 取出 payload。
+`E_ENUM_CONTRACT` 拒绝这种隐式转换；先用 `match`、`.unwrap-or` 或对应 helper 取出 payload。
 如果目的就是打印 enum 的诊断表示，显式使用 `to-lispy-string`。迁移期间可用
 `--compat-types` 暂时保留旧渲染路径。
 
 默认严格诊断还会检查这些访问 API 的接收者能力。`first`、`last`、`nth` 只接受可静态确认的
 `List<T>`、`String` 或 `Enum`，`get` 另外接受 `Map<K,V>`；把 Number、Set、静态已知 Struct、函数或未收窄的
-optional/FFI host value 传入时会报告 `E_UNSUPPORTED_INDEXED_RECEIVER`，而不是把 core schema 中保留的
+optional/FFI host value 传入时会报告 `E_FN_ARG_TYPE_MISMATCH`，而不是把 core schema 中保留的
 Dynamic 接收者位置当成任意值逃生口。Struct 字段改用 `(:field value)`，optional receiver 先 match/unwrap，
 FFI value 在 adapter 边界完成 validate/convert。显式声明的 `Dynamic` receiver 仍保留开放数据运行时路径；
 当运行值为 Struct 时，`get` 按 tag/string/symbol 字段名返回 `Option<Dynamic>`，便于在不调用 raw primitive
@@ -3983,7 +3983,7 @@ fallback 必须与 payload 类型兼容；需要区分缺失分支时改用 `if-
 值或附加 external-object trait。
 
 strict 项目源码也不能直接依赖 `&get-raw`、`record-get` / `&struct:get`、手写 `&%{}`，或缺少匹配 nominal
-layout/index/tag evidence 的 `&struct:nth`。这些形式会报告 `E_RAW_PRIMITIVE_IN_TYPED_CODE`。
+layout/index/tag evidence 的 `&struct:nth`。这些形式会报告 `E_STRUCT_CONTRACT`。
 collection lookup 改用返回 `Option<T>` 的公开 API，Struct 字段改用 `(:field value)`，已知 Struct 构造改为直接调用
 `StructName :field value`。
 compiler/macro lowering、core internals、可复用 `defimpl`，以及 evidence 完整的 persisted indexed IR 保持可用。
@@ -4128,7 +4128,7 @@ Snapshot 加载的 legacy runtime `Fn` / whole-`Dynamic` macro 会更早在 load
 非 strict 模式保持原有兼容行为，便于渐进迁移。
 
 当开放 `Dynamic`（或同形容器中的 `Dynamic` 成员）进入包含 Struct / Enum 的封闭参数契约时，
-strict mode 报告 `E_DYNAMIC_NOMINAL_ARGUMENT`，并指出参数位置和目标契约。文本边界使用
+strict mode 报告 `E_CALL_ARGUMENT_UNPROVEN`，并指出参数位置和目标契约。文本边界使用
 `parse-cirru-edn-as` / `try-parse-cirru-edn-as`，已求值的 host/FFI 数据使用 `decode-map-as` /
 `try-decode-map-as`；更复杂的 host 值在小型 typed FFI adapter 内完成验证和收窄。该规则不扩大为
 所有 `Dynamic` 到 primitive 的调用，非 strict 模式也继续支持渐进迁移。
@@ -4177,7 +4177,7 @@ pattern match。
 - 只是判断类别：使用 `string?`、`number?`、`tag?` 等类型谓词；
 - 比较 Option/Result 或其他 nominal enum：先使用对应 predicate/method 或 pattern match，再比较 payload。
 
-不要在应通过类型收窄或名义建模解决的业务代码中盲目用 `&=` 掩盖真实类型错误。`calcit.core/&=` 作为唯一经过审计的跨后端开放深比较入口，已正式去掉 `:internal` 标记并在 Native / JS / WASM（非碰撞或装箱操作数）上提供一致的结构比较合同（宿主句柄仍由 `E_HOST_VALUE_EQUALITY` 拒绝）；`&compare` 继续保留内部跨类型全序语义，开放 Cirru EDN 排序应优先使用受检入口 `edn:sort`。
+不要在应通过类型收窄或名义建模解决的业务代码中盲目用 `&=` 掩盖真实类型错误。`calcit.core/&=` 作为唯一经过审计的跨后端开放深比较入口，已正式去掉 `:internal` 标记并在 Native / JS / WASM（非碰撞或装箱操作数）上提供一致的结构比较合同（宿主句柄仍由 `E_FN_ARG_TYPE_MISMATCH` 拒绝）；`&compare` 继续保留内部跨类型全序语义，开放 Cirru EDN 排序应优先使用受检入口 `edn:sort`。
 
 ### 3.7 format 的边界
 

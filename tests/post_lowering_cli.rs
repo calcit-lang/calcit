@@ -183,7 +183,7 @@ fn selected_entry_queries_and_host_method_results_keep_independent_evidence() {
     &["query", "type-at", "app.main/read-text", "--path", "3", "--format", "json"],
   );
   assert_success(&browser, "default target query emits its diagnostic envelope");
-  assert!(String::from_utf8_lossy(&browser.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  assert!(String::from_utf8_lossy(&browser.stdout).contains("E_TARGET_MISMATCH"));
   for definition in ["read-text", "read-text-prefix"] {
     let target = format!("app.main/{definition}");
     for format in ["json", "edn"] {
@@ -230,7 +230,7 @@ fn selected_entry_queries_and_host_method_results_keep_independent_evidence() {
     );
     assert_success(&selected, "semantic queries inherit the selected entry");
     serde_json::from_slice::<serde_json::Value>(&selected.stdout).expect("one semantic query document");
-    assert!(!String::from_utf8_lossy(&selected.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+    assert!(!String::from_utf8_lossy(&selected.stdout).contains("E_TARGET_MISMATCH"));
     let missing = run_calcit(
       &snapshot,
       &["--entry", "missing", "query", command, "app.main/read-text", "--format", "json"],

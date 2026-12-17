@@ -719,7 +719,7 @@ fn legacy_optional_is_found_in_type_positions_only() {
 
   let hits = vec!["app.main/f :schema `Optional Number`".to_owned()];
   let error = legacy_optional_type_error(&hits, "calcit.cirru").expect_err("hits fail the load");
-  assert!(error.starts_with("[E_LEGACY_TYPE_SYNTAX]") && error.contains("app.main/f :schema") && error.contains("Option<T>"));
+  assert!(error.starts_with("[E_LEGACY_SYNTAX]") && error.contains("app.main/f :schema") && error.contains("Option<T>"));
   assert!(legacy_optional_type_error(&[], "calcit.cirru").is_ok());
 }
 
@@ -1740,7 +1740,7 @@ fn format_unquotes_compound_types_in_type_positions() {
 #[test]
 fn loading_leaves_malformed_bare_types_to_the_type_parser() {
   // `List number` is a bare compact type with a grammar error; preprocessing
-  // reports it as `E_TYPE_EXPR_SYNTAX`, so loading must not read it as legacy syntax.
+  // reports it as `E_SYNTAX`, so loading must not read it as legacy syntax.
   for source in [
     "assert-type xs $ List number",
     "unsafe-coerce v $ Fn Number -> Number",

@@ -1309,7 +1309,7 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
   ] {
     let error = try_expand_typed_optional_access_call(calcit::CORE_NS, fn_def, &args, &ScopeTypes::new(), "tests.typed-access", &stack)
       .expect_err("strict mode should reject a concrete unsupported receiver");
-    assert_eq!(error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+    assert_eq!(error.code.as_deref(), Some("E_FN_ARG_TYPE_MISMATCH"));
     assert!(error.msg.contains(fn_def));
     assert!(error.msg.contains("strict indexed access supports"));
   }
@@ -1405,7 +1405,7 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
     &stack,
   )
   .expect_err("a bound Number slot should be rejected as a concrete unsupported receiver");
-  assert_eq!(bound_number_error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+  assert_eq!(bound_number_error.code.as_deref(), Some("E_FN_ARG_TYPE_MISMATCH"));
   calcit::clear_type_slots();
 
   let call_loc = NodeLocation::new(Arc::from("tests.typed-access"), Arc::from("main"), Arc::from(vec![3]));
@@ -1419,7 +1419,7 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
     Some(call_loc.clone()),
   )
   .expect_err("literal unsupported receiver should use call location fallback");
-  assert_eq!(literal_error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+  assert_eq!(literal_error.code.as_deref(), Some("E_FN_ARG_TYPE_MISMATCH"));
   assert_eq!(literal_error.location.as_deref(), Some(&call_loc));
 }
 
@@ -1812,7 +1812,7 @@ fn nominal_options_warn_on_legacy_nil_and_enum_operations() {
     let warnings = RefCell::new(vec![]);
     warn_on_nominal_enum_legacy_absence_use(&head, &args, &ScopeTypes::new(), "tests.option-migration", "demo", &warnings);
     assert_eq!(warnings.borrow().len(), 1, "{operation} should warn");
-    assert_eq!(warnings.borrow()[0].code(), Some("E_NOMINAL_ENUM_LEGACY_USE"));
+    assert_eq!(warnings.borrow()[0].code(), Some("E_ENUM_CONTRACT"));
   }
 
   let method_warnings = RefCell::new(vec![]);
@@ -2232,7 +2232,7 @@ fn strict_types_reject_implicit_option_and_result_stringification() {
     &stack,
   )
   .expect_err("strict str should reject an Option in any variadic position");
-  assert_eq!(option_error.code.as_deref(), Some("E_NOMINAL_ENUM_LEGACY_USE"));
+  assert_eq!(option_error.code.as_deref(), Some("E_ENUM_CONTRACT"));
   assert!(option_error.msg.contains("pattern-match the Option"));
   assert!(option_error.msg.contains(".unwrap-or"));
   assert!(option_error.msg.contains("to-lispy-string"));
@@ -2246,7 +2246,7 @@ fn strict_types_reject_implicit_option_and_result_stringification() {
     &stack,
   )
   .expect_err("strict &turn-string should reject a Result");
-  assert_eq!(result_error.code.as_deref(), Some("E_NOMINAL_ENUM_LEGACY_USE"));
+  assert_eq!(result_error.code.as_deref(), Some("E_ENUM_CONTRACT"));
   assert!(result_error.msg.contains("pattern-match the Result"));
 
   let application_option = typed_local("application-option", "app.model/Option", vec![Arc::new(CalcitTypeAnnotation::Tag)]);
@@ -2459,7 +2459,7 @@ fn removed_optional_parameters_fail_in_strict_and_compat_modes() {
   for strict in [false, true] {
     let _strict = StrictTypesGuard::new(strict);
     let error = preprocess_test_expr(&code).expect_err("removed `?` parameter syntax must fail in all modes");
-    assert_eq!(error.code.as_deref(), Some("E_LEGACY_TYPE_SYNTAX"));
+    assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"));
     assert!(error.msg.contains("Option<T>"));
     assert!(error.location.is_some(), "diagnostic should retain the definition location");
   }
@@ -2482,7 +2482,7 @@ fn removed_optional_parameters_fail_inside_macro_expansions_too() {
     &macro_stack,
   )
   .expect_err("macro expansions must also reject removed `?` syntax");
-  assert_eq!(error.code.as_deref(), Some("E_LEGACY_TYPE_SYNTAX"));
+  assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"));
 }
 
 #[test]
@@ -3314,9 +3314,9 @@ fn rejects_retired_any_type_alias_in_special_forms_while_keeping_any_box_and_dyn
       &CallStackList::default(),
     )
     .expect_err(&format!("{source} must reject retired :any"));
-    assert_eq!(err.code(), Some("E_LEGACY_TYPE_SYNTAX"), "{source}: {err}");
+    assert_eq!(err.code(), Some("E_LEGACY_SYNTAX"), "{source}: {err}");
     assert!(
-      !err.msg.contains("[E_LEGACY_TYPE_SYNTAX] [E_LEGACY_TYPE_SYNTAX]"),
+      !err.msg.contains("[E_LEGACY_SYNTAX] [E_LEGACY_SYNTAX]"),
       "{source} must not duplicate error code prefix: {err}"
     );
   }
@@ -3333,7 +3333,7 @@ fn rejects_retired_any_type_alias_in_special_forms_while_keeping_any_box_and_dyn
       &CallStackList::default(),
     )
     .expect_err(&format!("{source} must reject retired :any"));
-    assert_eq!(err.code(), Some("E_LEGACY_TYPE_SYNTAX"), "{source}: {err}");
+    assert_eq!(err.code(), Some("E_LEGACY_SYNTAX"), "{source}: {err}");
   }
 
   for source in ["assert-type x Dynamic", "assert-type b Any"] {
@@ -3828,7 +3828,7 @@ fn warns_on_dynamic_postfix_method_when_enabled() {
   let warnings = warnings.borrow();
   let matched = warnings
     .iter()
-    .filter(|warning| warning.code() == Some("P_DYNAMIC_POSTFIX_METHOD"))
+    .filter(|warning| warning.code() == Some("P_DYNAMIC_METHOD_DISPATCH"))
     .collect::<Vec<_>>();
   assert_eq!(matched.len(), 1, "expected one dynamic postfix warning, got: {warnings:?}");
   assert!(matched[0].message().contains("missing static receiver schema"));
@@ -3932,7 +3932,7 @@ fn nominal_container_methods_warn_on_dynamic_receivers_without_opt_in() {
   assert!(matched[0].message().contains("statically known Option or Result receiver"));
   assert!(matched[0].message().contains("`option:*` or `result:*`"));
   assert!(
-    warnings.iter().all(|warning| warning.code() != Some("P_DYNAMIC_POSTFIX_METHOD")),
+    warnings.iter().all(|warning| warning.code() != Some("P_DYNAMIC_METHOD_DISPATCH")),
     "the unconditional diagnostic should not be duplicated by the opt-in policy warning"
   );
 }
@@ -5152,7 +5152,7 @@ fn validates_struct_field_access() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1);
-  assert_eq!(warnings[0].code(), Some("E_STRUCT_RAW_ACCESS"));
+  assert_eq!(warnings[0].code(), Some("E_STRUCT_CONTRACT"));
   assert!(warnings[0].message().contains("Use `(:name value)`"));
 }
 
@@ -5203,7 +5203,7 @@ fn strict_types_reject_handwritten_raw_primitives() {
       &CallStackList::default(),
     )
     .expect_err("strict project source must reject a hand-written raw primitive");
-    assert_eq!(error.code.as_deref(), Some("E_RAW_PRIMITIVE_IN_TYPED_CODE"));
+    assert_eq!(error.code.as_deref(), Some("E_STRUCT_CONTRACT"));
     assert!(error.msg.contains(primitive), "diagnostic must name {primitive}: {error:?}");
   }
 
@@ -5263,7 +5263,7 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
   let project_origin = CallStackList::default().extend("tests.raw-strict", "%{}", StackKind::Macro, &Calcit::Nil, &[]);
   let error = reject_raw_primitive_in_strict_source(&head, &args, &ScopeTypes::new(), "tests.raw-strict", &project_origin, None)
     .expect_err("a project macro with the same name must not grant a raw-constructor exemption");
-  assert_eq!(error.code.as_deref(), Some("E_RAW_PRIMITIVE_IN_TYPED_CODE"));
+  assert_eq!(error.code.as_deref(), Some("E_STRUCT_CONTRACT"));
 
   let person = Arc::new(CalcitStructDef::from_fields(
     EdnTag::from("Person"),
@@ -5342,7 +5342,7 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
   let shadowed_error =
     reject_raw_primitive_in_strict_source(&head, &snapshot_args, &shadowed_scope, snapshot_ns, &CallStackList::default(), None)
       .expect_err("a lexical binding must not borrow evidence from a shadowed global defstruct");
-  assert_eq!(shadowed_error.code.as_deref(), Some("E_RAW_PRIMITIVE_IN_TYPED_CODE"));
+  assert_eq!(shadowed_error.code.as_deref(), Some("E_STRUCT_CONTRACT"));
 
   for invalid_args in [
     list(vec![
@@ -5374,7 +5374,7 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
       None,
     )
     .expect_err("missing, duplicate, or unknown fields must not count as exact constructor evidence");
-    assert_eq!(error.code.as_deref(), Some("E_RAW_PRIMITIVE_IN_TYPED_CODE"));
+    assert_eq!(error.code.as_deref(), Some("E_STRUCT_CONTRACT"));
   }
 }
 
@@ -5407,7 +5407,7 @@ fn rejects_source_struct_index_access_in_generic_helpers() {
   assert!(
     warnings
       .iter()
-      .any(|warning| warning.code() == Some("E_STRUCT_RAW_ACCESS") && is_blocking_advisory(warning)),
+      .any(|warning| warning.code() == Some("E_STRUCT_CONTRACT") && is_blocking_advisory(warning)),
     "raw source index must error by default without --warn-dyn-method: {warnings:?}"
   );
   assert!(warnings.iter().any(|warning| warning.message().contains("matching type evidence")));
@@ -5447,10 +5447,7 @@ fn accepts_persisted_struct_index_ir_with_matching_nominal_layout() {
   .expect("preprocess persisted indexed field IR");
 
   assert!(
-    warnings
-      .borrow()
-      .iter()
-      .all(|warning| warning.code() != Some("E_STRUCT_RAW_ACCESS")),
+    warnings.borrow().iter().all(|warning| warning.code() != Some("E_STRUCT_CONTRACT")),
     "matching typed Snapshot IR must not be treated as hand-written unsafe access"
   );
 }
@@ -5673,7 +5670,7 @@ fn raw_struct_access_requires_static_evidence_outside_defimpl() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1);
-  assert_eq!(warnings[0].code(), Some("E_STRUCT_RAW_ACCESS"));
+  assert_eq!(warnings[0].code(), Some("E_STRUCT_CONTRACT"));
   assert!(warnings[0].message().contains("Add/narrow a named Struct schema"));
 }
 
@@ -5704,7 +5701,7 @@ fn raw_struct_access_explains_unresolved_nominal_receivers() {
 
   let warnings = warnings.borrow();
   assert_eq!(warnings.len(), 1);
-  assert_eq!(warnings[0].code(), Some("E_STRUCT_RAW_ACCESS"));
+  assert_eq!(warnings[0].code(), Some("E_STRUCT_CONTRACT"));
   assert!(warnings[0].message().contains("unresolved nominal receiver `'Router`"));
   assert!(warnings[0].message().contains("qualified schema such as `'app.schema/Type`"));
 }
@@ -9201,7 +9198,7 @@ fn strict_types_reject_dynamic_values_crossing_into_nominal_arguments() {
     &CallStackList::default(),
   )
   .expect_err("strict mode should reject Dynamic entering a closed nominal argument");
-  assert_eq!(error.code.as_deref(), Some("E_DYNAMIC_NOMINAL_ARGUMENT"));
+  assert_eq!(error.code.as_deref(), Some("E_CALL_ARGUMENT_UNPROVEN"));
   assert!(error.msg.contains("open `dynamic` data at argument 1"));
   assert!(error.msg.contains("closed nominal contract `struct Person`"));
   assert!(error.msg.contains("parse-cirru-edn-as"));
@@ -9237,7 +9234,7 @@ fn strict_types_reject_dynamic_values_crossing_into_nominal_arguments() {
     &CallStackList::default(),
   )
   .expect_err("later nominal arguments should bind generics before earlier Dynamic arguments are checked");
-  assert_eq!(related_error.code.as_deref(), Some("E_DYNAMIC_NOMINAL_ARGUMENT"));
+  assert_eq!(related_error.code.as_deref(), Some("E_CALL_ARGUMENT_UNPROVEN"));
   assert!(related_error.msg.contains("argument 1"));
   assert!(related_error.msg.contains("struct Person"));
 
@@ -10224,7 +10221,7 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
       &CallStackList::default(),
     )
     .expect_err("js-string under non-JS entry target must fail");
-    assert_eq!(target_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+    assert_eq!(target_err.code(), Some("E_TARGET_MISMATCH"));
 
     let alias_err = require_js_string_boundary_for_resolved_reference(
       &js_string_head,
@@ -10235,7 +10232,7 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
       &CallStackList::default(),
     )
     .expect_err("aliased js-string reference under non-JS entry target must fail");
-    assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+    assert_eq!(alias_err.code(), Some("E_TARGET_MISMATCH"));
   }
 }
 
@@ -10279,7 +10276,7 @@ fn js_callable_boundary_requires_js_ffi_and_js_target_and_rejects_direct_constru
       &CallStackList::default(),
     )
     .expect_err("js-callable under non-JS entry target must fail");
-    assert_eq!(target_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+    assert_eq!(target_err.code(), Some("E_TARGET_MISMATCH"));
 
     let alias_err = require_js_string_boundary_for_resolved_reference(
       &js_callable_head,
@@ -10290,7 +10287,7 @@ fn js_callable_boundary_requires_js_ffi_and_js_target_and_rejects_direct_constru
       &CallStackList::default(),
     )
     .expect_err("aliased js-callable reference under non-JS entry target must fail");
-    assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+    assert_eq!(alias_err.code(), Some("E_TARGET_MISMATCH"));
   }
 
   let callable_def = Calcit::Import(CalcitImport {
@@ -10351,8 +10348,8 @@ fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
     &call_stack,
     Some(&owner_loc),
   )
-  .expect_err("unlocated 2-arg if in explicit -> Dynamic return must report E_IMPLICIT_NIL_BRANCH");
-  assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
+  .expect_err("unlocated 2-arg if in explicit -> Dynamic return must report E_NIL_LITERAL_FORBIDDEN");
+  assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{err:?}");
   assert_eq!(err.location.as_deref(), Some(&owner_loc));
 
   defn_lowering::check_function_return_nil_branch(
@@ -12015,7 +12012,7 @@ fn trait_associated_types_negative_compile_errors() {
     Ok(warnings.into_inner())
   };
 
-  // 1. Missing associated type binding in defimpl -> E_TRAIT_ASSOC_TYPE
+  // 1. Missing associated type binding in defimpl -> E_INVALID_TRAIT_SCHEMA
   let missing_err = run_case(
     "assoc-neg.missing",
     r#"        'Container $ %{} 'CodeEntry (:doc |)
@@ -12042,9 +12039,9 @@ fn trait_associated_types_negative_compile_errors() {
     "IntBoxContainer",
   )
   .expect_err("missing associated type in defimpl must fail");
-  assert_eq!(missing_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {missing_err}");
+  assert_eq!(missing_err.code(), Some("E_INVALID_TRAIT_SCHEMA"), "err: {missing_err}");
 
-  // 2. Undeclared associated type binding in defimpl -> E_TRAIT_ASSOC_TYPE
+  // 2. Undeclared associated type binding in defimpl -> E_INVALID_TRAIT_SCHEMA
   let unknown_impl_err = run_case(
     "assoc-neg.unknown-impl",
     r#"        'Container $ %{} 'CodeEntry (:doc |)
@@ -12068,9 +12065,9 @@ fn trait_associated_types_negative_compile_errors() {
     "IntBoxContainer",
   )
   .expect_err("unknown associated type in defimpl must fail");
-  assert_eq!(unknown_impl_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {unknown_impl_err}");
+  assert_eq!(unknown_impl_err.code(), Some("E_INVALID_TRAIT_SCHEMA"), "err: {unknown_impl_err}");
 
-  // 3. Unknown Self::Bogus projection in deftrait -> E_TRAIT_ASSOC_TYPE
+  // 3. Unknown Self::Bogus projection in deftrait -> E_INVALID_TRAIT_SCHEMA
   let unknown_self_err = run_case(
     "assoc-neg.unknown-self",
     r#"        'Container $ %{} 'CodeEntry (:doc |)
@@ -12082,9 +12079,9 @@ fn trait_associated_types_negative_compile_errors() {
     "Container",
   )
   .expect_err("unknown Self::Bogus in deftrait must fail");
-  assert_eq!(unknown_self_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {unknown_self_err}");
+  assert_eq!(unknown_self_err.code(), Some("E_INVALID_TRAIT_SCHEMA"), "err: {unknown_self_err}");
 
-  // 4. Unknown T::Bogus projection in :where-bounded Fn -> E_TRAIT_ASSOC_TYPE
+  // 4. Unknown T::Bogus projection in :where-bounded Fn -> E_INVALID_TRAIT_SCHEMA
   let unknown_fn_err = run_case(
     "assoc-neg.unknown-fn",
     r#"        'Container $ %{} 'CodeEntry (:doc |)
@@ -12101,9 +12098,9 @@ fn trait_associated_types_negative_compile_errors() {
     "bad-fn",
   )
   .expect_err("unknown T::Bogus in Fn schema must fail");
-  assert_eq!(unknown_fn_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {unknown_fn_err}");
+  assert_eq!(unknown_fn_err.code(), Some("E_INVALID_TRAIT_SCHEMA"), "err: {unknown_fn_err}");
 
-  // 5. Trait with associated types is not object-safe for (Dyn Trait) -> E_TRAIT_NOT_OBJECT_SAFE
+  // 5. Trait with associated types is not object-safe for (Dyn Trait) -> E_DYN_BOX_TYPE
   let dyn_err = run_case(
     "assoc-neg.dyn",
     r#"        'Container $ %{} 'CodeEntry (:doc |)
@@ -12119,9 +12116,9 @@ fn trait_associated_types_negative_compile_errors() {
     "use-dyn",
   )
   .expect_err("(Dyn Container) with associated types must fail object safety");
-  assert_eq!(dyn_err.code(), Some("E_TRAIT_NOT_OBJECT_SAFE"), "err: {dyn_err}");
+  assert_eq!(dyn_err.code(), Some("E_DYN_BOX_TYPE"), "err: {dyn_err}");
 
-  // 6. GAT arity mismatch in deftrait Self::Mapped projection -> E_TRAIT_ASSOC_TYPE
+  // 6. GAT arity mismatch in deftrait Self::Mapped projection -> E_INVALID_TRAIT_SCHEMA
   let gat_self_arity_err = run_case(
     "assoc-neg.gat-self-arity",
     r#"        'BadMapper $ %{} 'CodeEntry (:doc |)
@@ -12133,9 +12130,13 @@ fn trait_associated_types_negative_compile_errors() {
     "BadMapper",
   )
   .expect_err("GAT projection with missing type argument must fail");
-  assert_eq!(gat_self_arity_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {gat_self_arity_err}");
+  assert_eq!(
+    gat_self_arity_err.code(),
+    Some("E_INVALID_TRAIT_SCHEMA"),
+    "err: {gat_self_arity_err}"
+  );
 
-  // 7. GAT parameter arity mismatch in defimpl binding -> E_TRAIT_ASSOC_TYPE
+  // 7. GAT parameter arity mismatch in defimpl binding -> E_INVALID_TRAIT_SCHEMA
   let gat_impl_arity_err = run_case(
     "assoc-neg.gat-impl-arity",
     r#"        'Mapper $ %{} 'CodeEntry (:doc |)
@@ -12160,7 +12161,11 @@ fn trait_associated_types_negative_compile_errors() {
     "IntBoxMapper",
   )
   .expect_err("GAT impl binding with wrong parameter count must fail");
-  assert_eq!(gat_impl_arity_err.code(), Some("E_TRAIT_ASSOC_TYPE"), "err: {gat_impl_arity_err}");
+  assert_eq!(
+    gat_impl_arity_err.code(),
+    Some("E_INVALID_TRAIT_SCHEMA"),
+    "err: {gat_impl_arity_err}"
+  );
 
   // 6. Type mismatch against projected T::Key argument -> E_FN_ARG_TYPE warning
   let arg_warnings = run_case(

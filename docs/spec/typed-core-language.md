@@ -313,7 +313,7 @@ let
 
 在通过类型核验的 `TypedProgram` 之上，`perceus_rc` 阶段将其降级为显式携带所有权指令（`Dup`、`Drop`、`DropReuse`、`ReuseAlloc`）的 `PerceusProgram`，无需用户编写生命周期标注即可在唯一 WASM/WASI 后端（Perceus RC，已完成 100% core 测试集对齐并移除旧版 `emit_wasm` / `--legacy-wasm`）上实现无 GC 暂停的确定性回收。
 
-为保证无循环收集器的线性内存不发生引用环泄漏，Perceus WASM/WASI 目标与 `--static-core` 模式对 `Ref<T>` 强制执行无环 `RefSafe` 校验（`E_REF_CYCLE_UNSAFE`），拒绝在 `Ref` 中存放嵌套 `Ref`、闭包、`Any`、`(Dyn Trait)` 或含此类字段的名义类型；具备宿主追踪式 GC 的默认 Native 与 Browser JS 目标则允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`。
+为保证无循环收集器的线性内存不发生引用环泄漏，Perceus WASM/WASI 目标与 `--static-core` 模式对 `Ref<T>` 强制执行无环 `RefSafe` 校验（`E_SCHEMA_DEF_MISMATCH`），拒绝在 `Ref` 中存放嵌套 `Ref`、闭包、`Any`、`(Dyn Trait)` 或含此类字段的名义类型；具备宿主追踪式 GC 的默认 Native 与 Browser JS 目标则允许具体 `Ref<T>` 直接持有闭包、`Any` 或 `(Dyn Trait)`。
 
 ### 5.1 引用计数守恒方程（Ownership Conservation Law）
 

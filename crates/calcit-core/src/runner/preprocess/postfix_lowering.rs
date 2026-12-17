@@ -373,7 +373,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
                 receiver_cause.label(),
                 receiver_cause.migration(),
               );
-              gen_check_warning_code_at(message, "P_DYNAMIC_POSTFIX_METHOD", file_ns, location, check_warnings);
+              gen_check_warning_code_at(message, "P_DYNAMIC_METHOD_DISPATCH", file_ns, location, check_warnings);
             }
           }
         }

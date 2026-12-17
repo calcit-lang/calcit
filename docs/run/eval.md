@@ -118,7 +118,7 @@ calcit calcit.cirru eval 'let ((x 1)) (assert-type x Number) x'
 
 ### 在 `eval` 中声明顶层名义类型
 
-自 `0.63.0` 起，`defstruct`、`defenum`、`defunion` 必须位于片段顶层（紧跟可选的 `ns` 之后），不允许写在 `let`、`fn` 或 `defn` 内部（局部名义声明会报 `E_LOCAL_NOMINAL_FORBIDDEN`）：
+自 `0.63.0` 起，`defstruct`、`defenum`、`defunion` 必须位于片段顶层（紧跟可选的 `ns` 之后），不允许写在 `let`、`fn` 或 `defn` 内部（局部名义声明会报 `E_STATIC_CORE_BOUNDARY`）：
 
 ```bash
 calcit eval '

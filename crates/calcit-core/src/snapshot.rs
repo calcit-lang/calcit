@@ -687,7 +687,7 @@ struct RawFileInSnapShot {
   pub defs: HashMap<String, RawCodeEntry>,
 }
 
-pub const MODULE_TARGET_INCOMPATIBLE_ERROR: &str = "E_MODULE_TARGET_INCOMPATIBLE";
+pub const MODULE_TARGET_INCOMPATIBLE_ERROR: &str = "E_TARGET_MISMATCH";
 
 /// Declared execution target or WASI world supported by a Calcit module snapshot (`:targets`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

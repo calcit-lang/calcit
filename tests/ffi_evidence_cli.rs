@@ -293,7 +293,7 @@ fn strict_workflow_reuses_ffi_boundary_evidence() {
   assert!(boundary["unsafe_paths"].as_array().is_some_and(|items| !items.is_empty()));
 
   // Only external-object traits are trusted host handle targets for `unsafe-coerce`.
-  // An ordinary Calcit trait in a return position is now rejected up front by E_TRAIT_AS_TYPE.
+  // An ordinary Calcit trait in a return position is now rejected up front by E_INVALID_TRAIT_SCHEMA.
   let return_mismatch = |definition: &str| {
     report["diagnostics"]
       .as_array()

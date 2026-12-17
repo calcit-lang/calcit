@@ -1322,13 +1322,13 @@ for (const { name, base, expectedStatus = 0, check } of [
     name: "retired :any type EDN failure",
     base: ["calcit/test.cirru", "query", "type", ":any"],
     expectedStatus: 1,
-    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_SYNTAX"),
   },
   {
     name: "retired nested :any type EDN failure",
     base: ["calcit/test.cirru", "query", "type", "List :any"],
     expectedStatus: 1,
-    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_SYNTAX"),
   },
   {
     name: "invalid expression path EDN failure",
@@ -1447,7 +1447,7 @@ const retiredAnyQuery = spawnSync(binary, ["calcit/test.cirru", "query", "type",
   maxBuffer: 64 * 1024,
 });
 assert.notEqual(retiredAnyQuery.status, 0, "query type :any must fail");
-assert.match(retiredAnyQuery.stderr, /E_LEGACY_TYPE_SYNTAX/, "query type :any must report E_LEGACY_TYPE_SYNTAX");
+assert.match(retiredAnyQuery.stderr, /E_LEGACY_SYNTAX/, "query type :any must report E_LEGACY_SYNTAX");
 
 const apiTypeQuery = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type", ":: 'Option 'Number"], {
   encoding: "utf8",
@@ -1830,8 +1830,8 @@ try {
       : JSON.parse(contextFailure.stdout);
     assert.equal(
       envelope[format === "edn" ? ":diagnostics" : "diagnostics"]?.[0]?.[format === "edn" ? ":code" : "code"],
-      "E_LEGACY_TYPE_SYNTAX",
-      `retired :any snapshot ${format} lost E_LEGACY_TYPE_SYNTAX`,
+      "E_LEGACY_SYNTAX",
+      `retired :any snapshot ${format} lost E_LEGACY_SYNTAX`,
     );
   }
 } finally {

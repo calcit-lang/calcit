@@ -771,7 +771,7 @@ fn program_diff_normalizes_legacy_type_storage_in_git_baseline() {
   // Execution keeps rejecting the retired storage; only the read-only view normalizes it.
   let strict = call(&["--check-only"]);
   assert!(!strict.status.success());
-  assert!(stderr(&strict).contains("E_LEGACY_TYPE_SYNTAX"), "{}", stderr(&strict));
+  assert!(stderr(&strict).contains("E_LEGACY_SYNTAX"), "{}", stderr(&strict));
 
   let formatted = call(&["edit", "format"]);
   assert!(formatted.status.success(), "{}", stderr(&formatted));
@@ -845,7 +845,7 @@ fn program_diff_normalizes_legacy_type_storage_in_git_baseline() {
   assert!(unsupported.stdout.is_empty());
   let message = stderr(&unsupported);
   assert!(
-    message.contains("read-only `edit format` normalization does not support") && message.contains("E_LEGACY_TYPE_SYNTAX"),
+    message.contains("read-only `edit format` normalization does not support") && message.contains("E_LEGACY_SYNTAX"),
     "{message}"
   );
 }

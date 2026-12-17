@@ -467,7 +467,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
           "`{fn_def}` cannot use statically resolved receiver `{}`; strict indexed access supports {supported}; {migration}",
           receiver_type.to_brief_string()
         ),
-        "E_UNSUPPORTED_INDEXED_RECEIVER",
+        "E_FN_ARG_TYPE_MISMATCH",
         call_stack,
         receiver_expr.get_location().or(call_location),
       ))

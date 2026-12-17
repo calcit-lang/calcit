@@ -15,7 +15,7 @@ parent: core/features
 
 # Structs（名义结构体）
 
-`defstruct` 在命名空间顶层定义固定字段的名义数据类型（非顶层局部 `defstruct` / `impl-traits` 已在 `0.63.0` 禁止并报 `E_LOCAL_NOMINAL_FORBIDDEN`）。当结构体类型在编译期已知时，字段读取 `(:field s)` 与批量更新 `struct-with` 会自动降级为 $O(1)$ 索引操作。
+`defstruct` 在命名空间顶层定义固定字段的名义数据类型（非顶层局部 `defstruct` / `impl-traits` 已在 `0.63.0` 禁止并报 `E_STATIC_CORE_BOUNDARY`）。当结构体类型在编译期已知时，字段读取 `(:field s)` 与批量更新 `struct-with` 会自动降级为 $O(1)$ 索引操作。
 
 ## 快速速查 (Quick Recipes)
 
@@ -74,7 +74,7 @@ let
 
 ## 3. 字段读取、`let{}` 解构与批量更新（`struct-with`）
 
-静态已知结构体直接用 `(:field val)` 或 `let{}` 读取（拼错字段名在检查期报 `E_UNKNOWN_STRUCT_FIELD`，不使用返回 `Option` 的 `get`）：
+静态已知结构体直接用 `(:field val)` 或 `let{}` 读取（拼错字段名在检查期报 `E_STRUCT_CONTRACT`，不使用返回 `Option` 的 `get`）：
 
 ```cirru
 defstruct Account (:id Number) (:owner String) (:balance Number)
@@ -129,4 +129,4 @@ manhattan $ {} (:x 3) (:y 4)
 - **索引降级**：类型已知时，`(:f s)` 编译为 `&struct:nth s idx`，`struct-with` 编译为 `&struct:with-at`，跳过运行期字段名二分查找。
 - **受检边界接口**：在 Native `(:open :decode)` FFI 边界接收 wire Struct 时，使用 `try-struct->map`（非抛错返回 `Option (Map Tag Dynamic)`）配合 `decode-map-as` 替代已移除的 `struct?`；对需按运行期字段名更新的受检场景使用 `try-struct-assoc`（返回 `Result`）。
 - **无公开位置索引**：`Struct` 不提供公开 `.nth` 方法（字段物理顺序不属于跨后端公开契约）。
-- **顶层声明与淘汰写法**：`defstruct` 与 `defimpl` 必须位于命名空间顶层，函数体内局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`；匿名 `%{} _` 报 `E_LEGACY_TYPE_SYNTAX`；`struct?` 已在 `0.62.0` 移除（`E_REMOVED_CORE_FUNCTION`）。
+- **顶层声明与淘汰写法**：`defstruct` 与 `defimpl` 必须位于命名空间顶层，函数体内局部声明报 `E_STATIC_CORE_BOUNDARY`；匿名 `%{} _` 报 `E_LEGACY_SYNTAX`；`struct?` 已在 `0.62.0` 移除（`E_REMOVED_CORE_FUNCTION`）。
