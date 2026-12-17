@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.66.0-rc.3（预览版）：Native 运行时允许不透明 `:external-object` 宿主 trait
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.3`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.2` 基础上修复一项 Native 运行时类型注解校验问题：
+
+- **允许不透明 `:external-object` 宿主 trait**：修复 Native 运行时 `value_matches_type_annotation` 拒绝不透明 `:external-object` 宿主 trait（如浏览器 DOM / Event 等外部对象类型注解）的问题，解除 `Respo/respo.calcit` Native 测试阻塞。
+
 ## 0.66.0-rc.2（预览版）：Core IR 脱糖保留二元数值 `&min`/`&max`
 
 本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.2`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.1` 基础上修复一项 Core IR 脱糖回归：
