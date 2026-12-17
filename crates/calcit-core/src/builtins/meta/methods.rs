@@ -12,6 +12,15 @@ use super::traits::trait_requires_error;
 use super::type_of;
 
 pub fn invoke_method(name: &str, method_args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  invoke_method_with_warning(name, method_args, call_stack, true)
+}
+
+pub(crate) fn invoke_method_with_warning(
+  name: &str,
+  method_args: &[Calcit],
+  call_stack: &CallStackList,
+  warn_dynamic: bool,
+) -> Result<Calcit, CalcitErr> {
   if method_args.is_empty() {
     return Err(CalcitErr::use_msg_stack(
       CalcitErrKind::Arity,
@@ -20,13 +29,15 @@ pub fn invoke_method(name: &str, method_args: &[Calcit], call_stack: &CallStackL
     ));
   }
   let v0 = &method_args[0];
-  let value_type = type_of(std::slice::from_ref(v0))
-    .map(|t| t.lisp_str())
-    .unwrap_or_else(|_| "<unknown>".to_string());
-  eprintln!(
-    "[warn-dyn-method] runtime invoke-method lookup for .{name} on {value_type} {v0}",
-    v0 = v0.lisp_str()
-  );
+  if warn_dynamic {
+    let value_type = type_of(std::slice::from_ref(v0))
+      .map(|t| t.lisp_str())
+      .unwrap_or_else(|_| "<unknown>".to_string());
+    eprintln!(
+      "[warn-dyn-method] runtime invoke-method lookup for .{name} on {value_type} {v0}",
+      v0 = v0.lisp_str()
+    );
+  }
   use Calcit::*;
   match v0 {
     // User-defined values: multiple user candidates with the same method name are ambiguous.

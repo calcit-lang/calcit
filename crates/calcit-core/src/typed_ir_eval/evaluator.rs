@@ -333,11 +333,12 @@ impl<'a> TypedIrEvaluator<'a> {
         for arg in args {
           method_args.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
         }
+        let warn_dynamic = receiver.ty.contains_dynamic();
         let invoke_res = if using_stack() {
           let next_stack = call_stack.extend(current_ns.clone(), method.clone(), StackKind::Method, &Calcit::Nil, &method_args);
-          builtins::meta::invoke_method(method.as_ref(), &method_args, &next_stack)
+          builtins::meta::invoke_method_with_warning(method.as_ref(), &method_args, &next_stack, warn_dynamic)
         } else {
-          builtins::meta::invoke_method(method.as_ref(), &method_args, call_stack)
+          builtins::meta::invoke_method_with_warning(method.as_ref(), &method_args, call_stack, warn_dynamic)
         };
         let val = match invoke_res {
           Ok(v) => v,
