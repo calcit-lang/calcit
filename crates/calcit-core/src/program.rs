@@ -1265,6 +1265,51 @@ fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> 
   Ok(())
 }
 
+/// Return the pre-extracted `ProgramCodeData` for the bundled `calcit.core` snapshot,
+/// parsed once per process and cached for fast cloning in tests and harnesses.
+pub fn core_program_code_data() -> Result<&'static ProgramCodeData, String> {
+  static CORE_PROGRAM_CODE: LazyLock<Result<ProgramCodeData, String>> = LazyLock::new(|| {
+    let core = crate::core_snapshot()?;
+    let mut xs: ProgramCodeData = HashMap::with_capacity(core.files.len());
+    for (ns, file) in &core.files {
+      let file_info = extract_file_data_with_advisories(file, ns.to_owned().into(), false)?;
+      xs.insert(ns.to_owned().into(), file_info);
+    }
+    Ok(xs)
+  });
+
+  CORE_PROGRAM_CODE.as_ref().map_err(Clone::clone)
+}
+
+/// Extract program data for `s` while reusing the cached pre-extracted `calcit.core`
+/// files instead of re-parsing bundled core definitions on every call.
+///
+/// Any namespace present in `s.files` (including an explicit override of a core
+/// namespace) is extracted freshly from `s` and replaces the cached entry.
+pub fn extract_program_data_with_core(s: &Snapshot, emit_advisories: bool) -> Result<ProgramCodeData, String> {
+  calcit::clear_type_slots();
+
+  let entry = s.active_entry()?;
+  configure_active_entry_type_slots(s)?;
+  configure_entry_feature_policy(&entry.feature_policy);
+  configure_entry_target(entry.target);
+  clear_included_files();
+
+  let mut xs: ProgramCodeData = core_program_code_data()?.clone();
+  xs.reserve(s.files.len());
+
+  for (ns, file) in &s.files {
+    let file_info = extract_file_data_with_advisories(file, ns.to_owned().into(), emit_advisories)?;
+    xs.insert(ns.to_owned().into(), file_info);
+  }
+
+  validate_program_js_sources(&xs)?;
+  impl_attach::attach_source_impls(&mut xs)?;
+  register_program_def_ids(&xs);
+
+  Ok(xs)
+}
+
 pub fn extract_program_data(s: &Snapshot) -> Result<ProgramCodeData, String> {
   extract_program_data_with_advisories(s, true)
 }
