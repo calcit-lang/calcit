@@ -201,13 +201,13 @@ impl Linter<'_, '_> {
       && let Ty::List(elem_ty) = env.unfold_type_alias(&ret, ns).as_ref()
     {
       let homo = |ty: &Arc<Ty>| env.unfold_type_alias(ty, ns).homogeneous_tuple_len();
-      let out_len = match callee_def {
-        "map" | "&list:map" | "map-indexed" if arg_tys.len() == 2 => homo(&arg_tys[0]),
-        "zip-with" if arg_tys.len() == 3 => homo(&arg_tys[0]).zip(homo(&arg_tys[1])).map(|(a, b)| a.min(b)),
-        _ => None,
+      let input_lens = match callee_def {
+        "map" | "&list:map" | "map-indexed" if arg_tys.len() == 2 => vec![homo(&arg_tys[0])],
+        "zip-with" if arg_tys.len() == 3 => vec![homo(&arg_tys[0]), homo(&arg_tys[1])],
+        _ => vec![],
       };
-      if let Some(len) = out_len {
-        return Some(Arc::new(Ty::Tuple(Arc::new(vec![elem_ty.clone(); len]))));
+      if let Some(tuple_ret) = Ty::homogeneous_tuple_map_return(callee_def, &input_lens, elem_ty, false) {
+        return Some(tuple_ret);
       }
     }
     Some(ret)

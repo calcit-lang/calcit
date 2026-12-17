@@ -193,74 +193,76 @@ pub(super) fn merge_if_branch_types(
   }
   // A shared immutable container shape survives a heterogeneous branch join;
   // only the incompatible member slot becomes open, never a concrete peer.
-  let join_member = |left: &Arc<CalcitTypeAnnotation>, right: &Arc<CalcitTypeAnnotation>| {
-    merge_if_branch_types(left.clone(), right.clone()).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone())
-  };
-  match (true_type.as_ref(), false_type.as_ref()) {
-    (CalcitTypeAnnotation::List(left), CalcitTypeAnnotation::List(right)) => {
-      return Some(Arc::new(CalcitTypeAnnotation::List(join_member(left, right))));
-    }
-    (CalcitTypeAnnotation::Set(left), CalcitTypeAnnotation::Set(right)) => {
-      return Some(Arc::new(CalcitTypeAnnotation::Set(join_member(left, right))));
-    }
-    (CalcitTypeAnnotation::Map(left_key, left_value), CalcitTypeAnnotation::Map(right_key, right_value)) => {
-      return Some(Arc::new(CalcitTypeAnnotation::Map(
-        join_member(left_key, right_key),
-        join_member(left_value, right_value),
-      )));
-    }
-    _ => {}
-  }
   // Parameterized nominal enums and structs join slot-wise via `merge_if_branch_types`
   // so unpopulated `Never` slots refine uniformly from sibling branches (#2942).
-  if let (Some((left_def, left_args)), Some((right_def, right_args))) =
-    (nominal_enum_parts(true_type.as_ref()), nominal_enum_parts(false_type.as_ref()))
-    && !left_args.is_empty()
-    && (left_def == right_def || left_def.same_nominal_definition(&right_def))
-  {
-    let joined_args = left_args
-      .iter()
-      .zip(right_args.iter())
-      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
-      .collect::<Option<Vec<_>>>()?;
-    let joined_args = Arc::new(joined_args);
-    return Some(Arc::new(if let Some(reference) = left_def.definition_ref() {
-      CalcitTypeAnnotation::TypeRef(reference.clone(), joined_args)
-    } else {
-      CalcitTypeAnnotation::Enum(left_def, joined_args)
-    }));
+  struct MergeIfBranchCtx;
+  impl crate::calcit::type_annotation::StructuralJoinContext for MergeIfBranchCtx {
+    fn join_child(
+      &self,
+      _expected: Option<&Arc<CalcitTypeAnnotation>>,
+      left: &Arc<CalcitTypeAnnotation>,
+      right: &Arc<CalcitTypeAnnotation>,
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      merge_if_branch_types(left.clone(), right.clone())
+    }
+    fn join_container_child(
+      &self,
+      _expected: Option<&Arc<CalcitTypeAnnotation>>,
+      left: &Arc<CalcitTypeAnnotation>,
+      right: &Arc<CalcitTypeAnnotation>,
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      Some(merge_if_branch_types(left.clone(), right.clone()).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()))
+    }
+    fn join_nominal(
+      &self,
+      _expected: Option<&Arc<CalcitTypeAnnotation>>,
+      left: &Arc<CalcitTypeAnnotation>,
+      right: &Arc<CalcitTypeAnnotation>,
+    ) -> crate::calcit::type_annotation::StructuralJoinOutcome {
+      use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_type_slices_with};
+      if let (Some((ld, la)), Some((rd, ra))) = (nominal_enum_parts(left.as_ref()), nominal_enum_parts(right.as_ref()))
+        && !la.is_empty()
+        && (ld == rd || ld.same_nominal_definition(&rd))
+      {
+        return match join_type_slices_with(None, &la, &ra, |_, x, y| merge_if_branch_types(x.clone(), y.clone())) {
+          Some(joined_args) => Out::Joined(Arc::new(match ld.definition_ref() {
+            Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), joined_args),
+            None => CalcitTypeAnnotation::Enum(ld, joined_args),
+          })),
+          None => Out::Incompatible,
+        };
+      }
+      if let (Some((ld, la)), Some((rd, ra))) = (nominal_struct_parts(left.as_ref()), nominal_struct_parts(right.as_ref()))
+        && !la.is_empty()
+        && (ld == rd || ld.same_nominal_definition(&rd))
+      {
+        return match join_type_slices_with(None, &la, &ra, |_, x, y| merge_if_branch_types(x.clone(), y.clone())) {
+          Some(joined_args) => Out::Joined(Arc::new(match ld.definition_ref.as_ref() {
+            Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), joined_args),
+            None => CalcitTypeAnnotation::Struct(ld, joined_args),
+          })),
+          None => Out::Incompatible,
+        };
+      }
+      Out::NotApplicable
+    }
+    fn match_type_ref_names(&self, left: &Arc<CalcitTypeAnnotation>, n1: &str, right: &Arc<CalcitTypeAnnotation>, n2: &str) -> bool {
+      n1 == n2 && left.resolve_schema_alias().is_none() && right.resolve_schema_alias().is_none()
+    }
+    fn allow_tuple_join(&self) -> bool {
+      false
+    }
+    fn allow_nullable_join(&self) -> bool {
+      false
+    }
+    fn allow_empty_type_ref_args(&self) -> bool {
+      false
+    }
   }
-  if let (Some((left_def, left_args)), Some((right_def, right_args))) =
-    (nominal_struct_parts(true_type.as_ref()), nominal_struct_parts(false_type.as_ref()))
-    && !left_args.is_empty()
-    && (left_def == right_def || left_def.same_nominal_definition(&right_def))
-  {
-    let joined_args = left_args
-      .iter()
-      .zip(right_args.iter())
-      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
-      .collect::<Option<Vec<_>>>()?;
-    let joined_args = Arc::new(joined_args);
-    return Some(Arc::new(if let Some(reference) = left_def.definition_ref.as_ref() {
-      CalcitTypeAnnotation::TypeRef(reference.clone(), joined_args)
-    } else {
-      CalcitTypeAnnotation::Struct(left_def, joined_args)
-    }));
-  }
-  if let (CalcitTypeAnnotation::TypeRef(left_name, left_args), CalcitTypeAnnotation::TypeRef(right_name, right_args)) =
-    (true_type.as_ref(), false_type.as_ref())
-    && !left_args.is_empty()
-    && left_args.len() == right_args.len()
-    && left_name == right_name
-    && true_type.resolve_schema_alias().is_none()
-    && false_type.resolve_schema_alias().is_none()
-  {
-    let joined_args = left_args
-      .iter()
-      .zip(right_args.iter())
-      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
-      .collect::<Option<Vec<_>>>()?;
-    return Some(Arc::new(CalcitTypeAnnotation::TypeRef(left_name.clone(), Arc::new(joined_args))));
+  match crate::calcit::type_annotation::join_structural_with(&MergeIfBranchCtx, None, &true_type, &false_type) {
+    crate::calcit::type_annotation::StructuralJoinOutcome::Joined(ty) => return Some(ty),
+    crate::calcit::type_annotation::StructuralJoinOutcome::Incompatible => return None,
+    crate::calcit::type_annotation::StructuralJoinOutcome::NotApplicable => {}
   }
   if let Some(joined) = compatible_if_join(&true_type, &false_type) {
     return Some(joined);

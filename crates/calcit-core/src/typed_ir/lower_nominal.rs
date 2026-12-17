@@ -1610,10 +1610,10 @@ pub(super) fn extract_enum_generic_bindings(
   let Some(def) = enum_def else {
     return HashMap::new();
   };
-  let applied_args = match scrutinee_ty {
-    CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
-    _ => return HashMap::new(),
-  };
+  let applied_args = scrutinee_ty.applied_nominal_args();
+  if applied_args.is_empty() {
+    return HashMap::new();
+  }
   crate::calcit::type_annotation::build_type_var_subst(def.generics(), applied_args)
 }
 
@@ -1629,26 +1629,9 @@ pub(super) fn resolve_struct_field_by_name(
 
 pub(super) fn resolve_struct_field_by_index(target_ty: &CalcitTypeAnnotation, idx: usize) -> Option<Arc<CalcitTypeAnnotation>> {
   let struct_def = target_ty.resolve_to_struct()?;
-  let raw_field_ty = struct_def.field_types.get(idx)?.clone();
-  let raw_field_ty = if let Some((declaring_ns, _)) = struct_def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
-    qualify_schema_type_refs_in_ns(&raw_field_ty, declaring_ns)
-  } else {
-    raw_field_ty
-  };
-  let applied_args = match target_ty {
-    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
-    _ => &[],
-  };
-  if applied_args.is_empty() || struct_def.generics.is_empty() {
-    return Some(raw_field_ty);
-  }
-  let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def
-    .generics
-    .iter()
-    .zip(applied_args.iter())
-    .map(|(k, v)| (k.clone(), v.clone()))
-    .collect();
-  Some(raw_field_ty.substitute_type_vars(&bindings))
+  struct_def.instantiated_field_type(idx, target_ty.applied_nominal_args(), |ty, ns| {
+    qualify_schema_type_refs_in_ns(ty, ns)
+  })
 }
 
 pub(super) fn lookup_trait_method_type(trait_def: &CalcitTrait, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {

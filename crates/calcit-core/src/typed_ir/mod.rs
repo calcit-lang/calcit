@@ -42,7 +42,6 @@ pub use audit::{
   audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint, audit_typed_js_target_ir,
   collect_reachable_typed_defs, extract_audit_owner, slice_reachable_typed_program, validate_reachable_typed_js_target,
 };
-pub(crate) use call_inference::synthesize_fs_read_dir_type_from_prototypes;
 pub use desugar::{desugar_typed_def, desugar_typed_expr, desugar_typed_program};
 pub use lower_program::{lower_compiled_program, lower_definition, resolve_bound_type_slots_in_type};
 

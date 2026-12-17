@@ -34,15 +34,17 @@ use self::{fn_type::*, nominal_source::*, relations::*, runtime::*};
 #[allow(unused_imports)]
 use super::{CalcitCallKind, ProcArity, compare, trailing_option_arg_count, type_refs};
 
+pub(crate) use self::compatibility::TupleLiteralIndexError;
 pub use self::fn_type::{CalcitFnTypeAnnotation, FnOpenReason, FnOpenReasonNote, SchemaKind};
 pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;
 pub(crate) use self::nominal_source::{code_declares_data_definition, code_resolves_to_nominal_type_def, dedup_generic_names};
 pub(crate) use self::relations::{
-  CallTypeProof, GenericBindContext, bind_generic_vars_with, build_type_var_subst, collect_bare_type_var_names,
-  collect_raw_type_var_names, collect_template_type_var_names, family_of_bound_trait, free_type_variable_names,
-  insert_type_var_binding, lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var,
-  proves_trait_bound, same_data_schema_annotation, unsolved_generic_names,
+  CallTypeProof, GenericBindContext, StructuralJoinContext, StructuralJoinOutcome, bind_generic_vars_with, build_type_var_subst,
+  collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names, family_of_bound_trait,
+  free_type_variable_names, insert_type_var_binding, instantiate_poly_fn_with, join_structural_with, join_type_slices_with,
+  lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var, proves_trait_bound,
+  same_data_schema_annotation, synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with, unsolved_generic_names,
 };
 pub use self::relations::{TypeBoundaryReason, TypeProof};
 pub use self::runtime::{
@@ -52,6 +54,13 @@ pub use self::runtime::{
 pub(crate) use self::runtime::{is_native_ffi_resource_ref, is_native_ffi_resource_value};
 
 static LEXICAL_TYPE_BINDER: AtomicU64 = AtomicU64::new(0);
+
+/// Extract the namespace portion of a qualified `ns/def` definition ref.
+pub(crate) fn def_ref_ns(def_ref: Option<&str>) -> Option<&str> {
+  def_ref
+    .and_then(|r| r.rsplit_once('/').map(|(ns, _)| ns))
+    .filter(|ns| !ns.is_empty())
+}
 
 /// Alpha-renamed binder keys are internal; all public rendering uses the source name.
 pub(crate) fn source_type_variable(name: &str) -> &str {
@@ -1102,6 +1111,14 @@ impl CalcitTypeAnnotation {
         }
       }
       _ => None,
+    }
+  }
+
+  /// Applied generic type arguments on a `Struct`, `Enum`, or `TypeRef` annotation.
+  pub(crate) fn applied_nominal_args(&self) -> &[Arc<Self>] {
+    match self {
+      Self::Struct(_, args) | Self::Enum(_, args) | Self::TypeRef(_, args) => args.as_slice(),
+      _ => &[],
     }
   }
 

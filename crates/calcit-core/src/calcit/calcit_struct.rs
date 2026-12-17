@@ -102,6 +102,31 @@ impl CalcitStructDef {
     self
   }
 
+  /// Namespace portion of `definition_ref`, when present and non-empty.
+  pub(crate) fn declaring_ns(&self) -> Option<&str> {
+    super::type_annotation::def_ref_ns(self.definition_ref.as_deref())
+  }
+
+  /// Resolve field `idx`'s declared type, qualifying declaration-owned type refs
+  /// in `declaring_ns` and substituting any applied generic arguments.
+  pub(crate) fn instantiated_field_type(
+    &self,
+    idx: usize,
+    applied_args: &[Arc<CalcitTypeAnnotation>],
+    qualify: impl FnOnce(&Arc<CalcitTypeAnnotation>, &str) -> Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<CalcitTypeAnnotation>> {
+    let raw = self.field_types.get(idx)?;
+    let qualified = match self.declaring_ns() {
+      Some(ns) => qualify(raw, ns),
+      None => raw.clone(),
+    };
+    if self.generics.is_empty() || applied_args.is_empty() {
+      return Some(qualified);
+    }
+    let subst = super::type_annotation::build_type_var_subst(&self.generics, applied_args);
+    Some(CalcitTypeAnnotation::subst_type_vars_opt(&qualified, &subst))
+  }
+
   /// Lightweight structural/nominal identity check shared by elaboration and CoreLint.
   pub fn same_identity(a: &Arc<Self>, b: &Arc<Self>) -> bool {
     Arc::ptr_eq(a, b)

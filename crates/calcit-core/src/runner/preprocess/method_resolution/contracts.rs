@@ -366,17 +366,7 @@ pub(in super::super) fn static_method_contract_with_impls(
           }
           let with_assoc = crate::builtins::structs::substitute_self_assoc_types(&schema, &selected.impl_value.associated_types);
           let bind_generics = |generics: &[Arc<str>], args: &[Arc<CalcitTypeAnnotation>]| {
-            let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-            for (g, arg) in generics.iter().zip(args.iter()) {
-              bindings.insert(g.clone(), arg.clone());
-              let stripped = g.trim_start_matches('\'');
-              if stripped != g.as_ref() {
-                bindings.insert(Arc::from(stripped), arg.clone());
-              } else {
-                bindings.insert(Arc::from(format!("'{stripped}")), arg.clone());
-              }
-            }
-            with_assoc.substitute_type_vars(&bindings)
+            with_assoc.substitute_type_vars(&crate::calcit::type_annotation::build_type_var_subst(generics, args))
           };
           // If the receiver is a parameterized generic struct/enum (e.g. `Box<Number>`),
           // instantiate the impl's generic parameters inside the substituted associated types.

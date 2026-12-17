@@ -183,17 +183,13 @@ impl<'a> CoreLintEnv<'a> {
     // Unified System-F subtyping: skolemize `f2`'s generics, instantiate `f1`'s generics, verify `where`-bounds.
     if !f1.generics.is_empty() || !f2.generics.is_empty() {
       static NEXT_SKOLEM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-      let mut skolem_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
-      let f2_mono = (!f2.generics.is_empty()).then(|| {
+      let (f2_mono, skolem_bounds) = if !f2.generics.is_empty() {
         let id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (mut fresh, _) = f2.freshen_generics(&format!("#skolem_{id}_"), true, false);
-        for wb in fresh.where_bounds.iter() {
-          skolem_bounds.entry(wb.name.clone()).or_default().extend(wb.traits.iter().cloned());
-        }
-        fresh.generics = Arc::new(vec![]);
-        fresh.where_bounds = Arc::new(vec![]);
-        fresh
-      });
+        let (fresh, bounds) = f2.skolemize_generics(&format!("#skolem_{id}_"), false);
+        (Some(fresh), bounds)
+      } else {
+        (None, HashMap::new())
+      };
       let f2_ref = f2_mono.as_ref().unwrap_or(f2);
       if f1.generics.is_empty() {
         return self.fn_is_subtype(f1, f2_ref, ns, assumed);
@@ -328,90 +324,68 @@ impl<'a> CoreLintEnv<'a> {
   }
 
   fn join_structural(&self, u_exp: Option<&Arc<Ty>>, u_l: &Arc<Ty>, u_r: &Arc<Ty>, ns: &str) -> Option<Arc<Ty>> {
-    let join_one = |exp: Option<&Arc<Ty>>, a: &Arc<Ty>, b: &Arc<Ty>| {
-      exp.map_or_else(|| self.join_types(a, b, ns), |e| self.join_types_with_expected(e, a, b, ns))
-    };
-    let join_list = |exp: Option<&[Arc<Ty>]>, a1: &[Arc<Ty>], a2: &[Arc<Ty>]| {
-      (a1.len() == a2.len() && exp.is_none_or(|e| e.len() == a1.len())).then(|| {
-        a1.iter()
-          .zip(a2)
-          .enumerate()
-          .map(|(i, (x, y))| join_one(exp.map(|e| &e[i]), x, y))
-          .collect::<Option<Vec<_>>>()
-          .map(Arc::new)
-      })?
-    };
-
-    if let (Some((s1, a1)), Some((s2, a2))) = (self.resolve_struct(u_l, ns), self.resolve_struct(u_r, ns))
-      && CalcitStructDef::same_identity(&s1, &s2)
-    {
-      let exp_args = match u_exp {
-        Some(exp) => Some(
-          self
-            .resolve_struct(exp, ns)
-            .filter(|(se, _)| CalcitStructDef::same_identity(se, &s1))?
-            .1,
-        ),
-        None => None,
-      };
-      return join_list(exp_args.as_deref(), &a1, &a2).map(|args| Arc::new(Ty::Struct(s1, args)));
+    struct LintJoinCtx<'a, 'b> {
+      env: &'b CoreLintEnv<'a>,
+      ns: &'b str,
     }
-    if let (Some((e1, a1)), Some((e2, a2))) = (self.resolve_enum(u_l, ns), self.resolve_enum(u_r, ns))
-      && CalcitEnumDef::same_identity(&e1, &e2)
-    {
-      let exp_args = match u_exp {
-        Some(exp) => Some(
-          self
-            .resolve_enum(exp, ns)
-            .filter(|(ee, _)| CalcitEnumDef::same_identity(ee, &e1))?
-            .1,
-        ),
-        None => None,
-      };
-      return join_list(exp_args.as_deref(), &a1, &a2).map(|args| Arc::new(Ty::Enum(e1, args)));
-    }
-
-    fn unary(t: &Ty) -> Option<(u8, &Arc<Ty>)> {
-      match t {
-        Ty::List(x) => Some((0, x)),
-        Ty::Set(x) => Some((1, x)),
-        Ty::Nullable(x) => Some((2, x)),
-        _ => None,
+    impl crate::calcit::type_annotation::StructuralJoinContext for LintJoinCtx<'_, '_> {
+      fn join_child(&self, exp: Option<&Arc<Ty>>, a: &Arc<Ty>, b: &Arc<Ty>) -> Option<Arc<Ty>> {
+        exp.map_or_else(
+          || self.env.join_types(a, b, self.ns),
+          |e| self.env.join_types_with_expected(e, a, b, self.ns),
+        )
+      }
+      fn join_nominal(
+        &self,
+        u_exp: Option<&Arc<Ty>>,
+        u_l: &Arc<Ty>,
+        u_r: &Arc<Ty>,
+      ) -> crate::calcit::type_annotation::StructuralJoinOutcome {
+        use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_type_slices_with};
+        let join_one = |e: Option<&Arc<Ty>>, a: &Arc<Ty>, b: &Arc<Ty>| self.join_child(e, a, b);
+        if let (Some((s1, a1)), Some((s2, a2))) = (self.env.resolve_struct(u_l, self.ns), self.env.resolve_struct(u_r, self.ns))
+          && CalcitStructDef::same_identity(&s1, &s2)
+        {
+          let exp_args = match u_exp {
+            Some(exp) => match self
+              .env
+              .resolve_struct(exp, self.ns)
+              .filter(|(se, _)| CalcitStructDef::same_identity(se, &s1))
+            {
+              Some((_, ea)) => Some(ea),
+              None => return Out::Incompatible,
+            },
+            None => None,
+          };
+          return join_type_slices_with(exp_args.as_deref(), &a1, &a2, join_one)
+            .map(|args| Out::Joined(Arc::new(Ty::Struct(s1, args))))
+            .unwrap_or(Out::Incompatible);
+        }
+        if let (Some((e1, a1)), Some((e2, a2))) = (self.env.resolve_enum(u_l, self.ns), self.env.resolve_enum(u_r, self.ns))
+          && CalcitEnumDef::same_identity(&e1, &e2)
+        {
+          let exp_args = match u_exp {
+            Some(exp) => match self
+              .env
+              .resolve_enum(exp, self.ns)
+              .filter(|(ee, _)| CalcitEnumDef::same_identity(ee, &e1))
+            {
+              Some((_, ea)) => Some(ea),
+              None => return Out::Incompatible,
+            },
+            None => None,
+          };
+          return join_type_slices_with(exp_args.as_deref(), &a1, &a2, join_one)
+            .map(|args| Out::Joined(Arc::new(Ty::Enum(e1, args))))
+            .unwrap_or(Out::Incompatible);
+        }
+        Out::NotApplicable
+      }
+      fn allow_asymmetric_nullable_join(&self) -> bool {
+        true
       }
     }
-    let exp = u_exp.map(Arc::as_ref);
-    if let (Some((k1, a)), Some((k2, b))) = (unary(u_l), unary(u_r))
-      && k1 == k2
-    {
-      let ei = match exp {
-        None => None,
-        Some(e) => match unary(e) {
-          Some((ke, x)) if ke == k1 => Some(x),
-          _ => return None,
-        },
-      };
-      let j = join_one(ei, a, b)?;
-      return Some(Arc::new(match k1 {
-        0 => Ty::List(j),
-        1 => Ty::Set(j),
-        _ => Ty::Nullable(j),
-      }));
-    }
-    match (u_l.as_ref(), u_r.as_ref(), exp) {
-      (Ty::Map(k1, v1), Ty::Map(k2, v2), None) => Some(Arc::new(Ty::Map(join_one(None, k1, k2)?, join_one(None, v1, v2)?))),
-      (Ty::Map(k1, v1), Ty::Map(k2, v2), Some(Ty::Map(ke, ve))) => {
-        Some(Arc::new(Ty::Map(join_one(Some(ke), k1, k2)?, join_one(Some(ve), v1, v2)?)))
-      }
-      (Ty::Tuple(t1), Ty::Tuple(t2), None) => Some(Arc::new(Ty::Tuple(join_list(None, t1, t2)?))),
-      (Ty::Tuple(t1), Ty::Tuple(t2), Some(Ty::Tuple(te))) => Some(Arc::new(Ty::Tuple(join_list(Some(te), t1, t2)?))),
-      (Ty::Nullable(a), o, None) | (o, Ty::Nullable(a), None) if !matches!(o, Ty::Nil) => {
-        Some(Arc::new(Ty::Nullable(join_one(None, a, &Arc::new(o.clone()))?)))
-      }
-      (Ty::Nullable(a), o, Some(Ty::Nullable(e))) | (o, Ty::Nullable(a), Some(Ty::Nullable(e))) if !matches!(o, Ty::Nil) => {
-        Some(Arc::new(Ty::Nullable(join_one(Some(e), a, &Arc::new(o.clone()))?)))
-      }
-      _ => None,
-    }
+    crate::calcit::type_annotation::join_structural_with(&LintJoinCtx { env: self, ns }, u_exp, u_l, u_r).into_joined()
   }
 
   /// Check whether `ty` satisfies a trait obligation `expected_trait` using only `CoreLintEnv` and `CORE_STDLIB_INDEX`.

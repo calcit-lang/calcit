@@ -333,13 +333,15 @@ impl Linter<'_, '_> {
           Ty::List(elem) => return Some(elem.clone()),
           Ty::Tuple(items) => {
             if let Some(Kind::Literal(TypedLiteral::Number(n))) = raw_args.and_then(|a| a.get(1)).map(|e| &e.kind) {
-              if *n >= 0.0 && n.fract() == 0.0 {
-                return items
-                  .get(*n as usize)
-                  .cloned()
-                  .or_else(|| self.fail_type(format!("`&list:nth` tuple index {n} out of bounds (len {})", items.len())));
-              }
-              return self.fail_type(format!("`&list:nth` tuple index `{n}` must be a non-negative integer"));
+              return match Ty::validate_tuple_literal_index(*n, items.len()) {
+                Ok(idx) => Some(items[idx].clone()),
+                Err(crate::calcit::type_annotation::TupleLiteralIndexError::OutOfBounds) => {
+                  self.fail_type(format!("`&list:nth` tuple index {n} out of bounds (len {})", items.len()))
+                }
+                Err(crate::calcit::type_annotation::TupleLiteralIndexError::NotNonNegativeInt) => {
+                  self.fail_type(format!("`&list:nth` tuple index `{n}` must be a non-negative integer"))
+                }
+              };
             }
             return self.join_homogeneous_elements(label, items);
           }
@@ -462,8 +464,10 @@ impl Linter<'_, '_> {
           self.check_subtype_desc(rec, &Ty::Bool, &format!("{label} argument #4"));
         }
         let (p0, p1) = (env.unfold_type_alias(&arg_tys[0], ns), env.unfold_type_alias(&arg_tys[1], ns));
-        return crate::typed_ir::synthesize_fs_read_dir_type_from_prototypes(&p0, &p1)
-          .or_else(|| self.fail_type(format!("{label} expects `(Result, FsPath, ...)` prototypes")));
+        return crate::calcit::type_annotation::synthesize_fs_read_dir_type_from_prototypes(&p0, &p1, |ty, owner_ns| {
+          env.qualify_type_refs_in_ns(ty, owner_ns)
+        })
+        .or_else(|| self.fail_type(format!("{label} expects `(Result, FsPath, ...)` prototypes")));
       }
       CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable => return Some(Arc::new(Ty::Never)),
       _ => {}

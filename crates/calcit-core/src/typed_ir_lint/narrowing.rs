@@ -10,23 +10,6 @@ use super::env::CoreLintEnv;
 use super::subtype::anon_enum_ty;
 
 const FFI_RESOURCE_SHAPE_JSON: &str = r#"{"root":0,"nodes":[{"k":"ffi_resource"}]}"#;
-const TYPE_PREDS: [&str; 15] = [
-  "nil?",
-  "ref?",
-  "buffer?",
-  "cirru-quote?",
-  "list?",
-  "bool?",
-  "number?",
-  "string?",
-  "tag?",
-  "symbol?",
-  "map?",
-  "set?",
-  "fn?",
-  "struct?",
-  "enum?",
-];
 
 pub(super) fn bind_fresh_local(scope: &mut LocalScope, sym: &Arc<str>, idx: u16, ty: Arc<Ty>) {
   scope.remove(&(Arc::from(format!("#narrowed:{sym}")), idx));
@@ -95,12 +78,7 @@ fn canonical_type_predicate_call(expr: &TypedExpr) -> Option<(&'static str, &Typ
     Kind::CallProc { proc, args } if args.len() == 1 => (proc.as_ref().trim_start_matches('&'), &args[0], true),
     _ => return None,
   };
-  let slice = if allow_nom {
-    &TYPE_PREDS[..]
-  } else {
-    &TYPE_PREDS[..TYPE_PREDS.len() - 2]
-  };
-  slice.iter().copied().find(|&p| p == raw).map(|p| (p, arg))
+  Ty::narrowable_type_predicate(raw, allow_nom).map(|p| (p, arg))
 }
 
 fn extract_def_ref_pair(expr: &TypedExpr) -> Option<(String, String)> {

@@ -508,71 +508,90 @@ impl CalcitTypeAnnotation {
       }
       return None;
     }
-    match (left, right) {
-      (Self::List(a), Self::List(b)) => Some(Arc::new(Self::List(Self::join_never_inner(a, b)?))),
-      (Self::Set(a), Self::Set(b)) => Some(Arc::new(Self::Set(Self::join_never_inner(a, b)?))),
-      (Self::Map(k1, v1), Self::Map(k2, v2)) => Some(Arc::new(Self::Map(
-        Self::join_never_inner(k1, k2)?,
-        Self::join_never_inner(v1, v2)?,
-      ))),
-      (Self::Tuple(t1), Self::Tuple(t2)) if t1.len() == t2.len() => {
-        let items: Option<Vec<_>> = t1.iter().zip(t2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Tuple(Arc::new(items?))))
+    struct JoinNeverCtx;
+    impl StructuralJoinContext for JoinNeverCtx {
+      fn join_child(
+        &self,
+        _expected: Option<&Arc<CalcitTypeAnnotation>>,
+        left: &Arc<CalcitTypeAnnotation>,
+        right: &Arc<CalcitTypeAnnotation>,
+      ) -> Option<Arc<CalcitTypeAnnotation>> {
+        CalcitTypeAnnotation::join_never_inner(left, right)
       }
-      (Self::Nullable(a), Self::Nullable(b)) => Some(Arc::new(Self::Nullable(Self::join_never_inner(a, b)?))),
-      (Self::Enum(e1, a1), Self::Enum(e2, a2))
-        if (e1 == e2 || e1.same_nominal_definition(e2) || e1.shares_local_definition_storage(e2)) && a1.len() == a2.len() =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Enum(e1.clone(), Arc::new(args?))))
+      fn join_nominal(
+        &self,
+        _expected: Option<&Arc<CalcitTypeAnnotation>>,
+        left: &Arc<CalcitTypeAnnotation>,
+        right: &Arc<CalcitTypeAnnotation>,
+      ) -> StructuralJoinOutcome {
+        let same_enum =
+          |e1: &CalcitEnumDef, e2: &CalcitEnumDef| e1 == e2 || e1.same_nominal_definition(e2) || e1.shares_local_definition_storage(e2);
+        let same_struct = |s1: &CalcitStructDef, s2: &CalcitStructDef| {
+          s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)
+        };
+        let join_args = |a1: &[Arc<CalcitTypeAnnotation>], a2: &[Arc<CalcitTypeAnnotation>]| {
+          join_type_slices_with(None, a1, a2, |_, x, y| CalcitTypeAnnotation::join_never_inner(x, y))
+        };
+        match (left.as_ref(), right.as_ref()) {
+          (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::Enum(e2, a2)) if a1.len() == a2.len() && same_enum(e1, e2) => {
+            join_args(a1, a2)
+              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), args))))
+              .unwrap_or(StructuralJoinOutcome::Incompatible)
+          }
+          (CalcitTypeAnnotation::Enum(e, a1), CalcitTypeAnnotation::TypeRef(_, a2))
+          | (CalcitTypeAnnotation::TypeRef(_, a1), CalcitTypeAnnotation::Enum(e, a2))
+            if a1.len() == a2.len()
+              && (if matches!(left.as_ref(), CalcitTypeAnnotation::Enum(_, _)) {
+                right
+              } else {
+                left
+              })
+              .resolve_to_enum()
+              .is_some_and(|o| same_enum(e, &o)) =>
+          {
+            join_args(a1, a2)
+              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Enum(e.clone(), args))))
+              .unwrap_or(StructuralJoinOutcome::Incompatible)
+          }
+          (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2))
+            if a1.len() == a2.len() && same_struct(s1, s2) =>
+          {
+            join_args(a1, a2)
+              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), args))))
+              .unwrap_or(StructuralJoinOutcome::Incompatible)
+          }
+          (CalcitTypeAnnotation::Struct(s, a1), CalcitTypeAnnotation::TypeRef(_, a2))
+          | (CalcitTypeAnnotation::TypeRef(_, a1), CalcitTypeAnnotation::Struct(s, a2))
+            if a1.len() == a2.len()
+              && (if matches!(left.as_ref(), CalcitTypeAnnotation::Struct(_, _)) {
+                right
+              } else {
+                left
+              })
+              .resolve_to_struct()
+              .is_some_and(|o| same_struct(s, &o)) =>
+          {
+            join_args(a1, a2)
+              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Struct(s.clone(), args))))
+              .unwrap_or(StructuralJoinOutcome::Incompatible)
+          }
+          _ => StructuralJoinOutcome::NotApplicable,
+        }
       }
-      (Self::Struct(s1, a1), Self::Struct(s2, a2))
-        if (s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)) && a1.len() == a2.len() =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Struct(s1.clone(), Arc::new(args?))))
+      fn match_type_ref_names(
+        &self,
+        _left: &Arc<CalcitTypeAnnotation>,
+        n1: &str,
+        _right: &Arc<CalcitTypeAnnotation>,
+        n2: &str,
+      ) -> bool {
+        CalcitTypeAnnotation::type_ref_name_matches(n1, n2)
       }
-      (Self::TypeRef(n1, a1), Self::TypeRef(n2, a2)) if a1.len() == a2.len() && Self::type_ref_name_matches(n1, n2) => {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::TypeRef(n1.clone(), Arc::new(args?))))
-      }
-      (Self::Enum(e, a1), Self::TypeRef(_, a2))
-        if a1.len() == a2.len()
-          && right.resolve_to_enum().is_some_and(|other| {
-            e.as_ref() == &other || e.same_nominal_definition(&other) || e.shares_local_definition_storage(&other)
-          }) =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Enum(e.clone(), Arc::new(args?))))
-      }
-      (Self::TypeRef(_, a1), Self::Enum(e, a2))
-        if a1.len() == a2.len()
-          && left.resolve_to_enum().is_some_and(|other| {
-            e.as_ref() == &other || e.same_nominal_definition(&other) || e.shares_local_definition_storage(&other)
-          }) =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Enum(e.clone(), Arc::new(args?))))
-      }
-      (Self::Struct(s, a1), Self::TypeRef(_, a2))
-        if a1.len() == a2.len()
-          && right.resolve_to_struct().is_some_and(|other| {
-            s.as_ref() == &other || s.same_nominal_definition(&other) || s.shares_local_definition_storage(&other)
-          }) =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Struct(s.clone(), Arc::new(args?))))
-      }
-      (Self::TypeRef(_, a1), Self::Struct(s, a2))
-        if a1.len() == a2.len()
-          && left.resolve_to_struct().is_some_and(|other| {
-            s.as_ref() == &other || s.same_nominal_definition(&other) || s.shares_local_definition_storage(&other)
-          }) =>
-      {
-        let args: Option<Vec<_>> = a1.iter().zip(a2.iter()).map(|(a, b)| Self::join_never_inner(a, b)).collect();
-        Some(Arc::new(Self::Struct(s.clone(), Arc::new(args?))))
-      }
-      _ => {
+    }
+    match join_structural_with(&JoinNeverCtx, None, &Arc::new(left.clone()), &Arc::new(right.clone())) {
+      StructuralJoinOutcome::Joined(ty) => Some(ty),
+      StructuralJoinOutcome::Incompatible => None,
+      StructuralJoinOutcome::NotApplicable => {
         if !right.mentions_dynamic() && left.is_rigidly_proven_for(right) {
           Some(Arc::new(right.clone()))
         } else if !left.mentions_dynamic() && right.is_rigidly_proven_for(left) {

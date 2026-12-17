@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::type_annotation::{collect_bare_type_var_names, collect_raw_type_var_names, lookup_type_var_binding};
+use crate::calcit::type_annotation::{collect_bare_type_var_names, collect_raw_type_var_names};
 use crate::calcit::{
   CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitImport, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, DYNAMIC_TYPE,
 };
@@ -32,29 +32,23 @@ pub(super) fn infer_import_call_return_type(
   args: &[TypedExpr],
 ) -> Arc<CalcitTypeAnnotation> {
   if import.ns.as_ref() == CORE_NS {
-    match (import.def.as_ref(), args) {
+    let cb_ret = |cb: &TypedExpr| {
+      cb.ty
+        .resolve_to_fn()
+        .map(|sig| sig.return_type.clone())
+        .filter(|ret| !is_dynamic_expr_type(ret) && !ret.contains_type_var())
+    };
+    let tuple_len = |e: &TypedExpr| CalcitTypeAnnotation::expand_schema_alias(&e.ty).homogeneous_tuple_len();
+    let tuple_ret = match (import.def.as_ref(), args) {
       ("map" | "&list:map" | "map-indexed", [xs, cb]) => {
-        if let Some(len) = CalcitTypeAnnotation::expand_schema_alias(&xs.ty).homogeneous_tuple_len()
-          && let Some(sig) = cb.ty.resolve_to_fn()
-          && !is_dynamic_expr_type(&sig.return_type)
-          && !sig.return_type.contains_type_var()
-        {
-          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); len])));
-        }
+        cb_ret(cb).and_then(|ret| CalcitTypeAnnotation::homogeneous_tuple_map_return(import.def.as_ref(), &[tuple_len(xs)], &ret, true))
       }
-      ("zip-with", [xs, ys, cb]) => {
-        if let (Some(l1), Some(l2)) = (
-          CalcitTypeAnnotation::expand_schema_alias(&xs.ty).homogeneous_tuple_len(),
-          CalcitTypeAnnotation::expand_schema_alias(&ys.ty).homogeneous_tuple_len(),
-        ) && l1 == l2
-          && let Some(sig) = cb.ty.resolve_to_fn()
-          && !is_dynamic_expr_type(&sig.return_type)
-          && !sig.return_type.contains_type_var()
-        {
-          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); l1])));
-        }
-      }
-      _ => {}
+      ("zip-with", [xs, ys, cb]) => cb_ret(cb)
+        .and_then(|ret| CalcitTypeAnnotation::homogeneous_tuple_map_return("zip-with", &[tuple_len(xs), tuple_len(ys)], &ret, true)),
+      _ => None,
+    };
+    if let Some(ret) = tuple_ret {
+      return ret;
     }
   }
   let Some(fn_sig) = callee_ty.resolve_to_fn() else {
@@ -709,113 +703,16 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
   }
 }
 
-pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
-  result_proto: &Arc<CalcitTypeAnnotation>,
-  path_proto: &Arc<CalcitTypeAnnotation>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let result_ty = CalcitTypeAnnotation::expand_schema_alias(result_proto);
-  let path_ty = CalcitTypeAnnotation::expand_schema_alias(path_proto);
-  let (CalcitTypeAnnotation::EnumDef(result_def) | CalcitTypeAnnotation::Enum(result_def, _)) = result_ty.as_ref() else {
-    return None;
-  };
-  let (CalcitTypeAnnotation::StructDef(path_def) | CalcitTypeAnnotation::Struct(path_def, _)) = path_ty.as_ref() else {
-    return None;
-  };
-  if path_def.fields.len() != 1 || !path_def.where_bounds.is_empty() || !result_def.where_bounds().is_empty() {
-    return None;
-  }
-  fn fs_read_dir_slot_accepts(expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation) -> bool {
-    if expected == actual || matches!(expected, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any) {
-      return true;
-    }
-    match (expected, actual) {
-      (CalcitTypeAnnotation::List(e_elem), CalcitTypeAnnotation::List(a_elem)) => {
-        fs_read_dir_slot_accepts(e_elem.as_ref(), a_elem.as_ref())
-      }
-      (CalcitTypeAnnotation::Struct(e_def, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
-        (Arc::ptr_eq(e_def, a_def) || e_def.name == a_def.name)
-          && e_args.len() == a_args.len()
-          && e_args
-            .iter()
-            .zip(a_args.iter())
-            .all(|(e, a)| fs_read_dir_slot_accepts(e.as_ref(), a.as_ref()))
-      }
-      (CalcitTypeAnnotation::TypeRef(e_name, e_args), CalcitTypeAnnotation::Struct(a_def, a_args)) => {
-        (a_def.definition_ref.as_deref() == Some(e_name.as_ref()) || a_def.name.ref_str() == e_name.as_ref())
-          && e_args.len() == a_args.len()
-          && e_args
-            .iter()
-            .zip(a_args.iter())
-            .all(|(e, a)| fs_read_dir_slot_accepts(e.as_ref(), a.as_ref()))
-      }
-      _ => false,
-    }
-  }
-
-  let text = Arc::new(CalcitTypeAnnotation::String);
-  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-  let field = path_def.field_types.first()?;
-  collect_type_var_bindings(field.as_ref(), &text, &mut bindings);
-  let substituted_field = if bindings.is_empty() {
-    field.clone()
-  } else {
-    field.substitute_type_vars(&bindings)
-  };
-  if !fs_read_dir_slot_accepts(substituted_field.as_ref(), text.as_ref()) {
-    return None;
-  }
-  let path_instance = if path_def.generics.is_empty() {
-    Arc::new(CalcitTypeAnnotation::struct_type(path_def.clone()))
-  } else {
-    let path_args = path_def
-      .generics
-      .iter()
-      .map(|name| lookup_type_var_binding(&bindings, name).cloned())
-      .collect::<Option<Vec<_>>>()?;
-    Arc::new(CalcitTypeAnnotation::Struct(path_def.clone(), Arc::new(path_args)))
-  };
-  let children = Arc::new(CalcitTypeAnnotation::List(path_instance));
-  bindings.clear();
-  let mut variant_payloads: Vec<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = Vec::with_capacity(2);
-  for (tag, actual) in [("ok", children), ("err", text)] {
-    let variant = result_def.find_variant_by_name(tag)?;
-    let [payload] = variant.payload_types() else {
-      return None;
-    };
-    let payload = match result_def.definition_ref().and_then(|name| name.rsplit_once('/')) {
-      Some((ns, _)) => qualify_schema_type_refs_in_ns(payload, ns),
-      None => payload.clone(),
-    };
-    collect_type_var_bindings(payload.as_ref(), &actual, &mut bindings);
-    variant_payloads.push((payload, actual));
-  }
-  for (payload, actual) in &variant_payloads {
-    let substituted = if bindings.is_empty() {
-      payload.clone()
-    } else {
-      payload.substitute_type_vars(&bindings)
-    };
-    if !fs_read_dir_slot_accepts(substituted.as_ref(), actual.as_ref()) {
-      return None;
-    }
-  }
-  if result_def.generics().is_empty() {
-    Some(Arc::new(CalcitTypeAnnotation::enum_type(result_def.clone())))
-  } else {
-    let result_args = result_def
-      .generics()
-      .iter()
-      .map(|name| lookup_type_var_binding(&bindings, name).cloned())
-      .collect::<Option<Vec<_>>>()?;
-    Some(Arc::new(CalcitTypeAnnotation::Enum(result_def.clone(), Arc::new(result_args))))
-  }
-}
-
 fn infer_fs_read_dir_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
   if !(4..=5).contains(&args.len()) {
     return DYNAMIC_TYPE.clone();
   }
-  synthesize_fs_read_dir_type_from_prototypes(&args[0].ty, &args[1].ty).unwrap_or_else(|| DYNAMIC_TYPE.clone())
+  let result_ty = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty);
+  let path_ty = CalcitTypeAnnotation::expand_schema_alias(&args[1].ty);
+  crate::calcit::type_annotation::synthesize_fs_read_dir_type_from_prototypes(&result_ty, &path_ty, |ty, ns| {
+    qualify_schema_type_refs_in_ns(ty, ns)
+  })
+  .unwrap_or_else(|| DYNAMIC_TYPE.clone())
 }
 
 /// Instantiate a generic proc return type from the synthesized argument types.
@@ -1127,49 +1024,55 @@ pub(super) fn merge_branch_never_type_args(
   if matches!(right.as_ref(), CalcitTypeAnnotation::Never) {
     return left.clone();
   }
-  let merge_slice = |a1: &[Arc<CalcitTypeAnnotation>], a2: &[Arc<CalcitTypeAnnotation>]| -> Arc<Vec<Arc<CalcitTypeAnnotation>>> {
-    Arc::new(a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect())
-  };
-  match (left.as_ref(), right.as_ref()) {
-    (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(b)) => {
-      Arc::new(CalcitTypeAnnotation::List(merge_branch_never_type_args(a, b)))
+  struct MergeBranchNeverCtx;
+  impl crate::calcit::type_annotation::StructuralJoinContext for MergeBranchNeverCtx {
+    fn join_child(
+      &self,
+      _expected: Option<&Arc<CalcitTypeAnnotation>>,
+      left: &Arc<CalcitTypeAnnotation>,
+      right: &Arc<CalcitTypeAnnotation>,
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      Some(merge_branch_never_type_args(left, right))
     }
-    (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(b)) => {
-      Arc::new(CalcitTypeAnnotation::Set(merge_branch_never_type_args(a, b)))
+    fn join_nominal(
+      &self,
+      _expected: Option<&Arc<CalcitTypeAnnotation>>,
+      left: &Arc<CalcitTypeAnnotation>,
+      right: &Arc<CalcitTypeAnnotation>,
+    ) -> crate::calcit::type_annotation::StructuralJoinOutcome {
+      use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_type_slices_with};
+      let merge_args = |a1: &[Arc<CalcitTypeAnnotation>], a2: &[Arc<CalcitTypeAnnotation>]| {
+        join_type_slices_with(None, a1, a2, |_, x, y| Some(merge_branch_never_type_args(x, y))).expect("same len")
+      };
+      match (left.as_ref(), right.as_ref()) {
+        (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::Enum(e2, a2)) if e1 == e2 && a1.len() == a2.len() => {
+          Out::Joined(Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), merge_args(a1, a2))))
+        }
+        (CalcitTypeAnnotation::Enum(e, a1), CalcitTypeAnnotation::TypeRef(n, a2))
+        | (CalcitTypeAnnotation::TypeRef(n, a1), CalcitTypeAnnotation::Enum(e, a2))
+          if a1.len() == a2.len() && e.matches_type_ref(n) =>
+        {
+          Out::Joined(Arc::new(CalcitTypeAnnotation::Enum(e.clone(), merge_args(a1, a2))))
+        }
+        (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2))
+          if (s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)) && a1.len() == a2.len() =>
+        {
+          Out::Joined(Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), merge_args(a1, a2))))
+        }
+        (CalcitTypeAnnotation::Struct(s, a1), CalcitTypeAnnotation::TypeRef(n, a2))
+        | (CalcitTypeAnnotation::TypeRef(n, a1), CalcitTypeAnnotation::Struct(s, a2))
+          if a1.len() == a2.len() && s.matches_type_ref(n) =>
+        {
+          Out::Joined(Arc::new(CalcitTypeAnnotation::Struct(s.clone(), merge_args(a1, a2))))
+        }
+        _ => Out::NotApplicable,
+      }
     }
-    (CalcitTypeAnnotation::Map(k1, v1), CalcitTypeAnnotation::Map(k2, v2)) => Arc::new(CalcitTypeAnnotation::Map(
-      merge_branch_never_type_args(k1, k2),
-      merge_branch_never_type_args(v1, v2),
-    )),
-    (CalcitTypeAnnotation::Tuple(t1), CalcitTypeAnnotation::Tuple(t2)) if t1.len() == t2.len() => {
-      Arc::new(CalcitTypeAnnotation::Tuple(merge_slice(t1, t2)))
+    fn match_type_ref_names(&self, _left: &Arc<CalcitTypeAnnotation>, n1: &str, _right: &Arc<CalcitTypeAnnotation>, n2: &str) -> bool {
+      n1 == n2
     }
-    (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::Enum(e2, a2)) if e1 == e2 && a1.len() == a2.len() => {
-      Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), merge_slice(a1, a2)))
-    }
-    (CalcitTypeAnnotation::Enum(e, a1), CalcitTypeAnnotation::TypeRef(n, a2))
-    | (CalcitTypeAnnotation::TypeRef(n, a1), CalcitTypeAnnotation::Enum(e, a2))
-      if a1.len() == a2.len() && e.matches_type_ref(n) =>
-    {
-      Arc::new(CalcitTypeAnnotation::Enum(e.clone(), merge_slice(a1, a2)))
-    }
-    (CalcitTypeAnnotation::TypeRef(n1, a1), CalcitTypeAnnotation::TypeRef(n2, a2)) if n1 == n2 && a1.len() == a2.len() => {
-      Arc::new(CalcitTypeAnnotation::TypeRef(n1.clone(), merge_slice(a1, a2)))
-    }
-    (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2))
-      if (s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)) && a1.len() == a2.len() =>
-    {
-      Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), merge_slice(a1, a2)))
-    }
-    (CalcitTypeAnnotation::Struct(s, a1), CalcitTypeAnnotation::TypeRef(n, a2))
-    | (CalcitTypeAnnotation::TypeRef(n, a1), CalcitTypeAnnotation::Struct(s, a2))
-      if a1.len() == a2.len() && s.matches_type_ref(n) =>
-    {
-      Arc::new(CalcitTypeAnnotation::Struct(s.clone(), merge_slice(a1, a2)))
-    }
-    (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b)) => {
-      Arc::new(CalcitTypeAnnotation::Nullable(merge_branch_never_type_args(a, b)))
-    }
-    _ => infer_homogeneous_type([left, right].into_iter()),
   }
+  crate::calcit::type_annotation::join_structural_with(&MergeBranchNeverCtx, None, left, right)
+    .into_joined()
+    .unwrap_or_else(|| infer_homogeneous_type([left, right].into_iter()))
 }

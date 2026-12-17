@@ -66,43 +66,16 @@ pub(super) fn instantiate_poly_fn_against(
   arg_slot: usize,
   allow_unbound_cb_params: bool,
 ) -> Option<CalcitFnTypeAnnotation> {
-  let (env, ns) = (ctx.env, ctx.ns);
-  let (fresh_sig, fresh_names) = poly.freshen_generics(&format!("#cb{arg_slot}_"), false, false);
-  let can_bind = |t: &Ty| !mentions_any_type_var(t, unsolved) && (ctx.allow_decode_dyn || !t.contains_dynamic());
-  let mut bindings = HashMap::new();
-  for (idx, exp_p) in expected.arg_types.iter().enumerate() {
-    if can_bind(exp_p) {
-      let Some(tmpl) = fresh_sig.expected_arg_type(idx) else {
-        break;
-      };
-      if !bind_generic_vars(env, tmpl, exp_p, &fresh_names, &mut bindings, ns) {
-        return None;
-      }
-    }
-  }
-  if can_bind(&expected.return_type)
-    && !expected.return_type.is_any_enum_family()
-    && !bind_generic_vars(env, &fresh_sig.return_type, &expected.return_type, &fresh_names, &mut bindings, ns)
-  {
-    return None;
-  }
-  let fresh_set: HashSet<String> = fresh_names.iter().map(|f| Ty::canonical_type_var_name(f).to_owned()).collect();
-  let mut inst = fresh_sig.substitute_types(&bindings, false);
-  let unbound_p = !allow_unbound_cb_params
-    && inst
-      .arg_types
-      .iter()
-      .chain(&inst.rest_type)
-      .any(|a| mentions_any_type_var(a, &fresh_set));
-  if mentions_any_type_var(&inst.return_type, &fresh_set)
-    || unbound_p
-    || !where_bounds_satisfied(env, &fresh_sig.where_bounds, &bindings, ns, ctx.type_var_bounds)
-  {
-    return None;
-  }
-  inst.generics = Arc::new(vec![]);
-  inst.where_bounds = Arc::new(vec![]);
-  Some(inst)
+  crate::calcit::type_annotation::instantiate_poly_fn_with(
+    poly,
+    expected,
+    unsolved,
+    arg_slot,
+    ctx.allow_decode_dyn,
+    allow_unbound_cb_params,
+    |tmpl, actual, gens, b| bind_generic_vars(ctx.env, tmpl, actual, gens, b, ctx.ns),
+    |bounds, bindings| where_bounds_satisfied(ctx.env, bounds, bindings, ctx.ns, ctx.type_var_bounds),
+  )
 }
 
 impl Linter<'_, '_> {

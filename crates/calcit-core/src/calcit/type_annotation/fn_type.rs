@@ -585,6 +585,139 @@ impl CalcitFnTypeAnnotation {
     out
   }
 
+  /// Skolemize all declared generic parameters on `self` with `prefix`:
+  /// returns the monomorphized signature (with `generics` and `where_bounds`
+  /// cleared) alongside the map of skolemized type-var `where`-bounds.
+  pub(crate) fn skolemize_generics(&self, prefix: &str, free_only: bool) -> (Self, HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>) {
+    let (mut fresh, _) = self.freshen_generics(prefix, true, free_only);
+    let mut skolem_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
+    for wb in fresh.where_bounds.iter() {
+      skolem_bounds.entry(wb.name.clone()).or_default().extend(wb.traits.iter().cloned());
+    }
+    fresh.generics = Arc::new(vec![]);
+    fresh.where_bounds = Arc::new(vec![]);
+    (fresh, skolem_bounds)
+  }
+
+  /// Re-generalize a returned monomorphic `Fn` type when it still mentions
+  /// fresh internal generic placeholders (`#cb*`, `#hint_gen_*`, or unsolved
+  /// `#callee_gen_*`), alpha-renaming them cleanly and preserving any matching
+  /// `where`-bounds from `self`.
+  pub(crate) fn generalize_returned_fn(
+    &self,
+    ret_ty: Arc<CalcitTypeAnnotation>,
+    bindings: &TypeBindings,
+    phase1_unsolved: &HashSet<String>,
+  ) -> Arc<CalcitTypeAnnotation> {
+    if !matches!(ret_ty.as_ref(), CalcitTypeAnnotation::Fn(rf) if rf.generics.is_empty()) {
+      return ret_ty;
+    }
+    let (mut used, mut raw_gen) = (HashSet::new(), Vec::new());
+    ret_ty.walk_components(&mut |node| {
+      if let CalcitTypeAnnotation::TypeVar(v) = node {
+        let bare = CalcitTypeAnnotation::canonical_type_var_name(v);
+        let is_gen = bare.starts_with("#cb")
+          || bare.starts_with("#hint_gen_")
+          || (bare.starts_with("#callee_gen_") && phase1_unsolved.contains(bare));
+        if is_gen {
+          let arc: Arc<str> = Arc::from(bare);
+          if !raw_gen.contains(&arc) {
+            raw_gen.push(arc);
+          }
+        } else {
+          used.insert(bare.to_owned());
+        }
+      }
+      true
+    });
+    if raw_gen.is_empty() {
+      return ret_ty;
+    }
+    let (mut alpha_map, mut clean_gens, mut gen_bounds) = (HashMap::new(), Vec::with_capacity(raw_gen.len()), Vec::new());
+    for (idx, raw_v) in raw_gen.into_iter().enumerate() {
+      let bare = CalcitTypeAnnotation::canonical_type_var_name(&raw_v);
+      let pref = ["#callee_gen_", "#hint_gen_", "#cb"]
+        .iter()
+        .find_map(|p| bare.strip_prefix(p).and_then(|s| s.split_once('_')).map(|(_, o)| o))
+        .unwrap_or(bare);
+      let chosen = if !pref.starts_with('#') && !used.contains(pref) {
+        pref.to_owned()
+      } else {
+        (idx..)
+          .map(|n| format!("__gen_{n}"))
+          .find(|c| !used.contains(c))
+          .expect("unbounded")
+      };
+      used.insert(chosen.clone());
+      let chosen_arc: Arc<str> = Arc::from(chosen.as_str());
+      if chosen != bare {
+        insert_type_var_binding(&mut alpha_map, &raw_v, Arc::new(CalcitTypeAnnotation::TypeVar(chosen_arc.clone())));
+      }
+      for b in self.where_bounds.iter() {
+        let bname = CalcitTypeAnnotation::canonical_type_var_name(&b.name);
+        let hit = match bindings.get(bname).map(Arc::as_ref) {
+          Some(CalcitTypeAnnotation::TypeVar(v)) => CalcitTypeAnnotation::canonical_type_var_name(v) == bare,
+          Some(_) => false,
+          None => bname == bare,
+        };
+        if hit {
+          gen_bounds.push(CalcitGenericBound {
+            name: chosen_arc.clone(),
+            traits: b.traits.clone(),
+          });
+        }
+      }
+      clean_gens.push(chosen_arc);
+    }
+    let renamed = if alpha_map.is_empty() {
+      ret_ty
+    } else {
+      ret_ty.substitute_type_vars(&alpha_map)
+    };
+    let CalcitTypeAnnotation::Fn(rf) = renamed.as_ref() else {
+      return renamed;
+    };
+    let mut poly = rf.as_ref().clone();
+    poly.generics = Arc::new(clean_gens);
+    Arc::make_mut(&mut poly.where_bounds).extend(gen_bounds);
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly)))
+  }
+
+  /// Specialize trait method signature `self` against a concrete impl method
+  /// signature `impl_fn`, returning `(impl_fn_ty, expected_trait_fn_ty)` ready
+  /// for subtype verification.
+  pub(crate) fn specialize_for_impl_method_check(&self, impl_fn: &Arc<Self>) -> Option<(CalcitTypeAnnotation, CalcitTypeAnnotation)> {
+    let recv_ty = impl_fn.arg_types.first()?;
+    let recv_gen = matches!(
+      recv_ty.as_ref(),
+      CalcitTypeAnnotation::TypeVar(v)
+        if impl_fn
+          .generics
+          .iter()
+          .any(|g| CalcitTypeAnnotation::canonical_type_var_name(g) == CalcitTypeAnnotation::canonical_type_var_name(v))
+    );
+    let mut exp_tfn = if recv_gen {
+      self.clone()
+    } else {
+      self.specialize_for_receiver(recv_ty)
+    };
+    let synth_fn_ty = if impl_fn.generics.is_empty() && !exp_tfn.generics.is_empty() {
+      let mut rvars = HashSet::new();
+      collect_bare_type_var_names(recv_ty, &mut rvars);
+      Arc::make_mut(&mut exp_tfn.generics).retain(|g| !rvars.contains(CalcitTypeAnnotation::canonical_type_var_name(g)));
+      if !exp_tfn.generics.is_empty() {
+        let mut q = impl_fn.as_ref().clone();
+        (q.generics, q.where_bounds) = (exp_tfn.generics.clone(), exp_tfn.where_bounds.clone());
+        CalcitTypeAnnotation::Fn(Arc::new(q))
+      } else {
+        CalcitTypeAnnotation::Fn(impl_fn.clone())
+      }
+    } else {
+      CalcitTypeAnnotation::Fn(impl_fn.clone())
+    };
+    Some((synth_fn_ty, CalcitTypeAnnotation::Fn(Arc::new(exp_tfn))))
+  }
+
   pub(super) fn where_bounds_to_edn(&self) -> Option<Edn> {
     if self.where_bounds.is_empty() {
       return None;
