@@ -9,21 +9,21 @@ WASM_TOOLS_BIN="${WASM_TOOLS_BIN:-wasm-tools}"
 
 mkdir -p build
 
-echo "[1/5] Feature-policy (:dynamic/:global-state/:trap) & type check (all defs)"
+echo "[1/4] Feature-policy (:ambient-io/:dynamic/:global-state/:trap) & type check (all defs)"
 "$CALCIT_BIN" calcit.cirru --check-only --all-defs
 
-echo "[2/5] Native :unit tests"
+echo "[2/4] Native :unit tests"
 "$CALCIT_BIN" calcit.cirru test --tag unit --require-match
 
-echo "[3/5] Emit Component core WASM module"
-"$CALCIT_BIN" calcit.cirru wasm --boundary component --output build/core.wasm
+echo "[3/4] Build WASI Component directly via automatic WIT world assembly (--world component)"
+"$CALCIT_BIN" calcit.cirru wasi --world component --output build/component.wasm
 
-echo "[4/5] Embed WIT world (messaging-kv) & package WASI Component"
-"$WASM_TOOLS_BIN" component embed wit --world messaging-kv build/core.wasm -o build/embedded.wasm
-"$WASM_TOOLS_BIN" component new build/embedded.wasm -o build/component.wasm
-
-echo "[5/5] Validate Component & inspect WIT"
-"$WASM_TOOLS_BIN" validate --features all build/component.wasm
-"$WASM_TOOLS_BIN" component wit build/component.wasm
+echo "[4/4] Optional external validation & WIT inspection (wasm-tools)"
+if command -v "$WASM_TOOLS_BIN" >/dev/null 2>&1; then
+  "$WASM_TOOLS_BIN" validate --features all build/component.wasm
+  "$WASM_TOOLS_BIN" component wit build/component.wasm
+else
+  echo "wasm-tools not found; skipping optional external inspection."
+fi
 
 echo "Built build/component.wasm successfully."

@@ -3,7 +3,7 @@ use wasm_encoder::Section;
 use wasm_encoder::reencode::{ReencodeComponent, RoundtripReencoder};
 
 use crate::Wasi02Version;
-use crate::perceus_component::CabiImportAdapter;
+use crate::perceus_component::{CabiExportAdapter, CabiImportAdapter};
 
 pub(crate) const MODULE: &str = "calcit:http/upstream@0.1.0";
 
@@ -32,14 +32,15 @@ pub(crate) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
 pub(crate) fn package_wasi_http_component(
   core: Vec<u8>,
   custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
   wasi_version: Wasi02Version,
 ) -> Result<Vec<u8>, String> {
-  let has_dynamic_wit = crate::wit_world::has_dynamic_wit_imports(custom_imports);
+  let has_dynamic_wit = crate::wit_world::has_dynamic_wit_imports(custom_imports) || !custom_exports.is_empty();
   let has_db_imports = custom_imports.iter().any(|a| a.module != MODULE);
   if core_imports_upstream(&core)? {
-    package(core, custom_imports, wasi_version)
+    package(core, custom_imports, custom_exports, wasi_version)
   } else if has_dynamic_wit || !wasi_version.is_default() || core_imports_module(&core, "wasi:cli/environment@0.2.12")? {
-    package_service_component(core, custom_imports, wasi_version)
+    package_service_component(core, custom_imports, custom_exports, wasi_version)
   } else if has_db_imports {
     calcit_bindgen::package_wasi_http_service(&core)
   } else {
@@ -47,10 +48,15 @@ pub(crate) fn package_wasi_http_component(
   }
 }
 
-fn service_component_metadata(custom_imports: &[&CabiImportAdapter], wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
+fn service_component_metadata(
+  custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
+  wasi_version: Wasi02Version,
+) -> Result<Vec<u8>, String> {
   let raw = include_bytes!("http-service.section");
-  let has_dynamic_wit = crate::wit_world::has_dynamic_wit_imports(custom_imports);
-  if wasi_version.is_default() && !has_dynamic_wit {
+  let has_dynamic_imports = crate::wit_world::has_dynamic_wit_imports(custom_imports);
+  let has_dynamic_exports = !custom_exports.is_empty();
+  if wasi_version.is_default() && !has_dynamic_imports && !has_dynamic_exports {
     return Ok(raw.to_vec());
   }
   let decoded = wit_component::decode(raw).map_err(|e| format!("failed to decode embedded HTTP service WIT metadata: {e:#}"))?;
@@ -78,8 +84,11 @@ fn service_component_metadata(custom_imports: &[&CabiImportAdapter], wasi_versio
       resolve.package_names.insert(pkg.name.clone(), id);
     }
   }
-  if has_dynamic_wit {
+  if has_dynamic_imports {
     crate::wit_world::assemble_custom_imports_into_world(&mut resolve, world, custom_imports)?;
+  }
+  if has_dynamic_exports {
+    crate::wit_world::assemble_custom_exports_into_world(&mut resolve, world, custom_exports)?;
   }
   wit_component::metadata::encode(&resolve, world, wit_component::StringEncoding::UTF8, None)
     .map_err(|e| format!("failed to re-encode HTTP service WIT metadata for WASI {wasi_version}: {e:#}"))
@@ -146,10 +155,11 @@ fn rewrite_transport_wasi_version(bytes: &[u8], wasi_version: Wasi02Version) -> 
 fn encode_service_component(
   mut core: Vec<u8>,
   custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
   wasi_version: Wasi02Version,
   err_prefix: &str,
 ) -> Result<Vec<u8>, String> {
-  let metadata = service_component_metadata(custom_imports, wasi_version).map_err(|e| format!("{err_prefix}: {e}"))?;
+  let metadata = service_component_metadata(custom_imports, custom_exports, wasi_version).map_err(|e| format!("{err_prefix}: {e}"))?;
   wasm_encoder::CustomSection {
     name: "component-type".into(),
     data: metadata.into(),
@@ -167,19 +177,26 @@ fn encode_service_component(
 pub(crate) fn package_service_component(
   core: Vec<u8>,
   custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
   wasi_version: Wasi02Version,
 ) -> Result<Vec<u8>, String> {
   encode_service_component(
     core,
     custom_imports,
+    custom_exports,
     wasi_version,
     &format!("core module does not implement the WASI {wasi_version} HTTP service Canonical ABI"),
   )
 }
 
-pub(crate) fn package(core: Vec<u8>, custom_imports: &[&CabiImportAdapter], wasi_version: Wasi02Version) -> Result<Vec<u8>, String> {
+pub(crate) fn package(
+  core: Vec<u8>,
+  custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
+  wasi_version: Wasi02Version,
+) -> Result<Vec<u8>, String> {
   let err = |e| format!("E_WASI_HTTP: {e:#}");
-  let service = encode_service_component(core, custom_imports, wasi_version, "E_WASI_HTTP")?;
+  let service = encode_service_component(core, custom_imports, custom_exports, wasi_version, "E_WASI_HTTP")?;
   let transport_bytes = rewrite_transport_wasi_version(include_bytes!("http-outgoing.wasm"), wasi_version)?;
   let mut validator = wasmparser::Validator::new();
   let service = Component::from_bytes(&mut validator, "service", service).map_err(err)?;

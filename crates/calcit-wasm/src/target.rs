@@ -47,6 +47,7 @@ pub enum WasiWorld {
   Command,
   Http,
   Realtime,
+  Component,
 }
 
 impl FromStr for WasiWorld {
@@ -57,8 +58,9 @@ impl FromStr for WasiWorld {
       "command" => Ok(Self::Command),
       "http" => Ok(Self::Http),
       "realtime" => Ok(Self::Realtime),
+      "component" => Ok(Self::Component),
       _ => Err(format!(
-        "E_WASI_COMMAND: unknown WASI world `{value}`; expected `command`, `http`, or `realtime`"
+        "E_WASI_COMMAND: unknown WASI world `{value}`; expected `command`, `http`, `realtime`, or `component`"
       )),
     }
   }

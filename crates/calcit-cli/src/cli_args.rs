@@ -345,7 +345,7 @@ pub struct EmitWasiCommand {
   /// output ABI boundary: component (WASI 0.3 default) or native (Preview 1)
   #[argh(option, default = "String::from(\"component\")")]
   pub boundary: String,
-  /// target WASI world: command (WASI 0.3 default), http (WASI 0.2 proxy), or realtime (calcit:realtime Component)
+  /// target WASI world: command (WASI 0.3 default), http (WASI 0.2 proxy), realtime (calcit:realtime Component), or component (auto-assembled WIT Component)
   #[argh(option, default = "String::from(\"command\")")]
   pub world: String,
   /// WASI 0.2 interface version for `--world http` (e.g. `0.2.0`, `0.2.6`, `0.2.12`; default `0.2.12`)
@@ -2462,6 +2462,27 @@ mod wasm_command_tests {
       panic!("expected wasi subcommand");
     };
     assert_eq!(options.world, "realtime");
+    assert!(options.emit_core);
+
+    let component = ToplevelCalcit::from_args(
+      &["calcit"],
+      &["wasi", "actor.cirru", "--world", "component", "--output", "build/component.wasm"],
+    )
+    .expect("parse WASI component world");
+    let Some(CalcitCommand::EmitWasi(options)) = component.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.boundary, "component");
+    assert_eq!(options.world, "component");
+    assert_eq!(options.output.as_deref(), Some("build/component.wasm"));
+    assert!(!options.emit_core);
+
+    let emit_core_component = ToplevelCalcit::from_args(&["calcit"], &["wasi", "actor.cirru", "--world", "component", "--emit-core"])
+      .expect("parse WASI component emit-core flag");
+    let Some(CalcitCommand::EmitWasi(options)) = emit_core_component.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.world, "component");
     assert!(options.emit_core);
 
     let preview1 = ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--boundary", "native"])

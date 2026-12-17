@@ -3690,3 +3690,487 @@ fn http_proxy_auto_assembles_standard_cloud_native_wit_capabilities_and_executes
     "unexpected bad-method stderr:\n{bad_method_err}"
   );
 }
+
+#[test]
+fn http_proxy_auto_assembles_named_wit_interface_exports_and_executes_in_wasmtime() {
+  use wasmtime::component::{Component, Val};
+  use wasmtime::{Config, Engine, Store};
+
+  let work = tempfile::tempdir().expect("tempdir");
+  let snap_path = work.path().join("hybrid-http-admin.cirru");
+  fs::write(
+    &snap_path,
+    r#"
+{} (:about "|Hybrid HTTP + named WIT interface export component")
+  :package |hybrid-http
+  :entries $ {}
+    :default $ {} (:description "|hybrid HTTP + admin ops") (:init-fn 'hybrid-http.main/handle) (:mode :native) (:reload-fn 'hybrid-http.main/reload!) (:target :wasm)
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'hybrid-http.main $ %{} 'FileEntry
+      :defs $ {}
+        'Level $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Level (:trace) (:debug) (:info) (:warn) (:error) (:critical)
+          :examples $ []
+          :schema $ quote EnumDef
+        'ConfigError $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum ConfigError (:upstream String) (:io String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'host-log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-log (level context message) |wasi:logging/logging@0.1.0-draft |log
+          :examples $ []
+          :schema $ quote $ Fn Level String String (-> Unit)
+        'config-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import config-get (key) |wasi:config/store@0.2.0-draft |get
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result (Option String) ConfigError))
+        'read-prefix $ %{} 'CodeEntry (:doc "|Shared helper called only by exported admin interface to test reachability pruning")
+          :code $ quote $ defn read-prefix ()
+            match (config-get |PREFIX)
+              (:ok opt) $ match opt
+                (:some val) val
+                (:none) |default
+              (:err _) |err
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'format-greeting $ %{} 'CodeEntry (:doc "|Named WIT interface export alongside wasi:http/incoming-handler")
+          :code $ quote $ defwasm-export format-greeting (name)
+            let
+                prefix (read-prefix)
+                _ (host-log (Level :info) |admin-ops name)
+              str prefix |: name
+          :examples $ []
+          :ffi $ {} (:wasm $ {} (:interface |acme:admin/ops@0.1.0) (:symbol |format-greeting))
+          :schema $ quote $ Fn String (-> String)
+        'handle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            let
+                _ (host-log (Level :info) |http (:path req))
+              Result :ok $ HttpResponse :status 200 :headers ([]) :body (HttpBody :text (str |http: (:path req)))
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hybrid-http.main
+"#,
+  )
+  .expect("write hybrid-http snapshot");
+
+  let snap_str = snap_path.to_str().expect("utf8 snap path");
+  let out_a = work.path().join("hybrid-a.wasm");
+  let out_b = work.path().join("hybrid-b.wasm");
+  for out_path in [&out_a, &out_b] {
+    let build = calcit_raw(&[
+      snap_str,
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+      "--output",
+      out_path.to_str().expect("utf8 output path"),
+    ]);
+    assert!(
+      build.status.success(),
+      "hybrid HTTP + named export build failed:\n{}\n{}",
+      String::from_utf8_lossy(&build.stdout),
+      String::from_utf8_lossy(&build.stderr)
+    );
+  }
+  let bytes_a = fs::read(&out_a).expect("read hybrid-a.wasm");
+  let bytes_b = fs::read(&out_b).expect("read hybrid-b.wasm");
+  assert_eq!(bytes_a, bytes_b, "hybrid HTTP + named export Component must be deterministic");
+  assert!(wasmparser::Parser::is_component(&bytes_a));
+
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  let engine = Engine::new(&config).expect("engine");
+  let component = Component::new(&engine, &bytes_a).expect("compile hybrid component");
+  let comp_ty = component.component_type();
+  let exports: Vec<&str> = comp_ty.exports(&engine).map(|(n, _)| n).collect();
+  assert!(
+    exports.contains(&"wasi:http/incoming-handler@0.2.0") && exports.contains(&"acme:admin/ops@0.1.0"),
+    "expected both HTTP and acme:admin/ops exports, got {exports:?}"
+  );
+
+  let mut linker: wasmtime::component::Linker<cloud_native_wit_host::CloudHostState> = wasmtime::component::Linker::new(&engine);
+  cloud_native_wit_host::add_all_to_linker(&mut linker).expect("link hybrid host");
+  let mut state = cloud_native_wit_host::CloudHostState::default();
+  state.config.insert("PREFIX".to_owned(), "hello".to_owned());
+  let mut store = Store::new(&engine, state);
+  let instance = linker.instantiate(&mut store, &component).expect("instantiate hybrid component");
+
+  // 1. Call standard `wasi:http/incoming-handler@0.2.0#handle`.
+  let (status, body) = cloud_native_wit_host::invoke_http_request(&mut store, &instance, "/health");
+  assert_eq!((status, body.as_str()), (200, "http:/health"));
+
+  // 2. Call exported named WIT interface `acme:admin/ops@0.1.0#format-greeting`.
+  let admin_iface = instance
+    .get_export_index(&mut store, None, "acme:admin/ops@0.1.0")
+    .expect("acme:admin/ops@0.1.0 export");
+  let greet_idx = instance
+    .get_export_index(&mut store, Some(&admin_iface), "format-greeting")
+    .expect("format-greeting export");
+  let greet_fn = instance.get_func(&mut store, greet_idx).expect("format-greeting func");
+  let mut results = [Val::Bool(false)];
+  greet_fn
+    .call(&mut store, &[Val::String("calcit".to_owned())], &mut results)
+    .expect("call acme:admin/ops#format-greeting");
+  assert_eq!(results[0], Val::String("hello:calcit".to_owned()));
+  assert_eq!(
+    store.data().logs,
+    vec![
+      ("info".to_owned(), "http".to_owned(), "/health".to_owned()),
+      ("info".to_owned(), "admin-ops".to_owned(), "calcit".to_owned()),
+    ]
+  );
+
+  // 3. Negative check: exporting a reserved `wasi:http/*` interface in `--world http` fails with E_WASI_HTTP.
+  let bad_reserved = work.path().join("bad-reserved-export.cirru");
+  fs::write(
+    &bad_reserved,
+    fs::read_to_string(&snap_path)
+      .expect("read hybrid snap")
+      .replace("|acme:admin/ops@0.1.0", "|wasi:http/extra@0.2.0"),
+  )
+  .expect("write bad-reserved-export");
+  let res = calcit_raw(&[bad_reserved.to_str().expect("utf8 path"), "wasi", "--world", "http", "--check-only"]);
+  assert!(!res.status.success(), "expected reserved wasi:http export to fail");
+  let err = String::from_utf8_lossy(&res.stderr);
+  assert!(
+    err.contains("E_WASI_HTTP") && err.contains("reserved WASI HTTP export interface"),
+    "{err}"
+  );
+
+  // 4. Negative check: exporting an interface already imported in the same world fails with E_COMPONENT_IR_CONTRACT.
+  let bad_collision = work.path().join("bad-collision-export.cirru");
+  fs::write(
+    &bad_collision,
+    fs::read_to_string(&snap_path)
+      .expect("read hybrid snap")
+      .replace("|acme:admin/ops@0.1.0", "|wasi:logging/logging@0.1.0-draft"),
+  )
+  .expect("write bad-collision-export");
+  let res = calcit_raw(&[
+    bad_collision.to_str().expect("utf8 path"),
+    "wasi",
+    "--world",
+    "http",
+    "--check-only",
+  ]);
+  assert!(!res.status.success(), "expected import/export interface collision to fail");
+  let err = String::from_utf8_lossy(&res.stderr);
+  assert!(err.contains("E_COMPONENT_IR_CONTRACT") && err.contains("also imported"), "{err}");
+}
+
+#[test]
+fn wasi_world_component_packages_standalone_top_level_and_named_exports_with_negative_checks() {
+  use wasmtime::component::{Component, Val};
+  use wasmtime::{Config, Engine, Store};
+
+  let work = tempfile::tempdir().expect("tempdir");
+  let snap_path = work.path().join("standalone-component.cirru");
+  fs::write(
+    &snap_path,
+    r#"
+{} (:about "|Standalone --world component exporting top-level + named WIT interfaces and importing standard WASI capabilities")
+  :package |worker
+  :entries $ {}
+    :default $ {} (:description "|standalone worker component") (:init-fn 'worker.main/main!) (:mode :native) (:reload-fn 'worker.main/reload!) (:target :wasm)
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'worker.main $ %{} 'FileEntry
+      :defs $ {}
+        'Level $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Level (:trace) (:debug) (:info) (:warn) (:error) (:critical)
+          :examples $ []
+          :schema $ quote EnumDef
+        'TaskInput $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TaskInput (:id UInt64) (:label String)
+          :examples $ []
+          :schema $ quote StructDef
+        'TaskSummary $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TaskSummary (:id UInt64) (:summary String)
+          :examples $ []
+          :schema $ quote StructDef
+        'host-log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-log (level context message) |wasi:logging/logging@0.1.0-draft |log
+          :examples $ []
+          :schema $ quote $ Fn Level String String (-> Unit)
+        'unused-import $ %{} 'CodeEntry (:doc "|Unreferenced import that must be pruned from the emitted Component")
+          :code $ quote $ defwasm-import unused-import (x) |acme:unused/hooks@0.1.0 |ping
+          :examples $ []
+          :schema $ quote $ Fn String (-> Bool)
+        'summarize-task $ %{} 'CodeEntry (:doc "|Top-level world export taking and returning nominal records with UInt64")
+          :code $ quote $ defwasm-export summarize-task (input)
+            let
+                label (:label input)
+                _ (host-log (Level :info) |task label)
+              TaskSummary :id (:id input) :summary (str |done: label)
+          :examples $ []
+          :schema $ quote $ Fn TaskInput (-> TaskSummary)
+        'health-check $ %{} 'CodeEntry (:doc "|Named WIT interface export")
+          :code $ quote $ defwasm-export health-check (probe)
+            let
+                _ (host-log (Level :debug) |health probe)
+              str |ok: probe
+          :examples $ []
+          :ffi $ {} (:wasm $ {} (:interface |acme:worker/ops@0.1.0) (:symbol |health-check))
+          :schema $ quote $ Fn String (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns worker.main
+"#,
+  )
+  .expect("write standalone-component snapshot");
+  let snap_str = snap_path.to_str().expect("utf8 snap path");
+
+  // 1. Direct `--world component --output` produces a byte-deterministic, validated Component.
+  let comp_a = work.path().join("worker-a.wasm");
+  let comp_b = work.path().join("worker-b.wasm");
+  for out_path in [&comp_a, &comp_b] {
+    let build = calcit_raw(&[
+      snap_str,
+      "wasi",
+      "--world",
+      "component",
+      "--output",
+      out_path.to_str().expect("utf8 out path"),
+    ]);
+    assert!(
+      build.status.success(),
+      "--world component build failed:\n{}\n{}",
+      String::from_utf8_lossy(&build.stdout),
+      String::from_utf8_lossy(&build.stderr)
+    );
+  }
+  let bytes_a = fs::read(&comp_a).expect("read worker-a.wasm");
+  let bytes_b = fs::read(&comp_b).expect("read worker-b.wasm");
+  assert_eq!(bytes_a, bytes_b, "--world component output must be byte-deterministic");
+  assert!(wasmparser::Parser::is_component(&bytes_a));
+
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  let engine = Engine::new(&config).expect("engine");
+  let component = Component::new(&engine, &bytes_a).expect("compile standalone component");
+  let comp_ty = component.component_type();
+  let imports: Vec<&str> = comp_ty.imports(&engine).map(|(n, _)| n).collect();
+  let exports: Vec<&str> = comp_ty.exports(&engine).map(|(n, _)| n).collect();
+  assert!(
+    imports.contains(&"wasi:logging/logging@0.1.0-draft"),
+    "missing wasi:logging import in {imports:?}"
+  );
+  assert!(
+    !imports.contains(&"acme:unused/hooks@0.1.0"),
+    "unused defwasm-import must be pruned: {imports:?}"
+  );
+  assert!(
+    exports.contains(&"summarize-task") && exports.contains(&"acme:worker/ops@0.1.0"),
+    "missing expected exports in {exports:?}"
+  );
+
+  // Execute both the top-level world function and the named WIT interface function in Wasmtime.
+  let mut linker: wasmtime::component::Linker<cloud_native_wit_host::CloudHostState> = wasmtime::component::Linker::new(&engine);
+  cloud_native_wit_host::add_all_to_linker(&mut linker).expect("link host");
+  let mut store = Store::new(&engine, cloud_native_wit_host::CloudHostState::default());
+  let instance = linker
+    .instantiate(&mut store, &component)
+    .expect("instantiate standalone component");
+
+  let summarize_idx = instance
+    .get_export_index(&mut store, None, "summarize-task")
+    .expect("summarize-task export");
+  let summarize_fn = instance.get_func(&mut store, summarize_idx).expect("summarize-task func");
+  let wide_id: u64 = 42_000_000_007; // > u32::MAX, within 2^53 - 1 Component safe-integer range
+  let input_val = Val::Record(vec![
+    ("id".to_owned(), Val::U64(wide_id)),
+    ("label".to_owned(), Val::String("build".to_owned())),
+  ]);
+  let mut sum_res = [Val::Bool(false)];
+  summarize_fn
+    .call(&mut store, &[input_val], &mut sum_res)
+    .expect("call summarize-task");
+  assert_eq!(
+    sum_res[0],
+    Val::Record(vec![
+      ("id".to_owned(), Val::U64(wide_id)),
+      ("summary".to_owned(), Val::String("done:build".to_owned())),
+    ])
+  );
+
+  let ops_iface = instance
+    .get_export_index(&mut store, None, "acme:worker/ops@0.1.0")
+    .expect("acme:worker/ops@0.1.0 export");
+  let health_idx = instance
+    .get_export_index(&mut store, Some(&ops_iface), "health-check")
+    .expect("health-check export");
+  let health_fn = instance.get_func(&mut store, health_idx).expect("health-check func");
+  let mut health_res = [Val::Bool(false)];
+  health_fn
+    .call(&mut store, &[Val::String("ready".to_owned())], &mut health_res)
+    .expect("call health-check");
+  assert_eq!(health_res[0], Val::String("ok:ready".to_owned()));
+  assert_eq!(
+    store.data().logs,
+    vec![
+      ("info".to_owned(), "task".to_owned(), "build".to_owned()),
+      ("debug".to_owned(), "health".to_owned(), "ready".to_owned()),
+    ]
+  );
+
+  // 2. `--world component --emit-core` emits a valid core WASM module.
+  let core_out = work.path().join("worker-core.wasm");
+  let core_build = calcit_raw(&[
+    snap_str,
+    "wasi",
+    "--world",
+    "component",
+    "--emit-core",
+    "--output",
+    core_out.to_str().expect("utf8 core path"),
+  ]);
+  assert!(
+    core_build.status.success(),
+    "--world component --emit-core failed:\n{}\n{}",
+    String::from_utf8_lossy(&core_build.stdout),
+    String::from_utf8_lossy(&core_build.stderr)
+  );
+  let core_bytes = fs::read(&core_out).expect("read worker-core.wasm");
+  assert!(wasmparser::Parser::is_core_wasm(&core_bytes), "expected core WASM from --emit-core");
+
+  // 3. CLI flag boundary errors: `--boundary native` and `--wasi-version` are rejected cleanly.
+  let bad_boundary = calcit_raw(&[snap_str, "wasi", "--world", "component", "--boundary", "native", "--check-only"]);
+  assert!(!bad_boundary.status.success());
+  assert!(String::from_utf8_lossy(&bad_boundary.stderr).contains("E_WASI_COMMAND"));
+
+  let bad_ver = calcit_raw(&[snap_str, "wasi", "--world", "component", "--wasi-version", "0.2.0", "--check-only"]);
+  assert!(!bad_ver.status.success());
+  assert!(String::from_utf8_lossy(&bad_ver.stderr).contains("E_WASI_COMMAND"));
+
+  // 4. Negative check: zero `defwasm-export` definitions fails with E_COMPONENT_IR_CONTRACT.
+  let no_export_snap = work.path().join("no-export.cirru");
+  fs::write(
+    &no_export_snap,
+    r#"
+{} (:about "|no exports")
+  :package |empty
+  :entries $ {}
+    :default $ {} (:description "|empty") (:init-fn 'empty.main/main!) (:mode :native) (:reload-fn 'empty.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'empty.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns empty.main
+"#,
+  )
+  .expect("write no-export snapshot");
+  let no_export_res = calcit_raw(&[
+    no_export_snap.to_str().expect("utf8 path"),
+    "wasi",
+    "--world",
+    "component",
+    "--check-only",
+  ]);
+  assert!(!no_export_res.status.success());
+  let no_export_err = String::from_utf8_lossy(&no_export_res.stderr);
+  assert!(
+    no_export_err.contains("E_COMPONENT_IR_CONTRACT") && no_export_err.contains("at least one `defwasm-export`"),
+    "{no_export_err}"
+  );
+
+  // 5. Negative check: ambient host IO (`println`) in `--world component` fails with E_WASM_CAPABILITY.
+  let ambient_snap = work.path().join("ambient-io.cirru");
+  fs::write(
+    &ambient_snap,
+    r#"
+{} (:about "|ambient IO in --world component")
+  :package |amb
+  :entries $ {}
+    :default $ {} (:description "|amb") (:init-fn 'amb.main/main!) (:mode :native) (:reload-fn 'amb.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'amb.main $ %{} 'FileEntry
+      :defs $ {}
+        'say-hi $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export say-hi (msg)
+            do (println msg) &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns amb.main
+"#,
+  )
+  .expect("write ambient-io snapshot");
+  let ambient_res = calcit_raw(&[
+    ambient_snap.to_str().expect("utf8 path"),
+    "wasi",
+    "--world",
+    "component",
+    "--check-only",
+  ]);
+  assert!(!ambient_res.status.success());
+  let ambient_err = String::from_utf8_lossy(&ambient_res.stderr);
+  assert!(
+    ambient_err.contains("E_WASM_CAPABILITY") && ambient_err.contains("`println`"),
+    "{ambient_err}"
+  );
+
+  // 6. Negative check: non-WIT `defwasm-import` without `--emit-core` fails with E_WASM_CAPABILITY.
+  let non_wit_snap = work.path().join("non-wit-import.cirru");
+  fs::write(
+    &non_wit_snap,
+    fs::read_to_string(&snap_path)
+      .expect("read standalone snap")
+      .replace("|acme:unused/hooks@0.1.0", "|env"),
+  )
+  .expect("write non-wit-import");
+  let non_wit_res = calcit_raw(&[
+    non_wit_snap.to_str().expect("utf8 path"),
+    "wasi",
+    "--world",
+    "component",
+    "--check-only",
+  ]);
+  assert!(!non_wit_res.status.success());
+  let non_wit_err = String::from_utf8_lossy(&non_wit_res.stderr);
+  assert!(
+    non_wit_err.contains("E_WASM_CAPABILITY") && non_wit_err.contains("non-WIT WASM import"),
+    "{non_wit_err}"
+  );
+}

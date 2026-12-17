@@ -620,21 +620,59 @@ pub(super) struct CabiStreamConsumer {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CabiExportAdapter {
-  pub(super) owner: String,
+pub(crate) struct CabiExportAdapter {
+  pub(crate) owner: String,
   pub(super) target_ns: String,
   pub(super) target_def: String,
-  pub(super) interface: Option<String>,
-  pub(super) raw_symbol: String,
+  pub(crate) interface: Option<String>,
+  pub(crate) raw_symbol: String,
   pub(super) emitted_symbol: String,
   pub(super) post_return_symbol: Option<String>,
-  pub(super) is_async: bool,
+  pub(crate) is_async: bool,
   pub(super) task_return_import_idx: Option<u32>,
   pub(super) stream_consumer: Option<CabiStreamConsumer>,
-  pub(super) params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
-  pub(super) result: (CabiType, Arc<CalcitTypeAnnotation>),
+  pub(crate) param_names: Vec<String>,
+  pub(crate) params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
+  pub(crate) result: (CabiType, Arc<CalcitTypeAnnotation>),
   pub(super) adapter_func_idx: u32,
   pub(super) post_return_func_idx: Option<u32>,
+}
+
+impl CabiExportAdapter {
+  pub(crate) fn is_streaming(&self) -> bool {
+    self.stream_consumer.is_some()
+  }
+
+  #[cfg(test)]
+  pub(crate) fn new_for_test(
+    owner: String,
+    interface: Option<String>,
+    raw_symbol: String,
+    param_names: Vec<String>,
+    params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
+    result: (CabiType, Arc<CalcitTypeAnnotation>),
+  ) -> Self {
+    let emitted_symbol = interface
+      .as_deref()
+      .map_or_else(|| raw_symbol.clone(), |i| format!("{i}#{raw_symbol}"));
+    Self {
+      owner,
+      target_ns: "app.main".to_owned(),
+      target_def: raw_symbol.clone(),
+      interface,
+      raw_symbol,
+      emitted_symbol,
+      post_return_symbol: None,
+      is_async: false,
+      task_return_import_idx: None,
+      stream_consumer: None,
+      param_names,
+      params,
+      result,
+      adapter_func_idx: 0,
+      post_return_func_idx: None,
+    }
+  }
 }
 
 #[derive(Clone, Debug)]

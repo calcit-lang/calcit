@@ -4034,7 +4034,12 @@ fn create_file_from_expression_uses_a_structured_open_entry_schema() {
 #[test]
 fn module_targets_round_trip_and_strictly_validate() {
   let snapshot = Snapshot {
-    targets: vec![ModuleTarget::Browser, ModuleTarget::Wasm, ModuleTarget::WasiRealtime],
+    targets: vec![
+      ModuleTarget::Browser,
+      ModuleTarget::Wasm,
+      ModuleTarget::WasiRealtime,
+      ModuleTarget::WasiComponent,
+    ],
     ..Snapshot::default()
   };
   let rendered = render_snapshot_content(&snapshot).expect("targets snapshot renders");
@@ -4045,11 +4050,14 @@ fn module_targets_round_trip_and_strictly_validate() {
 
   assert!(ModuleTarget::supports(&[], ModuleTarget::WasiHttp));
   assert!(ModuleTarget::supports(&[ModuleTarget::Wasm], ModuleTarget::WasiRealtime));
+  assert!(ModuleTarget::supports(&[ModuleTarget::Wasm], ModuleTarget::WasiComponent));
   assert!(ModuleTarget::supports(&[ModuleTarget::Wasm], ModuleTarget::WasiHttp));
   assert!(ModuleTarget::supports(&[ModuleTarget::Wasm], ModuleTarget::WasiCommand));
   assert!(ModuleTarget::supports(&[ModuleTarget::WasiRealtime], ModuleTarget::WasiRealtime));
+  assert!(ModuleTarget::supports(&[ModuleTarget::WasiComponent], ModuleTarget::WasiComponent));
   assert!(!ModuleTarget::supports(&[ModuleTarget::Browser], ModuleTarget::Wasm));
   assert!(!ModuleTarget::supports(&[ModuleTarget::WasiHttp], ModuleTarget::WasiRealtime));
+  assert!(!ModuleTarget::supports(&[ModuleTarget::WasiHttp], ModuleTarget::WasiComponent));
 
   let base = render_snapshot_content(&Snapshot::default()).expect("default snapshot renders");
   for (bad_targets, expected) in [

@@ -660,6 +660,11 @@ where
     if options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
       return Err("E_WASI_COMMAND: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".to_owned());
     }
+    if options.world == WasiWorld::Component && options.boundary != WasmBoundary::Component {
+      return Err(
+        "E_WASI_COMMAND: `--world component` requires `--boundary component`; WASI Preview 1 has no Component Model world".to_owned(),
+      );
+    }
     if options.emit_core && options.boundary != WasmBoundary::Component {
       return Err("E_WASM_TARGET: `--emit-core` requires `--boundary component`".to_owned());
     }
@@ -717,6 +722,7 @@ where
       WasiWorld::Command => snapshot::ModuleTarget::WasiCommand,
       WasiWorld::Http => snapshot::ModuleTarget::WasiHttp,
       WasiWorld::Realtime => snapshot::ModuleTarget::WasiRealtime,
+      WasiWorld::Component => snapshot::ModuleTarget::WasiComponent,
     }
   } else {
     snapshot::ModuleTarget::Wasm
@@ -792,6 +798,7 @@ where
   };
 
   let is_realtime_wasi = is_wasi && options.world == WasiWorld::Realtime;
+  let is_component_world = is_wasi && options.world == WasiWorld::Component;
   let is_freestanding_component = !is_wasi && options.boundary == WasmBoundary::Component;
   let entry_package_namespaces: HashSet<String> = if project_namespaces.contains(&init_ns) {
     project_namespaces
@@ -821,11 +828,9 @@ where
   }
   let is_http_wasi = is_wasi && options.world == WasiWorld::Http;
   let is_component_wasi = is_wasi && options.boundary == WasmBoundary::Component;
-  if is_realtime_wasi || is_http_wasi || is_freestanding_component {
-    let seed_heads: &[&str] = if is_realtime_wasi {
+  if is_realtime_wasi || is_component_world || is_http_wasi || is_freestanding_component {
+    let seed_heads: &[&str] = if is_realtime_wasi || is_component_world || is_http_wasi {
       &["defwasm-export", "defwasm-import"]
-    } else if is_http_wasi {
-      &["defwasm-import"]
     } else {
       &["defwasm-export"]
     };
@@ -879,7 +884,8 @@ where
     ordered_namespaces.sort();
     for ns in &ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
-      let allow_export_root = (!is_realtime_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
+      let allow_export_root =
+        (!is_realtime_wasi && !is_component_world && !is_http_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
       let allow_import_root = is_component_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
