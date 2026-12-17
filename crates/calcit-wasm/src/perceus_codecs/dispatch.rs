@@ -407,13 +407,29 @@ pub(crate) fn try_emit_codec_method(
 
 pub(crate) fn try_emit_codec_proc(
   cg: &mut PerceusWasmCtx<'_>,
-  expr_ty: &CalcitTypeAnnotation,
+  _expr_ty: &CalcitTypeAnnotation,
   proc: CalcitProc,
   args: &[PerceusExpr],
 ) -> Result<bool, PerceusCodegenError> {
   match proc {
-    CalcitProc::JsonStringify => try_emit_codec_core_call(cg, expr_ty, "json:stringify", args),
-    CalcitProc::FormatCirruEdn => try_emit_codec_core_call(cg, expr_ty, "format-cirru-edn", args),
+    CalcitProc::JsonStringify | CalcitProc::JsonPretty => {
+      let pretty = matches!(proc, CalcitProc::JsonPretty);
+      cg.expect_arity(proc.as_ref(), args, 1)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), pretty)?;
+      Ok(true)
+    }
+    CalcitProc::FormatCirruEdn => {
+      if args.is_empty() || args.len() > 2 {
+        return Err(PerceusCodegenError::new(
+          cg.owner,
+          format!("`format-cirru-edn` expects 1 or 2 arguments, got {}", args.len()),
+        ));
+      }
+      let val_eff = cg.effective_type(&args[0]);
+      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), true)?;
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -421,7 +437,7 @@ pub(crate) fn try_emit_codec_proc(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodecCoreIntrinsic {
   JsonStringify { pretty: bool },
-  EdnFormat { legacy_args: bool },
+  EdnFormat,
   JsonParse,
   EdnParse,
   ParseCirruEdnAs { unwrap: bool },
@@ -432,12 +448,11 @@ enum CodecCoreIntrinsic {
 impl CodecCoreIntrinsic {
   fn from_name(name: &str) -> Option<Self> {
     match name {
-      "json:stringify" | "json-stringify" => Some(Self::JsonStringify { pretty: false }),
-      "json:pretty" | "json-pretty" => Some(Self::JsonStringify { pretty: true }),
-      "format-cirru-edn" => Some(Self::EdnFormat { legacy_args: true }),
-      "edn:format" => Some(Self::EdnFormat { legacy_args: false }),
+      "json:stringify" => Some(Self::JsonStringify { pretty: false }),
+      "json:pretty" => Some(Self::JsonStringify { pretty: true }),
+      "edn:format" => Some(Self::EdnFormat),
       "json:parse" | "&try-parse-json-value" => Some(Self::JsonParse),
-      "edn:parse" | "&edn:parse-pure" => Some(Self::EdnParse),
+      "edn:parse" => Some(Self::EdnParse),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
       "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
@@ -468,7 +483,7 @@ pub(crate) fn try_emit_codec_core_call(
       emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), pretty)?;
       Ok(true)
     }
-    CodecCoreIntrinsic::EdnFormat { legacy_args } => {
+    CodecCoreIntrinsic::EdnFormat => {
       if args.is_empty() || args.len() > 2 {
         return Err(PerceusCodegenError::new(
           cg.owner,
@@ -476,7 +491,7 @@ pub(crate) fn try_emit_codec_core_call(
         ));
       }
       let val_eff = cg.effective_type(&args[0]);
-      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), legacy_args)?;
+      emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), false)?;
       Ok(true)
     }
     CodecCoreIntrinsic::JsonParse => {

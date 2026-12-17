@@ -133,9 +133,26 @@ pub(super) fn verify_method_call(
         return call_direct(CORE_NS, &helper, errors);
       }
     }
+    if let NominalTarget::Struct(sd) = &target
+      && sd.definition_ref.as_deref() == Some("calcit.core/FsPath")
+      && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
+      && let Some(m_ty) = lookup_trait_method_type(ct, clean)
+      && let Some(sig) = ctx.env.resolve_to_fn(&m_ty, CORE_NS)
+    {
+      return verify_specialized_trait_method_call(ctx, &sig, recv_ty, arg_tys, expected_ret_hint, false, false, &label, errors);
+    }
+  } else if matches!(unfolded.as_ref(), Ty::TypeRef(name, _) if name.as_ref() == "calcit.core/FsPath")
+    && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
+    && let Some(m_ty) = lookup_trait_method_type(ct, clean)
+    && let Some(sig) = ctx.env.resolve_to_fn(&m_ty, CORE_NS)
+  {
+    return verify_specialized_trait_method_call(ctx, &sig, recv_ty, arg_tys, expected_ret_hint, false, false, &label, errors);
   }
 
   // 3. Built-in primitive & collection methods from `core_snapshot`.
+  if matches!(unfolded.as_ref(), Ty::Tuple(_)) && clean == "empty?" && arg_tys.is_empty() {
+    return Some(Arc::new(Ty::Bool));
+  }
   if let Some(sym) = primitive_methods_symbol(&unfolded)
     && let Some((t_ns, t_def)) = CORE_STDLIB_INDEX.method_targets.get(&(sym.to_owned(), clean.to_owned()))
   {

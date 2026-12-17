@@ -720,25 +720,12 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
         }
       } else if callee_ns.as_ref() == "calcit.core" {
         match callee_def.as_ref() {
-          "filter" | "&list:filter" | "map" | "&list:map" | "mapcat" | "flat-map" | "each" | "find" | "find-index" | "every?"
-          | "any?"
-            if args.len() == 2 =>
-          {
+          "filter" | "map" | "&list:map" | "each" | "every?" | "any?" if args.len() == 2 => {
             if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()).or_else(|| extract_set_elem_type(args[0].ty.as_ref())) {
               specialize_lambda_with_arg_types(&mut args[1], &[et], fn_param_sigs, local_env);
             } else if let Some((kt, vt)) = extract_map_kv_types(args[0].ty.as_ref()) {
               let pair_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![kt, vt])));
               specialize_lambda_with_arg_types(&mut args[1], &[pair_ty], fn_param_sigs, local_env);
-            }
-          }
-          "map-indexed" if args.len() == 2 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(
-                &mut args[1],
-                &[Arc::new(CalcitTypeAnnotation::Number), et],
-                fn_param_sigs,
-                local_env,
-              );
             }
           }
           "foldl" | "reduce" if args.len() == 3 => {
@@ -750,16 +737,6 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
           "sort" if args.len() == 2 => {
             if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
               specialize_lambda_with_arg_types(&mut args[1], &[et.clone(), et], fn_param_sigs, local_env);
-            }
-          }
-          "sort-by" | "&list:sort-by" if args.len() == 2 => {
-            if let Some(et) = extract_list_elem_type(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[1], &[et], fn_param_sigs, local_env);
-            }
-          }
-          "filter-map-kv" if args.len() == 2 => {
-            if let Some((kt, vt)) = extract_map_kv_types(args[0].ty.as_ref()) {
-              specialize_lambda_with_arg_types(&mut args[1], &[kt, vt], fn_param_sigs, local_env);
             }
           }
           "swap!" if args.len() == 2 => {
@@ -796,11 +773,24 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
       }
       let clean = method.trim_start_matches('.').trim_start_matches(':');
       match clean {
-        "map" | "filter" | "flat-map" if args.len() == 1 => {
-          if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()) {
+        "map" | "filter" | "flat-map" | "each" | "find" | "find-index" | "every?" | "any?" if args.len() == 1 => {
+          if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()).or_else(|| extract_set_elem_type(receiver.ty.as_ref())) {
             specialize_lambda_with_arg_types(&mut args[0], &[et], fn_param_sigs, local_env);
+          } else if let Some((kt, vt)) = extract_map_kv_types(receiver.ty.as_ref()) {
+            let pair_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![kt, vt])));
+            specialize_lambda_with_arg_types(&mut args[0], &[pair_ty], fn_param_sigs, local_env);
           } else if let Some(t0) = extract_applied_type_args(receiver.ty.as_ref()).into_iter().next() {
             specialize_lambda_with_arg_types(&mut args[0], &[t0], fn_param_sigs, local_env);
+          }
+        }
+        "map-indexed" if args.len() == 1 => {
+          if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()) {
+            specialize_lambda_with_arg_types(
+              &mut args[0],
+              &[Arc::new(CalcitTypeAnnotation::Number), et],
+              fn_param_sigs,
+              local_env,
+            );
           }
         }
         "and-then" if args.len() == 1 => {

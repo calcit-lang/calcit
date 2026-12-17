@@ -409,8 +409,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       let kind = number_convert_kind(d).expect("checked Some");
       format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
     }
-    ("min", [xs]) => format!("$collMin({xs})"),
-    ("max", [xs]) => format!("$collMax({xs})"),
     ("min", [a, b]) => format!("Math.min({a}, {b})"),
     ("max", [a, b]) => format!("Math.max({a}, {b})"),
     ("-", [x]) => format!("(-({x}))"),
@@ -436,8 +434,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("&dbg-print", [v]) => format!("(console.log($printable({v})), undefined)"),
     ("concat", []) => "[]".to_owned(),
     ("concat", xs) => format!("[].concat({})", xs.join(", ")),
-    ("slice", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
-    ("slice", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
     ("println" | "echo", xs) => {
       format!("(console.log($printableLine({})), undefined)", xs.join(", "))
     }
@@ -457,13 +453,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       }
     }
     ("fs:path", [p]) => format!("Object.freeze({{ __struct: \"calcit.core/FsPath\", value: {p} }})"),
-    ("fs-path:to-string", [p]) => format!("({p}).value"),
-    ("fs-path:read-text", [p]) => format!("$fsReadText(({p}).value, \"fs-path:read-text failed\")"),
-    ("fs-path:write-text", [p, content]) => format!("$fsWriteText(({p}).value, {content}, \"fs-path:write-text failed\")"),
-    ("fs-path:read-bytes", [p]) => format!("$fsReadBytes(({p}).value, \"fs-path:read-bytes failed\")"),
-    ("fs-path:write-bytes", [p, content]) => format!("$fsWriteBytes(({p}).value, {content}, \"fs-path:write-bytes failed\")"),
-    ("fs-path:read-dir", [p]) => format!("$fsReadDir(({p}).value, \"fs-path:read-dir failed\", false)"),
-    ("fs-path:walk-dir", [p]) => format!("$fsReadDir(({p}).value, \"fs-path:walk-dir failed\", true)"),
     ("try-read-dir", [p]) => format!("$tryReadDirStrings({p})"),
     ("try-read-dir", [p, rec]) => format!("$tryReadDirStrings({p}, {rec})"),
     ("read-stdin-text", []) => {

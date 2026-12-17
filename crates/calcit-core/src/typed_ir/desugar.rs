@@ -147,7 +147,7 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     return;
   }
 
-  // Canonicalize `calcit.internal` slice helpers into `calcit.core/slice`.
+  // Canonicalize `calcit.internal` slice helpers into `CallMethod(..., "slice", ...)`.
   if let TypedExprKind::CallDirect {
     callee_ns,
     callee_def,
@@ -157,8 +157,13 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     && matches!(callee_def.as_ref(), "&slice-list" | "&slice-string")
     && matches!(args.len(), 2 | 3)
   {
-    *callee_ns = Arc::from(CORE_NS);
-    *callee_def = Arc::from("slice");
+    let mut drained = std::mem::take(args);
+    let receiver = drained.remove(0);
+    expr.kind = TypedExprKind::CallMethod {
+      receiver: Box::new(receiver),
+      method: Arc::from("slice"),
+      args: drained,
+    };
     return;
   }
 
@@ -510,8 +515,8 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     _ => {}
   }
 
-  // 3b. Option / Result / polymorphic method facades -> `CallMethod`.
-  if let Some(method_name) = option_result_facade_to_method(def_name, argc) {
+  // 3b. Option / Result / FsPath / collection / string method facades -> `CallMethod`.
+  if let Some(method_name) = core_facade_to_method(def_name, argc) {
     let mut drained = std::mem::take(args);
     let receiver = drained.remove(0);
     expr.kind = TypedExprKind::CallMethod {
@@ -676,6 +681,10 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
     ("read-file", 1) => Some(CalcitProc::ReadFile),
     ("write-file", 2) => Some(CalcitProc::WriteFile),
     ("read-dir", 1 | 2) => Some(CalcitProc::ReadDir),
+    ("&read-stdin-text", 2) => Some(CalcitProc::NativeReadStdinText),
+    ("&wait-ms", 3) => Some(CalcitProc::NativeWaitMs),
+    ("&secure-random-bytes", 3) => Some(CalcitProc::NativeSecureRandomBytes),
+    ("&fs-read-dir", 4 | 5) => Some(CalcitProc::NativeFsReadDir),
 
     // Maps, sets & buffers
     ("keys" | "&map:keys", 1) => Some(CalcitProc::NativeMapKeys),
@@ -701,8 +710,9 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
   }
 }
 
-fn option_result_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
+fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
   match (def_name, argc) {
+    // Option / Result facades
     ("option:some?", 1) => Some("some?"),
     ("option:none?", 1) => Some("none?"),
     ("option:unwrap", 1) => Some("unwrap"),
@@ -721,6 +731,39 @@ fn option_result_facade_to_method(def_name: &str, argc: usize) -> Option<&'stati
     ("result:map-err", 2) => Some("map-err"),
     ("result:or-else", 2) => Some("or-else"),
     ("and-then", 2) => Some("and-then"),
+
+    // FsPath facades
+    ("fs-path:to-string", 1) => Some("to-string"),
+    ("fs-path:read-text", 1) => Some("read-text"),
+    ("fs-path:read-bytes", 1) => Some("read-bytes"),
+    ("fs-path:write-text" | "fs-path:write-text!", 2) => Some("write-text!"),
+    ("fs-path:write-bytes" | "fs-path:write-bytes!", 2) => Some("write-bytes!"),
+    ("fs-path:read-dir", 1) => Some("read-dir"),
+    ("fs-path:walk-dir", 1) => Some("walk-dir"),
+
+    // Buffer & String facades
+    ("buffer:to-utf8" | "buffer-to-utf8", 1) => Some("to-utf8"),
+    ("strip-prefix", 2) => Some("strip-prefix"),
+    ("strip-suffix", 2) => Some("strip-suffix"),
+    ("str-find-index", 2) => Some("find-index"),
+    ("parse-float", 1) => Some("parse-float"),
+
+    // Collection & sequence facades
+    ("empty?", 1) => Some("empty?"),
+    ("first", 1) => Some("first"),
+    ("last", 1) => Some("last"),
+    ("rest", 1) => Some("rest"),
+    ("slice" | "internal/&slice-list" | "&slice-list" | "internal/&slice-string" | "&slice-string", 2 | 3) => Some("slice"),
+    ("get", 2) => Some("get"),
+    ("mapcat" | "flat-map", 2) => Some("flat-map"),
+    ("find", 2) => Some("find"),
+    ("find-index", 2) => Some("find-index"),
+    ("map-indexed", 2) => Some("map-indexed"),
+    ("sort-by" | "&list:sort-by", 2) => Some("sort-by"),
+    ("filter-map-kv", 2) => Some("filter-map-kv"),
+    ("min" | "&min" | "&list:min" | "&set:min", 1) => Some("min"),
+    ("max" | "&max" | "&list:max" | "&set:max", 1) => Some("max"),
+
     _ => None,
   }
 }
@@ -737,16 +780,16 @@ fn canonicalize_core_alias(def_name: &str) -> Option<&'static str> {
     | "internal/&core-countable-set-impl"
     | "internal/&core-countable-string-impl"
     | "internal/&core-countable-struct-impl" => Some("count"),
-    "internal/&slice-list" | "&slice-list" | "internal/&slice-string" | "&slice-string" => Some("slice"),
-    "flat-map" => Some("mapcat"),
-    "sort-by" => Some("&list:sort-by"),
+    "&list:filter" => Some("filter"),
+    "&iter-list-every?" | "&iter-set-every?" | "&iter-map-every?" => Some("every?"),
+    "&iter-list-any?" | "&iter-set-any?" | "&iter-map-any?" => Some("any?"),
+    "&iter-list-each" | "&iter-set-each" | "&iter-map-each" => Some("each"),
     "&<=" => Some("<="),
     "&>=" => Some(">="),
     "&min" | "&list:min" | "&set:min" => Some("min"),
     "&max" | "&list:max" | "&set:max" => Some("max"),
     "join" | "join-str" => Some("join-string"),
     "interpose" => Some("intersperse"),
-    "buffer-to-utf8" => Some("buffer:to-utf8"),
     "json-stringify" => Some("json:stringify"),
     "json-pretty" => Some("json:pretty"),
     "&edn:parse-pure" => Some("edn:parse"),
@@ -939,7 +982,28 @@ mod tests {
     desugar_typed_expr(&mut max_call);
     assert!(matches!(
       &max_call.kind,
-      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "max"
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "max" && args.is_empty()
+    ));
+
+    let mut json_call = core_call("json-stringify", vec![num_lit(1.0)], CalcitTypeAnnotation::String);
+    desugar_typed_expr(&mut json_call);
+    assert!(matches!(
+      &json_call.kind,
+      TypedExprKind::CallDirect { callee_def, args, .. } if callee_def.as_ref() == "json:stringify" && args.len() == 1
+    ));
+
+    let mut fs_call = core_call("fs-path:read-text", vec![num_lit(0.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut fs_call);
+    assert!(matches!(
+      &fs_call.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "read-text" && args.is_empty()
+    ));
+
+    let mut strip_call = core_call("strip-prefix", vec![num_lit(0.0), num_lit(1.0)], CalcitTypeAnnotation::String);
+    desugar_typed_expr(&mut strip_call);
+    assert!(matches!(
+      &strip_call.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "strip-prefix" && args.len() == 1
     ));
   }
 
