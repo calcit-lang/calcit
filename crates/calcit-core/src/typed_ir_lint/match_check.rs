@@ -11,7 +11,7 @@ use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
 
 use super::defs::{FnVerifyCtx, LocalScope};
 use super::env::def_owner_ns;
-use super::expr::{check_node_annotation, check_recorded_index, prefer_annotated_if_subtype, qualify_and_subst, verify_expr};
+use super::expr::{check_recorded_index, finish_annotated, qualify_and_subst, verify_expr};
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
 use super::subtype::{contains_dynamic_type, same_enum_identity};
 use super::{CoreLintError, CoreLintReport};
@@ -27,32 +27,30 @@ pub(super) fn verify_match_expr(
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let env = ctx.env;
-  let ns = ctx.ns;
-
+  let (env, ns) = (ctx.env, ctx.ns);
   let scrut_ty = verify_expr(ctx, scrutinee, scope, report, errors)?;
-  // A diverging scrutinee (e.g. `raise` or an uninhabited payload) makes every arm unreachable.
   if matches!(env.unfold_type_alias(&scrut_ty, ns).as_ref(), CalcitTypeAnnotation::Never) {
     for arm in arms {
       let mut arm_scope = scope.clone();
       if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-        for binding in bindings {
-          arm_scope.insert((binding.sym.clone(), binding.idx), binding.ty.clone());
+        for b in bindings {
+          arm_scope.insert((b.sym.clone(), b.idx), b.ty.clone());
         }
       }
       let _ = verify_expr(ctx, &arm.body, &arm_scope, report, errors);
     }
     return Some(Arc::new(CalcitTypeAnnotation::Never));
   }
+
   let unfolded_scrut = env.unfold_type_alias(&scrut_ty, ns);
-  let is_open_enum_scrut = unfolded_scrut.is_any_enum_family()
+  let is_open_enum = unfolded_scrut.is_any_enum_family()
     || matches!(
       unfolded_scrut.as_ref(),
       CalcitTypeAnnotation::TypeRef(name, args)
         if args.is_empty() && matches!(name.as_ref(), "calcit.core/AnonymousEnum" | "AnonymousEnum")
     );
   let Some((resolved_enum, enum_type_args)) = env.resolve_enum(&scrut_ty, ns).or_else(|| {
-    is_open_enum_scrut.then(|| {
+    is_open_enum.then(|| {
       let anon = env
         .lookup_enum_by_name("calcit.core/AnonymousEnum", ns)
         .unwrap_or_else(crate::calcit::internal_anonymous_enum_def);
@@ -82,7 +80,6 @@ pub(super) fn verify_match_expr(
       ),
     );
   }
-
   if arms.is_empty() {
     ctx.match_err(errors, format!("`match` on enum `{}` has zero arms", resolved_enum.name()));
     return None;
@@ -90,27 +87,22 @@ pub(super) fn verify_match_expr(
 
   let generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
     resolved_enum.generics().iter().cloned().zip(enum_type_args).collect();
-
-  let is_open_adhoc_enum = CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum);
-
-  let mut covered_variants: HashSet<EdnTag> = HashSet::new();
-  let mut covered_open_variants: HashSet<(EdnTag, usize)> = HashSet::new();
-  let mut has_wildcard = false;
-  let mut joined_arm_ty: Option<Arc<CalcitTypeAnnotation>> = None;
+  let is_open_adhoc = CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum);
+  let enum_owner_ns = def_owner_ns(resolved_enum.definition_ref().map(AsRef::as_ref));
+  let (mut covered_variants, mut covered_open) = (HashSet::<EdnTag>::new(), HashSet::<(EdnTag, usize)>::new());
+  let (mut has_wildcard, mut joined_arm_ty) = (false, None::<Arc<CalcitTypeAnnotation>>);
 
   for (arm_idx, arm) in arms.iter().enumerate() {
     let mut arm_scope = scope.clone();
     match &arm.pattern {
-      TypedMatchPattern::Wildcard => {
-        has_wildcard = true;
-      }
+      TypedMatchPattern::Wildcard => has_wildcard = true,
       TypedMatchPattern::Variant {
         tag,
         variant_index,
         bindings,
       } => {
         let known_idx = resolved_enum.variants().iter().position(|v| v.tag == *tag);
-        if let Some(expected_idx) = known_idx.filter(|_| !is_open_adhoc_enum) {
+        let closed_payloads = if let Some(expected_idx) = known_idx.filter(|_| !is_open_adhoc) {
           check_recorded_index(
             ctx,
             super::CoreLintErrorKind::InvalidMatch,
@@ -125,7 +117,6 @@ pub(super) fn verify_match_expr(
               format!("duplicate `match` arm for variant `:{tag}` on enum `{}`", resolved_enum.name()),
             );
           }
-
           let var_def = &resolved_enum.variants()[expected_idx];
           if bindings.len() != var_def.arity() {
             ctx.match_err(
@@ -138,42 +129,9 @@ pub(super) fn verify_match_expr(
               ),
             );
           }
-
-          let enum_owner_ns = def_owner_ns(resolved_enum.definition_ref().map(AsRef::as_ref));
-          for (b_idx, (binding, raw_payload_ty)) in bindings.iter().zip(var_def.payload_types().iter()).enumerate() {
-            if contains_dynamic_type(&binding.ty) {
-              if !ctx.allow_decode_dyn {
-                ctx.dyn_err(
-                  errors,
-                  format!(
-                    "`match` arm `:{tag}` binding `{}` has unsealed dynamic type `{}`",
-                    binding.sym,
-                    binding.ty.to_brief_string()
-                  ),
-                );
-              }
-            } else {
-              let expected_b_ty = qualify_and_subst(env, enum_owner_ns, raw_payload_ty, &generic_bindings);
-              // When matching an enum whose unused variant generic slot stayed `Never` (e.g. `Result<Number, Never>`),
-              // `expected_b_ty` is `Never`, which is a subtype of any concrete `binding.ty`.
-              if !matches!(expected_b_ty.as_ref(), CalcitTypeAnnotation::Never)
-                && !env.types_equivalent(&binding.ty, &expected_b_ty, ns)
-              {
-                ctx.match_err(
-                  errors,
-                  format!(
-                    "`match` arm `:{tag}` binding `{}` (#{b_idx}) has type `{}`, expected payload type `{}`",
-                    binding.sym,
-                    binding.ty.to_brief_string(),
-                    expected_b_ty.to_brief_string()
-                  ),
-                );
-              }
-            }
-            bind_fresh_local(&mut arm_scope, &binding.sym, binding.idx, binding.ty.clone());
-          }
-        } else if is_open_adhoc_enum {
-          if !covered_open_variants.insert((tag.clone(), bindings.len())) {
+          Some(var_def.payload_types())
+        } else if is_open_adhoc {
+          if !covered_open.insert((tag.clone(), bindings.len())) {
             ctx.match_err(
               errors,
               format!(
@@ -186,19 +144,7 @@ pub(super) fn verify_match_expr(
           if known_idx.is_some_and(|k| resolved_enum.variants()[k].payload_types().len() == bindings.len()) {
             covered_variants.insert(tag.clone());
           }
-          for binding in bindings {
-            if !ctx.allow_decode_dyn && contains_dynamic_type(&binding.ty) {
-              ctx.dyn_err(
-                errors,
-                format!(
-                  "`match` arm `:{tag}` binding `{}` has unsealed dynamic type `{}`",
-                  binding.sym,
-                  binding.ty.to_brief_string()
-                ),
-              );
-            }
-            bind_fresh_local(&mut arm_scope, &binding.sym, binding.idx, binding.ty.clone());
-          }
+          None
         } else {
           ctx.match_err(
             errors,
@@ -208,15 +154,40 @@ pub(super) fn verify_match_expr(
             ),
           );
           continue;
+        };
+
+        for (b_idx, binding) in bindings.iter().enumerate() {
+          if contains_dynamic_type(&binding.ty) {
+            ctx.check_no_dynamic(
+              errors,
+              &binding.ty,
+              ctx.allow_decode_dyn,
+              &format!("`match` arm `:{tag}` binding `{}`", binding.sym),
+            );
+          } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
+            let expected_ty = qualify_and_subst(env, enum_owner_ns, raw_pt, &generic_bindings);
+            if !matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Never) && !env.types_equivalent(&binding.ty, &expected_ty, ns) {
+              ctx.match_err(
+                errors,
+                format!(
+                  "`match` arm `:{tag}` binding `{}` (#{b_idx}) has type `{}`, expected payload type `{}`",
+                  binding.sym,
+                  binding.ty.to_brief_string(),
+                  expected_ty.to_brief_string()
+                ),
+              );
+            }
+          }
+          bind_fresh_local(&mut arm_scope, &binding.sym, binding.idx, binding.ty.clone());
         }
       }
     }
 
     if let Some(arm_ty) = verify_expr(ctx, &arm.body, &arm_scope, report, errors) {
-      joined_arm_ty = match joined_arm_ty {
-        None => Some(arm_ty),
+      joined_arm_ty = Some(match joined_arm_ty {
+        None => arm_ty,
         Some(prev) => match join_branches_with_decode_fallback(ctx, &expr.ty, &prev, &arm_ty) {
-          Some(next) => Some(next),
+          Some(next) => next,
           None => {
             ctx.type_err(
               errors,
@@ -226,10 +197,10 @@ pub(super) fn verify_match_expr(
                 arm_ty.to_brief_string()
               ),
             );
-            Some(prev)
+            prev
           }
         },
-      };
+      });
     }
   }
 
@@ -253,6 +224,5 @@ pub(super) fn verify_match_expr(
   }
 
   let synth = joined_arm_ty?;
-  check_node_annotation(ctx, "`match` expression", &expr.ty, &synth, true, errors);
-  Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+  finish_annotated(ctx, "`match` expression", &expr.ty, synth, errors)
 }
