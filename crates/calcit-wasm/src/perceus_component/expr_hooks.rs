@@ -490,7 +490,6 @@ pub(crate) fn try_emit_wasi_method(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WasiCoreIntrinsic {
-  ReadStdinText,
   FsPath,
   TryReadDir,
   WaitMs,
@@ -501,7 +500,6 @@ pub(super) enum WasiCoreIntrinsic {
 impl WasiCoreIntrinsic {
   pub(super) fn from_name(name: &str) -> Option<Self> {
     match name {
-      "read-stdin-text" => Some(Self::ReadStdinText),
       "fs:path" => Some(Self::FsPath),
       "try-read-dir" => Some(Self::TryReadDir),
       "wait-ms" => Some(Self::WaitMs),
@@ -526,12 +524,6 @@ pub(crate) fn try_emit_wasi_core_call(
     return Ok(false);
   };
   match intrinsic {
-    WasiCoreIntrinsic::ReadStdinText => {
-      ctx.expect_arity(name, args, 0)?;
-      let fn_idx = ctx.component.fn_cli_read_stdin.expect("fn_cli_read_stdin");
-      ctx.emit_raw(Instruction::Call(fn_idx));
-      Ok(true)
-    }
     WasiCoreIntrinsic::FsPath => {
       emit_fs_path_construct(ctx, args)?;
       Ok(true)

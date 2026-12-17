@@ -2389,7 +2389,7 @@ fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
   for handled in [
     "&call-spread",
     "number->uint64",
-    "count",
+    "contains?",
     "json:stringify",
     "edn:parse",
     "fs:path",
@@ -2402,6 +2402,19 @@ fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
   }
   // Surface facades desugared to `CallMethod` / `CallProc` in Core IR must no longer live in the intrinsic table.
   for desugared in [
+    "count",
+    "assoc",
+    "dissoc",
+    "update",
+    "includes?",
+    "contains-index?",
+    "map",
+    "&list:map",
+    "filter",
+    "every?",
+    "any?",
+    "each",
+    "read-stdin-text",
     "empty?",
     "first",
     "last",

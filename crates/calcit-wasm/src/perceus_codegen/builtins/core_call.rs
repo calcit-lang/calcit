@@ -77,10 +77,6 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Const(0));
         Ok(())
       }
-      CoreCallIntrinsic::Count => {
-        self.expect_arity("count", args, 1)?;
-        self.emit_call_method(expr_ty, None, &args[0], "count", &[])
-      }
       CoreCallIntrinsic::Nth => {
         self.expect_arity("nth", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
@@ -95,132 +91,9 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      CoreCallIntrinsic::Assoc => {
-        if args.len() < 3 || args.len().is_multiple_of(2) {
-          return Err(PerceusCodegenError::new(
-            self.owner,
-            format!("`assoc` expects receiver plus key/value pairs, got {}", args.len()),
-          ));
-        }
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_assoc(expr_ty, &args[0], &args[1..])
-        } else if extract_list_elem_type(recv_eff.as_ref()).is_some() && args.len() == 3 {
-          self.emit_list_assoc(expr_ty, &args[0], &args[1], &args[2])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          for arg in args {
-            let a_eff = self.effective_type(arg);
-            self.emit_expr(arg)?;
-            if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
-              self.emit(Instruction::Call(FN_RC_DROP));
-            } else {
-              self.emit(Instruction::Drop);
-            }
-          }
-          self.emit(Instruction::Unreachable);
-          Ok(())
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "assoc", &args[1..])
-        }
-      }
-      CoreCallIntrinsic::Dissoc => {
-        if args.len() < 2 {
-          return Err(PerceusCodegenError::new(
-            self.owner,
-            format!("`dissoc` expects at least 2 arguments, got {}", args.len()),
-          ));
-        }
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_dissoc(&args[0], &args[1..])
-        } else if extract_list_elem_type(recv_eff.as_ref()).is_some() && args.len() == 2 {
-          self.emit_list_dissoc(&args[0], &args[1])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          for arg in args {
-            let a_eff = self.effective_type(arg);
-            self.emit_expr(arg)?;
-            if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
-              self.emit(Instruction::Call(FN_RC_DROP));
-            } else {
-              self.emit(Instruction::Drop);
-            }
-          }
-          self.emit(Instruction::Unreachable);
-          Ok(())
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "dissoc", &args[1..])
-        }
-      }
       CoreCallIntrinsic::Contains => {
         self.expect_arity("contains?", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_contains(&args[0], &args[1])
-        } else if extract_set_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_set_contains(&args[0], &args[1])
-        } else if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_contains_index(&args[0], &args[1])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_contains_index(&args[0], &args[1])
-        } else if self.registry.resolve_enum_template(None, recv_eff.as_ref()).is_some()
-          || is_anonymous_enum_type_or_def(None, recv_eff.as_ref())
-        {
-          self.emit_enum_contains(&args[0], &args[1], name == "contains-index?")
-        } else if self.registry.resolve_struct_template(None, recv_eff.as_ref()).is_some() {
-          self.emit_struct_contains_field(&args[0], &args[1])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          for arg in args {
-            let a_eff = self.effective_type(arg);
-            self.emit_expr(arg)?;
-            if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
-              self.emit(Instruction::Call(FN_RC_DROP));
-            } else {
-              self.emit(Instruction::Drop);
-            }
-          }
-          self.emit(Instruction::I32Const(0));
-          Ok(())
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Never) {
-          self.emit_expr(&args[0])?;
-          self.emit(Instruction::Unreachable);
-          Ok(())
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `contains?` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
-      CoreCallIntrinsic::Includes => {
-        self.expect_arity("includes?", args, 2)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_set_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_set_contains(&args[0], &args[1])
-        } else if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_includes(&args[0], &args[1])
-        } else if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
-          self.emit_str_includes(&args[0], &args[1])
-        } else if extract_map_kv_types(recv_eff.as_ref()).is_some() {
-          self.emit_map_includes(&args[0], &args[1])
-        } else {
-          self.emit_call_method(expr_ty, None, &args[0], "includes?", &args[1..])
-        }
-      }
-      CoreCallIntrinsic::Map => {
-        self.expect_arity("map", args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "map", &args[1..])
-      }
-      CoreCallIntrinsic::Every => {
-        self.expect_arity("every?", args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "every?", &args[1..])
-      }
-      CoreCallIntrinsic::Any => {
-        self.expect_arity("any?", args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "any?", &args[1..])
-      }
-      CoreCallIntrinsic::Filter => {
-        self.expect_arity("filter", args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "filter", &args[1..])
+        self.emit_call_method(expr_ty, None, &args[0], "contains?", &args[1..])
       }
       CoreCallIntrinsic::Concat => {
         if args.is_empty() {
@@ -255,10 +128,6 @@ impl<'a> FnCodegen<'a> {
         self.emit_static_type_predicate(&args[0], extract_ref_payload_type(eff.as_ref()).is_some())
       }
       CoreCallIntrinsic::Repeat => self.emit_list_repeat(args),
-      CoreCallIntrinsic::Each => {
-        self.expect_arity("each", args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "each", &args[1..])
-      }
       CoreCallIntrinsic::DestructList => {
         self.expect_arity("destruct-list", args, 1)?;
         self.emit_destruct_list(expr_ty, &args[0])
@@ -286,10 +155,6 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::TupleNth => {
         self.expect_arity("&tuple:nth", args, 2)?;
         self.emit_tuple_nth(expr_ty, &args[0], &args[1])
-      }
-      CoreCallIntrinsic::Update => {
-        self.expect_arity("update", args, 3)?;
-        self.emit_core_update(expr_ty, &args[0], &args[1], &args[2])
       }
       CoreCallIntrinsic::BufferToUtf8Alias => {
         self.expect_arity("buffer->utf8", args, 1)?;

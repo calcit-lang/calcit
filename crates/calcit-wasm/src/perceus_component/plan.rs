@@ -1070,10 +1070,6 @@ fn scan_expr_wasi_usage(
               plan.uses_stderr = true;
             }
           }
-          "read-stdin-text" => {
-            require_wasi_component_capability(owner, "read-stdin-text", options, false)?;
-            plan.uses_stdin = true;
-          }
           "wait-ms" => {
             require_wasi_wait_capability(owner, callee_def.as_ref(), options)?;
             if options.boundary == WasmBoundary::Component {

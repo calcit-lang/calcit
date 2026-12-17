@@ -776,7 +776,8 @@ impl<'a> FnCodegen<'a> {
       }
       CalcitProc::NativeStructCount => {
         self.expect_arity("&struct:count", args, 1)?;
-        self.emit_core_call(expr_ty, "count", args)
+        self.expect_arity("count", args, 1)?;
+        self.emit_call_method(expr_ty, None, &args[0], "count", &[])
       }
       CalcitProc::NativeStructContains => {
         self.expect_arity("&struct:contains?", args, 2)?;
