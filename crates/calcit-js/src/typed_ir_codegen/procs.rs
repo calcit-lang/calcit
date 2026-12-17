@@ -451,11 +451,8 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
         format!("$tryCatch({thunk}, () => ({handler}))")
       }
     }
-    ("fs:path", [p]) => format!("Object.freeze({{ __struct: \"calcit.core/FsPath\", value: {p} }})"),
     ("try-read-dir", [p]) => format!("$tryReadDirStrings({p})"),
     ("try-read-dir", [p, rec]) => format!("$tryReadDirStrings({p}, {rec})"),
-    ("wait-ms", [ms]) => format!("$waitMs({ms}, \"wait-ms failed\")"),
-    ("secure-random-bytes", [size]) => format!("$secureRandomBytes({size}, \"secure-random-bytes failed\")"),
     ("dbg", [x]) => format!("$dbg({x})"),
     ("dbg", [label, x]) => format!("$dbgLabeled({label}, {x})"),
     ("assert", [cond]) => format!("$assert({cond}, \"assertion failed\")"),

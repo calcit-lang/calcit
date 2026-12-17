@@ -319,37 +319,6 @@ fn emit_quit_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<
   Ok(())
 }
 
-fn emit_fs_path_construct(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
-  ctx.expect_arity("fs:path", args, 1)?;
-  let layout = ctx
-    .component
-    .fs_path_layout
-    .as_ref()
-    .or_else(|| {
-      let tref = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new()));
-      ctx.registry.lookup_struct_spec(None, &tref, None)
-    })
-    .ok_or_else(|| PerceusCodegenError::new(ctx.owner, "missing `calcit.core/FsPath` StructLayout"))?;
-  let hdr = layout.kind_and_size;
-  ctx.emit_expr(&args[0])?;
-  let val_loc = ctx.alloc_local(ValType::I32);
-  ctx.emit(Instruction::LocalSet(val_loc));
-  let out = ctx.alloc_local(ValType::I32);
-  ctx.emit(Instruction::I32Const(layout.total_bytes));
-  ctx.emit(Instruction::Call(FN_ALLOC));
-  ctx.emit(Instruction::LocalTee(out));
-  ctx.emit(Instruction::I32Const(1));
-  ctx.emit(Instruction::I32Store(mem_i32(0)));
-  ctx.emit(Instruction::LocalGet(out));
-  ctx.emit(Instruction::I32Const(hdr));
-  ctx.emit(Instruction::I32Store(mem_i32(4)));
-  ctx.emit(Instruction::LocalGet(out));
-  ctx.emit(Instruction::LocalGet(val_loc));
-  ctx.emit(Instruction::I32Store(mem_i32(8)));
-  ctx.emit(Instruction::LocalGet(out));
-  Ok(())
-}
-
 fn emit_fs_path_to_string(ctx: &mut PerceusWasmCtx<'_>, path_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
   ctx.emit_expr(path_expr)?;
   let fsp = ctx.alloc_local(ValType::I32);
@@ -490,21 +459,15 @@ pub(crate) fn try_emit_wasi_method(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WasiCoreIntrinsic {
-  FsPath,
   TryReadDir,
-  WaitMs,
   ConsumeReadableByteStream,
-  SecureRandomBytes,
 }
 
 impl WasiCoreIntrinsic {
   pub(super) fn from_name(name: &str) -> Option<Self> {
     match name {
-      "fs:path" => Some(Self::FsPath),
       "try-read-dir" => Some(Self::TryReadDir),
-      "wait-ms" => Some(Self::WaitMs),
       "consume-readable-byte-stream" => Some(Self::ConsumeReadableByteStream),
-      "secure-random-bytes" => Some(Self::SecureRandomBytes),
       _ => None,
     }
   }
@@ -524,24 +487,12 @@ pub(crate) fn try_emit_wasi_core_call(
     return Ok(false);
   };
   match intrinsic {
-    WasiCoreIntrinsic::FsPath => {
-      emit_fs_path_construct(ctx, args)?;
-      Ok(true)
-    }
     WasiCoreIntrinsic::TryReadDir => {
       emit_wasi_try_read_dir_expr(ctx, args)?;
       Ok(true)
     }
-    WasiCoreIntrinsic::WaitMs => {
-      emit_wasi_public_wait_ms_expr(ctx, args)?;
-      Ok(true)
-    }
     WasiCoreIntrinsic::ConsumeReadableByteStream => {
       emit_wasi_http_consume_stream_expr(ctx, args)?;
-      Ok(true)
-    }
-    WasiCoreIntrinsic::SecureRandomBytes => {
-      emit_wasi_public_secure_random_bytes_expr(ctx, args)?;
       Ok(true)
     }
   }
@@ -694,73 +645,6 @@ fn emit_wasi_fs_read_dir_proc_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[Perceus
   ctx.emit(Instruction::LocalGet(rec_loc));
   ctx.emit(Instruction::I32Const(1));
   ctx.emit_raw(Instruction::Call(fn_idx));
-  Ok(())
-}
-
-fn emit_wasi_public_wait_ms_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
-  ctx.expect_arity("wait-ms", args, 1)?;
-  let ms_loc = ctx.alloc_local(ValType::F64);
-  ctx.emit_expr(&args[0])?;
-  ctx.emit(Instruction::LocalSet(ms_loc));
-
-  let res_layout = ctx
-    .component
-    .res_unit_string_layout
-    .as_ref()
-    .expect("Result<Unit, String> layout")
-    .clone();
-  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
-
-  ctx.emit(Instruction::LocalGet(ms_loc));
-  ctx.emit(Instruction::LocalGet(ms_loc));
-  ctx.emit(Instruction::F64Trunc);
-  ctx.emit(Instruction::F64Ne);
-  ctx.emit(Instruction::LocalGet(ms_loc));
-  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
-  ctx.emit(Instruction::F64Lt);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::LocalGet(ms_loc));
-  ctx.emit(Instruction::F64Const(Ieee64::from(4_294_967_295.0)));
-  ctx.emit(Instruction::F64Gt);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
-  {
-    let (ra, rl) = ctx
-      .registry
-      .lookup_string(b"wait-ms expected an integer millisecond duration in 0..4294967295");
-    let err_str = ctx.alloc_local(ValType::I32);
-    let res_ptr = ctx.alloc_local(ValType::I32);
-    ctx.emit(Instruction::I32Const(ra));
-    ctx.emit(Instruction::I32Const(rl));
-    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
-    ctx.emit(Instruction::LocalSet(err_str));
-    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
-    ctx.emit(Instruction::Call(FN_ALLOC));
-    ctx.emit(Instruction::LocalTee(res_ptr));
-    ctx.emit(Instruction::I32Const(1));
-    ctx.emit(Instruction::I32Store(mem_i32(0)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
-    ctx.emit(Instruction::I32Store(mem_i32(4)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-    ctx.emit(Instruction::I32Const(err_idx));
-    ctx.emit(Instruction::I32Store(mem_i32(8)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-    ctx.emit(Instruction::LocalGet(err_str));
-    ctx.emit(Instruction::I32Store(mem_i32(16)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-  }
-  ctx.emit(Instruction::Else);
-  {
-    let (ha, hl) = ctx.registry.lookup_string(b"wait-ms failed");
-    let err_loc = ctx.alloc_local(ValType::I32);
-    ctx.emit(Instruction::I32Const(ha));
-    ctx.emit(Instruction::I32Const(hl));
-    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
-    ctx.emit(Instruction::LocalSet(err_loc));
-    emit_wasi_wait_from_locals(ctx, ms_loc, err_loc)?;
-  }
-  ctx.emit(Instruction::End);
   Ok(())
 }
 
@@ -1064,70 +948,6 @@ fn emit_wasi_clock_ms_expr(ctx: &mut PerceusWasmCtx<'_>, clock_id: i32) -> Resul
   ctx.emit(Instruction::F64ConvertI64U);
   ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
   ctx.emit(Instruction::F64Div);
-  Ok(())
-}
-
-fn emit_wasi_public_secure_random_bytes_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
-  ctx.expect_arity("secure-random-bytes", args, 1)?;
-  let size_loc = ctx.alloc_local(ValType::F64);
-  ctx.emit_expr(&args[0])?;
-  ctx.emit(Instruction::LocalSet(size_loc));
-
-  let res_layout = ctx
-    .component
-    .res_buffer_string_layout
-    .as_ref()
-    .expect("Result<Buffer, String> layout")
-    .clone();
-  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
-
-  ctx.emit(Instruction::LocalGet(size_loc));
-  ctx.emit(Instruction::LocalGet(size_loc));
-  ctx.emit(Instruction::F64Trunc);
-  ctx.emit(Instruction::F64Ne);
-  ctx.emit(Instruction::LocalGet(size_loc));
-  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
-  ctx.emit(Instruction::F64Lt);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::LocalGet(size_loc));
-  ctx.emit(Instruction::F64Const(Ieee64::from(65_536.0)));
-  ctx.emit(Instruction::F64Gt);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
-  {
-    let (ra, rl) = ctx
-      .registry
-      .lookup_string(b"secure-random-bytes expected an integer byte count in 0..65536");
-    let err_str = ctx.alloc_local(ValType::I32);
-    let res_ptr = ctx.alloc_local(ValType::I32);
-    ctx.emit(Instruction::I32Const(ra));
-    ctx.emit(Instruction::I32Const(rl));
-    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
-    ctx.emit(Instruction::LocalSet(err_str));
-    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
-    ctx.emit(Instruction::Call(FN_ALLOC));
-    ctx.emit(Instruction::LocalTee(res_ptr));
-    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
-    ctx.emit(Instruction::I32Store(mem_i32(4)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-    ctx.emit(Instruction::I32Const(err_idx));
-    ctx.emit(Instruction::I32Store(mem_i32(8)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-    ctx.emit(Instruction::LocalGet(err_str));
-    ctx.emit(Instruction::I32Store(mem_i32(16)));
-    ctx.emit(Instruction::LocalGet(res_ptr));
-  }
-  ctx.emit(Instruction::Else);
-  {
-    let (ha, hl) = ctx.registry.lookup_string(b"secure-random-bytes failed");
-    let err_loc = ctx.alloc_local(ValType::I32);
-    ctx.emit(Instruction::I32Const(ha));
-    ctx.emit(Instruction::I32Const(hl));
-    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
-    ctx.emit(Instruction::LocalSet(err_loc));
-    emit_wasi_secure_random_bytes_from_locals(ctx, size_loc, err_loc)?;
-  }
-  ctx.emit(Instruction::End);
   Ok(())
 }
 

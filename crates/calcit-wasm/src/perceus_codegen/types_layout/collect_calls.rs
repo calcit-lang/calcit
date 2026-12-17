@@ -67,7 +67,7 @@ impl TypeRegistry {
       }
       if matches!(
         callee_def.as_ref(),
-        "str" | "to-string" | "println" | "echo" | "eprintln" | "join-string" | "&apply-proc"
+        "str" | "println" | "echo" | "eprintln" | "join-string" | "&apply-proc"
       ) {
         self.uses_str_format = true;
       }

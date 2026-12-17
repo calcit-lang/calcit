@@ -2392,16 +2392,21 @@ fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
     "contains?",
     "json:stringify",
     "edn:parse",
-    "fs:path",
-    "wait-ms",
+    "try-read-dir",
+    "consume-readable-byte-stream",
   ] {
     assert!(
       is_perceus_core_intrinsic(handled),
       "`{handled}` must be recognized as a core intrinsic"
     );
   }
-  // Surface facades desugared to `CallMethod` / `CallProc` in Core IR must no longer live in the intrinsic table.
+  // Surface facades desugared to `CallMethod` / `CallProc` / `StructConstruct` in Core IR must no longer live in the intrinsic table.
   for desugared in [
+    "to-string",
+    "fs:path",
+    "wait-ms",
+    "secure-random-bytes",
+    "buffer->utf8",
     "count",
     "assoc",
     "dissoc",
