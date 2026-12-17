@@ -1,6 +1,6 @@
-# wasmCloud WASI HTTP 示例
+# wasmCloud v2 / Kubernetes WASI HTTP 示例
 
-`examples/wasmcloud-http` 展示一个面向 wasmCloud 与 wadm 的无状态 Calcit Static Core WASI HTTP Component。入口配置了 `:feature-policy (:global-state :error) (:dynamic :error)`，不依赖全局可变状态（`defref`/`defatom`）与动态类型（`Dynamic`），可直接编译为导出 `wasi:http/incoming-handler@0.2.12` 的组件产物。
+`examples/wasmcloud-http` 展示一个面向 wasmCloud v2 / Kubernetes 原生部署的无状态 Calcit Static Core WASI HTTP Component。入口配置了 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`，在编译期同时禁止环境型全局宿主 IO（如 `println`/`get-env`/`FsPath`）、动态类型（`Dynamic`）、全局可变状态（`defref`/`defatom`）以及隐式 `raise`/`.unwrap` 等 WASM trap 路径，可直接编译为导出 `wasi:http/incoming-handler@0.2.12` 的组件产物。
 
 ## 路由与行为
 
@@ -17,7 +17,7 @@
 在示例目录（`examples/wasmcloud-http`）下执行：
 
 ```bash
-# 1. Static Core 静态检查（校验无全局状态与无 Dynamic）
+# 1. Static Core 静态检查（校验无环境型 IO、无全局状态、无 Dynamic、无隐式 trap）
 calcit calcit.cirru --check-only --static-core
 
 # 2. 运行原生 :unit 测试
@@ -27,37 +27,29 @@ calcit calcit.cirru test --tag unit --require-match
 calcit calcit.cirru wasi --world http --output build/component.wasm
 ```
 
-## 使用 wasmCloud（`wash` + `wadm`）构建与部署
+## 推送 OCI Component 并部署到 wasmCloud v2 / Kubernetes
 
-通过 `wasmcloud.toml` 调用 Calcit 构建组件，并通过 `wadm.yaml` 将 `ghcr.io/wasmcloud/http-server:0.24.0` 的 `wasi:http/incoming-handler` 能力链接到该组件：
+通过 `wasmcloud.toml` 调用 Calcit 构建组件，将产物作为 OCI Component 推送至镜像仓库，再通过 Kubernetes `WorkloadDeployment` 清单（`k8s/workload.yaml`）绑定 `wasi:http/incoming-handler@0.2.12`：
 
 ```bash
-# 使用 wash 执行 wasmcloud.toml 中的自定义构建命令
+# 使用 wash 执行 wasmcloud.toml 中的自定义构建命令（或直接运行上面的 calcit wasi）
 wash build
 
-# 校验 wadm 应用清单
-wash app validate wadm.yaml
-
-# 启动本地 wasmCloud 主机并部署应用
-wash up -d
-wash app deploy wadm.yaml
-```
-
-部署完成后可通过 `curl` 验证：
-
-```bash
-curl -i http://127.0.0.1:8080/
-curl -i http://127.0.0.1:8080/health
+# 推送 OCI WASI Component 产物并应用 Kubernetes WorkloadDeployment
+oras push ghcr.io/<your-org>/wasmcloud-http:0.1.0 build/component.wasm:application/wasm
+kubectl apply -f k8s/workload.yaml
 ```
 
 也可以直接使用 `wasmtime serve` 进行本地快速烟雾验证：
 
 ```bash
 wasmtime serve --addr 127.0.0.1:8080 build/component.wasm
+curl -i http://127.0.0.1:8080/
+curl -i http://127.0.0.1:8080/health
 ```
 
 ## 限制
 
-- `wadm.yaml` 使用 `file://./build/component.wasm` 引用本地构建产物，跨主机或集群部署时需先将组件推送至 OCI 仓库并替换为镜像地址。
+- `k8s/workload.yaml` 中的 OCI 镜像地址为占位示例，部署到集群前需先将 `build/component.wasm` 推送至可访问的 OCI 仓库并替换镜像引用。
 - 示例完全无状态，不持久化跨请求数据，也不挂载文件系统或外部数据库连接。
 - 示例依赖 `wasi:http/incoming-handler@0.2.12` 同步请求处理模型，不包含流式响应或出站 HTTP 调用。

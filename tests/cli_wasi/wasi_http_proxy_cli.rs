@@ -1835,7 +1835,7 @@ fn wasmcloud_http_example_passes_static_core_builds_component_and_has_valid_mani
   let snapshot = example_dir.join("calcit.cirru");
   let snapshot_str = snapshot.to_str().expect("UTF-8 example snapshot path");
 
-  // 1. Static Core check (enforces :global-state :error and :dynamic :error).
+  // 1. Static Core check (enforces :ambient-io :error, :dynamic :error, :global-state :error, and :trap :error).
   let static_core_out = calcit_raw(&[snapshot_str, "--check-only", "--static-core"]);
   assert!(
     static_core_out.status.success(),
@@ -1883,7 +1883,7 @@ fn wasmcloud_http_example_passes_static_core_builds_component_and_has_valid_mani
     "stateless example must omit outgoing-handler import: {imports:?}"
   );
 
-  // 4. Verify wasmcloud.toml and wadm.yaml manifests exist and wire expected artifacts/capabilities.
+  // 4. Verify wasmcloud.toml and wasmCloud v2 Kubernetes manifest exist (and legacy wadm.yaml is removed).
   let wasmcloud_toml = fs::read_to_string(example_dir.join("wasmcloud.toml")).expect("read examples/wasmcloud-http/wasmcloud.toml");
   assert!(wasmcloud_toml.contains("type = \"component\""), "{wasmcloud_toml}");
   assert!(
@@ -1895,12 +1895,16 @@ fn wasmcloud_http_example_passes_static_core_builds_component_and_has_valid_mani
     "{wasmcloud_toml}"
   );
 
-  let wadm_yaml = fs::read_to_string(example_dir.join("wadm.yaml")).expect("read examples/wasmcloud-http/wadm.yaml");
-  assert!(wadm_yaml.contains("apiVersion: core.oam.dev/v1beta1"), "{wadm_yaml}");
-  assert!(wadm_yaml.contains("kind: Application"), "{wadm_yaml}");
-  assert!(wadm_yaml.contains("build/component.wasm"), "{wadm_yaml}");
-  assert!(wadm_yaml.contains("ghcr.io/wasmcloud/http-server:0.24.0"), "{wadm_yaml}");
-  assert!(wadm_yaml.contains("incoming-handler"), "{wadm_yaml}");
+  assert!(
+    !example_dir.join("wadm.yaml").exists(),
+    "legacy examples/wasmcloud-http/wadm.yaml should be removed in favor of wasmCloud v2 Kubernetes manifest"
+  );
+  let k8s_yaml = fs::read_to_string(example_dir.join("k8s/workload.yaml")).expect("read examples/wasmcloud-http/k8s/workload.yaml");
+  assert!(k8s_yaml.contains("apiVersion: runtime.wasmcloud.dev/v1alpha1"), "{k8s_yaml}");
+  assert!(k8s_yaml.contains("kind: WorkloadDeployment"), "{k8s_yaml}");
+  assert!(k8s_yaml.contains("workload-runtime: wasmcloud-v2"), "{k8s_yaml}");
+  assert!(k8s_yaml.contains("incoming-handler"), "{k8s_yaml}");
+  assert!(k8s_yaml.contains("version: 0.2.12"), "{k8s_yaml}");
 
   // 5. Optional live HTTP smoke test via wasmtime serve when available.
   if let Some(wasmtime_cli) = require_wasmtime_cli() {
@@ -2520,4 +2524,104 @@ fn wasi_http_upstream_send_to_routes_to_allowlisted_upstreams_and_rejects_unlist
   assert!(!bad_build.status.success(), "malformed send-to schema must fail");
   let bad_stderr = String::from_utf8_lossy(&bad_build.stderr);
   assert!(bad_stderr.contains("E_WASI_HTTP"), "expected E_WASI_HTTP, got:\n{bad_stderr}");
+}
+
+#[test]
+fn ambient_io_feature_policy_rejects_core_host_io_and_allows_defwasm_import() {
+  let tmp = tempfile::tempdir().expect("tempdir for ambient-io CLI test");
+
+  // 1. Ambient `println` and `get-env` must be rejected under `:ambient-io :error`,
+  // even when the function declares `:io` in its `Fn` schema.
+  let bad_snapshot = tmp.path().join("bad.cirru");
+  fs::write(
+    &bad_snapshot,
+    r#"
+{}
+  :package |app
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'app.main/handle
+      :mode :native
+      :reload-fn 'app.main/reload!
+      :target :wasm
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'handle $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn handle (msg)
+            println msg
+            get-env |APP_MODE |dev
+          :schema $ quote $ Fn String (-> String) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write bad snapshot");
+
+  let bad_out = calcit_raw(&[bad_snapshot.to_str().unwrap(), "--check-only", "--all-defs"]);
+  assert!(
+    !bad_out.status.success(),
+    "ambient host IO must fail --check-only under (:ambient-io :error)"
+  );
+  let bad_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&bad_out.stdout),
+    String::from_utf8_lossy(&bad_out.stderr)
+  );
+  assert!(
+    bad_combined.contains("E_STATIC_CORE_BOUNDARY") && bad_combined.contains(":ambient-io"),
+    "expected E_STATIC_CORE_BOUNDARY + :ambient-io diagnostic, got:\n{bad_combined}"
+  );
+
+  // 2. Explicit capability-injected `defwasm-import` (even annotated `:io`) must pass under `:ambient-io :error`.
+  let good_snapshot = tmp.path().join("good.cirru");
+  fs::write(
+    &good_snapshot,
+    r#"
+{}
+  :package |app
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'app.main/handle
+      :mode :native
+      :reload-fn 'app.main/reload!
+      :target :wasm
+      :feature-policy $ {} (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'host-log $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defwasm-import host-log (ctx msg) |wasi:logging/logging |log
+          :schema $ quote $ Fn String String (-> Unit) (:features :io)
+        'handle $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn handle (msg)
+            host-log |app msg
+            , msg
+          :schema $ quote $ Fn String (-> String) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write good snapshot");
+
+  let good_out = calcit_raw(&[good_snapshot.to_str().unwrap(), "--check-only", "--all-defs"]);
+  assert!(
+    good_out.status.success(),
+    "explicit defwasm-import capability must pass --check-only under (:ambient-io :error):\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&good_out.stdout),
+    String::from_utf8_lossy(&good_out.stderr)
+  );
 }

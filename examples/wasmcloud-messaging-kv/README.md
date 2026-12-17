@@ -1,6 +1,6 @@
 # wasmCloud v2 / Kubernetes Messaging + KeyValue 组件示例
 
-`examples/wasmcloud-messaging-kv` 展示一个完整的无状态纯 Calcit WASI Component，面向 wasmCloud v2 / Kubernetes 原生部署。入口配置了 `:feature-policy (:dynamic :error) (:global-state :error) (:trap :error)`，在编译期同时禁止 `Dynamic`、全局可变状态（`defref`）以及隐式 `raise`/`.unwrap` 等 WASM trap 路径，并组合以下能力：
+`examples/wasmcloud-messaging-kv` 展示一个完整的无状态纯 Calcit WASI Component，面向 wasmCloud v2 / Kubernetes 原生部署。入口配置了 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`，在编译期同时禁止环境型全局宿主 IO、动态类型（`Dynamic`）、全局可变状态（`defref`）以及隐式 `raise`/`.unwrap` 等 WASM trap 路径（仅允许通过 `defwasm-import` 显式注入 WIT 能力接口），并组合以下能力：
 
 - **命名 WIT 接口导出**：导出标准 `wasmcloud:messaging/handler@0.2.0`（`handle-message`）与自定义检查接口 `calcit:wasmcloud-messaging-kv/inspector@0.1.0`（`peek-entry`、`stamp-and-drop`）。
 - **受控 WIT `resource` 句柄导入**：导入标准 `wasi:keyvalue/store@0.2.0-draft`（含不透明资源 `resource bucket`）与 `wasmcloud:messaging/consumer@0.2.0`（`publish`）。`handle-message` 通过 `open("default")` 获取拥有型 `own<bucket>`，借用给 `bucket.get`/`set`/`delete`/`exists`，并在作用域结束时由 Perceus RC 自动触发 `[resource-drop]bucket`；`inspector` 额外演示导出边界上的 `borrow<bucket>` 与 `own<bucket>`（`:own-params $ [] 0`）零泄漏往返。

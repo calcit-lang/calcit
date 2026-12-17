@@ -2624,7 +2624,7 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     );
     LocatedWarning::print_list(&static_core_boundaries);
     summaries.push(format!(
-      "[{}] Found {} definition(s) violating the static-core / `:feature-policy` boundary (such as `:trap :error`); prefer total functions returning `Result<T, E>` or `Option<T>`",
+      "[{}] Found {} definition(s) violating the static-core / `:feature-policy` boundary (such as `:trap :error` or `:ambient-io :error`); prefer total functions returning `Result<T, E>` / `Option<T>` and explicit capability imports",
       runner::preprocess::STATIC_CORE_BOUNDARY_ERROR,
       static_core_boundaries.len()
     ));
