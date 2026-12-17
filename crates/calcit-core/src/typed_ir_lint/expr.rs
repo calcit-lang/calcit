@@ -10,7 +10,7 @@ use crate::calcit::{CORE_NS, CalcitEnumDef, CalcitGenericBound, CalcitStructDef,
 use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, TypedLiteral, TypedTypeValue};
 
 use super::CoreLintErrorKind as ErrKind;
-use super::calls::{CallLintArgs, has_never, lookup_global_value_type, proc_forwarder_arity};
+use super::calls::{CallLintArgs, has_never, lookup_global_value_type};
 use super::defs::{LintCtx, Linter, LocalScope, insert_where_bounds};
 use super::env::{CoreLintEnv, def_owner_ns};
 use super::generics::bind_generic_vars;
@@ -26,8 +26,7 @@ pub(super) fn qualify_and_subst(
   raw_ty: &Arc<Ty>,
   bindings: &HashMap<Arc<str>, Arc<Ty>>,
 ) -> Arc<Ty> {
-  let q = env.qualify_type_refs_in_ns(raw_ty, owner_ns);
-  if bindings.is_empty() { q } else { q.substitute_type_vars(bindings) }
+  Ty::subst_type_vars_opt(&env.qualify_type_refs_in_ns(raw_ty, owner_ns), bindings)
 }
 
 impl Linter<'_, '_> {
@@ -699,7 +698,7 @@ impl Linter<'_, '_> {
         if body_type.as_ref().is_some_and(|t| matches!(t.as_ref(), Ty::Never)) {
           sig.return_type = Arc::new(Ty::Never);
         }
-        if let Some(a) = proc_forwarder_arity(func) {
+        if let Some(a) = func.proc_forwarder_arity() {
           sig.runtime_arity = Some(a);
         }
         if let Some(s) = expr_fn_sig.as_ref().filter(|s| !s.generics.is_empty()) {

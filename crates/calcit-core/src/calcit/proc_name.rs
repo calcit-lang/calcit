@@ -545,6 +545,35 @@ pub struct ProcArity {
   pub max: Option<usize>,
 }
 
+impl ProcArity {
+  /// Whether `actual` argument count falls within `[self.min, self.max]`.
+  pub fn accepts(&self, actual: usize) -> bool {
+    actual >= self.min && self.max.is_none_or(|m| actual <= m)
+  }
+
+  /// Whether a function with `self` arity accepts every call admitted by `expected`
+  /// (`self.min <= expected.min` and `self.max >= expected.max`).
+  pub fn subsumes(&self, expected: &Self) -> bool {
+    self.min <= expected.min && self.max.is_none_or(|a| expected.max.is_some_and(|e| e <= a))
+  }
+}
+
+impl CalcitProc {
+  /// Validate argument count and step for low-level struct update procs.
+  /// Returns `None` for procs outside the struct-update family.
+  pub(crate) fn struct_update_arity_ok(&self, arg_count: usize) -> Option<bool> {
+    let ok = match self {
+      Self::NativeStructAssoc => arg_count == 3,
+      Self::NativeStructAssocAt => arg_count == 4,
+      Self::NativeStructWith => arg_count >= 1 && (arg_count - 1).is_multiple_of(2),
+      Self::NativeStructWithAt => arg_count >= 1 && (arg_count - 1).is_multiple_of(3),
+      Self::NativeStructTryWith => arg_count >= 3 && (arg_count - 1).is_multiple_of(2),
+      _ => return None,
+    };
+    Some(ok)
+  }
+}
+
 impl ProcTypeSignature {
   fn arity(&self, optional_parameter_count: usize) -> ProcArity {
     let mut max = 0;

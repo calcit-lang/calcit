@@ -311,7 +311,7 @@ pub(super) fn check_generic_trait_bounds_with_proof_and_declared(
         .zip(&actual_types)
         .enumerate()
         .filter_map(|(index, (argument, actual))| {
-          let expected = signature.arg_types.get(index).or(signature.rest_type.as_ref())?;
+          let expected = signature.expected_arg_type(index)?;
           Some((argument, actual.as_ref(), expected.as_ref()))
         }),
     );

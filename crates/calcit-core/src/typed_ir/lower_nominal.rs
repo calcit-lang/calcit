@@ -644,7 +644,7 @@ pub(super) fn lower_any_downcast_expr(
   } else {
     (Arc::from(""), 0)
   };
-  let ty = core_option_type(target_ty.clone());
+  let ty = CalcitTypeAnnotation::core_option_type(target_ty.clone());
   TypedExpr {
     ty,
     kind: TypedExprKind::AnyDowncast {
@@ -671,14 +671,6 @@ fn raw_type_form_mentions_unqualified_sym(form: &Calcit, target_sym: &str) -> bo
       .any(|item| raw_type_form_mentions_unqualified_sym(item, target_sym)),
     _ => false,
   }
-}
-
-pub(super) fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  CalcitTypeAnnotation::core_option_type(inner)
-}
-
-pub(super) fn core_result_type(ok_ty: Arc<CalcitTypeAnnotation>, err_ty: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  CalcitTypeAnnotation::core_result_type(ok_ty, err_ty)
 }
 
 fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
@@ -1494,7 +1486,7 @@ pub(super) fn infer_struct_construct_type(
       && let Some(expected_ty) = struct_def.field_types.get(idx)
     {
       if expr.ty.contains_dynamic() {
-        collect_type_var_names_in_template(expected_ty, &mut dynamic_generics);
+        crate::calcit::type_annotation::collect_template_type_var_names(expected_ty, &mut dynamic_generics);
       }
       collect_type_var_bindings(expected_ty, &expr.ty, &mut bindings);
     }
@@ -1528,7 +1520,7 @@ pub(super) fn infer_enum_construct_type(
   let mut present_generics: HashSet<Arc<str>> = HashSet::new();
   if let Some(var_def) = enum_def.find_variant_by_name(variant.ref_str()) {
     for (expected_ty, payload) in var_def.payload_types().iter().zip(payloads.iter()) {
-      collect_type_var_names_in_template(expected_ty, &mut present_generics);
+      crate::calcit::type_annotation::collect_template_type_var_names(expected_ty, &mut present_generics);
       collect_type_var_bindings(expected_ty, &payload.ty, &mut bindings);
     }
   }
@@ -1549,40 +1541,57 @@ pub(super) fn infer_enum_construct_type(
   Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), Arc::new(applied_args)))
 }
 
-fn collect_type_var_names_in_template(template: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
-  match template {
-    CalcitTypeAnnotation::TypeVar(name) => {
-      out.insert(name.clone());
-      let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
-      out.insert(Arc::from(bare));
+struct LowerBindCtx;
+
+impl crate::calcit::type_annotation::GenericBindContext for LowerBindCtx {
+  fn unfold_template(&self, ty: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation> {
+    Arc::new(ty.clone())
+  }
+  fn unfold_actual(&self, ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+    CalcitTypeAnnotation::expand_schema_alias(ty)
+  }
+  fn resolve_struct_args(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    _unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+    match raw_actual.as_ref() {
+      CalcitTypeAnnotation::Struct(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) => Some(a_args.to_vec()),
+      _ => None,
     }
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => collect_type_var_names_in_template(inner, out),
-    CalcitTypeAnnotation::Map(k, v) => {
-      collect_type_var_names_in_template(k, out);
-      collect_type_var_names_in_template(v, out);
+  }
+  fn resolve_enum_args(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    _unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+    match raw_actual.as_ref() {
+      CalcitTypeAnnotation::Enum(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) => Some(a_args.to_vec()),
+      _ => None,
     }
-    CalcitTypeAnnotation::Tuple(items)
-    | CalcitTypeAnnotation::Struct(_, items)
-    | CalcitTypeAnnotation::Enum(_, items)
-    | CalcitTypeAnnotation::TypeRef(_, items) => {
-      for item in items.iter() {
-        collect_type_var_names_in_template(item, out);
-      }
-    }
-    CalcitTypeAnnotation::Fn(sig) => {
-      for arg in &sig.arg_types {
-        collect_type_var_names_in_template(arg, out);
-      }
-      if let Some(rest) = &sig.rest_type {
-        collect_type_var_names_in_template(rest, out);
-      }
-      collect_type_var_names_in_template(&sig.return_type, out);
-    }
-    _ => {}
+  }
+  fn resolve_fn(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    _unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<crate::calcit::CalcitFnTypeAnnotation>> {
+    raw_actual.resolve_to_fn()
+  }
+  fn merge_binding(
+    &self,
+    existing: &Arc<CalcitTypeAnnotation>,
+    actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<CalcitTypeAnnotation>> {
+    Some(merge_branch_never_type_args(existing, actual))
+  }
+  fn should_bind_var(&self, _name: &str) -> bool {
+    true
+  }
+  fn skip_dynamic_actual(&self) -> bool {
+    true
+  }
+  fn lenient_container_match(&self) -> bool {
+    true
   }
 }
 
@@ -1591,93 +1600,7 @@ pub(super) fn collect_type_var_bindings(
   actual: &Arc<CalcitTypeAnnotation>,
   bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
 ) {
-  let expanded_actual = CalcitTypeAnnotation::expand_schema_alias(actual);
-  match template {
-    CalcitTypeAnnotation::TypeVar(name) => {
-      if matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic) {
-        return;
-      }
-      let merged = match crate::calcit::type_annotation::lookup_type_var_binding(bindings, name) {
-        None => actual.clone(),
-        Some(existing) => merge_branch_never_type_args(existing, actual),
-      };
-      crate::calcit::type_annotation::insert_type_var_binding(bindings, name, merged);
-    }
-    CalcitTypeAnnotation::List(inner_t) => match expanded_actual.as_ref() {
-      CalcitTypeAnnotation::List(inner_a) => {
-        collect_type_var_bindings(inner_t, inner_a, bindings);
-      }
-      CalcitTypeAnnotation::Tuple(slots) => {
-        if let Some(hom) = CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
-          collect_type_var_bindings(inner_t, hom, bindings);
-        }
-      }
-      _ => {}
-    },
-    CalcitTypeAnnotation::Set(inner_t) => {
-      if let CalcitTypeAnnotation::Set(inner_a) = expanded_actual.as_ref() {
-        collect_type_var_bindings(inner_t, inner_a, bindings);
-      }
-    }
-    CalcitTypeAnnotation::Map(k_t, v_t) => {
-      if let CalcitTypeAnnotation::Map(k_a, v_a) = expanded_actual.as_ref() {
-        collect_type_var_bindings(k_t, k_a, bindings);
-        collect_type_var_bindings(v_t, v_a, bindings);
-      }
-    }
-    CalcitTypeAnnotation::Struct(_, t_args) => {
-      if let CalcitTypeAnnotation::Struct(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) = actual.as_ref() {
-        for (t, a) in t_args.iter().zip(a_args.iter()) {
-          collect_type_var_bindings(t, a, bindings);
-        }
-      }
-    }
-    CalcitTypeAnnotation::Enum(_, t_args) | CalcitTypeAnnotation::TypeRef(_, t_args) => match actual.as_ref() {
-      CalcitTypeAnnotation::Enum(_, a_args) if a_args.is_empty() => {
-        let never = Arc::new(CalcitTypeAnnotation::Never);
-        for t in t_args.iter() {
-          collect_type_var_bindings(t, &never, bindings);
-        }
-      }
-      CalcitTypeAnnotation::Enum(_, a_args) | CalcitTypeAnnotation::TypeRef(_, a_args) => {
-        for (t, a) in t_args.iter().zip(a_args.iter()) {
-          collect_type_var_bindings(t, a, bindings);
-        }
-      }
-      _ => {}
-    },
-    CalcitTypeAnnotation::Ref(inner_t, _) => {
-      if let CalcitTypeAnnotation::Ref(inner_a, _) = expanded_actual.as_ref() {
-        collect_type_var_bindings(inner_t, inner_a, bindings);
-      }
-    }
-    CalcitTypeAnnotation::Nullable(inner_t) => match expanded_actual.as_ref() {
-      CalcitTypeAnnotation::Nullable(inner_a) => collect_type_var_bindings(inner_t, inner_a, bindings),
-      _ => collect_type_var_bindings(inner_t, &expanded_actual, bindings),
-    },
-    CalcitTypeAnnotation::Tuple(t_slots) => match expanded_actual.as_ref() {
-      CalcitTypeAnnotation::Tuple(a_slots) => {
-        for (t, a) in t_slots.iter().zip(a_slots.iter()) {
-          collect_type_var_bindings(t, a, bindings);
-        }
-      }
-      CalcitTypeAnnotation::List(elem_a) => {
-        for t in t_slots.iter() {
-          collect_type_var_bindings(t, elem_a, bindings);
-        }
-      }
-      _ => {}
-    },
-    CalcitTypeAnnotation::Fn(t_fn) => {
-      if let Some(a_fn) = actual.resolve_to_fn() {
-        for (t, a) in t_fn.arg_types.iter().zip(a_fn.arg_types.iter()) {
-          collect_type_var_bindings(t, a, bindings);
-        }
-        collect_type_var_bindings(&t_fn.return_type, &a_fn.return_type, bindings);
-      }
-    }
-    _ => {}
-  }
+  let _ = crate::calcit::type_annotation::bind_generic_vars_with(&LowerBindCtx, template, actual, bindings);
 }
 
 pub(super) fn extract_enum_generic_bindings(
@@ -1836,29 +1759,41 @@ fn infer_builtin_receiver_method_return_type(
     (CalcitTypeAnnotation::String, "split" | "split-lines") => {
       Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))))
     }
-    (CalcitTypeAnnotation::String, "first" | "last" | "nth" | "get") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::String))),
-    (CalcitTypeAnnotation::String, "find-index") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::Number))),
-    (CalcitTypeAnnotation::String, "parse-float") => Some(core_result_type(
+    (CalcitTypeAnnotation::String, "first" | "last" | "nth" | "get") => {
+      Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::String)))
+    }
+    (CalcitTypeAnnotation::String, "find-index") => {
+      Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number)))
+    }
+    (CalcitTypeAnnotation::String, "parse-float") => Some(CalcitTypeAnnotation::core_result_type(
       Arc::new(CalcitTypeAnnotation::Number),
       Arc::new(CalcitTypeAnnotation::String),
     )),
     (CalcitTypeAnnotation::String, "to-utf8-bytes") => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
-    (CalcitTypeAnnotation::Buffer, "to-utf8") => Some(core_result_type(
+    (CalcitTypeAnnotation::Buffer, "to-utf8") => Some(CalcitTypeAnnotation::core_result_type(
       Arc::new(CalcitTypeAnnotation::String),
       Arc::new(CalcitTypeAnnotation::String),
     )),
-    (CalcitTypeAnnotation::CirruQuote, "to-list") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::List(Arc::new(
-      CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/CirruNode"), Arc::new(vec![])),
-    ))))),
-    (CalcitTypeAnnotation::CirruQuote, "leaf-text") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::String))),
+    (CalcitTypeAnnotation::CirruQuote, "to-list") => {
+      Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::List(
+        Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/CirruNode"), Arc::new(vec![]))),
+      ))))
+    }
+    (CalcitTypeAnnotation::CirruQuote, "leaf-text") => {
+      Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::String)))
+    }
     (CalcitTypeAnnotation::CirruQuote, "list?" | "leaf?") => Some(Arc::new(CalcitTypeAnnotation::Bool)),
     (CalcitTypeAnnotation::Fn(f_sig), "map") => {
       let g_sig = args.first()?.ty.resolve_to_fn()?;
       Some(compose_fn_map_signature(f_sig, &g_sig))
     }
     (CalcitTypeAnnotation::Fn(_), "mappend") => Some(receiver_ty.clone()),
-    (CalcitTypeAnnotation::List(elem), "first" | "last" | "nth" | "get" | "find") => Some(core_option_type(elem.clone())),
-    (CalcitTypeAnnotation::List(_), "find-index" | "index-of") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::Number))),
+    (CalcitTypeAnnotation::List(elem), "first" | "last" | "nth" | "get" | "find") => {
+      Some(CalcitTypeAnnotation::core_option_type(elem.clone()))
+    }
+    (CalcitTypeAnnotation::List(_), "find-index" | "index-of") => {
+      Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number)))
+    }
     (CalcitTypeAnnotation::List(_), "join-string" | "join-str") => Some(Arc::new(CalcitTypeAnnotation::String)),
     (
       CalcitTypeAnnotation::List(_),
@@ -1920,7 +1855,7 @@ fn infer_builtin_receiver_method_return_type(
         .map(|sig| sig.return_type.clone())?;
       Some(Arc::new(CalcitTypeAnnotation::Set(out)))
     }
-    (CalcitTypeAnnotation::Map(_, val), "get") => Some(core_option_type(val.clone())),
+    (CalcitTypeAnnotation::Map(_, val), "get") => Some(CalcitTypeAnnotation::core_option_type(val.clone())),
     (CalcitTypeAnnotation::Map(_, _), "assoc" | "dissoc" | "merge" | "filter" | "to-map") => Some(receiver_ty.clone()),
     (CalcitTypeAnnotation::Map(k, _), "keys") => Some(Arc::new(CalcitTypeAnnotation::Set(k.clone()))),
     (CalcitTypeAnnotation::Map(_, v), "vals" | "values") => Some(Arc::new(CalcitTypeAnnotation::List(v.clone()))),

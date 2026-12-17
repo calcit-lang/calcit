@@ -142,7 +142,7 @@ pub(in super::super) fn refined_impl_method_schema(
   }
   let mut signature = implementation.clone();
   if let Some(capability) = declared.as_function() {
-    let Some(expected_receiver) = capability.arg_types.first().or(capability.rest_type.as_ref()) else {
+    let Some(expected_receiver) = capability.expected_arg_type(0) else {
       return trait_schema;
     };
     let mut bindings = HashMap::new();
@@ -232,7 +232,7 @@ pub fn core_function_accepts_receiver(name: &str, receiver: &CalcitTypeAnnotatio
   let Some(signature) = schema.as_function() else {
     return false;
   };
-  let Some(first) = signature.arg_types.first().or(signature.rest_type.as_ref()) else {
+  let Some(first) = signature.expected_arg_type(0) else {
     return false;
   };
   matches!(first.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) || receiver.is_proven_for(first)
@@ -782,21 +782,20 @@ pub(in super::super) fn checked_predicate_method<'a>(
     }
     PredicateDispatch::Interface(_) => return Ok(None),
   };
-  if let Some(signature) = signature {
-    let arity = signature.call_arity();
-    if args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max) {
-      return Err(CalcitErr::use_msg_stack_location_with_code(
-        CalcitErrKind::Arity,
-        format!(
-          "`.{name}` on {} cannot accept the {} arguments supplied by `{name}` (including the receiver)",
-          receiver.describe(),
-          args.len()
-        ),
-        "E_ARITY",
-        call_stack,
-        location,
-      ));
-    }
+  if let Some(signature) = signature
+    && !signature.call_arity().accepts(args.len())
+  {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Arity,
+      format!(
+        "`.{name}` on {} cannot accept the {} arguments supplied by `{name}` (including the receiver)",
+        receiver.describe(),
+        args.len()
+      ),
+      "E_ARITY",
+      call_stack,
+      location,
+    ));
   }
   if requires_bool_return
     && let Some(result) = result

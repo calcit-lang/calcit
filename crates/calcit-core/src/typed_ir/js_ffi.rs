@@ -13,13 +13,11 @@ use crate::program;
 
 use super::ast::{TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral};
 use super::audit::is_dynamic_expr_type;
-use super::call_inference::{extract_option_inner_type, lookup_import_type, merge_branch_never_type_args};
+use super::call_inference::{lookup_import_type, merge_branch_never_type_args};
 use super::hof_specialize::{extend_branch_join_member_forms, specialize_callback_expr_arg};
 use super::lower_call::lower_args_with_spread;
 use super::lower_expr::lower_expr;
-use super::lower_nominal::{
-  core_option_type, core_result_type, resolve_method_return_type_for_trait_args, resolve_trait_def_from_expr,
-};
+use super::lower_nominal::{resolve_method_return_type_for_trait_args, resolve_trait_def_from_expr};
 use super::lower_program::{expr_has_direct_await, fn_type_from_typed_fn};
 use super::{current_lowering_ns, normalize_lexical_type_vars, qualify_schema_type_refs_in_ns};
 
@@ -218,7 +216,7 @@ pub(super) fn lower_js_cast_expr(
     let trait_ty = Arc::new(CalcitTypeAnnotation::trait_bound(trait_def.clone()));
     return if is_try {
       TypedExpr {
-        ty: core_option_type(trait_ty),
+        ty: CalcitTypeAnnotation::core_option_type(trait_ty),
         kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJsCast {
           value: Box::new(value),
           trait_def,
@@ -254,7 +252,11 @@ pub(super) fn lower_js_cast_expr(
       if let CalcitTypeAnnotation::Fn(fn_sig) = qualified.as_ref() {
         let fn_ty = qualified.clone();
         let sig_label: Arc<str> = Arc::from(fn_ty.to_brief_string());
-        let ty = if is_try { core_option_type(fn_ty) } else { fn_ty };
+        let ty = if is_try {
+          CalcitTypeAnnotation::core_option_type(fn_ty)
+        } else {
+          fn_ty
+        };
         return TypedExpr {
           ty,
           kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCastFn {
@@ -286,7 +288,7 @@ pub(super) fn lower_try_js_expr(
     location: None,
   });
   let is_async = expr_has_direct_await(&body_expr);
-  let ty = core_result_type(body_expr.ty.clone(), Arc::new(CalcitTypeAnnotation::String));
+  let ty = CalcitTypeAnnotation::core_result_type(body_expr.ty.clone(), Arc::new(CalcitTypeAnnotation::String));
   TypedExpr {
     ty,
     kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJs {
@@ -586,7 +588,7 @@ pub(super) fn lower_js_proc_expr(
       location: None,
     },
     CalcitProc::NativeJsStrCharCodeAt => TypedExpr {
-      ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
+      ty: CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCharCodeAt {
         value: Box::new(take(0)),
         index: Box::new(take(1)),
@@ -642,7 +644,7 @@ pub(super) fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr,
       location: None,
     }),
     ("char-code-at", [index]) => Some(TypedExpr {
-      ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
+      ty: CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCharCodeAt {
         value: Box::new(receiver),
         index: Box::new(index.clone()),
@@ -747,13 +749,16 @@ pub(super) fn try_lower_core_js_ffi_import_call(
         _ => val.ty.clone(),
       };
       Some(TypedExpr {
-        ty: core_option_type(inner_ty),
+        ty: CalcitTypeAnnotation::core_option_type(inner_ty),
         kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::NullishToOption(Box::new(val.clone()))),
         location: None,
       })
     }
     ("option->js-nullish", [val]) => {
-      let inner_ty = extract_option_inner_type(&val.ty).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::JsObject));
+      let inner_ty = val
+        .ty
+        .extract_option_inner()
+        .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::JsObject));
       Some(TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Nullable(inner_ty)),
         kind: TypedExprKind::CallDirect {

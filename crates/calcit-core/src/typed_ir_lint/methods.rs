@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::calcit::type_annotation::unsolved_generic_names;
 use crate::calcit::{
   CORE_NS, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty, FnOpenReason, OpenTypeFamily,
 };
@@ -10,31 +11,11 @@ use crate::calcit::{
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::Linter;
-use super::generics::{bind_generic_vars, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding, lookup_tv_bounds};
+use super::generics::{bind_generic_vars, insert_type_var_binding, instantiate_poly_fn_against, lookup_tv_bounds};
 use super::stdlib::CORE_STDLIB_INDEX;
 
 pub(super) fn prepend_ty(head: &Arc<Ty>, rest: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
   std::iter::once(head.clone()).chain(rest.iter().cloned()).collect()
-}
-
-fn expected_arg_template(fn_sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<&Arc<Ty>> {
-  fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
-}
-
-pub(super) fn unsolved_generic_names(generics: &[Arc<str>], bindings: &HashMap<Arc<str>, Arc<Ty>>) -> HashSet<String> {
-  generics
-    .iter()
-    .filter(|g| lookup_binding(bindings, g).is_none())
-    .map(|g| Ty::canonical_type_var_name(g).to_owned())
-    .collect()
-}
-
-fn subst_with_bounds(ty: &Arc<Ty>, bindings: &HashMap<Arc<str>, Arc<Ty>>, bounds: &[CalcitGenericBound]) -> Arc<Ty> {
-  if bindings.is_empty() {
-    ty.clone()
-  } else {
-    ty.substitute_type_vars_with_where_bounds(bindings, bounds)
-  }
 }
 
 fn generalize_returned_fn(
@@ -370,7 +351,7 @@ impl Linter<'_, '_> {
 
     // Phase 1: bind callee generics from monomorphic arguments.
     for (idx, actual) in arg_tys.iter().enumerate() {
-      let Some(tmpl) = expected_arg_template(fn_sig, idx) else { break };
+      let Some(tmpl) = fn_sig.expected_arg_type(idx) else { break };
       if is_deferred(actual, tmpl) || bind_generic_vars(env, tmpl, actual, generics, &mut bindings, ns) {
         continue;
       }
@@ -385,7 +366,7 @@ impl Linter<'_, '_> {
 
     let inst_deferred = |idx: usize, actual: &Arc<Ty>, tmpl: &Arc<Ty>, cur: &HashMap<Arc<str>, Arc<Ty>>, with_b: bool, sk: bool| {
       let part = if with_b {
-        subst_with_bounds(tmpl, cur, &fn_sig.where_bounds)
+        Ty::subst_type_vars_with_bounds_opt(tmpl, cur, &fn_sig.where_bounds)
       } else {
         tmpl.substitute_type_vars(cur)
       };
@@ -399,7 +380,7 @@ impl Linter<'_, '_> {
       for _ in 0..arg_tys.len().saturating_add(3) {
         let prev = bindings.clone();
         for (idx, actual) in arg_tys.iter().enumerate() {
-          let Some(tmpl) = expected_arg_template(fn_sig, idx) else { break };
+          let Some(tmpl) = fn_sig.expected_arg_type(idx) else { break };
           if is_deferred(actual, tmpl)
             && let Some(inst) = inst_deferred(idx, actual, tmpl, &bindings, true, sk)
           {
@@ -419,14 +400,14 @@ impl Linter<'_, '_> {
 
     let decode_open = self.js_target_mode && fn_sig.open_reason.0 == Some(FnOpenReason::Decode);
     for (idx, actual) in arg_tys.iter().enumerate() {
-      let Some(tmpl) = expected_arg_template(fn_sig, idx) else { break };
+      let Some(tmpl) = fn_sig.expected_arg_type(idx) else { break };
       if is_deferred(actual, tmpl)
         && let Some(inst) = inst_deferred(idx, actual, tmpl, &bindings, false, true)
         && !bind_generic_vars(env, tmpl, &inst, generics, &mut bindings.clone(), ns)
       {
         self.type_err(conflict_msg(idx, actual, tmpl));
       }
-      let exp_ty = subst_with_bounds(tmpl, &bindings, &fn_sig.where_bounds);
+      let exp_ty = Ty::subst_type_vars_with_bounds_opt(tmpl, &bindings, &fn_sig.where_bounds);
       if ((allow_open || self.allow_decode_dyn || decode_open) && matches!(exp_ty.as_ref(), Ty::Dynamic))
         || (allow_open && matches!(exp_ty.as_ref(), Ty::DynFn) && matches!(actual.as_ref(), Ty::Fn(_)))
       {
@@ -436,7 +417,7 @@ impl Linter<'_, '_> {
     }
 
     self.check_where_bounds(&fn_sig.where_bounds, &bindings, label);
-    let ret_ty = subst_with_bounds(&fn_sig.return_type, &bindings, &fn_sig.where_bounds);
+    let ret_ty = Ty::subst_type_vars_with_bounds_opt(&fn_sig.return_type, &bindings, &fn_sig.where_bounds);
     Some(if !generics.is_empty() {
       generalize_returned_fn(ret_ty, fn_sig, &bindings, &phase1_unsolved)
     } else {

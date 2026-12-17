@@ -218,7 +218,7 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
   let initial = args.get(1)?;
   let mut accumulator_type = resolve_type_value(initial, scope_types)?;
   if let Some(callback) = callback
-    && let Some(parameter) = callback.arg_types.first().or(callback.rest_type.as_ref())
+    && let Some(parameter) = callback.expected_arg_type(0)
     && (super::super::empty_container_has_no_type_evidence(initial, parameter)
       || super::super::type_inference::has_inferred_empty_slot(&accumulator_type))
   {
@@ -232,9 +232,7 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
     let mut proof = scope_types.call_type_proof(&callback.generics, &expected, &actual);
     let proven = actual.iter().enumerate().all(|(index, actual)| {
       callback
-        .arg_types
-        .get(index)
-        .or(callback.rest_type.as_ref())
+        .expected_arg_type(index)
         .is_some_and(|expected| proof.prove(actual, expected).is_proven())
     });
     if proven

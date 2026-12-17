@@ -60,10 +60,6 @@ fn is_compile_time_only_def(ns: &str, def_name: &str, entry: &program::CompiledD
       .is_some_and(|code| is_defmacro_calcit(&code) || crate::calcit::type_annotation::type_alias_from_code(&code).is_some())
 }
 
-pub(super) fn core_io_print_schema() -> Arc<CalcitTypeAnnotation> {
-  CalcitTypeAnnotation::core_io_print_schema()
-}
-
 fn encode_type_alias_for_external_schemas(
   ns: &str,
   alias: &crate::calcit::type_annotation::TypeAliasDecl,
@@ -799,7 +795,7 @@ pub fn lower_compiled_program(
   }
 
   let mut external_schemas = BTreeMap::new();
-  let print_schema = core_io_print_schema();
+  let print_schema = CalcitTypeAnnotation::core_io_print_schema();
   for builtin_io in ["println", "eprintln", "echo"] {
     external_schemas.insert((Arc::from(CORE_NS), Arc::from(builtin_io)), print_schema.clone());
   }

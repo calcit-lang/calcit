@@ -1152,8 +1152,7 @@ pub(super) fn infer_typed_method_result<'a>(
   } else {
     (arguments, signature)
   };
-  let arity = signature.call_arity();
-  if arguments.len() < arity.min || arity.max.is_some_and(|max| arguments.len() > max) {
+  if !signature.call_arity().accepts(arguments.len()) {
     return calcit::DYNAMIC_TYPE.clone();
   }
   let Some(actual_types) = arguments

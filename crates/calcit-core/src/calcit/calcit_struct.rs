@@ -111,6 +111,19 @@ impl CalcitStructDef {
       }
   }
 
+  /// Whether a `TypeRef` name refers to this struct definition by qualified
+  /// `definition_ref` or short name fallback.
+  pub(crate) fn matches_type_ref(&self, ref_name: &str) -> bool {
+    let clean_ref = ref_name.trim_start_matches('\'');
+    if let Some(def_ref) = self.definition_ref.as_deref()
+      && clean_ref.contains('/')
+    {
+      return def_ref == clean_ref;
+    }
+    let short_ref = clean_ref.rsplit('/').next().unwrap_or(clean_ref);
+    self.name.ref_str() == short_ref
+  }
+
   /// Data-schema identity deliberately excludes attached impls: decorating a
   /// declaration changes method evidence, not the nominal data type.
   pub fn same_nominal_definition(&self, other: &Self) -> bool {

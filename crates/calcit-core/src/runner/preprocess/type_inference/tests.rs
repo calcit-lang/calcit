@@ -1227,7 +1227,7 @@ fn core_let_tail_uses_initializer_evidence_in_lexical_scope() {
 
 #[test]
 fn preprocessed_match_preserves_merged_branch_type() {
-  let option_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
+  let option_number = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
   let branch_value = |name: &str| local(name, option_number.clone());
   let match_expr = Calcit::from(vec![
     Calcit::Syntax(CalcitSyntax::Match, Arc::from("tests.match-type")),
@@ -1241,7 +1241,7 @@ fn preprocessed_match_preserves_merged_branch_type() {
 
 #[test]
 fn preprocessed_match_skips_only_proven_raise_branches() {
-  let option_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
+  let option_number = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
   let live = local("value", option_number.clone());
   let raise = proc_call(CalcitProc::Raise, vec![Calcit::Str(Arc::from("missing"))]);
   let match_expr = |first: Calcit, second: Calcit| {
@@ -1277,7 +1277,7 @@ fn indexed_match_preserves_live_type_without_narrowing_dynamic() {
     values: Arc::from([Calcit::from(vec![]), Calcit::from(vec![])]),
   })
   .expect("valid enum");
-  let option_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
+  let option_number = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
   let live = local("value", option_number.clone());
   let raise = proc_call(CalcitProc::Raise, vec![Calcit::Str(Arc::from("missing"))]);
   let branch = |tag: &str, value: Calcit| Calcit::from(vec![Calcit::from(vec![Calcit::Tag(EdnTag::from(tag))]), value]);

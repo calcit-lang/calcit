@@ -8,7 +8,7 @@ use crate::calcit::{CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, Calc
 
 use super::env::CoreLintEnv;
 use super::generics::{
-  bind_generic_vars, build_type_var_subst, insert_type_var_binding, lookup_binding, lookup_tv_bounds, subst_opt, where_bounds_satisfied,
+  bind_generic_vars, build_type_var_subst, insert_type_var_binding, lookup_binding, lookup_tv_bounds, where_bounds_satisfied,
 };
 
 impl<'a> CoreLintEnv<'a> {
@@ -104,7 +104,7 @@ impl<'a> CoreLintEnv<'a> {
             && ep
               .iter()
               .zip(ap)
-              .all(|(e, a)| self.is_subtype_with_assumptions(&subst_opt(a, &act_subst), e, ns, assumed))
+              .all(|(e, a)| self.is_subtype_with_assumptions(&Ty::subst_type_vars_opt(a, &act_subst), e, ns, assumed))
         })
       });
       if ok {
@@ -208,7 +208,7 @@ impl<'a> CoreLintEnv<'a> {
       }
       let mut bindings = HashMap::new();
       for (idx, exp_p) in f2_ref.arg_types.iter().enumerate() {
-        if let Some(t) = f1.arg_types.get(idx).or(f1.rest_type.as_ref())
+        if let Some(t) = f1.expected_arg_type(idx)
           && !bind_generic_vars(self, t, exp_p, generics, &mut bindings, ns)
         {
           return false;
@@ -234,15 +234,14 @@ impl<'a> CoreLintEnv<'a> {
       return self.fn_is_subtype(&f1_inst, f2_ref, ns, assumed);
     }
 
-    let (a_ar, e_ar) = (f1.call_arity(), f2.call_arity());
-    if a_ar.min > e_ar.min || a_ar.max.is_some_and(|a| e_ar.max.is_none_or(|e| e > a)) {
+    if !f1.call_arity().subsumes(&f2.call_arity()) {
       return false;
     }
     for idx in 0..f1.arg_types.len().max(f2.arg_types.len()) {
-      let Some(expected) = f2.arg_types.get(idx).or(f2.rest_type.as_ref()) else {
+      let Some(expected) = f2.expected_arg_type(idx) else {
         continue;
       };
-      let Some(actual) = f1.arg_types.get(idx).or(f1.rest_type.as_ref()) else {
+      let Some(actual) = f1.expected_arg_type(idx) else {
         return false;
       };
       if !self.is_subtype_with_assumptions(expected, actual, ns, assumed) {

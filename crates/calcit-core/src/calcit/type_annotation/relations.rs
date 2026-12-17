@@ -158,6 +158,189 @@ pub(crate) fn mentions_any_type_var(ty: &CalcitTypeAnnotation, targets: &HashSet
     })
 }
 
+pub(crate) fn lookup_type_var_bounds<'a>(
+  map: &'a HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
+  name: &str,
+) -> Option<&'a Vec<Arc<CalcitTrait>>> {
+  map
+    .get(CalcitTypeAnnotation::canonical_type_var_name(name))
+    .or_else(|| map.get(name))
+}
+
+pub(crate) fn unsolved_generic_names(generics: &[Arc<str>], bindings: &TypeBindings) -> HashSet<String> {
+  generics
+    .iter()
+    .filter(|g| lookup_type_var_binding(bindings, g).is_none())
+    .map(|g| CalcitTypeAnnotation::canonical_type_var_name(g).to_owned())
+    .collect()
+}
+
+/// Collect canonical bare type-variable names occurring anywhere inside `ty`.
+pub(crate) fn collect_bare_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(name) = node {
+      out.insert(Arc::from(CalcitTypeAnnotation::canonical_type_var_name(name)));
+    }
+    true
+  });
+}
+
+/// Collect raw `TypeVar` names occurring anywhere inside `ty`.
+pub(crate) fn collect_raw_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(name) = node {
+      out.insert(name.clone());
+    }
+    true
+  });
+}
+
+/// Collect both raw and canonical bare `TypeVar` names occurring in a template.
+pub(crate) fn collect_template_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  ty.walk_components(&mut |node| {
+    if let CalcitTypeAnnotation::TypeVar(name) = node {
+      out.insert(name.clone());
+      out.insert(Arc::from(CalcitTypeAnnotation::canonical_type_var_name(name)));
+    }
+    true
+  });
+}
+
+/// Resolver callbacks for structural generic template matching ([`bind_generic_vars_with`]).
+/// Allows both self-contained `CoreLintEnv` (without global caches) and `typed_ir`
+/// lowering to share one structural traversal over [`CalcitTypeAnnotation`].
+pub(crate) trait GenericBindContext {
+  fn unfold_template(&self, ty: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation>;
+  fn unfold_actual(&self, ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation>;
+  fn resolve_struct_args(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Vec<Arc<CalcitTypeAnnotation>>>;
+  fn resolve_enum_args(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Vec<Arc<CalcitTypeAnnotation>>>;
+  fn resolve_fn(
+    &self,
+    raw_actual: &Arc<CalcitTypeAnnotation>,
+    unfolded_actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<CalcitFnTypeAnnotation>>;
+  /// Combine an existing binding for a type variable with a new occurrence.
+  /// Returning `None` rejects the binding as conflicting.
+  fn merge_binding(
+    &self,
+    existing: &Arc<CalcitTypeAnnotation>,
+    actual: &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<CalcitTypeAnnotation>>;
+  /// Whether a template `TypeVar` should be bound (e.g. restricted to declared `generics`).
+  fn should_bind_var(&self, name: &str) -> bool;
+  /// Whether a bare `Dynamic` actual should be skipped instead of bound.
+  fn skip_dynamic_actual(&self) -> bool {
+    false
+  }
+  /// Whether `Nullable(T)` unwraps non-nullable actuals, `Tuple` binds against `List`,
+  /// and argument slices zip leniently.
+  fn lenient_container_match(&self) -> bool {
+    false
+  }
+}
+
+/// Match `template` against `actual` to bind generic variables via `ctx`.
+pub(crate) fn bind_generic_vars_with<C: GenericBindContext>(
+  ctx: &C,
+  template: &CalcitTypeAnnotation,
+  actual: &Arc<CalcitTypeAnnotation>,
+  bindings: &mut TypeBindings,
+) -> bool {
+  let (u_tmpl, u_act) = (ctx.unfold_template(template), ctx.unfold_actual(actual));
+  let lenient = ctx.lenient_container_match();
+  let bind_slice = |ts: &[Arc<CalcitTypeAnnotation>], acts: &[Arc<CalcitTypeAnnotation>], b: &mut TypeBindings| {
+    (lenient || ts.len() == acts.len()) && ts.iter().zip(acts).all(|(t, a)| bind_generic_vars_with(ctx, t, a, b))
+  };
+  match (u_tmpl.as_ref(), u_act.as_ref()) {
+    (CalcitTypeAnnotation::TypeVar(name), _) if ctx.should_bind_var(name) => {
+      if ctx.skip_dynamic_actual() && matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        return true;
+      }
+      let bound = match lookup_type_var_binding(bindings, name) {
+        Some(existing) if existing == actual => return true,
+        Some(existing) => match ctx.merge_binding(existing, actual) {
+          Some(joined) => joined,
+          None => return false,
+        },
+        None => actual.clone(),
+      };
+      insert_type_var_binding(bindings, name, bound);
+      true
+    }
+    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::List(a))
+    | (CalcitTypeAnnotation::Set(t), CalcitTypeAnnotation::Set(a))
+    | (CalcitTypeAnnotation::Ref(t, _), CalcitTypeAnnotation::Ref(a, _))
+    | (CalcitTypeAnnotation::Nullable(t), CalcitTypeAnnotation::Nullable(a)) => bind_generic_vars_with(ctx, t, a, bindings),
+    (CalcitTypeAnnotation::Nullable(t), _) if lenient => bind_generic_vars_with(ctx, t, &u_act, bindings),
+    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::Tuple(slots)) => {
+      CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_none_or(|e| bind_generic_vars_with(ctx, t, e, bindings))
+    }
+    (CalcitTypeAnnotation::Variadic(t), _) => bind_generic_vars_with(ctx, t, actual, bindings),
+    (CalcitTypeAnnotation::Map(tk, tv), CalcitTypeAnnotation::Map(ak, av)) => {
+      bind_generic_vars_with(ctx, tk, ak, bindings) && bind_generic_vars_with(ctx, tv, av, bindings)
+    }
+    (CalcitTypeAnnotation::Tuple(ts), CalcitTypeAnnotation::Tuple(acts)) if lenient || ts.len() == acts.len() => {
+      bind_slice(ts, acts, bindings)
+    }
+    (CalcitTypeAnnotation::Tuple(ts), CalcitTypeAnnotation::List(elem_a)) if lenient => {
+      ts.iter().all(|t| bind_generic_vars_with(ctx, t, elem_a, bindings))
+    }
+    (CalcitTypeAnnotation::AssocType(base, assoc, t_args), _) => {
+      let proj =
+        CalcitTypeAnnotation::project_associated_type_with_args(base.substitute_type_vars(bindings), assoc.clone(), t_args.clone());
+      if proj.as_ref() != u_tmpl.as_ref() {
+        return bind_generic_vars_with(ctx, &proj, actual, bindings);
+      }
+      if let CalcitTypeAnnotation::AssocType(ab, aa, a_args) = u_act.as_ref()
+        && assoc == aa
+        && t_args.len() == a_args.len()
+      {
+        return bind_generic_vars_with(ctx, base, ab, bindings) && bind_slice(t_args, a_args, bindings);
+      }
+      true
+    }
+    (CalcitTypeAnnotation::Struct(_, t_args) | CalcitTypeAnnotation::Enum(_, t_args) | CalcitTypeAnnotation::TypeRef(_, t_args), _)
+      if !t_args.is_empty() =>
+    {
+      if lenient
+        && matches!(
+          u_tmpl.as_ref(),
+          CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::TypeRef(_, _)
+        )
+        && matches!(actual.as_ref(), CalcitTypeAnnotation::Enum(_, a) if a.is_empty())
+      {
+        let never = Arc::new(CalcitTypeAnnotation::Never);
+        return t_args.iter().all(|t| bind_generic_vars_with(ctx, t, &never, bindings));
+      }
+      let a_args = match u_tmpl.as_ref() {
+        CalcitTypeAnnotation::Struct(_, _) => ctx.resolve_struct_args(actual, &u_act),
+        CalcitTypeAnnotation::Enum(_, _) => ctx.resolve_enum_args(actual, &u_act),
+        _ => ctx
+          .resolve_struct_args(actual, &u_act)
+          .or_else(|| ctx.resolve_enum_args(actual, &u_act)),
+      };
+      a_args
+        .filter(|a| lenient || t_args.len() == a.len())
+        .is_none_or(|a| bind_slice(t_args, &a, bindings))
+    }
+    (CalcitTypeAnnotation::Fn(ts), _) => ctx
+      .resolve_fn(actual, &u_act)
+      .filter(|a| lenient || ts.arg_types.len() == a.arg_types.len())
+      .is_none_or(|a| {
+        bind_slice(&ts.arg_types, &a.arg_types, bindings) && bind_generic_vars_with(ctx, &ts.return_type, &a.return_type, bindings)
+      }),
+    _ => true,
+  }
+}
+
 pub(super) fn type_variable_names(types: &[Arc<CalcitTypeAnnotation>]) -> HashSet<Arc<str>> {
   collect_type_variable_names(types, false)
 }

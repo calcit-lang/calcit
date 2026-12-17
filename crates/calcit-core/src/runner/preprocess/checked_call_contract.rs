@@ -33,13 +33,6 @@ pub(crate) struct CheckedCallContract {
   pub lowering: Option<CheckedCallLowering>,
 }
 
-fn core_type_ref(name: &str, args: Vec<Arc<CalcitTypeAnnotation>>) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::TypeRef(
-    Arc::from(format!("{}/{name}", calcit::CORE_NS)),
-    Arc::new(args),
-  ))
-}
-
 fn fn_type(args: Vec<Arc<CalcitTypeAnnotation>>, return_type: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   Arc::new(CalcitTypeAnnotation::from_function_parts(args, return_type))
 }
@@ -146,13 +139,11 @@ fn instantiate_callback_result_type(
     .with_where_bounds(&signature.where_bounds);
   proof.prepare_inputs(inputs.iter().enumerate().filter_map(|(index, input)| {
     signature
-      .arg_types
-      .get(index)
-      .or(signature.rest_type.as_ref())
+      .expected_arg_type(index)
       .map(|parameter| (input.as_ref(), parameter.as_ref()))
   }));
   for (index, input) in inputs.iter().enumerate() {
-    let parameter = signature.arg_types.get(index).or(signature.rest_type.as_ref())?;
+    let parameter = signature.expected_arg_type(index)?;
     if !proof.prove(input, parameter).is_proven() {
       return None;
     }
@@ -162,25 +153,6 @@ fn instantiate_callback_result_type(
     .is_proven()
     .then(|| proof.result(&result))
     .flatten()
-}
-
-fn core_result_type_args(type_value: &CalcitTypeAnnotation) -> Option<&[Arc<CalcitTypeAnnotation>]> {
-  match type_value {
-    CalcitTypeAnnotation::TypeRef(name, args)
-      if matches!(
-        name.trim_start_matches('\'').trim_start_matches(':'),
-        "Result" | "calcit.core/Result"
-      ) && args.len() == 2 =>
-    {
-      Some(args.as_ref())
-    }
-    CalcitTypeAnnotation::Enum(enum_def, args)
-      if enum_def.definition_ref().is_some_and(|name| name.as_ref() == "calcit.core/Result") && args.len() == 2 =>
-    {
-      Some(args.as_ref())
-    }
-    _ => None,
-  }
 }
 
 pub(crate) fn checked_call_contract_arity(fn_ns: &str, fn_def: &str) -> Option<usize> {
@@ -337,10 +309,7 @@ pub(crate) fn select_fn_case(
       if !has_spread {
         let arity_matched: Vec<_> = matched
           .iter()
-          .filter(|case| {
-            let arity = case.call_arity();
-            args.len() >= arity.min && arity.max.is_none_or(|max| args.len() <= max)
-          })
+          .filter(|case| case.call_arity().accepts(args.len()))
           .cloned()
           .collect();
         if arity_matched.len() == 1 {
@@ -486,7 +455,7 @@ fn resolve_checked_call_contract_inner(
         return None;
       };
       let payload = resolve_type_value(items.get(payload_index)?, scope_types)?;
-      Some(core_type_ref("Option", vec![payload]))
+      Some(T::core_option_type(payload))
     })?;
   if fn_def == "zip-with" {
     return zip_with_contract(receiver_type, args, scope_types);
@@ -527,14 +496,13 @@ fn resolve_checked_call_contract_inner(
     _ => receiver_type,
   };
   if fn_def == "result:map" {
-    let type_args = core_result_type_args(receiver_type.as_ref())?;
-    let input_type = type_args[0].clone();
-    let error_type = type_args[1].clone();
+    let (input_type, error_type) = receiver_type.core_result_payloads()?;
+    let (input_type, error_type) = (input_type.clone(), error_type.clone());
     let output_type = callback_return_type(args.get(1)?, scope_types, std::slice::from_ref(&input_type))
       .unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("ResultMapOutput"))));
     return Some(CheckedCallContract {
       expected_types: Some(vec![receiver_type.clone(), fn_type(vec![input_type], output_type.clone())]),
-      return_type: core_type_ref("Result", vec![output_type, error_type]),
+      return_type: T::core_result_type(output_type, error_type),
       lowering: None,
     });
   }
@@ -1169,7 +1137,7 @@ mod tests {
     let input = Arc::new(CalcitTypeAnnotation::Tag);
     let error = Arc::new(CalcitTypeAnnotation::String);
     let output = Arc::new(CalcitTypeAnnotation::Number);
-    let receiver = core_type_ref("Result", vec![input.clone(), error.clone()]);
+    let receiver = CalcitTypeAnnotation::core_result_type(input.clone(), error.clone());
     let mapper = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![input.clone()], output.clone()));
     let args = CalcitList::from(&[local("result", receiver.clone()), local("measure", mapper)] as &[Calcit]);
 
@@ -1182,7 +1150,7 @@ mod tests {
     };
     assert_eq!(callback.arg_types.as_slice(), &[input]);
     assert_eq!(callback.return_type, output);
-    assert_eq!(contract.return_type, core_type_ref("Result", vec![output, error]));
+    assert_eq!(contract.return_type, CalcitTypeAnnotation::core_result_type(output, error));
     assert_eq!(contract.lowering, None);
   }
 
@@ -1207,7 +1175,7 @@ mod tests {
     };
     assert_eq!(callback.arg_types.as_slice(), &[input]);
     assert_eq!(callback.return_type, output);
-    assert_eq!(contract.return_type, core_type_ref("Result", vec![output, error]));
+    assert_eq!(contract.return_type, CalcitTypeAnnotation::core_result_type(output, error));
 
     let user_receiver = Arc::new(CalcitTypeAnnotation::Enum(
       result_enum("app.models"),
@@ -1523,7 +1491,7 @@ mod tests {
   #[test]
   fn map_lookup_preserves_cross_namespace_keys_and_nested_option_payloads() {
     let account = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("accounts/User"), Arc::new(vec![])));
-    let optional_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
+    let optional_number = CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number));
     let receiver = Arc::new(CalcitTypeAnnotation::Map(account.clone(), optional_number.clone()));
     assert_eq!(
       CalcitTypeAnnotation::project_associated_type(receiver.clone(), cirru_edn::EdnTag::new("Key")),

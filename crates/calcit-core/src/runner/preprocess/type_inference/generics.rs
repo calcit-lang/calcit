@@ -228,15 +228,14 @@ pub(super) fn case_args_proven_for_return(
   args: &CalcitList,
   scope_types: &ScopeTypes,
 ) -> bool {
-  let arity = case.call_arity();
-  if args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max) {
+  if !case.call_arity().accepts(args.len()) {
     return false;
   }
   if !super::super::strict_types_enabled() {
     return true;
   }
   for (idx, arg) in args.iter().enumerate().skip(1) {
-    let Some(expected) = case.arg_types.get(idx).or(case.rest_type.as_ref()) else {
+    let Some(expected) = case.expected_arg_type(idx) else {
       break;
     };
     if matches!(

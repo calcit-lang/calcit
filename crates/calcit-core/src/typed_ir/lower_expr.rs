@@ -45,9 +45,8 @@ use super::lower_nominal::{
   resolve_method_return_type_with_args, resolve_struct_field_by_name,
 };
 use super::lower_program::{
-  core_io_print_schema, data_def_args_need_runtime_eval, extract_embedded_hint_fn_schema, extract_tag_from_calcit,
-  fn_type_from_typed_fn, fn_type_from_typed_fn_with_hint, lower_fn_form, lower_runtime_fn, lower_runtime_impl_def,
-  peel_non_compact_quotes_in_data_def,
+  data_def_args_need_runtime_eval, extract_embedded_hint_fn_schema, extract_tag_from_calcit, fn_type_from_typed_fn,
+  fn_type_from_typed_fn_with_hint, lower_fn_form, lower_runtime_fn, lower_runtime_impl_def, peel_non_compact_quotes_in_data_def,
 };
 use super::{current_lowering_generics, normalize_lexical_type_vars};
 
@@ -320,7 +319,7 @@ fn lower_expr_inner(
     }
     Calcit::Proc(proc) => lower_proc_as_lambda(*proc),
     Calcit::Registered(name) if matches!(name.as_ref(), "println" | "echo" | "eprintln") => TypedExpr {
-      ty: core_io_print_schema(),
+      ty: CalcitTypeAnnotation::core_io_print_schema(),
       kind: TypedExprKind::GlobalRef {
         ns: Arc::from(CORE_NS),
         def: name.clone(),

@@ -12,29 +12,6 @@ use super::defs::Linter;
 use super::env::CoreLintEnv;
 use super::stdlib::CORE_STDLIB_INDEX;
 
-pub(super) fn proc_forwarder_arity(func: &TypedFn) -> Option<crate::calcit::ProcArity> {
-  if func.rest_param.is_some() || func.body.len() != 1 {
-    return None;
-  }
-  let Kind::CallProc { proc, args } = &func.body[0].kind else {
-    return None;
-  };
-  let n = func.params.len();
-  if args.len() != n
-    || !args
-      .iter()
-      .zip(&func.params)
-      .all(|(a, p)| matches!(&a.kind, Kind::Local { sym, idx } if *sym == p.sym && *idx == p.idx))
-  {
-    return None;
-  }
-  let arity = proc.arity()?;
-  (arity.min < n && arity.max.is_none_or(|m| m >= n)).then_some(crate::calcit::ProcArity {
-    min: arity.min,
-    max: Some(n),
-  })
-}
-
 fn def_fn_type(env: &CoreLintEnv<'_>, def: &crate::typed_ir::TypedDef, ns: &str, f: &TypedFn) -> Arc<Ty> {
   if env.resolve_to_fn(&def.schema, ns).is_some() {
     def.schema.clone()
