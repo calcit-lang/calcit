@@ -510,14 +510,23 @@ impl CalcitFnTypeAnnotation {
     Some(Edn::Set(set))
   }
 
-  pub(super) fn to_inline_type_schema_edn(&self) -> Edn {
+  fn build_schema_edn_map(&self, include_kind: bool, omit_dynamic_macro_return: bool) -> EdnMapView {
     let args: Vec<Edn> = self.arg_types.iter().map(|t| t.to_type_edn()).collect();
     let mut map = EdnMapView::default();
-    if matches!(self.fn_kind, SchemaKind::Macro) {
+    if include_kind {
+      let kind_str = match self.fn_kind {
+        SchemaKind::Fn => "fn",
+        SchemaKind::Macro => "macro",
+      };
+      map.insert_key("kind", Edn::tag(kind_str));
+    } else if omit_dynamic_macro_return && matches!(self.fn_kind, SchemaKind::Macro) {
       map.insert_key("kind", Edn::tag("macro"));
     }
     map.insert_key("args", Edn::List(EdnListView(args)));
-    if !matches!(self.fn_kind, SchemaKind::Macro) || !matches!(self.return_type.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    if !omit_dynamic_macro_return
+      || !matches!(self.fn_kind, SchemaKind::Macro)
+      || !matches!(self.return_type.as_ref(), CalcitTypeAnnotation::Dynamic)
+    {
       map.insert_key("return", self.return_type.to_type_edn());
     }
     if !self.generics.is_empty() {
@@ -550,7 +559,11 @@ impl CalcitFnTypeAnnotation {
       let cases = self.cases.iter().map(|case| case.to_wrapped_schema_edn()).collect();
       map.insert_key("cases", Edn::List(EdnListView(cases)));
     }
-    Edn::Map(map)
+    map
+  }
+
+  pub(super) fn to_inline_type_schema_edn(&self) -> Edn {
+    Edn::Map(self.build_schema_edn_map(false, true))
   }
 
   /// Convert this fn-type annotation to a [`Calcit`] map value suitable for hint-fn injection.
@@ -583,99 +596,25 @@ impl CalcitFnTypeAnnotation {
   /// Serialize this fn-type annotation to the schema [`Edn`] map format
   /// `{:kind :fn, :args [...], :return ..., :generics [...]}` used in `CodeEntry.schema`.
   pub fn to_schema_edn(&self) -> Edn {
-    let args: Vec<Edn> = self.arg_types.iter().map(|t| t.to_type_edn()).collect();
-    let mut map = EdnMapView::default();
-    let kind_str = match self.fn_kind {
-      SchemaKind::Fn => "fn",
-      SchemaKind::Macro => "macro",
-    };
-    map.insert_key("kind", Edn::tag(kind_str));
-    map.insert_key("args", Edn::List(EdnListView(args)));
-    map.insert_key("return", self.return_type.to_type_edn());
-    if !self.generics.is_empty() {
-      let generics: Vec<Edn> = self
-        .generics
-        .iter()
-        .map(|s| Edn::Symbol(Arc::from(source_type_variable(s).trim_start_matches('\''))))
-        .collect();
-      map.insert_key("generics", Edn::List(EdnListView(generics)));
-    }
-    if let Some(where_bounds) = self.where_bounds_to_edn() {
-      map.insert_key("where", where_bounds);
-    }
-    if let Some(rest) = &self.rest_type {
-      map.insert_key("rest", rest.to_type_edn());
-    }
-    if self.is_async_invocation() {
-      map.insert_key("async", Edn::Bool(true));
-    }
-    if let Some(features) = self.features_to_edn() {
-      map.insert_key("features", features);
-    }
-    if let Some(reason) = self.open_reason.0 {
-      map.insert_key("open", Edn::tag(reason.as_str()));
-    }
-    if let Some(guard) = &self.guard {
-      map.insert_key("guard", guard.to_type_edn());
-    }
-    if !self.cases.is_empty() {
-      let cases = self.cases.iter().map(|case| case.to_wrapped_schema_edn()).collect();
-      map.insert_key("cases", Edn::List(EdnListView(cases)));
-    }
-    Edn::Map(map)
+    Edn::Map(self.build_schema_edn_map(true, false))
   }
 
   pub fn to_wrapped_schema_edn(&self) -> Edn {
-    let args: Vec<Edn> = self.arg_types.iter().map(|t| t.to_type_edn()).collect();
-    let mut map = EdnMapView::default();
-    map.insert_key("args", Edn::List(EdnListView(args)));
-    map.insert_key("return", self.return_type.to_type_edn());
-    if !self.generics.is_empty() {
-      let generics: Vec<Edn> = self
-        .generics
-        .iter()
-        .map(|s| Edn::Symbol(Arc::from(source_type_variable(s).trim_start_matches('\''))))
-        .collect();
-      map.insert_key("generics", Edn::List(EdnListView(generics)));
-    }
-    if let Some(where_bounds) = self.where_bounds_to_edn() {
-      map.insert_key("where", where_bounds);
-    }
-    if let Some(rest) = &self.rest_type {
-      map.insert_key("rest", rest.to_type_edn());
-    }
-    if self.is_async_invocation() {
-      map.insert_key("async", Edn::Bool(true));
-    }
-    if let Some(features) = self.features_to_edn() {
-      map.insert_key("features", features);
-    }
-    if let Some(reason) = self.open_reason.0 {
-      map.insert_key("open", Edn::tag(reason.as_str()));
-    }
-    if let Some(guard) = &self.guard {
-      map.insert_key("guard", guard.to_type_edn());
-    }
-    if !self.cases.is_empty() {
-      let cases = self.cases.iter().map(|case| case.to_wrapped_schema_edn()).collect();
-      map.insert_key("cases", Edn::List(EdnListView(cases)));
-    }
-
-    Edn::enum_value("Fn", vec![Edn::Map(map)])
+    Edn::enum_value("Fn", vec![Edn::Map(self.build_schema_edn_map(false, false))])
   }
 
-  pub fn describe(&self) -> String {
-    let mut remaining = 128;
-    self.describe_bounded(0, &mut remaining)
-  }
-
-  pub(super) fn describe_bounded(&self, depth: usize, remaining: &mut usize) -> String {
+  fn render_bounded(
+    &self,
+    depth: usize,
+    remaining: &mut usize,
+    render_child: fn(&CalcitTypeAnnotation, usize, &mut usize) -> String,
+  ) -> String {
     if depth >= TYPE_DIAGNOSTIC_DEPTH_LIMIT || *remaining == 0 {
       return "…".to_owned();
     }
     *remaining -= 1;
     let generics = if self.generics.is_empty() {
-      "".to_string()
+      String::new()
     } else {
       let rendered = self
         .generics
@@ -702,7 +641,7 @@ impl CalcitFnTypeAnnotation {
         rendered_args.push("…".to_owned());
         break;
       }
-      rendered_args.push(annotation.describe_bounded(depth + 1, remaining));
+      rendered_args.push(render_child(annotation, depth + 1, remaining));
     }
     if let Some(rest) = &self.rest_type {
       if *remaining == 0 {
@@ -710,16 +649,25 @@ impl CalcitFnTypeAnnotation {
           rendered_args.push("…".to_owned());
         }
       } else {
-        rendered_args.push(format!("& {}", rest.describe_bounded(depth + 1, remaining)));
+        rendered_args.push(format!("& {}", render_child(rest, depth + 1, remaining)));
       }
     }
     let args = format!("({})", rendered_args.join(", "));
     format!(
       "{}fn{generics}{where_clause}{args} -> {}{}",
       if self.is_async_invocation() { "async " } else { "" },
-      self.return_type.describe_bounded(depth + 1, remaining),
+      render_child(&self.return_type, depth + 1, remaining),
       self.effect_features_suffix()
     )
+  }
+
+  pub fn describe(&self) -> String {
+    let mut remaining = 128;
+    self.describe_bounded(0, &mut remaining)
+  }
+
+  pub(super) fn describe_bounded(&self, depth: usize, remaining: &mut usize) -> String {
+    self.render_bounded(depth, remaining, CalcitTypeAnnotation::describe_bounded)
   }
 
   pub fn render_signature_brief(&self) -> String {
@@ -728,57 +676,7 @@ impl CalcitFnTypeAnnotation {
   }
 
   pub(super) fn render_signature_brief_bounded(&self, depth: usize, remaining: &mut usize) -> String {
-    if depth >= TYPE_DIAGNOSTIC_DEPTH_LIMIT || *remaining == 0 {
-      return "…".to_owned();
-    }
-    *remaining -= 1;
-    let generics = if self.generics.is_empty() {
-      "".to_string()
-    } else {
-      let rendered = self
-        .generics
-        .iter()
-        .map(|name| format!("'{}", source_type_variable(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-      format!("<{rendered}>")
-    };
-    let where_clause = if self.where_bounds.is_empty() {
-      String::new()
-    } else {
-      let rendered = self
-        .where_bounds
-        .iter()
-        .map(CalcitGenericBound::to_brief_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-      format!(" where {rendered}")
-    };
-    let mut parts = vec![];
-    for annotation in &self.arg_types {
-      if *remaining == 0 {
-        parts.push("…".to_owned());
-        break;
-      }
-      parts.push(annotation.to_brief_string_bounded(depth + 1, remaining));
-    }
-    if let Some(rest) = &self.rest_type {
-      if *remaining == 0 {
-        if parts.last().is_none_or(|part| part != "…") {
-          parts.push("…".to_owned());
-        }
-      } else {
-        parts.push(format!("& {}", rest.to_brief_string_bounded(depth + 1, remaining)));
-      }
-    }
-    let args_repr = format!("({})", parts.join(", "));
-
-    format!(
-      "{}fn{generics}{where_clause}{args_repr} -> {}{}",
-      if self.is_async_invocation() { "async " } else { "" },
-      self.return_type.to_brief_string_bounded(depth + 1, remaining),
-      self.effect_features_suffix()
-    )
+    self.render_bounded(depth, remaining, CalcitTypeAnnotation::to_brief_string_bounded)
   }
 
   /// Render the effect features that take part in `Fn` compatibility, so a
@@ -805,70 +703,45 @@ impl CalcitFnTypeAnnotation {
   /// Match a callable signature while preserving bindings from its enclosing
   /// generic call. This lets sibling callbacks share a return type variable,
   /// such as the two branches accepted by `option:fold`.
+  #[cfg(test)]
   pub(crate) fn compatible_signature_with_bindings(&self, other: &CalcitFnTypeAnnotation, bindings: &mut TypeBindings) -> bool {
-    if self.is_async_invocation() != other.is_async_invocation() {
-      return false;
-    }
-    if !other.accepts_effects_of(self) {
-      return false;
-    }
-    if !self.accepts_call_range(other) {
-      return false;
-    }
+    !self
+      .relate_signature_with_bindings(other, bindings, PlainRelationMode::Compatibility, None)
+      .is_mismatch()
+  }
 
-    // Don't require generics count to match: actual concrete functions don't declare
-    // generics even when expected fn type uses TypeVars. Bindings resolve TypeVars below.
-
-    let mut staged_bindings = bindings.clone();
-
+  fn check_param_pairs(
+    &self,
+    other: &CalcitFnTypeAnnotation,
+    mut check: impl FnMut(&Arc<CalcitTypeAnnotation>, &Arc<CalcitTypeAnnotation>) -> TypeProof,
+  ) -> TypeProof {
+    let mut result = TypeProof::Proven;
     for idx in 0..self.arg_types.len().max(other.arg_types.len()) {
       let Some(expected) = other.arg_types.get(idx).or(other.rest_type.as_ref()) else {
         continue;
       };
-      let actual = self.arg_types.get(idx).or(self.rest_type.as_ref());
-      let Some(actual) = actual else {
-        return false;
+      let Some(actual) = self.arg_types.get(idx).or(self.rest_type.as_ref()) else {
+        return TypeProof::Mismatch;
       };
-      // Callback parameters are contravariant: every value promised by the expected contract
-      // must be accepted by the actual callable. This matters for a function accepting
-      // `optional<T>` being used where a callback receives `T`.
-      if !expected.compatible_with_bindings(actual, &mut staged_bindings) {
-        return false;
-      }
+      result = result.and(check(actual, expected));
     }
-
-    // An expected rest contract may invoke the callback with more values. A rest parameter must
-    // accept them all; a fixed-arity callable had its extra parameters checked against the
-    // rest element above (#2612).
-    if let (Some(expected_rest), Some(actual_rest)) = (&other.rest_type, &self.rest_type)
-      && !expected_rest.compatible_with_bindings(actual_rest, &mut staged_bindings)
-    {
-      return false;
+    // #2612: a fixed-arity callable had its extra parameters checked against the rest element above.
+    if let (Some(actual), Some(expected)) = (&self.rest_type, &other.rest_type) {
+      result = result.and(check(actual, expected));
     }
-
-    if !self
-      .return_type
-      .compatible_with_bindings(other.return_type.as_ref(), &mut staged_bindings)
-    {
-      return false;
-    }
-    *bindings = staged_bindings;
-    true
+    result
   }
 
-  pub(super) fn prove_signature_with_bindings_in_fresh(
+  pub(super) fn relate_signature_with_bindings(
     &self,
     other: &CalcitFnTypeAnnotation,
     bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> TypeProof {
-    /// Follows aliases, bound type variables and type slots to the type the
-    /// proof below would compare. `None` means the walk revisited a name, a
-    /// cycle that cannot settle on any type.
     /// Resolves bindings and removes every nullable layer, however they
     /// alternate (`JsNullish (JsNullish AnyFn)`, `T?` with `T` bound to a
-    /// nullable type). A walk that keeps finding new layers, such as a
-    /// variable bound to a nullable of itself, is unsettled: `None`.
+    /// nullable type). A cycle or unbounded nesting is unsettled: `None`.
     fn resolve_through_nullable(annotation: &Arc<CalcitTypeAnnotation>, bindings: &TypeBindings) -> Option<Arc<CalcitTypeAnnotation>> {
       const MAX_LAYERS: usize = 64;
       let mut current = resolve_bound(annotation, bindings)?;
@@ -897,70 +770,47 @@ impl CalcitFnTypeAnnotation {
       }
     }
 
-    if self.is_async_invocation() != other.is_async_invocation() {
-      return TypeProof::Mismatch;
-    }
-    if !other.accepts_effects_of(self) {
-      return TypeProof::Mismatch;
-    }
-    if !self.accepts_call_range(other) {
+    if self.is_async_invocation() != other.is_async_invocation() || !other.accepts_effects_of(self) || !self.accepts_call_range(other) {
       return TypeProof::Mismatch;
     }
 
+    let is_proof = matches!(mode, PlainRelationMode::Proof);
     let mut staged = bindings.clone();
-    let mut result = TypeProof::Proven;
-    let mut prove_parameter = |actual: &Arc<CalcitTypeAnnotation>, expected: &Arc<CalcitTypeAnnotation>| {
-      // An erased callable parameter can be invoked without validating its
-      // arguments. It cannot stand in for a parameter with a known signature.
-      // An unsettled walk cannot vouch for a signature on either side.
-      // A nullable wrapper (`JsNullish AnyFn`, inferred `T?`) does not change
-      // that: when the value is present it is still an erased callable, so
-      // both sides are compared without their nullable wrappers.
-      let erased = resolve_through_nullable(actual, &staged).is_none_or(|inner| matches!(inner.as_ref(), CalcitTypeAnnotation::DynFn));
-      let requires_signature =
-        resolve_through_nullable(expected, &staged).is_none_or(|inner| inner.resolve_to_nonoptional_fn().is_some());
-      if erased && requires_signature {
-        return TypeProof::Mismatch;
+    let mut result = self.check_param_pairs(other, |actual, expected| {
+      if is_proof {
+        // An erased callable parameter can be invoked without validating its
+        // arguments. It cannot stand in for a parameter with a known signature.
+        let erased =
+          resolve_through_nullable(actual, &staged).is_none_or(|inner| matches!(inner.as_ref(), CalcitTypeAnnotation::DynFn));
+        let requires_signature =
+          resolve_through_nullable(expected, &staged).is_none_or(|inner| inner.resolve_to_nonoptional_fn().is_some());
+        if erased && requires_signature {
+          return TypeProof::Mismatch;
+        }
       }
-      expected.prove_with_staged_bindings_in_fresh(actual, &mut staged, bind_never_vars)
-    };
-    for idx in 0..self.arg_types.len().max(other.arg_types.len()) {
-      let Some(expected) = other.arg_types.get(idx).or(other.rest_type.as_ref()) else {
-        continue;
-      };
-      let Some(actual) = self.arg_types.get(idx).or(self.rest_type.as_ref()) else {
-        return TypeProof::Mismatch;
-      };
-      result = result.and(prove_parameter(actual, expected));
-    }
-    // #2612: a fixed-arity callable had its extra parameters proven against the rest element above.
-    if let (Some(actual), Some(expected)) = (&self.rest_type, &other.rest_type) {
-      result = result.and(prove_parameter(actual, expected));
-    }
+      // Callback parameters are contravariant: every value promised by the expected contract
+      // must be accepted by the actual callable.
+      expected.relate_child(actual, &mut staged, mode, bind_never_vars)
+    });
     result = result.and(
       self
         .return_type
-        .prove_with_staged_bindings_in_fresh(&other.return_type, &mut staged, bind_never_vars),
+        .relate_child(&other.return_type, &mut staged, mode, bind_never_vars),
     );
     if result.is_proven() {
-      // Re-validate callback parameter obligations against the final bindings
-      // (with `bind_never_vars` disabled) so a return-type refinement such as
-      // `Never -> Number` cannot invalidate an earlier contravariant check.
-      let mut recheck = staged.clone();
-      for idx in 0..self.arg_types.len().max(other.arg_types.len()) {
-        let Some(expected) = other.arg_types.get(idx).or(other.rest_type.as_ref()) else {
-          continue;
-        };
-        let Some(actual) = self.arg_types.get(idx).or(self.rest_type.as_ref()) else {
-          return TypeProof::Mismatch;
-        };
-        result = result.and(expected.prove_with_staged_bindings_in_fresh(actual, &mut recheck, None));
-      }
-      if let (Some(actual), Some(expected)) = (&self.rest_type, &other.rest_type) {
-        result = result.and(expected.prove_with_staged_bindings_in_fresh(actual, &mut recheck, None));
-      }
-      if result.is_proven() {
-        *bindings = recheck;
+      if is_proof {
+        // Re-validate callback parameter obligations against the final bindings
+        // (with `bind_never_vars` disabled) so a return-type refinement such as
+        // `Never -> Number` cannot invalidate an earlier contravariant check.
+        let mut recheck = staged.clone();
+        result = result.and(self.check_param_pairs(other, |actual, expected| {
+          expected.relate_one_with_bindings(actual, &mut recheck, PlainRelationMode::Proof, None)
+        }));
+        if result.is_proven() {
+          *bindings = recheck;
+        }
+      } else {
+        *bindings = staged;
       }
     }
     result
