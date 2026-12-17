@@ -139,24 +139,29 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    if clean_method == "to-string"
-      && args.is_empty()
-      && matches!(
+    if clean_method == "to-string" && args.is_empty() {
+      if matches!(recv_ty, CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
+        return Err(PerceusCodegenError::new(
+          self.owner,
+          format!("E_WASM_TARGET: `calcit.core/to-string` requires concrete receiver type evidence, got `{recv_eff}`"),
+        ));
+      }
+      if matches!(
         recv_ty,
         CalcitTypeAnnotation::String
           | CalcitTypeAnnotation::Number
           | CalcitTypeAnnotation::Numeric(_)
           | CalcitTypeAnnotation::Bool
           | CalcitTypeAnnotation::Tag
-      )
-    {
-      self.emit_expr(receiver)?;
-      let v_ty = wasm_val_type(recv_ty);
-      let tmp = self.alloc_local(v_ty);
-      self.emit(Instruction::LocalSet(tmp));
-      let s_tmp = self.emit_local_to_str(tmp, recv_ty, false, false)?;
-      self.emit(Instruction::LocalGet(s_tmp));
-      return Ok(());
+      ) {
+        self.emit_expr(receiver)?;
+        let v_ty = wasm_val_type(recv_ty);
+        let tmp = self.alloc_local(v_ty);
+        self.emit(Instruction::LocalSet(tmp));
+        let s_tmp = self.emit_local_to_str(tmp, recv_ty, false, false)?;
+        self.emit(Instruction::LocalGet(s_tmp));
+        return Ok(());
+      }
     }
 
     let method = clean_method;
