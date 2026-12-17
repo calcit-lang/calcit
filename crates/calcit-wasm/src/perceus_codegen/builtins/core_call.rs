@@ -109,17 +109,6 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::Str => self.emit_str_variadic(args),
       CoreCallIntrinsic::StrSpaced => self.emit_str_spaced(args),
       CoreCallIntrinsic::InternalStrSpaced => self.emit_internal_str_spaced(args),
-      CoreCallIntrinsic::ToString => {
-        self.expect_arity("to-string", args, 1)?;
-        let eff = self.effective_type(&args[0]);
-        if matches!(eff.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic) {
-          return Err(PerceusCodegenError::new(
-            self.owner.to_owned(),
-            format!("E_WASM_TARGET: `calcit.core/to-string` requires concrete receiver type evidence, got `{eff}`"),
-          ));
-        }
-        self.emit_call_proc(expr_ty, CalcitProc::TurnString, args)
-      }
       CoreCallIntrinsic::StdioLine => self.emit_wasi_stdio_line(name, args),
       CoreCallIntrinsic::Swap => self.emit_ref_swap(expr_ty, args),
       CoreCallIntrinsic::IsRef => {
@@ -155,10 +144,6 @@ impl<'a> FnCodegen<'a> {
       CoreCallIntrinsic::TupleNth => {
         self.expect_arity("&tuple:nth", args, 2)?;
         self.emit_tuple_nth(expr_ty, &args[0], &args[1])
-      }
-      CoreCallIntrinsic::BufferToUtf8Alias => {
-        self.expect_arity("buffer->utf8", args, 1)?;
-        self.emit_buffer_recode(&args[0], DESC_STRING)
       }
       CoreCallIntrinsic::DecodeMapAs => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {

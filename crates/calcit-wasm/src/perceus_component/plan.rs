@@ -373,10 +373,6 @@ pub(crate) fn prepare_component_for_program(
     let _ = registry.intern_string(b"fs-path:walk-dir failed");
     let _ = registry.intern_string(b"try-read-dir failed");
   }
-  if plan.uses_wait || plan.uses_preview1_poll {
-    let _ = registry.intern_string(b"wait-ms failed");
-    let _ = registry.intern_string(b"wait-ms expected an integer millisecond duration in 0..4294967295");
-  }
 
   let str_ty = Arc::new(CalcitTypeAnnotation::String);
   let buf_ty = Arc::new(CalcitTypeAnnotation::Buffer);
@@ -1069,28 +1065,6 @@ fn scan_expr_wasi_usage(
             {
               plan.uses_stderr = true;
             }
-          }
-          "wait-ms" => {
-            require_wasi_wait_capability(owner, callee_def.as_ref(), options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_wait = true;
-            } else {
-              plan.uses_preview1_poll = true;
-            }
-          }
-          "secure-random-bytes" => {
-            require_wasi_clock_or_random_capability(owner, callee_def.as_ref(), options)?;
-            let _ = registry.intern_string(b"secure-random-bytes failed");
-            let _ = registry.intern_string(b"secure-random-bytes expected an integer byte count in 0..65536");
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_random = true;
-            } else {
-              plan.uses_preview1_random = true;
-            }
-          }
-          "fs:path" => {
-            let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
-            plan.fs_path_layout = ensure_struct_layout(registry, None, fsp.as_ref());
           }
           "try-read-dir" => {
             require_wasi_wait_capability(owner, "&fs-read-dir", options)?;

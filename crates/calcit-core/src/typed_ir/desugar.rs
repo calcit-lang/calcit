@@ -401,19 +401,7 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       return;
     }
     ("read-stdin-text", 0) => {
-      let result_ty = match crate::program::lookup_runtime_ready(CORE_NS, "Result") {
-        Some(crate::calcit::Calcit::EnumDef(ed)) => Arc::new(CalcitTypeAnnotation::EnumDef(ed)),
-        _ => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)),
-      };
-      let result_ref = TypedExpr::new(
-        result_ty,
-        TypedExprKind::GlobalRef {
-          ns: Arc::from(CORE_NS),
-          def: Arc::from("Result"),
-          def_id: None,
-        },
-      )
-      .with_location(loc.clone());
+      let result_ref = core_result_global_ref(loc.clone());
       let err_msg = TypedExpr::new(
         Arc::new(CalcitTypeAnnotation::String),
         TypedExprKind::Literal(TypedLiteral::Str(Arc::from(
@@ -424,6 +412,46 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       expr.kind = TypedExprKind::CallProc {
         proc: CalcitProc::NativeReadStdinText,
         args: vec![result_ref, err_msg],
+      };
+      return;
+    }
+    ("wait-ms", 1) => {
+      let ms = args.pop().expect("arity checked");
+      let result_ref = core_result_global_ref(loc.clone());
+      let err_msg = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::String),
+        TypedExprKind::Literal(TypedLiteral::Str(Arc::from("wait-ms failed"))),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::CallProc {
+        proc: CalcitProc::NativeWaitMs,
+        args: vec![result_ref, ms, err_msg],
+      };
+      return;
+    }
+    ("secure-random-bytes", 1) => {
+      let size = args.pop().expect("arity checked");
+      let result_ref = core_result_global_ref(loc.clone());
+      let err_msg = TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::String),
+        TypedExprKind::Literal(TypedLiteral::Str(Arc::from("secure-random-bytes failed"))),
+      )
+      .with_location(loc);
+      expr.kind = TypedExprKind::CallProc {
+        proc: CalcitProc::NativeSecureRandomBytes,
+        args: vec![result_ref, size, err_msg],
+      };
+      return;
+    }
+    ("fs:path", 1) => {
+      let path_arg = args.pop().expect("arity checked");
+      let struct_def = match crate::program::lookup_runtime_ready(CORE_NS, "FsPath") {
+        Some(crate::calcit::Calcit::StructDef(sd)) => Some(sd),
+        _ => None,
+      };
+      expr.kind = TypedExprKind::StructConstruct {
+        struct_def,
+        fields: vec![(cirru_edn::EdnTag::new("value"), path_arg)],
       };
       return;
     }
@@ -586,6 +614,22 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
   if let Some(canonical_name) = canonicalize_core_alias(def_name) {
     *callee_def = Arc::from(canonical_name);
   }
+}
+
+fn core_result_global_ref(loc: Option<Arc<crate::calcit::NodeLocation>>) -> TypedExpr {
+  let result_ty = match crate::program::lookup_runtime_ready(CORE_NS, "Result") {
+    Some(crate::calcit::Calcit::EnumDef(ed)) => Arc::new(CalcitTypeAnnotation::EnumDef(ed)),
+    _ => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)),
+  };
+  TypedExpr::new(
+    result_ty,
+    TypedExprKind::GlobalRef {
+      ns: Arc::from(CORE_NS),
+      def: Arc::from("Result"),
+      def_id: None,
+    },
+  )
+  .with_location(loc)
 }
 
 fn fold_left_same_type_proc(
@@ -790,6 +834,7 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
 
     // Buffer & String facades
     ("buffer:to-utf8" | "buffer-to-utf8", 1) => Some("to-utf8"),
+    ("to-string", 1) => Some("to-string"),
     ("strip-prefix", 2) => Some("strip-prefix"),
     ("strip-suffix", 2) => Some("strip-suffix"),
     ("str-find-index", 2) => Some("find-index"),
@@ -1192,6 +1237,43 @@ mod tests {
       &bmax.kind,
       TypedExprKind::CallDirect { callee_ns, callee_def, args }
         if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&max" && args.len() == 2
+    ));
+  }
+
+  #[test]
+  fn desugars_phase5_wasi_and_trait_facades() {
+    let mut to_str_call = core_call("to-string", vec![num_lit(42.0)], CalcitTypeAnnotation::String);
+    desugar_typed_expr(&mut to_str_call);
+    assert!(matches!(
+      &to_str_call.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "to-string" && args.is_empty()
+    ));
+
+    let mut fs_path_call = core_call("fs:path", vec![num_lit(0.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut fs_path_call);
+    assert!(matches!(
+      &fs_path_call.kind,
+      TypedExprKind::StructConstruct { fields, .. } if fields.len() == 1 && fields[0].0.ref_str() == "value"
+    ));
+
+    let mut wait_call = core_call("wait-ms", vec![num_lit(5.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut wait_call);
+    assert!(matches!(
+      &wait_call.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeWaitMs,
+        args
+      } if args.len() == 3
+    ));
+
+    let mut rand_call = core_call("secure-random-bytes", vec![num_lit(16.0)], CalcitTypeAnnotation::Dynamic);
+    desugar_typed_expr(&mut rand_call);
+    assert!(matches!(
+      &rand_call.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeSecureRandomBytes,
+        args
+      } if args.len() == 3
     ));
   }
 }
