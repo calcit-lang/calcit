@@ -536,6 +536,7 @@ function $callMethod(receiver, method, ...args) {
     if (method === "eq?") return $eq(receiver, args[0]);
     if (method === "len" || method === "count") return $count(receiver);
     if ($isStruct(receiver)) {
+      if (method === "empty?") return $count(receiver) === 0;
       if (method === "contains?") return $structContains(receiver, args[0]);
       if (method === "contains-field?") return $structContainsField(receiver, args[0]);
       if (method === "to-map") return $structToMap(receiver);

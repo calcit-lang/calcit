@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty, FnOpenReason};
+use crate::calcit::{
+  CORE_NS, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTrait, CalcitTypeAnnotation as Ty, FnOpenReason, OpenTypeFamily,
+};
 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
@@ -159,6 +161,9 @@ impl Linter<'_, '_> {
     let clean = method.trim_start_matches(['.', ':']);
     let label = format!("method call `.{clean}`");
     let unfolded = env.unfold_type_alias(recv_ty, ns);
+    if matches!(unfolded.as_ref(), Ty::Never) {
+      return Some(Arc::new(Ty::Never));
+    }
     let full_args = prepend_ty(recv_ty, arg_tys);
 
     // 1. Trait object / trait value / external-object trait / bounded type variable dispatch.
@@ -244,17 +249,15 @@ impl Linter<'_, '_> {
       let ok = self.check_arity("`update` callback", 1, ar.min, ar.max) && (self.allow_decode_dyn || !hint.contains_dynamic());
       return ok.then(|| hint.clone());
     }
-    if matches!(unfolded.as_ref(), Ty::Tuple(_)) {
-      if clean == "empty?" && arg_tys.is_empty() {
-        return Some(Arc::new(Ty::Bool));
+    if matches!(unfolded.as_ref(), Ty::Tuple(_) | Ty::OpenFamily(OpenTypeFamily::Struct)) && clean == "empty?" && arg_tys.is_empty() {
+      return Some(Arc::new(Ty::Bool));
+    }
+    if matches!(unfolded.as_ref(), Ty::Tuple(_)) && clean == "includes?" && arg_tys.len() == 1 {
+      if !self.allow_decode_dyn && (recv_ty.contains_dynamic() || arg_tys[0].contains_dynamic()) {
+        let (a, b) = (recv_ty.to_brief_string(), arg_tys[0].to_brief_string());
+        self.dyn_err(format!("`includes?` compares unsealed dynamic operands `{a}` and `{b}`"));
       }
-      if clean == "includes?" && arg_tys.len() == 1 {
-        if !self.allow_decode_dyn && (recv_ty.contains_dynamic() || arg_tys[0].contains_dynamic()) {
-          let (a, b) = (recv_ty.to_brief_string(), arg_tys[0].to_brief_string());
-          self.dyn_err(format!("`includes?` compares unsealed dynamic operands `{a}` and `{b}`"));
-        }
-        return Some(Arc::new(Ty::Bool));
-      }
+      return Some(Arc::new(Ty::Bool));
     }
     if let Some(sym) = primitive_methods_symbol(&unfolded)
       && let Some((t_ns, t_def)) = CORE_STDLIB_INDEX.method_targets.get(&(sym.to_owned(), clean.to_owned()))
