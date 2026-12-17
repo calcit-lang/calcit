@@ -1,20 +1,9 @@
 //! Independent, self-contained Core Lint type verifier for [`TypedProgram`].
 //!
-//! Inspired by GHC Core Lint (System FC), this pass operates directly on a
-//! lowered [`TypedProgram`] **without** consulting mutable frontend `preprocess`
-//! caches or `PROGRAM_CODE_DATA`. It builds an isolated declaration environment
-//! from the `TypedProgram` itself plus the immutable bundled `calcit.core`
-//! snapshot, then bottom-up synthesizes and checks every definition and
-//! expression for:
-//!
-//! - Zero `Dynamic` / `DynFn` / `AnonymousEnum` type leakage and zero `Opaque` nodes
-//! - Lexical scope completeness for `Local` bindings and `Recur` targets
-//! - Type Preservation across `Let`, `Do`, `If`, `Match`, `Lambda`, `ResetRef`, and `Function` bodies
-//! - Nominal `Struct` construction, field projection, and functional field updates
-//! - Nominal `Enum` variant construction, pattern payload bindings, and `Match` exhaustiveness
-//! - Direct, dynamic, builtin proc, trait, and method call arity & generic instantiation
-//! - Object-safe `DynBox` trait implementation evidence
-//! - Closed existential `AnyBox` / `AnyDowncast -> Option<T>` axioms
+//! Operates directly on a lowered [`TypedProgram`] without consulting mutable
+//! frontend `preprocess` caches or `PROGRAM_CODE_DATA`, checking zero `Dynamic`
+//! leakage, lexical scope completeness, type preservation, nominal `Struct`/`Enum`
+//! ops, `Match` exhaustiveness, call arity/generics, `DynBox`, and `AnyBox`/`AnyDowncast`.
 
 use std::fmt;
 
@@ -87,8 +76,7 @@ impl fmt::Display for CoreLintErrorKind {
   }
 }
 
-/// Normalize nested CoreLint owners such as `ns/def/<lambda>` back to the
-/// owning top-level definition `ns/def` for audit deduplication.
+/// Normalize nested CoreLint owners such as `ns/def/<lambda>` back to `ns/def`.
 pub fn normalize_core_lint_owner(mut owner: &str) -> &str {
   while let Some(stripped) = owner.strip_suffix("/<lambda>") {
     owner = stripped;
@@ -110,14 +98,8 @@ pub struct CoreLintError {
 
 impl fmt::Display for CoreLintError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(
-      f,
-      "{}{} [{}]: {}",
-      self.owner,
-      crate::typed_ir::format_location_suffix_with_origin(self.location.as_ref(), self.location_inherited),
-      self.kind,
-      self.message
-    )
+    let loc = crate::typed_ir::format_location_suffix_with_origin(self.location.as_ref(), self.location_inherited);
+    write!(f, "{}{loc} [{}]: {}", self.owner, self.kind, self.message)
   }
 }
 
@@ -131,49 +113,42 @@ pub struct CoreLintReport {
   pub expressions_checked: usize,
 }
 
-/// Alias for [`verify_typed_program`] matching the compiler pipeline gate name.
 pub fn verify_typed_ir(program: &TypedProgram) -> Result<CoreLintReport, Vec<CoreLintError>> {
   verify_typed_program(program)
 }
 
-/// Run Core Lint across an entire [`TypedProgram`], returning both verification
-/// statistics and all collected errors without consulting frontend caches.
 pub fn lint_typed_program(program: &TypedProgram) -> (CoreLintReport, Vec<CoreLintError>) {
   lint_typed_program_inner(program, false)
 }
 
-/// Run Core Lint across a reachable [`TypedProgram`] for the Typed Core JS backend,
-/// allowing `:js-ffi` host boundaries (already checked by `audit_typed_def_for_js`)
-/// and sanctioned `(:open :decode)` / closed `:cases` boundaries while enforcing
-/// all static type, arity, nominal struct/enum, match, trait, and recur invariants.
 pub fn lint_typed_program_for_js(program: &TypedProgram) -> (CoreLintReport, Vec<CoreLintError>) {
   lint_typed_program_inner(program, true)
 }
 
 fn lint_typed_program_inner(program: &TypedProgram, js_target_mode: bool) -> (CoreLintReport, Vec<CoreLintError>) {
   let env = CoreLintEnv::build(program);
-  let mut report = CoreLintReport::default();
-  let mut errors = Vec::new();
-
+  let (mut report, mut errors) = (CoreLintReport::default(), Vec::new());
   for (ns, module) in &program.modules {
     for (name, def) in &module.defs {
       report.definitions_checked += 1;
-      let owner = format!("{ns}/{name}");
-      verify_def(&env, ns.as_ref(), &owner, def, js_target_mode, &mut report, &mut errors);
+      verify_def(
+        &env,
+        ns.as_ref(),
+        &format!("{ns}/{name}"),
+        def,
+        js_target_mode,
+        &mut report,
+        &mut errors,
+      );
     }
   }
-
-  for err in &mut errors {
-    if err.location.is_none() {
-      err.location_inherited = false;
-    }
-  }
-
+  errors
+    .iter_mut()
+    .filter(|e| e.location.is_none())
+    .for_each(|e| e.location_inherited = false);
   (report, errors)
 }
 
-/// Independently type-check an entire [`TypedProgram`] bottom-up without
-/// consulting frontend `preprocess` caches.
 pub fn verify_typed_program(program: &TypedProgram) -> Result<CoreLintReport, Vec<CoreLintError>> {
   let (report, errors) = lint_typed_program(program);
   if errors.is_empty() { Ok(report) } else { Err(errors) }

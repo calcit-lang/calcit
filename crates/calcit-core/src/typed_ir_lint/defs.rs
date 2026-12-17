@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitGenericBound, CalcitProc, CalcitTrait, CalcitTypeAnnotation};
+use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitProc, CalcitTrait, CalcitTypeAnnotation as Ty};
 use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, TypedFn};
 
 use super::env::CoreLintEnv;
@@ -11,8 +11,8 @@ use super::expr::{verify_expr, verify_expr_in_case, verify_seq};
 use super::methods::lookup_trait_method_type;
 use super::narrowing::{bind_fresh_local, set_narrowed_local};
 use super::subtype::{
-  canonical_type_var_name, collect_free_type_var_names, contains_dynamic_type, fn_has_static_decode_boundary,
-  fn_has_verified_closed_cases, specialize_trait_method_sig,
+  canonical_type_var_name, contains_dynamic_type, fn_has_static_decode_boundary, fn_has_verified_closed_cases,
+  specialize_trait_method_sig,
 };
 use super::{CoreLintError, CoreLintErrorKind, CoreLintReport};
 
@@ -39,33 +39,47 @@ impl<'a, 'b> FnVerifyCtx<'a, 'b> {
     }
   }
   pub(super) fn err(&self, errors: &mut Vec<CoreLintError>, kind: CoreLintErrorKind, message: impl Into<String>) {
-    push_err(errors, self.owner, kind, message);
+    errors.push(CoreLintError {
+      owner: self.owner.to_owned(),
+      kind,
+      message: message.into(),
+      location: None,
+      location_inherited: false,
+    });
   }
-  pub(super) fn type_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::TypeMismatch, message);
+  pub(super) fn type_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::TypeMismatch, msg);
   }
-  pub(super) fn arity_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::ArityMismatch, message);
+  pub(super) fn arity_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::ArityMismatch, msg);
   }
-  pub(super) fn dyn_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::DynamicLeakage, message);
+  pub(super) fn dyn_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::DynamicLeakage, msg);
   }
-  pub(super) fn struct_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::InvalidStructOp, message);
+  pub(super) fn struct_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::InvalidStructOp, msg);
   }
-  pub(super) fn enum_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::InvalidEnumOp, message);
+  pub(super) fn enum_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::InvalidEnumOp, msg);
   }
-  pub(super) fn trait_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::InvalidTraitOp, message);
+  pub(super) fn trait_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::InvalidTraitOp, msg);
   }
-  pub(super) fn match_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::InvalidMatch, message);
+  pub(super) fn match_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::InvalidMatch, msg);
   }
-  pub(super) fn any_err(&self, errors: &mut Vec<CoreLintError>, message: impl Into<String>) {
-    self.err(errors, CoreLintErrorKind::InvalidAnyOp, message);
+  pub(super) fn any_err(&self, errors: &mut Vec<CoreLintError>, msg: impl Into<String>) {
+    self.err(errors, CoreLintErrorKind::InvalidAnyOp, msg);
   }
-
+  pub(super) fn expect_type(&self, errors: &mut Vec<CoreLintError>, desc: &str, got: &Ty, expected: &str) {
+    self.expect_err(errors, CoreLintErrorKind::TypeMismatch, desc, got, expected);
+  }
+  pub(super) fn expect_err(&self, errors: &mut Vec<CoreLintError>, kind: CoreLintErrorKind, desc: &str, got: &Ty, expected: &str) {
+    self.err(errors, kind, format!("{desc} expects {expected}, got `{}`", got.to_brief_string()));
+  }
+  pub(super) fn expect_ty(&self, errors: &mut Vec<CoreLintError>, kind: CoreLintErrorKind, desc: &str, got: &Ty, expected: &Ty) {
+    self.expect_err(errors, kind, desc, got, &format!("`{}`", expected.to_brief_string()));
+  }
   pub(super) fn check_arity(
     &self,
     errors: &mut Vec<CoreLintError>,
@@ -81,12 +95,11 @@ impl<'a, 'b> FnVerifyCtx<'a, 'b> {
     }
     true
   }
-
   pub(super) fn check_subtype(
     &self,
     errors: &mut Vec<CoreLintError>,
-    actual: &CalcitTypeAnnotation,
-    expected: &CalcitTypeAnnotation,
+    actual: &Ty,
+    expected: &Ty,
     msg: impl FnOnce() -> String,
   ) -> bool {
     if !self.env.is_subtype(actual, expected, self.ns) {
@@ -95,14 +108,7 @@ impl<'a, 'b> FnVerifyCtx<'a, 'b> {
     }
     true
   }
-
-  pub(super) fn check_subtype_desc(
-    &self,
-    errors: &mut Vec<CoreLintError>,
-    actual: &CalcitTypeAnnotation,
-    expected: &CalcitTypeAnnotation,
-    desc: &str,
-  ) -> bool {
+  pub(super) fn check_subtype_desc(&self, errors: &mut Vec<CoreLintError>, actual: &Ty, expected: &Ty, desc: &str) -> bool {
     self.check_subtype(errors, actual, expected, || {
       format!(
         "{desc} synthesizes `{}`, expected `{}`",
@@ -111,14 +117,7 @@ impl<'a, 'b> FnVerifyCtx<'a, 'b> {
       )
     })
   }
-
-  pub(super) fn check_no_dynamic(
-    &self,
-    errors: &mut Vec<CoreLintError>,
-    ty: &CalcitTypeAnnotation,
-    allow_decode: bool,
-    desc: &str,
-  ) -> bool {
+  pub(super) fn check_no_dynamic(&self, errors: &mut Vec<CoreLintError>, ty: &Ty, allow_decode: bool, desc: &str) -> bool {
     if !allow_decode && contains_dynamic_type(ty) {
       self.dyn_err(errors, format!("{desc} has unsealed dynamic type `{}`", ty.to_brief_string()));
       return false;
@@ -133,28 +132,18 @@ pub(super) fn insert_where_bounds(bounds: &mut HashMap<Arc<str>, Vec<Arc<CalcitT
   }
 }
 
-pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>;
-
-pub(super) fn push_err(errors: &mut Vec<CoreLintError>, owner: &str, kind: CoreLintErrorKind, message: impl Into<String>) {
-  errors.push(CoreLintError {
-    owner: owner.to_owned(),
-    kind,
-    message: message.into(),
-    location: None,
-    location_inherited: false,
-  });
-}
+pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<Ty>>;
 
 fn verify_impl_method_against_trait(
   mctx: &FnVerifyCtx<'_, '_>,
   impl_name: &cirru_edn::EdnTag,
   origin_trait: &Arc<CalcitTrait>,
   method_tag: &cirru_edn::EdnTag,
-  synth_ty: Option<&Arc<CalcitTypeAnnotation>>,
+  synth_ty: Option<&Arc<Ty>>,
   errors: &mut Vec<CoreLintError>,
 ) {
   let (env, ns) = (mctx.env, mctx.ns);
-  let Some(trait_method_ty) = lookup_trait_method_type(origin_trait, method_tag.ref_str()) else {
+  let Some(tm_ty) = lookup_trait_method_type(origin_trait, method_tag.ref_str()) else {
     mctx.trait_err(
       errors,
       format!(
@@ -164,7 +153,7 @@ fn verify_impl_method_against_trait(
     );
     return;
   };
-  if env.unfold_type_alias(&trait_method_ty, ns).is_any_fn_family() {
+  if env.unfold_type_alias(&tm_ty, ns).is_any_fn_family() {
     if synth_ty.and_then(|t| env.resolve_to_fn(t, ns)).is_none() {
       mctx.type_err(
         errors,
@@ -176,57 +165,55 @@ fn verify_impl_method_against_trait(
     }
     return;
   }
-  let (Some(synth_fn), Some(trait_fn)) = (
-    synth_ty.and_then(|t| env.resolve_to_fn(t, ns)),
-    env.resolve_to_fn(&trait_method_ty, ns),
-  ) else {
+  let (Some(synth_fn), Some(trait_fn)) = (synth_ty.and_then(|t| env.resolve_to_fn(t, ns)), env.resolve_to_fn(&tm_ty, ns)) else {
     return;
   };
   if synth_fn.arg_types.len() != trait_fn.arg_types.len() || synth_fn.rest_type.is_some() != trait_fn.rest_type.is_some() {
+    let (sa, ta) = (synth_fn.arg_types.len(), trait_fn.arg_types.len());
     mctx.arity_err(
       errors,
       format!(
-        "impl method `{method_tag}` arity {} does not match trait `{}` method arity {}",
-        synth_fn.arg_types.len(),
-        origin_trait.name,
-        trait_fn.arg_types.len()
+        "impl method `{method_tag}` arity {sa} does not match trait `{}` method arity {ta}",
+        origin_trait.name
       ),
     );
     return;
   }
   let Some(recv_ty) = synth_fn.arg_types.first() else { return };
-  let recv_is_generic = matches!(
-    recv_ty.as_ref(),
-    CalcitTypeAnnotation::TypeVar(v) if synth_fn.generics.iter().any(|g| canonical_type_var_name(g) == canonical_type_var_name(v))
-  );
-  let mut expected_trait_fn = if recv_is_generic {
+  let recv_generic = matches!(recv_ty.as_ref(), Ty::TypeVar(v) if synth_fn.generics.iter().any(|g| canonical_type_var_name(g) == canonical_type_var_name(v)));
+  let mut exp_trait_fn = if recv_generic {
     trait_fn.as_ref().clone()
   } else {
     specialize_trait_method_sig(&trait_fn, recv_ty)
   };
-  let synth_fn_ty = if synth_fn.generics.is_empty() && !expected_trait_fn.generics.is_empty() {
+  let synth_fn_ty = if synth_fn.generics.is_empty() && !exp_trait_fn.generics.is_empty() {
     let mut recv_vars = HashSet::new();
-    collect_free_type_var_names(recv_ty, &mut recv_vars);
+    recv_ty.walk_components(&mut |n| {
+      if let Ty::TypeVar(v) = n {
+        recv_vars.insert(canonical_type_var_name(v).to_owned());
+      }
+      true
+    });
     if !recv_vars.is_empty() {
-      Arc::make_mut(&mut expected_trait_fn.generics).retain(|g| !recv_vars.contains(canonical_type_var_name(g)));
+      Arc::make_mut(&mut exp_trait_fn.generics).retain(|g| !recv_vars.contains(canonical_type_var_name(g)));
     }
-    if !expected_trait_fn.generics.is_empty() {
-      let mut quantified = synth_fn.as_ref().clone();
-      quantified.generics = expected_trait_fn.generics.clone();
-      quantified.where_bounds = expected_trait_fn.where_bounds.clone();
-      CalcitTypeAnnotation::Fn(Arc::new(quantified))
+    if !exp_trait_fn.generics.is_empty() {
+      let mut q = synth_fn.as_ref().clone();
+      q.generics = exp_trait_fn.generics.clone();
+      q.where_bounds = exp_trait_fn.where_bounds.clone();
+      Ty::Fn(Arc::new(q))
     } else {
-      CalcitTypeAnnotation::Fn(synth_fn.clone())
+      Ty::Fn(synth_fn.clone())
     }
   } else {
-    CalcitTypeAnnotation::Fn(synth_fn.clone())
+    Ty::Fn(synth_fn.clone())
   };
-  let expected_fn_ty = CalcitTypeAnnotation::Fn(Arc::new(expected_trait_fn));
-  mctx.check_subtype(errors, &synth_fn_ty, &expected_fn_ty, || {
+  let exp_fn_ty = Ty::Fn(Arc::new(exp_trait_fn));
+  mctx.check_subtype(errors, &synth_fn_ty, &exp_fn_ty, || {
     format!(
       "impl method `{method_tag}` signature `{}` does not match trait signature `{}`",
       synth_fn_ty.to_brief_string(),
-      expected_fn_ty.to_brief_string()
+      exp_fn_ty.to_brief_string()
     )
   });
 }
@@ -235,134 +222,109 @@ fn verify_impl_method_against_trait(
 fn verify_fn_schema_and_cases(
   ctx: &FnVerifyCtx<'_, '_>,
   func: &TypedFn,
-  schema_fn: &crate::calcit::CalcitFnTypeAnnotation,
+  schema_fn: &CalcitFnTypeAnnotation,
   type_var_bounds: &HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
   allow_decode_dyn: bool,
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
 ) {
   let (env, ns) = (ctx.env, ctx.ns);
-  let check_arity = |sig: &crate::calcit::CalcitFnTypeAnnotation, desc: &str, errs: &mut Vec<CoreLintError>| -> bool {
-    if func.params.len() != sig.arg_types.len() || func.rest_param.is_some() != sig.rest_type.is_some() {
+  let check_sig = |sig: &CalcitFnTypeAnnotation, desc: &str, exact: bool, errs: &mut Vec<CoreLintError>| -> bool {
+    let (fp, fr, sp, sr) = (
+      func.params.len(),
+      func.rest_param.is_some(),
+      sig.arg_types.len(),
+      sig.rest_type.is_some(),
+    );
+    if fp != sp || fr != sr {
       ctx.arity_err(
         errs,
-        format!(
-          "function parameter count ({}, rest={}) disagrees with {desc} ({}, rest={})",
-          func.params.len(),
-          func.rest_param.is_some(),
-          sig.arg_types.len(),
-          sig.rest_type.is_some()
-        ),
+        format!("function parameter count ({fp}, rest={fr}) disagrees with {desc} ({sp}, rest={sr})"),
       );
       return false;
+    }
+    for (idx, (p, s_arg)) in func.params.iter().zip(&sig.arg_types).enumerate() {
+      if !contains_dynamic_type(&p.ty) && !contains_dynamic_type(s_arg) {
+        let ok = if exact {
+          env.types_equivalent(&p.ty, s_arg, ns)
+        } else {
+          env.is_subtype(s_arg, &p.ty, ns)
+        };
+        if !ok {
+          ctx.expect_ty(
+            errs,
+            CoreLintErrorKind::TypeMismatch,
+            &format!("parameter `{}` (#{idx}) for {desc}", p.sym),
+            &p.ty,
+            s_arg,
+          );
+        }
+      }
+    }
+    if exact
+      && let (Some(rp), Some(sr)) = (&func.rest_param, &sig.rest_type)
+      && !contains_dynamic_type(&rp.ty)
+      && !contains_dynamic_type(sr)
+      && !env.types_equivalent(&rp.ty, &Ty::List(sr.clone()), ns)
+      && !env.types_equivalent(&rp.ty, sr, ns)
+    {
+      ctx.expect_err(
+        errs,
+        CoreLintErrorKind::TypeMismatch,
+        &format!("rest parameter `{}`", rp.sym),
+        &rp.ty,
+        &format!("`List<{}>`", sr.to_brief_string()),
+      );
+    }
+    if !contains_dynamic_type(&func.return_ty) && !contains_dynamic_type(&sig.return_type) {
+      let ok = if exact {
+        env.types_equivalent(&func.return_ty, &sig.return_type, ns)
+      } else {
+        env.is_subtype(&func.return_ty, &sig.return_type, ns)
+      };
+      if !ok {
+        ctx.expect_ty(
+          errs,
+          CoreLintErrorKind::TypeMismatch,
+          &format!("function return_ty for {desc}"),
+          &func.return_ty,
+          &sig.return_type,
+        );
+      }
     }
     true
   };
 
   if schema_fn.cases.is_empty() {
-    if !check_arity(schema_fn, "declared schema", errors) {
-      return;
-    }
-    for (idx, (param, schema_arg)) in func.params.iter().zip(schema_fn.arg_types.iter()).enumerate() {
-      if !contains_dynamic_type(&param.ty) && !contains_dynamic_type(schema_arg) && !env.types_equivalent(&param.ty, schema_arg, ns) {
-        ctx.type_err(
-          errors,
-          format!(
-            "parameter `{}` (#{idx}) has type `{}`, disagreeing with schema parameter `{}`",
-            param.sym,
-            param.ty.to_brief_string(),
-            schema_arg.to_brief_string()
-          ),
-        );
-      }
-    }
-    if let (Some(rp), Some(schema_rest)) = (&func.rest_param, &schema_fn.rest_type)
-      && !contains_dynamic_type(&rp.ty)
-      && !contains_dynamic_type(schema_rest)
-      && !env.types_equivalent(&rp.ty, &CalcitTypeAnnotation::List(schema_rest.clone()), ns)
-      && !env.types_equivalent(&rp.ty, schema_rest, ns)
-    {
-      ctx.type_err(
-        errors,
-        format!(
-          "rest parameter `{}` has type `{}`, expected `List<{}>`",
-          rp.sym,
-          rp.ty.to_brief_string(),
-          schema_rest.to_brief_string()
-        ),
-      );
-    }
-    if !contains_dynamic_type(&func.return_ty)
-      && !contains_dynamic_type(&schema_fn.return_type)
-      && !env.types_equivalent(&func.return_ty, &schema_fn.return_type, ns)
-    {
-      ctx.type_err(
-        errors,
-        format!(
-          "function return_ty `{}` disagrees with schema return type `{}`",
-          func.return_ty.to_brief_string(),
-          schema_fn.return_type.to_brief_string()
-        ),
-      );
-    }
+    check_sig(schema_fn, "declared schema", true, errors);
     return;
   }
 
   for (case_idx, case_sig) in schema_fn.cases.iter().enumerate() {
-    if !check_arity(case_sig, &format!("declared `:cases` #{case_idx}"), errors) {
-      continue;
-    }
-    for (idx, (param, case_arg)) in func.params.iter().zip(case_sig.arg_types.iter()).enumerate() {
-      if !contains_dynamic_type(&param.ty) && !contains_dynamic_type(case_arg) {
-        ctx.check_subtype(errors, case_arg, &param.ty, || {
-          format!(
-            "parameter `{}` (#{idx}) has type `{}`, which cannot accept `:cases` #{case_idx} argument `{}`",
-            param.sym,
-            param.ty.to_brief_string(),
-            case_arg.to_brief_string()
-          )
-        });
-      }
-    }
-    if !contains_dynamic_type(&func.return_ty) && !contains_dynamic_type(&case_sig.return_type) {
-      ctx.check_subtype(errors, &func.return_ty, &case_sig.return_type, || {
-        format!(
-          "function return_ty `{}` disagrees with `:cases` #{case_idx} return type `{}`",
-          func.return_ty.to_brief_string(),
-          case_sig.return_type.to_brief_string()
-        )
-      });
-    }
-    if matches!(func.export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. }) {
+    if !check_sig(case_sig, &format!("declared `:cases` #{case_idx}"), false, errors)
+      || matches!(func.export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. })
+    {
       continue;
     }
     let mut case_bounds = type_var_bounds.clone();
     insert_where_bounds(&mut case_bounds, &case_sig.where_bounds);
     let mut case_scope = LocalScope::new();
-    for (param, case_arg) in func.params.iter().zip(case_sig.arg_types.iter()) {
-      set_narrowed_local(&mut case_scope, &param.sym, param.idx, case_arg.clone());
+    for (p, ca) in func.params.iter().zip(&case_sig.arg_types) {
+      set_narrowed_local(&mut case_scope, &p.sym, p.idx, ca.clone());
     }
-    if let (Some(rp), Some(case_rest)) = (&func.rest_param, &case_sig.rest_type) {
-      set_narrowed_local(
-        &mut case_scope,
-        &rp.sym,
-        rp.idx,
-        Arc::new(CalcitTypeAnnotation::List(case_rest.clone())),
-      );
+    if let (Some(rp), Some(cr)) = (&func.rest_param, &case_sig.rest_type) {
+      set_narrowed_local(&mut case_scope, &rp.sym, rp.idx, Arc::new(Ty::List(cr.clone())));
     }
     let case_ctx = FnVerifyCtx {
-      env,
-      ns,
-      owner: ctx.owner,
       recur_target: Some(func),
       type_var_bounds: case_bounds,
-      js_target_mode: ctx.js_target_mode,
       allow_decode_dyn,
+      ..*ctx
     };
     let mut case_errors = Vec::new();
-    let mut case_ret = Some(Arc::new(CalcitTypeAnnotation::Unit));
-    for expr in &func.body {
-      case_ret = verify_expr_in_case(&case_ctx, expr, &case_scope, report, &mut case_errors);
+    let mut case_ret = Some(Arc::new(Ty::Unit));
+    for e in &func.body {
+      case_ret = verify_expr_in_case(&case_ctx, e, &case_scope, report, &mut case_errors);
     }
     if let Some(actual_ret) = case_ret
       && !contains_dynamic_type(&actual_ret)
@@ -385,50 +347,44 @@ pub(super) fn verify_def(
 ) {
   let ctx = FnVerifyCtx::new_root(env, ns, owner, js_target_mode);
   match &def.kind {
-    TypedDefKind::StructDef(struct_def) => {
-      for (field_tag, field_ty) in struct_def.fields.iter().zip(struct_def.field_types.iter()) {
-        let open_js = js_target_mode && matches!(field_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
+    TypedDefKind::StructDef(sd) => {
+      for (tag, ft) in sd.fields.iter().zip(sd.field_types.iter()) {
         ctx.check_no_dynamic(
           errors,
-          field_ty,
-          open_js,
-          &format!("struct `{}` field `{field_tag}`", struct_def.name),
+          ft,
+          js_target_mode && matches!(ft.as_ref(), Ty::Dynamic),
+          &format!("struct `{}` field `{tag}`", sd.name),
         );
       }
     }
-    TypedDefKind::EnumDef(enum_def) => {
-      for variant in enum_def.variants() {
-        for (idx, payload_ty) in variant.payload_types().iter().enumerate() {
+    TypedDefKind::EnumDef(ed) => {
+      for v in ed.variants() {
+        for (idx, pt) in v.payload_types().iter().enumerate() {
           ctx.check_no_dynamic(
             errors,
-            payload_ty,
+            pt,
             false,
-            &format!("enum `{}` variant `{}` payload #{idx}", enum_def.name(), variant.tag),
+            &format!("enum `{}` variant `{}` payload #{idx}", ed.name(), v.tag),
           );
         }
       }
     }
-    TypedDefKind::TraitDef(trait_def) => {
-      for (method_tag, method_ty) in trait_def.methods.iter().zip(trait_def.method_types.iter()) {
-        let open_host_ok =
-          js_target_mode && def.effects.js_ffi && method_ty.resolve_to_fn().is_some_and(|s| !contains_dynamic_type(&s.return_type));
-        ctx.check_no_dynamic(
-          errors,
-          method_ty,
-          open_host_ok,
-          &format!("trait `{}` method `{method_tag}`", trait_def.name),
-        );
+    TypedDefKind::TraitDef(td) => {
+      for (tag, m_ty) in td.methods.iter().zip(td.method_types.iter()) {
+        let open_host =
+          js_target_mode && def.effects.js_ffi && m_ty.resolve_to_fn().is_some_and(|s| !contains_dynamic_type(&s.return_type));
+        ctx.check_no_dynamic(errors, m_ty, open_host, &format!("trait `{}` method `{tag}`", td.name));
       }
     }
     TypedDefKind::ImplDef(impl_def) => {
       for (method_tag, method_expr) in &impl_def.methods {
         let method_owner = format!("{owner}.{}", method_tag.ref_str());
         let mut type_var_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
-        if let Some(origin_trait) = &impl_def.origin
-          && let Some(trait_method_ty) = lookup_trait_method_type(origin_trait, method_tag.ref_str())
-          && let Some(trait_fn) = env.resolve_to_fn(&trait_method_ty, ns)
+        if let Some(origin) = &impl_def.origin
+          && let Some(m_ty) = lookup_trait_method_type(origin, method_tag.ref_str())
+          && let Some(tf) = env.resolve_to_fn(&m_ty, ns)
         {
-          for wb in trait_fn.where_bounds.iter() {
+          for wb in tf.where_bounds.iter() {
             type_var_bounds
               .entry(Arc::from(canonical_type_var_name(&wb.name)))
               .or_default()
@@ -436,36 +392,25 @@ pub(super) fn verify_def(
           }
         }
         let mctx = FnVerifyCtx {
-          env,
-          ns,
           owner: &method_owner,
-          recur_target: None,
           type_var_bounds,
-          js_target_mode,
-          allow_decode_dyn: false,
+          ..ctx
         };
         let synth_ty = verify_expr(&mctx, method_expr, &LocalScope::new(), report, errors);
-        if let Some(origin_trait) = &impl_def.origin {
-          verify_impl_method_against_trait(&mctx, &impl_def.name, origin_trait, method_tag, synth_ty.as_ref(), errors);
+        if let Some(origin) = &impl_def.origin {
+          verify_impl_method_against_trait(&mctx, &impl_def.name, origin, method_tag, synth_ty.as_ref(), errors);
         }
       }
     }
     TypedDefKind::GlobalRef { init, value_ty } => {
       ctx.check_no_dynamic(errors, &def.schema, false, "global ref schema");
       ctx.check_no_dynamic(errors, value_ty, false, "global ref value_ty");
-      if let CalcitTypeAnnotation::Ref(schema_inner, _) = env.unfold_type_alias(&def.schema, ns).as_ref()
-        && !contains_dynamic_type(schema_inner)
+      if let Ty::Ref(inner, _) = env.unfold_type_alias(&def.schema, ns).as_ref()
+        && !contains_dynamic_type(inner)
         && !contains_dynamic_type(value_ty)
-        && !env.types_equivalent(value_ty, schema_inner, ns)
+        && !env.types_equivalent(value_ty, inner, ns)
       {
-        ctx.type_err(
-          errors,
-          format!(
-            "global ref `value_ty` `{}` disagrees with `Ref` schema inner type `{}`",
-            value_ty.to_brief_string(),
-            schema_inner.to_brief_string()
-          ),
-        );
+        ctx.expect_ty(errors, CoreLintErrorKind::TypeMismatch, "global ref `value_ty`", value_ty, inner);
       }
       if let Some(init_ty) = verify_expr(&ctx, init, &LocalScope::new(), report, errors)
         && !contains_dynamic_type(value_ty)
@@ -475,15 +420,12 @@ pub(super) fn verify_def(
     }
     TypedDefKind::Const(expr) => {
       let synth_ty = verify_expr(&ctx, expr, &LocalScope::new(), report, errors);
-      if !matches!(def.schema.as_ref(), CalcitTypeAnnotation::Dynamic)
+      if !matches!(def.schema.as_ref(), Ty::Dynamic)
         && ctx.check_no_dynamic(errors, &def.schema, false, "const schema")
         && let Some(actual_ty) = synth_ty
       {
         let fresh_ref_ok = matches!(&expr.kind, TypedExprKind::CallProc { proc: CalcitProc::Ref, .. })
-          && matches!(
-            (env.unfold_type_alias(&actual_ty, ns).as_ref(), env.unfold_type_alias(&def.schema, ns).as_ref()),
-            (CalcitTypeAnnotation::Ref(a, _), CalcitTypeAnnotation::Ref(b, _)) if env.is_subtype(a, b, ns)
-          );
+          && matches!((env.unfold_type_alias(&actual_ty, ns).as_ref(), env.unfold_type_alias(&def.schema, ns).as_ref()), (Ty::Ref(a, _), Ty::Ref(b, _)) if env.is_subtype(a, b, ns));
         if !fresh_ref_ok {
           ctx.check_subtype_desc(errors, &actual_ty, &def.schema, "const body");
         }
@@ -500,14 +442,13 @@ pub(super) fn verify_def(
         verify_fn_schema_and_cases(&ctx, func, &schema_fn, &type_var_bounds, allow_decode_dyn, report, errors);
       }
       let _ = verify_typed_fn(
-        env,
-        ns,
-        owner,
+        &FnVerifyCtx {
+          type_var_bounds,
+          allow_decode_dyn,
+          ..ctx
+        },
         func,
         &LocalScope::new(),
-        type_var_bounds,
-        js_target_mode,
-        allow_decode_dyn,
         allow_closed_cases,
         report,
         errors,
@@ -516,34 +457,24 @@ pub(super) fn verify_def(
   }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_typed_fn(
-  env: &CoreLintEnv<'_>,
-  ns: &str,
-  owner: &str,
+  parent: &FnVerifyCtx<'_, '_>,
   func: &TypedFn,
   outer_scope: &LocalScope,
-  type_var_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
-  js_target_mode: bool,
-  allow_decode_dyn: bool,
   allow_dyn_return: bool,
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
+) -> Option<Arc<Ty>> {
   report.functions_checked += 1;
   let ctx = FnVerifyCtx {
-    env,
-    ns,
-    owner,
     recur_target: Some(func),
-    type_var_bounds,
-    js_target_mode,
-    allow_decode_dyn,
+    type_var_bounds: parent.type_var_bounds.clone(),
+    ..*parent
   };
-  let (mut scope, mut seen_params) = (outer_scope.clone(), HashSet::new());
+  let (mut scope, mut seen) = (outer_scope.clone(), HashSet::new());
   for param in func.params.iter().chain(func.rest_param.iter()) {
-    ctx.check_no_dynamic(errors, &param.ty, allow_decode_dyn, &format!("parameter `{}`", param.sym));
-    if !seen_params.insert((param.sym.clone(), param.idx)) {
+    ctx.check_no_dynamic(errors, &param.ty, ctx.allow_decode_dyn, &format!("parameter `{}`", param.sym));
+    if !seen.insert((param.sym.clone(), param.idx)) {
       ctx.type_err(errors, format!("duplicate parameter binding `{}` (idx {})", param.sym, param.idx));
     }
     bind_fresh_local(&mut scope, &param.sym, param.idx, param.ty.clone());
@@ -552,7 +483,7 @@ pub(super) fn verify_typed_fn(
   match func.export_kind {
     TypedExportKind::WasmImport { .. } => return None,
     TypedExportKind::JsFfi { .. } => {
-      if !js_target_mode {
+      if !ctx.js_target_mode {
         ctx.err(
           errors,
           CoreLintErrorKind::JsHostBoundary,

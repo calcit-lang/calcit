@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTypeAnnotation};
+use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitTypeAnnotation as Ty};
 use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
 
 use super::CoreLintError;
@@ -11,23 +11,16 @@ use super::defs::FnVerifyCtx;
 use super::env::CoreLintEnv;
 use super::subtype::{canonical_type_var_name, contains_dynamic_type};
 
-pub(super) fn insert_type_var_binding(
-  map: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
-  raw_name: &Arc<str>,
-  ty: Arc<CalcitTypeAnnotation>,
-) {
+pub(super) fn insert_type_var_binding(map: &mut HashMap<Arc<str>, Arc<Ty>>, raw_name: &Arc<str>, ty: Arc<Ty>) {
   let bare = canonical_type_var_name(raw_name);
   map.insert(raw_name.clone(), ty.clone());
   map.insert(Arc::from(bare), ty.clone());
   map.insert(Arc::from(format!("'{bare}")), ty);
 }
 
-pub(super) fn build_type_var_subst(
-  generics: &[Arc<str>],
-  type_args: &[Arc<CalcitTypeAnnotation>],
-) -> HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> {
+pub(super) fn build_type_var_subst(generics: &[Arc<str>], type_args: &[Arc<Ty>]) -> HashMap<Arc<str>, Arc<Ty>> {
   let mut subst = HashMap::new();
-  for (g, arg) in generics.iter().zip(type_args.iter()) {
+  for (g, arg) in generics.iter().zip(type_args) {
     insert_type_var_binding(&mut subst, g, arg.clone());
   }
   subst
@@ -35,10 +28,10 @@ pub(super) fn build_type_var_subst(
 
 pub(super) fn substitute_fn_sig_types(
   sig: &CalcitFnTypeAnnotation,
-  subst: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  subst: &HashMap<Arc<str>, Arc<Ty>>,
   free_only: bool,
 ) -> CalcitFnTypeAnnotation {
-  let apply = |t: &Arc<CalcitTypeAnnotation>| {
+  let apply = |t: &Arc<Ty>| {
     if free_only {
       t.substitute_free_type_vars(subst)
     } else {
@@ -52,10 +45,7 @@ pub(super) fn substitute_fn_sig_types(
   out
 }
 
-pub(super) fn subst_opt(
-  ty: &Arc<CalcitTypeAnnotation>,
-  subst: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
-) -> Arc<CalcitTypeAnnotation> {
+pub(super) fn subst_opt(ty: &Arc<Ty>, subst: &HashMap<Arc<str>, Arc<Ty>>) -> Arc<Ty> {
   if subst.is_empty() {
     ty.clone()
   } else {
@@ -63,9 +53,68 @@ pub(super) fn subst_opt(
   }
 }
 
-pub(super) fn mentions_any_type_var(ty: &CalcitTypeAnnotation, targets: &HashSet<String>) -> bool {
-  !targets.is_empty()
-    && ty.any_component(|node| matches!(node, CalcitTypeAnnotation::TypeVar(v) if targets.contains(canonical_type_var_name(v))))
+pub(super) fn mentions_any_type_var(ty: &Ty, targets: &HashSet<String>) -> bool {
+  !targets.is_empty() && ty.any_component(|n| matches!(n, Ty::TypeVar(v) if targets.contains(canonical_type_var_name(v))))
+}
+
+/// Freshen all declared generic parameters on `sig` with `prefix`, updating `generics` and `where_bounds`.
+pub(super) fn freshen_fn_generics(
+  sig: &CalcitFnTypeAnnotation,
+  prefix: &str,
+  indexed: bool,
+  free_only: bool,
+) -> (CalcitFnTypeAnnotation, Vec<Arc<str>>) {
+  let mut raw_vars = Vec::new();
+  for t in sig
+    .arg_types
+    .iter()
+    .chain(std::iter::once(&sig.return_type))
+    .chain(sig.rest_type.iter())
+  {
+    t.walk_components(&mut |n| {
+      if let Ty::TypeVar(v) = n {
+        raw_vars.push(v.clone());
+      }
+      true
+    });
+  }
+  let mut renaming = HashMap::new();
+  let fresh_names: Vec<Arc<str>> = sig
+    .generics
+    .iter()
+    .enumerate()
+    .map(|(i, g)| {
+      let bare = canonical_type_var_name(g);
+      let fresh: Arc<str> = if indexed {
+        Arc::from(format!("{prefix}{i}_{bare}"))
+      } else {
+        Arc::from(format!("{prefix}{bare}"))
+      };
+      let fresh_tv = Arc::new(Ty::TypeVar(fresh.clone()));
+      insert_type_var_binding(&mut renaming, g, fresh_tv.clone());
+      for rv in &raw_vars {
+        if canonical_type_var_name(rv) == bare {
+          renaming.insert(rv.clone(), fresh_tv.clone());
+        }
+      }
+      fresh
+    })
+    .collect();
+  let fresh_bounds = sig
+    .where_bounds
+    .iter()
+    .map(|wb| {
+      let mut cloned = wb.clone();
+      if let Some(Ty::TypeVar(fg)) = renaming.get(canonical_type_var_name(&wb.name)).map(Arc::as_ref) {
+        cloned.name = fg.clone();
+      }
+      cloned
+    })
+    .collect();
+  let mut out = substitute_fn_sig_types(sig, &renaming, free_only);
+  out.generics = Arc::new(fresh_names.clone());
+  out.where_bounds = Arc::new(fresh_bounds);
+  (out, fresh_names)
 }
 
 /// Instantiate a polymorphic callback `poly` against an expected parameter signature.
@@ -78,17 +127,7 @@ pub(super) fn instantiate_poly_fn_against(
   allow_unbound_cb_params: bool,
 ) -> Option<CalcitFnTypeAnnotation> {
   let (env, ns) = (ctx.env, ctx.ns);
-  let mut renaming = HashMap::new();
-  let fresh_names: Vec<Arc<str>> = poly
-    .generics
-    .iter()
-    .map(|g| {
-      let fresh: Arc<str> = Arc::from(format!("#cb{arg_slot}_{}", canonical_type_var_name(g)));
-      insert_type_var_binding(&mut renaming, g, Arc::new(CalcitTypeAnnotation::TypeVar(fresh.clone())));
-      fresh
-    })
-    .collect();
-  let fresh_sig = substitute_fn_sig_types(poly, &renaming, false);
+  let (fresh_sig, fresh_names) = freshen_fn_generics(poly, &format!("#cb{arg_slot}_"), false, false);
 
   let mut bindings = HashMap::new();
   for (idx, exp_p) in expected.arg_types.iter().enumerate() {
@@ -123,11 +162,11 @@ pub(super) fn instantiate_poly_fn_against(
   }
   for wb in poly.where_bounds.iter() {
     let key = format!("#cb{arg_slot}_{}", canonical_type_var_name(&wb.name));
-    if let Some(bound_ty) = bindings.get(key.as_str())
+    if let Some(b_ty) = bindings.get(key.as_str())
       && !wb
         .traits
         .iter()
-        .all(|req| env.type_implements_trait(bound_ty, req, ns, &ctx.type_var_bounds))
+        .all(|req| env.type_implements_trait(b_ty, req, ns, &ctx.type_var_bounds))
     {
       return None;
     }
@@ -140,27 +179,23 @@ pub(super) fn instantiate_poly_fn_against(
 pub(super) fn check_where_bounds(
   ctx: &FnVerifyCtx<'_, '_>,
   where_bounds: &[CalcitGenericBound],
-  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  bindings: &HashMap<Arc<str>, Arc<Ty>>,
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) {
   for bound in where_bounds {
-    let Some(bound_ty) = bindings
+    let Some(b_ty) = bindings
       .get(canonical_type_var_name(&bound.name))
       .or_else(|| bindings.get(&bound.name))
     else {
       continue;
     };
     for req in bound.traits.iter() {
-      if !ctx.env.type_implements_trait(bound_ty, req, ctx.ns, &ctx.type_var_bounds) {
+      if !ctx.env.type_implements_trait(b_ty, req, ctx.ns, &ctx.type_var_bounds) {
+        let (bb, bn, rn) = (b_ty.to_brief_string(), &bound.name, &req.name);
         ctx.trait_err(
           errors,
-          format!(
-            "{label} type argument `{}` for `{}` does not satisfy `:where` bound `{}`",
-            bound_ty.to_brief_string(),
-            bound.name,
-            req.name
-          ),
+          format!("{label} type argument `{bb}` for `{bn}` does not satisfy `:where` bound `{rn}`"),
         );
       }
     }
@@ -170,25 +205,18 @@ pub(super) fn check_where_bounds(
 /// Match `template` against `actual` to bind declared generic variables in `generics`.
 pub(super) fn bind_generic_vars(
   env: &CoreLintEnv<'_>,
-  template: &CalcitTypeAnnotation,
-  actual: &Arc<CalcitTypeAnnotation>,
+  template: &Ty,
+  actual: &Arc<Ty>,
   generics: &[Arc<str>],
-  bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  bindings: &mut HashMap<Arc<str>, Arc<Ty>>,
   ns: &str,
 ) -> bool {
-  let u_tmpl = env.unfold_raw(template, ns);
-  let u_act = env.unfold_type_alias(actual, ns);
-  let bind_slice = |ts: &[Arc<CalcitTypeAnnotation>], acts: &[Arc<CalcitTypeAnnotation>], b: &mut HashMap<_, _>| {
-    ts.len() == acts.len()
-      && ts
-        .iter()
-        .zip(acts.iter())
-        .all(|(t, a)| bind_generic_vars(env, t, a, generics, b, ns))
+  let (u_tmpl, u_act) = (env.unfold_raw(template, ns), env.unfold_type_alias(actual, ns));
+  let bind_slice = |ts: &[Arc<Ty>], acts: &[Arc<Ty>], b: &mut HashMap<_, _>| {
+    ts.len() == acts.len() && ts.iter().zip(acts).all(|(t, a)| bind_generic_vars(env, t, a, generics, b, ns))
   };
   match (u_tmpl.as_ref(), u_act.as_ref()) {
-    (CalcitTypeAnnotation::TypeVar(name), _)
-      if generics.iter().any(|g| canonical_type_var_name(g) == canonical_type_var_name(name)) =>
-    {
+    (Ty::TypeVar(name), _) if generics.iter().any(|g| canonical_type_var_name(g) == canonical_type_var_name(name)) => {
       let bare = canonical_type_var_name(name);
       if let Some(existing) = bindings.get(bare).or_else(|| bindings.get(format!("'{bare}").as_str())) {
         if existing == actual {
@@ -203,38 +231,34 @@ pub(super) fn bind_generic_vars(
       }
       true
     }
-    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::List(a))
-    | (CalcitTypeAnnotation::Set(t), CalcitTypeAnnotation::Set(a))
-    | (CalcitTypeAnnotation::Ref(t, _), CalcitTypeAnnotation::Ref(a, _))
-    | (CalcitTypeAnnotation::Nullable(t), CalcitTypeAnnotation::Nullable(a)) => bind_generic_vars(env, t, a, generics, bindings, ns),
-    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::Tuple(slots)) => {
-      CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_none_or(|elem| bind_generic_vars(env, t, elem, generics, bindings, ns))
+    (Ty::List(t), Ty::List(a)) | (Ty::Set(t), Ty::Set(a)) | (Ty::Ref(t, _), Ty::Ref(a, _)) | (Ty::Nullable(t), Ty::Nullable(a)) => {
+      bind_generic_vars(env, t, a, generics, bindings, ns)
     }
-    (CalcitTypeAnnotation::Variadic(t), _) => bind_generic_vars(env, t, actual, generics, bindings, ns),
-    (CalcitTypeAnnotation::Map(tk, tv), CalcitTypeAnnotation::Map(ak, av)) => {
+    (Ty::List(t), Ty::Tuple(slots)) => {
+      Ty::homogeneous_tuple_item(slots).is_none_or(|elem| bind_generic_vars(env, t, elem, generics, bindings, ns))
+    }
+    (Ty::Variadic(t), _) => bind_generic_vars(env, t, actual, generics, bindings, ns),
+    (Ty::Map(tk, tv), Ty::Map(ak, av)) => {
       bind_generic_vars(env, tk, ak, generics, bindings, ns) && bind_generic_vars(env, tv, av, generics, bindings, ns)
     }
-    (CalcitTypeAnnotation::Tuple(ts), CalcitTypeAnnotation::Tuple(acts)) if ts.len() == acts.len() => bind_slice(ts, acts, bindings),
-    (CalcitTypeAnnotation::AssocType(base, assoc, t_args), _) => {
-      let projected =
-        CalcitTypeAnnotation::project_associated_type_with_args(base.substitute_type_vars(bindings), assoc.clone(), t_args.clone());
-      if projected.as_ref() != u_tmpl.as_ref() {
-        return bind_generic_vars(env, &projected, actual, generics, bindings, ns);
+    (Ty::Tuple(ts), Ty::Tuple(acts)) if ts.len() == acts.len() => bind_slice(ts, acts, bindings),
+    (Ty::AssocType(base, assoc, t_args), _) => {
+      let proj = Ty::project_associated_type_with_args(base.substitute_type_vars(bindings), assoc.clone(), t_args.clone());
+      if proj.as_ref() != u_tmpl.as_ref() {
+        return bind_generic_vars(env, &proj, actual, generics, bindings, ns);
       }
-      if let CalcitTypeAnnotation::AssocType(a_base, a_assoc, a_args) = u_act.as_ref()
-        && assoc == a_assoc
+      if let Ty::AssocType(ab, aa, a_args) = u_act.as_ref()
+        && assoc == aa
         && t_args.len() == a_args.len()
       {
-        return bind_generic_vars(env, base, a_base, generics, bindings, ns) && bind_slice(t_args, a_args, bindings);
+        return bind_generic_vars(env, base, ab, generics, bindings, ns) && bind_slice(t_args, a_args, bindings);
       }
       true
     }
-    (CalcitTypeAnnotation::Struct(_, t_args) | CalcitTypeAnnotation::Enum(_, t_args) | CalcitTypeAnnotation::TypeRef(_, t_args), _)
-      if !t_args.is_empty() =>
-    {
+    (Ty::Struct(_, t_args) | Ty::Enum(_, t_args) | Ty::TypeRef(_, t_args), _) if !t_args.is_empty() => {
       let a_args = match u_tmpl.as_ref() {
-        CalcitTypeAnnotation::Struct(_, _) => env.resolve_struct(&u_act, ns).map(|(_, a)| a),
-        CalcitTypeAnnotation::Enum(_, _) => env.resolve_enum(&u_act, ns).map(|(_, a)| a),
+        Ty::Struct(_, _) => env.resolve_struct(&u_act, ns).map(|(_, a)| a),
+        Ty::Enum(_, _) => env.resolve_enum(&u_act, ns).map(|(_, a)| a),
         _ => env
           .resolve_struct(&u_act, ns)
           .map(|(_, a)| a)
@@ -244,7 +268,7 @@ pub(super) fn bind_generic_vars(
         .filter(|a| t_args.len() == a.len())
         .is_none_or(|a| bind_slice(t_args, &a, bindings))
     }
-    (CalcitTypeAnnotation::Fn(t_sig), _) => {
+    (Ty::Fn(t_sig), _) => {
       if let Some(a_sig) = env.resolve_to_fn(&u_act, ns)
         && t_sig.arg_types.len() == a_sig.arg_types.len()
       {

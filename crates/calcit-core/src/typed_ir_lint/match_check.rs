@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::{CalcitEnumDef, CalcitTypeAnnotation};
+use crate::calcit::{CalcitEnumDef, CalcitTypeAnnotation as Ty};
 use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
 
 use super::defs::{FnVerifyCtx, LocalScope};
@@ -26,50 +26,48 @@ pub(super) fn verify_match_expr(
   scope: &LocalScope,
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
+) -> Option<Arc<Ty>> {
   let (env, ns) = (ctx.env, ctx.ns);
   let scrut_ty = verify_expr(ctx, scrutinee, scope, report, errors)?;
-  if matches!(env.unfold_type_alias(&scrut_ty, ns).as_ref(), CalcitTypeAnnotation::Never) {
+  let unfolded_scrut = env.unfold_type_alias(&scrut_ty, ns);
+  if matches!(unfolded_scrut.as_ref(), Ty::Never) {
     for arm in arms {
       let mut arm_scope = scope.clone();
       if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-        for b in bindings {
+        bindings.iter().for_each(|b| {
           arm_scope.insert((b.sym.clone(), b.idx), b.ty.clone());
-        }
+        });
       }
       let _ = verify_expr(ctx, &arm.body, &arm_scope, report, errors);
     }
-    return Some(Arc::new(CalcitTypeAnnotation::Never));
+    return Some(Arc::new(Ty::Never));
   }
 
-  let unfolded_scrut = env.unfold_type_alias(&scrut_ty, ns);
   let is_open_enum = unfolded_scrut.is_any_enum_family()
-    || matches!(
-      unfolded_scrut.as_ref(),
-      CalcitTypeAnnotation::TypeRef(name, args)
-        if args.is_empty() && matches!(name.as_ref(), "calcit.core/AnonymousEnum" | "AnonymousEnum")
-    );
+    || matches!(unfolded_scrut.as_ref(), Ty::TypeRef(name, args) if args.is_empty() && matches!(name.as_ref(), "calcit.core/AnonymousEnum" | "AnonymousEnum"));
   let Some((resolved_enum, enum_type_args)) = env.resolve_enum(&scrut_ty, ns).or_else(|| {
     is_open_enum.then(|| {
-      let anon = env
-        .lookup_enum_by_name("calcit.core/AnonymousEnum", ns)
-        .unwrap_or_else(crate::calcit::internal_anonymous_enum_def);
-      (anon, vec![])
+      (
+        env
+          .lookup_enum_by_name("calcit.core/AnonymousEnum", ns)
+          .unwrap_or_else(crate::calcit::internal_anonymous_enum_def),
+        vec![],
+      )
     })
   }) else {
-    ctx.match_err(
+    ctx.expect_err(
       errors,
-      format!(
-        "`match` scrutinee must synthesize a nominal enum type, got `{}`",
-        scrut_ty.to_brief_string()
-      ),
+      super::CoreLintErrorKind::InvalidMatch,
+      "`match` scrutinee",
+      &scrut_ty,
+      "nominal enum",
     );
     return None;
   };
 
   if let Some(explicit_def) = explicit_enum_def
     && !same_enum_identity(explicit_def, &resolved_enum)
-    && !(CalcitTypeAnnotation::is_anonymous_enum_def(explicit_def) && CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum))
+    && !(Ty::is_anonymous_enum_def(explicit_def) && Ty::is_anonymous_enum_def(&resolved_enum))
   {
     ctx.match_err(
       errors,
@@ -85,12 +83,11 @@ pub(super) fn verify_match_expr(
     return None;
   }
 
-  let generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
-    resolved_enum.generics().iter().cloned().zip(enum_type_args).collect();
-  let is_open_adhoc = CalcitTypeAnnotation::is_anonymous_enum_def(&resolved_enum);
+  let generic_bindings: HashMap<Arc<str>, Arc<Ty>> = resolved_enum.generics().iter().cloned().zip(enum_type_args).collect();
+  let is_open_adhoc = Ty::is_anonymous_enum_def(&resolved_enum);
   let enum_owner_ns = def_owner_ns(resolved_enum.definition_ref().map(AsRef::as_ref));
   let (mut covered_variants, mut covered_open) = (HashSet::<EdnTag>::new(), HashSet::<(EdnTag, usize)>::new());
-  let (mut has_wildcard, mut joined_arm_ty) = (false, None::<Arc<CalcitTypeAnnotation>>);
+  let (mut has_wildcard, mut joined_arm_ty) = (false, None::<Arc<Ty>>);
 
   for (arm_idx, arm) in arms.iter().enumerate() {
     let mut arm_scope = scope.clone();
@@ -119,26 +116,19 @@ pub(super) fn verify_match_expr(
           }
           let var_def = &resolved_enum.variants()[expected_idx];
           if bindings.len() != var_def.arity() {
+            let (bn, en, va) = (bindings.len(), resolved_enum.name(), var_def.arity());
             ctx.match_err(
               errors,
-              format!(
-                "`match` arm `:{tag}` binds {} variable(s), but variant on `{}` carries {} payload(s)",
-                bindings.len(),
-                resolved_enum.name(),
-                var_def.arity()
-              ),
+              format!("`match` arm `:{tag}` binds {bn} variable(s), but variant on `{en}` carries {va} payload(s)"),
             );
           }
           Some(var_def.payload_types())
         } else if is_open_adhoc {
           if !covered_open.insert((tag.clone(), bindings.len())) {
+            let (bn, en) = (bindings.len(), resolved_enum.name());
             ctx.match_err(
               errors,
-              format!(
-                "duplicate `match` arm for variant `:{tag}` (arity {}) on enum `{}`",
-                bindings.len(),
-                resolved_enum.name()
-              ),
+              format!("duplicate `match` arm for variant `:{tag}` (arity {bn}) on enum `{en}`"),
             );
           }
           if known_idx.is_some_and(|k| resolved_enum.variants()[k].payload_types().len() == bindings.len()) {
@@ -165,16 +155,14 @@ pub(super) fn verify_match_expr(
               &format!("`match` arm `:{tag}` binding `{}`", binding.sym),
             );
           } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
-            let expected_ty = qualify_and_subst(env, enum_owner_ns, raw_pt, &generic_bindings);
-            if !matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Never) && !env.types_equivalent(&binding.ty, &expected_ty, ns) {
-              ctx.match_err(
+            let exp_ty = qualify_and_subst(env, enum_owner_ns, raw_pt, &generic_bindings);
+            if !matches!(exp_ty.as_ref(), Ty::Never) && !env.types_equivalent(&binding.ty, &exp_ty, ns) {
+              ctx.expect_ty(
                 errors,
-                format!(
-                  "`match` arm `:{tag}` binding `{}` (#{b_idx}) has type `{}`, expected payload type `{}`",
-                  binding.sym,
-                  binding.ty.to_brief_string(),
-                  expected_ty.to_brief_string()
-                ),
+                super::CoreLintErrorKind::InvalidMatch,
+                &format!("`match` arm `:{tag}` binding `{}` (#{b_idx})", binding.sym),
+                &binding.ty,
+                &exp_ty,
               );
             }
           }
@@ -189,13 +177,10 @@ pub(super) fn verify_match_expr(
         Some(prev) => match join_branches_with_decode_fallback(ctx, &expr.ty, &prev, &arm_ty) {
           Some(next) => next,
           None => {
+            let (pb, ab) = (prev.to_brief_string(), arm_ty.to_brief_string());
             ctx.type_err(
               errors,
-              format!(
-                "incompatible `match` arm types: previous arms synthesize `{}`, arm #{arm_idx} synthesizes `{}`",
-                prev.to_brief_string(),
-                arm_ty.to_brief_string()
-              ),
+              format!("incompatible `match` arm types: previous `{pb}`, arm #{arm_idx} `{ab}`"),
             );
             prev
           }
@@ -205,7 +190,7 @@ pub(super) fn verify_match_expr(
   }
 
   if !has_wildcard {
-    let missing: Vec<String> = resolved_enum
+    let missing: Vec<_> = resolved_enum
       .variants()
       .iter()
       .filter(|v| !covered_variants.contains(&v.tag))
@@ -223,6 +208,5 @@ pub(super) fn verify_match_expr(
     }
   }
 
-  let synth = joined_arm_ty?;
-  finish_annotated(ctx, "`match` expression", &expr.ty, synth, errors)
+  finish_annotated(ctx, "`match` expression", &expr.ty, joined_arm_ty?, errors)
 }
