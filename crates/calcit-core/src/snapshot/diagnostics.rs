@@ -1300,13 +1300,7 @@ pub(super) fn broad_annotation_family(annotation: &CalcitTypeAnnotation) -> Opti
   }
   match annotation {
     CalcitTypeAnnotation::DynFn => Some("Fn"),
-    CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
-      Calcit::Tag(tag) => match tag.ref_str() {
-        "struct" | "record" => Some("Struct"),
-        _ => None,
-      },
-      _ => None,
-    },
+    CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct) => Some("Struct"),
     _ => None,
   }
 }

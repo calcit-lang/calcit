@@ -350,7 +350,9 @@ pub(super) fn try_expand_typed_optional_access_call_at(
   };
 
   let receiver_is_open = match receiver_type.as_ref() {
-    T::Dynamic | T::Custom(_) | T::TypeVar(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
+    T::Dynamic | T::Union(_) | T::TraitDef(_) | T::ImplDef(_) | T::OpenFamily(_) | T::TypeVar(_) | T::TraitSet(_) | T::TypeSlot(_) => {
+      true
+    }
     value @ T::TypeRef(_, _) => value.resolve_to_enum().is_none() && value.resolve_to_struct().is_none(),
     _ => false,
   };

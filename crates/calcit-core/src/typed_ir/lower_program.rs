@@ -935,9 +935,9 @@ pub fn lower_compiled_program(
         match resolved_def {
           Calcit::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(qualify_struct_def_in_ns(&s, &ns, &def_name))),
           Calcit::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(qualify_enum_def_in_ns(&e, &ns, &def_name))),
-          Calcit::UnionDef(u) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
+          Calcit::UnionDef(u) => Arc::new(CalcitTypeAnnotation::Union(Arc::new(
             u.as_ref().clone().with_definition_ref(&ns, &def_name),
-          ))))),
+          ))),
           _ => normalize_lexical_type_vars(&qualify_schema_type_refs_in_ns(&raw_schema, &ns)),
         }
       } else if let Some(trait_def) = crate::runner::preprocess::lookup_source_backed_trait_def(&ns, &def_name) {
@@ -1920,11 +1920,7 @@ pub(super) fn resolve_named_trait_def(
   match schema {
     CalcitTypeAnnotation::DynTrait(def) => return Some(def.clone()),
     CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => return Some(ts[0].clone()),
-    CalcitTypeAnnotation::Custom(inner) => {
-      if let Calcit::Trait(def) = inner.as_ref() {
-        return Some(def.clone());
-      }
-    }
+    CalcitTypeAnnotation::TraitDef(def) => return Some(def.clone()),
     _ => {}
   }
   if let Some(trait_def) = crate::runner::preprocess::lookup_source_backed_trait_def(ns, name) {

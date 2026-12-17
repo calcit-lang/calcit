@@ -513,9 +513,12 @@ fn canonical_type_key_inner(
     ))),
     CalcitTypeAnnotation::StructDef(_)
     | CalcitTypeAnnotation::EnumDef(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::Union(_)
+    | CalcitTypeAnnotation::OpenFamily(_)
     | CalcitTypeAnnotation::Macro(_)
-    | CalcitTypeAnnotation::Syntax(_)
-    | CalcitTypeAnnotation::Custom(_) => Err(CanonicalTypeIdError::open_type(format!(
+    | CalcitTypeAnnotation::Syntax(_) => Err(CanonicalTypeIdError::open_type(format!(
       "type `{}` is open or not a closed runtime value type and cannot be used with `Any`",
       ty.to_brief_string()
     ))),

@@ -1318,12 +1318,13 @@ pub fn schema_annotation_to_edn(schema: &CalcitTypeAnnotation) -> Edn {
       // Runtime-resolved nominal types are intentionally persisted as their
       // broad schema kinds. Their concrete definitions belong to source code,
       // and serializing only a local name would lose namespace identity.
-      CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
-        crate::calcit::Calcit::Tag(tag) => CalcitTypeAnnotation::canonical_type_symbol_name(tag.ref_str())
-          .map(|name| Edn::Symbol(Arc::from(name)))
-          .unwrap_or_else(|| Edn::Symbol(Arc::from("Dynamic"))),
-        _ => Edn::Symbol(Arc::from("Dynamic")),
-      },
+      CalcitTypeAnnotation::OpenFamily(family) => family
+        .symbol_name()
+        .map(|name| Edn::Symbol(Arc::from(name)))
+        .unwrap_or_else(|| Edn::Symbol(Arc::from("Dynamic"))),
+      CalcitTypeAnnotation::TraitDef(_) => Edn::Symbol(Arc::from("Trait")),
+      CalcitTypeAnnotation::ImplDef(_) => Edn::Symbol(Arc::from("Impl")),
+      CalcitTypeAnnotation::Union(_) => Edn::Symbol(Arc::from("Dynamic")),
       CalcitTypeAnnotation::Struct(..) => Edn::Symbol(Arc::from("Struct")),
       CalcitTypeAnnotation::Enum(..) => Edn::Symbol(Arc::from("Enum")),
       CalcitTypeAnnotation::TraitSet(_) => Edn::Symbol(Arc::from("Trait")),

@@ -454,18 +454,10 @@ impl TypeRegistry {
                   CalcitTypeAnnotation::Nil => "nil",
                   CalcitTypeAnnotation::Unit => "unit",
                   CalcitTypeAnnotation::Never => "never",
-                  CalcitTypeAnnotation::StructDef(_) => "sdef",
-                  CalcitTypeAnnotation::Custom(c)
-                    if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct-def") =>
-                  {
+                  CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::StructDef) => {
                     "sdef"
                   }
-                  CalcitTypeAnnotation::EnumDef(_) => "edef",
-                  CalcitTypeAnnotation::Custom(c)
-                    if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum-def") =>
-                  {
-                    "edef"
-                  }
+                  CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::EnumDef) => "edef",
                   _ => "i32s",
                 }
               }
@@ -647,10 +639,7 @@ impl TypeRegistry {
       CalcitTypeAnnotation::CirruQuote => Some("cirru-quote".to_owned()),
       CalcitTypeAnnotation::EnumDef(_) => Some("enum-def".to_owned()),
       CalcitTypeAnnotation::StructDef(_) => Some("struct-def".to_owned()),
-      CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-        calcit_core::Calcit::Tag(t) => Some(format!("custom-tag:{}", t.ref_str())),
-        _ => None,
-      },
+      CalcitTypeAnnotation::OpenFamily(f) => Some(format!("custom-tag:{}", f.tag_name())),
       CalcitTypeAnnotation::Any => Some("any".to_owned()),
       CalcitTypeAnnotation::List(elem) => {
         let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;

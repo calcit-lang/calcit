@@ -3,9 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cirru_edn::EdnTag;
-
-use crate::calcit::{CORE_NS, Calcit, CalcitFnTypeAnnotation, CalcitProc, CalcitTypeAnnotation};
+use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitProc, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
 
 use super::calls::CallLintArgs;
@@ -459,8 +457,10 @@ pub(super) fn verify_proc_call(
       let (a, b) = (arg_tys.first()?, arg_tys.get(1)?);
       let is_struct = |t: &CalcitTypeAnnotation| t.is_any_struct_family() || ctx.env.resolve_struct(t, ctx.ns).is_some();
       let b_unfolded = ctx.env.unfold_type_alias(b, ctx.ns);
-      let b_is_def = matches!(b_unfolded.as_ref(), CalcitTypeAnnotation::StructDef(_))
-        || matches!(b_unfolded.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct-def"));
+      let b_is_def = matches!(
+        b_unfolded.as_ref(),
+        CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)
+      );
       if !is_struct(a) || !(b_is_def || is_struct(&b_unfolded)) {
         ctx.type_err(
           errors,
@@ -563,9 +563,9 @@ pub(super) fn verify_proc_call(
           })
       );
       if unfolded_a.is_any_enum_family() || is_enum_union {
-        return Some(core_option_type(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(
-          EdnTag::new("enum-def"),
-        ))))));
+        return Some(core_option_type(Arc::new(CalcitTypeAnnotation::OpenFamily(
+          crate::calcit::OpenTypeFamily::EnumDef,
+        ))));
       }
       ctx.type_err(errors, format!("`&enum:definition` expects enum, got `{}`", a.to_brief_string()));
       return None;
@@ -743,11 +743,13 @@ pub(super) fn verify_proc_call(
         matches!(
           unfolded.as_ref(),
           CalcitTypeAnnotation::TraitSet(_)
+            | CalcitTypeAnnotation::TraitDef(_)
+            | CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)
             | CalcitTypeAnnotation::Tag
             | CalcitTypeAnnotation::Symbol
             | CalcitTypeAnnotation::String
             | CalcitTypeAnnotation::Never
-        ) || matches!(unfolded.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(t) if t.ref_str() == "trait"))
+        )
       }
       if !is_valid_impl_head_type(ctx.env, &arg_tys[0], ctx.ns, 0) {
         ctx.type_err(
@@ -759,10 +761,10 @@ pub(super) fn verify_proc_call(
         );
         return None;
       }
-      if matches!(expected_ret_hint.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Impl(_))) {
+      if matches!(expected_ret_hint.as_ref(), CalcitTypeAnnotation::ImplDef(_)) {
         return Some(expected_ret_hint.clone());
       }
-      return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))));
+      return Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::ImplDef)));
     }
     CalcitProc::NativeListFoldlShortcut => {
       return verify_foldl_shortcut_proc(ctx, raw_args, arg_tys, scope, label, errors);

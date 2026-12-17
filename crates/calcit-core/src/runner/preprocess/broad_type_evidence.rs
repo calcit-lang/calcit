@@ -156,10 +156,7 @@ fn collect_slot_evidence(
 /// out: one caller's full signature is often narrower than the slot means.
 fn broad_family(annotation: &CalcitTypeAnnotation) -> Option<&'static str> {
   match annotation {
-    CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
-      crate::calcit::Calcit::Tag(tag) if matches!(tag.ref_str(), "struct" | "record") => Some("Struct"),
-      _ => None,
-    },
+    CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct) => Some("Struct"),
     _ => None,
   }
 }

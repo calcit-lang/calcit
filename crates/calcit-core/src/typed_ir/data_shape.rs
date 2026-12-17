@@ -127,7 +127,7 @@ pub(super) fn infer_encoded_map_return_type(graph: &DataShapeGraph) -> Arc<Calci
 }
 
 fn encoded_wire_value_type() -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("encoded-data"))))
+  Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EncodedData))
 }
 
 fn merge_cycle_pos(dst: &mut Option<usize>, src: Option<usize>) {

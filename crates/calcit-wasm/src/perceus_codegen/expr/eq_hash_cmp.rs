@@ -320,7 +320,13 @@ impl<'a> FnCodegen<'a> {
     if self.registry.resolve_struct_template(None, ty).is_some()
       || self.registry.resolve_enum_template(None, ty).is_some()
       || is_anonymous_enum_type_or_def(None, ty)
-      || matches!(ty, CalcitTypeAnnotation::Custom(_))
+      || matches!(
+        ty,
+        CalcitTypeAnnotation::Union(_)
+          | CalcitTypeAnnotation::TraitDef(_)
+          | CalcitTypeAnnotation::ImplDef(_)
+          | CalcitTypeAnnotation::OpenFamily(_)
+      )
     {
       self.emit(Instruction::LocalGet(a_local));
       self.emit(Instruction::LocalGet(b_local));
@@ -797,9 +803,9 @@ impl<'a> FnCodegen<'a> {
         CalcitTypeAnnotation::Nil => Some(4),
         CalcitTypeAnnotation::Unit => Some(5),
         CalcitTypeAnnotation::StructDef(_) => Some(6),
-        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "struct-def") => Some(6),
+        CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::StructDef) => Some(6),
         CalcitTypeAnnotation::EnumDef(_) => Some(7),
-        CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum-def") => Some(7),
+        CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::EnumDef) => Some(7),
         _ => None,
       }
     };

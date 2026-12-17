@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::{CORE_NS, Calcit, CalcitTypeAnnotation, canonical_type_hash};
+use crate::calcit::{CORE_NS, CalcitTypeAnnotation, canonical_type_hash};
 use crate::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedTypeValue};
 
 use super::calls::{CallLintArgs, lookup_global_value_type, proc_forwarder_arity, verify_direct_call};
@@ -324,7 +324,7 @@ pub(super) fn verify_expr_inner(
         TypedTypeValue::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
         TypedTypeValue::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
         TypedTypeValue::Trait(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
-        TypedTypeValue::Impl(i) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i.clone())))),
+        TypedTypeValue::Impl(i) => Arc::new(CalcitTypeAnnotation::ImplDef(i.clone())),
       };
       check_node_annotation(ctx, "type value", &expr.ty, &synth, false, errors);
       Some(synth)
@@ -367,8 +367,12 @@ pub(super) fn verify_expr_inner(
       } else if (proven_diverging_fn
         || matches!(
           binding.ty.as_ref(),
-          CalcitTypeAnnotation::Custom(c)
-            if matches!(c.as_ref(), Calcit::Tag(t) if matches!(t.ref_str(), "trait" | "struct-def" | "enum-def" | "impl"))
+          CalcitTypeAnnotation::OpenFamily(
+            crate::calcit::OpenTypeFamily::TraitDef
+              | crate::calcit::OpenTypeFamily::StructDef
+              | crate::calcit::OpenTypeFamily::EnumDef
+              | crate::calcit::OpenTypeFamily::ImplDef
+          )
         ))
         && let Some(actual_init) = &init_ty
         && !contains_dynamic_type(actual_init)

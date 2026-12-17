@@ -1001,7 +1001,7 @@ fn literal_impl_type_value_emits_callable_methods() {
     associated_types: Arc::new(vec![]),
   });
   let impl_expr = TypedExpr {
-    ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
+    ty: Arc::new(CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::ImplDef)),
     kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)),
     location: None,
   };

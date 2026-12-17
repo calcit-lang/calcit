@@ -663,12 +663,17 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::DynTrait(_)
     | CalcitTypeAnnotation::FfiResource
     | CalcitTypeAnnotation::Any => true,
-    CalcitTypeAnnotation::Custom(value) => {
-      matches!(value.as_ref(), Calcit::Trait(_) | Calcit::Impl(_))
-        || ["struct", "struct-def", "enum-def", "union-def", "trait", "impl"]
-          .iter()
-          .any(|kw| CalcitTypeAnnotation::custom_keyword_matches(value, kw))
-    }
+    CalcitTypeAnnotation::TraitDef(_) | CalcitTypeAnnotation::ImplDef(_) => true,
+    CalcitTypeAnnotation::OpenFamily(family) => matches!(
+      family,
+      calcit::OpenTypeFamily::Struct
+        | calcit::OpenTypeFamily::StructDef
+        | calcit::OpenTypeFamily::EnumDef
+        | calcit::OpenTypeFamily::UnionDef
+        | calcit::OpenTypeFamily::TraitDef
+        | calcit::OpenTypeFamily::ImplDef
+    ),
+    CalcitTypeAnnotation::Union(_) => false,
     CalcitTypeAnnotation::Never
     | CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::Nil

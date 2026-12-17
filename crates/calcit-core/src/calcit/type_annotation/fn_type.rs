@@ -63,9 +63,29 @@ impl Hash for CalcitTypeAnnotation {
         "variadic".hash(state);
         inner.hash(state);
       }
-      Self::Custom(value) => {
-        "custom".hash(state);
-        value.hash(state);
+      Self::Union(union_def) => {
+        "union".hash(state);
+        union_def.name.hash(state);
+        union_def.definition_ref().hash(state);
+        union_def.member_forms.hash(state);
+      }
+      Self::TraitDef(trait_def) => {
+        "trait-def".hash(state);
+        trait_def.name.hash(state);
+        trait_def.definition_ref.hash(state);
+      }
+      Self::ImplDef(impl_def) => {
+        "impl-def".hash(state);
+        impl_def.name.hash(state);
+        if let Some(origin) = &impl_def.origin {
+          origin.name.hash(state);
+          origin.definition_ref.hash(state);
+        }
+        impl_def.fields.hash(state);
+      }
+      Self::OpenFamily(family) => {
+        "open-family".hash(state);
+        family.hash(state);
       }
       Self::Nullable(inner) => {
         "js-nullish".hash(state);
@@ -171,7 +191,14 @@ impl Ord for CalcitTypeAnnotation {
       (Self::Set(a), Self::Set(b)) => a.cmp(b),
       (Self::Ref(a, ao), Self::Ref(b, bo)) => a.cmp(b).then_with(|| ao.cmp(bo)),
       (Self::Variadic(a), Self::Variadic(b)) => a.cmp(b),
-      (Self::Custom(a), Self::Custom(b)) => a.cmp(b),
+      (Self::OpenFamily(a), Self::OpenFamily(b)) => a.cmp(b),
+      (Self::Union(a), Self::Union(b)) => a
+        .name
+        .cmp(&b.name)
+        .then_with(|| a.definition_ref().cmp(&b.definition_ref()))
+        .then_with(|| a.member_forms.cmp(&b.member_forms)),
+      (Self::TraitDef(a), Self::TraitDef(b)) => super::compare::compare_calcit_trait_values(a, b),
+      (Self::ImplDef(a), Self::ImplDef(b)) => super::compare::compare_calcit_impl_values(a, b),
       (Self::Nullable(a), Self::Nullable(b)) => a.cmp(b),
       (Self::Dynamic, Self::Dynamic) => Ordering::Equal,
       (Self::TypeVar(a), Self::TypeVar(b)) => a.cmp(b),

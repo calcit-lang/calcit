@@ -37,8 +37,11 @@ fn value_alias_target(
     CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::StructDef(_)
     | CalcitTypeAnnotation::EnumDef(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::Union(_)
     | CalcitTypeAnnotation::TraitSet(_) => None,
-    CalcitTypeAnnotation::Custom(_) if schema.open_family_name().is_none() => None,
+    CalcitTypeAnnotation::OpenFamily(_) if schema.open_family_name().is_none() => None,
     _ => Some((ns, def, schema)),
   }
 }

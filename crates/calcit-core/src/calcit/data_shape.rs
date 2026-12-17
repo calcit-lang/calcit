@@ -825,7 +825,10 @@ impl GraphBuilder {
         "closed Any carries arbitrary typed payloads and cannot be decoded or encoded via DataShape",
       )),
       CalcitTypeAnnotation::Nullable(_) => Err(unsupported_type("JsNullish is an opaque JavaScript boundary value")),
-      CalcitTypeAnnotation::Custom(value) => Err(unsupported_type(&format!("custom type `{value}` has no data shape"))),
+      CalcitTypeAnnotation::Union(_)
+      | CalcitTypeAnnotation::TraitDef(_)
+      | CalcitTypeAnnotation::ImplDef(_)
+      | CalcitTypeAnnotation::OpenFamily(_) => Err(unsupported_type(&format!("type `{}` has no data shape", target.to_brief_string()))),
       CalcitTypeAnnotation::Variadic(_) => Err(unsupported_type("Variadic is a function parameter constraint")),
     }
   }

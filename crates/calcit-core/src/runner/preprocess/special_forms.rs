@@ -2322,7 +2322,22 @@ pub fn preprocess_assert_traits(
     if let Some(trait_def) = resolved {
       trait_defs.push(trait_def);
     } else if fallback_entry.is_none() {
-      fallback_entry = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new((*trait_form).to_owned()))));
+      let fallback = match trait_form {
+        Calcit::Import(import) => Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from(format!("{}/{}", import.ns, import.def)),
+          Arc::new(vec![]),
+        )),
+        Calcit::Symbol { sym, info, .. } => {
+          let qualified = if sym.contains('/') {
+            sym.to_owned()
+          } else {
+            Arc::from(format!("{}/{sym}", info.at_ns))
+          };
+          Arc::new(CalcitTypeAnnotation::TypeRef(qualified, Arc::new(vec![])))
+        }
+        _ => parsed_entry,
+      };
+      fallback_entry = Some(fallback);
     }
   }
 

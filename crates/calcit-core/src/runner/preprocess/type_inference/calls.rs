@@ -690,13 +690,14 @@ pub(super) fn infer_definition_value_type_inner(ns: &str, def: &str) -> Option<A
 
   // A declaration has a stable source origin. Re-running its constructor
   // during inference would mint unrelated runtime IDs on every lookup.
-  let schema_allows_trait_metadata = matches!(schema.as_ref(), CalcitTypeAnnotation::Dynamic)
-    || matches!(schema.as_ref(), CalcitTypeAnnotation::Custom(value)
-      if matches!(value.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "trait"));
+  let schema_allows_trait_metadata = matches!(
+    schema.as_ref(),
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::TraitDef)
+  );
   if schema_allows_trait_metadata && let Some(definition) = lookup_source_backed_trait_def(ns, def) {
-    return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(Arc::new(
+    return Some(Arc::new(CalcitTypeAnnotation::TraitDef(Arc::new(
       definition.with_definition_ref(ns, def),
-    ))))));
+    ))));
   }
 
   // Data definitions keep `:dynamic` as their value schema because their
@@ -704,13 +705,11 @@ pub(super) fn infer_definition_value_type_inner(ns: &str, def: &str) -> Option<A
   // before looking at compiled metadata: preprocessing a `defstruct` can
   // temporarily expose an implementation helper, which must not replace the
   // source-owned definition object or conflate it with an instance type.
-  let schema_is_data_definition_marker = match schema.as_ref() {
-    CalcitTypeAnnotation::Dynamic => true,
-    CalcitTypeAnnotation::Custom(value) => {
-      matches!(value.as_ref(), Calcit::Tag(tag) if matches!(tag.ref_str(), "struct-def" | "enum-def"))
-    }
-    _ => false,
-  };
+  let schema_is_data_definition_marker = matches!(
+    schema.as_ref(),
+    CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::StructDef | calcit::OpenTypeFamily::EnumDef)
+  );
   if schema_is_data_definition_marker {
     let named_type = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![])));
     let source_is_nominal = program::lookup_def_code(ns, def).is_some_and(|code| code_resolves_to_nominal_type_def(&code));
@@ -741,14 +740,19 @@ pub(super) fn infer_definition_value_type_inner(ns: &str, def: &str) -> Option<A
         | CalcitTypeAnnotation::Enum(..)
         | CalcitTypeAnnotation::StructDef(..)
         | CalcitTypeAnnotation::EnumDef(..)
+        | CalcitTypeAnnotation::TraitDef(..)
+        | CalcitTypeAnnotation::ImplDef(..)
         | CalcitTypeAnnotation::TraitSet(..)
-    ) || matches!(inferred.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Trait(_) | Calcit::Impl(_)));
-    // Trait annotations prove capabilities of values; only Custom(Trait)
+    );
+    // TraitSet annotations prove capabilities of values; only TraitDef
     // describes the trait definition itself.
     let is_definition_metadata = matches!(
       inferred.as_ref(),
-      CalcitTypeAnnotation::StructDef(..) | CalcitTypeAnnotation::EnumDef(..)
-    ) || matches!(inferred.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Trait(_) | Calcit::Impl(_)));
+      CalcitTypeAnnotation::StructDef(..)
+        | CalcitTypeAnnotation::EnumDef(..)
+        | CalcitTypeAnnotation::TraitDef(..)
+        | CalcitTypeAnnotation::ImplDef(..)
+    );
     if is_concrete_metadata && (!explicitly_dynamic || is_definition_metadata) {
       return Some(inferred);
     }

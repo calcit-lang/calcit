@@ -626,7 +626,7 @@ fn validate_existing_compatibility(
 fn scaffold_schema_compatible(existing: &CalcitTypeAnnotation, planned: &CalcitTypeAnnotation) -> bool {
   existing == planned
     || (matches!(existing, CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_))
-      && matches!(planned, CalcitTypeAnnotation::Custom(_))
+      && matches!(planned, CalcitTypeAnnotation::OpenFamily(_))
       && existing.is_compatible_with(planned))
 }
 
@@ -1028,8 +1028,8 @@ mod tests {
       .expect("enum definition should be valid"),
     ));
 
-    assert!(matches!(planned_struct_schema, CalcitTypeAnnotation::Custom(_)));
-    assert!(matches!(planned_enum_schema, CalcitTypeAnnotation::Custom(_)));
+    assert!(matches!(planned_struct_schema, CalcitTypeAnnotation::OpenFamily(_)));
+    assert!(matches!(planned_enum_schema, CalcitTypeAnnotation::OpenFamily(_)));
     assert!(scaffold_schema_compatible(&struct_schema, planned_struct_schema));
     assert!(scaffold_schema_compatible(&enum_schema, planned_enum_schema));
     assert!(!scaffold_schema_compatible(

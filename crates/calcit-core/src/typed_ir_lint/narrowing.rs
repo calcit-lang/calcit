@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use cirru_edn::EdnTag;
-
-use crate::calcit::{CORE_NS, Calcit, CalcitProc, CalcitTypeAnnotation};
+use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
 use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedTypeValue};
 
 use super::defs::{FnVerifyCtx, LocalScope};
@@ -530,7 +528,7 @@ pub(super) fn narrow_scopes_for_if_inner(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
           let narrowed = find_union_member_by_kind(env, bound_ty, ns, |t| {
             env.resolve_struct(t, ns).is_some() || t.is_any_struct_family()
           })
-          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
+          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)));
           set_narrowed_local(&mut then_scope, sym, *idx, narrowed);
         }
       }

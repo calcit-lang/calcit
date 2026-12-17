@@ -34,7 +34,10 @@ impl CalcitTypeAnnotation {
         let rendered = render_bounded_type_list(items, depth + 1, remaining, CalcitTypeAnnotation::to_brief_string_bounded);
         format!("tuple<{rendered}>")
       }
-      Self::Custom(inner) => format!("{inner}"),
+      Self::Union(u) => format!("{}", Calcit::UnionDef(u.clone())),
+      Self::TraitDef(t) => format!("{}", Calcit::Trait(t.clone())),
+      Self::ImplDef(i) => format!("{}", Calcit::Impl(i.clone())),
+      Self::OpenFamily(family) => format!(":{}", family.tag_name()),
       Self::Nullable(inner) => format!("js-nullish<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
@@ -1057,7 +1060,12 @@ impl CalcitTypeAnnotation {
   pub(super) fn expand_slot_schema_alias(type_value: &Arc<Self>) -> Arc<Self> {
     let expanded = Self::expand_schema_alias(type_value);
     // An explicit open family describes instances, not a nominal constructor.
-    if expanded.open_family_name().is_none() && matches!(expanded.as_ref(), Self::EnumDef(_) | Self::StructDef(_) | Self::Custom(_)) {
+    if expanded.open_family_name().is_none()
+      && matches!(
+        expanded.as_ref(),
+        Self::EnumDef(_) | Self::StructDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
+      )
+    {
       type_value.clone()
     } else {
       expanded
@@ -1092,7 +1100,14 @@ impl CalcitTypeAnnotation {
     let schema = lookup_schema_registered(&ns, &def)?;
     if matches!(
       schema.as_ref(),
-      Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_) | Self::Macro(_) | Self::Syntax(_) | Self::TraitSet(_)
+      Self::StructDef(_)
+        | Self::EnumDef(_)
+        | Self::TraitDef(_)
+        | Self::ImplDef(_)
+        | Self::OpenFamily(_)
+        | Self::Macro(_)
+        | Self::Syntax(_)
+        | Self::TraitSet(_)
     ) {
       return None;
     }

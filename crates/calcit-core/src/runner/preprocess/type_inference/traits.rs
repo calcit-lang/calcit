@@ -908,10 +908,7 @@ pub(super) fn infer_impl_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Opt
 pub(super) fn resolve_impl_annotation(value: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitImpl>> {
   let inferred = resolve_type_value(value, scope_types)?;
   match inferred.as_ref() {
-    CalcitTypeAnnotation::Custom(inner) => match inner.as_ref() {
-      Calcit::Impl(impl_def) => Some(impl_def.to_owned()),
-      _ => None,
-    },
+    CalcitTypeAnnotation::ImplDef(impl_def) => Some(impl_def.to_owned()),
     _ => None,
   }
 }

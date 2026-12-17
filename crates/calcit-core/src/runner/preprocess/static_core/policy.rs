@@ -48,9 +48,7 @@ fn find_unisolated_weak_type(annotation: &Arc<CalcitTypeAnnotation>) -> Option<&
     &mut |candidate, _| match candidate.as_ref() {
       CalcitTypeAnnotation::Dynamic => Some("Dynamic"),
       CalcitTypeAnnotation::DynFn => Some("AnyFn"),
-      CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
-        Some("AnyStruct")
-      }
+      CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::Struct) => Some("AnyStruct"),
       _ => candidate.open_family_name(),
     },
     &|candidate| match candidate.as_ref() {

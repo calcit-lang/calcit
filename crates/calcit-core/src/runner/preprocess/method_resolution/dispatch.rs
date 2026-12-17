@@ -85,25 +85,13 @@ pub(in super::super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -
     };
   }
 
-  if let CalcitTypeAnnotation::Custom(value) = type_value {
-    match value.as_ref() {
-      Calcit::Import(import) => {
-        return match resolve_program_value_for_preprocess(&import.ns, &import.def, import.def_id) {
-          Some(value) => collect_impls_from_value(&value),
-          None => None,
-        };
-      }
-      Calcit::Symbol { sym, info, .. } => {
-        let (target_ns, target_def) = match runner::parse_ns_def(sym) {
-          Some((ns_part, def_part)) => (ns_part, def_part),
-          None => (info.at_ns.to_owned(), sym.to_owned()),
-        };
-        return match resolve_program_value_for_preprocess(&target_ns, &target_def, None) {
-          Some(value) => collect_impls_from_value(&value),
-          None => None,
-        };
-      }
-      _ => {}
+  if let CalcitTypeAnnotation::TypeRef(name, _) = type_value {
+    let reference = name.trim_start_matches('\'').trim_start_matches(':');
+    if let Some((target_ns, target_def)) = reference.rsplit_once('/') {
+      return match resolve_program_value_for_preprocess(target_ns, target_def, None) {
+        Some(value) => collect_impls_from_value(&value),
+        None => None,
+      };
     }
   }
 

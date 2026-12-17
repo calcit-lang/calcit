@@ -117,14 +117,9 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
     Calcit::Struct(struct_value) => Some(infer_struct_value_annotation(struct_value, scope_types)),
     Calcit::StructDef(struct_def) => Some(Arc::new(CalcitTypeAnnotation::StructDef(struct_def.to_owned()))),
     Calcit::EnumDef(enum_def) => Some(Arc::new(CalcitTypeAnnotation::EnumDef(enum_def.to_owned()))),
-    Calcit::UnionDef(_) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("union-def"))))),
-    Calcit::Trait(trait_def) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(
-      trait_def.to_owned(),
-    ))))),
-    // Impl values carry useful compile-time method metadata. `Custom` is the
-    // existing annotation representation for first-class runtime metadata;
-    // keeping the concrete value here is strictly more precise than `:impl`.
-    Calcit::Impl(impl_def) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(impl_def.to_owned()))))),
+    Calcit::UnionDef(_) => Some(Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::UnionDef))),
+    Calcit::Trait(trait_def) => Some(Arc::new(CalcitTypeAnnotation::TraitDef(trait_def.to_owned()))),
+    Calcit::Impl(impl_def) => Some(Arc::new(CalcitTypeAnnotation::ImplDef(impl_def.to_owned()))),
     Calcit::Ref(..) => Some(Arc::new(CalcitTypeAnnotation::Ref(
       calcit::DYNAMIC_TYPE.clone(),
       calcit::FnOpenReasonNote(None),
@@ -945,18 +940,22 @@ pub(super) fn infer_homogeneous_type<'a>(
       }
       Some(current) if !current.as_ref().is_proven_for(next.as_ref()) || !next.as_ref().is_proven_for(current.as_ref()) => {
         let syntax = syntax_type();
-        let impl_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl"))));
-        let trait_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait"))));
-        let struct_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def"))));
-        let enum_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def"))));
-        let struct_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))));
+        let impl_family = Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::ImplDef));
+        let trait_family = Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::TraitDef));
+        let struct_def_family = Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::StructDef));
+        let enum_def_family = Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::EnumDef));
+        let struct_family = Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::Struct));
         let is_struct_def_val = |t: &CalcitTypeAnnotation| {
-          matches!(t, CalcitTypeAnnotation::StructDef(_))
-            || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(tg) if tg.ref_str() == "struct-def"))
+          matches!(
+            t,
+            CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::StructDef)
+          )
         };
         let is_enum_def_val = |t: &CalcitTypeAnnotation| {
-          matches!(t, CalcitTypeAnnotation::EnumDef(_))
-            || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(tg) if tg.ref_str() == "enum-def"))
+          matches!(
+            t,
+            CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::EnumDef)
+          )
         };
         if saw_syntax && current.as_ref().is_proven_for(&syntax) && next.as_ref().is_proven_for(&syntax) {
           inferred = Some(syntax);

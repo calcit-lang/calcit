@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::calcit::{
-  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
+  CORE_NS, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation,
   type_id::canonical_type_key_with_union_resolver,
 };
 use crate::typed_ir::{
@@ -413,10 +413,17 @@ impl<'a> CoreLintEnv<'a> {
           }
           mix(acc, digest(&f.return_type, ns, memo), 40)
         }
-        CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-          Calcit::UnionDef(u) => fold(hs(41, ns, u.name.ref_str()), &u.members(), 41, memo),
-          other => hs(42, ns, &format!("{other:?}")),
-        },
+        CalcitTypeAnnotation::Union(u) => fold(hs(41, ns, u.name.ref_str()), &u.members(), 41, memo),
+        CalcitTypeAnnotation::TraitDef(t) => hs(42, ns, t.definition_ref.as_deref().unwrap_or_else(|| t.name.ref_str())),
+        CalcitTypeAnnotation::ImplDef(i) => hs(
+          43,
+          ns,
+          i.origin
+            .as_ref()
+            .and_then(|t| t.definition_ref.as_deref())
+            .unwrap_or_else(|| i.name.ref_str()),
+        ),
+        CalcitTypeAnnotation::OpenFamily(f) => hs(44, ns, f.tag_name()),
         CalcitTypeAnnotation::TypeVar(v) => hs(20, ns, v),
         CalcitTypeAnnotation::TypeSlot(s) => hs(21, ns, s),
         CalcitTypeAnnotation::Syntax(k) => hs(12, ns, &format!("{k:?}")),
@@ -633,10 +640,18 @@ impl<'a> CoreLintEnv<'a> {
               .map_or_else(String::new, |r| format!("..{}", self.key(r, ns, depth)));
             format!("fn<({params}{rest})->{}>", self.key(&f.return_type, ns, depth))
           }
-          CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-            Calcit::UnionDef(u) => format!("union_custom<{}[{}]>", u.name.ref_str(), self.join(&u.members(), "|", ns, depth)),
-            other => format!("custom<{other:?}>"),
-          },
+          CalcitTypeAnnotation::Union(u) => format!("union_custom<{}[{}]>", u.name.ref_str(), self.join(&u.members(), "|", ns, depth)),
+          CalcitTypeAnnotation::TraitDef(t) => {
+            format!("trait_def<{}>", t.definition_ref.as_deref().unwrap_or_else(|| t.name.ref_str()))
+          }
+          CalcitTypeAnnotation::ImplDef(i) => format!(
+            "impl_def<{}>",
+            i.origin
+              .as_ref()
+              .and_then(|t| t.definition_ref.as_deref())
+              .unwrap_or_else(|| i.name.ref_str())
+          ),
+          CalcitTypeAnnotation::OpenFamily(f) => format!("open_family<{}>", f.tag_name()),
           _ => current.to_brief_string(),
         };
         for k in pushed {
@@ -664,47 +679,44 @@ impl<'a> CoreLintEnv<'a> {
   ) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)> {
     match ty {
       CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => self.resolve_union_members_flat(name, current_ns),
-      CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
-        Calcit::UnionDef(u) => {
-          if u.name.ref_str() != "BranchJoin"
-            && let Some(def_ref) = u.definition_ref()
-            && let Some(resolved) = self.resolve_union_members_flat(def_ref, current_ns)
-          {
-            return Some(resolved);
-          }
-          let decl_ns = u
-            .definition_ref()
-            .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
-            .unwrap_or(current_ns);
-          let mut members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
-          for raw_m in u.members() {
-            let qualified = self.qualify_type_refs_in_ns(&raw_m, decl_ns);
-            let unfolded = self.unfold_type_alias(&qualified, decl_ns);
-            if let Some((_, nested)) = self.resolve_closed_union_members(&unfolded, decl_ns) {
-              members.extend(nested);
-            } else {
-              members.push(unfolded);
-            }
-          }
-          let prefix = if u.name.ref_str() == "BranchJoin" {
-            "BranchJoin".to_owned()
-          } else {
-            u.definition_ref()
-              .map(|r| r.to_string())
-              .unwrap_or_else(|| format!("UnionDef:{}", u.name.ref_str()))
-          };
-          let key = format!(
-            "{prefix}:[{}]",
-            members
-              .iter()
-              .map(|m| self.structural_type_identity_key(m, decl_ns))
-              .collect::<Vec<_>>()
-              .join(",")
-          );
-          Some((key, members))
+      CalcitTypeAnnotation::Union(u) => {
+        if u.name.ref_str() != "BranchJoin"
+          && let Some(def_ref) = u.definition_ref()
+          && let Some(resolved) = self.resolve_union_members_flat(def_ref, current_ns)
+        {
+          return Some(resolved);
         }
-        _ => None,
-      },
+        let decl_ns = u
+          .definition_ref()
+          .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
+          .unwrap_or(current_ns);
+        let mut members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+        for raw_m in u.members() {
+          let qualified = self.qualify_type_refs_in_ns(&raw_m, decl_ns);
+          let unfolded = self.unfold_type_alias(&qualified, decl_ns);
+          if let Some((_, nested)) = self.resolve_closed_union_members(&unfolded, decl_ns) {
+            members.extend(nested);
+          } else {
+            members.push(unfolded);
+          }
+        }
+        let prefix = if u.name.ref_str() == "BranchJoin" {
+          "BranchJoin".to_owned()
+        } else {
+          u.definition_ref()
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| format!("UnionDef:{}", u.name.ref_str()))
+        };
+        let key = format!(
+          "{prefix}:[{}]",
+          members
+            .iter()
+            .map(|m| self.structural_type_identity_key(m, decl_ns))
+            .collect::<Vec<_>>()
+            .join(",")
+        );
+        Some((key, members))
+      }
       _ => None,
     }
   }
@@ -799,7 +811,9 @@ impl<'a> CoreLintEnv<'a> {
                 CalcitTypeAnnotation::Dynamic
                   | CalcitTypeAnnotation::StructDef(_)
                   | CalcitTypeAnnotation::EnumDef(_)
-                  | CalcitTypeAnnotation::Custom(_)
+                  | CalcitTypeAnnotation::TraitDef(_)
+                  | CalcitTypeAnnotation::ImplDef(_)
+                  | CalcitTypeAnnotation::OpenFamily(_)
                   | CalcitTypeAnnotation::Macro(_)
                   | CalcitTypeAnnotation::Syntax(_)
                   | CalcitTypeAnnotation::TraitSet(_)

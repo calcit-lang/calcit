@@ -1289,7 +1289,10 @@ pub(super) fn inferred_helper_contract_is_closed(schema: &Arc<CalcitTypeAnnotati
         | CalcitTypeAnnotation::DynFn
         | CalcitTypeAnnotation::TypeVar(_)
         | CalcitTypeAnnotation::TypeSlot(_)
-        | CalcitTypeAnnotation::Custom(_)
+        | CalcitTypeAnnotation::Union(_)
+        | CalcitTypeAnnotation::TraitDef(_)
+        | CalcitTypeAnnotation::ImplDef(_)
+        | CalcitTypeAnnotation::OpenFamily(_)
     )
     .then_some(())
   })
@@ -1374,7 +1377,11 @@ pub(super) fn type_contains_dynamic_resolving_aliases(
       };
       if matches!(
         expanded.as_ref(),
-        CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::Custom(_)
+        CalcitTypeAnnotation::EnumDef(_)
+          | CalcitTypeAnnotation::StructDef(_)
+          | CalcitTypeAnnotation::TraitDef(_)
+          | CalcitTypeAnnotation::ImplDef(_)
+          | CalcitTypeAnnotation::OpenFamily(_)
       ) {
         return false;
       }

@@ -306,7 +306,10 @@ pub(super) fn build_fn_edn_formatter(
     CalcitTypeAnnotation::Nil
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::StructDef(_)
-    | CalcitTypeAnnotation::Custom(_) => {
+    | CalcitTypeAnnotation::Union(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::OpenFamily(_) => {
       emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
     }
     CalcitTypeAnnotation::Unit => {

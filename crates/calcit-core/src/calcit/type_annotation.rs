@@ -263,7 +263,7 @@ fn lookup_schema_registered(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnnotat
 // for omitted container arguments.
 static ANY_FN_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> = LazyLock::new(|| Arc::new(CalcitTypeAnnotation::DynFn));
 static ANY_STRUCT_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> =
-  LazyLock::new(|| Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct")))));
+  LazyLock::new(|| Arc::new(CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::Struct)));
 
 /// Resolve a TypeRef name (formatted as "ns/def") as a type alias.
 ///
@@ -540,6 +540,82 @@ impl CalcitNumericRefinement {
   }
 }
 
+/// Closed set of open nominal / meta-definition family markers that do not carry
+/// a concrete definition payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OpenTypeFamily {
+  /// Any nominal struct value (`Struct` / `AnyStruct`).
+  Struct,
+  /// Any nominal enum value (`Enum`).
+  Enum,
+  /// Any `defstruct` definition value (`StructDef`).
+  StructDef,
+  /// Any `defenum` definition value (`EnumDef`).
+  EnumDef,
+  /// Any `defunion` definition value (`UnionDef`).
+  UnionDef,
+  /// Any `deftrait` definition value (`Trait`).
+  TraitDef,
+  /// Any `defimpl` definition value (`Impl`).
+  ImplDef,
+  /// Recursive closed wire value produced by `encode-map-as` (`:encoded-data`).
+  EncodedData,
+}
+
+impl OpenTypeFamily {
+  /// Lowercase kebab-case tag name used in runtime representations and diagnostics.
+  pub const fn tag_name(self) -> &'static str {
+    match self {
+      Self::Struct => "struct",
+      Self::Enum => "enum",
+      Self::StructDef => "struct-def",
+      Self::EnumDef => "enum-def",
+      Self::UnionDef => "union-def",
+      Self::TraitDef => "trait",
+      Self::ImplDef => "impl",
+      Self::EncodedData => "encoded-data",
+    }
+  }
+
+  /// Canonical PascalCase source type symbol name, when one exists.
+  pub const fn symbol_name(self) -> Option<&'static str> {
+    match self {
+      Self::Struct => Some("Struct"),
+      Self::Enum => Some("Enum"),
+      Self::StructDef => Some("StructDef"),
+      Self::EnumDef => Some("EnumDef"),
+      Self::UnionDef => Some("UnionDef"),
+      Self::TraitDef => Some("Trait"),
+      Self::ImplDef => Some("Impl"),
+      Self::EncodedData => None,
+    }
+  }
+
+  /// Whether this family represents a first-class definition/meta value
+  /// (`StructDef`, `EnumDef`, `UnionDef`, `Trait`, `Impl`).
+  pub const fn is_def_meta(self) -> bool {
+    matches!(
+      self,
+      Self::StructDef | Self::EnumDef | Self::UnionDef | Self::TraitDef | Self::ImplDef
+    )
+  }
+
+  /// Parse a lowercase tag spelling into an `OpenTypeFamily`.
+  pub fn from_tag_name(name: &str) -> Option<Self> {
+    match name.trim_start_matches(':') {
+      "struct" | "record" => Some(Self::Struct),
+      "enum" => Some(Self::Enum),
+      "struct-def" => Some(Self::StructDef),
+      "enum-def" => Some(Self::EnumDef),
+      "union-def" => Some(Self::UnionDef),
+      "trait" => Some(Self::TraitDef),
+      "impl" => Some(Self::ImplDef),
+      "encoded-data" => Some(Self::EncodedData),
+      _ => None,
+    }
+  }
+}
+
 /// Unified representation of type annotations propagated through preprocessing
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalcitTypeAnnotation {
@@ -579,8 +655,10 @@ pub enum CalcitTypeAnnotation {
   CirruQuote,
   /// Variadic parameter type constraint (for & args)
   Variadic(Arc<CalcitTypeAnnotation>),
-  /// Fallback for shapes that are not yet modeled explicitly as a struct type
-  Custom(Arc<Calcit>),
+  /// Closed untagged union value type (`defunion` / `BranchJoin`).
+  Union(Arc<CalcitUnionDef>),
+  /// Open nominal or meta-definition family marker without a concrete payload.
+  OpenFamily(OpenTypeFamily),
   /// No checking at static analaysis time
   Dynamic,
   /// A JavaScript FFI `JsNullish<T>` boundary value (`null`/`undefined` or `T`),
@@ -595,6 +673,10 @@ pub enum CalcitTypeAnnotation {
   StructDef(Arc<CalcitStructDef>),
   /// First-class definition value produced by `defenum`.
   EnumDef(Arc<CalcitEnumDef>),
+  /// First-class trait definition value produced by `deftrait` (distinct from `TraitSet` capability bounds).
+  TraitDef(Arc<CalcitTrait>),
+  /// First-class impl definition value produced by `defimpl`.
+  ImplDef(Arc<CalcitImpl>),
   /// Generic type variable, e.g. 'T
   TypeVar(Arc<str>),
   /// Named type reference kept as source-level syntax, e.g. `'Result` or `(:: 'Result 'T 'E)`.
@@ -1126,7 +1208,14 @@ impl CalcitTypeAnnotation {
         }
         Ok(())
       }
-      Self::StructDef(_) | Self::EnumDef(_) | Self::DynTrait(_) | Self::TraitSet(_) | Self::Custom(_) => Ok(()),
+      Self::StructDef(_)
+      | Self::EnumDef(_)
+      | Self::TraitDef(_)
+      | Self::ImplDef(_)
+      | Self::Union(_)
+      | Self::OpenFamily(_)
+      | Self::DynTrait(_)
+      | Self::TraitSet(_) => Ok(()),
       Self::Bool
       | Self::Never
       | Self::Number
@@ -1147,13 +1236,6 @@ impl CalcitTypeAnnotation {
       | Self::FfiResource
       | Self::Any
       | Self::TypeSlot(_) => Ok(()),
-    }
-  }
-
-  pub(crate) fn custom_keyword_matches(custom: &Calcit, keyword: &str) -> bool {
-    match custom {
-      Calcit::Tag(tag) => tag.ref_str().trim_start_matches(':') == keyword,
-      _ => false,
     }
   }
 
@@ -1289,7 +1371,7 @@ impl CalcitTypeAnnotation {
 
   /// Whether this annotation denotes the open `AnyStruct` family header.
   pub fn is_any_struct_family(&self) -> bool {
-    self.open_family_name() == Some("AnyStruct") || matches!(self, Self::Custom(inner) if Self::custom_keyword_matches(inner, "struct"))
+    self.open_family_name() == Some("AnyStruct") || matches!(self, Self::OpenFamily(OpenTypeFamily::Struct))
   }
 
   /// Construct an unapplied nominal struct value type (`Struct(def, [])`).
@@ -1362,7 +1444,7 @@ impl CalcitTypeAnnotation {
           })
         }
       }
-      Self::Custom(c) => matches!(c.as_ref(), Calcit::UnionDef(u) if u.members().iter().any(|m| m.contains_dynamic())),
+      Self::Union(u) => u.members().iter().any(|m| m.contains_dynamic()),
       _ => false,
     }
   }
@@ -1404,12 +1486,12 @@ impl CalcitTypeAnnotation {
       "JsObject" => Some(Self::JsObject),
       "FfiResource" => Some(Self::FfiResource),
       "Any" => Some(Self::Any),
-      "Struct" => Some(Self::Custom(Arc::new(Calcit::tag("struct")))),
-      "StructDef" => Some(Self::Custom(Arc::new(Calcit::tag("struct-def")))),
-      "EnumDef" => Some(Self::Custom(Arc::new(Calcit::tag("enum-def")))),
-      "UnionDef" => Some(Self::Custom(Arc::new(Calcit::tag("union-def")))),
-      "Trait" => Some(Self::Custom(Arc::new(Calcit::tag("trait")))),
-      "Impl" => Some(Self::Custom(Arc::new(Calcit::tag("impl")))),
+      "Struct" => Some(Self::OpenFamily(OpenTypeFamily::Struct)),
+      "StructDef" => Some(Self::OpenFamily(OpenTypeFamily::StructDef)),
+      "EnumDef" => Some(Self::OpenFamily(OpenTypeFamily::EnumDef)),
+      "UnionDef" => Some(Self::OpenFamily(OpenTypeFamily::UnionDef)),
+      "Trait" => Some(Self::OpenFamily(OpenTypeFamily::TraitDef)),
+      "Impl" => Some(Self::OpenFamily(OpenTypeFamily::ImplDef)),
       // These forms require a payload and are handled by the type-expression parser.
       "JsNullish" | "Variadic" | "Tuple" | "Dyn" => None,
       _ => None,

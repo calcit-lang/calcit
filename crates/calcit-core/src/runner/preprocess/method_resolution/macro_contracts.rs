@@ -66,11 +66,8 @@ pub(in super::super) fn is_tail_polymorphic_rest_input(signature: &MacroSignatur
 
 fn normalize_pre_expansion_macro_expr_type(annotation: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   match annotation.as_ref() {
-    CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
-      Calcit::Impl(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl")))),
-      Calcit::Trait(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))),
-      _ => annotation,
-    },
+    CalcitTypeAnnotation::ImplDef(_) => Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::ImplDef)),
+    CalcitTypeAnnotation::TraitDef(_) => Arc::new(CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::TraitDef)),
     CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(normalize_pre_expansion_macro_expr_type(inner.clone()))),
     _ => annotation,
   }

@@ -1277,14 +1277,14 @@ pub(super) fn normalize_schema_for_code(code: &Cirru, schema: &Arc<CalcitTypeAnn
     && let Some(Cirru::Leaf(head)) = items.first()
   {
     let marker = match head.as_ref() {
-      "defstruct" => Some("struct-def"),
-      "defenum" => Some("enum-def"),
-      "deftrait" | "defexternal" => Some("trait"),
-      "defimpl" => Some("impl"),
+      "defstruct" => Some(crate::calcit::OpenTypeFamily::StructDef),
+      "defenum" => Some(crate::calcit::OpenTypeFamily::EnumDef),
+      "deftrait" | "defexternal" => Some(crate::calcit::OpenTypeFamily::TraitDef),
+      "defimpl" => Some(crate::calcit::OpenTypeFamily::ImplDef),
       _ => None,
     };
     if let Some(marker) = marker {
-      return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag(marker))));
+      return Arc::new(CalcitTypeAnnotation::OpenFamily(marker));
     }
   }
 

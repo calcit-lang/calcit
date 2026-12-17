@@ -141,20 +141,26 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
         .all(|trait_def| CalcitTypeAnnotation::trait_annotation_proves(&dt.trait_def, trait_def.as_ref())),
       _ => false,
     },
-    CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
-      Calcit::Tag(tag) => match tag.ref_str() {
-        "struct" => matches!(value, Calcit::Struct(_)),
-        "enum" => matches!(value, Calcit::Enum(_)),
-        "struct-def" => matches!(value, Calcit::StructDef(_)),
-        "enum-def" => matches!(value, Calcit::EnumDef(_)),
-        "union-def" => matches!(value, Calcit::UnionDef(_)),
-        _ => true, // unknown custom types: be permissive
-      },
-      Calcit::Trait(expected) => {
-        matches!(value, Calcit::Trait(actual) if CalcitTypeAnnotation::trait_references_match(actual, expected))
-      }
-      _ => true,
+    CalcitTypeAnnotation::OpenFamily(family) => match family {
+      OpenTypeFamily::Struct => matches!(value, Calcit::Struct(_)),
+      OpenTypeFamily::Enum => matches!(value, Calcit::Enum(_)),
+      OpenTypeFamily::StructDef => matches!(value, Calcit::StructDef(_)),
+      OpenTypeFamily::EnumDef => matches!(value, Calcit::EnumDef(_)),
+      OpenTypeFamily::UnionDef => matches!(value, Calcit::UnionDef(_)),
+      OpenTypeFamily::TraitDef => matches!(value, Calcit::Trait(_)),
+      OpenTypeFamily::ImplDef => matches!(value, Calcit::Impl(_)),
+      OpenTypeFamily::EncodedData => true,
     },
+    CalcitTypeAnnotation::TraitDef(expected) => {
+      matches!(value, Calcit::Trait(actual) if CalcitTypeAnnotation::trait_references_match(actual, expected))
+    }
+    CalcitTypeAnnotation::ImplDef(expected) => {
+      matches!(value, Calcit::Impl(actual) if CalcitTypeAnnotation::impl_references_match(actual, expected))
+    }
+    CalcitTypeAnnotation::Union(union_def) => union_def
+      .members()
+      .iter()
+      .any(|member| value_matches_type_annotation(value, member)),
     // Generic type variables cannot be checked at runtime; allow any value
     CalcitTypeAnnotation::TypeVar(_) => true,
     CalcitTypeAnnotation::Variadic(inner) => matches!(value, Calcit::List(_)) || value_matches_type_annotation(value, inner),
@@ -349,7 +355,7 @@ pub fn infer_runtime_value_type(value: &Calcit) -> Arc<CalcitTypeAnnotation> {
       None => DYNAMIC_TYPE.clone(),
     },
     Calcit::EnumDef(enum_def) => Arc::new(CalcitTypeAnnotation::EnumDef(enum_def.to_owned())),
-    Calcit::Trait(definition) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Trait(definition.clone())))),
+    Calcit::Trait(definition) => Arc::new(CalcitTypeAnnotation::TraitDef(definition.clone())),
     Calcit::Import(import) => {
       CalcitTypeAnnotation::from_import(import, infer_runtime_value_type).unwrap_or_else(|| DYNAMIC_TYPE.clone())
     }
