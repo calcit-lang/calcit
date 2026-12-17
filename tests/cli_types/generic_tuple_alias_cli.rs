@@ -3,35 +3,23 @@
 //! return literals, `nth` and `count` as the tuple it names.
 
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+
+use crate::in_process::{assert_def_passed, check_all_defs_edn, check_default_edn, format_check_diagnostics};
 
 const FIXTURE: &str = "tests/fixtures/generic-tuple-alias.cirru";
 
-fn check(source: &str, label: &str) -> (bool, String) {
-  check_with(source, label, &["--check-only", "--ns", "demo.main"])
+fn check(source: &str, _label: &str) -> (bool, String) {
+  let outcome = check_all_defs_edn(source);
+  (outcome.is_ok(), format_check_diagnostics(&outcome))
 }
 
-fn check_with(source: &str, label: &str, args: &[&str]) -> (bool, String) {
-  let dir = std::env::temp_dir().join(format!("calcit-generic-tuple-alias-{label}-{}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).unwrap();
-  let snapshot: PathBuf = dir.join("calcit.cirru");
-  fs::write(&snapshot, source).unwrap();
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args(["--tips-level", "none"])
-    .arg(&snapshot)
-    .args(args)
-    .output()
-    .expect("calcit command should run");
-  let _ = fs::remove_dir_all(&dir);
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  (output.status.success(), text)
+fn check_with(source: &str, _label: &str, args: &[&str]) -> (bool, String) {
+  let outcome = if args.contains(&"--ns") {
+    check_all_defs_edn(source)
+  } else {
+    check_default_edn(source)
+  };
+  (outcome.is_ok(), format_check_diagnostics(&outcome))
 }
 
 fn replaced(from: &str, to: &str) -> String {
@@ -43,10 +31,10 @@ fn replaced(from: &str, to: &str) -> String {
 #[test]
 fn generic_tuples_and_tuple_aliases_pass() {
   let source = fs::read_to_string(FIXTURE).unwrap();
-  let (ok, text) = check(&source, "pass");
-  assert!(ok, "{text}");
+  let outcome = check_all_defs_edn(&source);
+  assert!(outcome.is_ok(), "{}", format_check_diagnostics(&outcome));
   for def in ["pair", "swap", "v-add", "v-len2", "v-count", "main!"] {
-    assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
+    assert_def_passed(&outcome, "demo.main", def);
   }
 }
 
@@ -99,6 +87,7 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
     assert!(hint_fn_legacy.contains(from), "missing fixture target: {from}");
     hint_fn_legacy = hint_fn_legacy.replace(from, to);
   }
+  let hint_fn_legacy = hint_fn_legacy.replace(":init-fn 'demo.main/main!", ":init-fn 'demo.main/v-count");
   let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
   assert!(!ok, "{text}");
   assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
@@ -108,11 +97,12 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
 #[test]
 fn deftype_alias_checks_like_the_value_alias() {
   let source = fs::read_to_string(FIXTURE).unwrap();
-  let (ok, text) = check(&source, "deftype");
-  assert!(ok, "{text}");
+  let outcome = check_all_defs_edn(&source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(outcome.is_ok(), "{text}");
   assert!(!text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
   for def in ["v-add", "v-len2", "v-count"] {
-    assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
+    assert_def_passed(&outcome, "demo.main", def);
   }
   let broken = source.replace("[] (&+ x p) (&+ y q) (&+ z r)", "[] (&+ x p) |y (&+ z r)");
   let (ok, text) = check(&broken, "deftype-slot");

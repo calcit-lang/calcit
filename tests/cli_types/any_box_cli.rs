@@ -4,6 +4,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::in_process::{check_all_defs_edn, format_check_diagnostics};
+
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TestDirectory {
@@ -133,15 +135,12 @@ fn any_box_rejects_open_and_non_monomorphic_types_with_e_any_open_type() {
   ];
 
   for (label, code, schema) in cases {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = format!(
       "        'bad $ %{{}} 'CodeEntry (:doc |)\n          :code $ quote {code}\n          :examples $ []\n          :schema $ {schema}\n"
     );
-    fs::write(&snapshot, base_snapshot(&extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "{label} should fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(&extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label} should fail:\n{text}");
     assert!(text.contains("E_ANY_OPEN_TYPE"), "{label} expected E_ANY_OPEN_TYPE:\n{text}");
   }
 }
@@ -158,15 +157,12 @@ fn any_downcast_rejects_open_targets_and_non_any_receivers() {
     ("unresolved-slot-target", "*MissingSlot"),
   ];
   for (label, target) in open_targets {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = format!(
       "        'bad $ %{{}} 'CodeEntry (:doc |)\n          :code $ quote $ defn bad (b) (any:downcast b {target})\n          :examples $ []\n          :schema $ quote $ Fn Any (-> Dynamic)\n"
     );
-    fs::write(&snapshot, base_snapshot(&extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "{label} should fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(&extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label} should fail:\n{text}");
     assert!(text.contains("E_ANY_OPEN_TYPE"), "{label} expected E_ANY_OPEN_TYPE:\n{text}");
   }
 
@@ -175,15 +171,12 @@ fn any_downcast_rejects_open_targets_and_non_any_receivers() {
     ("dynamic-receiver", "(assert-type 42 Dynamic)"),
     ("option-any-receiver", "(assert-type (Option :some (any:box 42)) (Option Any))"),
   ] {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = format!(
       "        'bad $ %{{}} 'CodeEntry (:doc |)\n          :code $ quote $ defn bad () (any:downcast {receiver_expr} Number)\n          :examples $ []\n          :schema $ quote $ Fn (-> (Option Number))\n"
     );
-    fs::write(&snapshot, base_snapshot(&extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "{label} should fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(&extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label} should fail:\n{text}");
     assert!(text.contains("E_ANY_OPEN_TYPE"), "{label} expected E_ANY_OPEN_TYPE:\n{text}");
   }
 }
@@ -192,8 +185,6 @@ fn any_downcast_rejects_open_targets_and_non_any_receivers() {
 fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
   // 1. Concrete value does not widen implicitly to Any parameter
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = r#"
         'take-any $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn take-any (x) 0
@@ -204,19 +195,16 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
           :examples $ []
           :schema $ quote $ Fn (-> Number)
 "#;
-    fs::write(&snapshot, base_snapshot(extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+    let outcome = check_all_defs_edn(&base_snapshot(extra));
     assert!(
-      !out.status.success(),
+      !outcome.is_ok(),
       "concrete Number must not widen to Any:\n{}",
-      combined_output(&out)
+      format_check_diagnostics(&outcome)
     );
   }
 
   // 2. Any does not implement static Eq / Compare, while Debug passes
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = r#"
         'need-eq $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn need-eq (x) x
@@ -227,13 +215,14 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
           :examples $ []
           :schema $ quote $ Fn Any (-> Any)
 "#;
-    fs::write(&snapshot, base_snapshot(extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    assert!(!out.status.success(), "Any must not satisfy static Eq:\n{}", combined_output(&out));
+    let outcome = check_all_defs_edn(&base_snapshot(extra));
+    assert!(
+      !outcome.is_ok(),
+      "Any must not satisfy static Eq:\n{}",
+      format_check_diagnostics(&outcome)
+    );
   }
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = r#"
         'need-compare $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn need-compare (x) x
@@ -244,12 +233,11 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
           :examples $ []
           :schema $ quote $ Fn Any (-> Any)
 "#;
-    fs::write(&snapshot, base_snapshot(extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+    let outcome = check_all_defs_edn(&base_snapshot(extra));
     assert!(
-      !out.status.success(),
+      !outcome.is_ok(),
       "Any must not satisfy static Compare:\n{}",
-      combined_output(&out)
+      format_check_diagnostics(&outcome)
     );
   }
   {
@@ -257,13 +245,13 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     let snapshot = dir.snapshot();
     let mut text = base_snapshot("");
     text = text.replace("defn main! () 0", "defn main! () (do (assert-traits (any:box 42) Eq) 0)");
-    fs::write(&snapshot, &text).expect("write snapshot");
-    let check = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+    let check = check_all_defs_edn(&text);
     assert!(
-      check.status.success(),
+      check.is_ok(),
       "runtime assert-traits check-only should succeed:\n{}",
-      combined_output(&check)
+      format_check_diagnostics(&check)
     );
+    fs::write(&snapshot, &text).expect("write snapshot");
     let out = run_calcit(&snapshot, &[]);
     let out_text = combined_output(&out);
     assert!(
@@ -272,8 +260,6 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     );
   }
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = r#"
         'LoopAlias $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftype LoopAlias (:generics T) (LoopAlias T)
@@ -283,27 +269,23 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
           :examples $ []
           :schema $ quote $ Fn Any (-> Dynamic)
 "#;
-    fs::write(&snapshot, base_snapshot(extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "cyclic deftype alias must fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "cyclic deftype alias must fail:\n{text}");
     assert!(text.contains("E_ANY_OPEN_TYPE"), "{text}");
   }
 
   // 3. Applied (Any Number) and wrong generic deftype / struct arity are rejected
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = r#"
         'bad-arity $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad-arity (b) (any:downcast b (Any Number))
           :examples $ []
           :schema $ quote $ Fn Any (-> Dynamic)
 "#;
-    fs::write(&snapshot, base_snapshot(extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "(Any Number) should fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "(Any Number) should fail:\n{text}");
     assert!(text.contains("E_SYNTAX"), "{text}");
   }
   for (label, target_expr, expected_code) in [
@@ -312,8 +294,6 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     ("alias-empty-app", "(MyOpt)", "E_SYNTAX"),
     ("non-generic-struct-with-arg", "(Counter Number)", "E_SYNTAX"),
   ] {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = format!(
       r#"
         'MyOpt $ %{{}} 'CodeEntry (:doc |)
@@ -325,10 +305,9 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
           :schema $ quote $ Fn Any (-> Dynamic)
 "#
     );
-    fs::write(&snapshot, base_snapshot(&extra)).expect("write snapshot");
-    let out = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    let text = combined_output(&out);
-    assert!(!out.status.success(), "{label} should fail:\n{text}");
+    let outcome = check_all_defs_edn(&base_snapshot(&extra));
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label} should fail:\n{text}");
     assert!(text.contains(expected_code), "{label} expected {expected_code}:\n{text}");
   }
 }

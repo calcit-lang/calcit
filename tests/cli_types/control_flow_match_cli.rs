@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::in_process::{check_all_defs_edn, format_check_diagnostics};
+
 fn run_calcit(home: &Path, snapshot: &Path, args: &[&str]) -> Output {
   Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("HOME", home)
@@ -13,9 +15,8 @@ fn run_calcit(home: &Path, snapshot: &Path, args: &[&str]) -> Output {
     .expect("Calcit CLI should run")
 }
 
-fn write_snapshot(dir: &Path, defs: &str) -> PathBuf {
-  let snapshot_path = dir.join("calcit.cirru");
-  let content = format!(
+fn snapshot_edn(defs: &str) -> String {
+  format!(
     r#"{{}} (:package |match-parity-cli)
   :entries $ {{}} $ :default
     {{}} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
@@ -29,8 +30,12 @@ fn write_snapshot(dir: &Path, defs: &str) -> PathBuf {
       :ns $ %{{}} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
 "#
-  );
-  fs::write(&snapshot_path, content).expect("write temp snapshot");
+  )
+}
+
+fn write_snapshot(dir: &Path, defs: &str) -> PathBuf {
+  let snapshot_path = dir.join("calcit.cirru");
+  fs::write(&snapshot_path, snapshot_edn(defs)).expect("write temp snapshot");
   snapshot_path
 }
 
@@ -124,20 +129,12 @@ fn check_only_rejects_non_trailing_and_duplicate_wildcards_with_e_match_wildcard
           :schema $ quote $ Fn (-> Number)"#,
     ),
   ] {
-    let root = tempfile::tempdir().expect("create temp workspace");
-    let snapshot = write_snapshot(root.path(), body);
-
-    let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
-    let stdout = String::from_utf8_lossy(&check.stdout);
-    let stderr = String::from_utf8_lossy(&check.stderr);
+    let outcome = check_all_defs_edn(&snapshot_edn(body));
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label}: expected --check-only failure\n{diag}");
     assert!(
-      !check.status.success(),
-      "{label}: expected --check-only failure\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    let has_code = stdout.contains("E_MATCH_SHAPE") || stderr.contains("E_MATCH_SHAPE");
-    assert!(
-      has_code,
-      "{label}: expected E_MATCH_SHAPE in output\nstdout:\n{stdout}\nstderr:\n{stderr}"
+      outcome.has_diagnostic_code("E_MATCH_SHAPE"),
+      "{label}: expected E_MATCH_SHAPE in output\n{diag}"
     );
   }
 }
@@ -177,12 +174,11 @@ fn exhaustive_nominal_match_with_trailing_wildcard_and_parameterized_deftype_pas
           :schema $ quote $ Fn (-> String)"#,
   );
 
-  let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
-  let check_stdout = String::from_utf8_lossy(&check.stdout);
-  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  let check = check_all_defs_edn(&fs::read_to_string(&snapshot).unwrap());
   assert!(
-    check.status.success(),
-    "expected --check-only to pass:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+    check.is_ok(),
+    "expected --check-only to pass:\n{}",
+    format_check_diagnostics(&check)
   );
 
   let typed_ir = run_calcit(
@@ -236,16 +232,11 @@ fn never_scrutinee_and_diverging_branch_avoid_false_not_exhaustive_and_validate_
           :schema $ quote $ Fn (-> Number)"#,
   );
 
-  let check = run_calcit(
-    ok_root.path(),
-    &ok_snapshot,
-    &["--check-only", "--ns", "demo.main", "--format", "json"],
-  );
-  let check_stdout = String::from_utf8_lossy(&check.stdout);
-  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  let check = check_all_defs_edn(&fs::read_to_string(&ok_snapshot).unwrap());
   assert!(
-    check.status.success(),
-    "Never scrutinee and diverging branch should pass --check-only:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+    check.is_ok(),
+    "Never scrutinee and diverging branch should pass --check-only:\n{}",
+    format_check_diagnostics(&check)
   );
 
   let typed_ir = run_calcit(
@@ -261,34 +252,24 @@ fn never_scrutinee_and_diverging_branch_avoid_false_not_exhaustive_and_validate_
   );
 
   // Branch body inside a Never-scrutinee match must still be type-checked without reporting E_MATCH_NOT_EXHAUSTIVE.
-  let bad_root = tempfile::tempdir().expect("create temp workspace");
-  let bad_snapshot = write_snapshot(
-    bad_root.path(),
+  let bad_outcome = check_all_defs_edn(&snapshot_edn(
     r#"        'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             match (raise |boom)
               (:ok _v) (&+ 1 |bad)
           :examples $ []
           :schema $ quote $ Fn (-> Number)"#,
-  );
-
-  let bad_check = run_calcit(
-    bad_root.path(),
-    &bad_snapshot,
-    &["--check-only", "--ns", "demo.main", "--format", "json"],
-  );
-  let bad_stdout = String::from_utf8_lossy(&bad_check.stdout);
+  ));
+  let bad_diag = format_check_diagnostics(&bad_outcome);
   assert!(
-    !bad_check.status.success(),
+    !bad_outcome.is_ok(),
     "invalid branch body under Never scrutinee must fail --check-only"
   );
-  let doc: serde_json::Value = serde_json::from_str(bad_stdout.trim()).expect("single JSON report");
-  let diagnostics = doc["diagnostics"].as_array().expect("diagnostics array");
   assert!(
-    diagnostics.iter().all(|d| d["code"] != "E_MATCH_NOT_EXHAUSTIVE"),
-    "Never scrutinee must not emit E_MATCH_NOT_EXHAUSTIVE: {diagnostics:#?}"
+    !bad_outcome.has_diagnostic_code("E_MATCH_NOT_EXHAUSTIVE"),
+    "Never scrutinee must not emit E_MATCH_NOT_EXHAUSTIVE:\n{bad_diag}"
   );
-  assert!(!diagnostics.is_empty(), "expected branch body diagnostic: {diagnostics:#?}");
+  assert!(!bad_outcome.all_diagnostics().is_empty(), "expected branch body diagnostic");
 }
 
 #[test]
@@ -318,12 +299,11 @@ fn literal_match_in_loop_with_empty_accumulator_passes_check_only_and_typed_ir_s
           :schema $ quote $ Fn (-> (List Number))"#,
   );
 
-  let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
-  let check_stdout = String::from_utf8_lossy(&check.stdout);
-  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  let check = check_all_defs_edn(&fs::read_to_string(&snapshot).unwrap());
   assert!(
-    check.status.success(),
-    "expected --check-only to pass for loop with literal match:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+    check.is_ok(),
+    "expected --check-only to pass for loop with literal match:\n{}",
+    format_check_diagnostics(&check)
   );
 
   let typed_ir = run_calcit(
@@ -380,12 +360,11 @@ fn literal_match_preserves_expected_enum_type_for_zero_payload_variants() {
           :schema $ quote $ Fn (-> String)"#,
   );
 
-  let check = run_calcit(root.path(), &snapshot, &["--check-only", "--ns", "demo.main", "--format", "json"]);
-  let check_stdout = String::from_utf8_lossy(&check.stdout);
-  let check_stderr = String::from_utf8_lossy(&check.stderr);
+  let check = check_all_defs_edn(&fs::read_to_string(&snapshot).unwrap());
   assert!(
-    check.status.success(),
-    "expected --check-only to pass for zero-payload enum variants in literal match:\nstdout:\n{check_stdout}\nstderr:\n{check_stderr}"
+    check.is_ok(),
+    "expected --check-only to pass for zero-payload enum variants in literal match:\n{}",
+    format_check_diagnostics(&check)
   );
 
   let typed_ir = run_calcit(
