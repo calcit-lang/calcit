@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation as Ty, OpenTypeFamily};
-use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind as Kind, TypedLiteral, TypedMatchPattern};
+use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitProc, CalcitTypeAnnotation as Ty, OpenTypeFamily};
+use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind as Kind, TypedLiteral};
 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
@@ -16,7 +16,7 @@ use super::generics::{
 };
 use super::methods::{prepend_ty, unsolved_generic_names};
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{anon_enum_ty, simple_fn_sig};
+use super::subtype::anon_enum_ty;
 
 fn collect_shortcut_tails(
   env: &CoreLintEnv<'_>,
@@ -27,63 +27,22 @@ fn collect_shortcut_tails(
   unresolved: &HashSet<String>,
   out: &mut (Vec<Arc<Ty>>, Vec<Arc<Ty>>),
 ) -> bool {
-  if matches!(subst_opt(&expr.ty, subst).as_ref(), Ty::Never) {
-    return true;
-  }
-  match &expr.kind {
-    Kind::Do(items) => items
-      .last()
-      .is_none_or(|t| collect_shortcut_tails(env, c_ns, t, subst, scope, unresolved, out)),
-    Kind::Let { binding, init, body } => body.last().is_none_or(|tail| {
-      let mut inner = scope.clone();
-      let (bt, it) = (subst_opt(&binding.ty, subst), subst_opt(&init.ty, subst));
-      inner.insert(
-        (binding.sym.clone(), binding.idx),
-        if bt.contains_dynamic() && !it.contains_dynamic() { it } else { bt },
-      );
-      collect_shortcut_tails(env, c_ns, tail, subst, &inner, unresolved, out)
-    }),
-    Kind::If {
-      then_branch, else_branch, ..
-    } => {
-      collect_shortcut_tails(env, c_ns, then_branch, subst, scope, unresolved, out)
-        && collect_shortcut_tails(env, c_ns, else_branch, subst, scope, unresolved, out)
+  crate::typed_ir::visit_shortcut_fold_tails(expr, scope, &|t| subst_opt(t, subst), &mut |ctrl_expr, ctrl, pay| {
+    if pay.contains_dynamic() || !env.is_subtype(ctrl, &Ty::Bool, c_ns) {
+      return false;
     }
-    Kind::Match { arms, .. } => arms.iter().all(|arm| {
-      let mut sc = scope.clone();
-      if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-        bindings.iter().for_each(|b| {
-          sc.insert((b.sym.clone(), b.idx), subst_opt(&b.ty, subst));
-        });
-      }
-      collect_shortcut_tails(env, c_ns, &arm.body, subst, &sc, unresolved, out)
-    }),
-    Kind::CallProc {
-      proc: CalcitProc::NativeEnum,
-      args,
-    } if args.len() == 2 => {
-      let res = |e: &TypedExpr| match &e.kind {
-        Kind::Local { sym, idx } => scope.get(&(sym.clone(), *idx)).cloned().unwrap_or_else(|| subst_opt(&e.ty, subst)),
-        _ => subst_opt(&e.ty, subst),
-      };
-      let (ctrl, pay) = (res(&args[0]), res(&args[1]));
-      if pay.contains_dynamic() || !env.is_subtype(&ctrl, &Ty::Bool, c_ns) {
-        return false;
-      }
-      if !matches!(pay.as_ref(), Ty::Never) && !mentions_any_type_var(&pay, unresolved) {
-        match &args[0].kind {
-          Kind::Literal(TypedLiteral::Bool(false)) => out.0.push(pay),
-          Kind::Literal(TypedLiteral::Bool(true)) => out.1.push(pay),
-          _ => {
-            out.0.push(pay.clone());
-            out.1.push(pay);
-          }
+    if !matches!(pay.as_ref(), Ty::Never) && !mentions_any_type_var(pay, unresolved) {
+      match &ctrl_expr.kind {
+        Kind::Literal(TypedLiteral::Bool(false)) => out.0.push(pay.clone()),
+        Kind::Literal(TypedLiteral::Bool(true)) => out.1.push(pay.clone()),
+        _ => {
+          out.0.push(pay.clone());
+          out.1.push(pay.clone());
         }
       }
-      true
     }
-    _ => false,
-  }
+    true
+  })
 }
 
 fn is_valid_impl_head_type(env: &CoreLintEnv<'_>, ty: &Arc<Ty>, ns: &str, depth: usize) -> bool {
@@ -197,7 +156,7 @@ impl Linter<'_, '_> {
     let eff_cb = if cb_sig.generics.is_empty() {
       cb_sig.as_ref().clone()
     } else {
-      let exp = simple_fn_sig(vec![], vec![acc_hint, elem_ty.clone()], None, anon_enum_ty(), HashSet::new());
+      let exp = CalcitFnTypeAnnotation::simple(vec![], vec![acc_hint, elem_ty.clone()], None, anon_enum_ty(), HashSet::new());
       let Some(inst) = instantiate_poly_fn_against(ctx, &cb_sig, &exp, &HashSet::new(), 3, true) else {
         let rb = arg_tys[3].to_brief_string();
         return self.fail_type(format!("{label} polymorphic reducer `{rb}` failed constraints"));

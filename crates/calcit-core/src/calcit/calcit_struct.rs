@@ -102,6 +102,15 @@ impl CalcitStructDef {
     self
   }
 
+  /// Lightweight structural/nominal identity check shared by elaboration and CoreLint.
+  pub fn same_identity(a: &Arc<Self>, b: &Arc<Self>) -> bool {
+    Arc::ptr_eq(a, b)
+      || match (&a.definition_ref, &b.definition_ref) {
+        (Some(ra), Some(rb)) => ra == rb && a.name == b.name && a.fields == b.fields,
+        _ => a.name == b.name && a.fields == b.fields && a.generics.len() == b.generics.len(),
+      }
+  }
+
   /// Data-schema identity deliberately excludes attached impls: decorating a
   /// declaration changes method evidence, not the nominal data type.
   pub fn same_nominal_definition(&self, other: &Self) -> bool {

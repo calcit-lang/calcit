@@ -104,6 +104,125 @@ pub struct TypedFn {
   pub is_async: bool,
 }
 
+impl TypedFn {
+  /// Collect implicit synthetic generic type variables (`__id_*`, `__unused_*`)
+  /// referenced in this function's parameter or return types.
+  pub(crate) fn implicit_synthetic_generics(&self) -> Vec<Arc<str>> {
+    let mut out = Vec::new();
+    for ty in self.params.iter().map(|p| &p.ty).chain([&self.return_ty]) {
+      ty.walk_components(&mut |node| {
+        if let CalcitTypeAnnotation::TypeVar(v) = node
+          && (v.starts_with("__id_") || v.starts_with("__unused_"))
+          && !out.contains(v)
+        {
+          out.push(v.clone());
+        }
+        true
+      });
+    }
+    out
+  }
+
+  /// Build the [`crate::calcit::CalcitFnTypeAnnotation`] describing this function's
+  /// lowered parameter, rest, and return types.
+  pub(crate) fn to_fn_signature(&self) -> crate::calcit::CalcitFnTypeAnnotation {
+    let rest_elem = self.rest_param.as_ref().map(|p| match p.ty.as_ref() {
+      CalcitTypeAnnotation::List(inner) => inner.clone(),
+      _ => p.ty.clone(),
+    });
+    crate::calcit::CalcitFnTypeAnnotation::simple(
+      self.implicit_synthetic_generics(),
+      self.params.iter().map(|p| p.ty.clone()).collect(),
+      rest_elem,
+      self.return_ty.clone(),
+      std::collections::HashSet::new(),
+    )
+  }
+
+  /// Build a full [`CalcitTypeAnnotation::Fn`] with explicit generics, bounds, features, and open reason.
+  #[allow(clippy::rc_buffer)]
+  pub(crate) fn to_fn_type_full(
+    &self,
+    generics: Vec<Arc<str>>,
+    where_bounds: Arc<Vec<crate::calcit::CalcitGenericBound>>,
+    features: Arc<std::collections::HashSet<EdnTag>>,
+    open_reason: crate::calcit::FnOpenReasonNote,
+  ) -> Arc<CalcitTypeAnnotation> {
+    let mut sig = self.to_fn_signature();
+    sig.generics = Arc::new(generics);
+    sig.where_bounds = where_bounds;
+    sig.features = features;
+    sig.open_reason = open_reason;
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(sig)))
+  }
+
+  /// Build the plain [`CalcitTypeAnnotation::Fn`] for this lowered function.
+  pub(crate) fn to_fn_type(&self) -> Arc<CalcitTypeAnnotation> {
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(self.to_fn_signature())))
+  }
+
+  /// Whether this function is a `:open :decode` boundary returning a closed non-`Dynamic` type.
+  pub(crate) fn has_static_decode_boundary(&self, sig: &crate::calcit::CalcitFnTypeAnnotation) -> bool {
+    sig.is_decode_open() && !self.return_ty.contains_dynamic()
+  }
+}
+
+/// Walk the reachable tail expressions of a `&list:foldl-shortcut` reducer body,
+/// invoking `on_enum` for each `:: ctrl payload` pair `(ctrl_expr, ctrl_ty, payload_ty)`.
+/// Shared by Typed IR call inference and CoreLint proc verification.
+pub(crate) fn visit_shortcut_fold_tails(
+  expr: &TypedExpr,
+  scope: &std::collections::HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  subst_ty: &impl Fn(&Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation>,
+  on_enum: &mut impl FnMut(&TypedExpr, &Arc<CalcitTypeAnnotation>, &Arc<CalcitTypeAnnotation>) -> bool,
+) -> bool {
+  if matches!(subst_ty(&expr.ty).as_ref(), CalcitTypeAnnotation::Never) {
+    return true;
+  }
+  match &expr.kind {
+    TypedExprKind::Do(items) => items.last().is_some_and(|t| visit_shortcut_fold_tails(t, scope, subst_ty, on_enum)),
+    TypedExprKind::Let { binding, init, body } => body.last().is_some_and(|tail| {
+      let mut inner = scope.clone();
+      let (bt, it) = (subst_ty(&binding.ty), subst_ty(&init.ty));
+      inner.insert(
+        (binding.sym.clone(), binding.idx),
+        if bt.contains_dynamic() && !it.contains_dynamic() { it } else { bt },
+      );
+      visit_shortcut_fold_tails(tail, &inner, subst_ty, on_enum)
+    }),
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      visit_shortcut_fold_tails(then_branch, scope, subst_ty, on_enum)
+        && visit_shortcut_fold_tails(else_branch, scope, subst_ty, on_enum)
+    }
+    TypedExprKind::Match { arms, .. } => {
+      !arms.is_empty()
+        && arms.iter().all(|arm| {
+          let mut inner = scope.clone();
+          if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+            for b in bindings {
+              inner.insert((b.sym.clone(), b.idx), subst_ty(&b.ty));
+            }
+          }
+          visit_shortcut_fold_tails(&arm.body, &inner, subst_ty, on_enum)
+        })
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args,
+    } if args.len() == 2 => {
+      let res = |e: &TypedExpr| match &e.kind {
+        TypedExprKind::Local { sym, idx } => scope.get(&(sym.clone(), *idx)).cloned().unwrap_or_else(|| subst_ty(&e.ty)),
+        _ => subst_ty(&e.ty),
+      };
+      let (ctrl, pay) = (res(&args[0]), res(&args[1]));
+      on_enum(&args[0], &ctrl, &pay)
+    }
+    _ => false,
+  }
+}
+
 /// Primitive literal values in Typed Core IR.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedLiteral {

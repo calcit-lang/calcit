@@ -11,7 +11,6 @@ use super::CoreLintErrorKind as ErrKind;
 use super::defs::Linter;
 use super::env::CoreLintEnv;
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::fn_type_from_typed_fn;
 
 pub(super) fn proc_forwarder_arity(func: &TypedFn) -> Option<crate::calcit::ProcArity> {
   if func.rest_param.is_some() || func.body.len() != 1 {
@@ -40,7 +39,7 @@ fn def_fn_type(env: &CoreLintEnv<'_>, def: &crate::typed_ir::TypedDef, ns: &str,
   if env.resolve_to_fn(&def.schema, ns).is_some() {
     def.schema.clone()
   } else {
-    fn_type_from_typed_fn(f)
+    f.to_fn_type()
   }
 }
 

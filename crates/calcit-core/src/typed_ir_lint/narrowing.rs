@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation as Ty, OpenTypeFamily};
+use crate::calcit::{CORE_NS, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTypeAnnotation as Ty, OpenTypeFamily};
 use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedJsHostOp, TypedLiteral, TypedTypeValue};
 
 use super::defs::{LintCtx, LocalScope};
 use super::env::CoreLintEnv;
-use super::subtype::{anon_enum_ty, same_enum_identity, same_struct_identity};
+use super::subtype::anon_enum_ty;
 
 const FFI_RESOURCE_SHAPE_JSON: &str = r#"{"root":0,"nodes":[{"k":"ffi_resource"}]}"#;
 const TYPE_PREDS: [&str; 15] = [
@@ -152,7 +152,7 @@ fn narrow_to_struct(env: &CoreLintEnv<'_>, bound_ty: &Ty, ns: &str, def_ns: &str
   let target = env.lookup_struct_by_name(&full, ns);
   find_union_member_by_kind(env, bound_ty, ns, |m| {
     env.resolve_struct(m, ns).is_some_and(|(s, _)| {
-      target.as_ref().is_some_and(|t| same_struct_identity(&s, t))
+      target.as_ref().is_some_and(|t| CalcitStructDef::same_identity(&s, t))
         || s.definition_ref.as_deref() == Some(full.as_str())
         || (target.is_none() && s.name.ref_str() == def_name)
     })
@@ -175,7 +175,7 @@ fn narrow_to_enum(ctx: LintCtx<'_, '_>, bound_ty: &Arc<Ty>, def_ns: &str, def_na
       _ => bound_ty.clone(),
     };
     if let Some((ee, ea)) = env.resolve_enum(&cand, ns)
-      && same_enum_identity(&ee, &e)
+      && CalcitEnumDef::same_identity(&ee, &e)
       && (e.generics().is_empty() || ea.len() == e.generics().len())
     {
       return Some(cand);
@@ -425,7 +425,7 @@ pub(super) fn join_branches_with_decode_fallback(
       return None;
     }
     if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(left, ns), env.resolve_enum(right, ns))
-      && same_enum_identity(&e1, &e2)
+      && CalcitEnumDef::same_identity(&e1, &e2)
       && a1.len() == a2.len()
     {
       let args: Vec<_> = a1

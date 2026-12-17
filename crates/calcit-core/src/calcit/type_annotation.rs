@@ -1415,36 +1415,51 @@ impl CalcitTypeAnnotation {
   }
 
   /// Recursively check whether `Dynamic` appears anywhere in this type annotation.
+  /// Memoizes visited `Arc` nodes so shared DAG schemas run in O(N).
   pub fn contains_dynamic(&self) -> bool {
+    let mut visited = HashSet::new();
+    self.contains_dynamic_memo(&mut visited)
+  }
+
+  fn contains_dynamic_arc(ty: &Arc<Self>, visited: &mut HashSet<usize>) -> bool {
+    if !visited.insert(Arc::as_ptr(ty) as usize) {
+      return false;
+    }
+    ty.contains_dynamic_memo(visited)
+  }
+
+  fn contains_dynamic_memo(&self, visited: &mut HashSet<usize>) -> bool {
     match self {
       Self::Dynamic => true,
       Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
-        inner.contains_dynamic()
+        Self::contains_dynamic_arc(inner, visited)
       }
-      Self::Map(k, v) => k.contains_dynamic() || v.contains_dynamic(),
-      Self::AssocType(base, _, args) => base.contains_dynamic() || args.iter().any(|item| item.contains_dynamic()),
+      Self::Map(k, v) => Self::contains_dynamic_arc(k, visited) || Self::contains_dynamic_arc(v, visited),
+      Self::AssocType(base, _, args) => {
+        Self::contains_dynamic_arc(base, visited) || args.iter().any(|item| Self::contains_dynamic_arc(item, visited))
+      }
       Self::Tuple(items) | Self::Struct(_, items) | Self::Enum(_, items) | Self::TypeRef(_, items) => {
-        items.iter().any(|item| item.contains_dynamic())
+        items.iter().any(|item| Self::contains_dynamic_arc(item, visited))
       }
       Self::Fn(sig) => {
         // Overloaded callables (e.g. `&list:sort-by`) use `Dynamic` in their outer
         // dispatch signature while every concrete `:cases` overload is static; only
         // inspect the active overload cases when present.
         if sig.cases.is_empty() {
-          sig.arg_types.iter().any(|a| a.contains_dynamic())
-            || sig.rest_type.as_deref().is_some_and(Self::contains_dynamic)
-            || sig.return_type.contains_dynamic()
-            || sig.guard.as_deref().is_some_and(Self::contains_dynamic)
+          sig.arg_types.iter().any(|a| Self::contains_dynamic_arc(a, visited))
+            || sig.rest_type.as_ref().is_some_and(|t| Self::contains_dynamic_arc(t, visited))
+            || Self::contains_dynamic_arc(&sig.return_type, visited)
+            || sig.guard.as_ref().is_some_and(|t| Self::contains_dynamic_arc(t, visited))
         } else {
           sig.cases.iter().any(|c| {
-            c.arg_types.iter().any(|a| a.contains_dynamic())
-              || c.rest_type.as_deref().is_some_and(Self::contains_dynamic)
-              || c.return_type.contains_dynamic()
-              || c.guard.as_deref().is_some_and(Self::contains_dynamic)
+            c.arg_types.iter().any(|a| Self::contains_dynamic_arc(a, visited))
+              || c.rest_type.as_ref().is_some_and(|t| Self::contains_dynamic_arc(t, visited))
+              || Self::contains_dynamic_arc(&c.return_type, visited)
+              || c.guard.as_ref().is_some_and(|t| Self::contains_dynamic_arc(t, visited))
           })
         }
       }
-      Self::Union(u) => u.members().iter().any(|m| m.contains_dynamic()),
+      Self::Union(u) => u.members().iter().any(|m| Self::contains_dynamic_arc(m, visited)),
       _ => false,
     }
   }

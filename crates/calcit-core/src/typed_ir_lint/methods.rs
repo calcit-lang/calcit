@@ -14,7 +14,6 @@ use super::generics::{
   bind_generic_vars, freshen_fn_generics, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding, lookup_tv_bounds,
 };
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{builtin_primitive_traits, primitive_methods_symbol, specialize_trait_method_sig};
 
 pub(super) fn prepend_ty(head: &Arc<Ty>, rest: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
   std::iter::once(head.clone()).chain(rest.iter().cloned()).collect()
@@ -131,7 +130,7 @@ impl Linter<'_, '_> {
     label: &str,
   ) -> Option<Arc<Ty>> {
     let full_args = prepend_ty(recv_ty, arg_tys);
-    let mut spec = specialize_trait_method_sig(method_sig, recv_ty);
+    let mut spec = method_sig.specialize_for_receiver(recv_ty);
     if pin_recv && !spec.arg_types.is_empty() {
       spec.arg_types[0] = recv_ty.clone();
     }
@@ -259,7 +258,7 @@ impl Linter<'_, '_> {
       }
       return Some(Arc::new(Ty::Bool));
     }
-    if let Some(sym) = primitive_methods_symbol(&unfolded)
+    if let Some(sym) = unfolded.primitive_methods_symbol()
       && let Some((t_ns, t_def)) = CORE_STDLIB_INDEX.method_targets.get(&(sym.to_owned(), clean.to_owned()))
     {
       let empty = HashMap::new();
@@ -267,7 +266,8 @@ impl Linter<'_, '_> {
     }
 
     // 4. Built-in core trait methods (`ToString`, `Len`, `Countable`, `Emptyable`).
-    for trait_name in builtin_primitive_traits(&unfolded)
+    for trait_name in unfolded
+      .builtin_primitive_traits()
       .iter()
       .chain(Ty::BUILTIN_STRUCT_TRAIT_NAMES)
       .chain(Ty::BUILTIN_ENUM_TRAIT_NAMES)

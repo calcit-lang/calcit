@@ -456,6 +456,88 @@ impl CalcitFnTypeAnnotation {
     cloned
   }
 
+  /// Construct a plain function signature without `:cases`, `:guard`, or `:where` bounds.
+  pub(crate) fn simple(
+    generics: Vec<Arc<str>>,
+    arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+    rest_type: Option<Arc<CalcitTypeAnnotation>>,
+    return_type: Arc<CalcitTypeAnnotation>,
+    features: HashSet<EdnTag>,
+  ) -> Self {
+    Self {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(generics),
+      where_bounds: Arc::new(vec![]),
+      arg_types,
+      return_type,
+      fn_kind: SchemaKind::Fn,
+      rest_type,
+      features: Arc::new(features),
+    }
+  }
+
+  /// Whether this signature is marked `:open :decode`.
+  pub(crate) fn is_decode_open(&self) -> bool {
+    self.open_reason.0 == Some(FnOpenReason::Decode)
+  }
+
+  /// Whether this signature declares non-empty `:cases` overloads and every case is free of `Dynamic`.
+  pub(crate) fn has_verified_closed_cases(&self) -> bool {
+    !self.cases.is_empty()
+      && self.cases.iter().all(|c| {
+        !c.arg_types
+          .iter()
+          .chain(&c.rest_type)
+          .chain([&c.return_type])
+          .any(|t| t.contains_dynamic())
+      })
+  }
+
+  /// Substitute type variables across `arg_types`, `rest_type`, and `return_type`.
+  pub(crate) fn substitute_types(&self, subst: &TypeBindings, free_only: bool) -> Self {
+    let apply = |t: &Arc<CalcitTypeAnnotation>| {
+      if free_only {
+        t.substitute_free_type_vars(subst)
+      } else {
+        t.substitute_type_vars(subst)
+      }
+    };
+    let mut out = self.clone();
+    out.arg_types = self.arg_types.iter().map(apply).collect();
+    out.rest_type = self.rest_type.as_ref().map(apply);
+    out.return_type = apply(&self.return_type);
+    out
+  }
+
+  /// Specialize a trait method signature for a concrete receiver type by binding
+  /// `Self` (and any leading receiver type variable) to `recv_ty`.
+  pub(crate) fn specialize_for_receiver(&self, recv_ty: &Arc<CalcitTypeAnnotation>) -> Self {
+    let mut sub = TypeBindings::new();
+    let insert_var = |map: &mut TypeBindings, raw_name: &Arc<str>, ty: Arc<CalcitTypeAnnotation>| {
+      let bare = CalcitTypeAnnotation::canonical_type_var_name(raw_name);
+      map.insert(raw_name.clone(), ty.clone());
+      map.insert(Arc::from(bare), ty.clone());
+      map.insert(Arc::from(format!("'{bare}")), ty);
+    };
+    insert_var(&mut sub, &Arc::from("Self"), recv_ty.clone());
+    let bound_recv = match self.arg_types.first().map(AsRef::as_ref) {
+      Some(CalcitTypeAnnotation::TypeVar(tv)) => {
+        insert_var(&mut sub, tv, recv_ty.clone());
+        Some(CalcitTypeAnnotation::canonical_type_var_name(tv).to_owned())
+      }
+      _ => None,
+    };
+    let mut out = self.substitute_types(&sub, false);
+    if let Some(canon) = bound_recv.as_deref() {
+      Arc::make_mut(&mut out.generics).retain(|g| CalcitTypeAnnotation::canonical_type_var_name(g) != canon);
+      Arc::make_mut(&mut out.where_bounds).retain(|wb| CalcitTypeAnnotation::canonical_type_var_name(&wb.name) != canon);
+    }
+    out
+  }
+
   pub(super) fn where_bounds_to_edn(&self) -> Option<Edn> {
     if self.where_bounds.is_empty() {
       return None;

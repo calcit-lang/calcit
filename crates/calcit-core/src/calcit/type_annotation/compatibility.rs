@@ -329,6 +329,61 @@ impl CalcitTypeAnnotation {
     }
   }
 
+  /// Shared mapping from a core impl-list symbol to its inherent methods symbol.
+  pub(crate) fn core_methods_symbol_for_impl_list(impl_list: &str) -> Option<&'static str> {
+    match impl_list {
+      "&core-list-impls" => Some("&core-list-methods"),
+      "&core-string-impls" => Some("&core-string-methods"),
+      "&core-map-impls" => Some("&core-map-methods"),
+      "&core-set-impls" => Some("&core-set-methods"),
+      "&core-ref-impls" => Some("&core-ref-methods"),
+      "&core-buffer-impls" => Some("&core-buffer-methods"),
+      "&core-buf-list-impls" => Some("&core-buf-list-methods"),
+      "&core-number-impls" => Some("&core-number-methods"),
+      "&core-fn-impls" => Some("&core-fn-methods"),
+      "&core-text-scalar-impls" => Some("&core-text-scalar-methods"),
+      "&core-scalar-impls" => Some("&core-scalar-methods"),
+      "&core-cirru-quote-impls" => Some("&core-cirru-quote-methods"),
+      "&core-any-box-impls" => Some("&core-any-box-methods"),
+      "&core-def-impls" => Some("&core-def-methods"),
+      _ => None,
+    }
+  }
+
+  /// Inherent core methods symbol for primitive collection/scalar types without
+  /// consulting mutable global program caches.
+  pub(crate) fn primitive_methods_symbol(&self) -> Option<&'static str> {
+    match self {
+      Self::List(_) | Self::Tuple(_) => Some("&core-list-methods"),
+      Self::Map(_, _) => Some("&core-map-methods"),
+      Self::Set(_) => Some("&core-set-methods"),
+      Self::String => Some("&core-string-methods"),
+      Self::Number | Self::Numeric(_) => Some("&core-number-methods"),
+      Self::Buffer => Some("&core-buffer-methods"),
+      _ => None,
+    }
+  }
+
+  /// Builtin core trait names for any already-unfolded primitive/meta type
+  /// without consulting mutable global program caches.
+  pub(crate) fn builtin_primitive_traits(&self) -> &'static [&'static str] {
+    match self {
+      Self::OpenFamily(OpenTypeFamily::Struct) => Self::BUILTIN_STRUCT_TRAIT_NAMES,
+      Self::Tuple(slots) => Self::builtin_tuple_trait_names(slots),
+      Self::Fn(_) | Self::DynFn => &["Debug", "Eq", "Hash"],
+      Self::Any | Self::BufList => Self::builtin_core_trait_names_for_impl_list("&core-ref-impls"),
+      Self::Union(u) if u.name.ref_str() == "BranchJoin" => &[],
+      Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::TraitSet(_) | Self::Union(_) => {
+        &["Debug", "Eq", "Hash", "Compare"]
+      }
+      Self::OpenFamily(f) if f.is_def_meta() => &["Debug", "Eq", "Hash", "Compare"],
+      _ => self
+        .core_impl_list_symbol()
+        .map(Self::builtin_core_trait_names_for_impl_list)
+        .unwrap_or(&[]),
+    }
+  }
+
   /// Bootstrap metadata used only before a core impl list has been evaluated.
   /// Runtime dispatch and evaluated static metadata both use the real impl
   /// origins from calcit-core; this table prevents preprocessing order from

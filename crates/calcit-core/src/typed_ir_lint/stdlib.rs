@@ -8,12 +8,10 @@ use cirru_edn::EdnTag;
 use cirru_parser::Cirru;
 
 use crate::calcit::{
-  CORE_NS, Calcit, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation as Ty,
+  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation as Ty,
   type_annotation::resolve_type_def_from_code,
 };
 use crate::data::cirru::code_to_calcit;
-
-use super::subtype::simple_fn_sig;
 
 pub(super) type MethodTargetMap = HashMap<(String, String), (Arc<str>, Arc<str>)>;
 pub(super) type TypeAliasEntry = (Vec<Arc<str>>, Arc<Ty>);
@@ -89,7 +87,7 @@ impl CoreStdlibIndex {
     }
 
     let t = Arc::new(Ty::TypeVar(Arc::from("T")));
-    let mk = |g, args, rest, ret, feats| Arc::new(Ty::Fn(Arc::new(simple_fn_sig(g, args, rest, ret, feats))));
+    let mk = |g, args, rest, ret, feats| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, rest, ret, feats))));
     let io = HashSet::from([EdnTag::new("io")]);
     let print_s = mk(vec![Arc::from("T")], vec![], Some(t.clone()), Arc::new(Ty::Unit), io);
     for name in ["println", "eprintln", "echo"] {

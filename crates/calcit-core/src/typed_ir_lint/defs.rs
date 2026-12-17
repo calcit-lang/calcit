@@ -9,7 +9,6 @@ use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, Ty
 
 use super::env::CoreLintEnv;
 use super::narrowing::{bind_fresh_local, set_narrowed_local};
-use super::subtype::{fn_has_static_decode_boundary, fn_has_verified_closed_cases, specialize_trait_method_sig};
 use super::{CoreLintError, CoreLintErrorKind as ErrKind, CoreLintReport};
 
 pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<Ty>>;
@@ -193,7 +192,7 @@ impl<'a, 'b> Linter<'a, 'b> {
     let mut exp_tfn = if recv_gen {
       tfn.as_ref().clone()
     } else {
-      specialize_trait_method_sig(&tfn, recv_ty)
+      tfn.specialize_for_receiver(recv_ty)
     };
     let synth_fn_ty = if sfn.generics.is_empty() && !exp_tfn.generics.is_empty() {
       let mut rvars = HashSet::new();
@@ -403,8 +402,9 @@ impl<'a, 'b> Linter<'a, 'b> {
         }
       }
       TypedDefKind::Function(func) => {
-        let allow_closed = js_mode && fn_has_verified_closed_cases(env, ns, &def.schema);
-        let allow_decode = js_mode && (fn_has_static_decode_boundary(env, ns, &def.schema, func) || allow_closed);
+        let resolved_sig = env.resolve_to_fn(&def.schema, ns);
+        let allow_closed = js_mode && resolved_sig.as_deref().is_some_and(|s| s.has_verified_closed_cases());
+        let allow_decode = js_mode && (resolved_sig.as_deref().is_some_and(|s| func.has_static_decode_boundary(s)) || allow_closed);
         let mut bounds = TypeVarBounds::new();
         if self.check_no_dynamic(&def.schema, allow_decode, "function schema")
           && let Some(sfn) = env.resolve_to_fn(&def.schema, ns)
