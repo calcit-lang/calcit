@@ -11,6 +11,7 @@ pub mod program;
 pub mod project_state;
 pub mod runner;
 pub mod snapshot;
+pub mod test_support;
 pub mod typed_ir;
 pub mod typed_ir_eval;
 pub mod typed_ir_lint;

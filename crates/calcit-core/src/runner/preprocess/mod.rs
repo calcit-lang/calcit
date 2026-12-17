@@ -57,11 +57,11 @@ use self::{
 pub use self::audit_tracing::{
   IsolatedJsFfiScopeConfig, ResolvedSourceUsage, SourceExpressionEvidence, check_with_default_proof, default_proof_enabled,
   drop_macro_owned_proof_warnings, dynamic_method_report_context, is_blocking_advisory, is_deny_migration_warnings_enabled,
-  is_project_namespace, is_strict_types_enabled, push_advisory, set_default_proof_audit, set_deny_migration_warnings,
-  set_project_namespaces, set_strict_types, set_verbose_preprocess, split_blocking_advisories, take_advisories,
-  trace_definition_source_expressions, trace_definition_source_usages, trace_snapshot_source_expressions, trace_source_expressions,
-  trace_source_usages, unique_source_expression_at_path, verbose_preprocess, with_assertion_proof, with_default_proof,
-  with_isolated_js_ffi_scope, with_proof_error_collection, with_restored_compiled_program, with_visited_defs_trace,
+  is_project_namespace, is_strict_types_enabled, project_namespaces, push_advisory, set_default_proof_audit,
+  set_deny_migration_warnings, set_project_namespaces, set_strict_types, set_verbose_preprocess, split_blocking_advisories,
+  take_advisories, trace_definition_source_expressions, trace_definition_source_usages, trace_snapshot_source_expressions,
+  trace_source_expressions, trace_source_usages, unique_source_expression_at_path, verbose_preprocess, with_assertion_proof,
+  with_default_proof, with_isolated_js_ffi_scope, with_proof_error_collection, with_restored_compiled_program, with_visited_defs_trace,
 };
 pub use self::control_flow::preprocess_each_items;
 pub(super) use self::control_flow::static_type_predicate_truth;

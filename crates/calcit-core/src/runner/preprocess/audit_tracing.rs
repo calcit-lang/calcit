@@ -669,6 +669,21 @@ pub fn set_project_namespaces(namespaces: &HashSet<String>) {
   });
 }
 
+/// Snapshot the currently configured project namespaces so test helpers can restore them.
+pub fn project_namespaces() -> HashSet<String> {
+  #[cfg(not(test))]
+  {
+    PROJECT_NAMESPACES
+      .read()
+      .expect("read project namespaces")
+      .iter()
+      .map(|ns| ns.to_string())
+      .collect()
+  }
+  #[cfg(test)]
+  TEST_PROJECT_NAMESPACES.with(|target| target.borrow().iter().map(|ns| ns.to_string()).collect())
+}
+
 /// Return true when `file_ns` belongs to the explicitly configured project namespaces.
 pub fn is_project_namespace(file_ns: &str) -> bool {
   #[cfg(not(test))]

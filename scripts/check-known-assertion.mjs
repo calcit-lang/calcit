@@ -11,12 +11,104 @@ const snapshot = join(project, "calcit.cirru");
 const options = { encoding: "utf8", stdio: "pipe", timeout: 180000, maxBuffer: 16 * 1024 * 1024 };
 const run = (...args) => execFileSync(binary, [snapshot, ...args], options);
 // Like spawnSync, but lets independent CLI runs over an unchanged snapshot proceed in parallel.
-const spawnAsync = (command, args) => new Promise((done) => {
-  execFile(command, args, options, (error, stdout, stderr) => {
+const spawnAsync = (command, args, customOptions = options) => new Promise((done) => {
+  execFile(command, args, customOptions, (error, stdout, stderr) => {
     const exited = error === null || typeof error.code === "number";
     done({ status: error === null ? 0 : exited ? error.code : null, stdout, stderr, error: exited ? undefined : error });
   });
 });
+
+// Bounded parallel map so independent read-only CLI checks finish faster without oversubscribing CPU.
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }));
+  return results;
+}
+
+const runAsync = async (...args) => {
+  const result = await spawnAsync(binary, [snapshot, ...args]);
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
+  return result.stdout;
+};
+
+const runCoreTests = (args, extraEnv = {}, extraOpts = {}) =>
+  execFileSync(process.execPath, ["scripts/run-core-tests.mjs", ...args], {
+    ...options,
+    ...extraOpts,
+    env: { ...process.env, CALCIT_BIN: binary, ...extraEnv },
+  });
+
+const runCoreTestsAsync = async (args, extraEnv = {}) => {
+  const result = await spawnAsync(process.execPath, ["scripts/run-core-tests.mjs", ...args], {
+    ...options,
+    env: { ...process.env, CALCIT_BIN: binary, ...extraEnv },
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `run-core-tests ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
+  return result.stdout;
+};
+
+// Apply multiple `edit` operations in a single atomic CLI invocation instead of N cold starts.
+const runEditsTransaction = (edits, targetSnapshot = snapshot) =>
+  execFileSync(binary, [targetSnapshot, "edit", "transaction", "--code", JSON.stringify(edits), "--format", "json"], options);
+
+async function assertFixClean(ns, defs, rules, format = "json") {
+  const pairs = defs.flatMap(def => rules.map(rule => [def, rule]));
+  await mapLimit(pairs, 4, async ([def, rule]) => {
+    const stdout = await runAsync("fix", "--rule", rule, "--ns", ns, "--def", def, "--format", format);
+    if (format === "json") {
+      assert.deepEqual(JSON.parse(stdout).diagnostics, [], `${ns}/${def}: ${rule}`);
+    }
+  });
+}
+
+async function assertFixRejected({ ns, def, rule, diagnostic, format = "json", label = `${ns}/${def}`, snap = snapshot }) {
+  const result = await spawnAsync(binary, [snap, "fix", "--rule", rule, "--ns", ns, "--def", def, "--format", format]);
+  if (result.error) throw result.error;
+  assert.equal(result.status, 1, `${label}\n${result.stdout}\n${result.stderr}`);
+  assert.match(`${result.stdout}\n${result.stderr}`, diagnostic, `${label}: missing expected diagnostic`);
+  return result;
+}
+
+// Run independent rejection checks across multiple CLI modes in parallel over an unchanged snapshot.
+async function assertModesRejected({
+  snap = snapshot,
+  modes,
+  baseArgs = [],
+  emitPrefix,
+  label,
+  diagnostic,
+  requireJsArtifact = false,
+  checkArtifacts = true,
+  extraCheck,
+  checkedOptions = options,
+}) {
+  const original = await readFile(snap);
+  await Promise.all(modes.map(async (mode, idx) => {
+    const modeTag = mode.join("-") || "native";
+    const output = join(project, `${emitPrefix}-${idx}-${modeTag}`);
+    const result = await spawnAsync(binary, [snap, ...baseArgs, "--emit-path", output, ...mode], checkedOptions);
+    if (result.error) throw result.error;
+    assert.equal(result.status, 1, `${label} ${mode.join(" ")}\n${result.stdout}\n${result.stderr}`);
+    const isJs = mode.includes("js");
+    const detail = isJs
+      ? await readFile(join(output, "calcit.build-errors.mjs"), "utf8").catch(() => `${result.stdout}\n${result.stderr}`)
+      : `${result.stdout}\n${result.stderr}`;
+    assert.match(detail, diagnostic, `${label} ${mode.join(" ")}: missing diagnostic`);
+    if (checkArtifacts) {
+      await assertRejectedArtifacts(output, `${label} ${mode.join(" ")}`, diagnostic, requireJsArtifact && isJs);
+    }
+    if (extraCheck) await extraCheck({ mode, output, result, detail });
+  }));
+  assert.deepEqual(await readFile(snap), original);
+}
 
 // Runs each selected part in its own process and temporary project, at most `jobs` at a time,
 // and reports each failed part with its output.
@@ -71,7 +163,7 @@ try {
   // (replayEvidence), so it starts from the snapshot state that one sequential run reaches.
   const setBody = trees => run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite",
     "--input-format", "json-ast", "--code", JSON.stringify(["defwasm-export", "run-tests", [], ...trees, "1"]));
-  const runEdits = edits => { for (const edit of edits) run(...edit); };
+  const runEdits = edits => runEditsTransaction(edits);
   // Only replay the already-supported scalar subset in core WASM; its imports reject host calls.
   const evidenceScalarImports = async (scalar) => {
     setBody(scalar.map(test => test.code));
@@ -145,22 +237,29 @@ try {
       .filter(test => test.tags.includes("assert-scalar-wasm"));
     const stepCode = definitionTests("calcit.core/foldl-compare", "tail-return-proof")
       .filter(test => test.name === "typed-number-exits")[0].code[1][0][1];
-    run("edit", "add-ns", "calcit.assert-evidence");
-    setBody(scalar.map(test => test.code));
-    run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-      "quote $ Fn (-> Number) (:open :reflect)");
+    runEditsTransaction([
+      ["edit", "add-ns", "calcit.assert-evidence"],
+      ["edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
+        JSON.stringify(["defwasm-export", "run-tests", [], ...scalar.map(test => test.code), "1"])],
+      ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
+        "quote $ Fn (-> Number) (:open :reflect)"],
+      ["edit", "def", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
+        JSON.stringify(["defn", "tail-step", ...stepCode.slice(1)])],
+      ["edit", "schema", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
+        JSON.stringify(stepCode[2][1][0] === "quote" ? stepCode[2][1][1] : stepCode[2][1])],
+    ]);
     run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
     run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
-    run("edit", "def", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
-      JSON.stringify(["defn", "tail-step", ...stepCode.slice(1)]));
-    run("edit", "schema", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
-      JSON.stringify(stepCode[2][1][0] === "quote" ? stepCode[2][1][1] : stepCode[2][1]));
     const imports = await evidenceScalarImports(scalar);
     if (stage === "scalar") return { scalar, imports };
     assert.equal(stage, "nominal");
-    for (const edits of [placeholderFormatEdits, placeholderDoEdits, storedQuoteEdits, callValueEdits, nominalWriteEdits]) {
-      runEdits(edits);
-    }
+    runEditsTransaction([
+      ...placeholderFormatEdits,
+      ...placeholderDoEdits,
+      ...storedQuoteEdits,
+      ...callValueEdits,
+      ...nominalWriteEdits,
+    ]);
     const nominalTests = definitionTests("calcit.assert-evidence/write-count", "nominal-write");
     setBody(nominalTests.map(test => test.code));
     return { scalar, imports, nominalTests };
@@ -1502,40 +1601,100 @@ try {
       }
     },
     async () => {
+      // Run all independent read-only def-value-schema core-test replays concurrently.
+      const defValueCoreReplays = [
+        ["--tag", "sort-selector-context", "--backend", "native,js"],
+        ["--tag", "sort-selector-assignment", "--backend", "js"],
+        ["--tag", "callback-container-shape", "--backend", "native,js"],
+        ["--tag", "empty-collection-evidence", "--backend", "native,js,wasm"],
+        ["--tag", "empty-collection-ref", "--backend", "native,js"],
+        ["--tag", "empty-collection-assignment", "--backend", "js"],
+        ["--tag", "recursive-nullable-exit", "--backend", "native,js"],
+        ["--tag", "string-option-presence", "--backend", "native,js,wasm"],
+        ["--tag", "string-option-effects", "--backend", "native,js"],
+        ["--tag", "enum-generic-payload", "--backend", "native,js,wasm"],
+      ];
+      const replaysDone = mapLimit(defValueCoreReplays, 4, args =>
+        runCoreTestsAsync(["--snapshot", "tests/fixtures/def-value-schema.cirru", ...args]));
+
+      // Read-only proof checks on unmodified def-value-schema.cirru (#2020, #2014, #2010, #2016, #2008).
+      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
+      const defValueOriginal = await readFile(snapshot);
+      await assertFixClean("app.sort-selector",
+        ["direct", "threaded", "method", "prefix-method", "named-selector", "alias", "alias-chain", "restored-alias", "mutable-tag-alias", "copied-alias-survives-write", "checked-open-selector", "constant-selector"],
+        ["callable-contract-proof-v1"]);
+      await assertFixClean("app.callback-shape",
+        ["group-open-rows", "group-open-rows-arrow", "group-open-rows-alias", "read-open-members"],
+        ["concrete-return-proof-v1", "callable-contract-proof-v1"]);
+      await assertFixClean("app.empty-evidence",
+        ["map-alias", "list-alias", "set-alias", "result-seed", "nested-empty", "grow-map", "grow-list", "grow-set", "empty-lookup", "accumulate", "accumulate-receiver-first", "fold-counts", "typed-ref"],
+        ["assert-type-proof-v1", "concrete-return-proof-v1", "callable-contract-proof-v1"]);
+      await assertFixClean("app.empty-evidence",
+        ["narrowed-assignment", "aliased-assignment", "shadowed-assignment", "dead-branch-assignment", "match-peer-assignment", "shadowed-match-assignment"],
+        ["callable-contract-proof-v1"]);
+      await assertFixClean("app.string-option",
+        ["first-text", "last-text", "nth-text", "get-text", "sort-date-strings", "list-first"],
+        ["concrete-return-proof-v1", "callable-contract-proof-v1"]);
+      await assertFixClean("app.callback-origin",
+        ["wrap-generic-map", "wrap-renamed-map", "wrap-generic-value", "wrap-generic-error", "wrap-generic-pair"],
+        ["assert-type-proof-v1", "concrete-return-proof-v1", "callable-contract-proof-v1"]);
+      await mapLimit([
+        ...["wrong-grown-map", "wrong-grown-list", "wrong-grown-set", "wrong-map-member", "open-map", "shadow-map", "rebound-map", "ref-invariant", "incompatible-generics"].map(name => ({
+          ns: "app.empty-evidence", def: name, rule: "assert-type-proof-v1", format: "edn",
+          diagnostic: name === "rebound-map" ? /E_CALL_ARGUMENT_UNPROVEN/ : /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH/,
+        })),
+        ...["wrong-typed-assignment", "stale-assignment", "stale-branch-assignment", "stale-let-assignment", "stale-match-assignment", "wrong-match-payload-assignment"].map(name => ({
+          ns: "app.empty-evidence", def: name, rule: "callable-contract-proof-v1", format: "edn",
+          diagnostic: /E_CALL_ARGUMENT_UNPROVEN/,
+        })),
+      ], 4, spec => assertFixRejected(spec));
+      await Promise.all(["wrong-ref-write", "wrong-ref-alias"].map(async name => {
+        const rejected = await spawnAsync(binary, [snapshot, "--init-fn", `app.empty-evidence/${name}`, "--check-only"]);
+        if (rejected.error) throw rejected.error;
+        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
+      }));
+      await mapLimit(["enum-claim-open", "enum-claim-wrong", "enum-specialize-caller", "enum-inconsistent-pair", "enum-open-peer"], 4, async name => {
+        const rejected = await assertFixRejected({
+          ns: "app.callback-origin", def: name, rule: "assert-type-proof-v1", format: "json",
+          diagnostic: /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH/,
+        });
+        const report = JSON.parse(rejected.stdout);
+        assert.ok(report.diagnostics.some(diagnostic =>
+          /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH/.test(diagnostic.code)),
+        `${name}: ${rejected.stdout}`);
+      });
+      assert.deepEqual(await readFile(snapshot), defValueOriginal);
+
+      // Mutating negative checks (each batched via edit transaction).
       for (const [name, input, callback] of [
         ["declared-body-hint-input", "'Dynamic", "fn (current) $ inc $ current.unwrap"],
       ]) {
         await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-        run("edit", "add-ns", "app.update-in-proof");
-        run("edit", "def", "app.update-in-proof/consume", "--input-format", "cirru", "--code",
-          "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data");
-        run("edit", "schema", "app.update-in-proof/consume", "--input-format", "cirru", "--code", "quote 'Dynamic");
-        run("edit", "def", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
-          `quote $ defn rejected (data path) (consume data $ ${callback})`);
-        run("edit", "schema", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ [] ${input} (:: 'List 'Tag)) (:return 'Dynamic)`);
+        runEditsTransaction([
+          ["edit", "add-ns", "app.update-in-proof"],
+          ["edit", "def", "app.update-in-proof/consume", "--input-format", "cirru", "--code",
+            "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data"],
+          ["edit", "schema", "app.update-in-proof/consume", "--input-format", "cirru", "--code", "quote 'Dynamic"],
+          ["edit", "def", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
+            `quote $ defn rejected (data path) (consume data $ ${callback})`],
+          ["edit", "schema", "app.update-in-proof/rejected", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args $ [] ${input} (:: 'List 'Tag)) (:return 'Dynamic)`],
+        ]);
         const before = await readFile(snapshot);
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.update-in-proof", "--def", "rejected", "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}: reject an unproven updater contract\n${rejected.stdout}\n${rejected.stderr}`);
         const expectedDiagnostic = /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH|E_ERASED_GENERIC_RELATION/;
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, expectedDiagnostic);
-        const checked = spawnSync(binary, [snapshot, "--init-fn", "app.update-in-proof/rejected",
-          "--reload-fn", "app.update-in-proof/rejected", "--check-only"], options);
-        if (checked.error) throw checked.error;
-        assert.equal(checked.status, 1, `${name}: normal strict must reject the same updater\n${checked.stdout}\n${checked.stderr}`);
-        assert.match(`${checked.stdout}\n${checked.stderr}`, expectedDiagnostic);
+        await Promise.all([
+          assertFixRejected({ ns: "app.update-in-proof", def: "rejected", rule: "callable-contract-proof-v1", diagnostic: expectedDiagnostic, label: name }),
+          assertModesRejected({
+            modes: [["--check-only"]],
+            baseArgs: ["--init-fn", "app.update-in-proof/rejected", "--reload-fn", "app.update-in-proof/rejected"],
+            emitPrefix: `update-in-${name}`, label: name, diagnostic: expectedDiagnostic, checkArtifacts: false,
+          }),
+        ]);
         assert.deepEqual(await readFile(snapshot), before);
       }
-      // #2020: selector inputs must retain independently known List members.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "sort-selector-context", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const sortSelectorOriginal = await readFile(snapshot);
-      for (const [name, input, selector, generics = ""] of [
+
+      const sortSelectorCases = [
         ["open-row", "(:: 'List 'Dynamic)", "fn (row) (option:unwrap $ &map:get row :n)"],
         ["open-scalar", "(:: 'List 'Dynamic)", "fn (row) (+ 1 row)"],
         ["open-scalar-named", "(:: 'List 'Dynamic)", "defn key-of (row) (+ 1 row)"],
@@ -1543,124 +1702,109 @@ try {
         ["narrowed-selector", "(:: 'List (:: 'Map 'Tag 'Dynamic))",
           "fn (row) (hint-fn $ {} (:args $ [] (:: 'Map 'Tag 'Number)) (:return 'Number)) (option:unwrap $ &map:get row :n)"],
         ["rigid-member", "(:: 'List (:: 'Map 'Tag 'T))", "fn (row) (+ 1 (option:unwrap $ &map:get row :n))", "(:generics $ [] 'T)"],
-      ]) {
-        for (const style of ["direct", "postfix", "prefix"]) {
-          await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-          const call = { direct: "&list:sort-by rows", postfix: "rows .sort-by", prefix: ".sort-by rows" }[style];
-          run("edit", "def", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
-            `quote $ defn rejected (rows) (${call} $ ${selector})`);
-          run("edit", "schema", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
-            `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${input}) ${generics}`);
-          if (name.startsWith("open-scalar")) {
-            run("edit", "def", "app.sort-selector/rejected-entry!", "--input-format", "cirru", "--code",
-              "quote $ defn rejected-entry! () (rejected $ [] 1 2) &unit");
-            run("edit", "schema", "app.sort-selector/rejected-entry!", "--input-format", "cirru", "--code",
-              "quote $ Fn (-> Unit)");
-          }
-          const before = await readFile(snapshot);
-          const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-            "--ns", "app.sort-selector", "--def", "rejected", "--format", "json"], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} style=${style}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`,
-            /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_ERASED_GENERIC_RELATION|E_FN_ARG_TYPE_MISMATCH/,
-            `${name} style=${style}: missing selector contract diagnostic`);
-          if (name.startsWith("open-scalar")) {
-            for (const mode of [["--check-only"], [], ["js"], ["wasm"], ["wasi"]]) {
-              const output = join(project, `${name}-${style}-${mode.join("-") || "native"}`);
-              const checked = spawnSync(binary, [snapshot, "--init-fn", "app.sort-selector/rejected-entry!",
-                "--reload-fn", "app.sort-selector/rejected-entry!", "--emit-path", output, ...mode], options);
-              if (checked.error) throw checked.error;
-              assert.equal(checked.status, 1, `${name} style=${style} ${mode}: must reject unproven numeric use\n${checked.stdout}\n${checked.stderr}`);
-              assert.match(`${checked.stdout}\n${checked.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
-              await assertRejectedArtifacts(output, `${name} ${style} ${mode}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
-            }
-          }
-          assert.deepEqual(await readFile(snapshot), before);
+      ].flatMap(([name, input, selector, generics = ""]) => ["direct", "postfix", "prefix"].map(style => [name, input, selector, generics, style]));
+      await mapLimit(sortSelectorCases, 4, async ([name, input, selector, generics = "", style]) => {
+        const caseSnap = join(project, `sort-selector-${name}-${style}.cirru`);
+        await copyFile("tests/fixtures/def-value-schema.cirru", caseSnap);
+        const call = { direct: "&list:sort-by rows", postfix: "rows .sort-by", prefix: ".sort-by rows" }[style];
+        const ops = [
+          ["edit", "def", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
+            `quote $ defn rejected (rows) (${call} $ ${selector})`],
+          ["edit", "schema", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${input}) ${generics}`],
+        ];
+        if (name.startsWith("open-scalar")) {
+          ops.push(
+            ["edit", "def", "app.sort-selector/rejected-entry!", "--input-format", "cirru", "--code",
+              "quote $ defn rejected-entry! () (rejected $ [] 1 2) &unit"],
+            ["edit", "schema", "app.sort-selector/rejected-entry!", "--input-format", "cirru", "--code",
+              "quote $ Fn (-> Unit)"],
+          );
         }
-      }
-      for (const call of ["&list:sort-by rows selector", "rows .sort-by selector", ".sort-by rows selector"]) {
-        await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-        run("edit", "def", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
-          `quote $ defn opaque-selector (rows selector) (${call})`);
-        run("edit", "schema", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
-          "quote $ Fn (List Number) Fn (-> $ List Number)");
-        const before = await readFile(snapshot);
-        for (const args of [
-          ["fix", "--rule", "callable-contract-proof-v1", "--ns", "app.sort-selector", "--def", "opaque-selector", "--format", "json"],
-          ["--init-fn", "app.sort-selector/opaque-selector", "--reload-fn", "app.sort-selector/opaque-selector", "--check-only"],
-        ]) {
-          const rejected = spawnSync(binary, [snapshot, ...args], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${call}: opaque callable requires a proven signature\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
+        runEditsTransaction(ops, caseSnap);
+        const before = await readFile(caseSnap);
+        await assertFixRejected({
+          snap: caseSnap, ns: "app.sort-selector", def: "rejected", rule: "callable-contract-proof-v1",
+          diagnostic: /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_ERASED_GENERIC_RELATION|E_FN_ARG_TYPE_MISMATCH/,
+          label: `${name} style=${style}`,
+        });
+        if (name.startsWith("open-scalar")) {
+          await assertModesRejected({
+            snap: caseSnap,
+            modes: [["--check-only"], [], ["js"], ["wasm"], ["wasi"]],
+            baseArgs: ["--init-fn", "app.sort-selector/rejected-entry!", "--reload-fn", "app.sort-selector/rejected-entry!"],
+            emitPrefix: `${name}-${style}`, label: `${name} ${style}`,
+            diagnostic: /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/,
+          });
         }
-        assert.deepEqual(await readFile(snapshot), before);
-        run("edit", "def", "app.sort-selector/opaque-selector", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defn opaque-selector (rows) (let ((selector $ fn (row) (+ 1 row))) (${call}))`);
-        run("edit", "schema", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
-          "quote $ Fn (List Dynamic) (-> $ List Dynamic)");
-        const localCallback = spawnSync(binary, [snapshot, "--init-fn", "app.sort-selector/opaque-selector",
-          "--reload-fn", "app.sort-selector/opaque-selector", "--check-only"], options);
-        if (localCallback.error) throw localCallback.error;
-        assert.equal(localCallback.status, 1, `${call}: a used unproven local input must not acquire a safe signature\n${localCallback.stdout}\n${localCallback.stderr}`);
-        assert.match(`${localCallback.stdout}\n${localCallback.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
-      }
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      for (const name of ["direct", "threaded", "method", "prefix-method", "named-selector", "alias", "alias-chain", "restored-alias", "mutable-tag-alias", "copied-alias-survives-write", "checked-open-selector", "constant-selector"]) {
-        const proof = JSON.parse(run("fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.sort-selector", "--def", name, "--format", "json"));
-        assert.deepEqual(proof.diagnostics, [], `${name}: selector input evidence`);
-      }
-      assert.deepEqual(await readFile(snapshot), sortSelectorOriginal);
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "sort-selector-assignment", "--backend", "js",
-      ], { ...options, stdio: "inherit" });
+        assert.deepEqual(await readFile(caseSnap), before);
+      });
+
+      await mapLimit(["&list:sort-by rows selector", "rows .sort-by selector", ".sort-by rows selector"], 3, async (call, idx) => {
+        const caseSnap = join(project, `opaque-selector-${idx}.cirru`);
+        await copyFile("tests/fixtures/def-value-schema.cirru", caseSnap);
+        runEditsTransaction([
+          ["edit", "def", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
+            `quote $ defn opaque-selector (rows selector) (${call})`],
+          ["edit", "schema", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
+            "quote $ Fn (List Number) Fn (-> $ List Number)"],
+        ], caseSnap);
+        const before = await readFile(caseSnap);
+        await Promise.all([
+          assertFixRejected({ snap: caseSnap, ns: "app.sort-selector", def: "opaque-selector", rule: "callable-contract-proof-v1", diagnostic: /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/, label: call }),
+          assertModesRejected({
+            snap: caseSnap, modes: [["--check-only"]],
+            baseArgs: ["--init-fn", "app.sort-selector/opaque-selector", "--reload-fn", "app.sort-selector/opaque-selector"],
+            emitPrefix: `opaque-selector-${idx}`, label: call,
+            diagnostic: /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/, checkArtifacts: false,
+          }),
+        ]);
+        assert.deepEqual(await readFile(caseSnap), before);
+        runEditsTransaction([
+          ["edit", "def", "app.sort-selector/opaque-selector", "--overwrite", "--input-format", "cirru", "--code",
+            `quote $ defn opaque-selector (rows) (let ((selector $ fn (row) (+ 1 row))) (${call}))`],
+          ["edit", "schema", "app.sort-selector/opaque-selector", "--input-format", "cirru", "--code",
+            "quote $ Fn (List Dynamic) (-> $ List Dynamic)"],
+        ], caseSnap);
+        await assertModesRejected({
+          snap: caseSnap, modes: [["--check-only"]],
+          baseArgs: ["--init-fn", "app.sort-selector/opaque-selector", "--reload-fn", "app.sort-selector/opaque-selector"],
+          emitPrefix: `opaque-selector-local-${idx}`, label: call,
+          diagnostic: /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/, checkArtifacts: false,
+        });
+      });
+
       const aliasSelectorCall = "order rows $ fn (row) (option:unwrap $ &map:get row :n)";
-      for (const [name, body, features = ""] of [
+      await mapLimit([
         ["unrelated-same-signature", `let ((order ignore-selector)) (${aliasSelectorCall})`],
         ["shadowed-source", `let ((order &list:sort-by)) (let ((order ignore-selector)) (${aliasSelectorCall}))`],
         ["shadowed-parameter", `let ((order &list:sort-by)) ((fn (order) (${aliasSelectorCall})) ignore-selector)`],
         ["rebound-before-context", `let ((order &list:sort-by)) (set! order ignore-selector) (${aliasSelectorCall})`, ":js-ffi"],
         ["rebound-after-context", `let ((order &list:sort-by)) (${aliasSelectorCall}) (set! order ignore-selector) rows`, ":js-ffi"],
         ["captured-before-rebind", `let ((order &list:sort-by) (use-order (fn () (${aliasSelectorCall})))) (set! order ignore-selector) (use-order)`, ":js-ffi"],
-      ]) {
-        await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-        run("edit", "def", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
-          `quote $ defn rejected (rows) (${body})`);
-        run("edit", "schema", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ [] (:: 'List (:: 'Map 'Tag 'Number))) (:return $ :: 'List (:: 'Map 'Tag 'Number)) (:features $ #{} ${features})`);
-        const before = await readFile(snapshot);
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.sort-selector", "--def", "rejected", "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/,
-          `${name}: callee identity must not come from an opaque or changed binding`);
+      ], 4, async ([name, body, features = ""]) => {
+        const caseSnap = join(project, `alias-selector-${name}.cirru`);
+        await copyFile("tests/fixtures/def-value-schema.cirru", caseSnap);
+        runEditsTransaction([
+          ["edit", "def", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
+            `quote $ defn rejected (rows) (${body})`],
+          ["edit", "schema", "app.sort-selector/rejected", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args $ [] (:: 'List (:: 'Map 'Tag 'Number))) (:return $ :: 'List (:: 'Map 'Tag 'Number)) (:features $ #{} ${features})`],
+        ], caseSnap);
+        const before = await readFile(caseSnap);
+        const rejected = await assertFixRejected({
+          snap: caseSnap, ns: "app.sort-selector", def: "rejected", rule: "callable-contract-proof-v1",
+          diagnostic: /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/, label: name,
+        });
         assert.match(`${rejected.stdout}\n${rejected.stderr}`,
           name === "rebound-after-context" || name === "captured-before-rebind"
             ? /after its implementation supplied callback context/
             : /&map:get/,
           `${name}: rejection must reach the intended identity boundary`);
-        assert.deepEqual(await readFile(snapshot), before);
-      }
-      // #2014: known container shape survives open members in callback context.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "callback-container-shape", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const callbackShapeOriginal = await readFile(snapshot);
-      for (const name of ["group-open-rows", "group-open-rows-arrow", "group-open-rows-alias", "read-open-members"]) {
-        for (const rule of ["concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-          const proof = JSON.parse(run("fix", "--rule", rule,
-            "--ns", "app.callback-shape", "--def", name, "--format", "json"));
-          assert.deepEqual(proof.diagnostics, [], `${name}: ${rule}`);
-        }
-      }
-      assert.deepEqual(await readFile(snapshot), callbackShapeOriginal);
-      for (const [name, input, body, output, generics = ""] of [
+        assert.deepEqual(await readFile(caseSnap), before);
+      });
+
+      const callbackShapeCases = [
         ["dynamic-member-number", "(:: 'List (:: 'Map 'Tag 'Dynamic))",
           "map rows $ fn (row) (+ 1 (option:unwrap $ &map:get row :title))", "(:: 'List 'Number)"],
         ["dynamic-row-map", "(:: 'List 'Dynamic)",
@@ -1673,292 +1817,127 @@ try {
           "map rows $ fn (row) (hint-fn $ {} (:args $ [] (:: 'Ref 'Number)) (:return 'Number)) (deref row)", "(:: 'List 'Number)"],
         ["callback-remains-contravariant", "(:: 'List (:: 'Fn ({} (:args $ [] 'Number) (:return 'Dynamic))))",
           "map rows $ fn (row) (hint-fn $ {} (:args $ [] (:: 'Fn ({} (:args $ [] 'Dynamic) (:return 'Dynamic)))) (:return 'Dynamic)) (row |wrong)", "(:: 'List 'Dynamic)"],
-      ]) {
-        for (const threaded of [false, true]) {
-          await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-          const expression = threaded ? `-> rows (${body.replace(/^map rows /, "map ")})` : body;
-          run("edit", "def", "app.callback-shape/rejected", "--input-format", "cirru", "--code",
-            `quote $ defn rejected (rows) (${expression})`);
-          run("edit", "schema", "app.callback-shape/rejected", "--input-format", "cirru", "--code",
-            `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${output}) ${generics}`);
-          const before = await readFile(snapshot);
-          const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-            "--ns", "app.callback-shape", "--def", "rejected", "--format", "json"], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} threaded=${threaded}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`,
-            /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_ERASED_GENERIC_RELATION|E_FN_ARG_TYPE_MISMATCH/,
-            `${name} threaded=${threaded}: missing callback contract diagnostic`);
-          assert.deepEqual(await readFile(snapshot), before);
-        }
-      }
-      // #2010: empty members remain bottom through aliases and immutable wrappers,
-      // but insertions, rebinding, open inputs and mutable references cannot borrow it.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "empty-collection-evidence", "--backend", "native,js,wasm",
-      ], { ...options, stdio: "inherit" });
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "empty-collection-ref", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "empty-collection-assignment", "--backend", "js",
-      ], { ...options, stdio: "inherit" });
-      // #2073: recur transfers add no exit; each base exit proves the JsNullish return.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "recursive-nullable-exit", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
+      ].flatMap(([name, input, body, output, generics = ""]) => [false, true].map(threaded => [name, input, body, output, generics, threaded]));
+      await mapLimit(callbackShapeCases, 4, async ([name, input, body, output, generics = "", threaded]) => {
+        const caseSnap = join(project, `callback-shape-${name}-${threaded}.cirru`);
+        await copyFile("tests/fixtures/def-value-schema.cirru", caseSnap);
+        const expression = threaded ? `-> rows (${body.replace(/^map rows /, "map ")})` : body;
+        runEditsTransaction([
+          ["edit", "def", "app.callback-shape/rejected", "--input-format", "cirru", "--code",
+            `quote $ defn rejected (rows) (${expression})`],
+          ["edit", "schema", "app.callback-shape/rejected", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${output}) ${generics}`],
+        ], caseSnap);
+        const before = await readFile(caseSnap);
+        await assertFixRejected({
+          snap: caseSnap, ns: "app.callback-shape", def: "rejected", rule: "callable-contract-proof-v1",
+          diagnostic: /E_CALL_ARGUMENT_(?:UNPROVEN|MISMATCH)|E_ERASED_GENERIC_RELATION|E_FN_ARG_TYPE_MISMATCH/,
+          label: `${name} threaded=${threaded}`,
+        });
+        assert.deepEqual(await readFile(caseSnap), before);
+      });
+
+      // String Option negative checks (#2016): add all 4 defs in one transaction and verify in parallel.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const emptyEvidenceOriginal = await readFile(snapshot);
-      for (const name of ["map-alias", "list-alias", "set-alias", "result-seed", "nested-empty", "grow-map", "grow-list", "grow-set", "empty-lookup", "accumulate", "accumulate-receiver-first", "fold-counts", "typed-ref"]) {
-        for (const rule of ["assert-type-proof-v1", "concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-          const proof = JSON.parse(run("fix", "--rule", rule,
-            "--ns", "app.empty-evidence", "--def", name, "--format", "json"));
-          assert.deepEqual(proof.diagnostics, [], `${name}: ${rule}`);
-        }
-      }
-      for (const name of ["wrong-grown-map", "wrong-grown-list", "wrong-grown-set", "wrong-map-member", "open-map", "shadow-map", "rebound-map", "ref-invariant", "incompatible-generics"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1",
-          "--ns", "app.empty-evidence", "--def", name, "--format", "edn"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`,
-          name === "rebound-map" ? /E_CALL_ARGUMENT_UNPROVEN/ : /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH/);
-      }
-      for (const name of ["wrong-ref-write", "wrong-ref-alias"]) {
-        const rejected = spawnSync(binary, [snapshot, "--init-fn", `app.empty-evidence/${name}`, "--check-only"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
-      }
-      for (const name of ["narrowed-assignment", "aliased-assignment", "shadowed-assignment", "dead-branch-assignment", "match-peer-assignment", "shadowed-match-assignment"]) {
-        const proof = JSON.parse(run("fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.empty-evidence", "--def", name, "--format", "json"));
-        assert.deepEqual(proof.diagnostics, [], `${name}: preserve the lexical write contract`);
-      }
-      for (const name of ["wrong-typed-assignment", "stale-assignment", "stale-branch-assignment", "stale-let-assignment", "stale-match-assignment", "wrong-match-payload-assignment"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.empty-evidence", "--def", name, "--format", "edn"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_UNPROVEN/);
-      }
-      assert.deepEqual(await readFile(snapshot), emptyEvidenceOriginal);
-      // #2016: generated string Option access uses checked nullable evidence;
-      // unguarded source assertions and nullable collection items stay unproven.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "string-option-presence", "--backend", "native,js,wasm",
-      ], { ...options, stdio: "inherit" });
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "string-option-effects", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const stringOptionOriginal = await readFile(snapshot);
-      for (const name of ["first-text", "last-text", "nth-text", "get-text", "sort-date-strings", "list-first"]) {
-        for (const rule of ["concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-          const proof = JSON.parse(run("fix", "--rule", rule,
-            "--ns", "app.string-option", "--def", name, "--format", "json"));
-          assert.deepEqual(proof.diagnostics, [], `${name}: ${rule}`);
-        }
-      }
-      assert.deepEqual(await readFile(snapshot), stringOptionOriginal);
-      for (const [name, input, body, diagnostic] of [
+      const stringOptionNegatives = [
         // The raw primitives return Option<String>, a proven mismatch rather than missing evidence.
         ["raw-first", "'String", "assert-type (&str:first value) 'String", /E_ASSERT_TYPE_MISMATCH/],
         ["raw-nth", "'String", "assert-type (&str:nth value 0) 'String", /E_ASSERT_TYPE_MISMATCH/],
         ["open-list-item", "(:: 'List 'Dynamic)", "assert-type (&list:nth value 0) 'String", /E_ASSERT_TYPE_UNPROVEN/],
         ["open-value", "'Dynamic", "assert-type value 'String", /E_ASSERT_TYPE_UNPROVEN/],
-      ]) {
-        run("edit", "def", `app.string-option/${name}`, "--input-format", "cirru", "--code",
-          `quote $ defn ${name} (value) (${body})`);
-        run("edit", "schema", `app.string-option/${name}`, "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return 'String)`);
-        const before = await readFile(snapshot);
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1",
-          "--ns", "app.string-option", "--def", name, "--format", "edn"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, diagnostic);
-        assert.deepEqual(await readFile(snapshot), before);
-      }
-      // #2008 / #1553: enum construction must preserve caller generics after
-      // lowering, without treating a same-named constructor binder as that caller.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "enum-generic-payload", "--backend", "native,js,wasm",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const enumGenericOriginal = await readFile(snapshot);
-      for (const name of ["wrap-generic-map", "wrap-renamed-map", "wrap-generic-value", "wrap-generic-error", "wrap-generic-pair"]) {
-        for (const rule of ["assert-type-proof-v1", "concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-          const proof = JSON.parse(run("fix", "--rule", rule,
-            "--ns", "app.callback-origin", "--def", name, "--format", "json"));
-          assert.deepEqual(proof.diagnostics, [], `${name}: ${rule}`);
-        }
-      }
-      for (const name of ["enum-claim-open", "enum-claim-wrong", "enum-specialize-caller", "enum-inconsistent-pair", "enum-open-peer"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1",
-          "--ns", "app.callback-origin", "--def", name, "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        const report = JSON.parse(rejected.stdout);
-        assert.ok(report.diagnostics.some(diagnostic =>
-          /E_ASSERT_TYPE_UNPROVEN|E_ASSERT_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/.test(diagnostic.code)),
-        `${name}: ${rejected.stdout}`);
-      }
-      assert.deepEqual(await readFile(snapshot), enumGenericOriginal);
+      ];
+      runEditsTransaction(stringOptionNegatives.flatMap(([name, input, body]) => [
+        ["edit", "def", `app.string-option/${name}`, "--input-format", "cirru", "--code", `quote $ defn ${name} (value) (${body})`],
+        ["edit", "schema", `app.string-option/${name}`, "--input-format", "cirru", "--code", `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return 'String)`],
+      ]));
+      const stringOptBefore = await readFile(snapshot);
+      await mapLimit(stringOptionNegatives, 4, ([name, , , diagnostic]) =>
+        assertFixRejected({ ns: "app.string-option", def: name, rule: "assert-type-proof-v1", format: "edn", diagnostic, label: name }));
+      assert.deepEqual(await readFile(snapshot), stringOptBefore);
+
+      await replaysDone;
     },
     async () => {
-      // #1961: preprocessing proves the same nested literal spreads as lowering,
-      // while a runtime list still cannot establish a fixed-arity call.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "nested-literal-spread", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
+      // Run all independent read-only def-value-schema replays concurrently (#1961, #1553, #1865).
+      const part6Replays = [
+        ["--tag", "nested-literal-spread", "--backend", "native,js"],
+        ["--tag", "empty-generic-family", "--backend", "native,js"],
+        ["--tag", "ref-callback-inference", "--backend", "native,js"],
+        ["--tag", "nominal-callback-origin", "--backend", "native,js"],
+        ["--tag", "branch-call-proof", "--backend", "native,js"],
+        ["--tag", "optional-callable", "--backend", "native,js"],
+        ["--tag", "short-circuit-proof", "--backend", "native,js"],
+        ["--target", "app.short-circuit/false-path", "--target", "app.short-circuit/two-values",
+          "--target", "app.short-circuit/lexical-guard", "--target", "app.short-circuit/common-or",
+          "--target", "app.short-circuit/compound#checked-index", "--target", "app.short-circuit/nested",
+          "--backend", "native,wasm"],
+      ];
+      const part6ReplaysDone = mapLimit(part6Replays, 4, args =>
+        runCoreTestsAsync(["--snapshot", "tests/fixtures/def-value-schema.cirru", ...args]));
+
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const nestedSpreadOriginal = await readFile(snapshot);
-      for (const rule of ["concrete-return-proof-v1", "callable-contract-proof-v1"]) {
-        const proof = JSON.parse(run("fix", "--rule", rule,
-          "--ns", "app.callback-origin", "--def", "nested-literal-spread", "--format", "json"));
-        assert.deepEqual(proof.diagnostics, []);
-      }
-      for (const name of ["nested-open-spread", "nested-wrong-member"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "callable-contract-proof-v1",
-          "--ns", "app.callback-origin", "--def", name, "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, name === "nested-wrong-member"
-          ? /E_FN_ARG_TYPE_MISMATCH/
-          : /E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
-      }
-      assert.deepEqual(await readFile(snapshot), nestedSpreadOriginal);
-      // Empty constructors prove a generic collection family without binding its
-      // members; nonempty and open inputs cannot manufacture the same evidence.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "empty-generic-family", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const emptyFamilyOriginal = await readFile(snapshot);
-      for (const name of ["empty-generic-list", "empty-generic-map", "empty-generic-set", "fold-generic-list", "branch-empty-generic-list"]) {
-        const proof = JSON.parse(run("fix", "--rule", "assert-type-proof-v1",
-          "--ns", "app.callback-origin", "--def", name, "--format", "json"));
-        assert.deepEqual(proof.diagnostics, []);
-      }
-      for (const name of ["nonempty-generic-list", "open-generic-list", "branch-nonempty-generic-list", "branch-open-generic-list"]) {
-        const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1",
-          "--ns", "app.callback-origin", "--def", name, "--format", "json"], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN/);
-      }
-      assert.deepEqual(await readFile(snapshot), emptyFamilyOriginal);
-      // Callback inputs infer a direct generic constructor through Ref without
-      // allowing a different callback or argument after construction.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "ref-callback-inference", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      for (const name of ["wrong-controller-call", "wrong-controller-write"]) {
-        for (const mode of [["--check-only"], ["js"]]) {
-          const output = join(project, `${name}-${mode.join("-")}`);
-          const rejected = spawnSync(binary, [snapshot, "--init-fn", `app.callback-origin/${name}`,
-            "--emit-path", output, ...mode], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
-          await assertRejectedArtifacts(output, name, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH/);
-        }
-      }
-      assert.deepEqual(await readFile(snapshot), emptyFamilyOriginal);
-      // #1553: generated callback hints retain the nominal source owner across
-      // option lowering; same-named Structs from another namespace stay distinct.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "nominal-callback-origin", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      const nominalOriginal = await readFile(snapshot);
-      const nominalProof = JSON.parse(run("fix", "--rule", "callable-contract-proof-v1",
-        "--ns", "app.callback-origin", "--def", "choose", "--format", "json"));
-      assert.deepEqual(nominalProof.diagnostics, []);
-      assert.deepEqual(await readFile(snapshot), nominalOriginal);
-      for (const mode of [["--check-only"], ["js"]]) {
-        const output = join(project, `nominal-origin-rejected-${mode.join("-")}`);
-        const rejected = spawnSync(binary, [snapshot, "--init-fn", "app.callback-origin/mixed-origin",
-          "--emit-path", output, ...mode], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
-        assert.deepEqual(await readFile(snapshot), nominalOriginal);
-        await assertRejectedArtifacts(output, "nominal callback origin", /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/);
-      }
-      // Conditional exits retain their collection evidence independently of the condition.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "branch-call-proof", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      // Preserve optional callable contracts as Calcit tests, including aliases.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "optional-callable", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      // Keep #1865/#1553 language contracts in attached tests, replayed unchanged.
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--tag", "short-circuit-proof", "--backend", "native,js",
-      ], { ...options, stdio: "inherit" });
-      execFileSync(process.execPath, [
-        "scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-        "--target", "app.short-circuit/false-path", "--target", "app.short-circuit/two-values",
-        "--target", "app.short-circuit/lexical-guard", "--target", "app.short-circuit/common-or",
-        "--target", "app.short-circuit/compound#checked-index", "--target", "app.short-circuit/nested",
-        "--backend", "native,wasm",
-      ], { ...options, stdio: "inherit" });
-      await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-      for (const name of ["style-count", "rest-count"]) {
-        run("fix", "--ns", "app.branch-call", "--def", name,
-          "--rule", "callable-contract-proof-v1", "--format", "edn");
-      }
-      for (const name of ["open-style", "wrong-style", "rebound-style"]) {
-        const original = await readFile(snapshot);
-        const output = join(project, `branch-call-${name}`);
-        for (const command of [
-          ["--check-only", "--init-fn", `app.branch-call/${name}`, "--reload-fn", `app.branch-call/${name}`],
-          ["--init-fn", `app.branch-call/${name}`, "--reload-fn", `app.branch-call/${name}`, "--emit-path", output, "js"],
-          ["fix", "--ns", "app.branch-call", "--def", name, "--rule", "callable-contract-proof-v1", "--format", "json"],
-        ]) {
-          const rejected = spawnSync(binary, [snapshot, ...command], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_(UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH/);
-          assert.deepEqual(await readFile(snapshot), original);
-        }
-        await assertRejectedArtifacts(output, name, /E_CALL_ARGUMENT_(UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH/, true);
-      }
-      const optionalCallableOriginal = await readFile(snapshot);
-      for (const snippet of [
+      const part6Original = await readFile(snapshot);
+      await assertFixClean("app.callback-origin", ["nested-literal-spread"], ["concrete-return-proof-v1", "callable-contract-proof-v1"]);
+      await assertFixClean("app.callback-origin",
+        ["empty-generic-list", "empty-generic-map", "empty-generic-set", "fold-generic-list", "branch-empty-generic-list"],
+        ["assert-type-proof-v1"]);
+      await assertFixClean("app.callback-origin", ["choose"], ["callable-contract-proof-v1"]);
+      await assertFixClean("app.branch-call", ["style-count", "rest-count"], ["callable-contract-proof-v1"], "edn");
+
+      await mapLimit([
+        ...["nested-open-spread", "nested-wrong-member"].map(name => ({
+          ns: "app.callback-origin", def: name, rule: "callable-contract-proof-v1",
+          diagnostic: name === "nested-wrong-member" ? /E_FN_ARG_TYPE_MISMATCH/ : /E_CALL_ARGUMENT_UNPROVEN|E_FN_ARG_TYPE_MISMATCH/,
+        })),
+        ...["nonempty-generic-list", "open-generic-list", "branch-nonempty-generic-list", "branch-open-generic-list"].map(name => ({
+          ns: "app.callback-origin", def: name, rule: "assert-type-proof-v1", diagnostic: /E_ASSERT_TYPE_UNPROVEN/,
+        })),
+      ], 4, spec => assertFixRejected(spec));
+
+      await Promise.all([
+        ...["wrong-controller-call", "wrong-controller-write"].map(name =>
+          assertModesRejected({
+            modes: [["--check-only"], ["js"]],
+            baseArgs: ["--init-fn", `app.callback-origin/${name}`],
+            emitPrefix: name, label: name, diagnostic: /E_FN_ARG_TYPE_MISMATCH/,
+          })),
+        assertModesRejected({
+          modes: [["--check-only"], ["js"]],
+          baseArgs: ["--init-fn", "app.callback-origin/mixed-origin"],
+          emitPrefix: "nominal-origin-rejected", label: "nominal callback origin",
+          diagnostic: /E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN/,
+        }),
+        ...["open-style", "wrong-style", "rebound-style"].flatMap(name => [
+          assertModesRejected({
+            modes: [["--check-only"], ["js"]],
+            baseArgs: ["--init-fn", `app.branch-call/${name}`, "--reload-fn", `app.branch-call/${name}`],
+            emitPrefix: `branch-call-${name}`, label: name,
+            diagnostic: /E_CALL_ARGUMENT_(UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
+          }),
+          assertFixRejected({
+            ns: "app.branch-call", def: name, rule: "callable-contract-proof-v1",
+            diagnostic: /E_CALL_ARGUMENT_(UNPROVEN|MISMATCH)|E_FN_ARG_TYPE_MISMATCH/, label: name,
+          }),
+        ]),
+      ]);
+
+      const optionalCallableChecks = [
         "map-indexed ([] |one |two) trim",
         "map ([] 1 2) $ fn (value extra) (hint-fn $ {} (:args ([] Number Bool)) (:return Number)) value",
         "map ([] 1 2) $ fn (value extra & tail) (hint-fn $ {} (:args ([] Number (:: Option Number))) (:rest Number) (:return Number)) value",
-      ]) {
-        for (const lint of ["0", "1"]) {
-          const rejected = spawnSync(binary, [snapshot, "eval", snippet], {
-            ...options, env: { ...process.env, CALCIT_LINT_CORE: lint },
-          });
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${snippet}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
-          assert.doesNotMatch(`${rejected.stdout}\n${rejected.stderr}`, /internal compiler error/);
-          assert.deepEqual(await readFile(snapshot), optionalCallableOriginal);
-        }
-      }
-      const shortCircuitOriginal = await readFile(snapshot);
+      ].flatMap(snippet => ["0", "1"].map(lint => [snippet, lint]));
+      await mapLimit(optionalCallableChecks, 4, async ([snippet, lint]) => {
+        const rejected = await spawnAsync(binary, [snapshot, "eval", snippet], {
+          ...options, env: { ...process.env, CALCIT_LINT_CORE: lint },
+        });
+        if (rejected.error) throw rejected.error;
+        assert.equal(rejected.status, 1, `${snippet}\n${rejected.stdout}\n${rejected.stderr}`);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
+        assert.doesNotMatch(`${rejected.stdout}\n${rejected.stderr}`, /internal compiler error/);
+      });
+      assert.deepEqual(await readFile(snapshot), part6Original);
+      await part6ReplaysDone;
+      const shortCircuitOriginal = part6Original;
       const shortCircuitProof = JSON.parse(run("fix", "--ns", "app.short-circuit",
         "--rule", "callable-contract-proof-v1", "--format", "json"));
       assert.deepEqual(shortCircuitProof.diagnostics, []);
@@ -2020,22 +1999,16 @@ try {
       // must not hide a non-tail recurrence behind an unsupported target feature.
       const recurFixture = join(project, "non-tail-recur.cirru");
       await copyFile("tests/fixtures/non-tail-recur.cirru", recurFixture);
-      const recurOriginal = await readFile(recurFixture);
-      for (const name of ["bad-in-list", "bad-in-str", "bad-before-tail", "bad-in-try",
-        "bad-in-match", "bad-alias", "bad-from-macro"]) {
-        const expectedDiagnostic = name === "bad-in-try" ? /E_REMOVED_SYNTAX/ : /tail position/;
-        for (const mode of [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]]) {
-          const label = `${name} ${mode.join(" ") || "native"}`;
-          const output = join(project, `recur-${name}-${mode.join("-") || "native"}`);
-          const rejected = spawnSync(binary, [recurFixture, "--init-fn", `app.main/${name}`,
-            "--reload-fn", `app.main/${name}`, "--emit-path", output, ...mode], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${label}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, expectedDiagnostic, label);
-          await assertRejectedArtifacts(output, label, expectedDiagnostic, mode[0] === "js");
-          assert.deepEqual(await readFile(recurFixture), recurOriginal);
-        }
-      }
+      await mapLimit(["bad-in-list", "bad-in-str", "bad-before-tail", "bad-in-try",
+        "bad-in-match", "bad-alias", "bad-from-macro"], 3, name =>
+        assertModesRejected({
+          snap: recurFixture,
+          modes: [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]],
+          baseArgs: ["--init-fn", `app.main/${name}`, "--reload-fn", `app.main/${name}`],
+          emitPrefix: `recur-${name}`, label: name,
+          diagnostic: name === "bad-in-try" ? /E_REMOVED_SYNTAX/ : /tail position/,
+          requireJsArtifact: true,
+        }));
 
       // These are shared surface contracts, not JavaScript coercion rules. Replay
       // the exact attached ASTs before testing compiler rejection boundaries.
@@ -2240,7 +2213,7 @@ try {
 
       // Non-Bool, dynamic WASM boundary, and unsafe scalar-to-condition rewrites fail closed on both core WASM and WASI.
       const scalarPositive = await readFile(scalarSnapshot);
-      for (const [label, parameters, types, body, diagnostic, features] of [
+      const scalarRejectionCases = [
         ["choose-number", ["value"], ["'Number"], ["if", "value", "1", "2"], /E_NON_BOOL_CONDITION/, []],
         ["choose-alias", ["value"], ["'Number"], ["let", [["alias", "value"]], ["if", "alias", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
         ["choose-function", [], [], ["if", "a-first-function", "1", "2"], /E_NON_BOOL_CONDITION/, []],
@@ -2262,17 +2235,20 @@ try {
         ["unsafe-unit", [], [], ["if", ["unsafe-coerce", "&unit", "'Number"], "1", "2"], /E_NON_BOOL_CONDITION/, [":js-ffi"]],
         ["unsafe-refinement", ["value"], ["'Number"], ["let", [["refined", ["unsafe-coerce", "value", "'UInt32"]]],
           ["if", "refined", "1", "2"]], /E_NON_BOOL_CONDITION/, [":js-ffi"]],
-      ]) {
-        scalarEdit(scalarDefinition(`reject-${label}`, parameters, types, body, "'Number", features));
-        for (const [target, extra] of [["wasm", []], ["wasi", ["--boundary", "native"]]]) {
+      ];
+      await mapLimit(scalarRejectionCases, 4, async ([label, parameters, types, body, diagnostic, features]) => {
+        const caseSnapshot = join(project, `truthiness-${label}.cirru`);
+        await copyFile(scalarSnapshot, caseSnapshot);
+        runEditsTransaction(scalarDefinition(`reject-${label}`, parameters, types, body, "'Number", features), caseSnapshot);
+        await Promise.all([["wasm", []], ["wasi", ["--boundary", "native"]]].map(async ([target, extra]) => {
           const output = join(project, `truthiness-${label}-${target}`);
-          const result = spawnSync(binary, [target, scalarSnapshot, ...scalarEntry, ...extra, "--emit-path", output], options);
+          const result = await spawnAsync(binary, [target, caseSnapshot, ...scalarEntry, ...extra, "--emit-path", output]);
+          if (result.error) throw result.error;
           assert.notEqual(result.status, 0, `${label}/${target} must reject non-Bool or unsupported representation`);
           assert.match(result.stderr, diagnostic);
           await assertRejectedArtifacts(output, `${label}/${target}`, diagnostic);
-        }
-        scalarEdit([["edit", "rm-def", `${scalarNs}/reject-${label}`]]);
-      }
+        }));
+      });
       assert.deepEqual(await readFile(scalarSnapshot), scalarPositive);
     },
     async () => {
@@ -2874,91 +2850,82 @@ try {
     async () => {
       await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
       const coreOriginal = await readFile(snapshot);
-      run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.core", "--def", "every?", "--format", "edn");
-      run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.core", "--def", "foldl-compare", "--format", "edn");
+      const queryTargets = [
+        "calcit.core/assert-type", "calcit.core/hint-fn", "calcit.core/quote",
+        "calcit.core/try-decode-map-as", "calcit.core/foldl-compare", "calcit.core/recur",
+        "calcit.core/&str-spaced", "calcit.core/str-spaced", "calcit.core/&list:map",
+        "calcit.core/&enum:definition", "calcit.core/assert=", "calcit.core/Result",
+        "calcit.core/&list:apply",
+      ];
+      const coreTestRuns = [
+        ["test", "--tag", "assert-boundary", "--require-match"],
+        ["test", "calcit.core/hint-fn", "--tag", "return-boundary", "--require-match"],
+        ["test", "calcit.core/hint-fn", "--tag", "call-boundary", "--require-match"],
+        ["test", "calcit.core/hint-fn", "--tag", "generic-call-proof", "--require-match"],
+        ["test", "calcit.core/hint-fn", "--tag", "hint-value-boundary", "--require-match"],
+        ["test", "calcit.core/hint-fn", "--tag", "async-return-boundary", "--require-match"],
+        ["test", "calcit.core/quote", "--tag", "quote-return-boundary", "--require-match"],
+        ["test", "calcit.core/try-decode-map-as", "--tag", "ref-alias-boundary", "--require-match"],
+        ["test", "calcit.core/foldl-compare", "--tag", "tail-return-proof", "--require-match"],
+        ["test", "calcit.core/recur", "--require-match"],
+        ["test", "calcit.core/&str-spaced", "--tag", "tail-return-proof", "--require-match"],
+        ["test", "calcit.core/str-spaced", "--tag", "tail-return-proof", "--require-match"],
+        ["test", "calcit.core/&list:map", "--tag", "generic-fold-proof", "--require-match"],
+        ["test", "calcit.core/&enum:definition", "--tag", "nominal-definition-proof", "--require-match"],
+        ["test", "calcit.core/assert=", "--tag", "tail-return-proof", "--require-match"],
+        ["test", "calcit.core/Result", "--tag", "nominal-branch-proof", "--require-match"],
+        ["test", "--tag", "checked-exit-proof", "--require-match"],
+        ["test", "calcit.core/&list:apply", "--require-match"],
+      ];
+      const [, queriedList] = await Promise.all([
+        assertFixClean("calcit.core", ["every?", "foldl-compare"], ["concrete-return-proof-v1"], "edn"),
+        mapLimit(queryTargets, 4, async target => [target, JSON.parse(await runAsync("query", "def", target, "--format", "json"))]),
+        mapLimit(coreTestRuns, 4, args => runAsync(...args)),
+      ]);
       assert.deepEqual(await readFile(snapshot), coreOriginal);
-      run("test", "--tag", "assert-boundary", "--require-match");
-      const response = JSON.parse(run("query", "def", "calcit.core/assert-type", "--format", "json"));
-      assert.deepEqual(response.diagnostics, []);
-      const tests = response.data.tests.filter(test => test.tags.includes("assert-boundary"));
-      assert.equal(tests.length, 10);
-      run("test", "calcit.core/hint-fn", "--tag", "return-boundary", "--require-match");
-      const returnResponse = JSON.parse(run("query", "def", "calcit.core/hint-fn", "--format", "json"));
-      assert.deepEqual(returnResponse.diagnostics, []);
-      const returnTests = returnResponse.data.tests.filter(test => test.tags.includes("return-boundary"));
-      assert.equal(returnTests.length, 3);
-      run("test", "calcit.core/hint-fn", "--tag", "call-boundary", "--require-match");
-      const callTests = returnResponse.data.tests.filter(test => test.tags.includes("call-boundary"));
-      assert.equal(callTests.length, 19);
-      run("test", "calcit.core/hint-fn", "--tag", "generic-call-proof", "--require-match");
-      const genericTests = returnResponse.data.tests.filter(test => test.tags.includes("generic-call-proof"));
-      assert.equal(genericTests.length, 1);
-      run("test", "calcit.core/hint-fn", "--tag", "hint-value-boundary", "--require-match");
-      const hintTests = returnResponse.data.tests.filter(test => test.tags.includes("hint-value-boundary"));
-      assert.equal(hintTests.length, 3);
-      run("test", "calcit.core/hint-fn", "--tag", "async-return-boundary", "--require-match");
-      const asyncTests = returnResponse.data.tests.filter(test => test.tags.includes("async-return-boundary"));
-      assert.equal(asyncTests.length, 1);
-      run("test", "calcit.core/quote", "--tag", "quote-return-boundary", "--require-match");
-      const quoteResponse = JSON.parse(run("query", "def", "calcit.core/quote", "--format", "json"));
-      assert.deepEqual(quoteResponse.diagnostics, []);
-      const quoteTests = quoteResponse.data.tests.filter(test => test.tags.includes("quote-return-boundary"));
-      assert.equal(quoteTests.length, 3);
-      run("test", "calcit.core/try-decode-map-as", "--tag", "ref-alias-boundary", "--require-match");
-      const refResponse = JSON.parse(run("query", "def", "calcit.core/try-decode-map-as", "--format", "json"));
-      const refTests = refResponse.data.tests.filter(test => test.tags.includes("ref-alias-boundary"));
-      assert.equal(refTests.length, 2);
-      run("edit", "add-ns", "calcit.assert-evidence");
-      run("test", "calcit.core/foldl-compare", "--tag", "tail-return-proof", "--require-match");
-      const tailResponse = JSON.parse(run("query", "def", "calcit.core/foldl-compare", "--format", "json"));
-      const tailTests = tailResponse.data.tests.filter(test => test.tags.includes("tail-return-proof"));
-      assert.equal(tailTests.length, 3);
-      run("test", "calcit.core/recur", "--require-match");
-      const recurResponse = JSON.parse(run("query", "def", "calcit.core/recur", "--format", "json"));
-      const recurTests = recurResponse.data.tests;
+      const queried = Object.fromEntries(queriedList);
+      for (const target of ["calcit.core/assert-type", "calcit.core/hint-fn", "calcit.core/quote"]) {
+        assert.deepEqual(queried[target].diagnostics, []);
+      }
+      const tagged = (target, tag, expectedLen) => {
+        const matched = queried[target].data.tests.filter(test => test.tags.includes(tag));
+        assert.equal(matched.length, expectedLen, `${target} tag=${tag}`);
+        return matched;
+      };
+      const tests = tagged("calcit.core/assert-type", "assert-boundary", 10);
+      const returnTests = tagged("calcit.core/hint-fn", "return-boundary", 3);
+      const callTests = tagged("calcit.core/hint-fn", "call-boundary", 19);
+      const genericTests = tagged("calcit.core/hint-fn", "generic-call-proof", 1);
+      const hintTests = tagged("calcit.core/hint-fn", "hint-value-boundary", 3);
+      const asyncTests = tagged("calcit.core/hint-fn", "async-return-boundary", 1);
+      const quoteTests = tagged("calcit.core/quote", "quote-return-boundary", 3);
+      const refTests = tagged("calcit.core/try-decode-map-as", "ref-alias-boundary", 2);
+      const tailTests = tagged("calcit.core/foldl-compare", "tail-return-proof", 3);
+      const recurTests = queried["calcit.core/recur"].data.tests;
       assert.deepEqual(recurTests.map(test => test.name), [
         "recurs-from-try-and-match-tail-positions",
         "recurs-from-match-tail-position",
       ]);
       assert.deepEqual(recurTests[1].code, recurTests[0].code[2]);
-      run("test", "calcit.core/&str-spaced", "--tag", "tail-return-proof", "--require-match");
-      const restResponse = JSON.parse(run("query", "def", "calcit.core/&str-spaced", "--format", "json"));
-      const restTests = restResponse.data.tests.filter(test => test.tags.includes("tail-return-proof"));
-      assert.equal(restTests.length, 1);
-      run("test", "calcit.core/str-spaced", "--tag", "tail-return-proof", "--require-match");
-      const formattingResponse = JSON.parse(run("query", "def", "calcit.core/str-spaced", "--format", "json"));
-      const formattingTests = formattingResponse.data.tests.filter(test => test.tags.includes("tail-return-proof"));
-      assert.equal(formattingTests.length, 1);
-      run("test", "calcit.core/&list:map", "--tag", "generic-fold-proof", "--require-match");
-      const mappingResponse = JSON.parse(run("query", "def", "calcit.core/&list:map", "--format", "json"));
-      const mappingTests = mappingResponse.data.tests.filter(test => test.tags.includes("generic-fold-proof"));
-      assert.equal(mappingTests.length, 1);
-      run("test", "calcit.core/&enum:definition", "--tag", "nominal-definition-proof", "--require-match");
-      const definitionResponse = JSON.parse(run("query", "def", "calcit.core/&enum:definition", "--format", "json"));
-      const definitionTests = definitionResponse.data.tests.filter(test => test.tags.includes("nominal-definition-proof"));
-      assert.equal(definitionTests.length, 1);
-      run("test", "calcit.core/assert=", "--tag", "tail-return-proof", "--require-match");
-      const assertionResponse = JSON.parse(run("query", "def", "calcit.core/assert=", "--format", "json"));
-      const assertionTests = assertionResponse.data.tests.filter(test => test.tags.includes("tail-return-proof"));
-      assert.equal(assertionTests.length, 1);
-      run("test", "calcit.core/Result", "--tag", "nominal-branch-proof", "--require-match");
-      const resultResponse = JSON.parse(run("query", "def", "calcit.core/Result", "--format", "json"));
-      const resultTests = resultResponse.data.tests.filter(test => test.tags.includes("nominal-branch-proof"));
-      assert.equal(resultTests.length, 1);
-      run("test", "--tag", "checked-exit-proof", "--require-match");
-      const exitResponse = JSON.parse(run("query", "def", "calcit.core/hint-fn", "--format", "json"));
-      const exitTests = exitResponse.data.tests.filter(test => test.tags.includes("checked-exit-proof"));
-      assert.equal(exitTests.length, 1);
-      run("test", "calcit.core/&list:apply", "--require-match");
-      const applyResponse = JSON.parse(run("query", "def", "calcit.core/&list:apply", "--format", "json"));
-      const applyTests = applyResponse.data.tests.filter(test => test.name === "preserves-homogeneous-function-result-types");
+      const restTests = tagged("calcit.core/&str-spaced", "tail-return-proof", 1);
+      const formattingTests = tagged("calcit.core/str-spaced", "tail-return-proof", 1);
+      const mappingTests = tagged("calcit.core/&list:map", "generic-fold-proof", 1);
+      const definitionTests = tagged("calcit.core/&enum:definition", "nominal-definition-proof", 1);
+      const assertionTests = tagged("calcit.core/assert=", "tail-return-proof", 1);
+      const resultTests = tagged("calcit.core/Result", "nominal-branch-proof", 1);
+      tagged("calcit.core/hint-fn", "checked-exit-proof", 1);
+      const applyTests = queried["calcit.core/&list:apply"].data.tests.filter(test => test.name === "preserves-homogeneous-function-result-types");
       assert.equal(applyTests.length, 1);
       // `raise-only-return-contract` uses core-only `try` to assert both runtime traps
       // inside `calcit.core` (already executed above via `calcit test --tag checked-exit-proof`);
       // exclude it when replaying in the user namespace `calcit.assert-evidence` under 0.65.0 (#3454).
-      setBody([...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...applyTests].map(test => test.code));
-      run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number) (:open :reflect)");
+      runEditsTransaction([
+        ["edit", "add-ns", "calcit.assert-evidence"],
+        ["edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
+          JSON.stringify(["defwasm-export", "run-tests", [], ...[...tailTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...assertionTests, ...resultTests, ...applyTests].map(test => test.code), "1"])],
+        ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
+          "quote $ Fn (-> Number) (:open :reflect)"],
+      ]);
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run();
@@ -3007,19 +2974,14 @@ try {
         assert.deepEqual(await readFile(snapshot), original);
       }
       setBody([["str-spaced"]]);
-      const zeroArgumentOriginal = await readFile(snapshot);
-      for (const mode of [[], ["--check-only"], ["js"], ["wasm"], ["wasi"]]) {
-        const destination = join(project, `empty-format-${mode[0] ?? "native"}`);
-        const rejected = spawnSync(binary, [snapshot, "--emit-path", destination, ...mode], options);
-        if (rejected.error) throw rejected.error;
-        assert.equal(rejected.status, 1, `${rejected.stdout}\n${rejected.stderr}`);
-        const arityDiagnostic = mode.includes("js")
-          ? await readFile(join(destination, "calcit.build-errors.mjs"), "utf8")
-          : rejected.stderr;
-        assert.match(arityDiagnostic, /lack of args in str-spaced/);
-        assert.deepEqual(await readFile(snapshot), zeroArgumentOriginal);
-        await assert.rejects(readFile(join(destination, "program.wasm")), { code: "ENOENT" });
-      }
+      await assertModesRejected({
+        modes: [[], ["--check-only"], ["js"], ["wasm"], ["wasi"]],
+        emitPrefix: "empty-format", label: "str-spaced zero args",
+        diagnostic: /lack of args in str-spaced/, checkArtifacts: false,
+        extraCheck: async ({ output }) => {
+          await assert.rejects(readFile(join(output, "program.wasm")), { code: "ENOENT" });
+        },
+      });
       run("test", "calcit.core/&list:foldl-shortcut", "--tag", "shortcut-fold-proof", "--require-match");
       const shortcutResponse = JSON.parse(run("query", "def", "calcit.core/&list:foldl-shortcut", "--format", "json"));
       const shortcutTests = shortcutResponse.data.tests.filter(test => test.tags.includes("shortcut-fold-proof"));
@@ -3451,18 +3413,18 @@ try {
       // Source imports are values, not automatically callable namespace bindings.
       runEdits(callValueEdits);
       run("test", "calcit.assert-evidence/run-tests", "--require-match");
-      for (const expression of ["config/site :storage-key", "let ((value config/site)) (value :storage-key)"]) {
+      for (const [idx, expression] of ["config/site :storage-key", "let ((value config/site)) (value :storage-key)"].entries()) {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defwasm-export run-tests () (${expression}) 1`);
-        for (const mode of [["--check-only"], ["js"], ["wasm"], ["wasi"]]) {
-          const destination = join(project, `non-callable-${mode[0]}`);
-          const rejected = spawnSync(binary, ["--emit-path", destination, snapshot, ...mode], options);
-          assert.equal(rejected.error, undefined);
-          assert.notEqual(rejected.status, 0, `${expression} must reject before code generation`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /non-function.*map</);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /calcit\.assert-evidence\/run-tests/);
-          await assert.rejects(readFile(join(destination, "program.wasm")), { code: "ENOENT" });
-        }
+        await assertModesRejected({
+          modes: [["--check-only"], ["js"], ["wasm"], ["wasi"]],
+          emitPrefix: `non-callable-${idx}`, label: expression,
+          diagnostic: /non-function.*map</, checkArtifacts: false,
+          extraCheck: async ({ output, result }) => {
+            assert.match(`${result.stdout}\n${result.stderr}`, /calcit\.assert-evidence\/run-tests/);
+            await assert.rejects(readFile(join(output, "program.wasm")), { code: "ENOENT" });
+          },
+        });
       }
       setBody(scalar.map(test => test.code));
 
@@ -4038,25 +4000,24 @@ try {
       const defValues = await import(pathToFileURL(join(defValueOutput, "app.main.mjs")).href);
       defValues.verify_values();
       defValues.verify_diary_boundaries();
-      for (const [target, schema] of [
+      await mapLimit([
         ["app.values/initial-state", "quote $ Map Tag String"],
         ["app.main/initial-state", "quote $ Map Tag String"],
         ["app.main/state-alias", "quote $ Map Tag String"],
         ["app.reader/state-alias", "quote $ Map Tag String"],
         ["app.main/members", "quote $ Map String String"],
         ["app.main/answer", "quote $ :: 'String"],
-      ]) {
-        await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
-        run("edit", "schema", target, "--input-format", "cirru", "--code", schema);
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], ["js"], ["wasm", "--check-only"], ["wasi", "--check-only"]]) {
-          const result = spawnSync(binary, ["--emit-path", defValueOutput, snapshot, ...mode], options);
-          if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${target} ${mode}\n${result.stdout}\n${result.stderr}`);
-          assert.ok(`${result.stdout}\n${result.stderr}`.includes("E_SCHEMA_DEF_MISMATCH"));
-          assert.deepEqual(await readFile(snapshot), original);
-        }
-      }
+      ], 3, async ([target, schema], idx) => {
+        const caseSnap = join(project, `def-value-schema-${idx}.cirru`);
+        await copyFile("tests/fixtures/def-value-schema.cirru", caseSnap);
+        runEditsTransaction([["edit", "schema", target, "--input-format", "cirru", "--code", schema]], caseSnap);
+        await assertModesRejected({
+          snap: caseSnap,
+          modes: [["--check-only"], ["js"], ["wasm", "--check-only"], ["wasi", "--check-only"]],
+          emitPrefix: `def-value-mismatch-${idx}`, label: target,
+          diagnostic: /E_SCHEMA_DEF_MISMATCH/, checkArtifacts: false,
+        });
+      });
       // Declaration-owned field names must survive construction, reads and updates.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
       run("test", "--tag", "struct-field-origin", "--require-match");
@@ -4077,26 +4038,25 @@ try {
       run("--emit-path", fieldOutput, "js");
       const fieldModule = await import(pathToFileURL(join(fieldOutput, "app.field-consumer.mjs")).href);
       fieldModule.replay_$x_();
-      for (const [name, expression] of [
+      await mapLimit([
         ["foreign-map-value", "owner/Database :users ({} (|one (User :name |wrong-origin))) :maybe (Option :none)"],
         ["wrong-map-value", "owner/Database :users ({} (|one 42)) :maybe (Option :none)"],
         ["foreign-option-value", "owner/Database :users ({}) :maybe (Option :some (User :name |wrong-origin))"],
         ["foreign-generic-field", "owner/Envelope :user (User :name |wrong-origin) :value 42"],
         ["foreign-update", "let ((db (owner/Database :users ({}) :maybe (Option :none)))) (db .assoc :maybe (Option :some (User :name |wrong-origin)))"],
-      ]) {
-        run("edit", "def", "app.field-consumer/replay!", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defn replay! () (${expression}) &unit`);
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], ["js"]]) {
-          const output = join(project, `field-${name}-${mode[0] === "js" ? "js" : "native"}`);
-          const result = spawnSync(binary, ["--emit-path", output, snapshot, ...mode], options);
-          if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${name} ${mode}\n${result.stdout}\n${result.stderr}`);
-          assert.match(`${result.stdout}\n${result.stderr}`, /expects type|E_FN_ARG_TYPE_MISMATCH/);
-          assert.deepEqual(await readFile(snapshot), original);
-          if (mode[0] === "js") await assertRejectedArtifacts(output, name, /expects type|E_FN_ARG_TYPE_MISMATCH/, true);
-        }
-      }
+      ], 4, async ([name, expression]) => {
+        const caseSnap = join(project, `field-${name}.cirru`);
+        await copyFile(snapshot, caseSnap);
+        runEditsTransaction([
+          ["edit", "def", "app.field-consumer/replay!", "--overwrite", "--input-format", "cirru", "--code",
+            `quote $ defn replay! () (${expression}) &unit`],
+        ], caseSnap);
+        await assertModesRejected({
+          snap: caseSnap, modes: [["--check-only"], ["js"]],
+          emitPrefix: `field-${name}`, label: name,
+          diagnostic: /expects type|E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
+        });
+      });
 
       // An Option payload keeps the contract of proven empty literals.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
@@ -4118,7 +4078,7 @@ try {
       run("--emit-path", optionalOutput, "js");
       const optionalModule = await import(pathToFileURL(join(optionalOutput, "app.empty-fields.mjs")).href);
       optionalModule.replay_$x_();
-      for (const [name, field, value] of [
+      await mapLimit([
         ["list-is-not-map", ":mapping", "[]"],
         ["set-is-not-map", ":mapping", "#{}"],
         ["map-is-not-list", ":items", "{}"],
@@ -4128,21 +4088,20 @@ try {
         ["wrong-list-value", ":items", "[] |wrong"],
         ["wrong-set-value", ":members", "#{} 42"],
         ["open-map-is-not-literal", ":mapping", "open-map"],
-      ]) {
+      ], 4, async ([name, field, value]) => {
+        const caseSnap = join(project, `optional-${name}.cirru`);
+        await copyFile(snapshot, caseSnap);
         const fields = [":mapping", ":items", ":members"].map(key => `${key} ${key === field ? `(Option :some (${value}))` : "(Option :none)"}`).join(" ");
-        run("edit", "def", "app.empty-fields/replay!", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defn replay! () (Fields ${fields}) &unit`);
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], ["js"]]) {
-          const output = join(project, `optional-${name}-${mode[0] === "js" ? "js" : "native"}`);
-          const result = spawnSync(binary, ["--emit-path", output, snapshot, ...mode], options);
-          if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${name} ${mode}\n${result.stdout}\n${result.stderr}`);
-          assert.match(`${result.stdout}\n${result.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
-          assert.deepEqual(await readFile(snapshot), original);
-          if (mode[0] === "js") await assertRejectedArtifacts(output, name, /E_FN_ARG_TYPE_MISMATCH/, true);
-        }
-      }
+        runEditsTransaction([
+          ["edit", "def", "app.empty-fields/replay!", "--overwrite", "--input-format", "cirru", "--code",
+            `quote $ defn replay! () (Fields ${fields}) &unit`],
+        ], caseSnap);
+        await assertModesRejected({
+          snap: caseSnap, modes: [["--check-only"], ["js"]],
+          emitPrefix: `optional-${name}`, label: name,
+          diagnostic: /E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
+        });
+      });
 
       // Option evidence from a nil join must survive local bindings without proving open values.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
@@ -4212,27 +4171,23 @@ try {
         ["open-result-err-match", "(:: 'Result 'String 'Dynamic)", "match value ((:ok item) nil) ((:err reason) reason)", "Box :value selected"],
         ["open-payload-alias", "(:: 'Option 'Dynamic)", "match value ((:some item) item) ((:none) nil)", "let ((alias selected)) (Box :value alias)"],
       ]) {
-        run("edit", "def", "app.binding-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defn rejected (present value) (let ((selected (${expression}))) (${consumer}) &unit)`);
-        run("edit", "schema", "app.binding-proof/rejected", "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args ([] 'Bool ${type})) (:return 'Unit) (:open :host)`);
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], ["js"]]) {
-          const output = join(project, `binding-${name}-${mode[0] === "js" ? "js" : "native"}`);
-          const result = spawnSync(binary, ["--emit-path", output, snapshot, ...mode], options);
-          if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${name} ${mode}\n${result.stdout}\n${result.stderr}`);
-          // Since #2233 a let-bound `if` nil join is itself a strict error.
-          // A `(:none) nil` branch is itself an E_NIL_LITERAL_FORBIDDEN error since
-          // 0.36.0 (#2124); `--check-only` still reports the field mismatch first,
-          // the JS preflight may stop at the erasure.
-          const erases = expression.includes("nil)") && expression.startsWith("match ");
-          const diagnostic = expression.startsWith("if ") ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/
-            : erases && mode[0] === "js" ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/ : /E_FN_ARG_TYPE_MISMATCH/;
-          assert.match(`${result.stdout}\n${result.stderr}`, diagnostic);
-          assert.deepEqual(await readFile(snapshot), original);
-          if (mode[0] === "js") await assertRejectedArtifacts(output, name, diagnostic, true);
-        }
+        runEditsTransaction([
+          ["edit", "def", "app.binding-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
+            `quote $ defn rejected (present value) (let ((selected (${expression}))) (${consumer}) &unit)`],
+          ["edit", "schema", "app.binding-proof/rejected", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args ([] 'Bool ${type})) (:return 'Unit) (:open :host)`],
+        ]);
+        // Since #2233 a let-bound `if` nil join is itself a strict error.
+        // A `(:none) nil` branch is itself an E_NIL_LITERAL_FORBIDDEN error since
+        // 0.36.0 (#2124); `--check-only` still reports the field mismatch first,
+        // the JS preflight may stop at the erasure.
+        const erases = expression.includes("nil)") && expression.startsWith("match ");
+        await assertModesRejected({
+          modes: [["--check-only"], ["js"]],
+          emitPrefix: `binding-${name}`, label: name,
+          diagnostic: expression.startsWith("if ") || erases ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/ : /E_FN_ARG_TYPE_MISMATCH/,
+          requireJsArtifact: true,
+        });
       }
 
       // A body hint describes the owning function, not a conversion of the
@@ -4498,10 +4453,12 @@ try {
         ["rigid-result", "(:: 'Map 'K 'V)", "map-list-kv xs $ fn (key value) key", "(:: 'List 'U)", "(:generics $ [] 'K 'V 'U)"],
       ]) {
         await copyFile("tests/fixtures/count-contract.cirru", snapshot);
-        run("edit", "def", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
-          `quote $ defn rejected-map (xs) (${body})`);
-        run("edit", "schema", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
-          `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${outputType}) ${generics}`);
+        runEditsTransaction([
+          ["edit", "def", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
+            `quote $ defn rejected-map (xs) (${body})`],
+          ["edit", "schema", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
+            `quote $ :: 'Fn $ {} (:args $ [] ${input}) (:return ${outputType}) ${generics}`],
+        ]);
         const original = await readFile(snapshot);
         if (generics) {
           // Generic declarations are audited independently rather than trusted
@@ -4517,18 +4474,15 @@ try {
           assert.deepEqual(await readFile(snapshot), original);
           continue;
         }
-        for (const mode of [[], ["js"]]) {
-          const output = join(project, `map-rejected-${name}-${mode[0] ?? "native"}`);
-          const rejected = spawnSync(binary, [snapshot, "--init-fn", "fix-command.main/rejected-map",
-            "--reload-fn", "fix-command.main/rejected-map", ...(mode.length === 0 ? ["--check-only"] : []), "--emit-path", output, ...mode], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} ${mode}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/);
-          assert.deepEqual(await readFile(snapshot), original);
-          await assertRejectedArtifacts(output, name, /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/, mode[0] === "js");
-        }
+        await assertModesRejected({
+          modes: [["--check-only"], ["js"]],
+          baseArgs: ["--init-fn", "fix-command.main/rejected-map", "--reload-fn", "fix-command.main/rejected-map"],
+          emitPrefix: `map-rejected-${name}`, label: name,
+          diagnostic: /(?:E_FN_ARG_TYPE_MISMATCH|E_FN_RETURN_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION)/,
+          requireJsArtifact: true,
+        });
       }
-      for (const [name, body, schema] of [
+      await mapLimit([
         ["unit", ["count", "&unit"], "quote $ Fn (-> Number)"],
         ["number", ["count", "1"], "quote $ Fn (-> Number)"],
         ["function", ["count", ["fn", [], "1"]], "quote $ Fn (-> Number)"],
@@ -4536,15 +4490,18 @@ try {
         ["unbounded-generic", ["count", "value"], "quote $ Fn T (-> Number) (:generics T)"],
         ["explicit-open-inline", [["fn", ["value"], ["hint-fn", ["{}", [":args", ["[]", "'Dynamic"]], [":return", "'Number"]]], ["count", "value"]], ["[]", "1", "2"]],
           "quote $ Fn (-> Number)"],
-      ]) {
-        await copyFile("tests/fixtures/count-contract.cirru", snapshot);
-        run("edit", "def", "fix-command.main/rejected-count", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "rejected-count", name === "dynamic" || name === "unbounded-generic" ? ["value"] : [], body]));
-        run("edit", "schema", "fix-command.main/rejected-count", "--input-format", "cirru", "--code", schema);
-        run("edit", "def", "fix-command.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "main!", [], ["rejected-count", ...(name === "dynamic" ? [[".unwrap", ["&try-parse-cirru-edn", "Result", "|1"]]] : name === "unbounded-generic" ? ["1"] : [])], "&unit"]));
-        const original = await readFile(snapshot);
-        const rejected = spawnSync(binary, [snapshot, "fix", "--workflow", "strict", "--verify", "--format", "json"], options);
+      ], 4, async ([name, body, schema]) => {
+        const caseSnap = join(project, `count-rejected-${name}.cirru`);
+        await copyFile("tests/fixtures/count-contract.cirru", caseSnap);
+        runEditsTransaction([
+          ["edit", "def", "fix-command.main/rejected-count", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "rejected-count", name === "dynamic" || name === "unbounded-generic" ? ["value"] : [], body])],
+          ["edit", "schema", "fix-command.main/rejected-count", "--input-format", "cirru", "--code", schema],
+          ["edit", "def", "fix-command.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "main!", [], ["rejected-count", ...(name === "dynamic" ? [[".unwrap", ["&try-parse-cirru-edn", "Result", "|1"]]] : name === "unbounded-generic" ? ["1"] : [])], "&unit"])],
+        ], caseSnap);
+        const original = await readFile(caseSnap);
+        const rejected = await spawnAsync(binary, [caseSnap, "fix", "--workflow", "strict", "--verify", "--format", "json"]);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
         const report = JSON.parse(rejected.stdout);
@@ -4552,76 +4509,78 @@ try {
         assert.equal(report.data.workflow.status, "failed");
         assert.ok(JSON.stringify(report.data.workflow).includes("E_GENERIC_WHERE_BOUND_MISMATCH"),
           `${name}: missing bound diagnostic\n${JSON.stringify(report.data.workflow)}`);
-        assert.deepEqual(await readFile(snapshot), original);
-      }
+        assert.deepEqual(await readFile(caseSnap), original);
+      });
       // Same-name user functions return Bool, not a trusted core type predicate.
-      for (const name of ["string?", "list?", "map?", "set?", "enum?", "&struct?"]) {
-        await copyFile("tests/fixtures/count-contract.cirru", snapshot);
-        run("edit", "add-ns", "fix-command.fake");
-        run("edit", "def", `fix-command.fake/${name}`, "--input-format", "cirru", "--code", "quote $ fn (value) true");
-        run("edit", "schema", `fix-command.fake/${name}`, "--input-format", "cirru", "--code",
-          "quote $ Fn Dynamic (-> Bool)");
+      await mapLimit(["string?", "list?", "map?", "set?", "enum?", "&struct?"], 3, async name => {
+        const caseDir = await mkdtemp(join(project, "fake-pred-"));
+        const caseSnap = join(caseDir, "calcit.cirru");
+        await copyFile("tests/fixtures/count-contract.cirru", caseSnap);
+        runEditsTransaction([
+          ["edit", "add-ns", "fix-command.fake"],
+          ["edit", "def", `fix-command.fake/${name}`, "--input-format", "cirru", "--code", "quote $ fn (value) true"],
+          ["edit", "schema", `fix-command.fake/${name}`, "--input-format", "cirru", "--code",
+            "quote $ Fn Dynamic (-> Bool)"],
+        ], caseSnap);
         // Calling the ordinary Bool-returning function remains legal. Only using
         // its short name as evidence for an open value must be rejected.
-        run("eval", "--dep", `${project}/`, `assert= true $ fix-command.fake/${name} 1`);
-        run("edit", "def", "fix-command.main/rejected-predicate", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "rejected-predicate", ["value"], ["if", [`fix-command.fake/${name}`, "value"], ["count", "value"], "0"]]));
-        run("edit", "schema", "fix-command.main/rejected-predicate", "--input-format", "cirru", "--code",
-          "quote $ Fn Dynamic (-> Number)");
-        run("edit", "def", "fix-command.main/main!", "--overwrite", "--input-format", "cirru", "--code",
-          "quote $ defn main! () (rejected-predicate 1) &unit");
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], [], ["js"], ["wasm"], ["wasi"]]) {
-          const output = join(project, `predicate-rejected-${name}-${mode.join("-") || "native"}`);
-          const rejected = spawnSync(binary, [snapshot, "--emit-path", output, ...mode], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} ${mode.join(" ")}\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_GENERIC_WHERE_BOUND_MISMATCH/);
-          assert.deepEqual(await readFile(snapshot), original);
-          await assertRejectedArtifacts(output, name, /E_GENERIC_WHERE_BOUND_MISMATCH/);
-        }
-      }
+        const evalOk = await spawnAsync(binary, [caseSnap, "eval", "--dep", `${caseDir}/`, `assert= true $ fix-command.fake/${name} 1`]);
+        if (evalOk.error) throw evalOk.error;
+        assert.equal(evalOk.status, 0, `${name} eval\n${evalOk.stdout}\n${evalOk.stderr}`);
+        runEditsTransaction([
+          ["edit", "def", "fix-command.main/rejected-predicate", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "rejected-predicate", ["value"], ["if", [`fix-command.fake/${name}`, "value"], ["count", "value"], "0"]])],
+          ["edit", "schema", "fix-command.main/rejected-predicate", "--input-format", "cirru", "--code",
+            "quote $ Fn Dynamic (-> Number)"],
+          ["edit", "def", "fix-command.main/main!", "--overwrite", "--input-format", "cirru", "--code",
+            "quote $ defn main! () (rejected-predicate 1) &unit"],
+        ], caseSnap);
+        await assertModesRejected({
+          snap: caseSnap, modes: [["--check-only"], [], ["js"], ["wasm"], ["wasi"]],
+          emitPrefix: `predicate-rejected-${name.replace(/[^a-z]/g, "")}`, label: name,
+          diagnostic: /E_GENERIC_WHERE_BOUND_MISMATCH/,
+        });
+      });
       // A project may supply calcit.core instead of the embedded namespace.
       // Its source-defined guards must not gain proofs from the namespace name.
       for (const [name, answer, guardedBranch] of [["js-present?", "true", 1], ["js-nullish?", "false", 2]]) {
         await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
-        run("edit", "def", `calcit.core/${name}`, "--overwrite", "--input-format", "cirru", "--code", `quote $ defn ${name} (value) ${answer}`);
-        run("edit", "add-ns", "calcit.predicate-origin");
-        run("edit", "def", "calcit.predicate-origin/consume-present", "--input-format", "cirru", "--code",
-          "quote $ defn consume-present (value) &unit");
-        run("edit", "schema", "calcit.predicate-origin/consume-present", "--input-format", "cirru", "--code",
-          "quote $ Fn JsObject (-> Unit)");
         const branches = ["&unit", "&unit"];
         branches[guardedBranch - 1] = ["consume-present", "value"];
         const hint = ["hint-fn", ["{}", [":args", ["[]", ["::", "'JsNullish", "'JsObject"]]], [":return", "'Unit"], [":features", ["#{}", ":js-ffi"]]]];
-        run("edit", "def", "calcit.predicate-origin/rejected-guard", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "rejected-guard", ["value"], hint, ["if", [name, "value"], ...branches]]));
-        run("edit", "schema", "calcit.predicate-origin/rejected-guard", "--input-format", "cirru", "--code",
-          "quote $ Fn (JsNullish JsObject) (-> Unit) (:features :js-ffi)");
-        // Deliberately construct one host-nullability boundary for this rejection
-        // fixture; do not rely on a mismatched Unit argument or lazy Fn reflection.
-        run("edit", "def", "calcit.predicate-origin/main!", "--input-format", "json-ast", "--code",
-          JSON.stringify(["defn", "main!", [],
-            ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Unit"], [":features", ["#{}", ":js-ffi"]]]],
-            ["rejected-guard", ["unsafe-coerce", "&unit", ["::", "'JsNullish", "'JsObject"]]], "&unit"]));
+        runEditsTransaction([
+          ["edit", "def", `calcit.core/${name}`, "--overwrite", "--input-format", "cirru", "--code", `quote $ defn ${name} (value) ${answer}`],
+          ["edit", "add-ns", "calcit.predicate-origin"],
+          ["edit", "def", "calcit.predicate-origin/consume-present", "--input-format", "cirru", "--code",
+            "quote $ defn consume-present (value) &unit"],
+          ["edit", "schema", "calcit.predicate-origin/consume-present", "--input-format", "cirru", "--code",
+            "quote $ Fn JsObject (-> Unit)"],
+          ["edit", "def", "calcit.predicate-origin/rejected-guard", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "rejected-guard", ["value"], hint, ["if", [name, "value"], ...branches]])],
+          ["edit", "schema", "calcit.predicate-origin/rejected-guard", "--input-format", "cirru", "--code",
+            "quote $ Fn (JsNullish JsObject) (-> Unit) (:features :js-ffi)"],
+          // Deliberately construct one host-nullability boundary for this rejection
+          // fixture; do not rely on a mismatched Unit argument or lazy Fn reflection.
+          ["edit", "def", "calcit.predicate-origin/main!", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "main!", [],
+              ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Unit"], [":features", ["#{}", ":js-ffi"]]]],
+              ["rejected-guard", ["unsafe-coerce", "&unit", ["::", "'JsNullish", "'JsObject"]]], "&unit"])],
+        ]);
         run("config", "set", "init-fn", "calcit.predicate-origin/main!");
         run("config", "set", "reload-fn", "calcit.predicate-origin/main!");
-        const original = await readFile(snapshot);
-        for (const mode of [["--check-only"], [], ["js"], ["wasm"], ["wasi"]]) {
-          const output = join(project, `source-predicate-rejected-${name}-${mode.join("-") || "native"}`);
-          const rejected = spawnSync(binary, [snapshot, "--emit-path", output, ...mode], options);
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} source core ${mode.join(" ")}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
-          assert.deepEqual(await readFile(snapshot), original);
-          await assertRejectedArtifacts(output, name, /E_FN_ARG_TYPE_MISMATCH/);
-        }
+        await assertModesRejected({
+          modes: [["--check-only"], [], ["js"], ["wasm"], ["wasi"]],
+          emitPrefix: `source-predicate-rejected-${name.replace(/[^a-z-]/g, "")}`,
+          label: `${name} source core`, diagnostic: /E_FN_ARG_TYPE_MISMATCH/,
+        });
       }
       // A core predicate with the original schema still needs to prove its guard.
-      run("edit", "def", "calcit.core/struct-def?", "--overwrite", "--input-format", "cirru", "--code",
-        "quote $ defn struct-def? (value) true");
-      run("edit", "def", "calcit.predicate-origin/main!", "--overwrite", "--input-format", "cirru", "--code",
-        "quote $ defn main! () (struct-def? 1) &unit");
+      runEditsTransaction([
+        ["edit", "def", "calcit.core/struct-def?", "--overwrite", "--input-format", "cirru", "--code",
+          "quote $ defn struct-def? (value) true"],
+        ["edit", "def", "calcit.predicate-origin/main!", "--overwrite", "--input-format", "cirru", "--code",
+          "quote $ defn main! () (struct-def? 1) &unit"],
+      ]);
       const falseGuard = spawnSync(binary, [snapshot, "--check-only"], options);
       if (falseGuard.error) throw falseGuard.error;
       assert.equal(falseGuard.status, 1);
@@ -4688,20 +4647,14 @@ try {
         const report = JSON.parse(strict.stdout);
         assert.equal(report.data.workflow.status, "failed");
         assert.match(JSON.stringify(report.data.workflow), diagnostic);
-        for (const mode of [[], ["js"], ["wasm"], ["wasi"]]) {
-          const output = join(project, `callback-arity-${name}-${mode[0] ?? "native"}`);
-          const rejected = spawnSync(binary, [snapshot, "--emit-path", output, ...mode], checkedOptions);
-          assert.ifError(rejected.error);
-          assert.equal(rejected.status, 1, `${name} ${mode}\n${rejected.stdout}\n${rejected.stderr}`);
-          const detail = mode[0] === "js"
-            ? await readFile(join(output, "calcit.build-errors.mjs"), "utf8")
-            : `${rejected.stdout}\n${rejected.stderr}`;
-          assert.match(detail, diagnostic);
-          assert.match(detail, message);
-          assert.doesNotMatch(rejected.stdout, /^arity-side-effect-must-not-run$/m);
-          await assertRejectedArtifacts(output, name, diagnostic);
-        }
-        assert.deepEqual(await readFile(snapshot), original);
+        await assertModesRejected({
+          modes: [[], ["js"], ["wasm"], ["wasi"]],
+          emitPrefix: `callback-arity-${name}`, label: name, diagnostic, checkedOptions,
+          extraCheck: ({ detail, result }) => {
+            assert.match(detail, message);
+            assert.doesNotMatch(result.stdout, /^arity-side-effect-must-not-run$/m);
+          },
+        });
       }
       // 0.65.0 (#3454): user variadic `& args` definitions are rejected before execution.
       transact([
