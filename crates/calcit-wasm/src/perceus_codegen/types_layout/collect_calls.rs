@@ -63,18 +63,10 @@ impl TypeRegistry {
           self.collect_option_for_elem(val_ty);
         }
       }
-      if matches!(callee_def.as_ref(), "reverse" | "rest" | "slice" | "concat" | "dissoc" | "assoc")
+      if matches!(callee_def.as_ref(), "rest" | "slice" | "concat" | "dissoc" | "assoc")
         && args.iter().any(|a| expr_has_heap_list_elem(a, local_types))
       {
         self.uses_heap_list = true;
-      }
-      if matches!(callee_def.as_ref(), "union" | "difference" | "intersection")
-        && args.iter().any(|a| expr_has_heap_set_elem(a, local_types))
-      {
-        self.uses_heap_set = true;
-      }
-      if callee_def.as_ref() == "merge" && args.iter().any(|a| expr_has_heap_map_kv(a, local_types)) {
-        self.uses_heap_map = true;
       }
       if matches!(callee_def.as_ref(), "println" | "echo" | "eprintln") {
         self.uses_stdio_line = true;
@@ -110,10 +102,8 @@ impl TypeRegistry {
       if matches!(callee_def.as_ref(), "str-spaced" | "&str-spaced") {
         self.intern_string(b" ");
       }
-      if matches!(
-        callee_def.as_ref(),
-        "find-index" | "str-find-index" | "&list:max" | "&set:max" | "&list:min" | "&set:min"
-      ) || (matches!(callee_def.as_ref(), "min" | "max") && args.len() == 1)
+      if matches!(callee_def.as_ref(), "find-index" | "str-find-index")
+        || (matches!(callee_def.as_ref(), "min" | "max") && args.len() == 1)
       {
         self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));
       }
@@ -153,9 +143,6 @@ impl TypeRegistry {
         if let Some(key) = self.resolve_canonical_any_key(&CalcitTypeAnnotation::Number, "") {
           self.intern_any_type_id(key);
         }
-      }
-      if callee_def.as_ref() == "option:ok-or" {
-        self.collect_type(eff_expr_ty.as_ref());
       }
       if callee_def.as_ref() == "decode-map-as" {
         self.uses_any_box = true;

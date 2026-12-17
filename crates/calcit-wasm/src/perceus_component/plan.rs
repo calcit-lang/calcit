@@ -1070,49 +1070,6 @@ fn scan_expr_wasi_usage(
               plan.uses_stderr = true;
             }
           }
-          "get-args" | "&get-args" => {
-            require_wasi_wait_capability(owner, "get-args", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_args = true;
-            } else {
-              plan.uses_preview1_args = true;
-              plan.needs_utf8_validator = true;
-            }
-          }
-          "get-env" | "&get-env" => {
-            require_wasi_clock_or_random_capability(owner, "get-env", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_env = true;
-            } else {
-              plan.uses_preview1_env = true;
-              plan.needs_utf8_validator = true;
-            }
-          }
-          "quit!" => {
-            if !options.wasi {
-              return Err(PerceusCodegenError::new(owner, "E_WASM_CAPABILITY: `quit!` requires `calcit wasi`"));
-            }
-            if options.world == WasiWorld::Http {
-              return Err(PerceusCodegenError::new(
-                owner,
-                "E_WASI_HTTP: `quit!` is not supported in `--world http`",
-              ));
-            }
-            if options.world == WasiWorld::Realtime {
-              return Err(PerceusCodegenError::new(
-                owner,
-                format!(
-                  "E_WASI_REALTIME: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
-                  crate::realtime_server::MODULE
-                ),
-              ));
-            }
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_exit = true;
-            } else {
-              plan.uses_preview1_quit = true;
-            }
-          }
           "read-stdin-text" | "&read-stdin-text" => {
             require_wasi_component_capability(owner, "read-stdin-text", options, false)?;
             plan.uses_stdin = true;
@@ -1123,22 +1080,6 @@ fn scan_expr_wasi_usage(
               plan.uses_wait = true;
             } else {
               plan.uses_preview1_poll = true;
-            }
-          }
-          "monotonic-time-ms" => {
-            require_wasi_clock_or_random_capability(owner, "monotonic-time-ms", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_monotonic_clock = true;
-            } else {
-              plan.uses_preview1_clock = true;
-            }
-          }
-          "unix-time-ms" => {
-            require_wasi_clock_or_random_capability(owner, "unix-time-ms", options)?;
-            if options.boundary == WasmBoundary::Component {
-              plan.uses_wall_clock = true;
-            } else {
-              plan.uses_preview1_clock = true;
             }
           }
           "secure-random-bytes" | "&secure-random-bytes" => {
@@ -1174,7 +1115,7 @@ fn scan_expr_wasi_usage(
               plan.uses_preview1_fs_write = true;
             }
           }
-          "read-dir" | "&fs-read-dir" | "fs-path:read-dir" | "fs-path:walk-dir" | "try-read-dir" => {
+          "&fs-read-dir" | "fs-path:read-dir" | "fs-path:walk-dir" | "try-read-dir" => {
             require_wasi_wait_capability(owner, "&fs-read-dir", options)?;
             if options.boundary == WasmBoundary::Component {
               plan.uses_fs_read_dir = true;
@@ -1294,7 +1235,7 @@ fn scan_expr_wasi_usage(
             plan.uses_preview1_fs_write = true;
           }
         }
-        CalcitProc::NativeFsReadDir => {
+        CalcitProc::NativeFsReadDir | CalcitProc::ReadDir => {
           require_wasi_wait_capability(owner, "&fs-read-dir", options)?;
           if options.boundary == WasmBoundary::Component {
             plan.uses_fs_read_dir = true;

@@ -829,6 +829,10 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
           }
         }
+        "ok-or" => {
+          self.expect_arity(".ok-or", args, 1)?;
+          return self.emit_option_ok_or(expr_ty, receiver, &args[0]);
+        }
         "map" | "and-then" | "map-err" | "or-else" | "filter" => {
           self.expect_arity(method, args, 1)?;
           return self.emit_option_result_combinator(expr_ty, receiver, method, &args[0]);

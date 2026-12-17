@@ -490,9 +490,6 @@ pub(crate) fn try_emit_wasi_method(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WasiCoreIntrinsic {
-  GetArgs,
-  GetEnv,
-  Quit,
   ReadStdinText,
   FsPath,
   FsPathReadText,
@@ -504,7 +501,6 @@ pub(super) enum WasiCoreIntrinsic {
   FsPathToString,
   WaitMs,
   WaitMsProc,
-  ClockMs { kind: i32 },
   ConsumeReadableByteStream,
   SecureRandomBytes,
   SecureRandomBytesProc,
@@ -513,9 +509,6 @@ pub(super) enum WasiCoreIntrinsic {
 impl WasiCoreIntrinsic {
   pub(super) fn from_name(name: &str) -> Option<Self> {
     match name {
-      "get-args" | "&get-args" => Some(Self::GetArgs),
-      "get-env" | "&get-env" => Some(Self::GetEnv),
-      "quit!" => Some(Self::Quit),
       "read-stdin-text" | "&read-stdin-text" => Some(Self::ReadStdinText),
       "fs:path" => Some(Self::FsPath),
       "fs-path:read-text" => Some(Self::FsPathReadText),
@@ -528,8 +521,6 @@ impl WasiCoreIntrinsic {
       "fs-path:to-string" => Some(Self::FsPathToString),
       "wait-ms" => Some(Self::WaitMs),
       "&wait-ms" => Some(Self::WaitMsProc),
-      "monotonic-time-ms" => Some(Self::ClockMs { kind: 1 }),
-      "unix-time-ms" => Some(Self::ClockMs { kind: 0 }),
       "consume-readable-byte-stream" => Some(Self::ConsumeReadableByteStream),
       "secure-random-bytes" => Some(Self::SecureRandomBytes),
       "&secure-random-bytes" => Some(Self::SecureRandomBytesProc),
@@ -552,23 +543,6 @@ pub(crate) fn try_emit_wasi_core_call(
     return Ok(false);
   };
   match intrinsic {
-    WasiCoreIntrinsic::GetArgs => {
-      ctx.expect_arity(name, args, 0)?;
-      let fn_idx = ctx.component.fn_cli_get_args.expect("fn_cli_get_args");
-      ctx.emit_raw(Instruction::Call(fn_idx));
-      Ok(true)
-    }
-    WasiCoreIntrinsic::GetEnv => {
-      ctx.expect_arity(name, args, 1)?;
-      ctx.emit_expr(&args[0])?;
-      let fn_idx = ctx.component.fn_cli_get_env.expect("fn_cli_get_env");
-      ctx.emit_raw(Instruction::Call(fn_idx));
-      Ok(true)
-    }
-    WasiCoreIntrinsic::Quit => {
-      emit_quit_expr(ctx, args)?;
-      Ok(true)
-    }
     WasiCoreIntrinsic::ReadStdinText => {
       ctx.expect_arity(name, args, 0)?;
       let fn_idx = ctx.component.fn_cli_read_stdin.expect("fn_cli_read_stdin");
@@ -631,11 +605,6 @@ pub(crate) fn try_emit_wasi_core_call(
     }
     WasiCoreIntrinsic::WaitMsProc => {
       emit_wasi_wait_proc_expr(ctx, args)?;
-      Ok(true)
-    }
-    WasiCoreIntrinsic::ClockMs { kind } => {
-      ctx.expect_arity(name, args, 0)?;
-      emit_wasi_clock_ms_expr(ctx, kind)?;
       Ok(true)
     }
     WasiCoreIntrinsic::ConsumeReadableByteStream => {

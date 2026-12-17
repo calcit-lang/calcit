@@ -316,10 +316,6 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      CoreCallIntrinsic::AndThen => {
-        self.expect_arity(name, args, 2)?;
-        self.emit_call_method(expr_ty, None, &args[0], "and-then", &args[1..])
-      }
       CoreCallIntrinsic::Every => {
         self.expect_arity("every?", args, 2)?;
         let recv_eff = self.effective_type(&args[0]);
@@ -353,18 +349,6 @@ impl<'a> FnCodegen<'a> {
           self.emit_map_filter(expr_ty, &args[0], &args[1])
         } else {
           self.emit_call_method(expr_ty, None, &args[0], "filter", &args[1..])
-        }
-      }
-      CoreCallIntrinsic::Reduce => {
-        self.expect_arity(name, args, 3)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_foldl(expr_ty, &args[0], &args[1], &args[2])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `{name}` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
         }
       }
       CoreCallIntrinsic::First => {
@@ -409,18 +393,6 @@ impl<'a> FnCodegen<'a> {
           ))
         }
       }
-      CoreCallIntrinsic::Reverse => {
-        self.expect_arity("reverse", args, 1)?;
-        let recv_eff = self.effective_type(&args[0]);
-        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
-          self.emit_list_reverse(&args[0])
-        } else {
-          Err(PerceusCodegenError::new(
-            self.owner,
-            format!("unsupported `reverse` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
-          ))
-        }
-      }
       CoreCallIntrinsic::Slice => {
         if args.len() < 2 || args.len() > 3 {
           return Err(PerceusCodegenError::new(
@@ -456,34 +428,6 @@ impl<'a> FnCodegen<'a> {
           self.emit_list_concat(expr_ty, args)
         }
       }
-      CoreCallIntrinsic::Union => {
-        if args.is_empty() {
-          return self.emit_set_literal(expr_ty, None, &[]);
-        }
-        let borrowed: Vec<&PerceusExpr> = args.iter().collect();
-        self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Union)
-      }
-      CoreCallIntrinsic::Difference => {
-        if args.is_empty() {
-          return self.emit_set_literal(expr_ty, None, &[]);
-        }
-        let borrowed: Vec<&PerceusExpr> = args.iter().collect();
-        self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Difference)
-      }
-      CoreCallIntrinsic::Intersection => {
-        if args.is_empty() {
-          return self.emit_set_literal(expr_ty, None, &[]);
-        }
-        let borrowed: Vec<&PerceusExpr> = args.iter().collect();
-        self.emit_set_variadic_op(expr_ty, &borrowed, SetBinOp::Intersection)
-      }
-      CoreCallIntrinsic::Merge => {
-        if args.is_empty() {
-          return self.emit_map_literal(expr_ty, &CalcitTypeAnnotation::Never, &CalcitTypeAnnotation::Never, &[]);
-        }
-        let borrowed: Vec<&PerceusExpr> = args.iter().collect();
-        self.emit_map_variadic_merge(expr_ty, &borrowed)
-      }
       CoreCallIntrinsic::Str => self.emit_str_variadic(args),
       CoreCallIntrinsic::StrSpaced => self.emit_str_spaced(args),
       CoreCallIntrinsic::InternalStrSpaced => self.emit_internal_str_spaced(args),
@@ -505,50 +449,6 @@ impl<'a> FnCodegen<'a> {
         let eff = self.effective_type(&args[0]);
         self.emit_static_type_predicate(&args[0], extract_ref_payload_type(eff.as_ref()).is_some())
       }
-      CoreCallIntrinsic::OptionOkOr => {
-        self.expect_arity("option:ok-or", args, 2)?;
-        self.emit_option_ok_or(expr_ty, &args[0], &args[1])
-      }
-      CoreCallIntrinsic::OptionOrResultMethod => {
-        if args.is_empty() {
-          return Err(PerceusCodegenError::new(
-            self.owner,
-            format!("`calcit.core/{name}` requires a receiver argument"),
-          ));
-        }
-        let method = name.split_once(':').map(|(_, m)| m).unwrap_or(name);
-        self.emit_call_method(expr_ty, None, &args[0], method, &args[1..])
-      }
-      CoreCallIntrinsic::CollectionEmpty => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_call_method(expr_ty, None, &args[0], "empty", &[])
-      }
-      CoreCallIntrinsic::StrEmpty => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::Call(FN_RC_DROP));
-        let zero = self.alloc_local(ValType::I32);
-        self.emit(Instruction::I32Const(0));
-        self.emit(Instruction::LocalSet(zero));
-        let empty = self.emit_alloc_bytes_of_len(zero, DESC_STRING);
-        self.emit(Instruction::LocalGet(empty));
-        Ok(())
-      }
-      CoreCallIntrinsic::NumberEmpty => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::Drop);
-        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
-        Ok(())
-      }
-      CoreCallIntrinsic::CollectionMax => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_collection_min_max(expr_ty, &args[0], true)
-      }
-      CoreCallIntrinsic::CollectionMin => {
-        self.expect_arity(name, args, 1)?;
-        self.emit_collection_min_max(expr_ty, &args[0], false)
-      }
       CoreCallIntrinsic::StrFindIndex => {
         self.expect_arity(name, args, 2)?;
         self.emit_str_find_index_optional(expr_ty, &args[0], &args[1])
@@ -557,8 +457,6 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity(name, args, 2)?;
         self.emit_list_flat_map(expr_ty, &args[0], &args[1])
       }
-      CoreCallIntrinsic::SliceList => self.emit_list_slice(args),
-      CoreCallIntrinsic::SliceString => self.emit_str_slice(args),
       CoreCallIntrinsic::Repeat => self.emit_list_repeat(args),
       CoreCallIntrinsic::SortBy => {
         self.expect_arity(name, args, 2)?;

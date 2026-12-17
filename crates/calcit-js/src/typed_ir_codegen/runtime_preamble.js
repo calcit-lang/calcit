@@ -280,6 +280,7 @@ function $callMethod(receiver, method, ...args) {
       case "map": return $resultMap(receiver, args[0]);
       case "map-err": return $resultMapErr(receiver, args[0]);
       case "and-then": return $resultAndThen(receiver, args[0]);
+      case "or-else": return $resultOrElse(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
     }
   }

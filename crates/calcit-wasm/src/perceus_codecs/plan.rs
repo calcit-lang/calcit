@@ -1221,11 +1221,9 @@ fn scan_expr_for_codecs(
     } => {
       if callee_ns.as_ref() == "calcit.core" {
         scan_core_codec_op(owner, &expr.ty, callee_def.as_ref(), args, local_types, plan, registry)?;
-        // Also detect first-class `calcit.core/<codec>` passed into `map` / `and-then`!
-        if matches!(
-          callee_def.as_ref(),
-          "map" | "option:map" | "result:map" | "and-then" | "option:and-then" | "result:and-then"
-        ) && let (Some(recv), Some(cb)) = (args.first(), args.get(1))
+        // Also detect first-class `calcit.core/<codec>` passed into `map`!
+        if callee_def.as_ref() == "map"
+          && let (Some(recv), Some(cb)) = (args.first(), args.get(1))
         {
           scan_combinator_core_callback(owner, recv, cb, local_types, plan, registry)?;
         }
