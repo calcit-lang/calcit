@@ -708,8 +708,8 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
     String::from_utf8_lossy(&native_target.stderr)
   );
   assert!(
-    native_target_output.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_output}"
+    native_target_output.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH, got:\n{native_target_output}"
   );
 
   // Aliased local reference `(let ((f js-string)) (f |aa))` must also reject non-JS targets and missing :js-ffi.
@@ -754,8 +754,8 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
     String::from_utf8_lossy(&aliased_native.stderr)
   );
   assert!(
-    aliased_native_output.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH for aliased js-string, got:\n{aliased_native_output}"
+    aliased_native_output.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH for aliased js-string, got:\n{aliased_native_output}"
   );
 
   let aliased_missing_feature_snapshot = directory.path().join("aliased-missing-feature.cirru");
@@ -843,8 +843,8 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
     String::from_utf8_lossy(&wasm_target_check.stderr)
   );
   assert!(
-    wasm_target_check_output.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH from :target :wasm check-only, got:\n{wasm_target_check_output}"
+    wasm_target_check_output.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH from :target :wasm check-only, got:\n{wasm_target_check_output}"
   );
 
   #[cfg(feature = "wasm")]
@@ -860,7 +860,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       String::from_utf8_lossy(&wasm_emit.stderr)
     );
     assert!(
-      wasm_stderr.contains("E_WASM_TARGET") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
+      wasm_stderr.contains("E_WASM_TARGET") || wasm_stderr.contains("E_TARGET_MISMATCH"),
       "expected WASM rejection for js-string, got:\n{wasm_stderr}"
     );
   }
@@ -1189,7 +1189,7 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
     "expected opaque JsCallable construction error, got:\n{direct_construct_output}"
   );
 
-  // Negative 5: native target and aliased native target must fail with E_JS_FFI_TARGET_MISMATCH.
+  // Negative 5: native target and aliased native target must fail with E_TARGET_MISMATCH.
   let native_target_snapshot = directory.path().join("native-target.cirru");
   fs::write(
     &native_target_snapshot,
@@ -1232,8 +1232,8 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
     String::from_utf8_lossy(&native_target.stderr)
   );
   assert!(
-    native_target_output.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_output}"
+    native_target_output.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH, got:\n{native_target_output}"
   );
 
   // Negative 6: WASM target must reject js-callable.
@@ -1277,8 +1277,8 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
     String::from_utf8_lossy(&wasm_check.stderr)
   );
   assert!(
-    wasm_check_output.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH for :target :wasm, got:\n{wasm_check_output}"
+    wasm_check_output.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH for :target :wasm, got:\n{wasm_check_output}"
   );
 
   // Negative 7: decode-map-as / try-decode-map-as must reject calcit.core/JsCallable.
@@ -1630,7 +1630,7 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote Trait
 "#,
       "try-js-cast raw BrowserOnlyHost",
-      "E_JS_FFI_TARGET_MISMATCH",
+      "E_TARGET_MISMATCH",
     ),
   ] {
     let neg_snapshot = directory.path().join(format!("neg-{label}.cirru"));
@@ -2010,7 +2010,7 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_combined}"
   );
 
-  // Negative 3: `:target :native` rejects `js-value:from` with `E_JS_FFI_TARGET_MISMATCH`.
+  // Negative 3: `:target :native` rejects `js-value:from` with `E_TARGET_MISMATCH`.
   let native_target_snap = directory.path().join("js-value-native-target.cirru");
   fs::write(
     &native_target_snap,
@@ -2048,8 +2048,8 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
     String::from_utf8_lossy(&native_target_out.stderr)
   );
   assert!(
-    native_target_combined.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_combined}"
+    native_target_combined.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH, got:\n{native_target_combined}"
   );
 
   // Negative 4: targetless native runtime execution gives a deterministic `:js-ffi` host boundary error.
@@ -2302,7 +2302,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_combined}"
   );
 
-  // Negative 4: `:target :native` rejects `try-js` with `E_JS_FFI_TARGET_MISMATCH`.
+  // Negative 4: `:target :native` rejects `try-js` with `E_TARGET_MISMATCH`.
   let native_target_snap = directory.path().join("try-js-native-target.cirru");
   fs::write(
     &native_target_snap,
@@ -2338,8 +2338,8 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
     String::from_utf8_lossy(&native_target_out.stderr)
   );
   assert!(
-    native_target_combined.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_combined}"
+    native_target_combined.contains("E_TARGET_MISMATCH"),
+    "expected E_TARGET_MISMATCH, got:\n{native_target_combined}"
   );
 
   // Negative 5: targetless native runtime execution gives deterministic unsupported error.

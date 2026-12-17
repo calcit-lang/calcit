@@ -1,4 +1,4 @@
-//! `E_VALUE_TYPE_ALIAS`: a type position that names a plain value definition.
+//! `E_UNKNOWN_TYPE_NAME`: a type position that names a plain value definition.
 //!
 //! Before `deftype`, a type alias was written as a value `def` whose schema
 //! carried the type (`def Vec3 ([] 0 0 0)` with `:schema (Tuple Number ...)`,
@@ -14,7 +14,7 @@ use crate::program;
 
 use super::{GENERATED_DEF, should_emit_project_source_lint};
 
-pub(crate) const VALUE_TYPE_ALIAS_ERROR: &str = "E_VALUE_TYPE_ALIAS";
+pub(crate) const VALUE_TYPE_ALIAS_ERROR: &str = "E_UNKNOWN_TYPE_NAME";
 
 /// The `(ns, def, schema)` of a value definition used as a type alias.
 fn value_alias_target(

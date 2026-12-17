@@ -52,10 +52,7 @@ fn strict_type_fail_dynamic_nominal_argument_reports_decoder_migration() {
     let _strict = StrictTypesReset::enabled();
     let err = run_check_only(&entries).expect_err("Dynamic data must not enter a closed nominal argument in strict mode");
 
-    assert!(
-      err.contains("E_DYNAMIC_NOMINAL_ARGUMENT"),
-      "unexpected strict boundary error: {err}"
-    );
+    assert!(err.contains("E_CALL_ARGUMENT_UNPROVEN"), "unexpected strict boundary error: {err}");
     assert!(err.contains("argument 1"), "argument position should be actionable: {err}");
     assert!(err.contains("struct Person"), "closed nominal target should be explicit: {err}");
     assert!(err.contains("parse-cirru-edn-as"), "text decoder migration should be named: {err}");
@@ -115,7 +112,7 @@ fn strict_type_fail_raw_primitive_reports_stable_error_code() {
     let entries = load_fixture_entries(fixture);
     let err = run_check_only(&entries).expect_err("hand-written raw primitive must fail strict check-only");
 
-    assert!(err.contains("E_RAW_PRIMITIVE_IN_TYPED_CODE"), "unexpected strict raw error: {err}");
+    assert!(err.contains("E_STRUCT_CONTRACT"), "unexpected strict raw error: {err}");
     assert!(err.contains("`&get-raw`"), "primitive should be explicit: {err}");
     assert!(
       err.contains("typed collection lookup returning Option<T>"),
@@ -161,7 +158,7 @@ fn strict_type_fail_unsupported_indexed_receiver_reports_stable_error_code() {
     let err = run_check_only(&entries).expect_err("Number receiver must fail strict indexed access during full preprocessing");
 
     assert!(
-      err.contains("E_UNSUPPORTED_INDEXED_RECEIVER"),
+      err.contains("E_FN_ARG_TYPE_MISMATCH"),
       "unexpected strict indexed receiver error: {err}"
     );
     assert!(err.contains("`first`"), "operation should be explicit: {err}");
@@ -247,7 +244,7 @@ fn strict_type_fail_host_value_equality_reports_stable_warning_code() {
     let warnings = warnings.borrow();
     let host_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_HOST_VALUE_EQUALITY"))
+      .filter(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
       .map(|warning| warning.message().to_owned())
       .collect::<Vec<_>>();
     for (definition, position) in [
@@ -498,7 +495,7 @@ fn strict_type_fail_retired_methods_report_migration_guidance() {
     ] {
       let entries = load_fixture_entries_with_entry("calcit/type-fail/retired-method-strict.cirru", Some(entry));
       let err = run_check_only(&entries).expect_err(&format!("retired {method} ({entry}) must fail strict check-only"));
-      assert!(err.contains("E_RETIRED_METHOD"), "{entry} should report E_RETIRED_METHOD: {err}");
+      assert!(err.contains("E_REMOVED_SYNTAX"), "{entry} should report E_REMOVED_SYNTAX: {err}");
       assert!(err.contains(&format!("method `{method}`")), "{entry} should name {method}: {err}");
       assert!(err.contains(replacement), "{entry} should suggest {replacement}: {err}");
     }
@@ -533,7 +530,7 @@ fn strict_type_fail_retired_alias_methods_report_preferred_spelling() {
     ] {
       let entries = load_snippet_entries(snippet);
       let err = run_check_only(&entries).expect_err(&format!("retired {method} must fail strict check-only"));
-      assert!(err.contains("E_RETIRED_METHOD"), "{method} should report E_RETIRED_METHOD: {err}");
+      assert!(err.contains("E_REMOVED_SYNTAX"), "{method} should report E_REMOVED_SYNTAX: {err}");
       assert!(err.contains(&format!("method `{method}`")), "{method} should be named: {err}");
       assert!(
         err.contains(&format!("`{replacement}`")),
@@ -559,7 +556,7 @@ fn retired_string_count_rejects_prefix_and_postfix_in_both_modes() {
       ] {
         let entries = load_snippet_entries(snippet);
         let err = run_check_only(&entries).expect_err(&format!("String .count must remain retired (strict={strict}): {snippet}"));
-        assert!(err.contains("E_RETIRED_METHOD"), "missing retirement diagnostic: {err}");
+        assert!(err.contains("E_REMOVED_SYNTAX"), "missing retirement diagnostic: {err}");
         assert!(err.contains("`.len`"), "missing replacement spelling: {err}");
       }
     }
@@ -899,7 +896,7 @@ fn assertion_proof_keeps_assert_equal_option_erasure_quiet() {
       .filter_map(|warning| warning.code().map(str::to_owned))
       .collect::<Vec<_>>();
     assert!(
-      !codes.iter().any(|code| code == "E_NOMINAL_ENUM_LEGACY_USE"),
+      !codes.iter().any(|code| code == "E_ENUM_CONTRACT"),
       "explicit Dynamic erasure must not warn as a nullable use: {codes:?}"
     );
   });
@@ -915,7 +912,7 @@ fn default_proof_rejects_directional_dynamic_flows() {
     ("p21", "E_CALL_ARGUMENT_UNPROVEN"),
     // `and a b` expands to branches that return `false`; with every branch
     // typed, the report names them instead of an unknown join (#2651).
-    ("p30", "E_BRANCH_TYPE_MISMATCH"),
+    ("p30", "E_FN_RETURN_TYPE_MISMATCH"),
     ("p31", "E_CALL_ARGUMENT_UNPROVEN"),
   ];
   for (case, code) in cases {
@@ -964,7 +961,7 @@ fn strict_callback_parameters_are_contravariant_at_the_nominal_boundary() {
     for (entry, detail) in [("reverse", "`fn(dynamic) -> unit`"), ("result", "-> dynamic` data")] {
       let err = run_check_only(&load_fixture_entries_with_entry(fixture, Some(entry)))
         .expect_err(&format!("{entry} must fail strict check-only"));
-      assert!(err.contains("E_DYNAMIC_NOMINAL_ARGUMENT"), "{entry}: unexpected error: {err}");
+      assert!(err.contains("E_CALL_ARGUMENT_UNPROVEN"), "{entry}: unexpected error: {err}");
       assert!(err.contains(detail), "{entry} should mention `{detail}`: {err}");
     }
 
@@ -996,7 +993,7 @@ fn strict_fixed_arity_callbacks_fill_variadic_slots() {
 
     let err = run_check_only(&load_fixture_entries_with_entry(fixture, Some("nominal-extra")))
       .expect_err("a FsPath parameter must not take Dynamic rest values");
-    assert!(err.contains("E_DYNAMIC_NOMINAL_ARGUMENT"), "unexpected error: {err}");
+    assert!(err.contains("E_CALL_ARGUMENT_UNPROVEN"), "unexpected error: {err}");
 
     for (entry, detail) in [
       ("wrong-element", "fn(:string, :string) -> :string"),
@@ -1100,7 +1097,7 @@ fn strict_explicit_trait_call_rejects_unproven_dispatch_before_runtime() {
       ("&trait-call calcit.core/Countable :count 1", "E_MISSING_TRAIT_IMPL"),
       ("&trait-call calcit.core/Countable :unknown $ [] 1", "E_UNKNOWN_METHOD"),
       ("&trait-call calcit.core/Countable :count ([] 1) 2", "E_ARITY"),
-      ("&trait-call 1 :count $ [] 1", "E_UNPROVEN_TRAIT_CALL"),
+      ("&trait-call 1 :count $ [] 1", "E_MISSING_TRAIT_IMPL"),
     ] {
       let entries = load_snippet_entries(snippet);
       let err = run_check_only(&entries).expect_err("invalid explicit trait call must fail during preprocessing");
@@ -1533,7 +1530,7 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
     }
 
     // Referencing a value definition as a type alias in another schema (including `:cases`)
-    // is rejected with E_VALUE_TYPE_ALIAS, whereas `deftype` passes cleanly.
+    // is rejected with E_UNKNOWN_TYPE_NAME, whereas `deftype` passes cleanly.
     for (alias_decl, should_pass) in [
       ("deftype NamedCallback $ Fn String (-> Number)", true),
       ("defn NamedCallback (text) (count text)", false),
@@ -1564,7 +1561,7 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
       } else {
         let err = result.expect_err("value-style alias must be rejected");
-        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+        assert_eq!(err.code.as_deref(), Some("E_UNKNOWN_TYPE_NAME"), "{err:?}");
       }
     }
 
@@ -1610,7 +1607,7 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
       } else {
         let err = result.expect_err("value-style alias inside :cases must be rejected");
-        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+        assert_eq!(err.code.as_deref(), Some("E_UNKNOWN_TYPE_NAME"), "{err:?}");
       }
     }
 
@@ -1634,7 +1631,7 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let result = runner::preprocess::ensure_ns_def_compiled("app.main", "consume", &warnings, &CallStackList::default());
       let err = result.expect_err(&format!("value-style {family_name} alias must be rejected"));
-      assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+      assert_eq!(err.code.as_deref(), Some("E_UNKNOWN_TYPE_NAME"), "{err:?}");
       assert!(err.msg.contains(family_name), "{err:?}");
     }
 

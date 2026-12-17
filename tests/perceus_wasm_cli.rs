@@ -817,8 +817,8 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
   );
   let reject_wasm_err = String::from_utf8_lossy(&reject_wasm.stderr);
   assert!(
-    reject_wasm_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasm_err.contains(":wasm"),
-    "expected E_MODULE_TARGET_INCOMPATIBLE for `:wasm`, got:\n{reject_wasm_err}"
+    reject_wasm_err.contains("E_TARGET_MISMATCH") && reject_wasm_err.contains(":wasm"),
+    "expected E_TARGET_MISMATCH for `:wasm`, got:\n{reject_wasm_err}"
   );
 
   // 2. Module declaring `:targets [:browser]` is rejected by `wasi --perceus` mentioning `:wasi/command`.
@@ -834,8 +834,8 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
   assert!(!reject_wasi.status.success());
   let reject_wasi_err = String::from_utf8_lossy(&reject_wasi.stderr);
   assert!(
-    reject_wasi_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasi_err.contains(":wasi/command"),
-    "expected E_MODULE_TARGET_INCOMPATIBLE mentioning `:wasi/command`, got:\n{reject_wasi_err}"
+    reject_wasi_err.contains("E_TARGET_MISMATCH") && reject_wasi_err.contains(":wasi/command"),
+    "expected E_TARGET_MISMATCH mentioning `:wasi/command`, got:\n{reject_wasi_err}"
   );
 
   // 3. Unused `defmacro` with mismatched `:schema` arity is still validated and rejected during preprocessing.
@@ -1512,8 +1512,8 @@ fn cli_perceus_ref_safe_rejects_cyclic_ref_payloads_and_allows_recursive_adts() 
     );
     let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(
-      combined.contains("E_REF_CYCLE_UNSAFE"),
-      "expected `E_REF_CYCLE_UNSAFE` diagnostic on `{label}`, got:\n{combined}"
+      combined.contains("E_SCHEMA_DEF_MISMATCH"),
+      "expected `E_SCHEMA_DEF_MISMATCH` diagnostic on `{label}`, got:\n{combined}"
     );
   }
 

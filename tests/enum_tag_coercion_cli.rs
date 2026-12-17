@@ -77,28 +77,28 @@ fn bare_tags_run_as_enum_values() {
 fn unknown_tag_names_the_enum_and_its_variants() {
   let (ok, text) = check(&replaced("(show-filter :all)", "(show-filter :actve)"), "arg-typo");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
   assert!(text.contains("Filter has no `:actve` variant"), "{text}");
   assert!(text.contains(":active :all :done :tagged"), "{text}");
 
   let (ok, text) = check(&replaced(":filter :done", ":filter :don"), "field-typo");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
 
   let (ok, text) = check(
     &replaced("defn default-filter () :active", "defn default-filter () :activ"),
     "return-typo",
   );
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
 
   let (ok, text) = check(&replaced("if done? :done :all", "if done? :done :al"), "if-typo");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
 
   let (ok, text) = check(&replaced("println $ local :done", "println $ local :dne"), "local-typo");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
 
   // `assoc` onto an enum field and the tails of `let` / `match` (#2722).
   for (from, to, label, position) in [
@@ -113,7 +113,7 @@ fn unknown_tag_names_the_enum_and_its_variants() {
   ] {
     let (ok, text) = check(&replaced(from, to), label);
     assert!(!ok, "{text}");
-    assert!(text.contains("E_ENUM_TAG_UNKNOWN") && text.contains(position), "{label}:\n{text}");
+    assert!(text.contains("E_ENUM_CONTRACT") && text.contains(position), "{label}:\n{text}");
   }
 }
 
@@ -128,7 +128,7 @@ fn payload_variant_tag_is_rejected() {
 fn tag_shared_by_union_members_is_ambiguous() {
   let (ok, text) = check(&replaced("(show-either (Mode :all))", "(show-either :all)"), "ambiguous");
   assert!(!ok, "{text}");
-  assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
+  assert!(text.contains("E_ENUM_CONTRACT"), "{text}");
   assert!(text.contains("Filter, Mode"), "{text}");
 
   // A tag only one member owns is not ambiguous.

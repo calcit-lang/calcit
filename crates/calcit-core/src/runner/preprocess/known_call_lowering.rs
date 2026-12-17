@@ -1326,7 +1326,7 @@ pub(super) fn preprocess_known_function_call(
     }
     // Check indexed access before core/generic `:where` checks so Tuple `nth`
     // (`E_TUPLE_INDEX` / direct `&list:nth` lowering) and unsupported concrete
-    // receivers (`E_UNSUPPORTED_INDEXED_RECEIVER` / `E_STRUCT_CONTRACT`)
+    // receivers (`E_FN_ARG_TYPE_MISMATCH` / `E_STRUCT_CONTRACT`)
     // retain their dedicated diagnostics and lowering.
     if is_indexed_access
       && let Some(expanded) = try_expand_typed_optional_access_call_at(

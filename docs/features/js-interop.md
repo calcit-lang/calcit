@@ -328,7 +328,7 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 | 诊断编号 | 触发原因 | 修复方式 |
 | --- | --- | --- |
 | `E_JS_FFI_FEATURE_REQUIRED` | 在未标注 `:js-ffi` 的函数体内执行宿主操作 | 下沉到带 `:features :js-ffi` 的小型适配器函数 |
-| `E_JS_FFI_TARGET_MISMATCH` | `:browser` 与 `:node` 绑定在错误入口混用 | 拆分共享核心命名空间与宿主专属入口 |
+| `E_TARGET_MISMATCH` | `:browser` 与 `:node` 绑定在错误入口混用 | 拆分共享核心命名空间与宿主专属入口 |
 | `E_JS_FFI_CONTRACT` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` 或 `try-js-cast` |
 | `E_JS_FFI_CONTRACT` | 直接解引用 `JsNullish<T>` | 先用 `js-present?` / `js-nullish->option` 收窄或改用 `.?-`/`.?!` |
 | `E_JS_FFI_CONTRACT` | 向未列入 `:writable` 的外部字段调用 `js-set` | 核实宿主允许写入后加入 `:writable` 集合 |

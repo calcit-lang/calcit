@@ -828,8 +828,8 @@ pub(crate) fn check_impl_associated_types_declaration(args: &CalcitList, scope_t
     Ok(()) => None,
     Err(err) => {
       let code = match err.code() {
-        Some("E_TRAIT_ASSOC_TYPE") => "E_TRAIT_ASSOC_TYPE",
-        _ => "E_TRAIT_ASSOC_TYPE",
+        Some("E_INVALID_TRAIT_SCHEMA") => "E_INVALID_TRAIT_SCHEMA",
+        _ => "E_INVALID_TRAIT_SCHEMA",
       };
       Some((code, err.msg))
     }

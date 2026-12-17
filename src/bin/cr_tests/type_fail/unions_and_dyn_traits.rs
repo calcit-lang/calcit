@@ -222,7 +222,7 @@ deftrait OrdinaryTrait
         snapshot::create_file_from_snippet(app_code).expect("app code should parse"),
       );
       let entries = prepare_snapshot_entries(snap);
-      if matches!(expected_code, "E_FN_ARG_TYPE_MISMATCH" | "E_HOST_VALUE_EQUALITY") {
+      if matches!(expected_code, "E_FN_ARG_TYPE_MISMATCH") {
         let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
         let _ = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
         let warnings = warnings.borrow();
@@ -240,28 +240,28 @@ deftrait OrdinaryTrait
     check_case(
       "ordinary trait in defunion",
       "ns app.main\n  :require\n    js-ffi.browser :refer $ OrdinaryTrait\n\ndefunion Bad String OrdinaryTrait\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Bad\n  , &unit",
-      "E_UNION_MEMBER_INVALID",
+      "E_UNION_CONTRACT",
     );
 
     // 2. Two distinct external-object traits share runtime kind :js-object -> rejected.
     check_case(
       "two external-object traits",
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion TwoHosts BlobHost OtherHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , TwoHosts\n  , &unit",
-      "E_UNION_MEMBER_INVALID",
+      "E_UNION_CONTRACT",
     );
 
     // 3. Parent + child external-object traits overlap -> rejected.
     check_case(
       "parent and child external-object traits",
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost FileHost\n\ndefunion SubHosts BlobHost FileHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , SubHosts\n  , &unit",
-      "E_UNION_MEMBER_INVALID",
+      "E_UNION_CONTRACT",
     );
 
     // 4. Nested union with another external-object trait -> rejected after flattening.
     check_case(
       "nested union overlapping external-object trait",
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion UploadFile String BlobHost\n\ndefunion Extended UploadFile OtherHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Extended\n  , &unit",
-      "E_UNION_MEMBER_INVALID",
+      "E_UNION_CONTRACT",
     );
 
     // 5. Unrelated external-object trait cannot flow into UploadFile.
@@ -282,28 +282,25 @@ deftrait OrdinaryTrait
     check_case(
       "value equality on host union rejected",
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn same? (a b)\n  hint-fn $ Fn UploadFile UploadFile (-> Bool)\n  = a b\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
-      "E_HOST_VALUE_EQUALITY",
+      "E_FN_ARG_TYPE_MISMATCH",
     );
 
     // 8. `&union-def:new` still validates quoted members when its name is a binding (#2762).
     check_case(
       "dynamic-name &union-def:new overlapping number kinds",
       "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote Number) (quote Int8)\n  , &unit",
-      "E_UNION_MEMBER_INVALID",
+      "E_UNION_CONTRACT",
     );
     check_case(
       "dynamic-name &union-def:new retired :any member",
       "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
-      "E_LEGACY_TYPE_SYNTAX",
+      "E_LEGACY_SYNTAX",
     );
     let local_union_entries = load_snippet_entries(
       "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
     );
-    let err = run_check_only(&local_union_entries).expect_err("local &union-def:new must fail with E_LOCAL_NOMINAL_FORBIDDEN");
-    assert!(
-      err.contains("E_LOCAL_NOMINAL_FORBIDDEN"),
-      "expected E_LOCAL_NOMINAL_FORBIDDEN: {err}"
-    );
+    let err = run_check_only(&local_union_entries).expect_err("local &union-def:new must fail with E_STATIC_CORE_BOUNDARY");
+    assert!(err.contains("E_STATIC_CORE_BOUNDARY"), "expected E_STATIC_CORE_BOUNDARY: {err}");
   });
 }
 
@@ -330,21 +327,15 @@ fn union_def_new_validates_literal_and_partial_dynamic_members() {
     ] {
       let entries = load_snippet_entries(snippet);
       let err = run_check_only(&entries).expect_err(label);
-      assert!(
-        err.contains("E_UNION_MEMBER_INVALID"),
-        "{label} should report E_UNION_MEMBER_INVALID: {err}"
-      );
+      assert!(err.contains("E_UNION_CONTRACT"), "{label} should report E_UNION_CONTRACT: {err}");
     }
 
-    // Local `&union-def:new` inside a function body is rejected with `E_LOCAL_NOMINAL_FORBIDDEN`.
+    // Local `&union-def:new` inside a function body is rejected with `E_STATIC_CORE_BOUNDARY`.
     let local_entries = load_snippet_entries(
       "ns app.main\n\ndefn make-ok (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
     );
-    let err = run_check_only(&local_entries).expect_err("local &union-def:new must fail with E_LOCAL_NOMINAL_FORBIDDEN");
-    assert!(
-      err.contains("E_LOCAL_NOMINAL_FORBIDDEN"),
-      "expected E_LOCAL_NOMINAL_FORBIDDEN: {err}"
-    );
+    let err = run_check_only(&local_entries).expect_err("local &union-def:new must fail with E_STATIC_CORE_BOUNDARY");
+    assert!(err.contains("E_STATIC_CORE_BOUNDARY"), "expected E_STATIC_CORE_BOUNDARY: {err}");
   });
 }
 
@@ -390,14 +381,14 @@ defn main! ()
     let res = runner::run_fn(&[], &main_info, &CallStackList::default()).expect("pass-string runs cleanly");
     assert_eq!(res, Calcit::Str(Arc::from("str:abc")));
 
-    // Duplicate FfiResource member (direct & nested) is rejected with E_UNION_MEMBER_INVALID.
+    // Duplicate FfiResource member (direct & nested) is rejected with E_UNION_CONTRACT.
     for dup_code in [
       "ns app.main\ndefunion BadDup FfiResource FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , BadDup\n  , &unit",
       "ns app.main\ndefunion Inner String FfiResource\ndefunion Outer Inner FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Outer\n  , &unit",
     ] {
       let entries = prepare_app(dup_code);
       let err = run_check_only(&entries).expect_err("duplicate FfiResource union member must fail check-only");
-      assert!(err.contains("E_UNION_MEMBER_INVALID"), "got: {err}");
+      assert!(err.contains("E_UNION_CONTRACT"), "got: {err}");
     }
 
     // Value equality, Set hashing, and Any boxing on PatternHandle are rejected.
@@ -405,17 +396,17 @@ defn main! ()
       (
         "= rejects PatternHandle",
         "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
-        "E_HOST_VALUE_EQUALITY",
+        "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "&= rejects PatternHandle",
         "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  &= a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
-        "E_HOST_VALUE_EQUALITY",
+        "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "Set rejects PatternHandle",
         "ns app.main\ndefunion PatternHandle String FfiResource\ndefn mk (a)\n  hint-fn $ Fn PatternHandle (-> (Set PatternHandle))\n  #{} a\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , mk\n  , &unit",
-        "E_HOST_VALUE_EQUALITY",
+        "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "any:box rejects PatternHandle",
@@ -666,86 +657,86 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     expect_error(
       "Dyn Eq rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Eq) (-> Bool)\n  false\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Compare rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Compare) (-> Number)\n  0\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Add rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Add) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Mappable rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Mappable) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Deserialize rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Deserialize) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Self return rejected",
       "def Cloner $ deftrait Cloner $ .dup $ Fn Self (-> Self)\ndefn bad (x)\n  hint-fn $ Fn (Dyn Cloner) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn :rest method rejected",
       "def VariadicT $ deftrait VariadicT $ .log $ Fn Self (& Number) (-> Unit)\ndefn bad (x)\n  hint-fn $ Fn (Dyn VariadicT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn DynFn method rejected",
       "def OpenFnT $ deftrait OpenFnT $ .run AnyFn\ndefn bad (x)\n  hint-fn $ Fn (Dyn OpenFnT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn non-Self arg0 rejected",
       "def ListSelfT $ deftrait ListSelfT $ .items $ Fn (List Self) (-> Number)\ndefn bad (x)\n  hint-fn $ Fn (Dyn ListSelfT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn method with extra generic rejected",
       "def GenericMethodT $ deftrait GenericMethodT $ .tag-it $ Fn Self U (-> Number) (:generics U)\ndefn bad (x)\n  hint-fn $ Fn (Dyn GenericMethodT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn external-object :ffi trait rejected",
       "defexternal HostObj\n  :label String\ndefn bad (x)\n  hint-fn $ Fn (Dyn HostObj) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn non-trait type rejected",
       "defn bad (x)\n  hint-fn $ Fn (Dyn Number) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn in defstruct field rejected",
       "defstruct Holder (:item (Dyn Eq))\ndefn main! () (do Holder &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn in defenum payload rejected",
       "defenum BadEnum (:c (Dyn Eq))\ndefn main! () (do BadEnum &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn in deftrait method signature rejected",
       "deftrait BadTrait\n  .use-it $ Fn Self (Dyn Eq) (-> Unit)\ndefn main! () (do BadTrait &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     {
       let entries = load_snippet_entries("deftype BadAlias (Dyn Eq)\ndefn main! () &unit");
       let warnings = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "BadAlias", &warnings, &CallStackList::default())
-        .expect_err("standalone deftype BadAlias (Dyn Eq) must fail E_TRAIT_NOT_OBJECT_SAFE");
+        .expect_err("standalone deftype BadAlias (Dyn Eq) must fail E_DYN_BOX_TYPE");
       assert!(
-        err.to_string().contains("E_TRAIT_NOT_OBJECT_SAFE"),
-        "expected E_TRAIT_NOT_OBJECT_SAFE for deftype declaration, got: {err}"
+        err.to_string().contains("E_DYN_BOX_TYPE"),
+        "expected E_DYN_BOX_TYPE for deftype declaration, got: {err}"
       );
 
       let snap_entries = load_snippet_entries("deftype BadSnapshotDyn (Dyn Eq)\ndefn main! () &unit");
@@ -756,22 +747,22 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
         &snap_warnings,
         &CallStackList::default(),
       )
-      .expect_err("snapshot deftype BadSnapshotDyn (Dyn Eq) must fail E_TRAIT_NOT_OBJECT_SAFE before caching");
+      .expect_err("snapshot deftype BadSnapshotDyn (Dyn Eq) must fail E_DYN_BOX_TYPE before caching");
       assert!(
-        snap_err.to_string().contains("E_TRAIT_NOT_OBJECT_SAFE"),
-        "expected E_TRAIT_NOT_OBJECT_SAFE for snapshot deftype, got: {snap_err}"
+        snap_err.to_string().contains("E_DYN_BOX_TYPE"),
+        "expected E_DYN_BOX_TYPE for snapshot deftype, got: {snap_err}"
       );
     }
     expect_error(
       "Dyn in function guard target rejected",
       "defn check-dyn (x)\n  hint-fn $ Fn Dynamic (-> Bool) (:guard (Dyn Eq))\n  false\ndefn main! () (do check-dyn &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     {
       let entries = load_snippet_entries("defn bad-zero (x)\n  hint-fn $ Fn Dyn (-> String)\n  |ok\ndefn main! () (do bad-zero &unit)");
-      let err = run_check_only(&entries).expect_err("bare Dyn without trait arg should fail E_TRAIT_NOT_OBJECT_SAFE");
+      let err = run_check_only(&entries).expect_err("bare Dyn without trait arg should fail E_DYN_BOX_TYPE");
       assert!(
-        err.contains("E_TRAIT_NOT_OBJECT_SAFE") && err.contains("expected 1 trait argument, got 0"),
+        err.contains("E_DYN_BOX_TYPE") && err.contains("expected 1 trait argument, got 0"),
         "expected arity diagnostic on bare Dyn, got: {err}"
       );
     }
@@ -784,19 +775,19 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     expect_error(
       "deftype alias to non-object-safe Dyn rejected in Fn signature",
       "deftype BadAlias (Dyn Eq)\ndefn use-alias (x)\n  hint-fn $ Fn BadAlias (-> Unit)\n  &unit\ndefn main! () (do use-alias &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
     expect_error(
       "dyn:box rejects non-object-safe trait",
       "defn bad () (dyn:box 1 Eq)\ndefn main! () (do bad &unit)",
-      "E_TRAIT_NOT_OBJECT_SAFE",
+      "E_DYN_BOX_TYPE",
     );
 
-    // E_TRAIT_AS_TYPE hint mentions both :where and (Dyn ...).
+    // E_INVALID_TRAIT_SCHEMA hint mentions both :where and (Dyn ...).
     {
       let entries = load_snippet_entries("defn bad (x)\n  hint-fn $ Fn Show (-> String)\n  x .show\ndefn main! () (do bad &unit)");
-      let err = run_check_only(&entries).expect_err("bare Show should fail E_TRAIT_AS_TYPE");
-      assert!(err.contains("E_TRAIT_AS_TYPE"), "{err}");
+      let err = run_check_only(&entries).expect_err("bare Show should fail E_INVALID_TRAIT_SCHEMA");
+      assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
       assert!(
         err.contains(":where") && err.contains("(Dyn "),
         "expected both :where and Dyn in hint: {err}"
@@ -924,14 +915,14 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
         "deftrait BadTrait\n  .use-it $ Fn Self (Dyn NonExistent) (-> Unit)\ndefn main! () (do BadTrait &unit)",
       ),
     ] {
-      expect_error(label, code, "E_TRAIT_NOT_OBJECT_SAFE");
+      expect_error(label, code, "E_DYN_BOX_TYPE");
     }
     {
       let entries = load_snippet_entries("deftype BadDynAlias (Dyn NonExistent)\ndefn main! () &unit");
       let warnings = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "BadDynAlias", &warnings, &CallStackList::default())
-        .expect_err("standalone deftype BadDynAlias (Dyn NonExistent) must fail E_TRAIT_NOT_OBJECT_SAFE");
-      assert!(err.to_string().contains("E_TRAIT_NOT_OBJECT_SAFE"), "got: {err}");
+        .expect_err("standalone deftype BadDynAlias (Dyn NonExistent) must fail E_DYN_BOX_TYPE");
+      assert!(err.to_string().contains("E_DYN_BOX_TYPE"), "got: {err}");
     }
     {
       let entries = load_snippet_entries("deftype DeferredDyn (Dyn unloaded.mod/SomeTrait)\ndefn main! () &unit");
@@ -957,7 +948,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
       );
       let err = run_check_only(&entries).expect_err("unresolved qualified Dyn in any:downcast must fail");
       assert!(
-        err.contains("E_UNKNOWN_TYPE_NAME") || err.contains("E_ANY_OPEN_TYPE") || err.contains("E_TRAIT_NOT_OBJECT_SAFE"),
+        err.contains("E_UNKNOWN_TYPE_NAME") || err.contains("E_ANY_OPEN_TYPE") || err.contains("E_DYN_BOX_TYPE"),
         "expected type rejection for unresolved qualified Dyn in any:downcast, got: {err}"
       );
     }
@@ -1896,7 +1887,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       warnings.borrow().iter().all(|warning| !matches!(
         warning.code(),
-        Some("E_LEGACY_NIL_USAGE" | "E_RUNTIME_TYPE_PREDICATE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
+        Some("E_LEGACY_NIL_USAGE" | "E_RUNTIME_TYPE_PREDICATE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_SYNTAX")
       )),
       "migration advisories are reported through advisory channel, got {:?}",
       warnings.borrow()
@@ -1916,7 +1907,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert_eq!(nil_errors.len(), 3, "expected 3 E_LEGACY_NIL_USAGE errors, got {blocking:?}");
     assert!(
       blocking.iter().all(|a| a.code() != Some(snapshot::OPTION_NIL_CHECK_ERROR)),
-      "shadowed non-core enum must emit E_LEGACY_NIL_USAGE, not E_OPTION_ERASED_TO_NIL: {blocking:?}"
+      "shadowed non-core enum must emit E_LEGACY_NIL_USAGE, not E_NIL_LITERAL_FORBIDDEN: {blocking:?}"
     );
     assert!(
       nil_errors
@@ -1933,14 +1924,14 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
 
     let dyn_errors: Vec<_> = blocking
       .iter()
-      .filter(|a| a.code() == Some("E_LEGACY_TYPE_SYNTAX"))
+      .filter(|a| a.code() == Some("E_LEGACY_SYNTAX"))
       .map(|a| a.message().to_owned())
       .collect();
-    // %{} _ -> 1 blocking E_LEGACY_TYPE_SYNTAX error
-    assert_eq!(dyn_errors.len(), 1, "expected 1 E_LEGACY_TYPE_SYNTAX error, got {blocking:?}");
+    // %{} _ -> 1 blocking E_LEGACY_SYNTAX error
+    assert_eq!(dyn_errors.len(), 1, "expected 1 E_LEGACY_SYNTAX error, got {blocking:?}");
     assert!(
       dyn_errors.iter().any(|msg| msg.contains("`%{} _`")),
-      "expected E_LEGACY_TYPE_SYNTAX for `%{{}} _`, got {dyn_errors:?}"
+      "expected E_LEGACY_SYNTAX for `%{{}} _`, got {dyn_errors:?}"
     );
 
     let pred_errors: Vec<(Vec<u16>, String)> = blocking
@@ -2007,7 +1998,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       modern_warnings.borrow().iter().all(|warning| !matches!(
         warning.code(),
-        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
+        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_SYNTAX")
       )),
       "unexpected migration warnings: {:?}",
       modern_warnings.borrow()
@@ -2015,7 +2006,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(
       modern_advisories.iter().all(|a| !matches!(
         a.code(),
-        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_TYPE_SYNTAX")
+        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_SYNTAX")
       )),
       "canonical Box/Choice/Option/match code must not emit legacy migration warnings: {modern_advisories:?}"
     );
@@ -2026,7 +2017,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(err.contains(snapshot::LEGACY_DYNAMIC_STYLE_ERROR), "{err}");
     assert!(
       !err.contains(snapshot::OPTION_ERASED_ERROR),
-      "must not misreport as E_OPTION_ERASED_TO_NIL: {err}"
+      "must not misreport as E_NIL_LITERAL_FORBIDDEN: {err}"
     );
 
     // Diagnostic rechecks of a polymorphic let-bound lambda (`f` called with both `nil` and `1`)

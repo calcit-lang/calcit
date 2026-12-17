@@ -525,7 +525,7 @@ fn strict_type_fail_deftrait_self_receiver_and_self_reference() {
 
     let entries = load_fixture_entries("calcit/type-fail/trait-names-itself.cirru");
     let err = run_check_only(&entries).expect_err("a trait signature cannot name the trait itself");
-    assert!(err.contains("E_TRAIT_AS_TYPE"), "{err}");
+    assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
     assert!(err.contains("write `Self`"), "{err}");
   });
 }

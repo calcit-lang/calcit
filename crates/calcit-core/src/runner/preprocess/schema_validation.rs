@@ -1230,7 +1230,7 @@ pub(super) fn reject_strict_dynamic_nominal_argument(
           index + 1,
           resolved_expected.describe(),
         ),
-        "E_DYNAMIC_NOMINAL_ARGUMENT",
+        "E_CALL_ARGUMENT_UNPROVEN",
         call_stack,
         arg.get_location().or_else(|| head.get_location()),
       ));

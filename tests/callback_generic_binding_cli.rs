@@ -235,7 +235,7 @@ fn compositional_generics_branch_joins_and_core_callbacks() {
     "{text}"
   );
   assert!(
-    text.contains("[E_BRANCH_TYPE_MISMATCH]") && text.contains("demo.main/bad-option-branch"),
+    text.contains("[E_FN_RETURN_TYPE_MISMATCH]") && text.contains("demo.main/bad-option-branch"),
     "{text}"
   );
 }

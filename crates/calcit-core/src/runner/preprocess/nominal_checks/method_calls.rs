@@ -759,7 +759,7 @@ pub(in super::super) fn validate_explicit_trait_call(
       Some(Calcit::Trait(definition)) => definition.as_ref().to_owned(),
       _ => {
         return Err(reject(
-          "E_UNPROVEN_TRAIT_CALL",
+          "E_MISSING_TRAIT_IMPL",
           format!(
             "&trait-call requires a resolved trait definition, not `{}/{}`",
             import.ns, import.def
@@ -773,7 +773,7 @@ pub(in super::super) fn validate_explicit_trait_call(
         Some(definition) => definition,
         _ => {
           return Err(reject(
-            "E_UNPROVEN_TRAIT_CALL",
+            "E_MISSING_TRAIT_IMPL",
             "&trait-call requires a statically resolved trait definition; this local value has no nominal trait identity".to_owned(),
             local.get_location().or_else(|| head.get_location()),
           ));
@@ -782,7 +782,7 @@ pub(in super::super) fn validate_explicit_trait_call(
     }
     _ => {
       return Err(reject(
-        "E_UNPROVEN_TRAIT_CALL",
+        "E_MISSING_TRAIT_IMPL",
         "&trait-call requires a statically resolved trait definition; a dynamic trait value does not prove dispatch".to_owned(),
         head.get_location(),
       ));
@@ -794,7 +794,7 @@ pub(in super::super) fn validate_explicit_trait_call(
     Some(Calcit::Str(name)) => name.as_ref(),
     _ => {
       return Err(reject(
-        "E_UNPROVEN_TRAIT_CALL",
+        "E_MISSING_TRAIT_IMPL",
         "&trait-call requires a static method name".to_owned(),
         head.get_location(),
       ));
@@ -854,7 +854,7 @@ pub(in super::super) fn validate_explicit_trait_call(
   })?;
   let receiver_type = resolve_type_value(receiver, scope_types).ok_or_else(|| {
     reject(
-      "E_UNPROVEN_TRAIT_CALL",
+      "E_MISSING_TRAIT_IMPL",
       format!(
         "&trait-call {} .{method_name} has no proven receiver type; declare its schema or narrow the value",
         trait_def.origin_label()
@@ -870,7 +870,7 @@ pub(in super::super) fn validate_explicit_trait_call(
         || trait_def.get_default(method_name).is_some()))
   {
     return Err(reject(
-      "E_UNPROVEN_TRAIT_CALL",
+      "E_MISSING_TRAIT_IMPL",
       format!(
         "&trait-call {} .{method_name} cannot use {}; {}",
         trait_def.origin_label(),

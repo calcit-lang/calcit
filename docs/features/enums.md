@@ -13,7 +13,7 @@ parent: core/features
 
 # Enums (defenum)
 
-Calcit enums are tagged unions: each variant has a tag and zero or more typed payload values. `defenum` must be declared at namespace top level (local `defenum` inside `defn`/`fn`/`let` reports `E_LOCAL_NOMINAL_FORBIDDEN` since `0.63.0`). Calling the definition with a variant tag, such as `Shape :circle 5`, constructs a value that retains that definition. The low-level `%::` form is reserved for dynamic prototypes only.
+Calcit enums are tagged unions: each variant has a tag and zero or more typed payload values. `defenum` must be declared at namespace top level (local `defenum` inside `defn`/`fn`/`let` reports `E_STATIC_CORE_BOUNDARY` since `0.63.0`). Calling the definition with a variant tag, such as `Shape :circle 5`, constructs a value that retains that definition. The low-level `%::` form is reserved for dynamic prototypes only.
 
 ## Quick Recipes
 
@@ -51,7 +51,7 @@ let
 
 ## 带 trait 的 nominal 构造与循环引用
 
-通过顶层 `(:impls …)` 与 `defimpl` 为 Enum 附加方法后（函数内局部 `impl-traits` 已在 `0.63.0` 移除并报 `E_LOCAL_NOMINAL_FORBIDDEN`），构造器的返回 schema 和方法的 `self` schema
+通过顶层 `(:impls …)` 与 `defimpl` 为 Enum 附加方法后（函数内局部 `impl-traits` 已在 `0.63.0` 移除并报 `E_STATIC_CORE_BOUNDARY`），构造器的返回 schema 和方法的 `self` schema
 可以引用同一个完整 nominal 名称。方法中的 `match self` 可能在 impl 尚未完成预处理时
 请求 Enum 定义；编译器应从已有源码恢复变体和 payload 类型，而不是退化为
 未定型的开放值。普通检查、`--check-only --keep-going` 和 `fix --workflow strict --verify`
@@ -430,7 +430,7 @@ let
 Requirements for the rewrite to trigger:
 
 - The function schema must reference a named enum or a union containing named enums; a bound type slot can supply this context.
-- The argument at the call site must be an anonymous enum literal (`::`) with a literal tag (`%:: _` triggers `E_LEGACY_TYPE_SYNTAX`).
+- The argument at the call site must be an anonymous enum literal (`::`) with a literal tag (`%:: _` triggers `E_LEGACY_SYNTAX`).
 - The relevant definitions must be resolvable at preprocess time. For a union, exactly one member enum must declare that tag; overlapping tags are not guessed, even when payload arities differ.
 
 The constructed variant's payload arity and types are checked. If no unique target is available, the literal is left unchanged; the ordinary argument type check can then reject it.
@@ -479,17 +479,17 @@ defn default-filter () :all               ; 返回值声明为 Filter：Filter :
 
 | 编码 | 情况 |
 | --- | --- |
-| `E_ENUM_TAG_UNKNOWN` | tag 不是该 enum 的分支，例如 `Filter has no :actve variant`，并列出全部分支 |
+| `E_ENUM_CONTRACT` | tag 不是该 enum 的分支，例如 `Filter has no :actve variant`，并列出全部分支 |
 | `E_ENUM_CONTRACT` | 分支带载荷（如 `:tagged`），裸 tag 不能构造 |
-| `E_ENUM_TAG_UNKNOWN` | union 中多个 enum 成员都有这个零载荷分支，需要写出 `Filter :all` |
+| `E_ENUM_CONTRACT` | union 中多个 enum 成员都有这个零载荷分支，需要写出 `Filter :all` |
 
 ## Notes
 
 - Enum values are immutable and retain their enum definition.
-- `defenum` 必须在命名空间顶层声明（局部声明报 `E_LOCAL_NOMINAL_FORBIDDEN`）；开放匿名枚举类型 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除（报 `E_REMOVED_SYNTAX`）。
+- `defenum` 必须在命名空间顶层声明（局部声明报 `E_STATIC_CORE_BOUNDARY`）；开放匿名枚举类型 `AnyEnum` / 裸 `Enum` 已在 `0.63.0` 移除（报 `E_REMOVED_SYNTAX`）。
 - `match` 是唯一的 enum 模式匹配表层语法，并提供穷尽性检查；当不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>` 且两者同属某个 `defunion` 时，编译器会自动统一为 `Option<Union>`。
 - Use `&enum:nth` to directly access payload values by index (0 = tag, 1+ = payloads).
-- 始终使用 `EnumDef :tag ...` 直接构造具名枚举；旧 `%:: _ :tag ...` 报 `E_LEGACY_TYPE_SYNTAX`。
+- 始终使用 `EnumDef :tag ...` 直接构造具名枚举；旧 `%:: _ :tag ...` 报 `E_LEGACY_SYNTAX`。
 
 ## See Also
 

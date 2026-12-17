@@ -904,7 +904,7 @@ try {
           source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ {} (:args $ [] 'U) (:return 'U) (:generics $ [] 'U) (:where $ {} ('U $ [] Sliceable Debug))\n        , other\n    transform value\n    , &unit",
         },
         {
-          label: "bound-explicit-call-needs-evidence", diagnostic: /E_UNPROVEN_TRAIT_CALL/,
+          label: "bound-explicit-call-needs-evidence", diagnostic: /E_MISSING_TRAIT_IMPL/,
           schema: "quote $ Fn T (-> Unit) (:generics T)",
           source: "defn producer (value)\n  &trait-call Sliceable :slice value 0 (Option :some 1)\n  , &unit",
         },
@@ -1196,7 +1196,7 @@ try {
           assert.equal(Object.keys(results).length, 1);
         } else {
           assert.equal(results[nodeTest].js.status, "compile-error");
-          assert.match(results[nodeTest].js.detail, /E_JS_FFI_TARGET_MISMATCH/);
+          assert.match(results[nodeTest].js.detail, /E_TARGET_MISMATCH/);
           assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND|is not a function/);
           if (name === "mixed-default") assert.equal(results[browserTest].js.status, "pass");
         }
@@ -2136,7 +2136,7 @@ try {
       assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);
 
       // Verify single-evaluation condition semantics and branch selection with Bool conditions across backends,
-      // and confirm Number conditions fail preprocessing with E_CONSTANT_TRUTHY_CONDITION (#2881).
+      // and confirm Number conditions fail preprocessing with E_NON_BOOL_CONDITION (#2881).
       const effectsSnapshot = join(project, "truthiness-effects.cirru");
       await copyFile(truthinessCore, effectsSnapshot);
       const effectsRun = (...args) => execFileSync(binary, [effectsSnapshot, ...args], options);
@@ -2192,7 +2192,7 @@ try {
       ]));
       const effectsRejected = spawnSync(binary, [effectsSnapshot, "--check-only", ...effectsEntry], options);
       assert.notEqual(effectsRejected.status, 0, "Number condition must be rejected statically");
-      assert.match(effectsRejected.stdout + effectsRejected.stderr, /E_CONSTANT_TRUTHY_CONDITION/);
+      assert.match(effectsRejected.stdout + effectsRejected.stderr, /E_NON_BOOL_CONDITION/);
     },
     async () => {
       const truthinessCore = "crates/calcit-core/cirru/calcit-core.cirru";
@@ -2241,9 +2241,9 @@ try {
       // Non-Bool, dynamic WASM boundary, and unsafe scalar-to-condition rewrites fail closed on both core WASM and WASI.
       const scalarPositive = await readFile(scalarSnapshot);
       for (const [label, parameters, types, body, diagnostic, features] of [
-        ["choose-number", ["value"], ["'Number"], ["if", "value", "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, []],
-        ["choose-alias", ["value"], ["'Number"], ["let", [["alias", "value"]], ["if", "alias", "1", "2"]], /E_CONSTANT_TRUTHY_CONDITION/, []],
-        ["choose-function", [], [], ["if", "a-first-function", "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, []],
+        ["choose-number", ["value"], ["'Number"], ["if", "value", "1", "2"], /E_NON_BOOL_CONDITION/, []],
+        ["choose-alias", ["value"], ["'Number"], ["let", [["alias", "value"]], ["if", "alias", "1", "2"]], /E_NON_BOOL_CONDITION/, []],
+        ["choose-function", [], [], ["if", "a-first-function", "1", "2"], /E_NON_BOOL_CONDITION/, []],
         ["choose-nullable-bool", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "true", "nil"]]],
           ["if", "value", "1", "2"]], /E_NON_BOOL_CONDITION|E_NIL_LITERAL_FORBIDDEN/, []],
         ["choose-nullable-text", ["flag"], ["'Bool"], ["let", [["value", ["if", "flag", "|", "nil"]]],
@@ -2258,10 +2258,10 @@ try {
         ["unsafe-producer", [], [], ["let", [["as-bool", ["fn", [],
           ["hint-fn", ["{}", [":args", ["[]"]], [":return", "'Bool"], [":features", ["#{}", ":js-ffi"]]]],
           ["unsafe-coerce", "0", "'Bool"]]]], ["if", ["as-bool"], "1", "2"]], /E_WASM_TARGET|\[js-host-boundary\]: .*belongs to `:js-ffi` and is rejected in portable Static Core/, [":js-ffi"]],
-        ["unsafe-nil", [], [], ["if", ["unsafe-coerce", "nil", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
-        ["unsafe-unit", [], [], ["if", ["unsafe-coerce", "&unit", "'Number"], "1", "2"], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
+        ["unsafe-nil", [], [], ["if", ["unsafe-coerce", "nil", "'Number"], "1", "2"], /E_NON_BOOL_CONDITION/, [":js-ffi"]],
+        ["unsafe-unit", [], [], ["if", ["unsafe-coerce", "&unit", "'Number"], "1", "2"], /E_NON_BOOL_CONDITION/, [":js-ffi"]],
         ["unsafe-refinement", ["value"], ["'Number"], ["let", [["refined", ["unsafe-coerce", "value", "'UInt32"]]],
-          ["if", "refined", "1", "2"]], /E_CONSTANT_TRUTHY_CONDITION/, [":js-ffi"]],
+          ["if", "refined", "1", "2"]], /E_NON_BOOL_CONDITION/, [":js-ffi"]],
       ]) {
         scalarEdit(scalarDefinition(`reject-${label}`, parameters, types, body, "'Number", features));
         for (const [target, extra] of [["wasm", []], ["wasi", ["--boundary", "native"]]]) {
@@ -2488,7 +2488,7 @@ try {
         if (rejected.stdout.trim()) {
           assert.ok(JSON.parse(rejected.stdout).diagnostics.some(d => d.code === "E_FN_RETURN_UNPROVEN" && d.definition === target), target);
         } else {
-          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_NON_HASHABLE_KEY|E_REF_CYCLE_UNSAFE/, `${target}: ${rejected.stderr}`);
+          assert.match(rejected.stderr, /E_FN_RETURN_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_SCHEMA_DEF_MISMATCH/, `${target}: ${rejected.stderr}`);
           assert.ok(rejected.stderr.includes(name), target);
         }
         assert.deepEqual(await readFile(resetSnapshot), before);
@@ -2549,7 +2549,7 @@ try {
         run("edit", "schema", target, "--input-format", "cirru", "--code",
           "quote $ Fn (-> Number)");
         const original = await readFile(snapshot);
-        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_LEGACY_TYPE_SYNTAX|map-to-struct rewrite skipped/;
+        const diagnostic = /E_FN_ARG_TYPE_MISMATCH|E_FN_ARG_TYPE_MISMATCH|E_CALL_ARGUMENT_UNPROVEN|E_LEGACY_SYNTAX|map-to-struct rewrite skipped/;
         for (const mode of [["--check-only"], [], ["js"]]) {
           const output = join(project, `nominal-${label}-${mode[0] ?? "native"}`);
           const rejected = spawnSync(binary, [snapshot, "--init-fn", target, "--reload-fn", target,
@@ -2740,7 +2740,7 @@ try {
       for (const [label, parameters, argumentTypes, body, resultType, definite, diagnostic = /E_FN_RETURN_TYPE_MISMATCH/] of [
         ["wrong-live-payload", [], "[]", "if flag |bad nil", nullableNumber, true],
         ["wrong-reversed-payload", [], "[]", "if flag nil |bad", nullableNumber, true],
-        ["two-arg-if-unit-branch", [], "[]", "if flag 7", nullableNumber, true, /E_BRANCH_TYPE_MISMATCH/],
+        ["two-arg-if-unit-branch", [], "[]", "if flag 7", nullableNumber, true, /E_FN_RETURN_TYPE_MISMATCH/],
         ["open-live-payload", ["raw"], "[] 'Dynamic", "if flag raw nil", nullableNumber, false],
         ["alias-shadow", ["raw"], "[] 'Dynamic", "let ((selected (if flag (Some 7) None))) (let ((selected raw)) selected)", nullableNumber, false],
         ["match-shadow", ["raw"], "[] $ :: 'Option 'Dynamic", "let ((selected (if flag (Some 7) None))) (match raw ((:some selected) selected) ((:none) nil))", nullableNumber, false],
@@ -3069,7 +3069,7 @@ try {
         const rejected = spawnSync(binary, [snapshot, "fix", "--rule", "assert-type-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"], options);
         if (rejected.error) throw rejected.error;
         assert.equal(rejected.status, 1, `${name}\n${rejected.stdout}\n${rejected.stderr}`);
-        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_LEGACY_TYPE_SYNTAX|contradictory producer contract/);
+        assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ASSERT_TYPE_UNPROVEN|E_FN_ARG_TYPE_MISMATCH|E_LEGACY_SYNTAX|contradictory producer contract/);
         assert.deepEqual(await readFile(snapshot), original);
       }
       // A typed caller's name must not lend proof to a shadowing Dynamic local.
@@ -3925,8 +3925,8 @@ try {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defwasm-export run-tests () (${expression}) 1`);
         const original = await readFile(snapshot);
-        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_TYPE_SYNTAX/
-          : name.startsWith("empty-ref-") || name === "invariant-loop-ref" ? /expects type|E_REF_CYCLE_UNSAFE/
+        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_SYNTAX/
+          : name.startsWith("empty-ref-") || name === "invariant-loop-ref" ? /expects type|E_SCHEMA_DEF_MISMATCH/
           : name.startsWith("open-pre-dispatch-") ? /E_DYNAMIC_METHOD_DISPATCH/
           : name === "nonexhaustive-pre-dispatch-match" ? /match on `Option` is not exhaustive/
           : name === "duplicate-pre-dispatch-constructor-field" ? /duplicate field `:count`/
@@ -3962,7 +3962,7 @@ try {
           assert.match(diagnostics, expectedDiagnostic);
           assert.match(diagnostics, /calcit.assert-evidence/);
           if (name.startsWith("raw-shape-")) {
-            assert.match(diagnostics, /E_LEGACY_TYPE_SYNTAX/);
+            assert.match(diagnostics, /E_LEGACY_SYNTAX/);
             assert.match(diagnostics, /@calcit\.assert-evidence\/run-tests @[0-9]/,
               "rejected dynamic %{} constructors must locate the source call");
           }
@@ -4148,7 +4148,7 @@ try {
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
       run("test", "--tag", "nullable-branch-binding", "--require-match");
       run("test", "--tag", "open-match-payload", "--require-match");
-      // A `(:none) nil` branch is an E_OPTION_ERASED_TO_NIL error since 0.36.0
+      // A `(:none) nil` branch is an E_NIL_LITERAL_FORBIDDEN error since 0.36.0
       // (#2124), so the defs that join through a local binding fail the check;
       // closed `if` and `Result` branches construct `Some`/`None` directly.
       const erasingBindings = ["lookup-local", "decode-lookup", "decode-option", "retain-open"];
@@ -4158,7 +4158,7 @@ try {
         assert.equal(result.status, 1, result.stderr);
         const report = JSON.parse(result.stdout);
         const erased = report.data.definitions
-          .filter(item => item.diagnostics.some(diagnostic => diagnostic.code === "E_OPTION_ERASED_TO_NIL"))
+          .filter(item => item.diagnostics.some(diagnostic => diagnostic.code === "E_NIL_LITERAL_FORBIDDEN"))
           .map(item => item.definition)
           .filter(definition => definition.startsWith("app.binding-proof/"));
         assert.deepEqual(erased.sort(), erasingBindings.map(name => `app.binding-proof/${name}`).sort());
@@ -4223,12 +4223,12 @@ try {
           if (result.error) throw result.error;
           assert.equal(result.status, 1, `${name} ${mode}\n${result.stdout}\n${result.stderr}`);
           // Since #2233 a let-bound `if` nil join is itself a strict error.
-          // A `(:none) nil` branch is itself an E_OPTION_ERASED_TO_NIL error since
+          // A `(:none) nil` branch is itself an E_NIL_LITERAL_FORBIDDEN error since
           // 0.36.0 (#2124); `--check-only` still reports the field mismatch first,
           // the JS preflight may stop at the erasure.
           const erases = expression.includes("nil)") && expression.startsWith("match ");
-          const diagnostic = expression.startsWith("if ") ? /E_FN_ARG_TYPE_MISMATCH|E_IMPLICIT_NIL_BRANCH/
-            : erases && mode[0] === "js" ? /E_FN_ARG_TYPE_MISMATCH|E_OPTION_ERASED_TO_NIL/ : /E_FN_ARG_TYPE_MISMATCH/;
+          const diagnostic = expression.startsWith("if ") ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/
+            : erases && mode[0] === "js" ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/ : /E_FN_ARG_TYPE_MISMATCH/;
           assert.match(`${result.stdout}\n${result.stderr}`, diagnostic);
           assert.deepEqual(await readFile(snapshot), original);
           if (mode[0] === "js") await assertRejectedArtifacts(output, name, diagnostic, true);

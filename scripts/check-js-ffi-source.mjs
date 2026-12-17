@@ -255,7 +255,7 @@ try {
     encoding: "utf8",
   });
   assert.notEqual(crossTarget.status, 0, "a browser entry must reject a reachable Node-only JS FFI call");
-  assert.match(crossTarget.stderr, /E_JS_FFI_TARGET_MISMATCH/);
+  assert.match(crossTarget.stderr, /E_TARGET_MISMATCH/);
   for (const args of [
     ["edit", "def", "test-nil.main/reference-only", "--code", "quote $ defn reference-only () (println app.main/base-name)"],
     ["edit", "schema", "test-nil.main/reference-only", "--code", "quote $ Fn (-> Unit)"],
@@ -267,7 +267,7 @@ try {
     encoding: "utf8",
   });
   assert.notEqual(crossTargetValue.status, 0, "a browser entry must reject a Node-only JS FFI function value");
-  assert.match(crossTargetValue.stderr, /E_JS_FFI_TARGET_MISMATCH/);
+  assert.match(crossTargetValue.stderr, /E_TARGET_MISMATCH/);
 
   await cp(output, join(relocated, "generated"), { recursive: true });
   const generated = join(relocated, "generated");
@@ -567,7 +567,7 @@ try {
     { cwd: fixture, stdio: "pipe" });
   run(moduleSnapshot, "edit", "schema", "app.main/reject-host-equality!", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Unit) (:features :js-ffi)");
-  rejectCast(/E_HOST_VALUE_EQUALITY[^\n]*identical\?/, "app.main/reject-host-equality!");
+  rejectCast(/E_FN_ARG_TYPE_MISMATCH[^\n]*identical\?/, "app.main/reject-host-equality!");
 
   const fileExpression = join(fixture, "js-ffi-module/js-ffi-assets/add-two.js");
   const originalExpression = await readFile(fileExpression, "utf8");

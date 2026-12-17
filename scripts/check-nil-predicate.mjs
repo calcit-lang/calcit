@@ -17,7 +17,7 @@ assert.deepEqual(canonicalTests.map(test => test.name).sort(), [
   "distinguishes-nil-from-values-and-option-variants", "typed-callers-preserve-non-nil-semantics",
 ]);
 // #2653 / 0.47.0 (#2973): in a project namespace, `non-nil?` on Option literals
-// fails with E_OPTION_ERASED_TO_NIL and `non-nil?` on concrete non-nullable types
+// fails with E_NIL_LITERAL_FORBIDDEN and `non-nil?` on concrete non-nullable types
 // fails with E_LEGACY_NIL_USAGE, so the project-namespace replay drops those
 // direct assertions and concrete `typed-bool`/`typed-number` bindings while
 // verifying generic helpers and checking concrete rejection explicitly below.

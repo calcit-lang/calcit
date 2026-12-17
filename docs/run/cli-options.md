@@ -260,7 +260,7 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 建议级诊断（如 `W_OPEN_FAMILY`）同样会收集：human 输出在 stderr 以 `Notes:` 列出，结构化 envelope 写在
 `data.advisories`，每项 `severity` 为 `note`，带 `definition` 与 `path`。它们不改变任何 definition 的 `status`，也不影响退出码。
 被 `blocked` 的 definition 不会预处理，其中的建议级诊断要等阻断解除后才会出现。
-`E_BROAD_TYPE` 与 `E_OPTION_ERASED_TO_NIL`（0.36.0 起）、`E_OPTION_ERASED_TO_NIL`（0.41.0 起）不是建议级诊断：它们写在所在 definition 的 `diagnostics` 里，`severity` 为 `error`，把该 definition 计为 `failed`，依赖它的 definition 计为 `blocked`。
+`E_BROAD_TYPE` 与 `E_NIL_LITERAL_FORBIDDEN`（0.36.0 起）、`E_NIL_LITERAL_FORBIDDEN`（0.41.0 起）不是建议级诊断：它们写在所在 definition 的 `diagnostics` 里，`severity` 为 `error`，把该 definition 计为 `failed`，依赖它的 definition 计为 `blocked`。
 
 ### 检查范围与 `--all-defs`
 
@@ -322,9 +322,9 @@ calcit calcit.cirru --check-only --all-defs --summary-only --root-cause-only --f
 当 Snapshot 的多个 entry 声明了不同的 `:target`（例如 `default` 为 `:browser`、`server` 为 `:node`）时，`--check-only --all-defs`
 按各 entry 自身的 `:target`、`:type-slots` 与 `:feature-policy` 分别检查每个 entry 的可达闭包，并把多个 entry
 共同可达的定义在每个相关目标下都验证一遍，因此跨目标调用（例如浏览器入口或共享助手误调用 Node 专用 FFI）仍会报
-`E_JS_FFI_TARGET_MISMATCH`。尚未被任何 entry 接线的项目定义按以下优先级归属目标：定义自身声明的 `:ffi :target`、
+`E_TARGET_MISMATCH`。尚未被任何 entry 接线的项目定义按以下优先级归属目标：定义自身声明的 `:ffi :target`、
 所在命名空间唯一归属的 entry 目标、传递依赖与 schema 引用的唯一 `:ffi :target`，否则回退到当前选中的 entry；
-若未接线定义同时混用多个目标的 FFI，回退检查同样会报 `E_JS_FFI_TARGET_MISMATCH`。单 entry 或单一目标项目保持原有行为，
+若未接线定义同时混用多个目标的 FFI，回退检查同样会报 `E_TARGET_MISMATCH`。单 entry 或单一目标项目保持原有行为，
 所有项目定义均在当前选中 entry 的上下文下检查。
 
 `--all-defs` 的开销接近一次 `--keep-going`。在 release 构建、5 次取稳定值的测量中，calcit-core
@@ -336,7 +336,7 @@ calcit calcit.cirru --check-only --all-defs --summary-only --root-cause-only --f
 或 error，失败检查不会成为后续命中依据。reachable definition/schema、namespace import、entry type-slot、feature policy、编译器或 core input
 变化会冷启动。闭包证据缺失或含 unresolved dependency，以及 module load 失败时会执行普通检查或明确 bypass，均不会复用或更新旧的成功标记。
 不依赖单个定义编译的 Snapshot 级诊断每次都重新扫描，命中缓存时也一样：`E_BROAD_TYPE` 照常让检查失败，0.37.0 删除的裸 `& T` rest 写法和字符串
-type slot 绑定照常报 `E_LEGACY_TYPE_SYNTAX`，`W_OPEN_FAMILY` 汇总在通过后打印，与不带 `--incremental` 的 `--check-only` 一致。
+type slot 绑定照常报 `E_LEGACY_SYNTAX`，`W_OPEN_FAMILY` 汇总在通过后打印，与不带 `--incremental` 的 `--check-only` 一致。
 `--keep-going` 仍用于收集完整结构化诊断，两者不可组合；CI 与发布门禁继续运行不带 `--incremental` 的冷检查。
 
 > **已删除开关**：`--compat-types` 已在 0.41.0 删除，`--strict-types` 已在 0.52.0 删除，两者均无兼容替代（严格诊断始终默认开启；预检入口请使用 `--check-only`）。旧命令行会明确报 `"was removed in 0.41.0"` 或 `"was removed in 0.52.0"`，见 [upgrade.md](upgrade.md)。
@@ -378,7 +378,7 @@ calcit calcit.cirru --no-proof-audit --check-only
 Strict preprocessing also rejects two constructs that manufacture `nil`
 implicitly:
 
-- `E_LEGACY_TYPE_SYNTAX`：`?` 参数会把省略的实参绑定到 `nil`。移除该标记，将末尾参数
+- `E_LEGACY_SYNTAX`：`?` 参数会把省略的实参绑定到 `nil`。移除该标记，将末尾参数
   声明为 `Option<T>`；省略实参时由 Calcit 插入 `Option :none`，显式调用则写
   `Option :some value` 或 `Option :none`。
 - `E_NIL_LITERAL_FORBIDDEN`：`%{}?` / `&%{}?` 已退役，所有模式都拒绝隐式
@@ -415,7 +415,7 @@ code that the entry leaves unbound), fail the check with `E_UNBOUND_TYPE_SLOT`
 too; they are collected and reported together after the other diagnostics (in
 0.36.x they were the `W_UNBOUND_TYPE_SLOT` note). Since 0.36.x bindings are
 written as symbols (`:dispatch-op 'app.schema/Op`); since 0.37.0 a string
-binding fails to load with `E_LEGACY_TYPE_SYNTAX` (0.36.x reported the
+binding fails to load with `E_LEGACY_SYNTAX` (0.36.x reported the
 `W_TYPE_SLOT_STRING` note), and `calcit edit format` rewrites it.
 
 `E_BROAD_TYPE` rejects a reachable project function when
@@ -459,7 +459,7 @@ names the receiver and source path, while JSON diagnostics include a
 `output_type`, `flow`, and `migration`. Direct `Dynamic` arguments do not gain
 a speculative trace.
 
-`E_DYNAMIC_NOMINAL_ARGUMENT` rejects a project call when an explicitly open
+`E_CALL_ARGUMENT_UNPROVEN` rejects a project call when an explicitly open
 `Dynamic` value, or a matching container with a `Dynamic` member, enters an
 argument whose contract contains a closed Struct or Enum. Decode text with
 `parse-cirru-edn-as` / `try-parse-cirru-edn-as`, decode an evaluated host value
@@ -471,7 +471,7 @@ and scoped slot configuration cannot erase the nominal boundary. Cyclic slot
 bindings are treated conservatively as protected boundaries instead of being
 followed recursively or allowed to bypass the strict check.
 
-Default strict diagnostics report `E_RAW_PRIMITIVE_IN_TYPED_CODE` for hand-written
+Default strict diagnostics report `E_STRUCT_CONTRACT` for hand-written
 `&get-raw`, `record-get` / `&struct:get`, raw `&%{}`, and `&struct:nth` without matching
 nominal layout evidence. Use Option-returning collection lookup, named Struct
 field syntax, and the public `%{}` constructor. Core/reviewed macro lowering,
@@ -682,7 +682,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-a
 wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 128 target/wasi-http-proxy/program.wasm
 ```
 
-两个命令都支持 `--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_RETIRED_METHOD`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
+两个命令都支持 `--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_REMOVED_SYNTAX`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
 
 WASI command 中的 `try-parse-cirru-edn-as` 与 `format-cirru-edn` 直接使用编译器已经推导出的闭合类型，不在运行时探测值类型。当前支持标量、递归 `List<T>`、标量 key 的 `Map<K,V>`，以及闭合 Struct field 和 Enum payload；core `Option<T>` / `Result<T,E>` 复用相同的 nominal Enum 路径。支持格式化与往返的标量为 `Nil`、`Bool`、`String`、`Tag`、`Number`、`Float32`、`Float64` 与全部整型 refinement（`Int8`、`UInt8`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`）；其中 `format-cirru-edn` 通过运行时最短十进制展开与原生 `cirru_edn` 对齐 `0`、`-0`、指数范围及 `NaN` / `inf` / `-inf` 拼写，`try-parse-cirru-edn-as` 可完整往返十进制有限数值（`NaN` / `inf` / `-inf` 非有限字面量暂未纳入 typed parser）。Struct 输入使用 `%{} 'TypeName (:field value)`，Enum 输入使用 `%:: 'TypeName 'variant payload...`；名称、字段或 variant、payload 数量与递归 shape 都必须与声明完全一致。重复、缺失、未知项和数值越界都会返回 `Result :err`。格式化按声明字段或 variant 顺序生成 canonical Cirru EDN；开放 `Dynamic`、anonymous Enum 和其他未支持类型在 codegen 阶段明确拒绝，不会生成近似数据。
 

@@ -338,7 +338,7 @@ fn contract_drift_fails_synchronously_on_both_js_and_wasi() {
       "rename-login-resp-token-field",
       "app.contract/LoginResp",
       "quote $ defstruct LoginResp (:ok? Bool) (:jwt String) (:username String) (:role String) (:expires-at UInt32)",
-      &["E_UNKNOWN_STRUCT_FIELD", "E_DYNAMIC_NOMINAL_ARGUMENT"],
+      &["E_STRUCT_CONTRACT", "E_CALL_ARGUMENT_UNPROVEN"],
     ),
     (
       "remove-login-role-optionality",
@@ -350,7 +350,7 @@ fn contract_drift_fails_synchronously_on_both_js_and_wasi() {
       "change-webhook-verified-type",
       "app.contract/WebhookVerifyResp",
       "quote $ defstruct WebhookVerifyResp (:verified String) (:digest String)",
-      &["E_FN_ARG_TYPE_MISMATCH", "E_DYNAMIC_NOMINAL_ARGUMENT"],
+      &["E_FN_ARG_TYPE_MISMATCH", "E_CALL_ARGUMENT_UNPROVEN"],
     ),
   ];
 

@@ -717,7 +717,7 @@ pub fn take_advisories() -> Vec<LocatedWarning> {
 }
 
 /// Splits collected advisories into blocking errors (`E_BROAD_TYPE`, #2504;
-/// `E_OPTION_ERASED_TO_NIL`, #2124; `E_OPTION_ERASED_TO_NIL`, #2653;
+/// `E_NIL_LITERAL_FORBIDDEN`, #2124; `E_NIL_LITERAL_FORBIDDEN`, #2653;
 /// `E_UNBOUND_TYPE_SLOT`, #2627;
 /// `E_BROAD_TYPE`, #2635) and the
 /// non-failing notes.
@@ -736,7 +736,7 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
         | crate::snapshot::REMOVED_USER_VARIADIC_ERROR
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
-        | "E_STRUCT_RAW_ACCESS"
+        | "E_STRUCT_CONTRACT"
         | "E_AMBIGUOUS_TRAIT_METHOD"
         | "E_INVALID_TRAIT_SCHEMA"
         | static_core::DYNAMIC_BOUNDARY_ERROR

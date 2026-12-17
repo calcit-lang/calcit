@@ -33,7 +33,7 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 | --- | --- | --- | --- |
 | **产物形态** | `calcit.cirru` Snapshot | Typed Core JS ES Modules（`.mjs`）+ Source Map v3 | Perceus RC WASI 0.3 Component / HTTP Proxy / Realtime 状态组件（`.wasm`，100% Core 测试对齐） |
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:parse` / `json:parse` / `try-decode-map-as` / `Any` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
-| **状态模型** | 不可变持久化数据 | 顶层 `defref`（宿主 GC 托管，允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`）+ 显式 `dispatch!` 驱动渲染与热重载 | 无环 `RefSafe` 顶层/局部状态（`E_REF_CYCLE_UNSAFE`）或单次请求隔离；HTTP / Realtime 宿主管理实例复用与快照 |
+| **状态模型** | 不可变持久化数据 | 顶层 `defref`（宿主 GC 托管，允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`）+ 显式 `dispatch!` 驱动渲染与热重载 | 无环 `RefSafe` 顶层/局部状态（`E_SCHEMA_DEF_MISMATCH`）或单次请求隔离；HTTP / Realtime 宿主管理实例复用与快照 |
 | **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` / `try-js-cast` + `try-js` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
 | **异步与流** | 纯同步状态转移 | `hint-fn Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
 | **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |

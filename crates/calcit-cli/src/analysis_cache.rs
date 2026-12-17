@@ -995,7 +995,7 @@ fn preprocess_dynamic_methods(snapshot: &snapshot::Snapshot, entries: &ProgramEn
   Ok(
     crate::preprocess_dynamic_method_entries(entries)?
       .into_iter()
-      .filter(|warning| matches!(warning.code(), Some("P_DYNAMIC_METHOD_DISPATCH" | "P_DYNAMIC_POSTFIX_METHOD")))
+      .filter(|warning| warning.code() == Some("P_DYNAMIC_METHOD_DISPATCH"))
       .collect(),
   )
 }

@@ -334,7 +334,7 @@ pub(crate) fn build_dyn_trait_vtable(
             required.origin_label(),
             method.ref_str()
           ),
-          "E_TRAIT_NOT_OBJECT_SAFE",
+          "E_DYN_BOX_TYPE",
           call_stack,
           value.get_location(),
         ));

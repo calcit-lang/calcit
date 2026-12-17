@@ -696,7 +696,7 @@ try {
   inFixture("edit", "transaction", "--code", transaction, "--expect-revision", preview.scoped_revision);
   const strictOptional = run([snapshot, "--check-only"]);
   expectStatus(strictOptional, 1, "default strict rejects lexical optional parameters");
-  assert.match(strictOptional.stderr, /E_LEGACY_TYPE_SYNTAX/);
+  assert.match(strictOptional.stderr, /E_LEGACY_SYNTAX/);
   console.log("Lexical optional parameters are rejected by default");
 } finally {
   await rm(spreadFixture, { recursive: true, force: true });

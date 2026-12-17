@@ -200,7 +200,7 @@ fn try_rewrite_single_map_to_struct(
             "[Error] map-to-struct rewrite skipped for `{fn_name}` arg {}: key `:{key}` is not a field of struct, at {file_ns}/{def_name}",
             arg_idx + 1,
           ),
-          "E_UNKNOWN_STRUCT_FIELD",
+          "E_STRUCT_CONTRACT",
           file_ns,
           check_warnings,
         );
@@ -293,7 +293,7 @@ fn try_rewrite_single_loose_struct_to_struct(
             arg_idx + 1,
             struct_def.name,
           ),
-          "E_UNKNOWN_STRUCT_FIELD",
+          "E_STRUCT_CONTRACT",
           file_ns,
           check_warnings,
         );
@@ -392,7 +392,7 @@ fn try_rewrite_single_enum_to_named_enum(
         "[Error] enum-to-named-enum rewrite skipped for `{fn_name}` arg {}: enum literal has no tag, at {file_ns}/{def_name}",
         arg_idx + 1,
       ),
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       file_ns,
       check_warnings,
     );
@@ -615,7 +615,7 @@ pub(crate) fn coerce_tag_literal(
   let (code, msg) = match coercion {
     TagCoercion::Rewrite(form) => return Ok(Some(form)),
     TagCoercion::UnknownVariant { enum_name, variants } => (
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       format!(
         "{enum_name} has no `:{tag}` variant ({position}, at {file_ns}/{def_name}); available variants: {}",
         variants.join(" ")
@@ -628,7 +628,7 @@ pub(crate) fn coerce_tag_literal(
       ),
     ),
     TagCoercion::Ambiguous { candidates } => (
-      "E_ENUM_TAG_UNKNOWN",
+      "E_ENUM_CONTRACT",
       format!(
         "bare tag `:{tag}` is a zero-payload variant of several union members ({}) ({position}, at {file_ns}/{def_name}); write the constructor, e.g. `{} :{tag}`",
         candidates.join(", "),

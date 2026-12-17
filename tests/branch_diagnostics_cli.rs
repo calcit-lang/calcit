@@ -30,7 +30,7 @@ fn branch_and_cond_failures_have_dedicated_codes() {
     "demo.main/async-mixed",
   ] {
     let item = find(definition);
-    assert_eq!(item["code"], "E_BRANCH_TYPE_MISMATCH", "{item:#?}");
+    assert_eq!(item["code"], "E_FN_RETURN_TYPE_MISMATCH", "{item:#?}");
     let message = item["message"].as_str().unwrap();
     assert!(
       message.ends_with("branch 1: `:number`, branch 2: `:string` (does not satisfy the return type)"),
@@ -38,7 +38,7 @@ fn branch_and_cond_failures_have_dedicated_codes() {
     );
   }
   let item = find("demo.main/match-mixed");
-  assert_eq!(item["code"], "E_BRANCH_TYPE_MISMATCH", "{item:#?}");
+  assert_eq!(item["code"], "E_FN_RETURN_TYPE_MISMATCH", "{item:#?}");
   assert!(
     item["message"]
       .as_str()
@@ -47,7 +47,7 @@ fn branch_and_cond_failures_have_dedicated_codes() {
   );
 
   let item = find("demo.main/cond-no-default");
-  assert_eq!(item["code"], "E_COND_MISSING_DEFAULT", "{item:#?}");
+  assert_eq!(item["code"], "E_MATCH_NOT_EXHAUSTIVE", "{item:#?}");
   assert_eq!(item["location"]["def"], "cond-no-default");
   assert!(item["hint"].as_str().unwrap().contains("true <fallback>"));
 

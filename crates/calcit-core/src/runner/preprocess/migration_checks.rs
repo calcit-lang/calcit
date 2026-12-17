@@ -257,7 +257,7 @@ pub(super) fn reject_strict_nominal_enum_stringification(
     format!(
       "implicit `{operation}` stringification of `{enum_name}` is not allowed in strict code at {file_ns}/{def_name}; {handling}; use `to-lispy-string` only when the enum representation itself is intended"
     ),
-    "E_NOMINAL_ENUM_LEGACY_USE",
+    "E_ENUM_CONTRACT",
     call_stack,
     value.get_location().or_else(|| head.get_location()),
   ))
@@ -445,7 +445,7 @@ pub(super) fn warn_on_nominal_enum_legacy_absence_use_at(
   let message = format!(
     "[Error] `{operation}` consumes nominal enum `{enum_name}` value `{value}` in {file_ns}/{def_name}; this often indicates a nullable-returning API migrated to a nominal type; {guidance}"
   );
-  gen_check_warning_code_at(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, location, check_warnings);
+  gen_check_warning_code_at(message, "E_ENUM_CONTRACT", file_ns, location, check_warnings);
 }
 
 /// `.unwrap-or X nil` turns an Option back into the nil it replaced: callers see
@@ -500,7 +500,7 @@ pub(super) fn warn_on_option_erased_to_nil(
 /// Blocking since 0.41.0 (#2653): nil-based tests on an Option value. `None`
 /// is a value, not nil, so `nil?`, `non-nil?`, `either` and truthiness
 /// (`if`, `when`, `or`, `and`) never see it as absent. Only project
-/// namespaces are checked, like `E_OPTION_ERASED_TO_NIL`.
+/// namespaces are checked, like `E_NIL_LITERAL_FORBIDDEN`.
 /// Method spelling of each core `option:*` helper. The helpers stay as the
 /// implementations behind those methods; application code calls the method.
 pub(super) fn option_helper_method(def: &str) -> Option<&'static str> {
@@ -1365,7 +1365,7 @@ fn report_nominal_enum_condition(
   let message = format!(
     "[Error] nominal enum `{enum_name}` is used directly as an `if` condition in {file_ns}; this can silently select the truthy branch; {guidance}"
   );
-  gen_check_warning_code_at(message, "E_NOMINAL_ENUM_LEGACY_USE", file_ns, warning_loc, check_warnings);
+  gen_check_warning_code_at(message, "E_ENUM_CONTRACT", file_ns, warning_loc, check_warnings);
 }
 
 /// `source_location` is the condition as written, used when the processed
@@ -1467,7 +1467,7 @@ pub(super) fn check_if_condition_is_bool(
         "[Error] condition has type {label}, which is never nil or false, so this branch is always taken in {file_ns}; {guidance}"
       )
     };
-    gen_check_warning_code_at(message, "E_CONSTANT_TRUTHY_CONDITION", file_ns, best_location, check_warnings);
+    gen_check_warning_code_at(message, "E_NON_BOOL_CONDITION", file_ns, best_location, check_warnings);
     return;
   }
 
@@ -1542,7 +1542,7 @@ pub(super) fn reject_cond_without_default(
       "`cond` needs a final `true` branch so that no value falls through to nil, but the last of its {} branch(es) tests another condition",
       args.len()
     ),
-    "E_COND_MISSING_DEFAULT",
+    "E_MATCH_NOT_EXHAUSTIVE",
     call_stack,
     call_location.or_else(|| last.first().and_then(Calcit::get_location)),
   );

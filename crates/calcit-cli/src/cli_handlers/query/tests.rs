@@ -227,9 +227,9 @@ mod type_query_tests {
   fn rejects_retired_any_type_query() {
     for target in [":any", "any", "'any", "List :any"] {
       let error = parse_type_annotation_query(target).expect_err(&format!("{target} must be rejected"));
-      assert!(error.contains("E_LEGACY_TYPE_SYNTAX"), "{target}: {error}");
+      assert!(error.contains("E_LEGACY_SYNTAX"), "{target}: {error}");
       let envelope = query_failure_envelope("query.type", target, &error);
-      assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_TYPE_SYNTAX", "{target}: {error}");
+      assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_SYNTAX", "{target}: {error}");
     }
     for target in ["Dynamic", ":dynamic", "'Dynamic"] {
       let annotation = parse_type_annotation_query(target).expect("Dynamic should parse");
@@ -277,7 +277,7 @@ mod type_query_tests {
     )
     .expect_err("snapshot with :schema :any must fail");
     let envelope = query_failure_envelope("query.context", "mini/main!", &error);
-    assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_TYPE_SYNTAX", "{error}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_SYNTAX", "{error}");
   }
 
   #[test]

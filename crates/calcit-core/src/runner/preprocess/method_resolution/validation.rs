@@ -85,7 +85,7 @@ pub(in super::super) fn reject_retired_method_call(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     format!("method `.{method_name}` for {} was retired: {migration}", describe_type(receiver)),
-    "E_RETIRED_METHOD",
+    "E_REMOVED_SYNTAX",
     call_stack,
     location,
   ))
@@ -281,7 +281,7 @@ pub(in super::super) fn validate_method_call(
         "method `.{method_name}` for {} was retired: {migration}",
         describe_type(type_value.as_ref())
       ),
-      "E_RETIRED_METHOD",
+      "E_REMOVED_SYNTAX",
       call_stack,
       head.get_location(),
     ));
@@ -360,7 +360,7 @@ pub(in super::super) fn validate_method_call(
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       format!("method `.{method_name}` for {type_desc} was retired: {migration}"),
-      "E_RETIRED_METHOD",
+      "E_REMOVED_SYNTAX",
       call_stack,
       head.get_location(),
     ));

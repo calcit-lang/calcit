@@ -1659,7 +1659,7 @@ pub(in crate::runner) fn desugar_compact_type_form(form: &Calcit, ctx: &Preproce
       } else if message.contains(crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR) {
         (crate::calcit::type_expr::REMOVED_OPEN_CACHE_ERROR, message)
       } else {
-        ("E_TYPE_EXPR_SYNTAX", format!("invalid compact type expression: {message}"))
+        ("E_SYNTAX", format!("invalid compact type expression: {message}"))
       };
       Err(CalcitErr::use_msg_stack_location_with_code(
         CalcitErrKind::Type,
@@ -1673,7 +1673,7 @@ pub(in crate::runner) fn desugar_compact_type_form(form: &Calcit, ctx: &Preproce
 }
 
 /// Desugar a decode or cast target type, reporting a retired `::` / tag
-/// spelling as the `W_LEGACY_TYPE_SYNTAX` advisory with its compact form.
+/// spelling as the `W_LEGACY_SYNTAX` advisory with its compact form.
 /// A tag target such as `:number` carries no location, so the value argument
 /// the call or else the enclosing definition locates the advisory then.
 pub(in crate::runner) fn desugar_decoder_type_form(
@@ -2215,7 +2215,7 @@ pub fn preprocess_any_downcast(
     let code = if error.starts_with("type alias ") {
       unknown_type_names::TYPE_ALIAS_ARITY_ERROR
     } else {
-      "E_TYPE_EXPR_SYNTAX"
+      "E_SYNTAX"
     };
     CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,

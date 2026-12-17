@@ -74,7 +74,7 @@ defimpl Meter Scalable $ .scale $ fn (self factor)
 
 - 若同一类型实现的两个不同 Trait 含同名方法，裸调 `.method` 报 `E_AMBIGUOUS_TRAIT_METHOD`，须用 `&trait-call TraitA :method val` 显式指定来源。
 - 对未实现目标 Trait 的具体类型（内建类型、静态连贯的 `defstruct`/`defenum`、`(Dyn Trait)`、带 `:where` 约束的泛型或闭合 `defunion`）调用 `&trait-call Trait :method val`，会在调用点直接报 `E_MISSING_TRAIT_IMPL`，并列出 Trait 名、方法名、接收者类型及该接收者已实现的 Trait 列表，而非延后暴露为返回类型未证明错误。
-- Trait 名表示能力而非值类型，不能直接作参数类型（`Fn MyTrait ...` 报 `E_TRAIT_AS_TYPE`），须写 `:where (T MyTrait)` 或 `(Dyn MyTrait)`。
+- Trait 名表示能力而非值类型，不能直接作参数类型（`Fn MyTrait ...` 报 `E_INVALID_TRAIT_SCHEMA`），须写 `:where (T MyTrait)` 或 `(Dyn MyTrait)`。
 
 运行期能力断言与内省示例：
 
@@ -102,7 +102,7 @@ let
   assert= ([] |200 |ready |false) rendered
 ```
 
-**对象安全条件（违反报 `E_TRAIT_NOT_OBJECT_SAFE`）**：非 `:ffi` Trait、无 `:field` 成员、无关联类型（`:types`）、每个方法具备固定参数个数、首参为裸 `Self`、其余参数与返回值不含 `Self`、无方法级额外泛型参数。
+**对象安全条件（违反报 `E_DYN_BOX_TYPE`）**：非 `:ffi` Trait、无 `:field` 成员、无关联类型（`:types`）、每个方法具备固定参数个数、首参为裸 `Self`、其余参数与返回值不含 `Self`、无方法级额外泛型参数。
 
 ## 5. 关联类型（Associated Types）
 
@@ -127,7 +127,7 @@ defn take-first (c)
   .first-item c
 ```
 
-- **实现绑定校验**：`defimpl` 必须通过 `(:types (Name Type) ...)` 为 Trait 声明的每个关联类型提供绑定；缺少绑定报 `E_TRAIT_ASSOC_TYPE`，绑定了未声明的关联类型、参数个数不匹配或在 `deftrait`/`:where` 中投影不存在/参数个数不匹配的关联类型报 `E_TRAIT_ASSOC_TYPE`。
+- **实现绑定校验**：`defimpl` 必须通过 `(:types (Name Type) ...)` 为 Trait 声明的每个关联类型提供绑定；缺少绑定报 `E_INVALID_TRAIT_SCHEMA`，绑定了未声明的关联类型、参数个数不匹配或在 `deftrait`/`:where` 中投影不存在/参数个数不匹配的关联类型报 `E_INVALID_TRAIT_SCHEMA`。
 - **轻量泛型关联类型（GAT）**：Trait 可在 `(:types ...)` 中声明带类型参数的关联类型（例如 `(:types Item (Mapped B))`），在方法或泛型函数签名中以 `(Self::Mapped B)` / `(C::Mapped B)` 投影；`defimpl` 中以 `((Mapped B) (List B))` 等形式绑定输出构造器。投影时会同时替换接收者自身泛型与 GAT 参数，在 Native、Typed-IR JS 与 Perceus WASM 上均于编译期完成单态化。
 - **泛型容器与跨后端单态化**：泛型 `defstruct`（如 `defstruct Box (:generics T) (:value T) (:impls Container)`）可在 `defimpl` 中绑定 `(:types (Item T))`，调用点按具体实参实例化投影结果；Native、Typed-IR JS 与 Perceus WASM 均在编译期完成关联类型投影与单态化，无运行期开销。
 - **内建核心集合关联类型 Trait（`Sequence` / `Lookup` / `Iterable` / `Filterable` / `Searchable` / `Updatable` / `Associable` / `Dissociable` / `Mappable`）**：

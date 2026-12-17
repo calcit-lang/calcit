@@ -63,7 +63,7 @@ pub(in super::super) fn warn_on_invalid_builtin_import(
       format!(
         "[Error] import `{target_ns}/{name}` does not exist; bare `{name}` resolves to builtin `calcit.core/{name}` before imports. Remove the stale import or correct its target; use a qualified reference when the module implementation is intended"
       ),
-      "E_SHADOWED_CORE_NAME",
+      "E_PREPROCESS",
       location(),
       check_warnings,
     );
@@ -252,7 +252,7 @@ pub(in super::super) fn check_recur_tail_position(
       format!(
         "[Error] recur must be called directly in tail position of the function body, otherwise its value would leak as data or be dropped in {file_ns}/{def_name}\n[警告] recur 必须在函数体的尾部位置直接调用, 否则其结果会作为普通数据泄漏或被丢弃: {file_ns}/{def_name}"
       ),
-      "E_RECUR_NOT_IN_TAIL",
+      "E_SYNTAX",
       location,
       check_warnings,
     );

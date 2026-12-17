@@ -130,7 +130,7 @@ calcit query type-at app.main/calculate-total --path code@3.2 --format edn
 
 来源只看绑定值本身和 lambda 所在调用的其他实参，是粗分类而不是数据流证明；直接调用的 lambda 按其实参取来源，`&let`、`defn`、`if` 等特殊形式下的 lambda 不从兄弟节点取来源。`data.summary` 给出总数、`by_binding`、`by_source` 、宏重建后没有源码坐标的开放绑定数（`unlocated_bindings`，计入总数和分类；详细报告中的 `unlocated_definitions` 按所属定义给出数量，不推测源码路径，`--summary-only` 省略详情）和未能编译的定义数（`uncompiled_definitions`，详情在 `data.uncompiled`），可用于各库“只降不升”门禁；它不接受 `--incremental`、`--intent` 和 evidence 选项，命中不导致非零退出。`weak-types`、各视图和 `query type-at` 都支持 human、EDN 与 JSON；Calcit 自有工作流优先使用 Cirru EDN，对接 JSON-only 工具时再显式选择 JSON。
 
-**统计范围**：`weak-types` 默认只看每个定义自己的 `:schema` 与 `:code` 中的函数签名和代码位置。数据声明（`defstruct` 字段、`defenum` 载荷、`defunion` 成员）里写的 `Dynamic` 不计入默认报告的任何 kind，例如字段 `:style $ quote $ Option (Map Tag Dynamic)` 不会出现在默认报告里。旧写法 `:dynamic` 例外：它仍按 `code-dynamic` 计入默认报告和质量预算（更早的 `:any` 别名已于 0.58.0 物理移除并触发 `E_LEGACY_TYPE_SYNTAX`）。要列出这些位置，显式选择独立 kind `data-dynamic`：
+**统计范围**：`weak-types` 默认只看每个定义自己的 `:schema` 与 `:code` 中的函数签名和代码位置。数据声明（`defstruct` 字段、`defenum` 载荷、`defunion` 成员）里写的 `Dynamic` 不计入默认报告的任何 kind，例如字段 `:style $ quote $ Option (Map Tag Dynamic)` 不会出现在默认报告里。旧写法 `:dynamic` 例外：它仍按 `code-dynamic` 计入默认报告和质量预算（更早的 `:any` 别名已于 0.58.0 物理移除并触发 `E_LEGACY_SYNTAX`）。要列出这些位置，显式选择独立 kind `data-dynamic`：
 
 ```bash
 calcit analyze weak-types --only data-dynamic
@@ -139,7 +139,7 @@ calcit analyze weak-types --only data-dynamic --summary-only
 
 每条命中给出成员（`data-dynamic:struct-field:<field>`、`data-dynamic:enum-payload:<tag>`、`data-dynamic:union-member:<index>`）和 `code@...` 路径；泛型参数列表如 `([] T)` 不计入。`data-dynamic` 会列出 `Dynamic`、`'Dynamic` 与 `:dynamic` 所有写法，所以旧写法 `:dynamic` 会同时出现在 `code-dynamic` 和 `data-dynamic` 两个 kind 里。`data-dynamic` 不在默认选择里，`--only` 没有写它时报告、`hits:` 行和旧质量预算的计数都不变（#2553），需要把它加入门禁时请单独设定基线。
 
-`--only coverage` 会把裸 `:ref`、`:list`、`:map` 等嵌套 Dynamic slot 记为 partial coverage，并在 `schema_issues` 中返回 `[W_DYNAMIC_TYPE_DEBT]`；未绑定的 `*type-slot` 同样记为 partial 并返回 `[W_UNRESOLVED_TYPE_SLOT]`。严格预处理才负责类型正确性：可达项目函数缺少结构化 root schema 或嵌入式 `Fn` hint 时返回 `E_BROAD_TYPE`；通过程序直接注入且没有结构化 root schema 的 macro 也会被拒绝。Snapshot loader 会更早拒绝旧 runtime `Fn` 或 whole-`Dynamic` macro schema。发布审计使用 `--deps` 检查实际解析的 module artifact。`weak-types --format edn` 只提供迁移定位所需的 kind、definition、path、detail、intent、evidence 与 suggestion；unresolved Dynamic、未绑定 slot、nil/Optional 债务分别产生 `W_DYNAMIC_TYPE_DEBT`、`W_UNRESOLVED_TYPE_SLOT`、`W_NIL_TYPE_DEBT`。声明 `:js-ffi` feature 的 definition 仍标记为明确边界，但 analyzer 不据此改变编译语义。
+`--only coverage` 会把裸 `:ref`、`:list`、`:map` 等嵌套 Dynamic slot 记为 partial coverage，并在 `schema_issues` 中返回 `[W_DYNAMIC_TYPE_DEBT]`；未绑定的 `*type-slot` 同样记为 partial 并返回 `[W_TYPE_COVERAGE_GAPS]`。严格预处理才负责类型正确性：可达项目函数缺少结构化 root schema 或嵌入式 `Fn` hint 时返回 `E_BROAD_TYPE`；通过程序直接注入且没有结构化 root schema 的 macro 也会被拒绝。Snapshot loader 会更早拒绝旧 runtime `Fn` 或 whole-`Dynamic` macro schema。发布审计使用 `--deps` 检查实际解析的 module artifact。`weak-types --format edn` 只提供迁移定位所需的 kind、definition、path、detail、intent、evidence 与 suggestion；unresolved Dynamic、未绑定 slot、nil/Optional 债务分别产生 `W_DYNAMIC_TYPE_DEBT`、`W_TYPE_COVERAGE_GAPS`、`W_NIL_TYPE_DEBT`。声明 `:js-ffi` feature 的 definition 仍标记为明确边界，但 analyzer 不据此改变编译语义。
 
 `weak-types` 及其 `coverage` 视图可显式增加 `--incremental`。`.calcit/analysis-input-cache-v2.cirru` 将主 Snapshot 与每个 direct
 module 保存为独立单元，以完整传递源文件的内容 digest、module 请求解析路径和内置 core revision 校验静态分析输入。主项目或
@@ -185,7 +185,7 @@ warning 或 error。闭包外 definition 变化允许 warm hit；reachable defin
 
 内置 `calcit.core` 中带 `:builtin` 标签、且代码恰好为 `&runtime-implementation` 占位符的定义没有可预处理的 Calcit 函数体。这些定义在 Snapshot 加载时校验 schema，报告为 `intrinsic`，不伪装成已通过源码预处理；其实现与声明的一致性仍由 builtin 和后端测试负责。若占位符缺少标签、位于项目 namespace，或包含额外代码，仍走普通预处理并显示诊断。core 的其他源码定义继续严格预处理。仓库 CI 使用带 `:target :wasm` 的测试 entry，检查 `calcit.core`、`calcit.test` 和 `calcit.internal`；这不代表其他 target 的后端语义已由该检查证明。
 
-所选 entry 必须声明 `:target :browser`、`:node`、`:native` 或 `:wasm`。没有 `:ffi :target` 的定义视为共享；目标不匹配会在预处理前报告 `E_JS_FFI_TARGET_MISMATCH`。缺失、空、属于依赖但未授权或格式错误的 scope 均失败；只有显式检查已加载依赖 namespace 时才传 `--deps`。普通 `--check-only` 仍保持 entry 可达性语义。
+所选 entry 必须声明 `:target :browser`、`:node`、`:native` 或 `:wasm`。没有 `:ffi :target` 的定义视为共享；目标不匹配会在预处理前报告 `E_TARGET_MISMATCH`。缺失、空、属于依赖但未授权或格式错误的 scope 均失败；只有显式检查已加载依赖 namespace 时才传 `--deps`。普通 `--check-only` 仍保持 entry 可达性语义。
 
 `--check-only --ns` 支持 human、EDN 与 JSON；结构化输出保留 `analyze.check-public` 命令名与 schema version 1，保留 `checked_definition_ids`、完整性与通过状态、诊断、target、耗时和确定性的 scope revision。`definitions_passed` 包含已通过的源码定义与内建占位符；`definitions_source_passed` 和 `definitions_intrinsic` 分开呈现两者。`--summary-only` 只省略逐定义结果，不省略已检查的 ID；CI 可以核实真实覆盖范围。任何源码预处理 warning 或 error 都返回非零。
 
@@ -242,7 +242,7 @@ For one expression, `calcit query type-at '<ns/def>' --path code@... --format js
 
 默认 `weak-types`、`coverage` 与 `quality` 只读取静态 Snapshot（`deprecated-call` 见下，仅在含候选方法调用时才预处理对应 definition）：它们加载配置模块与 core metadata，但不预处理或执行 application entry。显式 `weak-types --schema-evidence` 会在内部以非严格诊断模式预处理项目 definition，以复用编译器推断；它仍不执行 entry 或 host effect。`dynamic-method` 视图同样会预处理所选 entry 的 reachable definitions，因为 receiver inference 与 method specialization 属于预处理结果。使用 `--format json` 时，stdout 只包含一个带版本的 JSON envelope，其中包括稳定 scope revision、filters、summary 与 finding/definition rows；启动及命令说明留在 stderr。
 
-`analyze weak-types --only dynamic-method` 只展示 `P_DYNAMIC_METHOD_DISPATCH` 和 `P_DYNAMIC_POSTFIX_METHOD`，普通类型 warning 与 JS FFI 诊断不混入报告。默认范围为项目命名空间，`--deps` 包含可达依赖，`--summary-only` 省略逐项结果。报告不按命中数失败；需要阻断的不安全调用由默认严格预处理诊断负责。通过普通推断、trait 约束或已审阅的 `unsafe-coerce` 边界得到具体 receiver 时，不属于未解析分派。
+`analyze weak-types --only dynamic-method` 只展示 `P_DYNAMIC_METHOD_DISPATCH` 和 `P_DYNAMIC_METHOD_DISPATCH`，普通类型 warning 与 JS FFI 诊断不混入报告。默认范围为项目命名空间，`--deps` 包含可达依赖，`--summary-only` 省略逐项结果。报告不按命中数失败；需要阻断的不安全调用由默认严格预处理诊断负责。通过普通推断、trait 约束或已审阅的 `unsafe-coerce` 边界得到具体 receiver 时，不属于未解析分派。
 
 Under the default strict diagnostics, every unspecialized project method is rejected with
 `E_DYNAMIC_METHOD_DISPATCH` or `E_DYNAMIC_METHOD_DISPATCH`. Diagnostics classify
@@ -265,13 +265,13 @@ are not reported. A macro that moves a caller-written value into head position,
 such as `-> 1 f` expanding to `(f 1)`, still reports, because the caller chose
 the value being called.
 
-A nil-based test on an Option value is an `E_OPTION_ERASED_TO_NIL` error (blocking
+A nil-based test on an Option value is an `E_NIL_LITERAL_FORBIDDEN` error (blocking
 since 0.41.0, #2653): `nil?`, `non-nil?`, `either` (which expands to `nil?`),
 or the Option used directly as an `if` / `when` / `or` / `and` condition. `None`
 is a value, not nil, so these always take the same branch. Use `.some?` /
 `.none?`, `if-let` / `match`, or `.unwrap-or` for a default. It is reported in
-project namespaces only and fails the check like `E_OPTION_ERASED_TO_NIL`.
-`Result` and application enums still report `E_NOMINAL_ENUM_LEGACY_USE`, which also fails the check.
+project namespaces only and fails the check like `E_NIL_LITERAL_FORBIDDEN`.
+`Result` and application enums still report `E_ENUM_CONTRACT`, which also fails the check.
 
 A direct call to an `option:*` helper (`option:unwrap-or`, `option:map`,
 `option:fold` and the rest) in project source is a `E_OPTION_HELPER_CALL`
@@ -282,14 +282,14 @@ macro expands to, such as the `option:fold` of `if-let`, are not reported.
 proven Option.
 
 `%{} Point (:x 1) (:y 2)` in project source, where `Point` names a top-level
-`defstruct`, is rejected as `E_LEGACY_TYPE_SYNTAX` (promoted from
+`defstruct`, is rejected as `E_LEGACY_SYNTAX` (promoted from
 `W_PERCENT_STRUCT_LITERAL` in 0.52.0): use the direct constructor
 `Point :x 1 :y 2`, which also fills defaults and `Option :none`, and keep
 `%{}` for dynamic prototypes. Local prototypes and `%{} _` remain accepted.
 `calcit fix --rule named-struct-constructor-v1` rewrites the rejected calls when
 the Struct is defined in the project.
 
-An Option turned back into nil is an `E_OPTION_ERASED_TO_NIL` error (blocking
+An Option turned back into nil is an `E_NIL_LITERAL_FORBIDDEN` error (blocking
 since 0.36.0, #2124): `.unwrap-or X nil`
 or `option:unwrap-or X nil` on a receiver proven to be an Option, and a
 `(:none) nil` branch of a `match` on an Option. The signature promises absence
@@ -311,12 +311,12 @@ quiet. A call in between consumes the nil first, so `js/f $ str (.unwrap-or x ni
 still reports, and neither a `:js-ffi` feature nor a `JsNullish` return exempts
 business erasures in local binding initializers or other non-tail expressions.
 
-在严格模式下，除 `E_OPTION_ERASED_TO_NIL`、`E_CONSTANT_TRUTHY_CONDITION` 与 `E_OPTION_ERASED_TO_NIL` 外，条件位置、容器哈希、目标 `RefSafe`、`Dynamic` 消费边界与名义声明还启用以下检查：
+在严格模式下，除 `E_NIL_LITERAL_FORBIDDEN`、`E_NON_BOOL_CONDITION` 与 `E_NIL_LITERAL_FORBIDDEN` 外，条件位置、容器哈希、目标 `RefSafe`、`Dynamic` 消费边界与名义声明还启用以下检查：
 
 - **`E_NON_BOOL_CONDITION`**：`if`、`when`、`when-not`、`if-not`、`and`、`or` 的条件必须具有可证明的 `Bool` 类型；`nil`、`Unit`、数字、字符串、`Nullable` 与未收窄的 `Dynamic` 均会被拒绝。
-- **`E_NON_HASHABLE_KEY`**：编译期拒绝将函数/闭包（`Fn`/`AnyFn`）作为 `Map` 键或 `Set` 元素（包括 `{}`、`assoc`、`#{}`、`include` 及 `Map`/`Set` 类型注解）；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
-- **`E_REF_CYCLE_UNSAFE`（按目标作用域执行 `RefSafe` 无环校验）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 下严格校验 `Ref<T>` 负载无环，拒绝嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 及含这些字段的名义类型；默认 Native 与 Browser JS 目标允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`。
-- **`E_LOCAL_NOMINAL_FORBIDDEN`**：禁止在 `defn`/`fn`/`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`；所有名义类型与 `defimpl` 必须在命名空间顶层声明。
+- **`E_FN_ARG_TYPE_MISMATCH`**：编译期拒绝将函数/闭包（`Fn`/`AnyFn`）作为 `Map` 键或 `Set` 元素（包括 `{}`、`assoc`、`#{}`、`include` 及 `Map`/`Set` 类型注解）；请改用 `Tag`、`String`、`Number` 或名义 `Struct`/`Enum`。
+- **`E_SCHEMA_DEF_MISMATCH`（按目标作用域执行 `RefSafe` 无环校验）**：在无循环收集器的 Perceus RC 目标（`calcit wasm`、`calcit wasi`）以及 `--static-core` 下严格校验 `Ref<T>` 负载无环，拒绝嵌套 `Ref`、闭包 `Fn`/`DynFn`、`Any`、`(Dyn Trait)`、未收窄 `Dynamic` 及含这些字段的名义类型；默认 Native 与 Browser JS 目标允许具名 `Ref<T>` 持有闭包、`Any` 或 `(Dyn Trait)`。
+- **`E_STATIC_CORE_BOUNDARY`**：禁止在 `defn`/`fn`/`let` 等非顶层位置内联声明 `defstruct`、`defenum`、`defunion` 或 `impl-traits`；所有名义类型与 `defimpl` 必须在命名空间顶层声明。
 - **`E_REMOVED_SYNTAX` / `E_REMOVED_SYNTAX` / `E_REMOVED_SYNTAX`**：`0.63.0` 物理移除开放匿名枚举注解（`AnyEnum` / 裸 `Enum` / `:enum` / `:tuple`）、`(:open :cache)` 与 `Map`/动态接收者上的 `.:field` 简写。
 - **`E_WASM_TARGET`**：`defwasm-export` 与 `defwasm-import` 的参数、rest 或返回类型声明不得包含 `Dynamic`。
 - **非局部 `Fn ... (-> Dynamic)` 调用返回值（`E_CALL_ARGUMENT_UNPROVEN`）**：除标记了 `(:open :intrinsic)` 的底层定义外，非局部 `Fn ... (-> Dynamic)` 调用返回的开放值在传入任何具体类型参数（包括直接调用与经 `let` 绑定传入，如 `&+`、`not` 或具名 `defn`）时，即使在 `CALCIT_PROOF_AUDIT=0` 下也必须先通过解码、`assert-type` 或类型谓词证明具体类型。
@@ -329,7 +329,7 @@ note: `--check-only` lists it and still passes, and it becomes a blocking
 warning once the ecosystem libraries have migrated.
 
 Strict project source also rejects hand-written representation primitives with
-`E_RAW_PRIMITIVE_IN_TYPED_CODE`: `&get-raw`, `record-get` / `&struct:get`, raw `&%{}`, and
+`E_STRUCT_CONTRACT`: `&get-raw`, `record-get` / `&struct:get`, raw `&%{}`, and
 `&struct:nth` without an exact nominal layout/index/tag proof. Prefer public
 typed lookup, named Struct field syntax, and `%{}` construction. The check is
 evidence based: compiler or reviewed macro lowering, core internals, reusable
@@ -354,7 +354,7 @@ are preserved. Missing, duplicate, or unknown constructor fields do not qualify.
 
 `analyze weak-types --only deprecated-call` scans calls to definitions tagged `:deprecated`. It reports every calling definition and a stable `code@...` path, and includes the target definition's documentation so migrations can be automated without maintaining a second hard-coded legacy API list. Use `--summary-only --format json` for migration gates that only need aggregate counts.
 
-0.31.0 中，List 的单元素 `.add` 改为 `.append`，List / Map / Set 具体接收者的 `.count` 改为 `.len`，FfiTask 的 `.cancel` / `.cancel-with` 改为 `.cancel!` / `.cancel-with!`；旧调用报告 `E_RETIRED_METHOD`。函数 `count`、泛型 `Countable` 约束和名义 `Add` 调用不变，不能按方法词形全局替换。升级前的迁移步骤见[升级指南](../run/upgrade.md#0310-删除已弃用的兼容方法)。
+0.31.0 中，List 的单元素 `.add` 改为 `.append`，List / Map / Set 具体接收者的 `.count` 改为 `.len`，FfiTask 的 `.cancel` / `.cancel-with` 改为 `.cancel!` / `.cancel-with!`；旧调用报告 `E_REMOVED_SYNTAX`。函数 `count`、泛型 `Countable` 约束和名义 `Add` 调用不变，不能按方法词形全局替换。升级前的迁移步骤见[升级指南](../run/upgrade.md#0310-删除已弃用的兼容方法)。
 
 `tag-match` 已从 Calcit 0.14.16 的表层语言移除，统一由原生 `match` 承担具名与匿名 enum 的模式匹配。旧项目应先用 Calcit 0.14.15 执行 `calcit fix --rule tag-match-to-match-v1`。原生 `match` 会把分支结构保留给穷尽性、payload arity、类型与 backend 优化 pass。
 
@@ -400,7 +400,7 @@ schema 候选即使没有剩余洞，仍需独立实现证明。返回声明、�
 
 ## Type Annotations
 
-Types are written as compact type expressions: `quote String`, `quote $ List Number`, `quote $ Fn Number (-> String)`; a single type name in code may also be written `'String`. Lowercase tags such as `:string` and the `:: 'List 'Number` / `{} (:args …)` forms are retired: loading a Snapshot that still uses them fails with `E_LEGACY_TYPE_SYNTAX`, and `calcit edit format` rewrites them. It does not rewrite ordinary tags such as enum variants, struct field keys, or `:kind` values.
+Types are written as compact type expressions: `quote String`, `quote $ List Number`, `quote $ Fn Number (-> String)`; a single type name in code may also be written `'String`. Lowercase tags such as `:string` and the `:: 'List 'Number` / `{} (:args …)` forms are retired: loading a Snapshot that still uses them fails with `E_LEGACY_SYNTAX`, and `calcit edit format` rewrites them. It does not rewrite ordinary tags such as enum variants, struct field keys, or `:kind` values.
 
 ### 顶层值的声明与实现
 
@@ -419,11 +419,11 @@ Function parameters should be annotated with function schema:
 
 For namespace-level definitions, `:schema` is stored on the definition entry and is typically edited with `calcit edit schema`, rather than written inline in the function body.
 
-`calcit edit schema` accepts exactly one AST node and therefore requires the CLI code/data boundary: use `quote String` for a type name or `quote $ Ref Bool` for a parameterized type expression. A top-level value backed by `defstruct` or `defenum` names its nominal type the way code does: `Store` when it is defined in the same namespace or brought in with `:refer`, `schema/Store` through an `:as` alias, or the fully qualified `app.schema/Store`, for example `calcit edit schema app.main/store --code "quote Store"` (0.41.0, #2677). The short name resolves in the definition's namespace (a local definition, then `:refer`, then `calcit.core`); `calcit edit schema` rejects a short name that resolves to nothing there, and `calcit edit format` shortens a fully qualified name in a schema when the short spelling resolves to the same definition. The `quote` belongs to CLI transport and is not stored inside `:schema`. Callable payloads use `quote $ Fn …` or `quote $ Macro …`; bare parameterized types such as `Ref` are rejected with a corrective error. Parameterized value schemas use the same type grammar as function arguments, for example `quote $ Ref Bool`, `quote $ List String`, or `quote $ Map Tag Number`. The retired `:: 'Fn $ {} …` spelling is still accepted as input, with a `W_LEGACY_TYPE_SYNTAX` note, and is stored in the compact form.
+`calcit edit schema` accepts exactly one AST node and therefore requires the CLI code/data boundary: use `quote String` for a type name or `quote $ Ref Bool` for a parameterized type expression. A top-level value backed by `defstruct` or `defenum` names its nominal type the way code does: `Store` when it is defined in the same namespace or brought in with `:refer`, `schema/Store` through an `:as` alias, or the fully qualified `app.schema/Store`, for example `calcit edit schema app.main/store --code "quote Store"` (0.41.0, #2677). The short name resolves in the definition's namespace (a local definition, then `:refer`, then `calcit.core`); `calcit edit schema` rejects a short name that resolves to nothing there, and `calcit edit format` shortens a fully qualified name in a schema when the short spelling resolves to the same definition. The `quote` belongs to CLI transport and is not stored inside `:schema`. Callable payloads use `quote $ Fn …` or `quote $ Macro …`; bare parameterized types such as `Ref` are rejected with a corrective error. Parameterized value schemas use the same type grammar as function arguments, for example `quote $ Ref Bool`, `quote $ List String`, or `quote $ Map Tag Number`. The retired `:: 'Fn $ {} …` spelling is still accepted as input, with a `W_LEGACY_SYNTAX` note, and is stored in the compact form.
 
 The preprocessor propagates a named function's schema into its parameter bindings. This means field access, method dispatch, generic return inference, and return checks inside the body use the declared types instead of falling back to `:dynamic`. A `:rest` schema is preserved as a variadic element type both for calls and when the function is passed as a higher-order callback; every concrete rest argument is checked against that element type. Known collection receivers can also recover contracts hidden by a polymorphic compatibility facade: `filter`, `any?`, and `every?` require `T -> Bool` for List and Set, while `each` constrains the callback input to `T` and allows any return type. `map` requires `T -> U` for List and Set, and a Set receiver specializes to `&set:map`. A homogeneous tuple such as `Tuple Number Number Number` (or a named alias like `Vec3`) keeps its length through `map`, `.map` and `map-indexed`: the result is a tuple of the same size whose slots are the callback's `U`, so `map v $ fn (x) (&* x k)` returns `Tuple Number Number Number` rather than `List Number`. `zip-with xs ys f` requires `A, B -> U`; two homogeneous tuples of the same length give a tuple of that length (vector addition is `zip-with a b &+`), and any other pair of inputs gives `List U`. Length-changing operations (`filter`, `concat`, …) and heterogeneous tuples still return a List. `foldl` and `reduce` recover accumulator `U` from the initial value and require `U, T -> U`; a native `foldl` result preserves that initial accumulator type only when the reducer has a concrete compatible `Fn` signature, while `DynFn` leaves the result `Dynamic`. `apply` similarly recovers a concrete or generic callable return only when a non-Dynamic homogeneous `List<T>` member satisfies every fixed/rest callable input and the spread cardinality proves the callable arity; heterogeneous-position callables, unknown-length fixed calls, unknown functions, and trait-bounded generics deliberately keep the compatibility result `Dynamic`. Two-argument `sort` and `&list:sort` preserve `List<T>` and require a `T, T -> Number` comparator. The function form of `&list:sort-by` requires a `T -> K` selector, while its Tag field-selector compatibility path remains open. `interleave` requires both inputs and its result to share one `List<T>` member type; callers must normalize heterogeneous inputs or opt into `List<Dynamic>` explicitly at a reviewed boundary. One-argument natural sorting is unchanged. For Map, `map` and `filter` callbacks receive each entry as `Tuple K V`; a Map mapper returns a `Tuple K2 V2` (a two-element `[]` literal is enough evidence) and the result is `Map K2 V2` when both slot types are known, otherwise `Map Dynamic Dynamic` (#2561). Syntax-typed macro collections remain on their phase-aware open contracts, including sort specialization. Native proc typed-rest validation follows the runtime contract: `&map:dissoc` validates every key against the receiver's `K`, while `&list:concat` and `&merge` require every remaining collection to preserve the first collection's member types. By contrast, `[]` and `#{}` use `Variadic<T>` only as common-member inference evidence and intentionally fall back to `Dynamic` for heterogeneous literals.
 
-`if` 分支合流不会把具体值 `T` 隐式提升为名义 `Option<T>`：当一侧分支返回具体值、另一侧返回 `Option<T>` 时，合流无共同类型并触发 `E_BRANCH_TYPE_MISMATCH`，须显式将具体分支写为 `Option :some value` 或统一返回同一 `Option<T>`。当 `match` 或 `if` 的不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>`（或 `None`）且成员同属目标 `defunion` 时，编译器会自动统一为 `Option<Union>`。而无 `else` 或返回 `nil` 的分支推断为内部 `T?`（`Nil` 合流），用于算术、调用或返回时会报告 `E_IMPLICIT_NIL_BRANCH`；自定义泛型 `defenum` / `defstruct` 的不同变体分支（含未填槽位 `Never`）则会按槽位统一归并，无需对 `Option`/`Result` 特判。
+`if` 分支合流不会把具体值 `T` 隐式提升为名义 `Option<T>`：当一侧分支返回具体值、另一侧返回 `Option<T>` 时，合流无共同类型并触发 `E_FN_RETURN_TYPE_MISMATCH`，须显式将具体分支写为 `Option :some value` 或统一返回同一 `Option<T>`。当 `match` 或 `if` 的不同分支分别返回 `Option<MemberA>` 与 `Option<MemberB>`（或 `None`）且成员同属目标 `defunion` 时，编译器会自动统一为 `Option<Union>`。而无 `else` 或返回 `nil` 的分支推断为内部 `T?`（`Nil` 合流），用于算术、调用或返回时会报告 `E_NIL_LITERAL_FORBIDDEN`；自定义泛型 `defenum` / `defstruct` 的不同变体分支（含未填槽位 `Never`）则会按槽位统一归并，无需对 `Option`/`Result` 特判。
 
 ### 展开参数的集合边界
 
@@ -474,9 +474,9 @@ assert= ([] 2 3 4)
 
 限制：仅有递归而无独立退出证据、开放退出、错误递归实参和需要重新绑定泛型实例的转移仍无法证明具体返回；带 optional/rest 参数的递归函数保留现有推断边界。
 
-返回位置的 `if`、`cond`、`match` 各分支类型无法合并、又有分支不满足声明时，报 `E_BRANCH_TYPE_MISMATCH`，逐个列出分支类型并标出不满足返回类型的那些，例如声明返回 Number 的 `if (:done t) 1 |x` 报“branch 1: `:number`, branch 2: `:string` (does not satisfy the return type)”。只要有一个分支推不出类型，仍报原来的 `E_FN_RETURN_UNPROVEN`。
+返回位置的 `if`、`cond`、`match` 各分支类型无法合并、又有分支不满足声明时，报 `E_FN_RETURN_TYPE_MISMATCH`，逐个列出分支类型并标出不满足返回类型的那些，例如声明返回 Number 的 `if (:done t) 1 |x` 报“branch 1: `:number`, branch 2: `:string` (does not satisfy the return type)”。只要有一个分支推不出类型，仍报原来的 `E_FN_RETURN_UNPROVEN`。
 
-`cond` 必须以 `true` 分支结尾，否则没有命中的值会落到 nil。缺少时在宏调用处报 `E_COND_MISSING_DEFAULT`，提示补上 `true <兜底值>`；确实不可能走到时写 `true $ raise |unreachable`，让这个出口显式可见。
+`cond` 必须以 `true` 分支结尾，否则没有命中的值会落到 nil。缺少时在宏调用处报 `E_MATCH_NOT_EXHAUSTIVE`，提示补上 `true <兜底值>`；确实不可能走到时写 `true $ raise |unreachable`，让这个出口显式可见。
 
 受检调用会独立实例化被调用函数声明的泛型。调用者的 `T` 和辅助函数声明的 `T` 即使同名，也不是同一个推断变量；`List<List<T>>` 可以传给泛型 `List<U>` 参数，并保留调用者的元素关系。闭包捕获的外层类型变量不是闭包的新泛型，后续实参不能把它重新绑定为另一个具体类型。开放输出仍保留开放证据，不能因实例化获得未经证明的具体类型。
 
@@ -605,7 +605,7 @@ let
 | `'Ref` | Atom / Ref |
 | `'Dynamic` | 用户显式选择的开放 Calcit 值；可保存、传递和包装，读取具体内容时须提供类型证据，不等同于编译器内部 Unknown/Unresolved |
 
-`:any` 历史类型别名已于 0.58.0 物理移除（触发 `E_LEGACY_TYPE_SYNTAX`）；旧代码应改写为 `'Dynamic`（显式开放边界）、具体类型、`:generics` 类型变量或 trait `:where` 约束，不要把编译器无法推断的类型自动改写成 `Dynamic`，也不要因此跳过默认严格检查。
+`:any` 历史类型别名已于 0.58.0 物理移除（触发 `E_LEGACY_SYNTAX`）；旧代码应改写为 `'Dynamic`（显式开放边界）、具体类型、`:generics` 类型变量或 trait `:where` 约束，不要把编译器无法推断的类型自动改写成 `Dynamic`，也不要因此跳过默认严格检查。
 
 ### Dynamic 用量审计
 
@@ -626,7 +626,7 @@ Dynamic 应限制在 JS FFI、宏和框架开放数据边界。普通多态使�
 
 `get-in` 返回 `Result<T, PathError>`，适合开放 Map/List 路径；未知 payload 仍为 Dynamic。调用方应区分缺失的 `PathError :missing` 与形状错误的 `PathError :shape`，不要用它绕过 Struct 字段检查，Struct 应使用 `(:field value)`。`update-in` 的已证明静态路径仍提供 `Option<Leaf>`；开放路径提供 `Option<Dynamic>`，具体使用前先 decode/narrow，并显式处理缺失。回调输出不能用来证明开放输入。
 
-默认 strict mode 不允许把核心 `Option<T>` 或 `Result<T,E>` 直接传给 `str`，并报告 `E_NOMINAL_ENUM_LEGACY_USE`。应先用 `match`、`.unwrap-or` 或对应的 Option/Result helper 明确处理分支和 payload；只有确实需要诊断表示时才使用 `to-lispy-string`。
+默认 strict mode 不允许把核心 `Option<T>` 或 `Result<T,E>` 直接传给 `str`，并报告 `E_ENUM_CONTRACT`。应先用 `match`、`.unwrap-or` 或对应的 Option/Result helper 明确处理分支和 payload；只有确实需要诊断表示时才使用 `to-lispy-string`。
 
 ### Complex Types
 
@@ -642,7 +642,7 @@ let
   greet $ Option :none
 ```
 
-Failures use `Result<T,E>`, effects use `Unit`, and JavaScript `null`/`undefined` uses the distinct `JsNullish<T>` boundary. The old `Optional<T>` was removed in 0.33.0 and a Snapshot that still spells it fails to load with `E_LEGACY_TYPE_SYNTAX`; see [升级手册](../run/upgrade.md) for the migration.
+Failures use `Result<T,E>`, effects use `Unit`, and JavaScript `null`/`undefined` uses the distinct `JsNullish<T>` boundary. The old `Optional<T>` was removed in 0.33.0 and a Snapshot that still spells it fails to load with `E_LEGACY_SYNTAX`; see [升级手册](../run/upgrade.md) for the migration.
 
 #### Variadic Types
 
@@ -724,7 +724,7 @@ defn f (xs) (count xs)
 
 ### trait 不能当类型
 
-schema、`hint-fn` 和 `assert-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_TRAIT_AS_TYPE`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
+schema、`hint-fn` 和 `assert-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_INVALID_TRAIT_SCHEMA`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
 
 ### Struct 构造完整性
 
@@ -811,7 +811,7 @@ defn factorial (n acc)
 - `calcit.core` namespace functions
 
 In ordinary programs `?` parameters never reach this check: strict
-diagnostics reject them earlier with `E_LEGACY_TYPE_SYNTAX`, and they must
+diagnostics reject them earlier with `E_LEGACY_SYNTAX`, and they must
 migrate to trailing `Option<T>` parameters.
 
 ## Type Inference

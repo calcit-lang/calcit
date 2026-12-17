@@ -174,7 +174,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   编译器 trace 必须确认原型解析到 `calcit.core` 的同名定义。
 - `named-struct-constructor-v1` 把能静态解析到项目 `defstruct` 的 `%{} Person (:name name)` 改为
   `Person :name name`，并保持字段表达式的原始求值顺序。0.52.0 起检查会对这类写法报阻断错误
-  `E_LEGACY_TYPE_SYNTAX`。
+  `E_LEGACY_SYNTAX`。
 - 两条 named constructor 规则也改写 `quasiquote` 模板中（`~` / `~@` 之外）的构造：模板在每次展开时才编译，
   因此不依赖编译器 trace，而是按宏所在 namespace 静态解析原型并检查字段完整性。带 namespace 前缀的原型
   （如 `schema/Effect`）在展开处仍按宏所在 namespace 解析，属于 `machine-applicable`；无前缀原型在展开处
@@ -210,12 +210,12 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   0.26.0 不删除 Option/Result 旧方法 helper；它们仍是 core method 的实现目标。应用可直接调用的
   兼容入口最早于 0.27.0 且满足[退场条件](../features/api-roles.md#旧方法-helper-的退场条件)后才考虑移除，
   不能把一次空预览误认为已完成消费者迁移。
-- `core-integer-predicate-v1` 随函数 `round?` 在 0.31.0 退役，只在 0.30.x 及更早的 CLI 中提供：它把 reader 解析为内建 Proc 的单参数 `round?` 调用头改为 `calcit.core/integer?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的 `round?` 调用在检查时报告未知名字，告警末尾给出 `integer?`。Number `.round?` 已在 0.29.0 删除（`E_RETIRED_METHOD`）。见[升级指南](upgrade.md#0310-删除已弃用的兼容函数)。
+- `core-integer-predicate-v1` 随函数 `round?` 在 0.31.0 退役，只在 0.30.x 及更早的 CLI 中提供：它把 reader 解析为内建 Proc 的单参数 `round?` 调用头改为 `calcit.core/integer?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的 `round?` 调用在检查时报告未知名字，告警末尾给出 `integer?`。Number `.round?` 已在 0.29.0 删除（`E_REMOVED_SYNTAX`）。见[升级指南](upgrade.md#0310-删除已弃用的兼容函数)。
 - `core-identity-conversion-v1` 把参数已证明为 String 的内建 `turn-symbol`（以及在 `0.62.0-alpha.4`~`0.62.0-alpha.6` 上已移除前的 `turn-tag`）完整调用分别改为 `calcit.core/to-symbol`（与 `calcit.core/to-tag`）；`turn-tag` 已在 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。两条路径调用相同的底层转换，实参仍只求值一次；Dynamic、局部同名绑定、quoted 数据、未知 macro 与一等函数值都不自动改写。先用 `calcit calcit.cirru fix --rule core-identity-conversion-v1 --format edn` 预览，核对来源与 revision，再带 `--expect-revision` 应用并复查；包含在 `core-api-0.28-v1`；旧 surface preset 不变。WASM 仍不支持动态 Tag/Symbol intern，迁移不意味着获得 WASM 支持。
 - 0.29.0 起，`core-set-include-v1`、`core-list-fold-v1`、`core-list-flat-map-v1`、`core-list-join-string-v1`、
   `core-list-get-v1`、`core-collection-combine-v1`、`core-predicate-method-v1` 随 List `.reduce` / `.bind` / `.join-str` / `.nth`、
   Map/Set `.mappend`、Set `.add`、Map/Set `.contains?` 与 Map `.includes?` 一起退役；Map `.add` 没有迁移规则，需人工改写为 `.assoc key value`。这些规则只在 0.28.x 的 CLI 中提供，需在升级 CLI
-  前运行；当前 CLI 用 `--rule` 选择它们时报未知规则，残留调用由严格检查的 `E_RETIRED_METHOD` 定位。删除项与迁移命令见
+  前运行；当前 CLI 用 `--rule` 选择它们时报未知规则，残留调用由严格检查的 `E_REMOVED_SYNTAX` 定位。删除项与迁移命令见
   [升级指南](upgrade.md#兼容入口的退场节奏)。
 - `core-non-nil-predicate-v1` 随函数 `some?` 在 0.29.0 退役，只在 0.28.x 的 CLI 中提供：它把编译器已解析到
   `calcit.core/some?` 的源码引用改为 `calcit.core/non-nil?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的

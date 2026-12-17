@@ -155,7 +155,7 @@ fn format_loader_rejects_retired_any_in_schema_but_allows_any_tag_data() {
     .expect("fixture should parse");
   let err = calcit_core::snapshot::load_snapshot_data_for_format(&retired, "calcit.cirru")
     .expect_err("format loader must reject retired :any schema");
-  assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "err: {err}");
+  assert!(err.contains("E_LEGACY_SYNTAX"), "err: {err}");
 
   let data_tag = cirru_edn::parse(
       "{} (:package |mini) (:version |0.0.1)\n  :entries $ {}\n    :default $ {} (:description |) (:init-fn 'mini/main!) (:mode :native) (:reload-fn 'mini/reload!)\n      :modules $ []\n      :type-slots $ {}\n  :files $ {}\n    |mini $ %{} :FileEntry\n      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)\n      :defs $ {}\n        |main! $ %{} :CodeEntry (:doc |) (:code $ quote (def main! $ {} (:any :dynamic))) (:examples $ []) (:schema $ quote $ Map Tag Tag)",

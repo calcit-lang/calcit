@@ -43,10 +43,7 @@ fn nil_tests_on_option_literals_are_errors() {
       assert!(!check.message().contains("/??"), "names the def: {}", check.message());
     }
     assert!(
-      !warnings
-        .borrow()
-        .iter()
-        .any(|warning| warning.code() == Some("E_NOMINAL_ENUM_LEGACY_USE")),
+      !warnings.borrow().iter().any(|warning| warning.code() == Some("E_ENUM_CONTRACT")),
       "no leftover warning: {:?}",
       warnings.borrow()
     );
@@ -56,7 +53,7 @@ fn nil_tests_on_option_literals_are_errors() {
 #[test]
 fn option_none_arm_on_an_option_is_not_a_nil_check() {
   run_with_large_stack(|| {
-    // Only the user-written `nil? x` is an E_OPTION_ERASED_TO_NIL error; matching `(:none)` is not.
+    // Only the user-written `nil? x` is an E_NIL_LITERAL_FORBIDDEN error; matching `(:none)` is not.
     let entries =
       load_snippet_entries("let\n    m $ {} (:a 1)\n    x $ get m :a\n  [] (nil? x)\n    match x\n      (:none) 1\n      (:some _) 2");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -121,7 +118,7 @@ fn option_migration_source_calls_fail_during_preprocessing() {
     for operation in ["=", "assoc"] {
       assert!(
         warnings.iter().any(|warning| {
-          warning.code() == Some("E_NOMINAL_ENUM_LEGACY_USE")
+          warning.code() == Some("E_ENUM_CONTRACT")
             && warning.message().contains(&format!("`{operation}` consumes nominal enum `Option`"))
         }),
         "ordinary source call `{operation}` should report an Option migration warning, got: {warnings:?}"
@@ -192,7 +189,7 @@ fn union_definition_requires_two_member_forms_with_a_local_name() {
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
       .expect_err("local &union-def:new should also be rejected as non-top-level");
-    assert_eq!(err.code.as_deref(), Some("E_LOCAL_NOMINAL_FORBIDDEN"));
+    assert_eq!(err.code.as_deref(), Some("E_STATIC_CORE_BOUNDARY"));
     let warnings = warnings.borrow();
     assert!(
       warnings.iter().any(|warning| {
@@ -287,7 +284,7 @@ fn strict_mode_rejects_implicit_option_and_result_stringification() {
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       let error = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
         .expect_err("strict stringification should fail during preprocessing");
-      assert_eq!(error.code.as_deref(), Some("E_NOMINAL_ENUM_LEGACY_USE"));
+      assert_eq!(error.code.as_deref(), Some("E_ENUM_CONTRACT"));
       assert!(error.msg.contains(&format!("`{operation}`")), "unexpected error: {error:?}");
       assert!(error.msg.contains(nominal), "unexpected error: {error:?}");
       assert!(error.msg.contains("to-lispy-string"), "unexpected error: {error:?}");
@@ -436,7 +433,7 @@ fn required_struct_field_access_does_not_fall_back_to_option_lookup() {
     let warnings = warnings.borrow();
     let required_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_STRUCT_CONTRACT"))
+      .filter(|warning| warning.code() == Some("E_STRUCT_CONTRACT") && warning.message().contains("required field access"))
       .collect::<Vec<_>>();
     assert_eq!(
       required_warnings.len(),
@@ -451,7 +448,7 @@ fn required_struct_field_access_does_not_fall_back_to_option_lookup() {
 
     let unknown_field_warnings = warnings
       .iter()
-      .filter(|warning| warning.code() == Some("E_UNKNOWN_STRUCT_FIELD"))
+      .filter(|warning| warning.code() == Some("E_STRUCT_CONTRACT") && warning.message().contains("does not exist in struct"))
       .collect::<Vec<_>>();
     assert_eq!(
       unknown_field_warnings.len(),
@@ -494,11 +491,7 @@ fn let_struct_destructure_reports_field_and_receiver_errors() {
     for body in ["let{} (id txt) task id", "let{} (id txt) (do task) id"] {
       let diagnostics = codes(body);
       assert!(
-        has(
-          &diagnostics,
-          "E_UNKNOWN_STRUCT_FIELD",
-          "Field `:txt` does not exist in struct `Task`"
-        ),
+        has(&diagnostics, "E_STRUCT_CONTRACT", "Field `:txt` does not exist in struct `Task`"),
         "`{body}` must report the misspelt field: {diagnostics:?}"
       );
     }

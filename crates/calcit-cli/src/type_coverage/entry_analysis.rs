@@ -125,7 +125,7 @@ pub(super) fn entry_schema_issues(ns: &str, def_name: &str, code: &Cirru, schema
   if matches!(annotation, CalcitTypeAnnotation::Dynamic) {
     if matches!(code, Cirru::List(items) if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defmacro")) {
       let (warning, detail) = if snapshot::schema_annotation_is_missing(schema) {
-        ("W_SCHEMA_MISSING", "has no declared macro schema")
+        ("W_TYPE_COVERAGE_GAPS", "has no declared macro schema")
       } else {
         (
           "W_DYNAMIC_TYPE_DEBT",
@@ -152,7 +152,7 @@ pub(super) fn entry_schema_issues(ns: &str, def_name: &str, code: &Cirru, schema
       continue;
     }
     let warning = match occurrence.kind {
-      WeakTypeKind::UnresolvedTypeSlot => "W_UNRESOLVED_TYPE_SLOT",
+      WeakTypeKind::UnresolvedTypeSlot => "W_TYPE_COVERAGE_GAPS",
       WeakTypeKind::SchemaOpen => "W_OPEN_FAMILY",
       _ => "W_DYNAMIC_TYPE_DEBT",
     };

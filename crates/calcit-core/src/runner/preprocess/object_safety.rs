@@ -9,7 +9,7 @@ use crate::calcit::{
 use crate::call_stack::CallStackList;
 use crate::program;
 
-pub(crate) const TRAIT_NOT_OBJECT_SAFE_ERROR: &str = "E_TRAIT_NOT_OBJECT_SAFE";
+pub(crate) const TRAIT_NOT_OBJECT_SAFE_ERROR: &str = "E_DYN_BOX_TYPE";
 pub(crate) const DYN_BOX_TYPE_ERROR: &str = "E_DYN_BOX_TYPE";
 
 fn annotation_mentions_self(annotation: &CalcitTypeAnnotation) -> bool {

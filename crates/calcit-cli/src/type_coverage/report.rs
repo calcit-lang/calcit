@@ -811,7 +811,7 @@ pub fn format_weak_types_json_with_rows(
   }
   if debt.unresolved_type_slots > 0 {
     diagnostics.push(serde_json::json!({
-      "code": "W_UNRESOLVED_TYPE_SLOT",
+      "code": "W_TYPE_COVERAGE_GAPS",
       "phase": "analysis",
       "severity": "warning",
       "message": format!("{} type slot(s) are unbound for the selected entry and therefore accept every value as though they were Dynamic.", debt.unresolved_type_slots),

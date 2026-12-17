@@ -1523,7 +1523,7 @@ fn preprocess_list_call_at(
                 .map(|message| (message, "E_INVALID_TRAIT_SCHEMA"))
                 .or_else(|| {
                   type_inference::check_trait_associated_types_declaration(&processed_args, scope_types, file_ns, &signature_owner)
-                    .map(|message| (message, "E_TRAIT_ASSOC_TYPE"))
+                    .map(|message| (message, "E_INVALID_TRAIT_SCHEMA"))
                 })
             }
             CalcitProc::NativeImplNew => type_inference::check_impl_associated_types_declaration(&processed_args, scope_types)

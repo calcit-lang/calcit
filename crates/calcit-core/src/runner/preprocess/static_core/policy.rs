@@ -659,7 +659,7 @@ fn find_in_expr_skipping_quotes<T>(
 }
 
 /// Reject local non-top-level nominal declarations (`defstruct`/`defenum`/`defunion`/`impl-traits`)
-/// inside function bodies or local expressions (`E_LOCAL_NOMINAL_FORBIDDEN`, removed in 0.63.0).
+/// inside function bodies or local expressions (`E_STATIC_CORE_BOUNDARY`, removed in 0.63.0).
 pub(in super::super) fn reject_local_nominal_declarations_in_definition(
   ns: &str,
   def: &str,
