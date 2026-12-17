@@ -388,6 +388,43 @@ impl CalcitTypeAnnotation {
     values.pop().expect("substitution root result")
   }
 
+  /// Invoke `visit` on every immediate child type annotation in traversal order.
+  fn for_each_child<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
+    match self {
+      Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
+        args.iter().for_each(|arg| visit(arg));
+      }
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
+        visit(inner);
+      }
+      Self::AssocType(base, _, args) => {
+        visit(base);
+        args.iter().for_each(|arg| visit(arg));
+      }
+      Self::Map(key, value) => {
+        visit(key);
+        visit(value);
+      }
+      Self::Fn(signature) => {
+        let mut visit_fn = |sig: &'a CalcitFnTypeAnnotation| {
+          sig.arg_types.iter().for_each(|arg| visit(arg));
+          if let Some(rest) = &sig.rest_type {
+            visit(rest);
+          }
+          visit(&sig.return_type);
+          if let Some(guard) = &sig.guard {
+            visit(guard);
+          }
+        };
+        visit_fn(signature);
+        for case in signature.cases.iter() {
+          visit_fn(case);
+        }
+      }
+      _ => {}
+    }
+  }
+
   /// Check whether any nested component (including `self`) satisfies `predicate`.
   pub(crate) fn any_component(&self, predicate: impl Fn(&Self) -> bool) -> bool {
     let mut pending = vec![self];
@@ -395,39 +432,7 @@ impl CalcitTypeAnnotation {
       if predicate(annotation) {
         return true;
       }
-      match annotation {
-        Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
-          pending.extend(args.iter().map(Arc::as_ref));
-        }
-        Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
-          pending.push(inner);
-        }
-        Self::AssocType(base, _, args) => {
-          pending.extend(args.iter().map(Arc::as_ref));
-          pending.push(base);
-        }
-        Self::Map(key, value) => {
-          pending.push(value);
-          pending.push(key);
-        }
-        Self::Fn(signature) => {
-          pending.extend(signature.arg_types.iter().map(Arc::as_ref));
-          pending.push(&signature.return_type);
-          pending.extend(signature.guard.iter().map(Arc::as_ref));
-          if let Some(rest) = &signature.rest_type {
-            pending.push(rest);
-          }
-          for case in signature.cases.iter() {
-            pending.extend(case.arg_types.iter().map(Arc::as_ref));
-            pending.push(&case.return_type);
-            pending.extend(case.guard.iter().map(Arc::as_ref));
-            if let Some(rest) = &case.rest_type {
-              pending.push(rest);
-            }
-          }
-        }
-        _ => {}
-      }
+      annotation.for_each_child(&mut |child| pending.push(child));
     }
     false
   }
@@ -438,43 +443,7 @@ impl CalcitTypeAnnotation {
     if !visit(self) {
       return;
     }
-    match self {
-      Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
-        args.iter().for_each(|arg| arg.walk_components(visit))
-      }
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
-        inner.walk_components(visit);
-      }
-      Self::AssocType(base, _, args) => {
-        base.walk_components(visit);
-        args.iter().for_each(|arg| arg.walk_components(visit));
-      }
-      Self::Map(key, value) => {
-        key.walk_components(visit);
-        value.walk_components(visit);
-      }
-      Self::Fn(signature) => {
-        signature.arg_types.iter().for_each(|arg| arg.walk_components(visit));
-        if let Some(rest) = &signature.rest_type {
-          rest.walk_components(visit);
-        }
-        signature.return_type.walk_components(visit);
-        if let Some(guard) = &signature.guard {
-          guard.walk_components(visit);
-        }
-        for case in signature.cases.iter() {
-          case.arg_types.iter().for_each(|arg| arg.walk_components(visit));
-          if let Some(rest) = &case.rest_type {
-            rest.walk_components(visit);
-          }
-          case.return_type.walk_components(visit);
-          if let Some(guard) = &case.guard {
-            guard.walk_components(visit);
-          }
-        }
-      }
-      _ => {}
-    }
+    self.for_each_child(&mut |child| child.walk_components(visit));
   }
 
   /// Check whether this annotation contains any `TypeVar`.

@@ -642,91 +642,258 @@ impl CalcitTypeAnnotation {
               .map(|(actual, expected)| (actual.as_ref(), expected.as_ref())),
           );
         }
-        _ if actual.compatible_one_with_bindings(expected, bindings) => {}
+        _ if !actual
+          .relate_one_with_bindings(expected, bindings, PlainRelationMode::Compatibility, None)
+          .is_mismatch() => {}
         _ => return false,
       }
     }
     true
   }
 
-  pub(super) fn compatible_one_with_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> bool {
+  /// Prove that `self` satisfies `expected` using only concrete static
+  /// evidence. Bindings are committed atomically only for a complete proof.
+  /// Legacy compatibility boundaries remain observable as `NeedsBoundary`.
+  pub fn prove_with_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> TypeProof {
+    let mut staged = bindings.clone();
+    let result = self.relate_one_with_bindings(expected, &mut staged, PlainRelationMode::Proof, None);
+    if result.is_proven() {
+      *bindings = staged;
+    }
+    result
+  }
+
+  pub(super) fn prove_with_bindings_for_fresh(
+    &self,
+    expected: &CalcitTypeAnnotation,
+    bindings: &mut TypeBindings,
+    fresh_names: &HashSet<Arc<str>>,
+  ) -> TypeProof {
+    let mut staged = bindings.clone();
+    let result = self.relate_one_with_bindings(expected, &mut staged, PlainRelationMode::Proof, Some(fresh_names));
+    if result.is_proven() {
+      *bindings = staged;
+    }
+    result
+  }
+
+  /// Collect concrete bindings that were proven before an unrelated boundary
+  /// was encountered. A mismatch still rolls the whole relation back. This is
+  /// intended for output projections such as `Result<T, Dynamic> -> T`.
+  pub fn prove_available_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> TypeProof {
+    let mut staged = bindings.clone();
+    let result = self.relate_one_with_bindings(expected, &mut staged, PlainRelationMode::Proof, None);
+    if !result.is_mismatch() {
+      *bindings = staged;
+    }
+    result
+  }
+
+  pub(super) fn prove_available_bindings_for_fresh(
+    &self,
+    expected: &CalcitTypeAnnotation,
+    bindings: &mut TypeBindings,
+    fresh_names: &HashSet<Arc<str>>,
+  ) -> TypeProof {
+    let mut staged = bindings.clone();
+    let result = self.relate_one_with_bindings(expected, &mut staged, PlainRelationMode::Proof, Some(fresh_names));
+    if !result.is_mismatch() {
+      *bindings = staged;
+    }
+    result
+  }
+
+  #[inline]
+  pub(super) fn relate_child(
+    &self,
+    expected: &CalcitTypeAnnotation,
+    bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
+    bind_never_vars: Option<&HashSet<Arc<str>>>,
+  ) -> TypeProof {
+    match mode {
+      PlainRelationMode::Compatibility => {
+        if self.compatible_with_bindings(expected, bindings) {
+          TypeProof::Proven
+        } else {
+          TypeProof::Mismatch
+        }
+      }
+      PlainRelationMode::Proof => self.relate_one_with_bindings(expected, bindings, mode, bind_never_vars),
+    }
+  }
+
+  /// Unified type relation engine shared by both `Compatibility` and `Proof`
+  /// modes. Mode-specific boundary policies (such as `Dynamic`, `Nullable`
+  /// elimination, `Ref` invariance, and erased generic arguments) are handled
+  /// explicitly at each decision point rather than duplicating the matcher.
+  pub(super) fn relate_one_with_bindings(
+    &self,
+    expected: &CalcitTypeAnnotation,
+    bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
+    bind_never_vars: Option<&HashSet<Arc<str>>>,
+  ) -> TypeProof {
+    use TypeBoundaryReason as Boundary;
+    use TypeProof::{Mismatch, NeedsBoundary, Proven};
+
+    let is_proof = matches!(mode, PlainRelationMode::Proof);
+    let proof_of = |ok: bool| if ok { Proven } else { Mismatch };
+
+    if matches!(self, Self::Never) {
+      if is_proof
+        && let Self::TypeVar(var) = expected
+        && bind_never_vars.is_some_and(|vars| vars.contains(var))
+        && !bindings.contains_key(var)
+      {
+        bindings.insert(var.clone(), Arc::new(Self::Never));
+      }
+      return Proven;
+    }
+    if !is_proof && matches!(expected, Self::Never) {
+      return Mismatch;
+    }
     if matches!(self, Self::AssocType(_, _, _)) || matches!(expected, Self::AssocType(_, _, _)) {
       let actual_proj = self.substitute_type_vars(bindings);
       let expected_proj = expected.substitute_type_vars(bindings);
       if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
-        return actual_proj.compatible_one_with_bindings(expected_proj.as_ref(), bindings);
+        return actual_proj.relate_one_with_bindings(expected_proj.as_ref(), bindings, mode, bind_never_vars);
       }
     }
-    if let Some(proof) = self.union_relation(expected, bindings, PlainRelationMode::Compatibility) {
-      return !proof.is_mismatch();
+    if let Some(proof) = self.union_relation(expected, bindings, mode) {
+      return proof;
     }
-    // Applied Struct arguments are a payload contract, not a nominal wildcard.
-    // Reuse proof so a bare instance or Dynamic argument cannot borrow concrete
-    // evidence from the destination declaration, including nested call types.
-    if matches!(self, Self::Struct(_, _) | Self::TypeRef(_, _))
+    if is_proof {
+      match bounded_plain_type_relation(self, expected, PlainRelationMode::Proof) {
+        Ok(Some((result, _))) => return result,
+        Err(_) => return NeedsBoundary(Boundary::TypeComplexityLimit),
+        Ok(None) => {}
+      }
+      if matches!(expected, Self::TraitSet(_))
+        && let Some(instance) = self.resolve_nominal_instance_type()
+      {
+        return instance.relate_one_with_bindings(expected, bindings, mode, bind_never_vars);
+      }
+    } else if matches!(self, Self::Struct(_, _) | Self::TypeRef(_, _))
       && matches!(expected, Self::Struct(_, args) | Self::TypeRef(_, args) if !args.is_empty())
       && expected.resolve_to_struct().is_some()
     {
-      return self.prove_with_bindings(expected, bindings).is_proven();
+      // Applied Struct arguments are a payload contract, not a nominal wildcard.
+      // Reuse proof so a bare instance or Dynamic argument cannot borrow concrete
+      // evidence from the destination declaration, including nested call types.
+      return proof_of(self.prove_with_bindings(expected, bindings).is_proven());
     }
+
     match (self, expected) {
-      (Self::Never, _) => true,
-      (_, Self::Never) => false,
-      (Self::Macro(actual), Self::Macro(expected)) => actual == expected,
-      (Self::Syntax(actual), Self::Syntax(expected)) => match (actual.as_ref(), expected.as_ref()) {
-        (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.compatible_with_bindings(e, bindings),
-        (_, MacroSyntaxType::Syntax) => true,
-        _ => actual == expected,
-      },
-      (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => true,
+      (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => Proven,
       // Macro-expanded callback hints may carry an outer generic as an
       // unresolved zero-argument TypeRef because the generated local function
       // does not redeclare the enclosing schema's generic list. When the
       // expected contract names the same generic, it refers to that binding.
-      (Self::TypeRef(actual, args), Self::TypeVar(expected)) if args.is_empty() && Self::type_ref_name_matches(actual, expected) => {
-        true
+      (Self::TypeRef(actual, args), Self::TypeVar(expected))
+        if !is_proof && args.is_empty() && Self::type_ref_name_matches(actual, expected) =>
+      {
+        Proven
       }
-      (Self::TypeVar(actual), Self::TypeRef(expected, args)) if args.is_empty() && Self::type_ref_name_matches(expected, actual) => {
-        true
+      (Self::TypeVar(actual), Self::TypeRef(expected, args))
+        if !is_proof && args.is_empty() && Self::type_ref_name_matches(expected, actual) =>
+      {
+        Proven
       }
-      (actual, Self::TypeVar(var)) => match bindings.get(var) {
-        Some(bound) if bound.as_ref() == actual => true,
+      // Invariant and contravariant relations can revisit an inferred variable
+      // as actual evidence. Resolve it before binding an expected variable.
+      (Self::TypeVar(var), _) if is_proof && bindings.contains_key(var) => {
+        let bound = bindings.get(var).expect("checked binding").clone();
+        if bound.contains_type_var_named_with_bindings(var, bindings) {
+          return NeedsBoundary(Boundary::RecursiveTypeVariable);
+        }
+        bound.relate_one_with_bindings(expected, bindings, mode, bind_never_vars)
+      }
+      (actual, Self::TypeVar(var)) => match bindings.get(var).cloned() {
+        Some(bound) if !is_proof && bound.as_ref() == actual => Proven,
         Some(bound) if bound.can_refine_bottom_binding(actual) => {
-          bindings.insert(var.to_owned(), Arc::new(actual.to_owned()));
-          true
+          bindings.insert(var.clone(), Arc::new(actual.clone()));
+          Proven
         }
         Some(bound) => {
-          let bound = bound.clone();
           if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
             && !joined.contains_type_var_named_with_bindings(var, bindings)
             && bound.is_rigidly_proven_for(joined.as_ref())
             && actual.is_rigidly_proven_for(joined.as_ref())
           {
-            bindings.insert(var.to_owned(), joined);
-            true
+            bindings.insert(var.clone(), joined);
+            Proven
           } else {
-            actual.compatible_with_bindings(bound.as_ref(), bindings)
+            actual.relate_child(bound.as_ref(), bindings, mode, bind_never_vars)
           }
         }
-        None if actual.contains_type_var_named_with_bindings(var, bindings) => true,
+        None if actual.contains_type_var_named_with_bindings(var, bindings) => {
+          if is_proof {
+            NeedsBoundary(Boundary::RecursiveTypeVariable)
+          } else {
+            Proven
+          }
+        }
         None => {
-          bindings.insert(var.to_owned(), Arc::new(actual.to_owned()));
-          true
+          bindings.insert(var.clone(), Arc::new(actual.clone()));
+          Proven
         }
       },
-      (_, Self::Dynamic) | (Self::Dynamic, _) => true,
+      (_, Self::Dynamic) => Proven,
+      (Self::Dynamic, _) if !is_proof => Proven,
+      (Self::Nil, Self::Nullable(_)) => Proven,
       // Compare the whole binding before unwrapping an explicit nullable
-      // destination. A Nil binding satisfies it without changing the binding.
-      (Self::TypeVar(var), Self::Nullable(_)) if bindings.contains_key(var) => {
+      // destination in compatibility mode. A Nil binding satisfies it without
+      // changing the binding.
+      (Self::TypeVar(var), Self::Nullable(_)) if !is_proof && bindings.contains_key(var) => {
         let bound = bindings.get(var).cloned().expect("bound type var");
-        bound.as_ref() == expected || bound.compatible_with_bindings(expected, bindings)
+        if bound.as_ref() == expected {
+          Proven
+        } else {
+          bound.relate_child(expected, bindings, mode, bind_never_vars)
+        }
       }
-      (_, Self::Nullable(expected_inner)) => match self {
-        Self::Nullable(actual_inner) => actual_inner.compatible_with_bindings(expected_inner, bindings),
-        Self::Nil => true,
-        _ => self.compatible_with_bindings(expected_inner, bindings),
+      (Self::Nullable(actual), Self::Nullable(expected)) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+      // Lift the expected payload before handling an unbound actual variable:
+      // T proves JsNullish<T>, but still cannot prove an unrelated concrete type.
+      (actual, Self::Nullable(expected)) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+      (Self::TypeVar(var), expected_type) => match bindings.get(var).cloned() {
+        Some(bound) if !is_proof && bound.as_ref() == expected_type => Proven,
+        Some(bound) => bound.relate_child(expected_type, bindings, mode, bind_never_vars),
+        None if expected_type.contains_type_var_named_with_bindings(var, bindings) => {
+          if is_proof {
+            NeedsBoundary(Boundary::RecursiveTypeVariable)
+          } else {
+            Proven
+          }
+        }
+        // Expected variables can be inferred from actual evidence. In proof mode
+        // the reverse direction cannot turn an arbitrary actual T into a concrete value.
+        None if is_proof => NeedsBoundary(Boundary::UnboundTypeVariable),
+        None => {
+          bindings.insert(var.clone(), Arc::new(expected_type.clone()));
+          Proven
+        }
       },
-      (Self::Nullable(_), _) => false,
+      (Self::Dynamic, _) => NeedsBoundary(Boundary::Dynamic),
+      (Self::Nullable(actual), expected) => {
+        if is_proof {
+          actual
+            .relate_child(expected, bindings, mode, bind_never_vars)
+            .and(NeedsBoundary(Boundary::NullableElimination))
+        } else {
+          Mismatch
+        }
+      }
+      (Self::Syntax(_), expected) if is_proof && !matches!(expected, Self::Syntax(_)) => NeedsBoundary(Boundary::SyntaxValue),
+      (Self::Syntax(actual), Self::Syntax(expected)) => match (actual.as_ref(), expected.as_ref()) {
+        (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.relate_child(e, bindings, mode, bind_never_vars),
+        (_, MacroSyntaxType::Syntax) => Proven,
+        _ if actual == expected => Proven,
+        (MacroSyntaxType::Syntax, _) if is_proof => NeedsBoundary(Boundary::SyntaxValue),
+        _ => Mismatch,
+      },
+      (Self::Macro(actual), Self::Macro(expected)) => proof_of(actual == expected),
       (Self::Bool, Self::Bool)
       | (Self::Number, Self::Number)
       | (Self::String, Self::String)
@@ -741,34 +908,34 @@ impl CalcitTypeAnnotation {
       | (Self::FfiResource, Self::FfiResource)
       | (Self::Any, Self::Any)
       | (Self::Nil, Self::Nil)
-      | (Self::Unit, Self::Unit) => true,
-      (Self::Numeric(actual), Self::Numeric(expected)) => actual == expected,
-      (Self::Numeric(_), Self::Number) => true,
-      (Self::TypeVar(var), expected_type) => match bindings.get(var) {
-        Some(bound) if bound.as_ref() == expected_type => true,
-        Some(bound) => {
-          let bound = bound.clone();
-          bound.as_ref().compatible_with_bindings(expected_type, bindings)
-        }
-        None if expected_type.contains_type_var_named_with_bindings(var, bindings) => true,
-        None => {
-          bindings.insert(var.to_owned(), Arc::new(expected_type.to_owned()));
-          true
-        }
-      },
+      | (Self::Unit, Self::Unit) => Proven,
+      (Self::Numeric(actual), Self::Numeric(expected)) => proof_of(actual == expected),
+      (Self::Numeric(_), Self::Number) => Proven,
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
         if a_name != b_name {
           if let Some(actual) = self.resolve_non_constructor_type_alias() {
-            let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, false) else {
-              return false;
+            return match enter_alias_relation(a_name, expected, true, is_proof) {
+              Ok(_actual_guard) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+              Err(reason) => {
+                if is_proof {
+                  NeedsBoundary(reason)
+                } else {
+                  Mismatch
+                }
+              }
             };
-            return actual.compatible_with_bindings(expected, bindings);
           }
           if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-            let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, false) else {
-              return false;
+            return match enter_alias_relation(b_name, self, false, is_proof) {
+              Ok(_expected_guard) => self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars),
+              Err(reason) => {
+                if is_proof {
+                  NeedsBoundary(reason)
+                } else {
+                  Mismatch
+                }
+              }
             };
-            return self.compatible_with_bindings(expected_expanded.as_ref(), bindings);
           }
           if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
             && !matches!(
@@ -780,658 +947,295 @@ impl CalcitTypeAnnotation {
               Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
             )
           {
-            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, false) else {
-              return false;
+            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, is_proof) else {
+              return if is_proof {
+                NeedsBoundary(Boundary::RecursiveTypeAlias)
+              } else {
+                Mismatch
+              };
             };
-            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, false) else {
-              return false;
+            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, is_proof) else {
+              return if is_proof {
+                NeedsBoundary(Boundary::RecursiveTypeAlias)
+              } else {
+                Mismatch
+              };
             };
-            return actual.compatible_with_bindings(expected.as_ref(), bindings);
+            return actual.relate_child(expected.as_ref(), bindings, mode, bind_never_vars);
           }
         }
-        let nominal_matches = Self::type_ref_nominal_match(a_name, b_name)
-          .unwrap_or_else(|| Self::type_ref_name_matches(a_name, b_name) || Self::type_ref_name_matches(b_name, a_name));
-        if !nominal_matches {
-          return false;
+        let nominal_match = Self::type_ref_nominal_match(a_name, b_name);
+        match nominal_match {
+          Some(true) => {}
+          Some(false) => return Mismatch,
+          None if is_proof => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+          None => {
+            if !(Self::type_ref_name_matches(a_name, b_name) || Self::type_ref_name_matches(b_name, a_name)) {
+              return Mismatch;
+            }
+          }
         }
-        if a_args.is_empty() || b_args.is_empty() {
-          return true;
+        if a_args.is_empty() != b_args.is_empty() {
+          return if is_proof {
+            NeedsBoundary(Boundary::ErasedTypeArguments)
+          } else {
+            Proven
+          };
         }
-        a_args.len() == b_args.len()
-          && a_args
-            .iter()
-            .zip(b_args.iter())
-            .all(|(x, y)| x.compatible_with_bindings(y, bindings))
+        Self::relate_slices(a_args, b_args, bindings, mode, bind_never_vars)
       }
-      (Self::List(a), Self::List(b)) => a.compatible_with_bindings(b, bindings),
-      (Self::Tuple(a), Self::Tuple(b)) => {
-        a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.compatible_with_bindings(y, bindings))
+      (Self::List(actual), Self::List(expected))
+      | (Self::Set(actual), Self::Set(expected))
+      | (Self::Variadic(actual), Self::Variadic(expected)) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+      (Self::Tuple(actual), Self::Tuple(expected)) => Self::relate_slices(actual, expected, bindings, mode, bind_never_vars),
+      (Self::Tuple(actual), Self::List(expected)) => match Self::homogeneous_tuple_item(actual) {
+        Some(item) => item.relate_child(expected, bindings, mode, bind_never_vars),
+        None => Mismatch,
+      },
+      (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => actual_key
+        .relate_child(expected_key, bindings, mode, bind_never_vars)
+        .and(actual_value.relate_child(expected_value, bindings, mode, bind_never_vars)),
+      (Self::Ref(actual, _), Self::Ref(expected, _)) => {
+        if is_proof {
+          let mut invariant_bindings = bindings.clone();
+          let result = actual
+            .relate_child(expected, &mut invariant_bindings, mode, bind_never_vars)
+            .and(expected.relate_child(actual, &mut invariant_bindings, mode, bind_never_vars));
+          if result.is_proven() {
+            *bindings = invariant_bindings;
+          }
+          result
+        } else {
+          actual.relate_child(expected, bindings, mode, bind_never_vars)
+        }
       }
-      (Self::Tuple(a), Self::List(b)) => Self::homogeneous_tuple_item(a).is_some_and(|item| item.compatible_with_bindings(b, bindings)),
-      (Self::Map(ak, av), Self::Map(bk, bv)) => ak.compatible_with_bindings(bk, bindings) && av.compatible_with_bindings(bv, bindings),
-      (Self::Set(a), Self::Set(b)) => a.compatible_with_bindings(b, bindings),
-      (Self::Ref(a, _), Self::Ref(b, _)) => a.compatible_with_bindings(b, bindings),
       (Self::TypeRef(name, args), Self::Struct(base, other_args)) | (Self::Struct(base, other_args), Self::TypeRef(name, args)) => {
-        if let Some(result) = self.compatible_via_non_constructor_alias(name, expected, bindings) {
-          return result;
+        let self_is_type_ref = matches!(self, Self::TypeRef(_, _));
+        if let Some(proof) = self.relate_via_non_constructor_alias(name, expected, self_is_type_ref, bindings, mode, bind_never_vars) {
+          return proof;
         }
         // Structs are structurally map-like (field name -> value), so procs typed as
-        // accepting a generic "map" (e.g. `to-pairs`/`keys`) should also accept structs,
-        // in addition to matching the struct's own type name.
-        if Self::type_ref_name_matches(name, "map") {
-          return true;
+        // accepting a generic "map" (e.g. `to-pairs`/`keys`) accept structs in
+        // compatibility mode, in addition to matching the struct's own type name.
+        if !is_proof && Self::type_ref_name_matches(name, "map") {
+          return Proven;
         }
-        let nominal_matches = Self::type_ref_matches_struct_definition(name, base).unwrap_or_else(|| {
+        let nominal_match = Self::type_ref_matches_struct_definition(name, base);
+        let fallback_name_match = || {
           Self::type_ref_name_matches(name, base.name.ref_str()) || Self::type_ref_resolves_to_struct_name(name, base.name.ref_str())
-        });
-        Self::compatible_nominal_applied_args(
-          nominal_matches,
+        };
+        let (actual_args, expected_args) = if self_is_type_ref { (args, other_args) } else { (other_args, args) };
+        Self::relate_nominal_applied_args(
+          nominal_match,
+          fallback_name_match,
           base.generics.as_ref(),
-          matches!(self, Self::TypeRef(_, _)),
-          args,
-          other_args,
+          actual_args,
+          expected_args,
           bindings,
+          mode,
+          bind_never_vars,
         )
       }
       (Self::TypeRef(name, args), Self::Enum(base, other_args)) | (Self::Enum(base, other_args), Self::TypeRef(name, args)) => {
-        if let Some(result) = self.compatible_via_non_constructor_alias(name, expected, bindings) {
-          return result;
+        let self_is_type_ref = matches!(self, Self::TypeRef(_, _));
+        if let Some(proof) = self.relate_via_non_constructor_alias(name, expected, self_is_type_ref, bindings, mode, bind_never_vars) {
+          return proof;
         }
-        let nominal_matches = Self::type_ref_matches_enum_definition(name, base).unwrap_or_else(|| {
+        let nominal_match = Self::type_ref_matches_enum_definition(name, base);
+        let fallback_name_match = || {
           Self::type_ref_name_matches(name, base.name().ref_str()) || Self::type_ref_resolves_to_enum_name(name, base.name().ref_str())
-        });
-        Self::compatible_nominal_applied_args(
-          nominal_matches,
+        };
+        let (actual_args, expected_args) = if self_is_type_ref { (args, other_args) } else { (other_args, args) };
+        Self::relate_nominal_applied_args(
+          nominal_match,
+          fallback_name_match,
           base.generics(),
-          matches!(self, Self::TypeRef(_, _)),
-          args,
-          other_args,
+          actual_args,
+          expected_args,
           bindings,
+          mode,
+          bind_never_vars,
         )
       }
-      (Self::Struct(a, a_args), Self::Struct(b, b_args)) => {
-        if !Self::struct_nominal_match(a, b).unwrap_or_else(|| a.name == b.name) {
-          return false;
-        }
-        match (a_args.is_empty(), b_args.is_empty()) {
-          (true, true) => true,
-          (false, false) => {
-            a_args.len() == b_args.len()
-              && a_args
-                .iter()
-                .zip(b_args.iter())
-                .all(|(x, y)| x.compatible_with_bindings(y, bindings))
-          }
-          _ => {
-            // one applied, one bare — bind generics from the applied side
-            let (base, args) = if !a_args.is_empty() { (a, a_args) } else { (b, b_args) };
-            Self::bind_declared_generics_from_applied_args(base.generics.as_ref(), args.as_ref(), bindings)
-          }
-        }
-      }
+      (Self::Struct(a, a_args), Self::Struct(b, b_args)) => Self::relate_nominal_applied_args(
+        Self::struct_nominal_match(a, b),
+        || a.name == b.name,
+        a.generics.as_ref(),
+        a_args,
+        b_args,
+        bindings,
+        mode,
+        bind_never_vars,
+      ),
       (Self::Enum(a, a_args), Self::Enum(b, b_args)) => {
-        if !Self::enum_nominal_match(a, b).unwrap_or_else(|| a.name() == b.name()) {
-          return false;
+        let nominal_match = Self::enum_nominal_match(a, b);
+        match nominal_match {
+          Some(true) => {}
+          Some(false) => return Mismatch,
+          None if is_proof => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+          None if a.name() != b.name() => return Mismatch,
+          None => {}
         }
-        if a_args.is_empty() || b_args.is_empty() {
-          return true;
+        if a_args.is_empty() != b_args.is_empty() {
+          return if is_proof {
+            NeedsBoundary(Boundary::ErasedTypeArguments)
+          } else {
+            Proven
+          };
         }
-        a_args.len() == b_args.len()
-          && a_args
-            .iter()
-            .zip(b_args.iter())
-            .all(|(x, y)| x.compatible_with_bindings(y, bindings))
+        Self::relate_slices(a_args, b_args, bindings, mode, bind_never_vars)
       }
-      (Self::TypeRef(name, args), Self::TraitSet(traits)) => traits.iter().all(|trait_def| {
-        args.is_empty()
-          && (Self::type_ref_matches_trait(name, trait_def.as_ref())
+      (Self::TypeRef(name, args), Self::TraitSet(traits)) => {
+        if is_proof {
+          if args.is_empty()
+            && !traits.is_empty()
+            && traits.iter().all(|trait_def| {
+              Self::type_ref_matches_trait(name, trait_def.as_ref())
+                || self.resolve_to_external_object_trait_with_ref().is_some_and(|(actual_trait, _)| {
+                  actual_trait.validate_reachable_method_schemas().is_ok() && Self::trait_annotation_proves(&actual_trait, trait_def)
+                })
+            })
+          {
+            return Proven;
+          }
+          if self.expands_to_union() {
+            return proof_of(self.satisfies_trait_bounds(traits.as_ref()));
+          }
+          if let Some(resolved) = self.resolve_value_or_schema_alias(name, args) {
+            return match enter_alias_relation(name, expected, true, true) {
+              Ok(_guard) => resolved.relate_one_with_bindings(expected, bindings, mode, bind_never_vars),
+              Err(reason) => NeedsBoundary(reason),
+            };
+          }
+          return Mismatch;
+        }
+        proof_of(traits.iter().all(|trait_def| {
+          args.is_empty()
+            && (Self::type_ref_matches_trait(name, trait_def.as_ref())
+              || self
+                .resolve_to_external_object_trait_with_ref()
+                .is_some_and(|(actual_trait, _)| Self::trait_annotation_proves(&actual_trait, trait_def)))
             || self
-              .resolve_to_external_object_trait_with_ref()
-              .is_some_and(|(actual_trait, _)| Self::trait_annotation_proves(&actual_trait, trait_def)))
-          || self
-            .resolve_nominal_instance_type()
-            .is_some_and(|instance| instance.satisfies_trait_bound(trait_def.as_ref()))
-          || self.satisfies_trait_bound(trait_def.as_ref())
-      }),
-      (Self::TraitSet(actual), Self::TypeRef(name, args)) => {
-        args.is_empty() && actual.iter().any(|trait_def| Self::trait_upcasts_to_type_ref(trait_def, name))
+              .resolve_nominal_instance_type()
+              .is_some_and(|instance| instance.satisfies_trait_bound(trait_def.as_ref()))
+            || self.satisfies_trait_bound(trait_def.as_ref())
+        }))
       }
-      (Self::DynTrait(a), Self::DynTrait(b)) => Self::trait_references_match(a, b),
-      (Self::TraitSet(actual), Self::TraitSet(expected)) => expected.iter().all(|expected_trait| {
+      (Self::TraitSet(actual), Self::TypeRef(name, args)) => {
+        if is_proof {
+          if args.is_empty()
+            && actual.iter().any(|trait_def| {
+              trait_def.validate_reachable_method_schemas().is_ok() && Self::trait_upcasts_to_type_ref(trait_def, name)
+            })
+          {
+            return Proven;
+          }
+          if let Some(resolved) = expected.resolve_value_or_schema_alias(name, args) {
+            return match enter_alias_relation(name, self, false, true) {
+              Ok(_guard) => self.relate_one_with_bindings(resolved.as_ref(), bindings, mode, bind_never_vars),
+              Err(reason) => NeedsBoundary(reason),
+            };
+          }
+        }
+        proof_of(args.is_empty() && actual.iter().any(|trait_def| Self::trait_upcasts_to_type_ref(trait_def, name)))
+      }
+      (Self::DynTrait(a), Self::DynTrait(b)) => proof_of(Self::trait_references_match(a, b)),
+      (Self::TraitSet(actual), Self::TraitSet(expected)) => proof_of(expected.iter().all(|expected_trait| {
         actual.iter().any(|actual_trait| {
           Self::trait_references_match(actual_trait, expected_trait) || Self::trait_annotation_proves(actual_trait, expected_trait)
         })
-      }),
-      (actual, Self::TraitSet(expected)) => actual.satisfies_trait_bounds(expected.as_ref()),
-      (Self::Struct(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => true,
-      (Self::Enum(_, _), Self::OpenFamily(OpenTypeFamily::Enum)) => true,
-      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::StructDef)) => self.resolve_to_struct().is_some(),
-      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::EnumDef)) => self.resolve_to_enum().is_some(),
-      (Self::StructDef(actual), Self::StructDef(expected)) => {
-        Self::struct_nominal_match(actual, expected).unwrap_or_else(|| actual.name == expected.name)
-      }
-      (Self::EnumDef(actual), Self::EnumDef(expected)) => {
-        Self::enum_nominal_match(actual, expected).unwrap_or_else(|| actual.name() == expected.name())
-      }
-      (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef)) => true,
-      (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef)) => true,
-      (Self::ImplDef(_), Self::OpenFamily(OpenTypeFamily::ImplDef)) => true,
-      (Self::TraitDef(_), Self::OpenFamily(OpenTypeFamily::TraitDef)) => true,
-      // Function type matching: DynFn accepts non-`:pass` functions and satisfies concrete signatures;
-      // a `:pass` callback cannot escape into an erased `AnyFn` (`DynFn`) contract (#2841).
-      (Self::Fn(actual), Self::DynFn) => !actual.is_pass_callback(),
-      (Self::DynFn, Self::Fn(_)) => true,
-      // Tags are callable in Calcit (as map key accessors), so they satisfy :fn requirements
-      (Self::Tag, Self::DynFn) | (Self::Tag, Self::Fn(_)) => true,
-      (Self::Fn(a), Self::Fn(b)) => a.compatible_signature_with_bindings(b.as_ref(), bindings),
-      (Self::Variadic(a), Self::Variadic(b)) => a.compatible_with_bindings(b, bindings),
-      (Self::TraitDef(actual), Self::TraitDef(expected)) => {
-        // The shared relation preserves qualified source placeholders and
-        // keeps two evaluated nominal identities distinct.
-        Self::trait_references_match(actual, expected)
-      }
-      (Self::ImplDef(actual), Self::ImplDef(expected)) => Self::impl_references_match(actual, expected),
-      (Self::Union(a), Self::Union(b)) => a == b,
-      (Self::OpenFamily(a), Self::OpenFamily(b)) => a == b,
-      (type_ref @ Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::Struct))
-      | (Self::OpenFamily(OpenTypeFamily::Struct), type_ref @ Self::TypeRef(_, _)) => type_ref.resolve_to_struct().is_some(),
-      // TypeRef schema resolution: when a TypeRef doesn't match any concrete type above,
-      // try to resolve it as a type alias by looking up the definition's schema.
-      (Self::TypeRef(name, args), other) => {
-        if let Some(resolved) = self.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args)) {
-          let Ok(_guard) = enter_alias_relation(name, other, true, false) else {
-            return false;
-          };
-          return resolved.compatible_with_bindings(other, bindings);
-        }
-        false
-      }
-      (other, Self::TypeRef(name, args)) => {
-        if let Some(resolved) = expected.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args)) {
-          let Ok(_guard) = enter_alias_relation(name, other, false, false) else {
-            return false;
-          };
-          return other.compatible_with_bindings(resolved.as_ref(), bindings);
-        }
-        false
-      }
-      // Expand a shared binding on both sides before entering the recursion
-      // guard, so an acyclic slot is not mistaken for its own recursive alias.
-      (Self::TypeSlot(actual), Self::TypeSlot(expected)) if actual == expected => resolve_type_slot(actual).is_none_or(|resolved| {
-        with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, actual, || {
-          let resolved = Self::expand_slot_schema_alias(&resolved);
-          resolved.compatible_with_bindings(resolved.as_ref(), bindings)
-        })
-        .unwrap_or(false)
-      }),
-      // TypeSlot: resolve the bound type from the global registry and delegate,
-      // keeping the slot on its own side of the relation.
-      (Self::TypeSlot(name), other) => {
-        if let Some(resolved) = resolve_type_slot(name) {
-          return with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, name, || {
-            Self::expand_slot_schema_alias(&resolved).compatible_with_bindings(other, bindings)
-          })
-          .unwrap_or(false);
-        }
-        // Slot not yet bound — treat as Dynamic (no checking)
-        true
-      }
-      (other, Self::TypeSlot(name)) => {
-        if let Some(resolved) = resolve_type_slot(name) {
-          return with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, name, || {
-            other.compatible_with_bindings(Self::expand_slot_schema_alias(&resolved).as_ref(), bindings)
-          })
-          .unwrap_or(false);
-        }
-        true
-      }
-      (Self::AssocType(actual_base, actual_assoc, actual_args), Self::AssocType(expected_base, expected_assoc, expected_args)) => {
-        let actual_proj = self.substitute_type_vars(bindings);
-        let expected_proj = expected.substitute_type_vars(bindings);
-        if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
-          return actual_proj.compatible_with_bindings(expected_proj.as_ref(), bindings);
-        }
-        actual_assoc == expected_assoc
-          && actual_args.len() == expected_args.len()
-          && actual_base.compatible_with_bindings(expected_base.as_ref(), bindings)
-          && actual_args
-            .iter()
-            .zip(expected_args.iter())
-            .all(|(a, e)| a.compatible_with_bindings(e.as_ref(), bindings))
-      }
-      (Self::AssocType(_, _, _), other) => {
-        let actual_proj = self.substitute_type_vars(bindings);
-        if actual_proj.as_ref() != self {
-          actual_proj.compatible_with_bindings(other, bindings)
-        } else {
-          false
-        }
-      }
-      (other, Self::AssocType(_, _, _)) => {
-        let expected_proj = expected.substitute_type_vars(bindings);
-        if expected_proj.as_ref() != expected {
-          other.compatible_with_bindings(expected_proj.as_ref(), bindings)
-        } else {
-          false
-        }
-      }
-      (actual, Self::Syntax(expected)) => match expected.as_ref() {
-        MacroSyntaxType::Syntax => actual.is_syntax_node_compatible(bindings),
-        MacroSyntaxType::SyntaxSymbol => matches!(actual, Self::Symbol),
-        MacroSyntaxType::SyntaxList => match actual {
-          Self::List(inner) => inner.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings),
-          Self::Tuple(items) => items
-            .iter()
-            .all(|item| item.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings)),
-          _ => false,
-        },
-        MacroSyntaxType::Expr(expected_inner) => actual.compatible_with_bindings(expected_inner, bindings),
-      },
-      _ => false,
-    }
-  }
-
-  fn is_syntax_node_compatible(&self, bindings: &mut TypeBindings) -> bool {
-    match self {
-      Self::Syntax(_)
-      | Self::Symbol
-      | Self::Tag
-      | Self::String
-      | Self::Number
-      | Self::Numeric(_)
-      | Self::Bool
-      | Self::Unit
-      | Self::Nil
-      | Self::CirruQuote => true,
-      Self::List(inner) => inner.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings),
-      Self::Tuple(items) => items
-        .iter()
-        .all(|item| item.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings)),
-      _ => false,
-    }
-  }
-
-  /// Prove that `self` satisfies `expected` using only concrete static
-  /// evidence. Bindings are committed atomically only for a complete proof.
-  /// Legacy compatibility boundaries remain observable as `NeedsBoundary`.
-  pub fn prove_with_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> TypeProof {
-    let mut staged = bindings.clone();
-    let result = self.prove_with_staged_bindings_in_fresh(expected, &mut staged, None);
-    if result.is_proven() {
-      *bindings = staged;
-    }
-    result
-  }
-
-  pub(super) fn prove_with_bindings_for_fresh(
-    &self,
-    expected: &CalcitTypeAnnotation,
-    bindings: &mut TypeBindings,
-    fresh_names: &HashSet<Arc<str>>,
-  ) -> TypeProof {
-    let mut staged = bindings.clone();
-    let result = self.prove_with_staged_bindings_in_fresh(expected, &mut staged, Some(fresh_names));
-    if result.is_proven() {
-      *bindings = staged;
-    }
-    result
-  }
-
-  /// Collect concrete bindings that were proven before an unrelated boundary
-  /// was encountered. A mismatch still rolls the whole relation back. This is
-  /// intended for output projections such as `Result<T, Dynamic> -> T`.
-  pub fn prove_available_bindings(&self, expected: &CalcitTypeAnnotation, bindings: &mut TypeBindings) -> TypeProof {
-    let mut staged = bindings.clone();
-    let result = self.prove_with_staged_bindings_in_fresh(expected, &mut staged, None);
-    if !result.is_mismatch() {
-      *bindings = staged;
-    }
-    result
-  }
-
-  pub(super) fn prove_available_bindings_for_fresh(
-    &self,
-    expected: &CalcitTypeAnnotation,
-    bindings: &mut TypeBindings,
-    fresh_names: &HashSet<Arc<str>>,
-  ) -> TypeProof {
-    let mut staged = bindings.clone();
-    let result = self.prove_with_staged_bindings_in_fresh(expected, &mut staged, Some(fresh_names));
-    if !result.is_mismatch() {
-      *bindings = staged;
-    }
-    result
-  }
-
-  pub(super) fn prove_with_staged_bindings_in_fresh(
-    &self,
-    expected: &CalcitTypeAnnotation,
-    bindings: &mut TypeBindings,
-    bind_never_vars: Option<&HashSet<Arc<str>>>,
-  ) -> TypeProof {
-    use TypeBoundaryReason as Boundary;
-    use TypeProof::{Mismatch, NeedsBoundary, Proven};
-
-    if matches!(self, Self::Never) {
-      if let Self::TypeVar(var) = expected
-        && bind_never_vars.is_some_and(|vars| vars.contains(var))
-        && !bindings.contains_key(var)
-      {
-        bindings.insert(var.clone(), Arc::new(Self::Never));
-      }
-      return Proven;
-    }
-    if matches!(self, Self::AssocType(_, _, _)) || matches!(expected, Self::AssocType(_, _, _)) {
-      let actual_proj = self.substitute_type_vars(bindings);
-      let expected_proj = expected.substitute_type_vars(bindings);
-      if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
-        return actual_proj.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars);
-      }
-    }
-    if let Some(proof) = self.union_relation(expected, bindings, PlainRelationMode::Proof) {
-      return proof;
-    }
-
-    match bounded_plain_type_relation(self, expected, PlainRelationMode::Proof) {
-      Ok(Some((result, _))) => return result,
-      Err(_) => return NeedsBoundary(Boundary::TypeComplexityLimit),
-      Ok(None) => {}
-    }
-
-    if matches!(expected, Self::TraitSet(_))
-      && let Some(instance) = self.resolve_nominal_instance_type()
-    {
-      return instance.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
-    }
-
-    match (self, expected) {
-      (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => Proven,
-      // Invariant and contravariant relations can revisit an inferred variable
-      // as actual evidence. Resolve it before binding an expected variable.
-      (Self::TypeVar(var), _) if bindings.contains_key(var) => {
-        let bound = bindings.get(var).expect("checked binding").clone();
-        if bound.contains_type_var_named_with_bindings(var, bindings) {
-          return NeedsBoundary(Boundary::RecursiveTypeVariable);
-        }
-        bound.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
-      }
-      (actual, Self::TypeVar(var)) => match bindings.get(var).cloned() {
-        Some(bound) if bound.can_refine_bottom_binding(actual) => {
-          bindings.insert(var.clone(), Arc::new(actual.clone()));
+      })),
+      (actual, Self::TraitSet(expected)) => proof_of(actual.satisfies_trait_bounds(expected.as_ref())),
+      (Self::Struct(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => Proven,
+      (Self::Enum(_, _), Self::OpenFamily(OpenTypeFamily::Enum)) => Proven,
+      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => {
+        if self.resolve_to_struct().is_some() {
           Proven
+        } else if is_proof {
+          NeedsBoundary(Boundary::UnresolvedNominalIdentity)
+        } else {
+          Mismatch
         }
-        Some(bound) => {
-          if let Some(joined) = Self::join_never_types(bound.as_ref(), actual)
-            && !joined.contains_type_var_named_with_bindings(var, bindings)
-            && bound.is_rigidly_proven_for(joined.as_ref())
-            && actual.is_rigidly_proven_for(joined.as_ref())
-          {
-            bindings.insert(var.clone(), joined);
-            Proven
-          } else {
-            actual.prove_with_staged_bindings_in_fresh(bound.as_ref(), bindings, bind_never_vars)
-          }
-        }
-        None if actual.contains_type_var_named_with_bindings(var, bindings) => NeedsBoundary(Boundary::RecursiveTypeVariable),
-        None => {
-          bindings.insert(var.clone(), Arc::new(actual.clone()));
-          Proven
-        }
-      },
-      (_, Self::Dynamic) => Proven,
-      (Self::Nil, Self::Nullable(_)) => Proven,
-      // Lift the expected payload before handling an unbound actual variable:
-      // T proves JsNullish<T>, but still cannot prove an unrelated concrete type.
-      (actual, Self::Nullable(expected)) if !matches!(actual, Self::Nullable(_)) => {
-        actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
       }
-      (Self::TypeVar(var), expected_type) => match bindings.get(var).cloned() {
-        Some(bound) => bound.prove_with_staged_bindings_in_fresh(expected_type, bindings, bind_never_vars),
-        None if expected_type.contains_type_var_named_with_bindings(var, bindings) => NeedsBoundary(Boundary::RecursiveTypeVariable),
-        // Expected variables can be inferred from actual evidence. The reverse
-        // direction cannot turn an arbitrary actual T into a concrete value.
-        None => NeedsBoundary(Boundary::UnboundTypeVariable),
-      },
-      (Self::Dynamic, _) => NeedsBoundary(Boundary::Dynamic),
-      (Self::Syntax(_), expected) if !matches!(expected, Self::Syntax(_)) => NeedsBoundary(Boundary::SyntaxValue),
-      (Self::Syntax(actual), Self::Syntax(expected)) => match (actual.as_ref(), expected.as_ref()) {
-        (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.prove_with_staged_bindings_in_fresh(e, bindings, bind_never_vars),
-        (_, MacroSyntaxType::Syntax) => Proven,
-        _ if actual == expected => Proven,
-        (MacroSyntaxType::Syntax, _) => NeedsBoundary(Boundary::SyntaxValue),
-        _ => Mismatch,
-      },
       // A broad runtime family does not contradict a particular nominal
       // identity, but it cannot prove that identity without a checked boundary.
       (Self::OpenFamily(OpenTypeFamily::Struct), expected)
         if matches!(expected, Self::Struct(_, _) | Self::TypeRef(_, _)) && expected.resolve_to_struct().is_some() =>
       {
-        NeedsBoundary(Boundary::UnresolvedNominalIdentity)
-      }
-      (Self::Struct(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => Proven,
-      (actual @ Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::Struct)) => {
-        if actual.resolve_to_struct().is_some() {
-          Proven
-        } else {
+        if is_proof {
           NeedsBoundary(Boundary::UnresolvedNominalIdentity)
+        } else {
+          proof_of(matches!(expected, Self::TypeRef(_, _)))
         }
       }
-      (Self::Nullable(actual), Self::Nullable(expected)) => {
-        actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
-      }
-      (Self::Nullable(actual), expected) if !matches!(expected, Self::Nullable(_)) => actual
-        .prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
-        .and(NeedsBoundary(Boundary::NullableElimination)),
-      (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
-        if a_name != b_name {
-          if let Some(actual) = self.resolve_non_constructor_type_alias() {
-            let Ok(_actual_guard) = enter_alias_relation(a_name, expected, true, true) else {
-              return NeedsBoundary(Boundary::RecursiveTypeAlias);
-            };
-            return actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars);
-          }
-          if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-            let Ok(_expected_guard) = enter_alias_relation(b_name, self, false, true) else {
-              return NeedsBoundary(Boundary::RecursiveTypeAlias);
-            };
-            return self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars);
-          }
-          if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
-            && !matches!(
-              actual.as_ref(),
-              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
-            )
-            && !matches!(
-              expected.as_ref(),
-              Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
-            )
-          {
-            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, true) else {
-              return NeedsBoundary(Boundary::RecursiveTypeAlias);
-            };
-            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, true) else {
-              return NeedsBoundary(Boundary::RecursiveTypeAlias);
-            };
-            return actual.prove_with_staged_bindings_in_fresh(expected.as_ref(), bindings, bind_never_vars);
-          }
-        }
-        match Self::type_ref_nominal_match(a_name, b_name) {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        }
-        if a_args.is_empty() != b_args.is_empty() {
-          return NeedsBoundary(Boundary::ErasedTypeArguments);
-        }
-        Self::prove_slices_in_fresh(a_args, b_args, bindings, bind_never_vars)
-      }
-      (Self::TypeRef(name, actual_args), Self::Struct(base, expected_args)) => {
-        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, true, bindings, bind_never_vars) {
-          return proof;
-        }
-        Self::prove_nominal_applied_args(
-          Self::type_ref_matches_struct_definition(name, base),
-          actual_args,
-          expected_args,
-          bindings,
-          bind_never_vars,
-        )
-      }
-      (Self::Struct(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, false, bindings, bind_never_vars) {
-          return proof;
-        }
-        Self::prove_nominal_applied_args(
-          Self::type_ref_matches_struct_definition(name, base),
-          actual_args,
-          expected_args,
-          bindings,
-          bind_never_vars,
-        )
-      }
-      (Self::TypeRef(name, actual_args), Self::Enum(base, expected_args)) => {
-        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, true, bindings, bind_never_vars) {
-          return proof;
-        }
-        Self::prove_nominal_applied_args(
-          Self::type_ref_matches_enum_definition(name, base),
-          actual_args,
-          expected_args,
-          bindings,
-          bind_never_vars,
-        )
-      }
-      (Self::Enum(base, actual_args), Self::TypeRef(name, expected_args)) => {
-        if let Some(proof) = self.prove_via_non_constructor_alias(name, expected, false, bindings, bind_never_vars) {
-          return proof;
-        }
-        Self::prove_nominal_applied_args(
-          Self::type_ref_matches_enum_definition(name, base),
-          actual_args,
-          expected_args,
-          bindings,
-          bind_never_vars,
-        )
-      }
-      (Self::List(actual), Self::List(expected))
-      | (Self::Set(actual), Self::Set(expected))
-      | (Self::Variadic(actual), Self::Variadic(expected)) => {
-        actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars)
-      }
-      (Self::Tuple(actual), Self::Tuple(expected)) => Self::prove_slices_in_fresh(actual, expected, bindings, bind_never_vars),
-      (Self::Tuple(actual), Self::List(expected)) => match Self::homogeneous_tuple_item(actual) {
-        Some(item) => item.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars),
-        None => TypeProof::Mismatch,
-      },
-      (Self::Ref(actual, _), Self::Ref(expected, _)) => {
-        let mut invariant_bindings = bindings.clone();
-        let result = actual
-          .prove_with_staged_bindings_in_fresh(expected, &mut invariant_bindings, bind_never_vars)
-          .and(expected.prove_with_staged_bindings_in_fresh(actual, &mut invariant_bindings, bind_never_vars));
-        if result.is_proven() {
-          *bindings = invariant_bindings;
-        }
-        result
-      }
-      (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => actual_key
-        .prove_with_staged_bindings_in_fresh(expected_key, bindings, bind_never_vars)
-        .and(actual_value.prove_with_staged_bindings_in_fresh(expected_value, bindings, bind_never_vars)),
-      (Self::Struct(actual, actual_args), Self::Struct(expected, expected_args)) => Self::prove_nominal_applied_args(
-        Self::struct_nominal_match(actual, expected),
-        actual_args,
-        expected_args,
-        bindings,
-        bind_never_vars,
-      ),
-      (Self::Enum(actual, actual_args), Self::Enum(expected, expected_args)) => Self::prove_nominal_applied_args(
-        Self::enum_nominal_match(actual, expected),
-        actual_args,
-        expected_args,
-        bindings,
-        bind_never_vars,
-      ),
+      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::StructDef)) => proof_of(self.resolve_to_struct().is_some()),
+      (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::EnumDef)) => proof_of(self.resolve_to_enum().is_some()),
       (Self::StructDef(actual), Self::StructDef(expected)) => match Self::struct_nominal_match(actual, expected) {
         Some(true) => Proven,
         Some(false) => Mismatch,
-        None => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+        None if is_proof => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+        None => proof_of(actual.name == expected.name),
       },
       (Self::EnumDef(actual), Self::EnumDef(expected)) => match Self::enum_nominal_match(actual, expected) {
         Some(true) => Proven,
         Some(false) => Mismatch,
-        None => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+        None if is_proof => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
+        None => proof_of(actual.name() == expected.name()),
       },
-      (Self::Fn(actual), Self::Fn(expected)) => actual.prove_signature_with_bindings_in_fresh(expected, bindings, bind_never_vars),
-      (Self::Fn(actual), Self::DynFn) => {
-        if actual.is_pass_callback() {
-          Mismatch
+      (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef))
+      | (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef))
+      | (Self::ImplDef(_), Self::OpenFamily(OpenTypeFamily::ImplDef))
+      | (Self::TraitDef(_), Self::OpenFamily(OpenTypeFamily::TraitDef)) => Proven,
+      // Function type matching: DynFn accepts non-`:pass` functions and satisfies concrete signatures;
+      // a `:pass` callback cannot escape into an erased `AnyFn` (`DynFn`) contract (#2841).
+      (Self::Fn(actual), Self::DynFn) => proof_of(!actual.is_pass_callback()),
+      (Self::DynFn, Self::Fn(_)) => {
+        if is_proof {
+          NeedsBoundary(Boundary::UnknownCallable)
         } else {
           Proven
         }
       }
-      (Self::DynFn, Self::Fn(_)) => NeedsBoundary(Boundary::UnknownCallable),
-      (Self::Tag, Self::DynFn) | (Self::Tag, Self::Fn(_)) => NeedsBoundary(Boundary::TagCallable),
-      // A trait name reference and its resolved trait denote the same nominal
-      // type; a trait is not a schema alias, so the TypeRef fallback below
-      // would otherwise report a mismatch (for example inside Fn arguments).
-      (Self::TypeRef(name, args), Self::TraitSet(traits))
-        if args.is_empty()
-          && !traits.is_empty()
-          && traits.iter().all(|trait_def| {
-            Self::type_ref_matches_trait(name, trait_def.as_ref())
-              || self.resolve_to_external_object_trait_with_ref().is_some_and(|(actual_trait, _)| {
-                actual_trait.validate_reachable_method_schemas().is_ok() && Self::trait_annotation_proves(&actual_trait, trait_def)
-              })
-          }) =>
-      {
-        Proven
+      // Tags are callable in Calcit (as map key accessors), so they satisfy :fn requirements
+      (Self::Tag, Self::DynFn) | (Self::Tag, Self::Fn(_)) => {
+        if is_proof {
+          NeedsBoundary(Boundary::TagCallable)
+        } else {
+          Proven
+        }
       }
-      (Self::TraitSet(traits), Self::TypeRef(name, args))
-        if args.is_empty()
-          && traits.iter().any(|trait_def| {
-            trait_def.validate_reachable_method_schemas().is_ok() && Self::trait_upcasts_to_type_ref(trait_def, name)
-          }) =>
-      {
-        Proven
+      (Self::Fn(actual), Self::Fn(expected)) => actual.relate_signature_with_bindings(expected, bindings, mode, bind_never_vars),
+      (Self::TraitDef(actual), Self::TraitDef(expected)) => {
+        // The shared relation preserves qualified source placeholders and
+        // keeps two evaluated nominal identities distinct.
+        proof_of(Self::trait_references_match(actual, expected))
       }
-      (Self::TypeSlot(actual), Self::TypeSlot(expected)) if actual == expected => match resolve_type_slot(actual) {
-        Some(resolved) => with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, actual, || {
-          let resolved = Self::expand_slot_schema_alias(&resolved);
-          resolved.prove_with_staged_bindings_in_fresh(resolved.as_ref(), bindings, bind_never_vars)
-        })
-        .unwrap_or(NeedsBoundary(Boundary::RecursiveTypeSlot)),
-        None => NeedsBoundary(Boundary::UnresolvedTypeSlot),
-      },
-      (Self::TypeSlot(name), other) => match resolve_type_slot(name) {
-        Some(resolved) => with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, name, || {
-          Self::expand_slot_schema_alias(&resolved).prove_with_staged_bindings_in_fresh(other, bindings, bind_never_vars)
-        })
-        .unwrap_or(NeedsBoundary(Boundary::RecursiveTypeSlot)),
-        None => NeedsBoundary(Boundary::UnresolvedTypeSlot),
-      },
-      (other, Self::TypeSlot(name)) => match resolve_type_slot(name) {
-        Some(resolved) => with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, name, || {
-          other.prove_with_staged_bindings_in_fresh(Self::expand_slot_schema_alias(&resolved).as_ref(), bindings, bind_never_vars)
-        })
-        .unwrap_or(NeedsBoundary(Boundary::RecursiveTypeSlot)),
-        None => NeedsBoundary(Boundary::UnresolvedTypeSlot),
-      },
+      (Self::ImplDef(actual), Self::ImplDef(expected)) => proof_of(Self::impl_references_match(actual, expected)),
+      (Self::Union(a), Self::Union(b)) => proof_of(a == b),
+      (Self::OpenFamily(a), Self::OpenFamily(b)) => proof_of(a == b),
+      // Expand a shared binding on both sides before entering the recursion
+      // guard, so an acyclic slot is not mistaken for its own recursive alias.
+      (Self::TypeSlot(actual), Self::TypeSlot(expected)) if actual == expected => Self::relate_type_slot(actual, mode, |resolved| {
+        resolved.relate_child(resolved.as_ref(), bindings, mode, bind_never_vars)
+      }),
+      // TypeSlot: resolve the bound type from the global registry and delegate,
+      // keeping the slot on its own side of the relation.
+      (Self::TypeSlot(name), other) => {
+        Self::relate_type_slot(name, mode, |resolved| resolved.relate_child(other, bindings, mode, bind_never_vars))
+      }
+      (other, Self::TypeSlot(name)) => Self::relate_type_slot(name, mode, |resolved| {
+        other.relate_child(resolved.as_ref(), bindings, mode, bind_never_vars)
+      }),
       (Self::AssocType(actual_base, actual_assoc, actual_args), Self::AssocType(expected_base, expected_assoc, expected_args)) => {
         let actual_proj = self.substitute_type_vars(bindings);
         let expected_proj = expected.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self || expected_proj.as_ref() != expected {
-          return actual_proj.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars);
+          return actual_proj.relate_child(expected_proj.as_ref(), bindings, mode, bind_never_vars);
         }
         if actual_assoc == expected_assoc && actual_args.len() == expected_args.len() {
-          let mut result = actual_base.prove_with_staged_bindings_in_fresh(expected_base.as_ref(), bindings, bind_never_vars);
-          for (a, e) in actual_args.iter().zip(expected_args.iter()) {
-            let next = a.prove_with_staged_bindings_in_fresh(e.as_ref(), bindings, bind_never_vars);
-            result = match (result, next) {
-              (Mismatch, _) | (_, Mismatch) => return Mismatch,
-              (NeedsBoundary(b), _) | (_, NeedsBoundary(b)) => NeedsBoundary(b),
-              (Proven, Proven) => Proven,
-            };
-          }
-          result
+          actual_base
+            .relate_child(expected_base.as_ref(), bindings, mode, bind_never_vars)
+            .and(Self::relate_slices(actual_args, expected_args, bindings, mode, bind_never_vars))
         } else {
           Mismatch
         }
@@ -1439,7 +1243,7 @@ impl CalcitTypeAnnotation {
       (Self::AssocType(_, _, _), other) => {
         let actual_proj = self.substitute_type_vars(bindings);
         if actual_proj.as_ref() != self {
-          actual_proj.prove_with_staged_bindings_in_fresh(other, bindings, bind_never_vars)
+          actual_proj.relate_child(other, bindings, mode, bind_never_vars)
         } else {
           Mismatch
         }
@@ -1447,64 +1251,101 @@ impl CalcitTypeAnnotation {
       (other, Self::AssocType(_, _, _)) => {
         let expected_proj = expected.substitute_type_vars(bindings);
         if expected_proj.as_ref() != expected {
-          other.prove_with_staged_bindings_in_fresh(expected_proj.as_ref(), bindings, bind_never_vars)
+          other.relate_child(expected_proj.as_ref(), bindings, mode, bind_never_vars)
         } else {
           Mismatch
         }
       }
-      (actual, Self::TraitSet(expected)) if actual.expands_to_union() => {
-        if actual.satisfies_trait_bounds(expected.as_ref()) {
-          Proven
+      // TypeRef schema resolution: when a TypeRef doesn't match any concrete type above,
+      // try to resolve it as a type alias by looking up the definition's schema.
+      (Self::TypeRef(name, args), other) => {
+        let resolved = if is_proof {
+          self.resolve_value_or_schema_alias(name, args)
         } else {
-          Mismatch
+          self.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args))
+        };
+        match resolved {
+          Some(resolved) => match enter_alias_relation(name, other, true, is_proof) {
+            Ok(_guard) => resolved.relate_child(other, bindings, mode, bind_never_vars),
+            Err(reason) => {
+              if is_proof {
+                NeedsBoundary(reason)
+              } else {
+                Mismatch
+              }
+            }
+          },
+          None => Mismatch,
         }
       }
-      (Self::TypeRef(name, args), other) => match self.resolve_value_or_schema_alias(name, args) {
-        Some(resolved) => match enter_alias_relation(name, other, true, true) {
-          Ok(_guard) => resolved.prove_with_staged_bindings_in_fresh(other, bindings, bind_never_vars),
-          Err(reason) => NeedsBoundary(reason),
-        },
-        None => Mismatch,
-      },
-      (other, Self::TypeRef(name, args)) => match expected.resolve_value_or_schema_alias(name, args) {
-        Some(resolved) => match enter_alias_relation(name, other, false, true) {
-          Ok(_guard) => other.prove_with_staged_bindings_in_fresh(resolved.as_ref(), bindings, bind_never_vars),
-          Err(reason) => NeedsBoundary(reason),
-        },
-        None => Mismatch,
-      },
+      (other, Self::TypeRef(name, args)) => {
+        let resolved = if is_proof {
+          expected.resolve_value_or_schema_alias(name, args)
+        } else {
+          expected.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args))
+        };
+        match resolved {
+          Some(resolved) => match enter_alias_relation(name, other, false, is_proof) {
+            Ok(_guard) => other.relate_child(resolved.as_ref(), bindings, mode, bind_never_vars),
+            Err(reason) => {
+              if is_proof {
+                NeedsBoundary(reason)
+              } else {
+                Mismatch
+              }
+            }
+          },
+          None => Mismatch,
+        }
+      }
       (actual, Self::Syntax(expected)) => match expected.as_ref() {
-        MacroSyntaxType::Syntax => actual.prove_syntax_node_in_fresh(bindings, bind_never_vars),
-        MacroSyntaxType::SyntaxSymbol => {
-          if matches!(actual, Self::Symbol) {
-            Proven
-          } else {
-            Mismatch
-          }
-        }
+        MacroSyntaxType::Syntax => actual.relate_syntax_node(bindings, mode, bind_never_vars),
+        MacroSyntaxType::SyntaxSymbol => proof_of(matches!(actual, Self::Symbol)),
         MacroSyntaxType::SyntaxList => {
           let syntax_elem = Self::Syntax(Arc::new(MacroSyntaxType::Syntax));
           match actual {
-            Self::List(inner) => inner.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars),
+            Self::List(inner) => inner.relate_child(&syntax_elem, bindings, mode, bind_never_vars),
             Self::Tuple(items) => items.iter().fold(Proven, |acc, item| {
-              acc.and(item.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars))
+              acc.and(item.relate_child(&syntax_elem, bindings, mode, bind_never_vars))
             }),
             _ => Mismatch,
           }
         }
-        MacroSyntaxType::Expr(expected_inner) => actual.prove_with_staged_bindings_in_fresh(expected_inner, bindings, bind_never_vars),
+        MacroSyntaxType::Expr(expected_inner) => actual.relate_child(expected_inner, bindings, mode, bind_never_vars),
       },
-      _ => {
-        if self.compatible_with_bindings(expected, &mut bindings.clone()) {
-          Proven
+      _ => Mismatch,
+    }
+  }
+
+  fn relate_type_slot(name: &Arc<str>, mode: PlainRelationMode, f: impl FnOnce(Arc<CalcitTypeAnnotation>) -> TypeProof) -> TypeProof {
+    use TypeBoundaryReason as Boundary;
+    use TypeProof::{Mismatch, NeedsBoundary, Proven};
+
+    let is_proof = matches!(mode, PlainRelationMode::Proof);
+    match resolve_type_slot(name) {
+      Some(resolved) => with_type_relation_symbol(&TYPE_RELATION_SLOT_STACK, name, || f(Self::expand_slot_schema_alias(&resolved)))
+        .unwrap_or(if is_proof {
+          NeedsBoundary(Boundary::RecursiveTypeSlot)
         } else {
           Mismatch
+        }),
+      None => {
+        if is_proof {
+          NeedsBoundary(Boundary::UnresolvedTypeSlot)
+        } else {
+          // Slot not yet bound — treat as Dynamic in compatibility mode.
+          Proven
         }
       }
     }
   }
 
-  fn prove_syntax_node_in_fresh(&self, bindings: &mut TypeBindings, bind_never_vars: Option<&HashSet<Arc<str>>>) -> TypeProof {
+  fn relate_syntax_node(
+    &self,
+    bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
+    bind_never_vars: Option<&HashSet<Arc<str>>>,
+  ) -> TypeProof {
     use TypeProof::{Mismatch, Proven};
     match self {
       Self::Syntax(_)
@@ -1517,115 +1358,97 @@ impl CalcitTypeAnnotation {
       | Self::Unit
       | Self::Nil
       | Self::CirruQuote => Proven,
-      Self::List(inner) => {
-        inner.prove_with_staged_bindings_in_fresh(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings, bind_never_vars)
-      }
+      Self::List(inner) => inner.relate_child(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings, mode, bind_never_vars),
       Self::Tuple(items) => {
         let syntax_elem = Self::Syntax(Arc::new(MacroSyntaxType::Syntax));
         items.iter().fold(Proven, |acc, item| {
-          acc.and(item.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars))
+          acc.and(item.relate_child(&syntax_elem, bindings, mode, bind_never_vars))
         })
       }
       _ => Mismatch,
     }
   }
 
-  pub(super) fn prove_slices_in_fresh(
+  fn relate_slices(
     actual: &[Arc<CalcitTypeAnnotation>],
     expected: &[Arc<CalcitTypeAnnotation>],
     bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> TypeProof {
     if actual.len() != expected.len() {
       return TypeProof::Mismatch;
     }
     actual.iter().zip(expected).fold(TypeProof::Proven, |result, (actual, expected)| {
-      result.and(actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars))
+      result.and(actual.relate_child(expected, bindings, mode, bind_never_vars))
     })
   }
 
-  fn compatible_via_non_constructor_alias(&self, name: &Arc<str>, expected: &Self, bindings: &mut TypeBindings) -> Option<bool> {
-    if matches!(self, Self::TypeRef(_, _)) {
-      if let Some(actual) = self.resolve_non_constructor_type_alias() {
-        let Ok(_guard) = enter_alias_relation(name, expected, true, false) else {
-          return Some(false);
-        };
-        return Some(actual.compatible_with_bindings(expected, bindings));
-      }
-    } else if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-      let Ok(_guard) = enter_alias_relation(name, self, false, false) else {
-        return Some(false);
-      };
-      return Some(self.compatible_with_bindings(expected_expanded.as_ref(), bindings));
-    }
-    None
-  }
-
-  fn compatible_nominal_applied_args(
-    nominal_matches: bool,
-    generics: &[Arc<str>],
-    self_is_type_ref: bool,
-    args: &[Arc<CalcitTypeAnnotation>],
-    other_args: &[Arc<CalcitTypeAnnotation>],
-    bindings: &mut TypeBindings,
-  ) -> bool {
-    if !nominal_matches {
-      return false;
-    }
-    let (actual_args, expected_args) = if self_is_type_ref { (args, other_args) } else { (other_args, args) };
-    match (args.is_empty(), other_args.is_empty()) {
-      (true, true) => true,
-      (false, false) => {
-        args.len() == other_args.len()
-          && actual_args
-            .iter()
-            .zip(expected_args.iter())
-            .all(|(x, y)| x.compatible_with_bindings(y, bindings))
-      }
-      (true, false) => Self::bind_declared_generics_from_applied_args(generics, other_args, bindings),
-      (false, true) => Self::bind_declared_generics_from_applied_args(generics, args, bindings),
-    }
-  }
-
-  fn prove_via_non_constructor_alias(
+  fn relate_via_non_constructor_alias(
     &self,
     name: &Arc<str>,
     expected: &Self,
     self_is_type_ref: bool,
     bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> Option<TypeProof> {
+    let is_proof = matches!(mode, PlainRelationMode::Proof);
+    let alias_cycle = || {
+      if is_proof {
+        TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias)
+      } else {
+        TypeProof::Mismatch
+      }
+    };
     if self_is_type_ref {
       let actual = self.resolve_non_constructor_type_alias()?;
-      let Ok(_guard) = enter_alias_relation(name, expected, true, true) else {
-        return Some(TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias));
+      let Ok(_guard) = enter_alias_relation(name, expected, true, is_proof) else {
+        return Some(alias_cycle());
       };
-      Some(actual.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars))
+      Some(actual.relate_child(expected, bindings, mode, bind_never_vars))
     } else {
       let expected_expanded = expected.resolve_non_constructor_type_alias()?;
-      let Ok(_guard) = enter_alias_relation(name, self, false, true) else {
-        return Some(TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias));
+      let Ok(_guard) = enter_alias_relation(name, self, false, is_proof) else {
+        return Some(alias_cycle());
       };
-      Some(self.prove_with_staged_bindings_in_fresh(expected_expanded.as_ref(), bindings, bind_never_vars))
+      Some(self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars))
     }
   }
 
-  fn prove_nominal_applied_args(
+  #[allow(clippy::too_many_arguments)]
+  fn relate_nominal_applied_args(
     nominal_match: Option<bool>,
+    fallback_name_match: impl FnOnce() -> bool,
+    generics: &[Arc<str>],
     actual_args: &[Arc<CalcitTypeAnnotation>],
     expected_args: &[Arc<CalcitTypeAnnotation>],
     bindings: &mut TypeBindings,
+    mode: PlainRelationMode,
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> TypeProof {
+    let is_proof = matches!(mode, PlainRelationMode::Proof);
     match nominal_match {
       Some(true) => {}
       Some(false) => return TypeProof::Mismatch,
-      None => return TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedNominalIdentity),
+      None if is_proof => return TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedNominalIdentity),
+      None => {
+        if !fallback_name_match() {
+          return TypeProof::Mismatch;
+        }
+      }
     }
     if actual_args.is_empty() != expected_args.is_empty() {
-      TypeProof::NeedsBoundary(TypeBoundaryReason::ErasedTypeArguments)
-    } else {
-      Self::prove_slices_in_fresh(actual_args, expected_args, bindings, bind_never_vars)
+      if is_proof {
+        return TypeProof::NeedsBoundary(TypeBoundaryReason::ErasedTypeArguments);
+      }
+      let applied = if !actual_args.is_empty() { actual_args } else { expected_args };
+      return if Self::bind_declared_generics_from_applied_args(generics, applied, bindings) {
+        TypeProof::Proven
+      } else {
+        TypeProof::Mismatch
+      };
     }
+    Self::relate_slices(actual_args, expected_args, bindings, mode, bind_never_vars)
   }
 }
