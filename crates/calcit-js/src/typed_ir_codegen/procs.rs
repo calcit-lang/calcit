@@ -409,8 +409,8 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       let kind = number_convert_kind(d).expect("checked Some");
       format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
     }
-    ("min", [a, b]) => format!("Math.min({a}, {b})"),
-    ("max", [a, b]) => format!("Math.max({a}, {b})"),
+    ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
+    ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
     ("-", [x]) => format!("(-({x}))"),
     ("=", xs) if xs.len() > 2 => format!("$eqAll({})", xs.join(", ")),
     ("<", xs) if xs.len() > 2 => format!("$ltChain({})", xs.join(", ")),

@@ -832,8 +832,8 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
     ("map-indexed", 2) => Some("map-indexed"),
     ("sort-by" | "&list:sort-by", 2) => Some("sort-by"),
     ("filter-map-kv", 2) => Some("filter-map-kv"),
-    ("min" | "&min" | "&list:min" | "&set:min", 1) => Some("min"),
-    ("max" | "&max" | "&list:max" | "&set:max", 1) => Some("max"),
+    ("min" | "&list:min" | "&set:min", 1) => Some("min"),
+    ("max" | "&list:max" | "&set:max", 1) => Some("max"),
 
     _ => None,
   }
@@ -843,8 +843,8 @@ fn canonicalize_core_alias(def_name: &str) -> Option<&'static str> {
   match def_name {
     "&<=" => Some("<="),
     "&>=" => Some(">="),
-    "&min" | "&list:min" | "&set:min" => Some("min"),
-    "&max" | "&list:max" | "&set:max" => Some("max"),
+    "&list:min" | "&set:min" => Some("min"),
+    "&list:max" | "&set:max" => Some("max"),
     "join" | "join-str" => Some("join-string"),
     "interpose" => Some("intersperse"),
     "json-stringify" => Some("json:stringify"),
@@ -1173,6 +1173,25 @@ mod tests {
         proc: CalcitProc::GetArgs,
         args
       } if args.is_empty()
+    ));
+  }
+
+  #[test]
+  fn preserves_binary_numeric_min_and_max() {
+    let mut bmin = core_call("&min", vec![num_lit(1.0), num_lit(2.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut bmin);
+    assert!(matches!(
+      &bmin.kind,
+      TypedExprKind::CallDirect { callee_ns, callee_def, args }
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&min" && args.len() == 2
+    ));
+
+    let mut bmax = core_call("&max", vec![num_lit(3.0), num_lit(4.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut bmax);
+    assert!(matches!(
+      &bmax.kind,
+      TypedExprKind::CallDirect { callee_ns, callee_def, args }
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&max" && args.len() == 2
     ));
   }
 }
