@@ -169,3 +169,35 @@ fn assert_success(output: &Output, context: &str) {
     String::from_utf8_lossy(&output.stderr)
   );
 }
+
+fn copy_fixture(fixture: &str) -> (TestDirectory, PathBuf) {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy(fixture, &snapshot).unwrap_or_else(|e| panic!("fixture `{fixture}` should copy: {e}"));
+  (directory, snapshot)
+}
+
+fn write_snapshot(content: &str) -> (TestDirectory, PathBuf) {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::write(&snapshot, content).expect("snapshot should write");
+  (directory, snapshot)
+}
+
+fn run_fix_json(snapshot: &Path, args: &[&str], context: &str) -> serde_json::Value {
+  let output = run_fix(snapshot, args);
+  assert_success(&output, context);
+  parse_stdout(&output)
+}
+
+fn apply_fix_json(snapshot: &Path, preview_args: &[&str], revision: &str, context: &str) -> serde_json::Value {
+  let mut args = preview_args.to_vec();
+  args.extend(["--apply", "--allow-no-vcs", "--expect-revision", revision]);
+  run_fix_json(snapshot, &args, context)
+}
+
+fn apply_edit_transaction(snapshot: &Path, operations: &[&[&str]], context: &str) {
+  let code = serde_json::to_string(operations).expect("edit transaction operations should serialize");
+  let output = run_calcit(snapshot, &["edit", "transaction", "--code", &code, "--format", "json"]);
+  assert_success(&output, context);
+}

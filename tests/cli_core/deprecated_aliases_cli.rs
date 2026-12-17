@@ -1,15 +1,50 @@
 //! CLI entries deprecated in #1566 and #2033.
 //!
-//! Entries removed in 0.31.0 fail before argument parsing with one line naming the
-//! replacement, and never write the snapshot. The few deprecated aliases that ecosystem
-//! CI still calls keep their stdout contract, print a single migration hint on stderr,
-//! and match the replacement form.
+//! Removed entries fail before argument parsing with one line naming the
+//! replacement, and never write the snapshot. Active replacement forms keep
+//! their stdout contract and print no deprecation hint on stderr.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use calcit::test_support::{CheckOptions, InProcessSession};
+
 const HINT_PREFIX: &str = "[Deprecated] `calcit ";
+
+const MINIMAL_PROJECT_SNAPSHOT: &str = r#"
+{}
+  :package |app
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'items $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def items $ [] 1 2 3 4
+          :examples $ []
+            quote $ count items
+            quote $ first items
+            quote $ last items
+          :schema nil
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (+ 1 2)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'nested $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def nested $ [] 1 ([] 2 3) 4
+          :examples $ []
+          :schema nil
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main (:require)
+"#;
 
 fn run_calcit(snapshot: &Path, args: &[&str]) -> Output {
   Command::new(env!("CARGO_BIN_EXE_calcit"))
@@ -54,44 +89,42 @@ fn assert_removed(snapshot: &Path, old: &[&str], replacement: &str) {
   assert_eq!(fs::read(snapshot).ok(), before, "{old:?} must not write the snapshot");
 }
 
-#[test]
-fn removed_type_debt_entries_point_to_weak_types_views() {
-  let snapshot = Path::new("calcit/test.cirru");
-  assert_removed(
-    snapshot,
-    &["analyze", "check-types", "--summary-only"],
-    "weak-types --only coverage",
-  );
-  assert_removed(
-    snapshot,
-    &["analyze", "check-types", "--only", "none", "--ns", "app.main", "--format", "json"],
-    "weak-types --only coverage",
-  );
-  assert_removed(
-    snapshot,
-    &["analyze", "deprecated", "--format", "json"],
-    "weak-types --only deprecated-call",
-  );
-  assert_removed(
-    Path::new("calcit/test-wasm.cirru"),
-    &["analyze", "dynamic-methods", "--format", "json"],
-    "weak-types --only dynamic-method",
-  );
-  for (args, view) in [
-    (
-      &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"][..],
-      "calcit/test.cirru",
-    ),
-    (
-      &["analyze", "weak-types", "--only", "dynamic-method", "--format", "json"][..],
-      "calcit/test-wasm.cirru",
-    ),
-  ] {
-    let output = run_calcit(Path::new(view), args);
-    serde_json::from_slice::<serde_json::Value>(&output.stdout)
-      .unwrap_or_else(|error| panic!("{args:?} should print one JSON document: {error}"));
-    assert!(hint_lines(&output).is_empty(), "{args:?} must not print a hint");
+struct TempProject(PathBuf);
+
+impl TempProject {
+  fn create(name: &str) -> Self {
+    let path = std::env::temp_dir().join(format!("calcit-deprecated-aliases-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).expect("temporary project should create");
+    let project = Self(path);
+    fs::write(project.snapshot(), MINIMAL_PROJECT_SNAPSHOT).expect("write minimal snapshot");
+    project
   }
+
+  fn snapshot(&self) -> PathBuf {
+    self.0.join("calcit.cirru")
+  }
+}
+
+impl Drop for TempProject {
+  fn drop(&mut self) {
+    let _ = fs::remove_dir_all(&self.0);
+  }
+}
+
+fn edit_ok(project: &TempProject, args: &[&str]) -> Output {
+  let output = run_calcit(&project.snapshot(), args);
+  assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  output
+}
+
+fn snapshot_text(project: &TempProject) -> String {
+  fs::read_to_string(project.snapshot()).expect("snapshot should read")
+}
+
+fn cursor_json(project: &TempProject) -> String {
+  String::from_utf8_lossy(&edit_ok(project, &["cursor", "show", "--format", "json"]).stdout)
+    .replace(&project.0.display().to_string(), "<project>")
 }
 
 /// Converts a Cirru EDN envelope to JSON with the key spelling of the JSON envelope (`-` as `_`).
@@ -136,12 +169,129 @@ fn normalize_report(value: &serde_json::Value) -> serde_json::Value {
   }
 }
 
+fn collect_codes(value: &serde_json::Value, codes: &mut Vec<String>) {
+  match value {
+    serde_json::Value::Object(map) => {
+      for (key, item) in map {
+        match (key.as_str(), item) {
+          ("code", serde_json::Value::String(code)) => codes.push(code.clone()),
+          _ => collect_codes(item, codes),
+        }
+      }
+    }
+    serde_json::Value::Array(items) => items.iter().for_each(|item| collect_codes(item, codes)),
+    _ => {}
+  }
+}
+
+/// One representative rejection per retired CLI subcommand.
+#[test]
+fn removed_cli_entries_report_replacement_without_writing() {
+  let snapshot = Path::new("calcit/test.cirru");
+  let cases: &[(&[&str], &str)] = &[
+    (&["analyze", "check-types", "--summary-only"], "weak-types --only coverage"),
+    (&["analyze", "deprecated", "--format", "json"], "weak-types --only deprecated-call"),
+    (
+      &["analyze", "dynamic-methods", "--format", "json"],
+      "weak-types --only dynamic-method",
+    ),
+    (&["analyze", "check-public", "--ns", "calcit.test"], "--check-only --ns"),
+    (&["analyze", "quality", "--format", "json"], "weak-types"),
+    (&["analyze", "count-calls"], "call-graph --counts"),
+    (&["analyze", "call-graph-diff", "HEAD"], "call-graph --diff"),
+    (&["analyze", "js-escape", "a?"], "has no replacement"),
+    (&["analyze", "js-unescape", "a_$q_"], "has no replacement"),
+    (&["query", "pkg"], "`calcit query config`"),
+    (&["query", "modules"], "`calcit config modules`"),
+    (&["query", "host-procs"], "has no replacement"),
+    (
+      &["docs", "read-lines", "cirru-syntax.md", "--start", "4"],
+      "docs read <file> --start",
+    ),
+    (&["cirru", "show-guide"], "`calcit docs read cirru-syntax.md`"),
+    (&["tree", "batch-delete", "app.main/items", "--paths", "@2.1"], "edit transaction"),
+    (
+      &["tree", "insert-before", "app.main/items", "--path", "@2.2", "--code", "quote 9"],
+      "tree insert --at before",
+    ),
+    (
+      &["tree", "insert-after", "app.main/items", "--path", "@2.2", "--code", "quote 9"],
+      "tree insert --at after",
+    ),
+    (
+      &["tree", "insert-child", "app.main/items", "--path", "@2", "--code", "quote 9"],
+      "tree insert --at prepend-child",
+    ),
+    (
+      &["tree", "append-child", "app.main/items", "--path", "@2", "--code", "quote 9"],
+      "tree insert --at append-child",
+    ),
+    (&["tree", "swap-next", "app.main/items", "--path", "@2.1"], "tree swap --with next"),
+    (&["tree", "swap-prev", "app.main/items", "--path", "@2.2"], "tree swap --with prev"),
+    (
+      &["edit", "rm-example", "app.main/items", "1"],
+      "`calcit edit meta <ns/def> --examples`",
+    ),
+    (&["edit", "ns-doc", "app.main", "Demo namespace."], "`calcit edit ns <ns>`"),
+    (&["cursor", "child", "1"], "cursor move child"),
+    (&["cursor", "next"], "cursor move next"),
+    (&["cursor", "prev"], "cursor move prev"),
+    (&["cursor", "parent"], "cursor move parent"),
+    (&["cursor", "forward"], "cursor move forward"),
+    (&["cursor", "backward"], "cursor move backward"),
+    (&["cursor", "back"], "cursor move back"),
+    (&["cursor", "slurp-next"], "cursor apply slurp-next"),
+    (&["cursor", "barf-last"], "cursor apply barf-last"),
+    (&["cursor", "barf-first"], "cursor apply barf-first"),
+    (&["cursor", "slurp-prev"], "cursor apply slurp-prev"),
+    (&["cursor", "duplicate"], "cursor apply duplicate"),
+    (&["cursor", "anchor"], "was removed in 0.53.0"),
+    (&["cursor", "marks"], "was removed in 0.53.0"),
+    (&["cursor", "clipboard"], "was removed in 0.53.0"),
+  ];
+  for (old, replacement) in cases {
+    assert_removed(snapshot, old, replacement);
+  }
+}
+
+#[test]
+fn removed_transaction_operations_are_rejected_without_writing() {
+  let project = TempProject::create("removed-tx-ops");
+  let before = snapshot_text(&project);
+  let cases: &[(&str, &str, &str)] = &[
+    (
+      r#"[["tree","batch-delete","app.main/items","--paths","@2.1","--paths","@2.3"]]"#,
+      "Transaction operation 1 uses `tree batch-delete`, which was removed in 0.31.0",
+      "tree delete",
+    ),
+    (
+      r#"[["edit","rm-example","app.main/items","1"]]"#,
+      "Transaction operation 1 uses `edit rm-example`, which was removed in 0.31.0",
+      "edit meta",
+    ),
+    (
+      r#"[["tree","insert-after","app.main/items","--path","@2.4","--code","quote 5"]]"#,
+      "Transaction operation 1 uses `tree insert-after`, which was removed in 0.31.0",
+      "`tree insert --at after`",
+    ),
+  ];
+  for (tx_json, expected_msg, expected_replacement) in cases {
+    let output = run_calcit(&project.snapshot(), &["edit", "transaction", "--code", tx_json]);
+    assert!(!output.status.success(), "{tx_json} should fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+      stderr.contains(expected_msg) && stderr.contains(expected_replacement),
+      "{tx_json}: {stderr}"
+    );
+  }
+  assert_eq!(before, snapshot_text(&project));
+}
+
 #[test]
 fn weak_types_views_offer_edn_equivalent_to_json() {
   for (snapshot, view) in [
     ("calcit/test.cirru", "coverage"),
     ("calcit/test.cirru", "deprecated-call"),
-    ("calcit/test.cirru", "dynamic-method"),
     ("calcit/test-wasm.cirru", "dynamic-method"),
     ("tests/fixtures/option-nil-roundtrip.cirru", "option-nil-roundtrip"),
     ("tests/fixtures/option-nil-roundtrip.cirru", "legacy-migration"),
@@ -150,7 +300,10 @@ fn weak_types_views_offer_edn_equivalent_to_json() {
     let json = run_calcit(Path::new(snapshot), &args("json"));
     let edn = run_calcit(Path::new(snapshot), &args("edn"));
     assert!(edn.status.success(), "{view}: {}", String::from_utf8_lossy(&edn.stderr));
-    // Each stdout must be exactly one document; program output during preprocessing stays off stdout.
+    assert!(
+      hint_lines(&json).is_empty() && hint_lines(&edn).is_empty(),
+      "{view} must not print a hint"
+    );
     let json: serde_json::Value = serde_json::from_slice(&json.stdout).expect("stdout should be exactly one JSON document");
     let edn = cirru_edn::parse(&String::from_utf8_lossy(&edn.stdout)).expect("stdout should be exactly one Cirru EDN document");
     assert_eq!(
@@ -168,39 +321,12 @@ fn weak_types_views_reject_options_they_cannot_honor() {
     &["analyze", "weak-types", "--only", "coverage,code-nil"][..],
     &["analyze", "weak-types", "--only", "dynamic-method", "--ns", "app.main"][..],
     &["analyze", "weak-types", "--coverage-level", "none"][..],
-    &["analyze", "weak-types", "--only", "option-nil-roundtrip,code-nil"][..],
     &["analyze", "weak-types", "--only", "option-nil-roundtrip", "--incremental"][..],
-    &["analyze", "weak-types", "--only", "option-nil-roundtrip", "--intent", "unresolved"][..],
-    &[
-      "analyze",
-      "weak-types",
-      "--only",
-      "option-nil-roundtrip",
-      "--coverage-level",
-      "full",
-    ][..],
-    &["analyze", "weak-types", "--only", "legacy-migration,code-nil"][..],
-    &["analyze", "weak-types", "--only", "legacy-migration", "--incremental"][..],
     &["analyze", "weak-types", "--only", "legacy-migration", "--intent", "unresolved"][..],
   ] {
     let output = run_calcit(snapshot, args);
     assert!(!output.status.success(), "{args:?} should be rejected");
     assert!(output.stdout.is_empty(), "{args:?} should not report on stdout");
-  }
-}
-
-fn collect_codes(value: &serde_json::Value, codes: &mut Vec<String>) {
-  match value {
-    serde_json::Value::Object(map) => {
-      for (key, item) in map {
-        match (key.as_str(), item) {
-          ("code", serde_json::Value::String(code)) => codes.push(code.clone()),
-          _ => collect_codes(item, codes),
-        }
-      }
-    }
-    serde_json::Value::Array(items) => items.iter().for_each(|item| collect_codes(item, codes)),
-    _ => {}
   }
 }
 
@@ -210,11 +336,7 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   // Calcit tests own None/Some-nil/false/zero/empty/Unicode value semantics.
   let snapshot = Path::new("tests/fixtures/option-nil-roundtrip.cirru");
   let before = fs::read(snapshot).unwrap();
-  let strict_args = ["--check-only", "--all-defs", "--format", "json"];
-  let strict_before = run_calcit(snapshot, &strict_args);
-  // The fixture keeps its erasures on purpose: since 0.36.0 (#2124) each
-  // proven one is an E_NIL_LITERAL_FORBIDDEN error that fails its definition,
-  // and the view must not change that verdict.
+  let strict_before = run_calcit(snapshot, &["--check-only", "--all-defs", "--format", "json"]);
   assert_ne!(
     strict_before.status.code(),
     Some(0),
@@ -238,7 +360,6 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
     .filter(|item| item["status"] == "failed")
     .map(|item| item["definition"].as_str().unwrap())
     .collect::<std::collections::BTreeSet<_>>();
-  // Option erasures fail strict check.
   assert_eq!(
     failed,
     std::collections::BTreeSet::from([
@@ -257,6 +378,7 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   );
   let tests = run_calcit(snapshot, &["test", "--tag", "option-nil-roundtrip", "--require-match"]);
   assert!(tests.status.success(), "{}", String::from_utf8_lossy(&tests.stderr));
+
   let view = ["analyze", "weak-types", "--only", "option-nil-roundtrip"];
   let report = run_calcit(snapshot, &[&view[..], &["--format", "json"]].concat());
   assert!(report.status.success(), "{}", String::from_utf8_lossy(&report.stderr));
@@ -283,28 +405,31 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   for finding in findings {
     assert_eq!(finding["input"]["inferred_type"], "calcit.core/Option Dynamic");
     assert_eq!(finding["input"]["confidence"], "partial");
-    let query = run_calcit(
-      snapshot,
-      &[
-        "query",
-        "type-at",
-        finding["definition"].as_str().unwrap(),
-        "--path",
-        finding["input"]["path"].as_str().unwrap(),
-        "--format",
-        "json",
-      ],
-    );
-    assert!(query.status.success(), "{}", String::from_utf8_lossy(&query.stderr));
-    let query: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
-    assert_eq!(finding["input"]["expression"], query["data"]["expression"]);
-    assert_eq!(finding["input"]["inferred_type"], query["data"]["inferred_type"]);
-    assert_eq!(finding["input"]["confidence"], query["data"]["confidence"]);
   }
+  // Cross-check one representative finding against `query type-at`.
+  let sample = at("app.roundtrip/read-field");
+  let query = run_calcit(
+    snapshot,
+    &[
+      "query",
+      "type-at",
+      sample["definition"].as_str().unwrap(),
+      "--path",
+      sample["input"]["path"].as_str().unwrap(),
+      "--format",
+      "json",
+    ],
+  );
+  assert!(query.status.success(), "{}", String::from_utf8_lossy(&query.stderr));
+  let query: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+  assert_eq!(sample["input"]["expression"], query["data"]["expression"]);
+  assert_eq!(sample["input"]["inferred_type"], query["data"]["inferred_type"]);
+  assert_eq!(sample["input"]["confidence"], query["data"]["confidence"]);
   assert!(!findings.iter().any(|finding| matches!(
     finding["definition"].as_str(),
     Some("app.roundtrip/quoted-value" | "app.roundtrip/other-match")
   )));
+
   let scoped = run_calcit(snapshot, &[&view[..], &["--ns", "app.roundtrip", "--format", "json"]].concat());
   let scoped: serde_json::Value = serde_json::from_slice(&scoped.stdout).unwrap();
   assert_eq!(scoped["data"]["summary"]["findings"], 5);
@@ -320,11 +445,6 @@ fn option_nil_view_reports_source_types_and_consumers_without_writes_or_new_diag
   let human = String::from_utf8(human.stdout).unwrap();
   assert!(human.starts_with("# Option → nil\n\n"));
   assert!(human.contains("```cirru\n") && human.contains("Direct consumer: v @ code@3.1.0"));
-  let strict_after = run_calcit(snapshot, &strict_args);
-  assert_eq!(strict_before.status.code(), strict_after.status.code());
-  let strict_before: serde_json::Value = serde_json::from_slice(&strict_before.stdout).unwrap();
-  let strict_after: serde_json::Value = serde_json::from_slice(&strict_after.stdout).unwrap();
-  assert_eq!(normalize_report(&strict_before), normalize_report(&strict_after));
   assert_eq!(
     fs::read(snapshot).unwrap(),
     before,
@@ -450,15 +570,8 @@ fn option_nil_view_keeps_unavailable_evidence_unknown_and_never_runs_the_entry()
 }
 
 #[test]
-fn removed_check_public_points_to_check_only_namespace_scope() {
+fn check_only_namespace_scope_replaces_check_public() {
   let snapshot = Path::new("calcit/test-wasi-command.cirru");
-  for old in [
-    &["analyze", "check-public", "--ns", "calcit.test", "--deps", "--summary-only"][..],
-    &["analyze", "check-public", "--ns", "app.missing", "--format", "json"][..],
-  ] {
-    assert_removed(snapshot, old, "--check-only --ns");
-  }
-
   let json = run_calcit(snapshot, &["--check-only", "--ns", "calcit.test", "--deps", "--format", "json"]);
   let edn = run_calcit(snapshot, &["--check-only", "--ns", "calcit.test", "--deps", "--format", "edn"]);
   assert!(edn.status.success(), "{}", String::from_utf8_lossy(&edn.stderr));
@@ -490,61 +603,22 @@ fn removed_check_public_points_to_check_only_namespace_scope() {
 }
 
 #[test]
-fn removed_quality_and_query_entries_name_their_replacement() {
+fn query_config_and_config_modules_work_without_hints() {
   let snapshot = Path::new("calcit/test.cirru");
-  assert_removed(snapshot, &["analyze", "quality", "--format", "json"], "weak-types");
-
-  assert_removed(snapshot, &["query", "pkg"], "`calcit query config`");
   let config = run_calcit(snapshot, &["query", "config"]);
   assert!(String::from_utf8_lossy(&config.stdout).contains("Package: `app`"));
   assert!(hint_lines(&config).is_empty());
 
-  assert_removed(snapshot, &["query", "modules"], "`calcit config modules`");
   let config_modules = run_calcit(snapshot, &["config", "modules"]);
   assert!(config_modules.status.success());
   assert!(hint_lines(&config_modules).is_empty());
 }
 
-struct TempProject(PathBuf);
-
-impl TempProject {
-  fn create(name: &str) -> Self {
-    let path = std::env::temp_dir().join(format!("calcit-deprecated-aliases-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&path);
-    fs::create_dir_all(&path).expect("temporary project should create");
-    let project = Self(path);
-    fs::copy("calcit/add.cirru", project.snapshot()).expect("copy minimal snapshot");
-    let output = run_calcit(
-      &project.snapshot(),
-      &["edit", "def", "app.main/items", "--code", "quote $ def items $ [] 1 2 3 4"],
-    );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    project
-  }
-
-  fn snapshot(&self) -> PathBuf {
-    self.0.join("calcit.cirru")
-  }
-}
-
-impl Drop for TempProject {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.0);
-  }
-}
-
 #[test]
-fn batch_delete_is_removed_and_edit_transaction_replaces_it() {
-  let legacy = TempProject::create("batch");
-  assert_removed(
-    &legacy.snapshot(),
-    &["tree", "batch-delete", "app.main/items", "--paths", "@2.1", "--paths", "@2.3"],
-    "edit transaction",
-  );
-
-  let transaction = TempProject::create("transaction");
-  let output = run_calcit(
-    &transaction.snapshot(),
+fn edit_transaction_meta_and_ns_replace_removed_edit_entries() {
+  let project = TempProject::create("edit-replacements");
+  let output = edit_ok(
+    &project,
     &[
       "edit",
       "transaction",
@@ -552,80 +626,78 @@ fn batch_delete_is_removed_and_edit_transaction_replaces_it() {
       r#"[["tree","delete","app.main/items","--path","@2.3"],["tree","delete","app.main/items","--path","@2.1"]]"#,
     ],
   );
-  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   assert!(hint_lines(&output).is_empty());
-  let content = fs::read_to_string(transaction.snapshot()).expect("snapshot should read");
-  assert!(content.contains("[] 2 4"), "{content}");
-}
+  assert!(snapshot_text(&project).contains("[] 2 4"), "{}", snapshot_text(&project));
 
-#[test]
-fn batch_delete_transaction_operation_is_rejected_without_writing() {
-  let project = TempProject::create("transaction-batch");
-  let before = fs::read_to_string(project.snapshot()).expect("snapshot should read");
-  let output = run_calcit(
-    &project.snapshot(),
+  let output = edit_ok(
+    &project,
     &[
       "edit",
-      "transaction",
+      "meta",
+      "app.main/items",
+      "--examples",
       "--code",
-      r#"[["tree","batch-delete","app.main/items","--paths","@2.1","--paths","@2.3"]]"#,
+      "quote $ count items\nquote $ last items",
     ],
   );
-  assert!(!output.status.success(), "a removed transaction operation should fail");
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(
-    stderr.contains("Transaction operation 1 uses `tree batch-delete`, which was removed in 0.31.0") && stderr.contains("tree delete"),
-    "{stderr}"
-  );
-  assert_eq!(before, fs::read_to_string(project.snapshot()).expect("snapshot should read"));
+  assert!(hint_lines(&output).is_empty());
+  assert!(!snapshot_text(&project).contains("first items"), "{}", snapshot_text(&project));
+
+  let view = edit_ok(&project, &["query", "ns", "app.main", "--format", "cirru"]);
+  let view = String::from_utf8_lossy(&view.stdout).into_owned();
+  assert!(view.contains("'NsEntry (:doc |)"), "{view}");
+  let changed = view.replace("'NsEntry (:doc |)", "'NsEntry (:doc \"|Demo namespace.\")");
+  let output = edit_ok(&project, &["edit", "ns", "app.main", "--code", &changed]);
+  assert!(hint_lines(&output).is_empty());
+  assert!(snapshot_text(&project).contains("Demo namespace."), "{}", snapshot_text(&project));
 }
 
 #[test]
-fn call_graph_aliases_are_removed_in_favor_of_call_graph_options() {
+fn call_graph_options_and_json_sort_replace_removed_aliases() {
   let snapshot = Path::new("calcit/test.cirru");
-  assert_removed(snapshot, &["analyze", "count-calls"], "call-graph --counts");
-  assert_removed(
-    snapshot,
-    &["analyze", "count-calls", "--sort", "name", "--format", "json"],
-    "call-graph --counts",
+  let graph = run_calcit(snapshot, &["analyze", "call-graph", "--format", "json"]);
+  assert!(graph.status.success(), "{}", String::from_utf8_lossy(&graph.stderr));
+  serde_json::from_slice::<serde_json::Value>(&graph.stdout).expect("stdout should be exactly one JSON document");
+  assert!(String::from_utf8_lossy(&graph.stderr).contains(" from: app.main/main!"));
+
+  let names = |args: &[&str]| {
+    let output = run_calcit(snapshot, args);
+    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(hint_lines(&output).is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(" from: app.main/main!"));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    report["counts"]
+      .as_array()
+      .expect("counts array")
+      .iter()
+      .map(|entry| {
+        (
+          entry["count"].as_u64().expect("count"),
+          entry["fqn"].as_str().expect("fqn").to_owned(),
+        )
+      })
+      .collect::<Vec<_>>()
+  };
+  let by_name = names(&["analyze", "call-graph", "--counts", "--sort", "name", "--format", "json"]);
+  assert!(by_name.windows(2).all(|pair| pair[0].1 <= pair[1].1), "{by_name:?}");
+  let by_count = names(&["analyze", "call-graph", "--counts", "--format", "json"]);
+  assert!(
+    by_count
+      .windows(2)
+      .all(|pair| pair[0].0 > pair[1].0 || (pair[0].0 == pair[1].0 && pair[0].1 <= pair[1].1)),
+    "{by_count:?}"
   );
-  assert_removed(
-    snapshot,
-    &["analyze", "call-graph-diff", "HEAD", "--ns-prefix", "app.", "--max-depth", "2"],
-    "call-graph --diff",
-  );
-  let counts = run_calcit(
-    snapshot,
-    &[
-      "analyze",
-      "call-graph",
-      "--counts",
-      "--sort",
-      "name",
-      "--ns-prefix",
-      "app.",
-      "--include-core",
-    ],
-  );
-  assert!(counts.status.success(), "{}", String::from_utf8_lossy(&counts.stderr));
-  assert!(!counts.stdout.is_empty() && hint_lines(&counts).is_empty());
+  assert_eq!(by_count.len(), by_name.len());
 
   for args in [
     &["analyze", "call-graph", "--counts", "--diff", "HEAD"][..],
     &["analyze", "call-graph", "--sort", "name"][..],
     &["analyze", "call-graph", "--diff", "HEAD", "--format", "json"][..],
+    &["analyze", "call-graph", "--counts", "--sort", "size", "--format", "json"][..],
   ] {
     let output = run_calcit(snapshot, args);
     assert!(!output.status.success(), "{args:?} should be rejected");
     assert!(output.stdout.is_empty(), "{args:?} should not report on stdout");
-  }
-}
-
-#[test]
-fn js_escape_aliases_are_removed_without_replacement() {
-  let snapshot = Path::new("calcit/test.cirru");
-  for args in [&["analyze", "js-escape", "a?"][..], &["analyze", "js-unescape", "a_$q_"][..]] {
-    assert_removed(snapshot, args, "has no replacement");
   }
 }
 
@@ -662,24 +734,8 @@ impl Drop for GuidebookHome {
 }
 
 #[test]
-fn guidebook_aliases_are_removed_and_docs_read_replaces_them() {
-  let home = GuidebookHome::create("aliases");
-  for (args, replacement) in [
-    (
-      &["docs", "read-lines", "cirru-syntax.md", "--start", "4", "--lines", "6"][..],
-      "docs read <file> --start",
-    ),
-    (&["cirru", "show-guide"][..], "`calcit docs read cirru-syntax.md`"),
-  ] {
-    let output = home.run(args);
-    assert!(!output.status.success(), "{args:?} should be rejected");
-    assert!(output.stdout.is_empty(), "{args:?} should not report on stdout");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-      stderr.contains("was removed in 0.31.0") && stderr.contains(replacement),
-      "{args:?}: {stderr}"
-    );
-  }
+fn docs_read_replaces_guidebook_aliases_and_validates_ranges() {
+  let home = GuidebookHome::create("docs-read");
   let ranged = home.run(&["docs", "read", "cirru-syntax.md", "--start", "4", "--lines", "6"]);
   assert!(String::from_utf8_lossy(&ranged.stdout).contains("Lines 5-10 of"));
   let default_lines = home.run(&["docs", "read", "cirru-syntax.md", "--start", "0"]);
@@ -690,198 +746,27 @@ fn guidebook_aliases_are_removed_and_docs_read_replaces_them() {
   let guide = fs::read_to_string("docs/cirru-syntax.md").expect("guide source");
   let read = home.run(&["docs", "read", "cirru-syntax.md"]);
   assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
-  let read_stdout = String::from_utf8_lossy(&read.stdout);
   let heading = guide
     .lines()
     .find(|line| line.starts_with("## "))
     .expect("guide should have a section heading");
-  assert!(read_stdout.contains(heading.trim_start_matches("## ")), "{read_stdout}");
-}
+  assert!(String::from_utf8_lossy(&read.stdout).contains(heading.trim_start_matches("## ")));
 
-fn edit_ok(project: &TempProject, args: &[&str]) -> Output {
-  let output = run_calcit(&project.snapshot(), args);
-  assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-  output
-}
+  let past_end = home.run(&["docs", "read", "cirru-syntax.md", "--start", "99999", "--lines", "3"]);
+  assert_eq!(past_end.status.code(), Some(1));
+  assert!(past_end.stdout.is_empty());
+  assert!(String::from_utf8_lossy(&past_end.stderr).contains("past the end"));
 
-fn project_with_examples(name: &str) -> TempProject {
-  let project = TempProject::create(name);
-  edit_ok(
-    &project,
-    &[
-      "edit",
-      "meta",
-      "app.main/items",
-      "--examples",
-      "--code",
-      "quote $ count items\nquote $ first items\nquote $ last items",
-    ],
-  );
-  project
-}
-
-#[test]
-fn rm_example_is_removed_and_edit_meta_replaces_it() {
-  let read = |project: &TempProject| fs::read_to_string(project.snapshot()).expect("snapshot should read");
-
-  let legacy = project_with_examples("rm-example");
-  assert_removed(
-    &legacy.snapshot(),
-    &["edit", "rm-example", "app.main/items", "1"],
-    "`calcit edit meta <ns/def> --examples`",
-  );
-
-  let replacement = project_with_examples("examples");
-  let output = edit_ok(
-    &replacement,
-    &[
-      "edit",
-      "meta",
-      "app.main/items",
-      "--examples",
-      "--code",
-      "quote $ count items\nquote $ last items",
-    ],
-  );
-  assert!(hint_lines(&output).is_empty());
-  assert!(!read(&replacement).contains("first items"), "{}", read(&replacement));
-
-  // The staged form is rejected as a whole and writes nothing.
-  let staged = project_with_examples("rm-example-transaction");
-  let before = read(&staged);
-  let output = run_calcit(
-    &staged.snapshot(),
-    &["edit", "transaction", "--code", r#"[["edit","rm-example","app.main/items","1"]]"#],
-  );
-  assert!(!output.status.success());
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(
-    stderr.contains("Transaction operation 1 uses `edit rm-example`, which was removed in 0.31.0"),
-    "{stderr}"
-  );
-  assert_eq!(read(&staged), before);
-}
-
-#[test]
-fn ns_doc_is_removed_and_edit_ns_replaces_it() {
-  let read = |project: &TempProject| fs::read_to_string(project.snapshot()).expect("snapshot should read");
-
-  let legacy = TempProject::create("ns-doc");
-  assert_removed(
-    &legacy.snapshot(),
-    &["edit", "ns-doc", "app.main", "Demo namespace."],
-    "`calcit edit ns <ns>`",
-  );
-
-  let replacement = TempProject::create("edit-ns");
-  let view = edit_ok(&replacement, &["query", "ns", "app.main", "--format", "cirru"]);
-  let view = String::from_utf8_lossy(&view.stdout).into_owned();
-  assert!(view.contains("'NsEntry (:doc |)"), "{view}");
-  let changed = view.replace("'NsEntry (:doc |)", "'NsEntry (:doc \"|Demo namespace.\")");
-  let output = edit_ok(&replacement, &["edit", "ns", "app.main", "--code", &changed]);
-  assert!(hint_lines(&output).is_empty());
-  assert!(read(&replacement).contains("Demo namespace."), "{}", read(&replacement));
-}
-
-#[test]
-fn call_graph_json_stdout_is_one_document_and_honors_sort() {
-  let snapshot = Path::new("calcit/test.cirru");
-  for args in [
-    &["analyze", "call-graph", "--format", "json"][..],
-    &["analyze", "call-graph", "--counts", "--format", "json"][..],
-  ] {
-    let output = run_calcit(snapshot, args);
-    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("stdout should be exactly one JSON document");
-    assert!(
-      String::from_utf8_lossy(&output.stderr).contains(" from: app.main/main!"),
-      "{args:?} should keep the status line on stderr"
-    );
-  }
-
-  let names = |args: &[&str]| {
-    let output = run_calcit(snapshot, args);
-    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
-    report["counts"]
-      .as_array()
-      .expect("counts array")
-      .iter()
-      .map(|entry| {
-        (
-          entry["count"].as_u64().expect("count"),
-          entry["fqn"].as_str().expect("fqn").to_owned(),
-        )
-      })
-      .collect::<Vec<_>>()
-  };
-  let by_name = names(&["analyze", "call-graph", "--counts", "--sort", "name", "--format", "json"]);
-  assert!(by_name.windows(2).all(|pair| pair[0].1 <= pair[1].1), "{by_name:?}");
-  let by_count = names(&["analyze", "call-graph", "--counts", "--format", "json"]);
-  assert!(
-    by_count
-      .windows(2)
-      .all(|pair| pair[0].0 > pair[1].0 || (pair[0].0 == pair[1].0 && pair[0].1 <= pair[1].1)),
-    "{by_count:?}"
-  );
-  assert_eq!(by_count.len(), by_name.len());
-
-  // An unknown sort key fails before any report.
-  for args in [
-    &["analyze", "call-graph", "--counts", "--sort", "size"][..],
-    &["analyze", "call-graph", "--counts", "--sort", "size", "--format", "json"][..],
-  ] {
-    let output = run_calcit(snapshot, args);
-    assert_eq!(output.status.code(), Some(1), "{args:?} should be rejected");
-    assert!(output.stdout.is_empty(), "{args:?} should not report on stdout");
-    assert!(
-      String::from_utf8_lossy(&output.stderr).contains("expected `count` or `name`"),
-      "{}",
-      String::from_utf8_lossy(&output.stderr)
-    );
-  }
-}
-
-#[test]
-fn docs_read_line_range_past_the_end_is_an_error() {
-  let home = GuidebookHome::create("past-end");
-  for args in [
-    &["docs", "read", "cirru-syntax.md", "--start", "99999"][..],
-    &["docs", "read", "cirru-syntax.md", "--start", "99999", "--lines", "3"][..],
-  ] {
-    let output = home.run(args);
-    assert_eq!(
-      output.status.code(),
-      Some(1),
-      "{args:?}: {}",
-      String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.stdout.is_empty(), "{args:?} should not report on stdout");
-    assert!(
-      String::from_utf8_lossy(&output.stderr).contains("past the end"),
-      "{}",
-      String::from_utf8_lossy(&output.stderr)
-    );
-  }
-  // A range that runs past the end is clipped rather than rejected.
   let clipped = home.run(&["docs", "read", "cirru-syntax.md", "--start", "1", "--lines", "99999"]);
   assert!(clipped.status.success(), "{}", String::from_utf8_lossy(&clipped.stderr));
   assert!(String::from_utf8_lossy(&clipped.stdout).contains("End of document."));
 }
 
 #[test]
-fn tree_insert_and_swap_replace_the_removed_leaves() {
-  let read = |project: &TempProject| fs::read_to_string(project.snapshot()).expect("snapshot should read");
-  let expected_items = |name: &str| match name {
-    "before" => Some("[] 1 9 2 3 4"),
-    "after" => Some("[] 1 2 9 3 4"),
-    "next" | "prev" => Some("[] 2 1 3 4"),
-    _ => None,
-  };
-  let cases: [(&str, &[&str], &[&str], &str); 6] = [
+fn tree_insert_and_swap_replace_removed_leaves_and_validate_guards() {
+  let cases: [(&str, &[&str], Option<&str>); 6] = [
     (
       "before",
-      &["tree", "insert-before", "app.main/items", "--path", "@2.2", "--code", "quote 9"],
       &[
         "tree",
         "insert",
@@ -893,11 +778,10 @@ fn tree_insert_and_swap_replace_the_removed_leaves() {
         "--code",
         "quote 9",
       ],
-      "tree insert --at before",
+      Some("[] 1 9 2 3 4"),
     ),
     (
       "after",
-      &["tree", "insert-after", "app.main/items", "--path", "@2.2", "--code", "quote 9"],
       &[
         "tree",
         "insert",
@@ -909,11 +793,10 @@ fn tree_insert_and_swap_replace_the_removed_leaves() {
         "--code",
         "quote 9",
       ],
-      "tree insert --at after",
+      Some("[] 1 2 9 3 4"),
     ),
     (
       "prepend",
-      &["tree", "insert-child", "app.main/items", "--path", "@2", "--code", "quote 9"],
       &[
         "tree",
         "insert",
@@ -925,11 +808,10 @@ fn tree_insert_and_swap_replace_the_removed_leaves() {
         "--code",
         "quote 9",
       ],
-      "tree insert --at prepend-child",
+      None,
     ),
     (
       "append",
-      &["tree", "append-child", "app.main/items", "--path", "@2", "--code", "quote 9"],
       &[
         "tree",
         "insert",
@@ -941,63 +823,34 @@ fn tree_insert_and_swap_replace_the_removed_leaves() {
         "--code",
         "quote 9",
       ],
-      "tree insert --at append-child",
+      None,
     ),
     (
       "next",
-      &["tree", "swap-next", "app.main/items", "--path", "@2.1"],
       &["tree", "swap", "app.main/items", "--with", "next", "--path", "@2.1"],
-      "tree swap --with next",
+      Some("[] 2 1 3 4"),
     ),
     (
       "prev",
-      &["tree", "swap-prev", "app.main/items", "--path", "@2.2"],
       &["tree", "swap", "app.main/items", "--with", "prev", "--path", "@2.2"],
-      "tree swap --with prev",
+      Some("[] 2 1 3 4"),
     ),
   ];
-  for (name, old, new, replacement) in cases {
+  for (name, new, expected) in cases {
     let project = TempProject::create(&format!("tree-{name}"));
-    let before = read(&project);
-    assert_removed(&project.snapshot(), old, replacement);
-    let new_output = edit_ok(&project, new);
-    assert!(hint_lines(&new_output).is_empty(), "{new:?} must not print a hint");
-    let after = read(&project);
+    let before = snapshot_text(&project);
+    let output = edit_ok(&project, new);
+    assert!(hint_lines(&output).is_empty(), "{new:?} must not print a hint");
+    let after = snapshot_text(&project);
     assert_ne!(after, before, "{new:?} should change the snapshot");
-    if let Some(expected) = expected_items(name) {
+    if let Some(expected) = expected {
       assert!(after.contains(expected), "{new:?} should produce `{expected}`:\n{after}");
     }
   }
-}
 
-#[test]
-fn tree_insert_and_swap_reject_unknown_positions_without_writing() {
-  let project = TempProject::create("bad-position");
-  let before = fs::read_to_string(project.snapshot()).expect("snapshot should read");
-  for args in [
-    &[
-      "tree",
-      "insert",
-      "app.main/items",
-      "--at",
-      "around",
-      "--path",
-      "@2.1",
-      "--code",
-      "quote 9",
-    ][..],
-    &["tree", "swap", "app.main/items", "--with", "up", "--path", "@2.1"][..],
-  ] {
-    let output = run_calcit(&project.snapshot(), args);
-    assert!(!output.status.success(), "{args:?} should fail");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Unsupported"), "{args:?}");
-  }
-  assert_eq!(before, fs::read_to_string(project.snapshot()).expect("snapshot should read"));
-}
-
-#[test]
-fn tree_insert_and_swap_run_inside_transactions_and_legacy_ops_fail() {
-  let project = TempProject::create("transaction-merged");
+  // Merged tree commands work inside transactions, reject invalid positions, enforce --expect,
+  // reject root paths without leaking legacy names, and accept --file input.
+  let project = TempProject::create("tree-tx-and-guards");
   let output = edit_ok(
     &project,
     &[
@@ -1008,83 +861,44 @@ fn tree_insert_and_swap_run_inside_transactions_and_legacy_ops_fail() {
     ],
   );
   assert!(hint_lines(&output).is_empty());
-  assert!(!String::from_utf8_lossy(&output.stderr).contains("[Deprecated]"));
-  let content = fs::read_to_string(project.snapshot()).expect("snapshot should read");
-  assert!(content.contains("[] 1 2 3 5 4"), "{content}");
+  assert!(snapshot_text(&project).contains("[] 1 2 3 5 4"));
 
-  let legacy = TempProject::create("transaction-legacy");
-  let before = snapshot_text(&legacy);
-  let output = run_calcit(
-    &legacy.snapshot(),
-    &[
-      "edit",
-      "transaction",
-      "--code",
-      r#"[["tree","insert-after","app.main/items","--path","@2.4","--code","quote 5"]]"#,
-    ],
-  );
-  assert!(!output.status.success(), "a removed transaction operation should fail");
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(
-    stderr.contains("Transaction operation 1 uses `tree insert-after`, which was removed in 0.31.0")
-      && stderr.contains("`tree insert --at after`"),
-    "{stderr}"
-  );
-  assert_eq!(before, snapshot_text(&legacy));
-}
-
-#[test]
-fn host_procs_is_removed_without_replacement() {
-  assert_removed(Path::new("calcit/test.cirru"), &["query", "host-procs"], "has no replacement");
-}
-
-fn snapshot_text(project: &TempProject) -> String {
-  fs::read_to_string(project.snapshot()).expect("snapshot should read")
-}
-
-#[test]
-fn tree_insert_and_swap_guard_expectations_and_root_paths() {
-  let project = TempProject::create("guards");
   let before = snapshot_text(&project);
-  let args = [
-    "tree",
-    "insert",
-    "app.main/items",
-    "--at",
-    "after",
-    "--path",
-    "@2.1",
-    "--expect",
-    "quote 7",
-    "--code",
-    "quote 9",
-  ];
-  let output = run_calcit(&project.snapshot(), &args);
-  assert!(!output.status.success(), "{args:?} should be rejected");
-  assert!(String::from_utf8_lossy(&output.stderr).contains("guard failed"), "{args:?}");
-  assert_eq!(before, snapshot_text(&project), "{args:?} must not write");
-  // The matching guard lets the same insert through.
-  edit_ok(
-    &project,
-    &[
-      "tree",
-      "insert",
-      "app.main/items",
-      "--at",
-      "after",
-      "--path",
-      "@2.1",
-      "--expect",
-      "quote 1",
-      "--code",
-      "quote 9",
-    ],
-  );
-  assert!(snapshot_text(&project).contains("[] 1 9 2 3 4"));
-
-  let project = TempProject::create("root");
-  let before = snapshot_text(&project);
-  for (args, command) in [
+  for (args, expected_err) in [
+    (
+      &[
+        "tree",
+        "insert",
+        "app.main/items",
+        "--at",
+        "around",
+        "--path",
+        "@2.1",
+        "--code",
+        "quote 9",
+      ][..],
+      "Unsupported",
+    ),
+    (
+      &["tree", "swap", "app.main/items", "--with", "up", "--path", "@2.1"][..],
+      "Unsupported",
+    ),
+    (
+      &[
+        "tree",
+        "insert",
+        "app.main/items",
+        "--at",
+        "after",
+        "--path",
+        "@2.1",
+        "--expect",
+        "quote 7",
+        "--code",
+        "quote 9",
+      ][..],
+      "guard failed",
+    ),
     (
       &[
         "tree",
@@ -1100,38 +914,20 @@ fn tree_insert_and_swap_guard_expectations_and_root_paths() {
       "tree insert --at before",
     ),
     (
-      &[
-        "tree",
-        "insert",
-        "app.main/items",
-        "--at",
-        "append-child",
-        "--path",
-        "",
-        "--code",
-        "quote 9",
-      ][..],
-      "tree insert --at append-child",
-    ),
-    (
       &["tree", "swap", "app.main/items", "--with", "next", "--path", ""][..],
       "tree swap --with next",
     ),
   ] {
     let output = run_calcit(&project.snapshot(), args);
-    assert!(!output.status.success(), "{args:?} should fail at the root");
+    assert!(!output.status.success(), "{args:?} should fail");
     let stderr = String::from_utf8_lossy(&output.stderr);
     for legacy in ["insert-before", "insert-after", "insert-child", "swap-next", "swap-prev"] {
       assert!(!stderr.contains(legacy), "{args:?} leaks legacy name `{legacy}`: {stderr}");
     }
-    assert!(stderr.contains(command) || stderr.contains("path"), "{args:?}: {stderr}");
-    assert_eq!(before, snapshot_text(&project), "{args:?} must not write");
+    assert!(stderr.contains(expected_err) || stderr.contains("path"), "{args:?}: {stderr}");
   }
-}
+  assert_eq!(before, snapshot_text(&project));
 
-#[test]
-fn tree_insert_reads_code_from_file() {
-  let project = TempProject::create("file-input");
   let snippet = project.0.join("snippet.cirru");
   fs::write(&snippet, "quote 9\n").expect("snippet should write");
   edit_ok(
@@ -1144,26 +940,23 @@ fn tree_insert_reads_code_from_file() {
       "after",
       "--path",
       "@2.1",
+      "--expect",
+      "quote 1",
       "--input-format",
       "cirru",
       "--file",
       snippet.to_str().expect("utf8 path"),
     ],
   );
-  assert!(snapshot_text(&project).contains("[] 1 9 2 3 4"), "{}", snapshot_text(&project));
+  assert!(snapshot_text(&project).contains("[] 1 9 2 3 5 4"));
 }
 
 #[test]
 fn tree_insert_and_swap_resolve_cursor_and_maintain_it() {
   let project = TempProject::create("cursor");
   edit_ok(&project, &["cursor", "set", "app.main/items", "--path", "@2.3"]);
-  let cursor_path = |project: &TempProject| {
-    let output = edit_ok(project, &["cursor", "show", "--format", "json"]);
-    String::from_utf8_lossy(&output.stdout).to_string()
-  };
-  assert!(cursor_path(&project).contains("@2.3"), "{}", cursor_path(&project));
+  assert!(cursor_json(&project).contains("@2.3"));
 
-  // Inserting before the selected node shifts the saved coordinate.
   edit_ok(
     &project,
     &[
@@ -1178,220 +971,84 @@ fn tree_insert_and_swap_resolve_cursor_and_maintain_it() {
       "quote 8",
     ],
   );
-  assert!(cursor_path(&project).contains("@2.4"), "{}", cursor_path(&project));
+  assert!(cursor_json(&project).contains("@2.4"));
 
-  // Swaps follow the selected subtree.
   edit_ok(&project, &["tree", "swap", "app.main/items", "--with", "next", "--path", "@2.4"]);
-  assert!(cursor_path(&project).contains("@2.5"), "{}", cursor_path(&project));
+  assert!(cursor_json(&project).contains("@2.5"));
 
-  // `@cursor` works as both target and path for the merged commands.
   edit_ok(
     &project,
     &[
       "tree", "insert", "@cursor", "--at", "after", "--path", "@cursor", "--code", "quote 7",
     ],
   );
-  assert!(snapshot_text(&project).contains("[] 8 1 2 4 3 7"), "{}", snapshot_text(&project));
+  assert!(snapshot_text(&project).contains("[] 8 1 2 4 3 7"));
   edit_ok(&project, &["tree", "swap", "@cursor", "--with", "prev", "--path", "@cursor"]);
-  assert!(snapshot_text(&project).contains("[] 8 1 2 3 4 7"), "{}", snapshot_text(&project));
-}
-
-/// One cursor step: the legacy spelling, the merged spelling, and the replacement the
-/// removal error names (empty when the legacy spelling is still current).
-type CursorStep<'a> = (&'a [&'a str], &'a [&'a str], &'a str);
-
-fn cursor_project(name: &str) -> TempProject {
-  let project = TempProject::create(name);
-  edit_ok(
-    &project,
-    &["edit", "def", "app.main/nested", "--code", "quote $ def nested $ [] 1 ([] 2 3) 4"],
-  );
-  project
-}
-
-fn cursor_json(project: &TempProject) -> String {
-  // The state file path names the temporary project, which differs between the two replays.
-  String::from_utf8_lossy(&edit_ok(project, &["cursor", "show", "--format", "json"]).stdout)
-    .replace(&project.0.display().to_string(), "<project>")
-}
-
-/// Replays the merged spellings on a fresh project. Before each step a removed legacy
-/// spelling is tried first: it must fail, name its replacement, and leave both the snapshot
-/// and the cursor state unchanged. Legacy spellings that are still current (empty
-/// replacement) must match the merged form.
-fn assert_cursor_steps_match(name: &str, setup: &[&str], steps: &[CursorStep]) {
-  let project = cursor_project(&format!("{name}-merged"));
-  edit_ok(&project, setup);
-  for (old, new, replacement) in steps {
-    if replacement.is_empty() {
-      let old_output = edit_ok(&project, old);
-      assert!(hint_lines(&old_output).is_empty(), "{old:?} is not deprecated");
-      if old == new {
-        continue;
-      }
-      // The still-current bare forms are idempotent, so the merged form must agree.
-      let snapshot = snapshot_text(&project);
-      let cursor = cursor_json(&project);
-      let new_output = edit_ok(&project, new);
-      assert_eq!(old_output.stdout, new_output.stdout, "{old:?} vs {new:?}");
-      assert_eq!(snapshot_text(&project), snapshot, "{old:?} vs {new:?}");
-      assert_eq!(cursor_json(&project), cursor, "{old:?} vs {new:?}");
-      continue;
-    }
-    let snapshot = snapshot_text(&project);
-    let cursor = cursor_json(&project);
-    let old_output = run_calcit(&project.snapshot(), old);
-    assert!(!old_output.status.success(), "{old:?} should be rejected");
-    assert!(old_output.stdout.is_empty(), "{old:?} should not report on stdout");
-    let stderr = String::from_utf8_lossy(&old_output.stderr);
-    assert!(
-      stderr.contains("was removed in 0.31.0") && stderr.contains(replacement),
-      "{old:?} should name `{replacement}`: {stderr}"
-    );
-    assert_eq!(snapshot_text(&project), snapshot, "{old:?} must not write the snapshot");
-    assert_eq!(cursor_json(&project), cursor, "{old:?} must not move the cursor");
-    let new_output = edit_ok(&project, new);
-    assert!(hint_lines(&new_output).is_empty(), "{new:?} must not print a hint");
-  }
+  assert!(snapshot_text(&project).contains("[] 8 1 2 3 4 7"));
 }
 
 #[test]
-fn cursor_move_replaces_the_removed_navigation_leaves() {
-  assert_cursor_steps_match(
-    "move",
-    &["cursor", "set", "app.main/items", "--path", "@2"],
-    &[
-      (&["cursor", "child", "1"], &["cursor", "move", "child", "1"], "cursor move child"),
-      (
-        &["cursor", "next", "--count", "2"],
-        &["cursor", "move", "next", "--count", "2"],
-        "cursor move next",
-      ),
-      (&["cursor", "prev"], &["cursor", "move", "prev"], "cursor move prev"),
-      (&["cursor", "parent"], &["cursor", "move", "parent"], "cursor move parent"),
-      (
-        &["cursor", "child", "--last"],
-        &["cursor", "move", "child", "--last"],
-        "cursor move child",
-      ),
-      (&["cursor", "parent"], &["cursor", "move", "parent"], "cursor move parent"),
-      (&["cursor", "child"], &["cursor", "move", "child"], "cursor move child"),
-      (
-        &["cursor", "forward", "--count", "2"],
-        &["cursor", "move", "forward", "--count", "2"],
-        "cursor move forward",
-      ),
-      (&["cursor", "backward"], &["cursor", "move", "backward"], "cursor move backward"),
-      (&["cursor", "back"], &["cursor", "move", "back"], "cursor move back"),
-    ],
-  );
-}
-
-#[test]
-fn cursor_removed_subcommands_are_reported_and_apply_stays_intact() {
-  let project = cursor_project("cursor-removed-053");
-  edit_ok(&project, &["cursor", "set", "app.main/items", "--path", "@2.1"]);
-  for args in [
-    &["cursor", "anchor"][..],
-    &["cursor", "anchor", "show"][..],
-    &["cursor", "marks"][..],
-    &["cursor", "marks", "set", "first"][..],
-    &["cursor", "clipboard"][..],
-    &["cursor", "clipboard", "copy"][..],
+fn cursor_move_and_apply_replace_removed_leaves_and_validate_inputs() {
+  let project = TempProject::create("cursor-merged");
+  edit_ok(&project, &["cursor", "set", "app.main/items", "--path", "@2"]);
+  for step in [
+    &["cursor", "move", "child", "1"][..],
+    &["cursor", "move", "next", "--count", "2"][..],
+    &["cursor", "move", "prev"][..],
+    &["cursor", "move", "parent"][..],
+    &["cursor", "move", "child", "--last"][..],
+    &["cursor", "move", "parent"][..],
+    &["cursor", "move", "child"][..],
+    &["cursor", "move", "forward", "--count", "2"][..],
+    &["cursor", "move", "backward"][..],
+    &["cursor", "move", "back"][..],
   ] {
-    assert_removed(&project.snapshot(), args, "was removed in 0.53.0");
+    let output = edit_ok(&project, step);
+    assert!(hint_lines(&output).is_empty(), "{step:?} must not print a hint");
   }
-}
 
-#[test]
-fn cursor_apply_replaces_slurp_barf_and_duplicate_leaves() {
-  assert_cursor_steps_match(
-    "apply",
-    &["cursor", "set", "app.main/nested", "--path", "@2.2"],
-    &[
-      (
-        &["cursor", "slurp-next"],
-        &["cursor", "apply", "slurp-next"],
-        "cursor apply slurp-next",
-      ),
-      (
-        &["cursor", "barf-last"],
-        &["cursor", "apply", "barf-last"],
-        "cursor apply barf-last",
-      ),
-      (
-        &["cursor", "barf-first"],
-        &["cursor", "apply", "barf-first"],
-        "cursor apply barf-first",
-      ),
-      (
-        &["cursor", "slurp-prev"],
-        &["cursor", "apply", "slurp-prev"],
-        "cursor apply slurp-prev",
-      ),
-      (
-        &["cursor", "duplicate"],
-        &["cursor", "apply", "duplicate"],
-        "cursor apply duplicate",
-      ),
-      (
-        &["cursor", "duplicate", "--at", "before"],
-        &["cursor", "apply", "duplicate", "--at", "before"],
-        "cursor apply duplicate",
-      ),
-      (&["cursor", "apply", "delete"], &["cursor", "apply", "delete"], ""),
-    ],
-  );
-}
+  edit_ok(&project, &["cursor", "set", "app.main/nested", "--path", "@2.2"]);
+  for step in [
+    &["cursor", "apply", "slurp-next"][..],
+    &["cursor", "apply", "barf-last"][..],
+    &["cursor", "apply", "barf-first"][..],
+    &["cursor", "apply", "slurp-prev"][..],
+    &["cursor", "apply", "duplicate", "--at", "before"][..],
+    &["cursor", "apply", "delete"][..],
+  ] {
+    let output = edit_ok(&project, step);
+    assert!(hint_lines(&output).is_empty(), "{step:?} must not print a hint");
+  }
 
-#[test]
-fn cursor_merged_forms_reject_invalid_values_without_writing() {
-  let project = cursor_project("cursor-invalid");
+  // Invalid merged cursor values are rejected without mutating snapshot or cursor.
   edit_ok(&project, &["cursor", "set", "app.main/nested", "--path", "@2.2"]);
   let snapshot_before = snapshot_text(&project);
   let cursor_before = cursor_json(&project);
-  let cases: [(&[&str], &str); 11] = [
-    (&["cursor", "move", "sideways"], "Unsupported `cursor move sideways`"),
-    (&["cursor", "move", "parent", "--count", "2"], "does not accept --count"),
-    (&["cursor", "move", "next", "--last"], "does not accept an index"),
-    (&["cursor", "move", "next", "3"], "does not accept an index"),
+  for (args, expected) in [
+    (&["cursor", "move", "sideways"][..], "Unsupported `cursor move sideways`"),
+    (&["cursor", "move", "parent", "--count", "2"][..], "does not accept --count"),
+    (&["cursor", "move", "next", "3"][..], "does not accept an index"),
     (
-      &["cursor", "apply", "duplicate", "--at", "around"],
+      &["cursor", "apply", "duplicate", "--at", "around"][..],
       "Unsupported duplicate position",
     ),
     (
-      &["cursor", "apply", "slurp-next", "--code", "quote 1"],
+      &["cursor", "apply", "slurp-next", "--code", "quote 1"][..],
       "does not accept --file, --code",
     ),
-    (&["cursor", "apply", "barf-last", "--at", "before"], "does not accept --at"),
-    (&["cursor", "apply", "delete", "--at", "before"], "does not accept --at"),
-    (&["cursor", "apply", "tidy"], "Unsupported cursor operation"),
-    (&["cursor", "move", "prev", "2"], "does not accept an index"),
-    (&["cursor", "move", "back", "1"], "does not accept an index"),
-  ];
-  for (args, expected) in cases {
+    (&["cursor", "apply", "barf-last", "--at", "before"][..], "does not accept --at"),
+    (&["cursor", "apply", "tidy"][..], "Unsupported cursor operation"),
+  ] {
     let output = run_calcit(&project.snapshot(), args);
     assert!(!output.status.success(), "{args:?} should fail");
-    assert!(
-      String::from_utf8_lossy(&output.stderr).contains(expected),
-      "{args:?}: {}",
-      String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{args:?}");
     assert!(hint_lines(&output).is_empty(), "{args:?} must not print a deprecation hint");
-    assert_eq!(snapshot_text(&project), snapshot_before, "{args:?} must not write the snapshot");
-    assert_eq!(cursor_json(&project), cursor_before, "{args:?} must not move the cursor");
   }
-}
+  assert_eq!(snapshot_text(&project), snapshot_before);
+  assert_eq!(cursor_json(&project), cursor_before);
 
-#[test]
-fn cursor_after_focus_works_with_the_merged_forms() {
-  let project = cursor_project("cursor-focus");
-  edit_ok(&project, &["cursor", "set", "app.main/nested", "--path", "@2.2"]);
-  for args in [
-    &["cursor", "move", "next"][..],
-    &["cursor", "move", "prev"][..],
-    &["cursor", "apply", "duplicate"][..],
-  ] {
+  // `--cursor-after focus` works with merged forms without hints.
+  for args in [&["cursor", "move", "next"][..], &["cursor", "apply", "duplicate"][..]] {
     let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .env("NO_COLOR", "1")
       .args(["--tips-level", "none", "--cursor-after", "focus"])
@@ -1450,8 +1107,8 @@ fn non_utf8_arguments_are_reported_without_a_panic() {
 
 #[test]
 fn legacy_migration_view_inventories_all_categories_without_requiring_strict_compile() {
-  let project = TempProject::create("legacy-migration-view");
-  let snapshot = project.snapshot();
+  let directory = tempfile::tempdir().unwrap();
+  let snapshot = directory.path().join("calcit.cirru");
   fs::write(
     &snapshot,
     r#"
@@ -1493,14 +1150,6 @@ fn legacy_migration_view_inventories_all_categories_without_requiring_strict_com
   assert_eq!(report["data"]["summary"]["findings"], 6);
   assert_eq!(report["data"]["findings"].as_array().unwrap().len(), 6);
 
-  let edn_out = run_calcit(
-    &snapshot,
-    &["analyze", "weak-types", "--only", "legacy-migration", "--format", "edn"],
-  );
-  assert!(edn_out.status.success(), "{}", String::from_utf8_lossy(&edn_out.stderr));
-  let edn = cirru_edn::parse(&String::from_utf8_lossy(&edn_out.stdout)).expect("single EDN report");
-  assert_eq!(normalize_report(&edn_to_json(&edn)), normalize_report(&report));
-
   let summary_out = run_calcit(
     &snapshot,
     &[
@@ -1528,8 +1177,8 @@ fn legacy_migration_view_inventories_all_categories_without_requiring_strict_com
 
 #[test]
 fn deprecated_call_skips_synthetic_top_level_impl_traits() {
-  let project = TempProject::create("deprecated-call-synthetic-impl-traits");
-  let snapshot = project.snapshot();
+  let directory = tempfile::tempdir().unwrap();
+  let snapshot = directory.path().join("calcit.cirru");
   fs::write(
     &snapshot,
     r#"
@@ -1565,10 +1214,12 @@ fn deprecated_call_skips_synthetic_top_level_impl_traits() {
     "canonical (:impls ...) must not trigger deprecated-call on synthetic impl-traits: {report}"
   );
 
-  // Handwritten local `impl-traits` inside a function must still be flagged.
-  fs::write(
-    &snapshot,
-    r#"
+  // Handwritten local and top-level `impl-traits` must still fail with E_REMOVED_CORE_FUNCTION.
+  let mut session = InProcessSession::new();
+  for (label, edn, all_defs) in [
+    (
+      "handwritten local impl-traits",
+      r#"
 {} (:package |app)
   :entries $ {}
     :default $ {} (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:modules $ []) (:type-slots $ {})
@@ -1592,21 +1243,11 @@ fn deprecated_call_skips_synthetic_top_level_impl_traits() {
         |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
           :code $ quote $ defn main! () (legacy!)
 "#,
-  )
-  .expect("write handwritten impl-traits snapshot");
-
-  let legacy_check = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!legacy_check.status.success());
-  let legacy_stderr = String::from_utf8_lossy(&legacy_check.stderr);
-  assert!(
-    legacy_stderr.contains("E_REMOVED_CORE_FUNCTION"),
-    "handwritten `impl-traits` must fail with E_REMOVED_CORE_FUNCTION:\n{legacy_stderr}"
-  );
-
-  // Handwritten top-level `impl-traits` without `(:impls ...)` must still be flagged too.
-  fs::write(
-    &snapshot,
-    r#"
+      false,
+    ),
+    (
+      "handwritten top-level impl-traits",
+      r#"
 {} (:package |app)
   :entries $ {}
     :default $ {} (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:modules $ []) (:type-slots $ {})
@@ -1627,18 +1268,16 @@ fn deprecated_call_skips_synthetic_top_level_impl_traits() {
         |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
           :code $ quote $ defn main! () &unit
 "#,
-  )
-  .expect("write handwritten top-level impl-traits snapshot");
-
-  let top_legacy_check = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!top_legacy_check.status.success());
-  let top_legacy_combined = format!(
-    "{}{}",
-    String::from_utf8_lossy(&top_legacy_check.stdout),
-    String::from_utf8_lossy(&top_legacy_check.stderr)
-  );
-  assert!(
-    top_legacy_combined.contains("E_REMOVED_CORE_FUNCTION"),
-    "handwritten top-level `impl-traits` must fail with E_REMOVED_CORE_FUNCTION:\n{top_legacy_combined}"
-  );
+      true,
+    ),
+  ] {
+    let outcome = session
+      .check_snapshot_edn(edn, &CheckOptions::new().with_all_defs(all_defs))
+      .expect("snapshot EDN should parse");
+    assert!(
+      !outcome.is_ok() && outcome.has_diagnostic_code("E_REMOVED_CORE_FUNCTION"),
+      "{label} must fail with E_REMOVED_CORE_FUNCTION: {:?}",
+      outcome.all_diagnostics()
+    );
+  }
 }

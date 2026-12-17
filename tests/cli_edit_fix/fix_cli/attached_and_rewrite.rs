@@ -204,48 +204,75 @@ fn absence_fix_keeps_unproven_calls_for_review_and_rejects_partial_invalid_write
 }
 
 fn structural_rewrite_fixture() -> (TestDirectory, PathBuf) {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/deep-recursion.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(&snapshot, &["query", "config", "--format", "json"]),
-    "inspect rewrite fixture configuration",
-  );
-  for (name, code, overwrite) in [
-    ("main!", "quote $ defn main! () &unit", true),
-    ("legacy", "quote $ defn legacy (n) (&+ n 1)", false),
-    ("preferred", "quote $ defn preferred (n) (&+ n 1)", false),
-    ("wrapper", "quote $ defn wrapper () (legacy $ legacy 1)", false),
-    ("quoted", "quote $ defn quoted () (quote $ legacy 1) &unit", false),
-  ] {
-    let target = format!("app.main/{name}");
-    let mut args = vec!["edit", "def", &target, "--input-format", "cirru", "--code", code];
-    if overwrite {
-      args.push("--overwrite");
-    }
-    assert_success(&run_calcit(&snapshot, &args), "create structural rewrite source");
-  }
-  for name in ["legacy", "preferred"] {
-    assert_success(
-      &run_calcit(
-        &snapshot,
-        &[
-          "edit",
-          "schema",
-          &format!("app.main/{name}"),
-          "--input-format",
-          "cirru",
-          "--code",
-          "quote $ Fn Number (-> Number)",
-        ],
-      ),
-      "declare helper contract",
-    );
-  }
-  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.extra"]), "add second namespace");
-  assert_success(
-    &run_calcit(
-      &snapshot,
+  let (directory, snapshot) = copy_fixture("tests/fixtures/deep-recursion.cirru");
+  apply_edit_transaction(
+    &snapshot,
+    &[
+      &[
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () &unit",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/legacy",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn legacy (n) (&+ n 1)",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/preferred",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn preferred (n) (&+ n 1)",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/wrapper",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn wrapper () (legacy $ legacy 1)",
+      ],
+      &[
+        "edit",
+        "def",
+        "app.main/quoted",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn quoted () (quote $ legacy 1) &unit",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/legacy",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> Number)",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/preferred",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> Number)",
+      ],
+      &["edit", "add-ns", "app.extra"],
       &[
         "edit",
         "add-import",
@@ -255,12 +282,6 @@ fn structural_rewrite_fixture() -> (TestDirectory, PathBuf) {
         "--code",
         "quote $ app.main :refer $ legacy preferred",
       ],
-    ),
-    "import reviewed helpers",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
       &[
         "edit",
         "def",
@@ -270,61 +291,81 @@ fn structural_rewrite_fixture() -> (TestDirectory, PathBuf) {
         "--code",
         "quote $ defn second () (legacy 3)",
       ],
-    ),
-    "create cross-namespace call",
-  );
-  for (target, returns) in [
-    ("app.main/main!", "Unit"),
-    ("app.main/quoted", "Unit"),
-    ("app.main/wrapper", "Number"),
-    ("app.extra/second", "Number"),
-  ] {
-    assert_success(
-      &run_calcit(
-        &snapshot,
-        &[
-          "edit",
-          "schema",
-          target,
-          "--input-format",
-          "cirru",
-          "--code",
-          &format!("quote $ Fn (-> {returns})"),
-        ],
-      ),
-      "declare zero-argument source contract",
-    );
-  }
-  for (name, code) in [
-    ("direct", "quote $ assert= 2 $ legacy 1"),
-    ("nested", "quote $ assert= 3 $ wrapper"),
-    ("quoted-data", "quote $ assert= (quote $ legacy 1) (quote $ legacy 1)"),
-  ] {
-    assert_success(
-      &run_calcit(
-        &snapshot,
-        &[
-          "edit",
-          "add-test",
-          "app.main/main!",
-          name,
-          "--tags",
-          "unit,structural",
-          "--input-format",
-          "cirru",
-          "--code",
-          code,
-        ],
-      ),
-      "attach Calcit semantics",
-    );
-  }
-  assert_success(
-    &run_calcit(
-      &snapshot,
+      &[
+        "edit",
+        "schema",
+        "app.main/main!",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (-> Unit)",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/quoted",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (-> Unit)",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.main/wrapper",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (-> Number)",
+      ],
+      &[
+        "edit",
+        "schema",
+        "app.extra/second",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (-> Number)",
+      ],
+      &[
+        "edit",
+        "add-test",
+        "app.main/main!",
+        "direct",
+        "--tags",
+        "unit,structural",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ assert= 2 $ legacy 1",
+      ],
+      &[
+        "edit",
+        "add-test",
+        "app.main/main!",
+        "nested",
+        "--tags",
+        "unit,structural",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ assert= 3 $ wrapper",
+      ],
+      &[
+        "edit",
+        "add-test",
+        "app.main/main!",
+        "quoted-data",
+        "--tags",
+        "unit,structural",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ assert= (quote $ legacy 1) (quote $ legacy 1)",
+      ],
       &["edit", "meta", "app.main/main!", "--examples", "--code", "quote $ legacy 2"],
-    ),
-    "attach example",
+    ],
+    "create structural rewrite fixture",
   );
   (directory, snapshot)
 }
