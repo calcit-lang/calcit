@@ -265,7 +265,16 @@ pub(crate) fn bind_generic_vars_with<C: GenericBindContext>(
         return true;
       }
       let bound = match lookup_type_var_binding(bindings, name) {
-        Some(existing) if existing == actual => return true,
+        Some(existing)
+          if existing == actual
+            || matches!(
+              (existing.as_ref(), actual.as_ref()),
+              (CalcitTypeAnnotation::TypeVar(a), CalcitTypeAnnotation::TypeVar(b))
+                if a.trim_start_matches('\'') == b.trim_start_matches('\'')
+            ) =>
+        {
+          return true;
+        }
         Some(existing) => match ctx.merge_binding(existing, actual) {
           Some(joined) => joined,
           None => return false,
@@ -296,7 +305,11 @@ pub(crate) fn bind_generic_vars_with<C: GenericBindContext>(
     (CalcitTypeAnnotation::AssocType(base, assoc, t_args), _) => {
       let proj =
         CalcitTypeAnnotation::project_associated_type_with_args(base.substitute_type_vars(bindings), assoc.clone(), t_args.clone());
-      if proj.as_ref() != u_tmpl.as_ref() {
+      // Only re-enter template matching when projection actually reduced the outer
+      // associated type. If `base` merely substituted to a caller type variable
+      // (leaving `AssocType(U, assoc, ..)`), recursing on `proj` would treat `U`
+      // as a template variable instead of matching `base` against `u_act`.
+      if !matches!(proj.as_ref(), CalcitTypeAnnotation::AssocType(_, pa, _) if pa == assoc) && proj.as_ref() != u_tmpl.as_ref() {
         return bind_generic_vars_with(ctx, &proj, actual, bindings);
       }
       if let CalcitTypeAnnotation::AssocType(ab, aa, a_args) = u_act.as_ref()

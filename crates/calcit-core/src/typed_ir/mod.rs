@@ -194,6 +194,11 @@ pub(super) fn normalize_lexical_type_vars(ty: &Arc<CalcitTypeAnnotation>) -> Arc
       cloned.return_type = normalize_lexical_type_vars(&sig.return_type);
       Arc::new(CalcitTypeAnnotation::Fn(Arc::new(cloned)))
     }
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => Arc::new(CalcitTypeAnnotation::AssocType(
+      normalize_lexical_type_vars(base),
+      assoc.clone(),
+      Arc::new(args.iter().map(normalize_lexical_type_vars).collect()),
+    )),
     _ => ty.clone(),
   }
 }
@@ -253,6 +258,11 @@ pub(super) fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, dec
       cloned.return_type = qualify_schema_type_refs_in_ns(&sig.return_type, declaring_ns);
       Arc::new(CalcitTypeAnnotation::Fn(Arc::new(cloned)))
     }
+    CalcitTypeAnnotation::AssocType(base, assoc, args) => Arc::new(CalcitTypeAnnotation::AssocType(
+      qualify_schema_type_refs_in_ns(base, declaring_ns),
+      assoc.clone(),
+      Arc::new(args.iter().map(|a| qualify_schema_type_refs_in_ns(a, declaring_ns)).collect()),
+    )),
     _ => ty.clone(),
   }
 }
