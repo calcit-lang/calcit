@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.66.0-rc.1（预览版）：诊断编码收敛与编译器管线统一
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。本版本聚焦编译器深度精简与效果多态补齐：
+
+- **诊断编码收敛至 99 个正交编码**：诊断编码由 `375` 个收敛至 `99` 个（降幅 `73.6%`），统一归入 6 大正交类别；若脚本或 CI 断言旧的细分诊断码，需按最新正交编码表更新。
+- **高阶集合回调效果多态与词法 `:js-ffi` 能力继承**：在集合高阶函数中自动传播回调效果并支持词法作用域内的 `:js-ffi` 能力继承，减少显式标注与误报。
+- **编译器内部架构统一**：`typed_ir_lint/` 精简 `51.8%`（`10,911 → 5,260 LOC`）并引入共享 `Linter` / `CalcitTrait` 校验辅助；移除 `CalcitTypeAnnotation::Trait` 与 `Custom(Arc<Calcit>)` 并统一 `compatibility.rs` / `fn_type.rs` 类型关系引擎；跨 4 阶段统一 `typed_ir/desugar.rs` Core IR 脱糖层，JS/WASM 双后端净减 `1,328` 行特判代码。
+
 ## 0.65.0 正式版：编译器深度精简与破坏性收敛
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.65.0`（npm 正式渠道 `latest`）。本版本完成 `0.64.0` 预告的破坏性收敛：物理移除动态深路径门面、`pairs-map`、用户侧 `try`、`apply`、用户侧变长参数 `& args`、`nil->option` 及 `with-type-slot`，将 `defmacro` 编译期文件读取升级为阻断错误 `E_MACRO_IMPURE_READ_FILE`，退役历史过渡 CLI 开关（`--skip-arity-check`、`js --typed-ir`、`wasm`/`wasi --perceus`）并将诊断编码从 375 个收敛至 232 个；同时新增 `Associable` / `Dissociable` 关联类型 Trait 与 `--root-cause-only` 批量检查模式，完成 `TypeSlot` / `TypedProgram` 边界与编译器各核心模块的深度模块化精简，并在 103 个活跃生态仓库全量回归中通过验证。
