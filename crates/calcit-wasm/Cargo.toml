@@ -15,10 +15,12 @@ calcit-core.workspace = true
 cirru_edn.workspace = true
 cirru_parser.workspace = true
 colored.workspace = true
+semver.workspace = true
 wasm-compose.workspace = true
 wasm-encoder.workspace = true
 wasmparser.workspace = true
 wit-component.workspace = true
+wit-parser.workspace = true
 
 [dev-dependencies]
 calcit-bindgen = { workspace = true, features = ["wasmtime-http", "wasmtime-db"] }

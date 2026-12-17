@@ -60,6 +60,7 @@ wasm-encoder = { version = "=0.258.0", default-features = false, features = ["wa
 wasmparser = { version = "=0.258.0", default-features = false }
 wasmtime = { version = "=48.0.7", default-features = false, features = ["component-model", "component-model-async", "cranelift", "runtime", "std"] }
 wit-component = "=0.258.0"
+wit-parser = "=0.258.0"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
