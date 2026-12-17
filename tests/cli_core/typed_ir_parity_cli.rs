@@ -1,5 +1,3 @@
-#![cfg(feature = "wasm")]
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};

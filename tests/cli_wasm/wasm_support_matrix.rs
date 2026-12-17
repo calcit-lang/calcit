@@ -64,7 +64,7 @@ fn diagnostic_table_codes(matrix: &str) -> BTreeSet<String> {
 
 #[test]
 fn only_diagnostic_table_code_cells_count_as_coverage() {
-  let fixture = include_str!("fixtures/wasm-support-matrix-parser.md");
+  let fixture = include_str!("../fixtures/wasm-support-matrix-parser.md");
   let expected = BTreeSet::from(["E_WASM_FIRST".to_owned(), "E_WASM_SECOND".to_owned(), "E_WASM_THIRD".to_owned()]);
   assert_eq!(diagnostic_table_codes(fixture), expected);
   assert_eq!(diagnostic_table_codes(&fixture.replace('\n', "\r\n")), expected);

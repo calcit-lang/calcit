@@ -1,5 +1,3 @@
-#![cfg(feature = "wasm")]
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
