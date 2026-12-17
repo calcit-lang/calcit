@@ -446,11 +446,7 @@ impl Ord for CalcitGenericBound {
 
 impl CalcitGenericBound {
   pub fn as_type_annotation(&self) -> Arc<CalcitTypeAnnotation> {
-    if self.traits.len() == 1 {
-      Arc::new(CalcitTypeAnnotation::Trait(self.traits[0].clone()))
-    } else {
-      Arc::new(CalcitTypeAnnotation::TraitSet(self.traits.clone()))
-    }
+    Arc::new(CalcitTypeAnnotation::TraitSet(self.traits.clone()))
   }
 
   pub fn to_brief_string(&self) -> String {
@@ -607,11 +603,9 @@ pub enum CalcitTypeAnnotation {
   /// remain a symbolic reference instead of collapsing into a generic variable or eagerly
   /// resolving into a concrete struct/enum definition.
   TypeRef(Arc<str>, Arc<Vec<Arc<CalcitTypeAnnotation>>>),
-  /// Trait type annotation for trait objects
-  Trait(Arc<CalcitTrait>),
   /// Object-safe fat-pointer trait object `(Dyn Trait)`
   DynTrait(Arc<CalcitTrait>),
-  /// Multiple trait constraints recorded in order
+  /// One or more trait constraints recorded in order (single-trait constraints are a 1-element `TraitSet`)
   TraitSet(Arc<Vec<Arc<CalcitTrait>>>),
   /// Legacy nil sentinel. New APIs should prefer Option/Result or Unit.
   Nil,
@@ -904,6 +898,27 @@ impl MacroSignature {
 }
 
 impl CalcitTypeAnnotation {
+  /// Construct a single-trait constraint annotation.
+  pub fn trait_bound(trait_def: Arc<CalcitTrait>) -> Self {
+    Self::TraitSet(Arc::new(vec![trait_def]))
+  }
+
+  /// Return the single trait if this is a 1-element `TraitSet`.
+  pub fn single_trait(&self) -> Option<&Arc<CalcitTrait>> {
+    match self {
+      Self::TraitSet(traits) if traits.len() == 1 => Some(&traits[0]),
+      _ => None,
+    }
+  }
+
+  /// Return the trait slice if this is a `TraitSet`.
+  pub fn trait_bounds(&self) -> Option<&[Arc<CalcitTrait>]> {
+    match self {
+      Self::TraitSet(traits) => Some(traits.as_slice()),
+      _ => None,
+    }
+  }
+
   /// Construct the canonical `calcit.core/Option<T>` annotation.
   pub fn core_option_type(inner: Arc<Self>) -> Arc<Self> {
     Arc::new(Self::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner])))
@@ -1111,7 +1126,7 @@ impl CalcitTypeAnnotation {
         }
         Ok(())
       }
-      Self::StructDef(_) | Self::EnumDef(_) | Self::Trait(_) | Self::DynTrait(_) | Self::TraitSet(_) | Self::Custom(_) => Ok(()),
+      Self::StructDef(_) | Self::EnumDef(_) | Self::DynTrait(_) | Self::TraitSet(_) | Self::Custom(_) => Ok(()),
       Self::Bool
       | Self::Never
       | Self::Number
@@ -1594,9 +1609,11 @@ impl CalcitTypeAnnotation {
     {
       return true;
     }
-    if resolve_type_ref_as_schema(stripped, &[]).is_some_and(
-      |resolved| matches!(resolved.as_ref(), Self::Trait(resolved_trait) if Self::trait_references_match(resolved_trait, target)),
-    ) {
+    if resolve_type_ref_as_schema(stripped, &[]).is_some_and(|resolved| {
+      resolved
+        .single_trait()
+        .is_some_and(|resolved_trait| Self::trait_references_match(resolved_trait, target))
+    }) {
       return true;
     }
     target.definition_ref.is_none() && target.runtime_id.is_none() && Self::type_ref_name_matches(stripped, target.name.ref_str())

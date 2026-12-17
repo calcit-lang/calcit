@@ -105,10 +105,6 @@ impl Hash for CalcitTypeAnnotation {
         "enum-def".hash(state);
         enum_def.name().hash(state);
       }
-      Self::Trait(trait_def) => {
-        "trait".hash(state);
-        trait_def.name.hash(state);
-      }
       Self::DynTrait(trait_def) => {
         "dyn-trait".hash(state);
         trait_def.name.hash(state);
@@ -188,7 +184,6 @@ impl Ord for CalcitTypeAnnotation {
       }
       (Self::StructDef(a), Self::StructDef(b)) => super::compare::compare_calcit_struct_values(a, b),
       (Self::EnumDef(a), Self::EnumDef(b)) => super::compare::compare_calcit_enum_values(a, b),
-      (Self::Trait(a), Self::Trait(b)) => super::compare::compare_calcit_trait_values(a, b),
       (Self::DynTrait(a), Self::DynTrait(b)) => super::compare::compare_calcit_trait_values(a, b),
       (Self::TraitSet(a), Self::TraitSet(b)) => super::compare::compare_trait_sequences(a, b),
       (Self::AssocType(ab, aa, a_args), Self::AssocType(bb, ba, b_args)) => {

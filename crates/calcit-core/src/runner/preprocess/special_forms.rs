@@ -2299,8 +2299,8 @@ pub fn preprocess_assert_traits(
 
   for trait_form in trait_forms.iter() {
     let parsed_entry = CalcitTypeAnnotation::parse_type_annotation_form(trait_form);
-    if let CalcitTypeAnnotation::Trait(trait_def) = parsed_entry.as_ref() {
-      trait_defs.push(trait_def.to_owned());
+    if let Some(traits) = parsed_entry.trait_bounds() {
+      trait_defs.extend(traits.iter().cloned());
       continue;
     }
 
@@ -2343,11 +2343,7 @@ pub fn preprocess_assert_traits(
     } else if let Some(fallback) = fallback_entry.as_ref().filter(|ann| is_concrete_non_trait(ann)) {
       fallback.clone()
     } else if !trait_defs.is_empty() {
-      if trait_defs.len() == 1 {
-        Arc::new(CalcitTypeAnnotation::Trait(trait_defs.remove(0)))
-      } else {
-        Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
-      }
+      Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(trait_defs)))
     } else if let Some(fallback) = fallback_entry {
       fallback
     } else {

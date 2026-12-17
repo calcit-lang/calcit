@@ -66,7 +66,9 @@ pub(super) fn is_core_js_string_annotation(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
       matches!(name.trim_start_matches('\''), "JsString" | "calcit.core/JsString")
     }
-    CalcitTypeAnnotation::Trait(trait_def) => trait_def.definition_ref.as_deref() == Some("calcit.core/JsStringOps"),
+    CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
+      traits[0].definition_ref.as_deref() == Some("calcit.core/JsStringOps")
+    }
     _ => ty
       .resolve_to_struct()
       .is_some_and(|s| s.definition_ref.as_deref() == Some("calcit.core/JsString") || s.name.ref_str() == "JsString"),
@@ -212,7 +214,7 @@ pub(super) fn lower_js_cast_expr(
   if let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) {
     let (required_fields, required_methods) = collect_external_trait_host_members(&trait_def);
     let trait_label: Arc<str> = Arc::from(trait_def.origin_label());
-    let trait_ty = Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone()));
+    let trait_ty = Arc::new(CalcitTypeAnnotation::trait_bound(trait_def.clone()));
     return if is_try {
       TypedExpr {
         ty: core_option_type(trait_ty),
@@ -299,7 +301,7 @@ fn collect_external_trait_host_members(trait_def: &Arc<CalcitTrait>) -> (Vec<Arc
   let mut methods = BTreeSet::new();
   let reachable = trait_def.normalized_reachable_traits().unwrap_or_else(|_| vec![trait_def.clone()]);
   for required in reachable {
-    let hint = Arc::new(CalcitTypeAnnotation::Trait(required.clone()));
+    let hint = Arc::new(CalcitTypeAnnotation::trait_bound(required.clone()));
     for (member, kind) in required.methods.iter().zip(required.member_kinds.iter()) {
       let host_name: Arc<str> = Arc::from(resolve_external_js_property_name(&hint, member.ref_str()));
       match kind {
@@ -317,16 +319,6 @@ fn collect_external_trait_host_members(trait_def: &Arc<CalcitTrait>) -> (Vec<Arc
 
 pub(super) fn extract_external_traits_from_type(hint: &CalcitTypeAnnotation) -> Vec<Arc<CalcitTrait>> {
   match hint {
-    CalcitTypeAnnotation::Trait(t)
-      if t
-        .definition_ref
-        .as_deref()
-        .and_then(|r| r.rsplit_once('/'))
-        .and_then(|(ns, def)| program::lookup_def_ffi(ns, def))
-        .is_some_and(|ffi| crate::snapshot::ffi_metadata_is_external_object(&ffi)) =>
-    {
-      vec![t.clone()]
-    }
     CalcitTypeAnnotation::TraitSet(ts) => ts
       .iter()
       .filter(|t| {

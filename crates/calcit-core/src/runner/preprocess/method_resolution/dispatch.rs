@@ -125,7 +125,6 @@ pub fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, tr
       | CalcitTypeAnnotation::DynFn
       | CalcitTypeAnnotation::TypeVar(_)
       | CalcitTypeAnnotation::TypeSlot(_)
-      | CalcitTypeAnnotation::Trait(_)
       | CalcitTypeAnnotation::TraitSet(_)
       | CalcitTypeAnnotation::Nullable(_)
   ) || receiver_type.contains_type_var()
@@ -142,7 +141,7 @@ pub fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, tr
 
 pub(in super::super) fn trait_list_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitTrait>>> {
   match type_value {
-    CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => Some(vec![trait_def.to_owned()]),
+    CalcitTypeAnnotation::DynTrait(trait_def) => Some(vec![trait_def.to_owned()]),
     CalcitTypeAnnotation::TraitSet(traits) => Some(traits.as_ref().to_owned()),
     _ => None,
   }
@@ -157,7 +156,7 @@ pub(in super::super) fn trait_list_for_receiver(
 }
 
 pub(in super::super) fn is_trait_annotation(type_value: &CalcitTypeAnnotation) -> bool {
-  matches!(type_value, CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_))
+  matches!(type_value, CalcitTypeAnnotation::TraitSet(_))
 }
 
 pub(in super::super) fn is_dynamic_annotation(type_value: &CalcitTypeAnnotation) -> bool {

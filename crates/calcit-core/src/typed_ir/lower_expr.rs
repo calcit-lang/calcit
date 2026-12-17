@@ -359,7 +359,7 @@ fn lower_expr_inner(
       location: None,
     },
     Calcit::Trait(def) => TypedExpr {
-      ty: Arc::new(CalcitTypeAnnotation::Trait(def.clone())),
+      ty: Arc::new(CalcitTypeAnnotation::trait_bound(def.clone())),
       kind: TypedExprKind::TypeValue(TypedTypeValue::Trait(def.clone())),
       location: None,
     },
@@ -375,7 +375,7 @@ fn lower_expr_inner(
         let lowered_impl = lower_runtime_impl_def(impl_def, compiled);
         let head_expr = match &lowered_impl.origin {
           Some(trait_def) => TypedExpr {
-            ty: Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone())),
+            ty: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def.clone())),
             kind: TypedExprKind::TypeValue(TypedTypeValue::Trait(trait_def.clone())),
             location: None,
           },
@@ -622,7 +622,7 @@ fn lower_list_expr(
             }
           ) && matches!(
             local_ty.as_ref(),
-            CalcitTypeAnnotation::Trait(_)
+            CalcitTypeAnnotation::TraitSet(_)
               | CalcitTypeAnnotation::StructDef(_)
               | CalcitTypeAnnotation::EnumDef(_)
               | CalcitTypeAnnotation::Custom(_)

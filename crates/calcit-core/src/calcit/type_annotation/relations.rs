@@ -15,7 +15,6 @@ pub(crate) fn family_of_bound_trait(trait_def: &CalcitTrait) -> Option<&'static 
 
 pub(super) fn capability_has_family(capability: &CalcitTypeAnnotation, family: &str) -> bool {
   match capability {
-    CalcitTypeAnnotation::Trait(trait_def) => family_of_bound_trait(trait_def) == Some(family),
     CalcitTypeAnnotation::TraitSet(traits) => traits.iter().any(|trait_def| family_of_bound_trait(trait_def) == Some(family)),
     _ => false,
   }
@@ -45,7 +44,6 @@ pub(super) fn family_bound_proof(
   capabilities: Option<&TypeBindings>,
 ) -> Option<bool> {
   let required_traits: &[Arc<CalcitTrait>] = match required {
-    CalcitTypeAnnotation::Trait(trait_def) => std::slice::from_ref(trait_def),
     CalcitTypeAnnotation::TraitSet(traits) => traits.as_slice(),
     _ => {
       // Substitution rebuilds nodes, so match the family by shape, not identity.
@@ -65,7 +63,7 @@ pub(super) fn family_bound_proof(
   }
   Some(required_traits.iter().all(|trait_def| match family_of_bound_trait(trait_def) {
     Some(family) => is_family_member(actual, family, capabilities),
-    None => proves_trait_bound(actual, &CalcitTypeAnnotation::Trait(trait_def.clone()), capabilities),
+    None => proves_trait_bound(actual, &CalcitTypeAnnotation::trait_bound(trait_def.clone()), capabilities),
   }))
 }
 
@@ -86,14 +84,10 @@ pub(crate) fn proves_trait_bound(
     return actual.is_proven_for(required);
   };
   let provided = match capability {
-    CalcitTypeAnnotation::Trait(trait_def) => std::slice::from_ref(trait_def),
     CalcitTypeAnnotation::TraitSet(traits) => traits.as_slice(),
     _ => return false,
   };
   match required {
-    CalcitTypeAnnotation::Trait(required) => provided
-      .iter()
-      .any(|actual| CalcitTypeAnnotation::trait_annotation_proves(actual, required)),
     CalcitTypeAnnotation::TraitSet(required) => required.iter().all(|required| {
       provided
         .iter()
@@ -1417,8 +1411,6 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (_, Type::Syntax(_))
       | (Type::Custom(_), _)
       | (_, Type::Custom(_))
-      | (Type::Trait(_), _)
-      | (_, Type::Trait(_))
       | (Type::DynTrait(_), _)
       | (_, Type::DynTrait(_))
       | (Type::TraitSet(_), _)

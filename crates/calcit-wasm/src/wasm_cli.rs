@@ -990,7 +990,7 @@ where
       CalcitTypeAnnotation::EnumDef(e) => {
         out.insert(e.name().to_string());
       }
-      CalcitTypeAnnotation::Trait(tr) | CalcitTypeAnnotation::DynTrait(tr) => {
+      CalcitTypeAnnotation::DynTrait(tr) => {
         out.insert(tr.name.to_string());
       }
       CalcitTypeAnnotation::TraitSet(trs) => {

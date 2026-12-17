@@ -1326,7 +1326,7 @@ pub fn schema_annotation_to_edn(schema: &CalcitTypeAnnotation) -> Edn {
       },
       CalcitTypeAnnotation::Struct(..) => Edn::Symbol(Arc::from("Struct")),
       CalcitTypeAnnotation::Enum(..) => Edn::Symbol(Arc::from("Enum")),
-      CalcitTypeAnnotation::Trait(_) => Edn::Symbol(Arc::from("Trait")),
+      CalcitTypeAnnotation::TraitSet(_) => Edn::Symbol(Arc::from("Trait")),
       other => other.to_type_edn(),
     }
   };

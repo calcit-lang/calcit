@@ -374,13 +374,17 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             )
             .map(|trait_def| Arc::new(CalcitTypeAnnotation::DynTrait(trait_def))),
           Calcit::Local(local) => scope_types.type_reference(&local.sym).and_then(|ann| match ann.as_ref() {
-            CalcitTypeAnnotation::Trait(trait_def) => Some(Arc::new(CalcitTypeAnnotation::DynTrait(trait_def.clone()))),
+            CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
+              Some(Arc::new(CalcitTypeAnnotation::DynTrait(traits[0].clone())))
+            }
             _ => None,
           }),
           Calcit::Symbol { sym, info, .. } => scope_types
             .type_reference(sym)
             .and_then(|ann| match ann.as_ref() {
-              CalcitTypeAnnotation::Trait(trait_def) => Some(Arc::new(CalcitTypeAnnotation::DynTrait(trait_def.clone()))),
+              CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
+                Some(Arc::new(CalcitTypeAnnotation::DynTrait(traits[0].clone())))
+              }
               _ => None,
             })
             .or_else(|| {

@@ -44,12 +44,14 @@ impl CalcitTypeAnnotation {
           format!("struct {}<{}>", base.name, rendered)
         }
       }
-      Self::Trait(trait_def) => format!("trait {}", trait_def.name),
       Self::DynTrait(trait_def) => format!("dyn {}", trait_def.name),
-      Self::TraitSet(traits) => {
-        let rendered = traits.iter().map(|t| t.name.to_string()).collect::<Vec<_>>().join(" ");
-        format!("traits {rendered}")
-      }
+      Self::TraitSet(traits) => match traits.as_slice() {
+        [trait_def] => format!("trait {}", trait_def.name),
+        _ => {
+          let rendered = traits.iter().map(|t| t.name.to_string()).collect::<Vec<_>>().join(" ");
+          format!("traits {rendered}")
+        }
+      },
       Self::TypeVar(name) => format!("'{}", source_type_variable(name)),
       Self::TypeRef(name, args) => {
         if args.is_empty() {
@@ -743,13 +745,13 @@ impl CalcitTypeAnnotation {
   pub fn resolve_to_source_trait_with_ref(&self) -> Option<(Arc<CalcitTrait>, (Arc<str>, Arc<str>))> {
     let resolve_ns_def = |ns: &str, def: &str| {
       let resolved = crate::runner::preprocess::resolve_source_trait_instance_type(ns, def)?;
-      match resolved.as_ref() {
-        Self::Trait(trait_def) => Some((trait_def.clone(), (Arc::from(ns), Arc::from(def)))),
-        _ => None,
-      }
+      resolved
+        .single_trait()
+        .map(|trait_def| (trait_def.clone(), (Arc::from(ns), Arc::from(def))))
     };
     match self {
-      Self::Trait(trait_def) => {
+      Self::TraitSet(traits) if traits.len() == 1 => {
+        let trait_def = &traits[0];
         let (ns, def) = split_nominal_definition_ref(trait_def.definition_ref.as_deref())?;
         Some((trait_def.clone(), (ns, def)))
       }
@@ -896,7 +898,7 @@ impl CalcitTypeAnnotation {
       (Some(_), None) => match expected {
         Self::Nullable(inner) => relate(self, inner.as_ref(), bindings),
         // Trait bounds are satisfied when every closed union member satisfies the bound.
-        Self::Trait(_) | Self::TraitSet(_) => return None,
+        Self::TraitSet(_) => return None,
         _ => Mismatch,
       },
       (None, Some(expected)) => into_union(self, &expected, bindings),
@@ -1090,7 +1092,7 @@ impl CalcitTypeAnnotation {
     let schema = lookup_schema_registered(&ns, &def)?;
     if matches!(
       schema.as_ref(),
-      Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_) | Self::Macro(_) | Self::Syntax(_) | Self::Trait(_) | Self::TraitSet(_)
+      Self::StructDef(_) | Self::EnumDef(_) | Self::Custom(_) | Self::Macro(_) | Self::Syntax(_) | Self::TraitSet(_)
     ) {
       return None;
     }

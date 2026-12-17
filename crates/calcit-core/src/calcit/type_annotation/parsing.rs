@@ -383,7 +383,9 @@ impl CalcitTypeAnnotation {
       for item in items.iter().skip(start) {
         let parsed = Self::parse_type_annotation_form_inner(item, generics, true);
         match parsed.as_ref() {
-          CalcitTypeAnnotation::Trait(trait_def) => traits.push(Self::trait_bound_with_source_ref(item, trait_def)),
+          CalcitTypeAnnotation::TraitSet(parsed_traits) if parsed_traits.len() == 1 => {
+            traits.push(Self::trait_bound_with_source_ref(item, &parsed_traits[0]));
+          }
           CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => traits.push(Arc::new(CalcitTrait::new_reference(name))),
           _ => return None,
         }
@@ -394,7 +396,9 @@ impl CalcitTypeAnnotation {
     }
 
     match Self::parse_type_annotation_form_inner(form, generics, true).as_ref() {
-      CalcitTypeAnnotation::Trait(trait_def) => Some(vec![Self::trait_bound_with_source_ref(form, trait_def)]),
+      CalcitTypeAnnotation::TraitSet(parsed_traits) if parsed_traits.len() == 1 => {
+        Some(vec![Self::trait_bound_with_source_ref(form, &parsed_traits[0])])
+      }
       CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => Some(vec![Arc::new(CalcitTrait::new_reference(name))]),
       _ => None,
     }
@@ -459,10 +463,7 @@ impl CalcitTypeAnnotation {
         Edn::Tag(tag) => Some(Arc::new(CalcitTrait::new(EdnTag::new(tag.ref_str()), vec![], vec![]))),
         _ => {
           let parsed = Self::parse_type_annotation_form_inner(&Self::edn_type_to_calcit(value), generics, true);
-          match parsed.as_ref() {
-            CalcitTypeAnnotation::Trait(trait_def) => Some(trait_def.clone()),
-            _ => None,
-          }
+          parsed.single_trait().cloned()
         }
       }
     };
@@ -1448,7 +1449,7 @@ impl CalcitTypeAnnotation {
     arg_types: &mut [Arc<CalcitTypeAnnotation>],
   ) {
     fn is_trait_annotation(ann: &CalcitTypeAnnotation) -> bool {
-      matches!(ann, CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_))
+      matches!(ann, CalcitTypeAnnotation::TraitSet(_))
     }
 
     fn is_dynamic_annotation(ann: &CalcitTypeAnnotation) -> bool {
@@ -1477,7 +1478,7 @@ impl CalcitTypeAnnotation {
         for form in trait_forms {
           let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, generics);
           match parsed.as_ref() {
-            CalcitTypeAnnotation::Trait(trait_def) => traits.push(trait_def.to_owned()),
+            CalcitTypeAnnotation::TraitSet(parsed_traits) => traits.extend(parsed_traits.iter().cloned()),
             _ => {
               if non_trait.is_none() {
                 non_trait = Some(parsed);
@@ -1487,11 +1488,7 @@ impl CalcitTypeAnnotation {
         }
 
         if !traits.is_empty() {
-          if traits.len() == 1 && non_trait.is_none() {
-            arg_types[idx] = Arc::new(CalcitTypeAnnotation::Trait(traits.remove(0)));
-          } else {
-            arg_types[idx] = Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(traits)));
-          }
+          arg_types[idx] = Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(traits)));
         } else if let Some(fallback) = non_trait {
           arg_types[idx] = fallback;
         }
@@ -2020,7 +2017,7 @@ impl CalcitTypeAnnotation {
 
     if let Some(resolved) = resolve_calcit_value(form) {
       match resolved {
-        Calcit::Trait(trait_def) => return Arc::new(CalcitTypeAnnotation::Trait(trait_def)),
+        Calcit::Trait(trait_def) => return Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
         Calcit::StructDef(struct_def) if !strict_named_refs => {
           return Arc::new(CalcitTypeAnnotation::Struct(struct_def, Arc::new(vec![])));
         }
@@ -2053,7 +2050,7 @@ impl CalcitTypeAnnotation {
       return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Dyn"), Arc::new(args.to_vec())));
     }
     let parsed_target = &args[0];
-    if let CalcitTypeAnnotation::Trait(trait_def) = parsed_target.as_ref() {
+    if let Some(trait_def) = parsed_target.single_trait() {
       let resolved = raw_target
         .map(|form| Self::trait_bound_with_source_ref(form, trait_def))
         .unwrap_or_else(|| trait_def.clone());

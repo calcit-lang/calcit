@@ -86,7 +86,7 @@ pub(super) fn verify_method_call(
 
   // 1. Trait object / trait value / external-object trait / bounded type variable dispatch.
   let candidate_traits: Vec<Arc<CalcitTrait>> = match unfolded_recv.as_ref() {
-    CalcitTypeAnnotation::DynTrait(t) | CalcitTypeAnnotation::Trait(t) => vec![t.clone()],
+    CalcitTypeAnnotation::DynTrait(t) => vec![t.clone()],
     CalcitTypeAnnotation::TraitSet(ts) => ts.as_ref().clone(),
     CalcitTypeAnnotation::TypeVar(var_name) => {
       let canon = canonical_type_var_name(var_name);

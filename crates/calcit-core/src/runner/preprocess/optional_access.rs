@@ -350,7 +350,7 @@ pub(super) fn try_expand_typed_optional_access_call_at(
   };
 
   let receiver_is_open = match receiver_type.as_ref() {
-    T::Dynamic | T::Custom(_) | T::TypeVar(_) | T::Trait(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
+    T::Dynamic | T::Custom(_) | T::TypeVar(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
     value @ T::TypeRef(_, _) => value.resolve_to_enum().is_none() && value.resolve_to_struct().is_none(),
     _ => false,
   };
@@ -416,10 +416,8 @@ pub(super) fn try_expand_typed_optional_access_call_at(
     // so they invoke their attached `Lookup` implementation rather than falling through to physical struct field lookup.
     ("get", 2, _)
       if receiver_type.has_attached_trait_impl(&lookup_trait)
-        || (matches!(
-          receiver_type.as_ref(),
-          T::TypeVar(_) | T::Trait(_) | T::TraitSet(_) | T::DynTrait(_)
-        ) && receiver_type.satisfies_trait_bound(&lookup_trait)) =>
+        || (matches!(receiver_type.as_ref(), T::TypeVar(_) | T::TraitSet(_) | T::DynTrait(_))
+          && receiver_type.satisfies_trait_bound(&lookup_trait)) =>
     {
       Ok(Some(generated_call(vec![
         Calcit::Method(Arc::from("get"), calcit::MethodKind::Invoke(receiver_type)),

@@ -323,7 +323,7 @@ pub(super) fn verify_expr_inner(
       let synth = match tv {
         TypedTypeValue::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
         TypedTypeValue::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-        TypedTypeValue::Trait(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+        TypedTypeValue::Trait(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
         TypedTypeValue::Impl(i) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i.clone())))),
       };
       check_node_annotation(ctx, "type value", &expr.ty, &synth, false, errors);

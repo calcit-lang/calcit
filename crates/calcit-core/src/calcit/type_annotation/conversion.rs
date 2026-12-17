@@ -61,7 +61,7 @@ impl CalcitTypeAnnotation {
       Calcit::AnyBox(_) => Self::Any,
       Calcit::AnyRef(reference) if is_native_ffi_resource_ref(reference) => Self::FfiResource,
       Calcit::Method(_, crate::calcit::MethodKind::Invoke(_)) => Self::Method,
-      Calcit::Trait(trait_def) => Self::Trait(trait_def.to_owned()),
+      Calcit::Trait(trait_def) => Self::trait_bound(trait_def.to_owned()),
       Calcit::DynTrait(dyn_trait) => Self::DynTrait(dyn_trait.trait_def.to_owned()),
       other => Self::Custom(Arc::new(other.to_owned())),
     }
@@ -284,13 +284,15 @@ impl CalcitTypeAnnotation {
       }
       Self::StructDef(struct_def) => Calcit::StructDef(struct_def.clone()),
       Self::EnumDef(enum_def) => Calcit::EnumDef(enum_def.clone()),
-      Self::Trait(trait_def) => Calcit::Trait(trait_def.clone()),
       Self::DynTrait(trait_def) => Calcit::Enum(CalcitEnumValue {
         tag: Arc::new(Calcit::Tag(EdnTag::from("Dyn"))),
         extra: vec![Self::quote_symbol(trait_def.definition_ref.as_ref().unwrap_or(&trait_def.name.0))].into(),
         sum_type: None,
       }),
-      Self::TraitSet(_) => Calcit::Nil,
+      Self::TraitSet(traits) => match traits.as_slice() {
+        [trait_def] => Calcit::Trait(trait_def.clone()),
+        _ => Calcit::Nil,
+      },
       Self::AssocType(base, assoc, args) => {
         let head = Self::quote_symbol(&Arc::from(format!(
           "{}::{}",
@@ -484,7 +486,10 @@ impl CalcitTypeAnnotation {
       // Unapplied nominal definitions and traits use their names as symbols.
       Self::StructDef(_) => Edn::Symbol(Arc::from("StructDef")),
       Self::EnumDef(_) => Edn::Symbol(Arc::from("EnumDef")),
-      Self::Trait(trait_def) => Edn::Symbol(Arc::from(trait_def.name.ref_str())),
+      Self::TraitSet(traits) => match traits.as_slice() {
+        [trait_def] => Edn::Symbol(Arc::from(trait_def.name.ref_str())),
+        _ => Edn::Symbol(Arc::from("Dynamic")),
+      },
       Self::DynTrait(trait_def) => Edn::enum_value(
         "Dyn",
         vec![Edn::Symbol(Arc::from(
@@ -682,8 +687,7 @@ impl CalcitTypeAnnotation {
       Self::TypeRef(_, _) => 24,
       Self::Struct(_, _) => 25,
       Self::Enum(_, _) => 26,
-      Self::Trait(_) => 27,
-      Self::TraitSet(_) => 28,
+      Self::TraitSet(_) => 27,
       Self::DynTrait(_) => 43,
       Self::Nil => 29,
       Self::Unit => 30,

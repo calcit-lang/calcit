@@ -273,7 +273,7 @@ impl<'a> FnCodegen<'a> {
           } else if (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "do" | "Result" | "Option"))
             || matches!(
               expr.ty.as_ref(),
-              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::Trait(_)
+              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::TraitSet(_)
             )
             || self.registry.named_traits.contains_key(&qualified)
             || self.registry.named_enums.contains_key(&qualified)

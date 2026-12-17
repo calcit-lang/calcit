@@ -312,7 +312,7 @@ fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedP
           let fallback_ty = match &def.kind {
             TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
             TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-            TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+            TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
             _ => def.schema,
           };
           if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {

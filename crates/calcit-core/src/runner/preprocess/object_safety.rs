@@ -216,7 +216,7 @@ pub(crate) fn resolve_dyn_trait_definition(
     && let Some(local) = scope.type_reference(raw_name)
   {
     match local.as_ref() {
-      CalcitTypeAnnotation::Trait(resolved) => return Ok(Some(resolved.clone())),
+      CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => return Ok(Some(ts[0].clone())),
       _ => {
         if let Some(resolved) = local.as_trait_definition() {
           return Ok(Some(Arc::new(resolved.clone())));
@@ -591,7 +591,7 @@ fn resolve_dyn_box_trait_operand(trait_raw: &Calcit, ctx: &mut PreprocessContext
     }
     Calcit::Local(local) => {
       if let Some(ann) = ctx.scope_types.type_reference(&local.sym) {
-        if let CalcitTypeAnnotation::Trait(trait_def) = ann.as_ref() {
+        if let Some(trait_def) = ann.single_trait() {
           return Ok((trait_def.clone(), preprocessed_trait));
         }
         if let Some(trait_def) = ann.as_trait_definition() {
@@ -672,7 +672,7 @@ fn dyn_box_nested_open_type_reason_inner(
     CalcitTypeAnnotation::Custom(_) => Some("untyped custom type"),
     CalcitTypeAnnotation::Nullable(_) => Some("nullable type"),
     CalcitTypeAnnotation::DynFn => Some("open `DynFn` function type"),
-    CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),
+    CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),
     CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::FfiResource => match annotation.host_target() {
       Some(crate::ffi_boundary::HostTarget::Js) => Some("opaque `JsObject` host value"),
       Some(crate::ffi_boundary::HostTarget::Native) => Some("opaque `FfiResource` handle"),

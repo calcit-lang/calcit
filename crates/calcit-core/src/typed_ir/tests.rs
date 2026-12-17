@@ -2341,9 +2341,7 @@ fn type_contains_any_type_slot(ty: &CalcitTypeAnnotation, depth: usize) -> bool 
       .variants()
       .iter()
       .any(|v| v.payload_types().iter().any(|pt| type_contains_any_type_slot(pt, depth + 1))),
-    CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
-      t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, depth + 1))
-    }
+    CalcitTypeAnnotation::DynTrait(t) => t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, depth + 1)),
     CalcitTypeAnnotation::TraitSet(ts) => ts
       .iter()
       .any(|t| t.method_types.iter().any(|mt| type_contains_any_type_slot(mt, depth + 1))),

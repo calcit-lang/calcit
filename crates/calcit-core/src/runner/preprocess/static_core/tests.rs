@@ -725,7 +725,7 @@ fn classifies_wasi_native_trait_methods_and_shadowed_bindings_accurately() {
     defaults: Arc::new(vec![None]),
   });
   assert_eq!(
-    classify_schema_boundary(&CalcitTypeAnnotation::Trait(js_trait.clone()), &mut HashSet::new(), true),
+    classify_schema_boundary(&CalcitTypeAnnotation::trait_bound(js_trait.clone()), &mut HashSet::new(), true),
     Some(ApiLayer::JsFfiBoundary)
   );
   assert_eq!(

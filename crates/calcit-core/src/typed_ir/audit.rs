@@ -893,7 +893,7 @@ pub fn slice_reachable_typed_program(
         let fallback_ty = match &def.kind {
           TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
           TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-          TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+          TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
           _ => def.schema.clone(),
         };
         if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {

@@ -199,7 +199,7 @@ pub(in super::super) fn with_tuple_receiver_status(
   let Some(trait_def) = candidate.impl_value.origin() else {
     return contract;
   };
-  if receiver.is_proven_for(&CalcitTypeAnnotation::Trait(trait_def.clone())) {
+  if receiver.is_proven_for(&CalcitTypeAnnotation::trait_bound(trait_def.clone())) {
     return contract;
   }
   let trait_name = trait_def.name.ref_str();

@@ -507,7 +507,8 @@ pub(super) fn lower_trait_call_expr(
     .get(1)
     .and_then(|e| resolve_trait_def_from_expr(e, compiled))
     .or_else(|| match trait_ref.ty.as_ref() {
-      CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+      CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+      CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
       _ => None,
     });
   let ty = trait_def
@@ -1226,7 +1227,9 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
           && matches!(ty.as_ref(), CalcitTypeAnnotation::EnumDef(_))
         {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def")))));
-        } else if matches!(current.as_ref(), CalcitTypeAnnotation::Trait(_)) && matches!(ty.as_ref(), CalcitTypeAnnotation::Trait(_)) {
+        } else if matches!(current.as_ref(), CalcitTypeAnnotation::TraitSet(_))
+          && matches!(ty.as_ref(), CalcitTypeAnnotation::TraitSet(_))
+        {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))));
         } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
           inferred = Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("struct"))))));
@@ -1395,7 +1398,8 @@ pub(super) fn resolve_trait_def_from_expr(expr: &Calcit, compiled: &program::Com
         }
       }
       match lookup_import_type(import, compiled).as_ref() {
-        CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+        CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+        CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
         CalcitTypeAnnotation::Custom(inner) => match inner.as_ref() {
           Calcit::Trait(t) => Some(t.clone()),
           _ => None,
@@ -1788,9 +1792,7 @@ pub(super) fn resolve_method_return_type_for_trait_args(
   args: &[TypedExpr],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   match receiver_ty.as_ref() {
-    CalcitTypeAnnotation::DynTrait(trait_def) | CalcitTypeAnnotation::Trait(trait_def) => {
-      lookup_trait_method_return_type_with_args(trait_def, method_name, receiver_ty, args)
-    }
+    CalcitTypeAnnotation::DynTrait(trait_def) => lookup_trait_method_return_type_with_args(trait_def, method_name, receiver_ty, args),
     CalcitTypeAnnotation::TraitSet(traits) => traits
       .iter()
       .find_map(|t| lookup_trait_method_return_type_with_args(t, method_name, receiver_ty, args)),

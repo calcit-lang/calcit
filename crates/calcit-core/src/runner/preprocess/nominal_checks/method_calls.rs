@@ -866,7 +866,7 @@ pub(in super::super) fn validate_explicit_trait_call(
   if let Some(cause) = classify_dynamic_dispatch_receiver(Some(receiver_type.as_ref()), current_function_has_js_ffi_feature())
     && (!matches!(cause, DynamicDispatchReceiverCause::UnboundGeneric(_))
       || !(receiver_traits.is_some()
-        || scope_types.proves_trait_bound(&receiver_type, &CalcitTypeAnnotation::Trait(Arc::new(trait_def.clone())))
+        || scope_types.proves_trait_bound(&receiver_type, &CalcitTypeAnnotation::trait_bound(Arc::new(trait_def.clone())))
         || trait_def.get_default(method_name).is_some()))
   {
     return Err(reject(

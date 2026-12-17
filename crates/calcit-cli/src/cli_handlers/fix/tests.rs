@@ -428,7 +428,7 @@ fn schema_reference_rewrite_changes_resolved_trait_bounds() {
     }]),
     arg_types: vec![
       Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
-      Arc::new(CalcitTypeAnnotation::Trait(direct_trait)),
+      Arc::new(CalcitTypeAnnotation::trait_bound(direct_trait)),
     ],
     return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
     fn_kind: SchemaKind::Fn,
@@ -446,10 +446,8 @@ fn schema_reference_rewrite_changes_resolved_trait_bounds() {
   assert_eq!(trait_def.name.ref_str(), "Display");
   assert_eq!(trait_def.definition_ref.as_deref(), Some("app.schema/Display"));
   assert!(matches!(signature.arg_types[0].as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"));
-  assert!(matches!(
-    signature.arg_types[1].as_ref(),
-    CalcitTypeAnnotation::Trait(trait_def)
-      if trait_def.name.ref_str() == "Display" && trait_def.definition_ref.as_deref() == Some("app.schema/Display")
+  assert!(signature.arg_types[1].single_trait().is_some_and(
+    |trait_def| trait_def.name.ref_str() == "Display" && trait_def.definition_ref.as_deref() == Some("app.schema/Display")
   ));
 }
 

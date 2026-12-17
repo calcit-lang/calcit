@@ -149,7 +149,7 @@ fn ownership_classification_separates_scalars_and_heap_types() {
   assert_eq!(classify_ownership(&CalcitTypeAnnotation::Buffer), RcOwnershipClass::HeapManaged);
   let sample_trait = Arc::new(CalcitTrait::new_reference("calcit.core/Debug"));
   assert_eq!(
-    classify_ownership(&CalcitTypeAnnotation::Trait(sample_trait.clone())),
+    classify_ownership(&CalcitTypeAnnotation::trait_bound(sample_trait.clone())),
     RcOwnershipClass::HeapManaged
   );
   assert_eq!(

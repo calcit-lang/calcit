@@ -167,7 +167,7 @@ pub(in crate::perceus_codegen) fn collect_nominal_owner_keys(ns: &str, ty: &Calc
     CalcitTypeAnnotation::TypeRef(name, _) => push_key(name, out),
     CalcitTypeAnnotation::Struct(s, _) | CalcitTypeAnnotation::StructDef(s) => push_key(s.name.ref_str(), out),
     CalcitTypeAnnotation::Enum(e, _) | CalcitTypeAnnotation::EnumDef(e) => push_key(e.name().ref_str(), out),
-    CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => push_key(t.name.ref_str(), out),
+    CalcitTypeAnnotation::DynTrait(t) => push_key(t.name.ref_str(), out),
     CalcitTypeAnnotation::TraitSet(ts) => {
       for t in ts.iter() {
         push_key(t.name.ref_str(), out);

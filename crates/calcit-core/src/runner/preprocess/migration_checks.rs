@@ -659,7 +659,6 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::DynFn
     | CalcitTypeAnnotation::Method
     | CalcitTypeAnnotation::Macro(_)
-    | CalcitTypeAnnotation::Trait(_)
     | CalcitTypeAnnotation::TraitSet(_)
     | CalcitTypeAnnotation::DynTrait(_)
     | CalcitTypeAnnotation::FfiResource

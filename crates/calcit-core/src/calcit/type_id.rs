@@ -376,12 +376,19 @@ fn canonical_type_key_inner(
       )))
     }
 
-    CalcitTypeAnnotation::Trait(_) => {
-      if let Some((_trait_def, (ns, def))) = ty.resolve_to_external_object_trait_with_ref() {
+    CalcitTypeAnnotation::TraitSet(traits) => {
+      if traits.len() == 1
+        && let Some((_trait_def, (ns, def))) = ty.resolve_to_external_object_trait_with_ref()
+      {
         Ok(format!("external:{ns}/{def}"))
-      } else {
+      } else if traits.len() == 1 {
         Err(CanonicalTypeIdError::open_type(format!(
           "bare trait `{}` is an open existential boundary and cannot be boxed into or downcast from `Any`",
+          ty.to_brief_string()
+        )))
+      } else {
+        Err(CanonicalTypeIdError::open_type(format!(
+          "trait bound set `{}` is an open existential boundary and cannot be used with `Any`",
           ty.to_brief_string()
         )))
       }
@@ -426,11 +433,6 @@ fn canonical_type_key_inner(
         )))
       }
     }
-    CalcitTypeAnnotation::TraitSet(_) => Err(CanonicalTypeIdError::open_type(format!(
-      "trait bound set `{}` is an open existential boundary and cannot be used with `Any`",
-      ty.to_brief_string()
-    ))),
-
     CalcitTypeAnnotation::Dynamic => Err(CanonicalTypeIdError::open_type(
       "`Dynamic` is an open type and cannot be boxed into or downcast from `Any`; add a concrete type annotation first",
     )),
@@ -557,7 +559,7 @@ mod tests {
       CalcitTypeAnnotation::TypeSlot(Arc::from("MissingSlot")),
       CalcitTypeAnnotation::JsObject,
       CalcitTypeAnnotation::FfiResource,
-      CalcitTypeAnnotation::Trait(Arc::new(CalcitTrait::new_reference("Show"))),
+      CalcitTypeAnnotation::trait_bound(Arc::new(CalcitTrait::new_reference("Show"))),
       crate::calcit::type_annotation::CalcitTypeAnnotation::open_family_type("AnyStruct")
         .unwrap()
         .as_ref()

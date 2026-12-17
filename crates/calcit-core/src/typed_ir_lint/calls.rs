@@ -117,11 +117,11 @@ pub(super) fn lookup_global_value_type_raw(env: &CoreLintEnv<'_>, ns: &str, def_
       TypedDefKind::GlobalRef { value_ty, .. } => Arc::new(CalcitTypeAnnotation::Ref(value_ty.clone(), Default::default())),
       TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
       TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-      TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+      TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
       TypedDefKind::ImplDef(_) => def.schema.clone(),
       TypedDefKind::Const(expr) => {
         if let Some(t) = env.traits.get(&format!("{ns}/{def_name}")) {
-          return Some(Arc::new(CalcitTypeAnnotation::Trait(t.clone())));
+          return Some(Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())));
         }
         // Prefer the verified value type when it refines the schema family
         // (e.g. `struct-def Point` for a `def PointAlias Point` declared as `StructDef`).
@@ -146,7 +146,7 @@ pub(super) fn lookup_global_value_type_raw(env: &CoreLintEnv<'_>, ns: &str, def_
     return Some(Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())));
   }
   if let Some(t) = CORE_STDLIB_INDEX.traits.get(&full_name) {
-    return Some(Arc::new(CalcitTypeAnnotation::Trait(t.clone())));
+    return Some(Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())));
   }
   if let Some(core_ty) = CORE_STDLIB_INDEX.schemas.get(&key) {
     return Some(core_ty.clone());

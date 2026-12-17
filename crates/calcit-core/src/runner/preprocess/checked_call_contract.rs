@@ -752,7 +752,7 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
   }
   match expanded.as_ref() {
     T::List(_) | T::Set(_) | T::Map(_, _) | T::Tuple(_) => None,
-    T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::Trait(_) | T::TraitSet(_) => None,
+    T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::TraitSet(_) => None,
     T::Nullable(inner) => fold_collection_receiver_error(inner),
     T::TypeRef(..) => {
       if let Some(union_def) = expanded.resolve_to_union() {
@@ -820,7 +820,7 @@ pub(super) fn reject_strict_unsupported_fold_collection_receiver(
 fn is_open_collection_update_receiver(receiver_type: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
   match receiver_type {
-    T::Dynamic | T::Never | T::TypeVar(_) | T::Trait(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
+    T::Dynamic | T::Never | T::TypeVar(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
     T::TypeRef(..) => {
       receiver_type.resolve_to_struct().is_none()
         && receiver_type.resolve_to_enum().is_none()

@@ -803,7 +803,7 @@ pub(super) fn verify_proc_call(
         }
         matches!(
           unfolded.as_ref(),
-          CalcitTypeAnnotation::Trait(_)
+          CalcitTypeAnnotation::TraitSet(_)
             | CalcitTypeAnnotation::Tag
             | CalcitTypeAnnotation::Symbol
             | CalcitTypeAnnotation::String
