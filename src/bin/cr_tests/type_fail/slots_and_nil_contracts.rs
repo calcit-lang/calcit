@@ -199,19 +199,6 @@ fn struct_callback_unbound_slot_location_respects_macro_source_origins() {
 }
 
 #[test]
-fn run_check_only_surfaces_schema_error_code() {
-  run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/schema-required-arity.cirru");
-    let err = run_check_only(&entries).expect_err("check-only should fail on schema mismatch fixture");
-
-    assert!(
-      err.contains("E_SCHEMA_DEF_MISMATCH"),
-      "check-only error should contain code, got: {err}"
-    );
-  });
-}
-
-#[test]
 fn calling_a_dynamic_value_requires_fn_narrowing() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
@@ -646,39 +633,16 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
       file.defs.get_mut("bad-maybe-payload").expect("bad-maybe-payload").schema = maybe_schema;
       file.defs.get_mut("good-dyn").expect("good-dyn").schema = dyn_schema.clone();
       file.defs.get_mut("bad-dyn").expect("bad-dyn").schema = dyn_schema;
-      file.defs.get_mut("main!").expect("main!").schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![],
-        return_type: Arc::new(CalcitTypeAnnotation::Dynamic),
-        fn_kind: calcit::calcit::SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })));
+      file.defs.get_mut("main!").expect("main!").schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Dynamic));
       snapshot.files.insert("app.main".to_owned(), file);
       let entries = prepare_snapshot_entries(snapshot);
 
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      let maybe_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-maybe", &warnings, &CallStackList::default())
-        .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
-      assert_eq!(maybe_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{maybe_err:?}");
-
-      let bad_maybe_err =
-        runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-maybe-payload", &warnings, &CallStackList::default())
-          .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
-      assert_eq!(bad_maybe_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{bad_maybe_err:?}");
-
-      let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-dyn", &warnings, &CallStackList::default())
-        .expect_err("top-level def with bare nil must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0");
-      assert_eq!(dyn_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{dyn_err:?}");
-
-      let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-dyn", &warnings, &CallStackList::default())
-        .expect_err("deftype DynAlias def must reject missing-else 2-arg if");
-      assert_eq!(dyn_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{dyn_err:?}");
+      for def_name in ["good-maybe", "bad-maybe-payload", "good-dyn", "bad-dyn"] {
+        let err = preprocess_def(&entries.init_ns, def_name)
+          .0
+          .expect_err(&format!("{def_name} must fail E_NIL_LITERAL_FORBIDDEN in 0.64.0"));
+        assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{def_name}: {err:?}");
+      }
     }
   });
 }
@@ -722,9 +686,8 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
         "let\n    probe-unresolved $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> Unit)\n      if outer (if inner 1 :other)\n  probe-unresolved true true",
       ),
     ] {
-      let entries = load_snippet_entries(snippet);
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+      let err = preprocess_snippet(snippet)
+        .0
         .expect_err(&format!("{label}: value-producing if branch must not return from -> Unit"));
       assert_eq!(err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "{label}: {err:?}");
     }
@@ -759,11 +722,9 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
         "let\n    emit! $ fn (n) (hint-fn $ Fn Number (-> Unit)) &unit\n    loop! $ fn (i)\n      hint-fn $ Fn Number (-> Unit)\n      if (< i 3) $ do (emit! i) (recur (+ i 1))\n  loop! 0",
       ),
     ] {
-      let entries = load_snippet_entries(snippet);
-      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .unwrap_or_else(|err| panic!("{label}: valid statement-position / Unit if should pass: {err:?}"));
-      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
+      let (res, warnings) = preprocess_snippet(snippet);
+      res.unwrap_or_else(|err| panic!("{label}: valid statement-position / Unit if should pass: {err:?}"));
+      assert!(warnings.is_empty(), "{label}: {warnings:?}");
     }
   });
 }
@@ -1115,57 +1076,20 @@ fn legacy_optional_is_rejected_when_loading() {
 #[test]
 fn constant_truthy_conditions_report_with_replacement_guidance() {
   run_with_large_stack(|| {
-    let entries = load_snippet_entries(
+    let (res, warnings) = preprocess_snippet(
       "let\n    xs $ [] 1 2\n    s |text\n    n? $ = 1 1\n  [] (if (count xs) |non-empty |empty) (if s |yes |no) (when (count xs) |some) (and (count xs) n?) (or s |fallback) (if (empty? xs) |a |b) (if (> (count xs) 0) |a |b) (and n? (count xs)) (if n? |a |b) (if s s false)",
     );
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("constant-truthy conditions should preprocess with warnings");
-
-    let warnings = warnings.borrow();
-    let truthy = warnings
-      .iter()
-      .filter(|warning| warning.code() == Some("E_NON_BOOL_CONDITION"))
-      .collect::<Vec<_>>();
-    // Every constant-truthy operand across `if`, `when`, `and`, and `or`
-    // (including value-looking fallbacks like `|fallback` and tail `(count xs)`)
-    // reports `E_NON_BOOL_CONDITION`; only the Bool tests stay quiet.
-    assert_eq!(truthy.len(), 8, "expected eight constant-truthy conditions, got: {warnings:?}");
-    assert_eq!(
-      truthy.iter().filter(|warning| warning.message().contains("type Number")).count(),
-      4,
-      "{truthy:?}"
-    );
-    assert_eq!(
-      truthy
-        .iter()
-        .filter(|warning| warning.message().contains("type String") && warning.message().contains("`blank?`"))
-        .count(),
-      4,
-      "{truthy:?}"
-    );
-    assert_eq!(
-      truthy.iter().filter(|warning| warning.message().contains("always taken")).count(),
-      4,
-      "{truthy:?}"
-    );
-    assert_eq!(
-      truthy
-        .iter()
-        .filter(|warning| warning.message().contains("`and` operand has type"))
-        .count(),
-      2,
-      "{truthy:?}"
-    );
-    assert_eq!(
-      truthy
-        .iter()
-        .filter(|warning| warning.message().contains("`or` operand has type"))
-        .count(),
-      2,
-      "{truthy:?}"
-    );
+    res.expect("constant-truthy conditions should preprocess with warnings");
+    for (needles, expected_count, label) in [
+      (&[][..], 8, "total constant-truthy conditions"),
+      (&["type Number"][..], 4, "Number conditions"),
+      (&["type String", "`blank?`"][..], 4, "String conditions with blank?"),
+      (&["always taken"][..], 4, "always taken"),
+      (&["`and` operand has type"][..], 2, "and operands"),
+      (&["`or` operand has type"][..], 2, "or operands"),
+    ] {
+      assert_warning_count(&warnings, "E_NON_BOOL_CONDITION", needles, expected_count, label);
+    }
   });
 }
 
@@ -1175,15 +1099,9 @@ fn strict_type_fail_enum_primitives_accept_nominal_enum_receivers() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     for source in ["&enum:nth (Option :some 1) 1", "&enum:nth (Result :ok 1) 1"] {
-      let accepted = load_snippet_entries(source);
-      let warnings = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&accepted.init_ns, &accepted.init_def, &warnings, &CallStackList::default())
-        .expect("a nominal enum receiver should preprocess");
-      assert!(
-        warnings.borrow().is_empty(),
-        "`{source}` should stay clean: {:?}",
-        warnings.borrow()
-      );
+      let (res, warnings) = preprocess_snippet(source);
+      res.expect("a nominal enum receiver should preprocess");
+      assert!(warnings.is_empty(), "`{source}` should stay clean: {warnings:?}");
     }
   });
 }
@@ -1325,65 +1243,46 @@ fn type_fail_tuple_reads_and_list_operations_report_tuple_diagnostics() {
 
 /// A type name that resolves to nothing fails the check in a schema, a
 /// `hint-fn` and an `assert-type`, and the error names the nearest real
-/// type (#2691).
+/// type (#2691). `Self` outside a `deftrait` / `defimpl` is also rejected (#2727).
 #[test]
 fn strict_type_fail_unknown_type_name_suggests_candidates() {
   run_with_large_stack(|| {
-    let cases = [
+    for (fixture, expected) in [
       (
         "calcit/type-fail/unknown-type-name-schema.cirru",
-        "`Nubmer` in schema at schema.args.0.item",
-        "`Number`",
+        &[
+          "E_UNKNOWN_TYPE_NAME",
+          "`Nubmer` in schema at schema.args.0.item",
+          "did you mean `Number`",
+        ][..],
       ),
       (
         "calcit/type-fail/unknown-type-name-alias.cirru",
-        "`lib/Pointt` in schema at schema.args.0",
-        "`lib/Point`",
+        &[
+          "E_UNKNOWN_TYPE_NAME",
+          "`lib/Pointt` in schema at schema.args.0",
+          "did you mean `lib/Point`",
+        ][..],
       ),
       (
         "calcit/type-fail/unknown-type-name-def.cirru",
-        "`Nubmer` in schema at schema",
-        "`Number`",
+        &["E_UNKNOWN_TYPE_NAME", "`Nubmer` in schema at schema", "did you mean `Number`"][..],
       ),
       (
         "calcit/type-fail/unknown-type-name-hint-fn.cirru",
-        "`Nubmer` in hint-fn",
-        "`Number`",
+        &["E_UNKNOWN_TYPE_NAME", "`Nubmer` in hint-fn", "did you mean `Number`"][..],
       ),
       (
         "calcit/type-fail/unknown-type-name-assert-type.cirru",
-        "`Strnig` in assert-type",
-        "`String`",
+        &["E_UNKNOWN_TYPE_NAME", "`Strnig` in assert-type", "did you mean `String`"][..],
       ),
-    ];
-    let _strict = StrictTypesReset::enabled();
-    for (fixture, place, candidate) in cases {
-      let entries = load_fixture_entries(fixture);
-      let err = run_check_only(&entries).expect_err(fixture);
-      assert!(
-        err.contains("E_UNKNOWN_TYPE_NAME"),
-        "{fixture} should report E_UNKNOWN_TYPE_NAME: {err}"
-      );
-      assert!(err.contains(place), "{fixture} should point at {place}: {err}");
-      assert!(
-        err.contains(&format!("did you mean {candidate}")),
-        "{fixture} should suggest {candidate}: {err}"
-      );
+      (
+        "calcit/type-fail/self-outside-defimpl-hint-fn.cirru",
+        &["E_UNKNOWN_TYPE_NAME", "`Self` in hint-fn"][..],
+      ),
+    ] {
+      assert_strict_fixture_error(fixture, expected);
     }
-  });
-}
-
-/// `Self` is the receiver type only in a `deftrait` signature or a `defimpl`
-/// method hint; an ordinary `defn` hint still reports an unknown type name
-/// (#2727).
-#[test]
-fn strict_type_fail_self_outside_defimpl_hint() {
-  run_with_large_stack(|| {
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries("calcit/type-fail/self-outside-defimpl-hint-fn.cirru");
-    let err = run_check_only(&entries).expect_err("a plain defn hint must reject Self");
-    assert!(err.contains("E_UNKNOWN_TYPE_NAME"), "{err}");
-    assert!(err.contains("`Self` in hint-fn"), "{err}");
   });
 }
 
@@ -1392,7 +1291,7 @@ fn strict_type_fail_self_outside_defimpl_hint() {
 #[test]
 fn strict_type_fail_trait_as_type_points_to_where_bound() {
   run_with_large_stack(|| {
-    let cases = [
+    for (fixture, place, hint) in [
       (
         "calcit/type-fail/trait-as-type-schema.cirru",
         "`lib/Labeled` as a type in schema at schema.args.0.item",
@@ -1413,17 +1312,8 @@ fn strict_type_fail_trait_as_type_points_to_where_bound() {
         "as a type in assert-type",
         "assert-traits x app.lib/Labeled",
       ),
-    ];
-    let _strict = StrictTypesReset::enabled();
-    for (fixture, place, hint) in cases {
-      let entries = load_fixture_entries(fixture);
-      let err = run_check_only(&entries).expect_err(fixture);
-      assert!(
-        err.contains("E_INVALID_TRAIT_SCHEMA"),
-        "{fixture} should report E_INVALID_TRAIT_SCHEMA: {err}"
-      );
-      assert!(err.contains(place), "{fixture} should point at {place}: {err}");
-      assert!(err.contains(hint), "{fixture} should suggest {hint}: {err}");
+    ] {
+      assert_strict_fixture_error(fixture, &["E_INVALID_TRAIT_SCHEMA", place, hint]);
     }
   });
 }

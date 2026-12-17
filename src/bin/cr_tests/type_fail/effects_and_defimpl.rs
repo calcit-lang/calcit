@@ -503,30 +503,19 @@ defn main! ()
 #[test]
 fn strict_type_fail_deftype_alias_checks_arity_and_shape() {
   run_with_large_stack(|| {
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries("calcit/type-fail/deftype-arity.cirru");
-    let err = run_check_only(&entries).expect_err("deftype arity");
-    assert!(err.contains("E_ARITY"), "{err}");
-    assert!(err.contains("`(Pair A B)`"), "{err}");
-
-    let entries = load_fixture_entries("calcit/type-fail/deftype-shape-mismatch.cirru");
-    run_check_only(&entries).expect_err("a two-slot alias rejects a String slot");
+    assert_strict_fixture_error("calcit/type-fail/deftype-arity.cirru", &["E_ARITY", "`(Pair A B)`"]);
+    assert_strict_fixture_error("calcit/type-fail/deftype-shape-mismatch.cirru", &[]);
   });
 }
 
 #[test]
 fn strict_type_fail_deftrait_self_receiver_and_self_reference() {
   run_with_large_stack(|| {
-    let _strict = StrictTypesReset::enabled();
-    let entries = load_fixture_entries("calcit/type-fail/trait-self-receiver.cirru");
-    let err = run_check_only(&entries).expect_err("a Self trait method must take Self first");
-    assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
-    assert!(err.contains("`.make`"), "{err}");
-
-    let entries = load_fixture_entries("calcit/type-fail/trait-names-itself.cirru");
-    let err = run_check_only(&entries).expect_err("a trait signature cannot name the trait itself");
-    assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
-    assert!(err.contains("write `Self`"), "{err}");
+    assert_strict_fixture_error("calcit/type-fail/trait-self-receiver.cirru", &["E_INVALID_TRAIT_SCHEMA", "`.make`"]);
+    assert_strict_fixture_error(
+      "calcit/type-fail/trait-names-itself.cirru",
+      &["E_INVALID_TRAIT_SCHEMA", "write `Self`"],
+    );
   });
 }
 
@@ -724,26 +713,13 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
 
     // 1. Static rejections across Dynamic, Nil, Unit, and Nullable(Number) for all control forms.
     let nullable_lib = |body: &str| -> ProgramEntries {
-      let fn_schema = |arg_types: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| {
-        Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-          open_reason: Default::default(),
-          cases: Default::default(),
-          guard: None,
-          runtime_arity: None,
-          generics: Arc::new(vec![]),
-          where_bounds: Arc::new(vec![]),
-          arg_types,
-          return_type: Arc::new(return_type),
-          fn_kind: SchemaKind::Fn,
-          rest_type: None,
-          features: Arc::new(HashSet::new()),
-        })))
-      };
       let mut library = snapshot::create_file_from_snippet("ns lib.nullable\n\ndefn make-nullable () 7")
         .expect("nullable library snippet should parse");
       library.ns.code = vec!["ns", "lib.nullable"].into();
-      library.defs.get_mut("make-nullable").expect("make-nullable").schema =
-        fn_schema(vec![], CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number)));
+      library.defs.get_mut("make-nullable").expect("make-nullable").schema = simple_fn_schema(
+        vec![],
+        Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number))),
+      );
       let app_snippet = format!(
         "ns app.main\n  :require\n    lib.nullable :refer $ make-nullable\n\ndefn main! ()\n  let ((maybe (make-nullable)))\n    {body}"
       );
@@ -916,21 +892,8 @@ fn strict_typed_get_in_string_non_number_key_keeps_runtime_error() {
 fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_export() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
-    let fn_schema = |arg_types: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types,
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let fn_schema =
+      |arg_types: Vec<Arc<CalcitTypeAnnotation>>, return_type: CalcitTypeAnnotation| simple_fn_schema(arg_types, Arc::new(return_type));
 
     let mut file = snapshot::create_file_from_snippet(concat!(
       "deftype OpenItems (List Dynamic)\n\n",
@@ -997,8 +960,8 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
       "export-alias-dyn",
       "import-alias-dyn",
     ] {
-      let warnings = RefCell::new(vec![]);
-      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, bad_def, &warnings, &CallStackList::default())
+      let err = preprocess_def(&entries.init_ns, bad_def)
+        .0
         .expect_err(&format!("{bad_def} must be rejected by E_WASM_TARGET"));
       assert_eq!(
         err.code.as_deref(),
@@ -1007,14 +970,9 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
       );
     }
 
-    let project_zero_warnings = RefCell::new(vec![]);
-    let project_zero_err = runner::preprocess::ensure_ns_def_compiled(
-      &entries.init_ns,
-      "zero-unhinted-project",
-      &project_zero_warnings,
-      &CallStackList::default(),
-    )
-    .expect_err("schema-less zero-arg defwasm-export in project ns must still require a schema");
+    let project_zero_err = preprocess_def(&entries.init_ns, "zero-unhinted-project")
+      .0
+      .expect_err("schema-less zero-arg defwasm-export in project ns must still require a schema");
     assert_eq!(
       project_zero_err.code.as_deref(),
       Some("E_BROAD_TYPE"),
@@ -1022,23 +980,16 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
     );
 
     for ok_def in ["zero-typed", "export-partial-hint", "export-alias-ok"] {
-      let ok_warnings = RefCell::new(vec![]);
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, ok_def, &ok_warnings, &CallStackList::default())
-        .unwrap_or_else(|err| panic!("{ok_def} must be allowed: {err}"));
-      assert!(
-        ok_warnings.borrow().is_empty(),
-        "{ok_def} unexpected warnings: {:?}",
-        ok_warnings.borrow()
-      );
+      let (res, ok_warnings) = preprocess_def(&entries.init_ns, ok_def);
+      res.unwrap_or_else(|err| panic!("{ok_def} must be allowed: {err}"));
+      assert!(ok_warnings.is_empty(), "{ok_def} unexpected warnings: {ok_warnings:?}");
     }
 
-    let lib_warnings = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled("lib.wasm", "zero-unhinted", &lib_warnings, &CallStackList::default())
-      .expect("schema-less zero-arg defwasm-export must remain allowed");
+    let (lib_res, lib_warnings) = preprocess_def("lib.wasm", "zero-unhinted");
+    lib_res.expect("schema-less zero-arg defwasm-export must remain allowed");
     assert!(
-      lib_warnings.borrow().iter().all(|w| w.code() != Some("E_WASM_TARGET")),
-      "unexpected E_WASM_TARGET warning: {:?}",
-      lib_warnings.borrow()
+      lib_warnings.iter().all(|w| w.code() != Some("E_WASM_TARGET")),
+      "unexpected E_WASM_TARGET warning: {lib_warnings:?}"
     );
   });
 }

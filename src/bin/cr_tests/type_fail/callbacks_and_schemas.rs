@@ -126,19 +126,10 @@ fn result_generic_declaration_order_preserves_ok_and_err_payload_types() {
 #[test]
 fn strict_fs_path_core_methods_bind_result_map_callback_payloads() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(vec![]))),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(
+      vec![],
+      Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(vec![]))),
+    );
     let _strict = StrictTypesReset::enabled();
     injection::inject_platform_apis();
     let entries = load_snippet_entries_with_main_schema("fs:path |.", Some(main_schema));
@@ -200,19 +191,7 @@ fn local_method_sharing_a_retired_core_name_still_dispatches() {
 #[test]
 fn strict_map_list_kv_preserves_key_value_and_result_types() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Unit),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
     let _strict = StrictTypesReset::enabled();
 
     let entries = load_snippet_entries_with_main_schema(
@@ -245,21 +224,7 @@ fn strict_rejects_bare_zero_argument_enum_constructor_value_positions() {
       Arc::from("calcit.core/Option"),
       Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
     ));
-    let main_schema = |return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![],
-        return_type,
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let main_schema = |return_type| simple_fn_schema(vec![], return_type);
     let _strict = StrictTypesReset::enabled();
 
     // Core no longer defines `%none`; a project-defined zero-argument `%name`
@@ -307,21 +272,7 @@ fn strict_accepts_invoked_enum_constructor_and_intentional_constructor_function(
       Arc::from("calcit.core/Option"),
       Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
     ));
-    let main_schema = |return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![],
-        return_type,
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let main_schema = |return_type| simple_fn_schema(vec![], return_type);
     let _strict = StrictTypesReset::enabled();
 
     // A single Cirru line is a call, so this snippet body is `(%none)`.
@@ -434,19 +385,7 @@ fn strict_reset_requires_known_outer_payload_or_explicit_open_reference() {
       let snippet = format!(
         "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      hint-fn $ Fn (Ref {payload}) Dynamic (-> Unit) (:features :state) (:generics T)\n      reset! state value\n      , &unit\n  , &unit"
       );
-      let mut entries = load_snippet_entries(&snippet);
-      // Both entries use the explicitly hinted function, so a missing schema
-      // on the synthetic reload stub cannot masquerade as write rejection.
-      entries.reload_fn = entries.init_fn.clone();
-      entries.reload_ns = entries.init_ns.clone();
-      entries.reload_def = entries.init_def.clone();
-      let _strict = StrictTypesReset::enabled();
-      let result = run_check_only(&entries);
-      if passes {
-        result.expect("Ref<Dynamic> intentionally accepts an unknown payload");
-      } else {
-        result.expect_err("strict reset! must not write whole Dynamic into a constrained reference");
-      }
+      assert_strict_snippet(&snippet, passes, &format!("reset! payload={payload}"));
     }
   });
 }
@@ -469,17 +408,7 @@ fn strict_reset_checks_nested_unknowns_and_literal_empty_values() {
       let snippet = format!(
         "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      hint-fn $ Fn (Ref {payload}) {input} (-> Unit) (:features :state)\n      reset! state {value}\n      , &unit\n  , &unit"
       );
-      let mut entries = load_snippet_entries(&snippet);
-      entries.reload_fn = entries.init_fn.clone();
-      entries.reload_ns = entries.init_ns.clone();
-      entries.reload_def = entries.init_def.clone();
-      let _strict = StrictTypesReset::enabled();
-      let result = run_check_only(&entries);
-      assert_eq!(
-        result.is_ok(),
-        passes,
-        "payload={payload}, input={input}, value={value}: {result:?}"
-      );
+      assert_strict_snippet(&snippet, passes, &format!("payload={payload}, input={input}, value={value}"));
     }
   });
 }
@@ -515,101 +444,75 @@ fn type_fail_schema_mismatch_fixtures_report_error_code() {
   });
 }
 
+/// #2378: malformed `hint-fn` forms and the removed 0.32.0 two-argument
+/// `(hint-fn target schema)` form are rejected with source location, while
+/// single-argument body hints keep compiling.
 #[test]
-fn hint_fn_rejects_two_arguments_before_reading_either() {
+fn hint_fn_rejects_malformed_and_two_argument_forms() {
   run_with_large_stack(|| {
-    for (source, expected_coord) in [
-      ("&type-of $ hint-fn ({} (:args ([])) (:return (quote Number))) (:: fn () 1)", None),
-      ("let ((f $ fn () 1)) (hint-fn f (:: fn () 1))", Some(vec![3, 2, 1])),
-    ] {
-      let entries = load_snippet_entries(source);
-      let error = runner::preprocess::ensure_ns_def_compiled(
-        &entries.init_ns,
-        &entries.init_def,
-        &RefCell::new(vec![]),
-        &CallStackList::default(),
-      )
-      .expect_err("the two-argument form was removed in 0.32.0");
-      assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"), "{error}");
-      let location = error.location.as_ref().expect("the removal diagnostic has a source location");
-      assert_eq!(location.ns.as_ref(), "app.main", "{error}");
-      assert_eq!(location.def.as_ref(), "main!", "{error}");
-      if let Some(expected_coord) = expected_coord {
-        assert_eq!(*location.coord, expected_coord, "{error}");
-      }
-    }
-  });
-}
-
-#[test]
-fn hint_fn_rejects_malformed_forms_instead_of_ignoring_them() {
-  run_with_large_stack(|| {
-    let cases = [
+    for (source, expected_code, expected_msgs, expected_coord) in [
+      (
+        "&type-of $ hint-fn ({} (:args ([])) (:return (quote Number))) (:: fn () 1)",
+        Some("E_LEGACY_SYNTAX"),
+        &[][..],
+        None,
+      ),
+      (
+        "let ((f $ fn () 1)) (hint-fn f (:: fn () 1))",
+        Some("E_LEGACY_SYNTAX"),
+        &[][..],
+        Some(vec![3, 2, 1]),
+      ),
       (
         "hint-fn",
-        "hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 0 arguments",
+        None,
+        &["hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 0 arguments"][..],
+        None,
       ),
       (
         "let ((target $ fn () 1)) (hint-fn target ({} (:args ([])) (:return 'Number)) :extra)",
-        "hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 3 arguments",
+        None,
+        &["hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 3 arguments"][..],
+        None,
       ),
       (
         "fn (value)\n  hint-fn $ :: 'Fn $ {} (:args $ [] 'String) (:return 'String)\n  , value",
-        "hint-fn expects a function type",
+        None,
+        &["hint-fn expects a function type"][..],
+        None,
       ),
       (
         "let ((target 7))\n  hint-fn target $ {} (:args $ []) (:return 'Number)\n  , target",
-        "two-argument `hint-fn target schema` was removed in 0.32.0",
+        Some("E_LEGACY_SYNTAX"),
+        &["two-argument `hint-fn target schema` was removed in 0.32.0"][..],
+        None,
       ),
-    ];
-
-    for (source, expected) in cases {
-      let entries = load_snippet_entries(source);
-      let error = runner::preprocess::ensure_ns_def_compiled(
-        &entries.init_ns,
-        &entries.init_def,
-        &RefCell::new(vec![]),
-        &CallStackList::default(),
-      )
-      .expect_err("malformed hint-fn source must fail preprocessing");
-      assert!(
-        error.msg.contains(expected),
-        "hint-fn diagnostic should mention {expected:?}, got: {error}"
-      );
+    ] {
+      let error = preprocess_snippet(source)
+        .0
+        .expect_err("malformed or two-argument hint-fn must fail preprocessing");
+      if let Some(code) = expected_code {
+        assert_eq!(error.code.as_deref(), Some(code), "{error}");
+      }
+      for msg in expected_msgs {
+        assert!(error.msg.contains(msg), "hint-fn diagnostic should mention {msg:?}, got: {error}");
+      }
       let location = error.location.as_ref().expect("hint-fn diagnostics must retain source location");
       assert_eq!(location.ns.as_ref(), "app.main", "{error}");
       assert_eq!(location.def.as_ref(), "main!", "{error}");
+      if let Some(coord) = expected_coord {
+        assert_eq!(*location.coord, coord, "{error}");
+      }
     }
-  });
-}
 
-/// #2378: the two-argument `(hint-fn f schema)` form was removed in 0.32.0.
-/// Signed and unsigned targets are both rejected at the target with a
-/// migration hint, while a body hint keeps compiling.
-#[test]
-fn two_argument_hint_fn_is_rejected() {
-  run_with_large_stack(|| {
     for target in ["signed", "unsigned"] {
-      let entries = load_snippet_entries(&format!(
-        "let
-    signed $ fn (x)
-      hint-fn $ Fn Dynamic (-> Number)
-      , 1
-    unsigned $ fn (x) x
-  hint-fn {target} $ Fn Number (-> Number)
-  {target} 1"
-      ));
-      let error = runner::preprocess::ensure_ns_def_compiled(
-        &entries.init_ns,
-        &entries.init_def,
-        &RefCell::new(vec![]),
-        &CallStackList::default(),
-      )
-      .expect_err("the two-argument form must fail preprocessing");
-      assert!(
-        error.msg.contains("E_LEGACY_SYNTAX") || error.code.as_deref() == Some("E_LEGACY_SYNTAX"),
-        "{error}"
+      let source = format!(
+        "let\n    signed $ fn (x)\n      hint-fn $ Fn Dynamic (-> Number)\n      , 1\n    unsigned $ fn (x) x\n  hint-fn {target} $ Fn Number (-> Number)\n  {target} 1"
       );
+      let error = preprocess_snippet(&source)
+        .0
+        .expect_err("the two-argument form must fail preprocessing");
+      assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"), "{error}");
       assert!(
         error.msg.contains(&format!("hint-fn {target} schema"))
           && error.msg.contains("removed in 0.32.0")
@@ -621,20 +524,9 @@ fn two_argument_hint_fn_is_rejected() {
       assert_eq!(location.def.as_ref(), "main!", "{error}");
     }
 
-    let entries = load_snippet_entries(
-      "let
-    body $ fn (x)
-      hint-fn $ Fn Number (-> Number)
-      , x
-  body 3",
-    );
-    runner::preprocess::ensure_ns_def_compiled(
-      &entries.init_ns,
-      &entries.init_def,
-      &RefCell::new(vec![]),
-      &CallStackList::default(),
-    )
-    .expect("a body hint keeps compiling");
+    preprocess_snippet("let\n    body $ fn (x)\n      hint-fn $ Fn Number (-> Number)\n      , x\n  body 3")
+      .0
+      .expect("a body hint keeps compiling");
   });
 }
 
@@ -1103,57 +995,32 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
 }
 
 #[test]
-fn strict_type_fail_reachable_unbound_slot_reports_stable_error_code() {
+fn strict_type_fail_reachable_unbound_slot_and_whole_dynamic_schema() {
   run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/type-slot-unbound-strict.cirru");
-    let _strict = StrictTypesReset::enabled();
-    let err = run_check_only(&entries).expect_err("reachable unbound type slot should fail strict check-only");
-
-    assert!(err.contains("E_UNBOUND_TYPE_SLOT"), "unexpected strict type-slot error: {err}");
-    assert!(err.contains("*payload"), "slot name should be actionable: {err}");
-    assert!(
-      err.contains("schema.args.0"),
-      "schema path should identify the unresolved slot: {err}"
-    );
-  });
-}
-
-#[test]
-fn strict_type_fail_reachable_whole_dynamic_schema_reports_stable_error_code() {
-  run_with_large_stack(|| {
-    let entries = load_fixture_entries("calcit/type-fail/whole-dynamic-schema-strict.cirru");
-    let _strict = StrictTypesReset::enabled();
-    let err = run_check_only(&entries).expect_err("reachable whole-Dynamic schema should fail strict check-only");
-
-    assert!(err.contains("E_BROAD_TYPE"), "unexpected strict whole-Dynamic error: {err}");
-    assert!(
-      err.contains("whole-Dynamic function schema"),
-      "schema intent should be explicit: {err}"
-    );
-    assert!(err.contains("at schema"), "schema root path should be actionable: {err}");
-    assert!(
-      err.contains("structured `Fn` schema"),
-      "replacement contract should be named: {err}"
-    );
+    for (fixture, expected) in [
+      (
+        "calcit/type-fail/type-slot-unbound-strict.cirru",
+        &["E_UNBOUND_TYPE_SLOT", "*payload", "schema.args.0"][..],
+      ),
+      (
+        "calcit/type-fail/whole-dynamic-schema-strict.cirru",
+        &[
+          "E_BROAD_TYPE",
+          "whole-Dynamic function schema",
+          "at schema",
+          "structured `Fn` schema",
+        ][..],
+      ),
+    ] {
+      assert_strict_fixture_error(fixture, expected);
+    }
   });
 }
 
 #[test]
 fn strict_mode_accepts_macro_generated_closures_without_public_schemas() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Number),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Number));
     let entries = load_snippet_entries_with_main_schema("defn main! ()\n  if-let (x $ Option :some 1) x 0", Some(main_schema));
     let _strict = StrictTypesReset::enabled();
 
@@ -1164,56 +1031,36 @@ fn strict_mode_accepts_macro_generated_closures_without_public_schemas() {
 #[test]
 fn strict_mode_rejects_source_definition_reached_from_macro_expansion_without_public_schema() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Number),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Number));
     let entries = load_snippet_entries_with_main_schema(
       "defn independent-source (x) x\n\ndefmacro call-independent ()\n  quasiquote $ independent-source 1\n\ndefn main! ()\n  call-independent",
       Some(main_schema),
     );
     let _strict = StrictTypesReset::enabled();
 
-    let err =
-      run_check_only(&entries).expect_err("a source definition reached through a macro expansion must still declare a public schema");
-    assert!(err.contains("E_BROAD_TYPE"), "unexpected strict error: {err}");
-    assert!(err.contains("independent-source"), "error should name the source definition: {err}");
+    assert_check_err_contains(
+      &entries,
+      "a source definition reached through a macro expansion must still declare a public schema",
+      &["E_BROAD_TYPE", "independent-source"],
+    );
   });
 }
 
 #[test]
 fn strict_mode_keeps_source_optional_parameter_validation_under_macro_ancestry() {
   run_with_large_stack(|| {
-    let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Number),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Number));
     let entries = load_snippet_entries_with_main_schema(
       "defn independent-source (x ? y) x\n\ndefmacro call-independent ()\n  quasiquote $ independent-source 1\n\ndefn main! ()\n  call-independent",
       Some(main_schema),
     );
     let _strict = StrictTypesReset::enabled();
 
-    let err = run_check_only(&entries).expect_err("source-owned optional parameters must stay invalid under macro ancestry");
-    assert!(err.contains("E_LEGACY_SYNTAX"), "unexpected strict error: {err}");
+    assert_check_err_contains(
+      &entries,
+      "source-owned optional parameters must stay invalid under macro ancestry",
+      &["E_LEGACY_SYNTAX"],
+    );
   });
 }
 
@@ -1270,52 +1117,13 @@ fn defimpl_rejects_impl_name_as_first_argument() {
 #[test]
 fn top_level_impl_traits_is_rejected() {
   run_with_large_stack(|| {
-    let entries = load_snippet_entries(
-      "def Sized $ deftrait Sized $ .size $ Fn Self (-> Number)\ndefstruct Box0 (:n Number)\ndef SizedImpl $ defimpl Box0 Sized\n  .size $ fn (self) 1\ndef Box $ impl-traits Box0 SizedImpl\ndefn main! () (Box :n 1)",
-    );
-
-    let warnings = RefCell::new(vec![]);
-    let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "Box", &warnings, &CallStackList::default());
-    let collected = warnings
-      .borrow()
-      .iter()
-      .map(|warning| warning.to_string())
-      .collect::<Vec<_>>()
-      .join("\n");
-    assert!(
-      result.is_err() || collected.contains("E_REMOVED_CORE_FUNCTION"),
-      "top-level impl-traits must be rejected: {result:?}\n{collected}"
-    );
-    assert!(
-      collected.contains("E_REMOVED_CORE_FUNCTION"),
-      "expected E_REMOVED_CORE_FUNCTION:\n{collected}"
-    );
-  });
-}
-
-#[test]
-fn top_level_qualified_impl_traits_is_rejected() {
-  run_with_large_stack(|| {
-    let entries = load_snippet_entries(
-      "def Sized $ deftrait Sized $ .size $ Fn Self (-> Number)\ndefstruct Box0 (:n Number)\ndef SizedImpl $ defimpl Box0 Sized\n  .size $ fn (self) 1\ndef Box $ calcit.core/impl-traits Box0 SizedImpl\ndefn main! () (Box :n 1)",
-    );
-
-    let warnings = RefCell::new(vec![]);
-    let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "Box", &warnings, &CallStackList::default());
-    let collected = warnings
-      .borrow()
-      .iter()
-      .map(|warning| warning.to_string())
-      .collect::<Vec<_>>()
-      .join("\n");
-    assert!(
-      result.is_err() || collected.contains("E_REMOVED_CORE_FUNCTION"),
-      "top-level qualified impl-traits must be rejected: {result:?}\n{collected}"
-    );
-    assert!(
-      collected.contains("E_REMOVED_CORE_FUNCTION"),
-      "expected E_REMOVED_CORE_FUNCTION:\n{collected}"
-    );
+    for callee in ["impl-traits", "calcit.core/impl-traits"] {
+      let entries = load_snippet_entries(&format!(
+        "def Sized $ deftrait Sized $ .size $ Fn Self (-> Number)\ndefstruct Box0 (:n Number)\ndef SizedImpl $ defimpl Box0 Sized\n  .size $ fn (self) 1\ndef Box $ {callee} Box0 SizedImpl\ndefn main! () (Box :n 1)"
+      ));
+      let (_result, warnings) = preprocess_def(&entries.init_ns, "Box");
+      assert_has_warning(&warnings, "E_REMOVED_CORE_FUNCTION", &[], callee);
+    }
   });
 }
 
@@ -1335,21 +1143,7 @@ fn public_check_reaches_unused_definitions_without_changing_entry_check_semantic
       "defn unused-bad ()\n  + 1 |bad",
     ))
     .expect("public-check snippet should parse");
-    let fn_schema = |return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types: vec![],
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let fn_schema = |return_type| simple_fn_schema(vec![], Arc::new(return_type));
     file.defs.get_mut("main!").expect("main entry").schema = fn_schema(CalcitTypeAnnotation::Unit);
     file.defs.get_mut("reload!").expect("reload entry").schema = fn_schema(CalcitTypeAnnotation::Unit);
     file.defs.get_mut("unused-bad").expect("unused entry").schema = fn_schema(CalcitTypeAnnotation::Number);
@@ -1392,21 +1186,7 @@ fn public_check_runs_default_proof_audit_after_ordinary_check() {
       "defn as-number (x) x",
     ))
     .expect("public-check snippet should parse");
-    let fn_schema = |arg_types, return_type| {
-      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        runtime_arity: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        arg_types,
-        return_type: Arc::new(return_type),
-        fn_kind: SchemaKind::Fn,
-        rest_type: None,
-        features: Arc::new(HashSet::new()),
-      })))
-    };
+    let fn_schema = |arg_types, return_type| simple_fn_schema(arg_types, Arc::new(return_type));
     file.defs.get_mut("main!").expect("main entry").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
     file.defs.get_mut("reload!").expect("reload entry").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
     file.defs.get_mut("as-number").expect("unproven entry").schema =
@@ -1456,19 +1236,7 @@ fn strict_mode_runs_definition_tests_with_generated_function_schemas() {
     ))
     .expect("test project should parse");
     let checked = file.defs.get_mut("checked").expect("checked should exist");
-    checked.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![],
-      return_type: Arc::new(CalcitTypeAnnotation::Bool),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
+    checked.schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Bool));
     checked.tests.push(snapshot::TestEntry {
       name: "core-assert-equality".to_owned(),
       code: Cirru::List(vec![Cirru::leaf("is="), Cirru::leaf("1"), Cirru::leaf("1")]),
