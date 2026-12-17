@@ -2053,70 +2053,7 @@ pub(super) fn extract_tag_from_calcit(val: &Calcit) -> Option<EdnTag> {
 }
 
 pub(super) fn fn_type_from_typed_fn(lambda: &TypedFn) -> Arc<CalcitTypeAnnotation> {
-  fn_type_from_typed_fn_full(lambda, Arc::new(HashSet::new()), Default::default())
-}
-
-fn collect_synthetic_id_generics(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<str>>) {
-  match ty {
-    CalcitTypeAnnotation::TypeVar(v) if v.starts_with("__id_") || v.starts_with("__unused_") => {
-      if !out.contains(v) {
-        out.push(v.clone());
-      }
-    }
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => collect_synthetic_id_generics(inner, out),
-    CalcitTypeAnnotation::Map(k, v) => {
-      collect_synthetic_id_generics(k, out);
-      collect_synthetic_id_generics(v, out);
-    }
-    CalcitTypeAnnotation::Tuple(xs)
-    | CalcitTypeAnnotation::Struct(_, xs)
-    | CalcitTypeAnnotation::Enum(_, xs)
-    | CalcitTypeAnnotation::TypeRef(_, xs) => {
-      for x in xs.iter() {
-        collect_synthetic_id_generics(x, out);
-      }
-    }
-    _ => {}
-  }
-}
-
-fn implicit_id_generics_for_lambda(lambda: &TypedFn) -> Vec<Arc<str>> {
-  let mut out = Vec::new();
-  for p in &lambda.params {
-    collect_synthetic_id_generics(&p.ty, &mut out);
-  }
-  collect_synthetic_id_generics(&lambda.return_ty, &mut out);
-  out
-}
-
-#[allow(clippy::rc_buffer)]
-fn build_typed_fn_type(
-  lambda: &TypedFn,
-  generics: Vec<Arc<str>>,
-  where_bounds: Arc<Vec<crate::calcit::CalcitGenericBound>>,
-  features: Arc<HashSet<EdnTag>>,
-  open_reason: crate::calcit::FnOpenReasonNote,
-) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason,
-    cases: Default::default(),
-    guard: None,
-    runtime_arity: None,
-    generics: Arc::new(generics),
-    where_bounds,
-    arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
-    return_type: lambda.return_ty.clone(),
-    fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
-      CalcitTypeAnnotation::List(inner) => inner.clone(),
-      _ => p.ty.clone(),
-    }),
-    features,
-  })))
+  lambda.to_fn_type()
 }
 
 pub(super) fn fn_type_from_typed_fn_with_hint(lambda: &TypedFn, hint: Option<&CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
@@ -2126,18 +2063,15 @@ pub(super) fn fn_type_from_typed_fn_with_hint(lambda: &TypedFn, hint: Option<&Ca
       let norm_generics: Vec<Arc<str>> = sig
         .generics
         .iter()
-        .map(|g| {
-          let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
-          Arc::from(bare)
-        })
+        .map(|g| Arc::from(CalcitTypeAnnotation::canonical_type_var_name(g)))
         .collect();
       (norm_generics, sig.where_bounds.clone(), sig.features.clone(), sig.open_reason)
     })
     .unwrap_or_else(|| (vec![], Arc::new(vec![]), Arc::new(HashSet::new()), Default::default()));
   if generics_vec.is_empty() {
-    generics_vec = implicit_id_generics_for_lambda(lambda);
+    generics_vec = lambda.implicit_synthetic_generics();
   }
-  build_typed_fn_type(lambda, generics_vec, where_bounds, features, open_reason)
+  lambda.to_fn_type_full(generics_vec, where_bounds, features, open_reason)
 }
 
 pub(super) fn fn_type_from_typed_fn_full(
@@ -2145,13 +2079,7 @@ pub(super) fn fn_type_from_typed_fn_full(
   features: Arc<HashSet<EdnTag>>,
   open_reason: crate::calcit::FnOpenReasonNote,
 ) -> Arc<CalcitTypeAnnotation> {
-  build_typed_fn_type(
-    lambda,
-    implicit_id_generics_for_lambda(lambda),
-    Arc::new(vec![]),
-    features,
-    open_reason,
-  )
+  lambda.to_fn_type_full(lambda.implicit_synthetic_generics(), Arc::new(vec![]), features, open_reason)
 }
 
 pub(super) fn extract_embedded_hint_fn_schema(items: &CalcitList) -> Option<Arc<CalcitTypeAnnotation>> {

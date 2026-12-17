@@ -11,7 +11,7 @@ use crate::calcit::{
 };
 use crate::program;
 
-use super::ast::{TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedParam};
+use super::ast::{TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedParam};
 use super::audit::is_dynamic_expr_type;
 use super::hof_specialize::compose_fn_map_signature;
 use super::lower_expr::lower_expr;
@@ -179,74 +179,21 @@ fn shortcut_tail_payload_compatible(
   acc_ty: &Arc<CalcitTypeAnnotation>,
   local_scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
 ) -> bool {
-  if matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Never) {
-    return true;
-  }
-  match &expr.kind {
-    TypedExprKind::CallProc {
-      proc: CalcitProc::NativeEnum,
-      args,
-    } if args.len() == 2 => {
-      let ctrl_ty = match &args[0].kind {
-        TypedExprKind::Local { sym, idx } => local_scope.get(&(sym.clone(), *idx)).unwrap_or(&args[0].ty),
-        _ => &args[0].ty,
-      };
-      let pay_ty = match &args[1].kind {
-        TypedExprKind::Local { sym, idx } => local_scope.get(&(sym.clone(), *idx)).unwrap_or(&args[1].ty),
-        _ => &args[1].ty,
-      };
-      if !matches!(
-        CalcitTypeAnnotation::expand_schema_alias(ctrl_ty).as_ref(),
-        CalcitTypeAnnotation::Bool | CalcitTypeAnnotation::Never
-      ) {
-        return false;
-      }
-      if is_dynamic_expr_type(pay_ty) {
-        return false;
-      }
-      if matches!(pay_ty.as_ref(), CalcitTypeAnnotation::Never) {
-        return true;
-      }
-      let joined = infer_homogeneous_type([pay_ty, acc_ty].into_iter());
-      !is_dynamic_expr_type(&joined)
-        && CalcitTypeAnnotation::expand_schema_alias(&joined) == CalcitTypeAnnotation::expand_schema_alias(acc_ty)
+  super::ast::visit_shortcut_fold_tails(expr, local_scope, &|t| t.clone(), &mut |_, ctrl_ty, pay_ty| {
+    if !matches!(
+      CalcitTypeAnnotation::expand_schema_alias(ctrl_ty).as_ref(),
+      CalcitTypeAnnotation::Bool | CalcitTypeAnnotation::Never
+    ) || is_dynamic_expr_type(pay_ty)
+    {
+      return false;
     }
-    TypedExprKind::Do(items) => items
-      .last()
-      .is_some_and(|t| shortcut_tail_payload_compatible(t, acc_ty, local_scope)),
-    TypedExprKind::Let { binding, init, body } => {
-      let Some(tail) = body.last() else {
-        return false;
-      };
-      let mut inner = local_scope.clone();
-      let refined = if is_dynamic_expr_type(&binding.ty) && !is_dynamic_expr_type(&init.ty) {
-        init.ty.clone()
-      } else {
-        binding.ty.clone()
-      };
-      inner.insert((binding.sym.clone(), binding.idx), refined);
-      shortcut_tail_payload_compatible(tail, acc_ty, &inner)
+    if matches!(pay_ty.as_ref(), CalcitTypeAnnotation::Never) {
+      return true;
     }
-    TypedExprKind::If {
-      then_branch, else_branch, ..
-    } => {
-      shortcut_tail_payload_compatible(then_branch, acc_ty, local_scope)
-        && shortcut_tail_payload_compatible(else_branch, acc_ty, local_scope)
-    }
-    TypedExprKind::Match { arms, .. } => {
-      !arms.is_empty()
-        && arms.iter().all(|arm| {
-          let mut inner = local_scope.clone();
-          if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-            for b in bindings {
-              inner.insert((b.sym.clone(), b.idx), b.ty.clone());
-            }
-          }
-          shortcut_tail_payload_compatible(&arm.body, acc_ty, &inner)
-        })
-    }
-    _ => false,
-  }
+    let joined = infer_homogeneous_type([pay_ty, acc_ty].into_iter());
+    !is_dynamic_expr_type(&joined)
+      && CalcitTypeAnnotation::expand_schema_alias(&joined) == CalcitTypeAnnotation::expand_schema_alias(acc_ty)
+  })
 }
 
 fn shortcut_reducer_payload_compatible(reducer: &TypedExpr, acc_ty: &Arc<CalcitTypeAnnotation>) -> bool {

@@ -459,18 +459,191 @@ impl CalcitTrait {
     direct || self.requires.iter().any(|req| req.proves_trait(expected))
   }
 
+  /// Verify that this trait and all transitive `requires` parents satisfy the
+  /// object-safety rules for `(Dyn Trait)`. Callers may pass an extra per-trait
+  /// predicate (e.g. rejecting `:ffi` external-object traits in preprocess).
+  pub fn check_object_safe_with(&self, mut check_extra: impl FnMut(&Self) -> Result<(), String>) -> Result<(), String> {
+    let mentions_self = |annotation: &CalcitTypeAnnotation| {
+      annotation.any_component(|node| {
+        matches!(node, CalcitTypeAnnotation::TypeVar(name) if CalcitTypeAnnotation::canonical_type_var_name(name) == "Self")
+          || matches!(node, CalcitTypeAnnotation::TypeRef(name, _) if name.trim_start_matches('\'') == "Self")
+      })
+    };
+    let first_non_self_type_var = |annotation: &CalcitTypeAnnotation| -> Option<Arc<str>> {
+      let mut found = None;
+      annotation.walk_components(&mut |node| {
+        if found.is_some() {
+          return false;
+        }
+        if let CalcitTypeAnnotation::TypeVar(name) = node
+          && CalcitTypeAnnotation::canonical_type_var_name(name) != "Self"
+        {
+          found = Some(name.clone());
+          return false;
+        }
+        true
+      });
+      found
+    };
+
+    if let Err(reason) = self.validate_reachable_method_schemas() {
+      return Err(format!("trait {} is not object-safe: {reason}", self.origin_label()));
+    }
+    let reachable = self
+      .normalized_reachable_traits()
+      .map_err(|reason| format!("trait {} is not object-safe: {reason}", self.origin_label()))?;
+
+    for required in reachable {
+      check_extra(required.as_ref())?;
+      if !required.associated_types.is_empty() {
+        let names = required
+          .associated_types
+          .iter()
+          .map(|decl| decl.name.ref_str())
+          .collect::<Vec<_>>()
+          .join(", ");
+        return Err(format!(
+          "trait {} is not object-safe: {} declares associated type(s) ({names}), which cannot be erased in `(Dyn ...)`",
+          self.origin_label(),
+          required.origin_label()
+        ));
+      }
+
+      for (idx, (member, kind)) in required.methods.iter().zip(required.member_kinds.iter()).enumerate() {
+        if *kind == CalcitTraitMemberKind::Field {
+          return Err(format!(
+            "trait {} is not object-safe: {}.{} is a `:field` member, and only fixed-arity methods are allowed",
+            self.origin_label(),
+            required.origin_label(),
+            member.ref_str()
+          ));
+        }
+
+        let Some(method_type) = required.method_types.get(idx) else {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` in {} has no method schema",
+            self.origin_label(),
+            member.ref_str(),
+            required.origin_label()
+          ));
+        };
+        let CalcitTypeAnnotation::Fn(signature) = method_type.as_ref() else {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` requires an explicit fixed-arity `Fn` schema, got `{}`",
+            self.origin_label(),
+            member.ref_str(),
+            method_type.to_brief_string()
+          ));
+        };
+        if !signature.cases.is_empty() {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` uses `:cases` overloaded signatures, which cannot use static vtable dispatch",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        }
+        if signature.rest_type.is_some() {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` uses variadic `:rest` arguments, which cannot be boxed in `(Dyn ...)`",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        }
+        if let Some(extra_generic) = signature
+          .generics
+          .iter()
+          .find(|name| CalcitTypeAnnotation::canonical_type_var_name(name) != "Self")
+        {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` declares generic parameter `{extra_generic}`, and object-safe methods may only quantify `Self`",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        }
+        if !signature.where_bounds.is_empty() {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` declares method `:where` bounds, which cannot be erased in `(Dyn ...)`",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        }
+
+        let Some(receiver_ty) = signature.arg_types.first() else {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` must take bare `Self` as its first parameter",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        };
+        if !matches!(receiver_ty.as_ref(), CalcitTypeAnnotation::TypeVar(name) if CalcitTypeAnnotation::canonical_type_var_name(name) == "Self")
+        {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` must take bare `Self` as its first parameter, got `{}`",
+            self.origin_label(),
+            member.ref_str(),
+            receiver_ty.to_brief_string()
+          ));
+        }
+
+        for (arg_idx, arg_ty) in signature.arg_types.iter().enumerate().skip(1) {
+          if mentions_self(arg_ty.as_ref()) {
+            return Err(format!(
+              "trait {} is not object-safe: `.{}` mentions `Self` in parameter {} (`{}`)",
+              self.origin_label(),
+              member.ref_str(),
+              arg_idx + 1,
+              arg_ty.to_brief_string()
+            ));
+          }
+          if let Some(var) = first_non_self_type_var(arg_ty.as_ref()) {
+            return Err(format!(
+              "trait {} is not object-safe: `.{}` uses type variable `{var}` in parameter {}",
+              self.origin_label(),
+              member.ref_str(),
+              arg_idx + 1
+            ));
+          }
+        }
+
+        if mentions_self(signature.return_type.as_ref()) {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` mentions `Self` in return type (`{}`)",
+            self.origin_label(),
+            member.ref_str(),
+            signature.return_type.to_brief_string()
+          ));
+        }
+        if let Some(var) = first_non_self_type_var(signature.return_type.as_ref()) {
+          return Err(format!(
+            "trait {} is not object-safe: `.{}` uses type variable `{var}` in return type",
+            self.origin_label(),
+            member.ref_str()
+          ));
+        }
+        if let Some(guard) = &signature.guard {
+          if mentions_self(guard.as_ref()) {
+            return Err(format!(
+              "trait {} is not object-safe: `.{}` mentions `Self` in return guard",
+              self.origin_label(),
+              member.ref_str()
+            ));
+          }
+          if let Some(var) = first_non_self_type_var(guard.as_ref()) {
+            return Err(format!(
+              "trait {} is not object-safe: `.{}` uses type variable `{var}` in return guard",
+              self.origin_label(),
+              member.ref_str()
+            ));
+          }
+        }
+      }
+    }
+    Ok(())
+  }
+
   /// Check whether this trait (and its required supertraits) is object-safe for `dyn:box`.
   pub fn is_object_safe(&self) -> bool {
-    let has_self = |ty: &CalcitTypeAnnotation| {
-      ty.any_component(|n| matches!(n, CalcitTypeAnnotation::TypeVar(name) if name.trim_start_matches('\'') == "Self"))
-    };
-    self.method_types.iter().all(|m| {
-      m.resolve_to_fn().is_some_and(|sig| {
-        !sig.arg_types.is_empty()
-          && !sig.arg_types.iter().skip(1).any(|p| has_self(p))
-          && !sig.rest_type.as_deref().is_some_and(has_self)
-      })
-    }) && self.requires.iter().all(|req| req.is_object_safe())
+    self.check_object_safe_with(|_| Ok(())).is_ok()
   }
 
   pub fn field_index(&self, name: &str) -> Option<usize> {

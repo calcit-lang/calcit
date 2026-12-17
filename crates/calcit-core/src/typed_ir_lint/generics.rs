@@ -37,25 +37,6 @@ pub(super) fn build_type_var_subst(generics: &[Arc<str>], type_args: &[Arc<Ty>])
   subst
 }
 
-pub(super) fn substitute_fn_sig_types(
-  sig: &CalcitFnTypeAnnotation,
-  subst: &HashMap<Arc<str>, Arc<Ty>>,
-  free_only: bool,
-) -> CalcitFnTypeAnnotation {
-  let apply = |t: &Arc<Ty>| {
-    if free_only {
-      t.substitute_free_type_vars(subst)
-    } else {
-      t.substitute_type_vars(subst)
-    }
-  };
-  let mut out = sig.clone();
-  out.arg_types = sig.arg_types.iter().map(apply).collect();
-  out.rest_type = sig.rest_type.as_ref().map(apply);
-  out.return_type = apply(&sig.return_type);
-  out
-}
-
 pub(super) fn subst_opt(ty: &Arc<Ty>, subst: &HashMap<Arc<str>, Arc<Ty>>) -> Arc<Ty> {
   if subst.is_empty() {
     ty.clone()
@@ -128,7 +109,7 @@ pub(super) fn freshen_fn_generics(
       cloned
     })
     .collect();
-  let mut out = substitute_fn_sig_types(sig, &ren, free_only);
+  let mut out = sig.substitute_types(&ren, free_only);
   out.generics = Arc::new(fresh_names.clone());
   out.where_bounds = Arc::new(fresh_bounds);
   (out, fresh_names)
@@ -164,7 +145,7 @@ pub(super) fn instantiate_poly_fn_against(
     return None;
   }
   let fresh_set: HashSet<String> = fresh_names.iter().map(|f| Ty::canonical_type_var_name(f).to_owned()).collect();
-  let mut inst = substitute_fn_sig_types(&fresh_sig, &bindings, false);
+  let mut inst = fresh_sig.substitute_types(&bindings, false);
   let unbound_p = !allow_unbound_cb_params
     && inst
       .arg_types

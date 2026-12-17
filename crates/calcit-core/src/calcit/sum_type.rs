@@ -145,6 +145,18 @@ impl CalcitEnumDef {
     }
   }
 
+  /// Lightweight structural/nominal identity check shared by elaboration and CoreLint.
+  pub fn same_identity(a: &Arc<Self>, b: &Arc<Self>) -> bool {
+    Arc::ptr_eq(a, b)
+      || match (a.definition_ref(), b.definition_ref()) {
+        (Some(ra), Some(rb)) if ra.as_ref() == "calcit.core/AnonymousEnum" || rb.as_ref() == "calcit.core/AnonymousEnum" => {
+          ra == rb && a.variants() == b.variants()
+        }
+        (Some(ra), Some(rb)) => ra == rb && a.name() == b.name() && a.variants().len() == b.variants().len(),
+        _ => a.name() == b.name() && a.variants().len() == b.variants().len() && a.generics().len() == b.generics().len(),
+      }
+  }
+
   /// Whether two local (`definition_ref == None`) enum descriptors share the
   /// exact underlying definition allocations across `impl-traits` decoration.
   pub fn shares_local_definition_storage(&self, other: &Self) -> bool {

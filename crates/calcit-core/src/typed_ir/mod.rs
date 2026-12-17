@@ -32,6 +32,7 @@ mod lower_program;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use ast::visit_shortcut_fold_tails;
 pub use ast::{
   TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedIrAudit, TypedJsHostOp,
   TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam, TypedProgram,

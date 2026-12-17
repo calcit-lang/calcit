@@ -14,7 +14,6 @@ use super::defs::{Linter, LocalScope};
 use super::env::def_owner_ns;
 use super::expr::qualify_and_subst;
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
-use super::subtype::same_enum_identity;
 
 impl Linter<'_, '_> {
   pub(super) fn verify_match_expr(
@@ -56,7 +55,7 @@ impl Linter<'_, '_> {
 
     let en = resolved.name();
     if let Some(ed) = explicit_enum_def
-      && !same_enum_identity(ed, &resolved)
+      && !CalcitEnumDef::same_identity(ed, &resolved)
       && !(Ty::is_anonymous_enum_def(ed) && Ty::is_anonymous_enum_def(&resolved))
     {
       self.match_err(format!(

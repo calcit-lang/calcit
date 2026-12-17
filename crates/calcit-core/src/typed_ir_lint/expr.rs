@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::{CORE_NS, CalcitGenericBound, CalcitStructDef, CalcitTypeAnnotation as Ty, canonical_type_hash};
+use crate::calcit::{CORE_NS, CalcitEnumDef, CalcitGenericBound, CalcitStructDef, CalcitTypeAnnotation as Ty, canonical_type_hash};
 use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, TypedLiteral, TypedTypeValue};
 
 use super::CoreLintErrorKind as ErrKind;
@@ -15,9 +15,6 @@ use super::defs::{LintCtx, Linter, LocalScope, insert_where_bounds};
 use super::env::{CoreLintEnv, def_owner_ns};
 use super::generics::bind_generic_vars;
 use super::narrowing::{bind_fresh_local, eval_static_type_predicate, join_branches_with_decode_fallback, narrow_scopes_for_if};
-use super::subtype::{
-  fn_has_static_decode_boundary, fn_sig_from_typed_fn, fn_type_from_typed_fn, same_enum_identity, same_struct_identity,
-};
 
 fn ret_or_never(args: &[Arc<Ty>], ret: Arc<Ty>) -> Arc<Ty> {
   if has_never(args) { Arc::new(Ty::Never) } else { ret }
@@ -322,7 +319,7 @@ impl Linter<'_, '_> {
             self.report.expressions_checked += 1;
             let actual = self.verify_expr(inner, scope)?;
             self.check_node_annotation("inlined try body", &b.return_ty, &actual, true);
-            self.finish_exact("inlined try thunk", &arg.ty, fn_type_from_typed_fn(b), false)?
+            self.finish_exact("inlined try thunk", &arg.ty, b.to_fn_type(), false)?
           } else if checked_js
             && idx == 0
             && let Kind::JsHostBoundary(op @ (TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })) = &arg.kind
@@ -449,7 +446,7 @@ impl Linter<'_, '_> {
         let seed = (!def.generics.is_empty())
           .then(|| env.resolve_struct(&expr.ty, ns))
           .flatten()
-          .filter(|(s, a)| same_struct_identity(def, s) && a.len() == def.generics.len())
+          .filter(|(s, a)| CalcitStructDef::same_identity(def, s) && a.len() == def.generics.len())
           .map(|(_, a)| a);
         let label = format!("struct `{}`", def.name);
         let ons = def_owner_ns(def.definition_ref.as_deref());
@@ -665,7 +662,7 @@ impl Linter<'_, '_> {
         let opt_payload = expr.ty.core_option_payload().or_else(|| match expr.ty.as_ref() {
           Ty::Enum(ed, args) if args.len() == 1 => env
             .lookup_enum_by_name("calcit.core/Option", ns)
-            .is_some_and(|o| same_enum_identity(ed, &o))
+            .is_some_and(|o| CalcitEnumDef::same_identity(ed, &o))
             .then(|| &args[0]),
           _ => None,
         });
@@ -683,7 +680,8 @@ impl Linter<'_, '_> {
       }
       Kind::Lambda(func) => {
         let lambda_owner = format!("{owner}/<lambda>");
-        let allow_decode = self.allow_decode_dyn || (self.js_target_mode && fn_has_static_decode_boundary(env, ns, &expr.ty, func));
+        let allow_decode = self.allow_decode_dyn
+          || (self.js_target_mode && env.resolve_to_fn(&expr.ty, ns).is_some_and(|s| func.has_static_decode_boundary(&s)));
         let mut lambda_bounds = self.type_var_bounds.clone();
         let expr_fn_sig = env.resolve_to_fn(&expr.ty, ns);
         if let Some(sig) = &expr_fn_sig {
@@ -697,7 +695,7 @@ impl Linter<'_, '_> {
           ..self.ctx
         };
         let body_type = self.with_ctx(lctx).verify_typed_fn(func, scope, parent_allow);
-        let mut sig = fn_sig_from_typed_fn(func);
+        let mut sig = func.to_fn_signature();
         if body_type.as_ref().is_some_and(|t| matches!(t.as_ref(), Ty::Never)) {
           sig.return_type = Arc::new(Ty::Never);
         }

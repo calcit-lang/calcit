@@ -13,45 +13,7 @@ use super::ast::{
 };
 
 pub(super) fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
-  let mut visited = HashSet::new();
-  is_dynamic_expr_type_memo(ty, &mut visited)
-}
-
-fn is_dynamic_expr_type_arc(ty: &Arc<CalcitTypeAnnotation>, visited: &mut HashSet<usize>) -> bool {
-  if !visited.insert(Arc::as_ptr(ty) as usize) {
-    return false;
-  }
-  is_dynamic_expr_type_memo(ty.as_ref(), visited)
-}
-
-fn is_dynamic_expr_type_memo(ty: &CalcitTypeAnnotation, visited: &mut HashSet<usize>) -> bool {
-  match ty {
-    CalcitTypeAnnotation::Dynamic => true,
-    CalcitTypeAnnotation::List(elem)
-    | CalcitTypeAnnotation::Set(elem)
-    | CalcitTypeAnnotation::Ref(elem, _)
-    | CalcitTypeAnnotation::Nullable(elem)
-    | CalcitTypeAnnotation::Variadic(elem) => is_dynamic_expr_type_arc(elem, visited),
-    CalcitTypeAnnotation::Map(k, v) => is_dynamic_expr_type_arc(k, visited) || is_dynamic_expr_type_arc(v, visited),
-    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|t| is_dynamic_expr_type_arc(t, visited)),
-    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
-      args.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
-    }
-    CalcitTypeAnnotation::Fn(sig) => {
-      if sig.cases.is_empty() {
-        sig.arg_types.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
-          || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type_arc(t, visited))
-          || is_dynamic_expr_type_arc(&sig.return_type, visited)
-      } else {
-        sig.cases.iter().any(|c| {
-          c.arg_types.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
-            || c.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type_arc(t, visited))
-            || is_dynamic_expr_type_arc(&c.return_type, visited)
-        })
-      }
-    }
-    _ => false,
-  }
+  ty.contains_dynamic()
 }
 
 fn is_strict_static_core_dynamic(ty: &CalcitTypeAnnotation) -> bool {
@@ -86,21 +48,11 @@ pub fn audit_typed_js_target_ir(program: &TypedProgram) -> TypedIrAudit {
 }
 
 fn fn_has_static_decode_boundary(schema: &CalcitTypeAnnotation, f: &TypedFn) -> bool {
-  let has_decode_open = schema
-    .resolve_to_fn()
-    .is_some_and(|sig| sig.open_reason.0 == Some(crate::calcit::FnOpenReason::Decode));
-  has_decode_open && !is_dynamic_expr_type(&f.return_ty)
+  schema.resolve_to_fn().is_some_and(|sig| f.has_static_decode_boundary(&sig))
 }
 
 fn fn_has_verified_closed_cases(schema: &CalcitTypeAnnotation) -> bool {
-  schema.resolve_to_fn().is_some_and(|sig| {
-    !sig.cases.is_empty()
-      && sig.cases.iter().all(|c| {
-        !c.arg_types.iter().any(|t| is_dynamic_expr_type(t))
-          && !c.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
-          && !is_dynamic_expr_type(&c.return_type)
-      })
-  })
+  schema.resolve_to_fn().is_some_and(|sig| sig.has_verified_closed_cases())
 }
 
 fn summarize_elem_types<'a>(types: impl Iterator<Item = &'a CalcitTypeAnnotation>) -> String {

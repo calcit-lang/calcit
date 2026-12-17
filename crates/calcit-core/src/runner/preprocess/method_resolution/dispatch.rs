@@ -390,22 +390,10 @@ pub(in super::super) fn is_builtin_method_candidate(type_ref: &CalcitTypeAnnotat
   if let Some(schema) = type_ref.resolve_schema_alias() {
     return is_builtin_method_candidate(schema.as_ref(), candidate);
   }
-  let expected_name = match core_impl_list_symbol_from_type_annotation(type_ref) {
-    Some("&core-list-impls") => "&core-list-methods",
-    Some("&core-string-impls") => "&core-string-methods",
-    Some("&core-map-impls") => "&core-map-methods",
-    Some("&core-set-impls") => "&core-set-methods",
-    Some("&core-ref-impls") => "&core-ref-methods",
-    Some("&core-buffer-impls") => "&core-buffer-methods",
-    Some("&core-buf-list-impls") => "&core-buf-list-methods",
-    Some("&core-number-impls") => "&core-number-methods",
-    Some("&core-fn-impls") => "&core-fn-methods",
-    Some("&core-text-scalar-impls") => "&core-text-scalar-methods",
-    Some("&core-scalar-impls") => "&core-scalar-methods",
-    Some("&core-cirru-quote-impls") => "&core-cirru-quote-methods",
-    Some("&core-any-box-impls") => "&core-any-box-methods",
-    Some("&core-def-impls") => "&core-def-methods",
-    _ => return false,
+  let Some(expected_name) =
+    core_impl_list_symbol_from_type_annotation(type_ref).and_then(CalcitTypeAnnotation::core_methods_symbol_for_impl_list)
+  else {
+    return false;
   };
   candidate.impl_value.is_inherent() && candidate.impl_value.name().ref_str() == expected_name
 }

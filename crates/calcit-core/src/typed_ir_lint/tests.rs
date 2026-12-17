@@ -16,7 +16,6 @@ use super::defs::{LintCtx, Linter, LocalScope};
 use super::env::CoreLintEnv;
 use super::narrowing::find_union_member_by_kind;
 use super::stdlib::{CORE_STDLIB_INDEX, MethodTargetMap, collect_core_method_targets};
-use super::subtype::fn_type_from_typed_fn;
 
 fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   CalcitTypeAnnotation::core_option_type(inner)
@@ -180,7 +179,7 @@ fn single_fn_program(
     export_kind: TypedExportKind::Normal,
     is_async: false,
   };
-  let schema = fn_type_from_typed_fn(&func);
+  let schema = func.to_fn_type();
   let mut defs = BTreeMap::new();
   defs.insert(
     Arc::from(name),
@@ -547,7 +546,7 @@ fn catches_wrong_call_direct_arg_types_and_arity() {
     TypedDef {
       ns: Arc::from("test.lint"),
       name: Arc::from("target"),
-      schema: fn_type_from_typed_fn(&callee_fn),
+      schema: callee_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(callee_fn),
     },
@@ -557,7 +556,7 @@ fn catches_wrong_call_direct_arg_types_and_arity() {
     TypedDef {
       ns: Arc::from("test.lint"),
       name: Arc::from("caller"),
-      schema: fn_type_from_typed_fn(&caller_fn),
+      schema: caller_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(caller_fn),
     },
@@ -802,6 +801,53 @@ fn catches_invalid_dyn_box_unimplemented_trait_and_non_object_safe_trait() {
 }
 
 #[test]
+fn unified_object_safety_rejects_self_in_return_type_in_core_lint() {
+  let clone_trait = Arc::new(CalcitTrait {
+    runtime_id: None,
+    definition_ref: Some(Arc::from("test.lint/CloneLike")),
+    name: EdnTag::from("CloneLike"),
+    associated_types: Arc::new(vec![]),
+    methods: Arc::new(vec![EdnTag::from("clone")]),
+    defaults: Arc::new(vec![None]),
+    method_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+      vec![],
+      vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("Self")))],
+      None,
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("Self"))),
+      HashSet::new(),
+    ))))]),
+    member_kinds: Arc::new(vec![CalcitTraitMemberKind::Method]),
+    requires: Arc::new(vec![]),
+  });
+  assert!(!clone_trait.is_object_safe());
+  let point_def = make_point_struct_def();
+  let dyn_ty = Arc::new(CalcitTypeAnnotation::DynTrait(clone_trait.clone()));
+  let bad_box = TypedExpr {
+    ty: dyn_ty.clone(),
+    kind: TypedExprKind::DynBox {
+      value: Box::new(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::struct_type(point_def.clone())),
+        kind: TypedExprKind::StructConstruct {
+          struct_def: Some(point_def),
+          fields: vec![(EdnTag::from("x"), num_lit(1.0)), (EdnTag::from("y"), num_lit(2.0))],
+        },
+        location: None,
+      }),
+      trait_def: clone_trait,
+    },
+    location: None,
+  };
+  let program = single_fn_program("test.lint", "bad-ret-self", vec![], dyn_ty, vec![bad_box]);
+  let errs = verify_typed_program(&program).expect_err("must reject Self-returning trait in DynBox");
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::InvalidTraitOp && e.message.contains("object-safe")),
+    "expected object-safety error, got: {errs:?}"
+  );
+}
+
+#[test]
 fn catches_forged_static_annotation_hiding_synthesized_dynamic_type() {
   let unit_ty = Arc::new(CalcitTypeAnnotation::Unit);
   let forged_call = TypedExpr {
@@ -876,7 +922,7 @@ fn rejects_js_host_boundary_expr_and_js_ffi_export_in_portable_static_core() {
     TypedDef {
       ns: Arc::from("test.js_lint"),
       name: Arc::from("probe-typeof"),
-      schema: fn_type_from_typed_fn(&probe_fn),
+      schema: probe_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(probe_fn),
     },
@@ -886,7 +932,7 @@ fn rejects_js_host_boundary_expr_and_js_ffi_export_in_portable_static_core() {
     TypedDef {
       ns: Arc::from("test.js_lint"),
       name: Arc::from("host-now"),
-      schema: fn_type_from_typed_fn(&host_now_fn),
+      schema: host_now_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(host_now_fn),
     },
@@ -942,7 +988,7 @@ fn rejects_js_host_boundary_expr_and_js_ffi_export_in_portable_static_core() {
     TypedDef {
       ns: Arc::from("test.js_lint"),
       name: Arc::from("probe-try-js"),
-      schema: fn_type_from_typed_fn(&try_js_fn),
+      schema: try_js_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(try_js_fn),
     },
@@ -1561,7 +1607,7 @@ fn validate_reachable_typed_js_target_enforces_core_lint_while_allowing_js_ffi()
     TypedDef {
       ns: Arc::from("demo.bad"),
       name: Arc::from("add2"),
-      schema: fn_type_from_typed_fn(&callee_fn),
+      schema: callee_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(callee_fn),
     },
@@ -1571,7 +1617,7 @@ fn validate_reachable_typed_js_target_enforces_core_lint_while_allowing_js_ffi()
     TypedDef {
       ns: Arc::from("demo.bad"),
       name: Arc::from("main!"),
-      schema: fn_type_from_typed_fn(&main_fn),
+      schema: main_fn.to_fn_type(),
       effects: TypedEffects::default(),
       kind: TypedDefKind::Function(main_fn),
     },
