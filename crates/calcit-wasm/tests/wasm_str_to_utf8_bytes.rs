@@ -85,6 +85,7 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
     check_only: false,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_version: None,
     emit_core: false,
   };
   wasm_cli::run(&options, WasmTarget::Core).expect("compile snapshot to core WASM");
@@ -189,6 +190,7 @@ fn wasm_component_exports_named_wit_interface_symbols_without_conflict() {
     check_only: false,
     boundary: WasmBoundary::Component,
     world: WasiWorld::Command,
+    wasi_version: None,
     emit_core: false,
   };
   wasm_cli::run(&options, WasmTarget::Core).expect("compile named-interface component core module");

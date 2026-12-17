@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use colored::Colorize;
 
-use crate::{WasiWorld, WasmBoundary, WasmTarget};
+use crate::{Wasi02Version, WasiWorld, WasmBoundary, WasmTarget};
 use calcit_core::calcit::LocatedWarning;
 use calcit_core::call_stack::CallStackList;
 use calcit_core::util::string::strip_shebang;
@@ -24,6 +24,7 @@ pub struct WasmCliOptions {
   pub check_only: bool,
   pub boundary: WasmBoundary,
   pub world: WasiWorld,
+  pub wasi_version: Option<Wasi02Version>,
   pub emit_core: bool,
 }
 
@@ -662,8 +663,16 @@ where
     if options.emit_core && options.boundary != WasmBoundary::Component {
       return Err("E_WASM_TARGET: `--emit-core` requires `--boundary component`".to_owned());
     }
-  } else if options.emit_core {
-    return Err("E_WASM_TARGET: `--emit-core` is only supported for `calcit wasi`".to_owned());
+    if options.wasi_version.is_some() && (options.world != WasiWorld::Http || options.boundary != WasmBoundary::Component) {
+      return Err("E_WASI_COMMAND: `--wasi-version` is only supported with `--world http` and `--boundary component`".to_owned());
+    }
+  } else {
+    if options.emit_core {
+      return Err("E_WASM_TARGET: `--emit-core` is only supported for `calcit wasi`".to_owned());
+    }
+    if options.wasi_version.is_some() {
+      return Err("E_WASI_COMMAND: `--wasi-version` is only supported for `calcit wasi --world http`".to_owned());
+    }
   }
   if let Some(output_file) = options.output_file.as_deref()
     && (output_file.trim().is_empty()
@@ -1251,6 +1260,7 @@ where
       wasi: is_wasi,
       boundary: options.boundary,
       world: options.world,
+      wasi_version: options.wasi_version.unwrap_or_default(),
       emit_core: options.emit_core,
       entry_package_namespaces: Some(entry_package_namespaces),
       ..Default::default()

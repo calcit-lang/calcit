@@ -22,8 +22,10 @@ use super::{
 impl ComponentModulePlan {
   /// Write `len` bytes from `ptr` to WASI 0.2 `output-stream` in `<= 4096`-byte chunks.
   pub(super) fn build_http_write_all_fn(&self) -> Function {
-    let blocking_write = self.imp("wasi:io/streams@0.2.12", "[method]output-stream.blocking-write-and-flush");
-    let error_drop = self.imp("wasi:io/error@0.2.12", "[resource-drop]error");
+    let io_s = self.wasi_version.interface("wasi:io/streams");
+    let io_e = self.wasi_version.interface("wasi:io/error");
+    let blocking_write = self.imp(&io_s, "[method]output-stream.blocking-write-and-flush");
+    let error_drop = self.imp(&io_e, "[resource-drop]error");
 
     // params: 0 = stream, 1 = ptr, 2 = len, 3 = retptr
     let mut b = RawFnBuilder::new(4);
@@ -145,7 +147,8 @@ impl ComponentModulePlan {
 
   /// Send a plain-text HTTP status + message via `response-outparam`.
   pub(super) fn build_http_send_plain_fn(&self, env: &CompileEnv<'_>) -> Function {
-    let ht = "wasi:http/types@0.2.12";
+    let ht_s = self.wasi_version.interface("wasi:http/types");
+    let ht = ht_s.as_str();
     let fields_new = self.imp(ht, "[constructor]fields");
     let fields_drop = self.imp(ht, "[resource-drop]fields");
     let fields_append = self.imp(ht, "[method]fields.append");
@@ -157,7 +160,8 @@ impl ComponentModulePlan {
     let body_write = self.imp(ht, "[method]outgoing-body.write");
     let body_finish = self.imp(ht, "[static]outgoing-body.finish");
     let outparam_set = self.imp(ht, "[static]response-outparam.set");
-    let stream_drop = self.imp("wasi:io/streams@0.2.12", "[resource-drop]output-stream");
+    let io_s = self.wasi_version.interface("wasi:io/streams");
+    let stream_drop = self.imp(&io_s, "[resource-drop]output-stream");
     let write_all = self.fn_http_write_all.expect("http_write_all");
 
     let (ct_k_ptr, ct_k_len) = env.registry.lookup_string(HTTP_STATIC_CONTENT_TYPE_KEY);
@@ -270,8 +274,11 @@ impl ComponentModulePlan {
   /// (`FN_RC_DROP`ped after zero-copy response streaming) are released before returning,
   /// guaranteeing `__perceus_live_allocs() == 0` across arbitrary request loops.
   pub(super) fn build_http_incoming_handler_fn(&self, env: &CompileEnv<'_>, entry_func_idx: u32) -> Function {
-    let ht = "wasi:http/types@0.2.12";
-    let io_s = "wasi:io/streams@0.2.12";
+    let ht_s = self.wasi_version.interface("wasi:http/types");
+    let io_s_s = self.wasi_version.interface("wasi:io/streams");
+    let io_e_s = self.wasi_version.interface("wasi:io/error");
+    let ht = ht_s.as_str();
+    let io_s = io_s_s.as_str();
     let req_drop = self.imp(ht, "[resource-drop]incoming-request");
     let req_method = self.imp(ht, "[method]incoming-request.method");
     let req_path = self.imp(ht, "[method]incoming-request.path-with-query");
@@ -294,7 +301,7 @@ impl ComponentModulePlan {
     let in_stream_read = self.imp(io_s, "[method]input-stream.blocking-read");
     let in_stream_drop = self.imp(io_s, "[resource-drop]input-stream");
     let out_stream_drop = self.imp(io_s, "[resource-drop]output-stream");
-    let error_drop = self.imp("wasi:io/error@0.2.12", "[resource-drop]error");
+    let error_drop = self.imp(&io_e_s, "[resource-drop]error");
 
     let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
     let free_idx = self.fn_cabi_free.expect("cabi_free");

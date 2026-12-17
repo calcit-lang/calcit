@@ -118,10 +118,12 @@ impl ComponentModulePlan {
     b.finish()
   }
 
-  /// Write `(ptr, len)` to WASI 0.2.12 `wasi:cli/{stdout,stderr}@0.2.12` (used in `--world http`).
+  /// Write `(ptr, len)` to WASI 0.2 `wasi:cli/{stdout,stderr}@0.2.<patch>` (used in `--world http`).
   pub(in super::super) fn build_http_02_stdio_write_fn(&self, iface: &str) -> Function {
-    let get_stream = self.imp(&format!("wasi:cli/{iface}@0.2.12"), &format!("get-{iface}"));
-    let drop_stream = self.imp("wasi:io/streams@0.2.12", "[resource-drop]output-stream");
+    let cli_iface = self.wasi_version.interface(&format!("wasi:cli/{iface}"));
+    let io_s = self.wasi_version.interface("wasi:io/streams");
+    let get_stream = self.imp(&cli_iface, &format!("get-{iface}"));
+    let drop_stream = self.imp(&io_s, "[resource-drop]output-stream");
     let write_all = self.fn_http_write_all.expect("http_write_all");
     let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
     let free_idx = self.fn_cabi_free.expect("cabi_free");

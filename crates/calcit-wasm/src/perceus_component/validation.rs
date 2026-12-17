@@ -33,7 +33,10 @@ pub(super) fn require_wasi_component_capability(
   if options.world == WasiWorld::Http && !allow_in_http {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
+      format!(
+        "E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@{}`)",
+        options.wasi_version
+      ),
     ));
   }
   if options.world == WasiWorld::Realtime {
@@ -58,7 +61,10 @@ pub(super) fn require_wasi_wait_capability(owner: &str, op: &str, options: &Perc
   if options.world == WasiWorld::Http {
     return Err(PerceusCodegenError::new(
       owner,
-      format!("E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
+      format!(
+        "E_WASI_HTTP: `{op}` is not supported in `--world http` (`wasi:http/proxy@{}`)",
+        options.wasi_version
+      ),
     ));
   }
   if options.world == WasiWorld::Realtime {

@@ -348,6 +348,9 @@ pub struct EmitWasiCommand {
   /// target WASI world: command (WASI 0.3 default), http (WASI 0.2 proxy), or realtime (calcit:realtime Component)
   #[argh(option, default = "String::from(\"command\")")]
   pub world: String,
+  /// WASI 0.2 interface version for `--world http` (e.g. `0.2.0`, `0.2.6`, `0.2.12`; default `0.2.12`)
+  #[argh(option)]
+  pub wasi_version: Option<String>,
   /// emit a raw Canonical ABI core module without built-in Component packaging (for external WIT embedding and component composition)
   #[argh(switch)]
   pub emit_core: bool,
@@ -2417,7 +2420,16 @@ mod wasm_command_tests {
     };
     assert_eq!(options.boundary, "component");
     assert_eq!(options.world, "http");
+    assert_eq!(options.wasi_version, None);
     assert!(!options.emit_core);
+
+    let http_020 = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http", "--wasi-version", "0.2.0"])
+      .expect("parse WASI HTTP --wasi-version 0.2.0");
+    let Some(CalcitCommand::EmitWasi(options)) = http_020.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.world, "http");
+    assert_eq!(options.wasi_version.as_deref(), Some("0.2.0"));
 
     let emit_core_http = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http", "--emit-core"])
       .expect("parse WASI HTTP emit-core flag");

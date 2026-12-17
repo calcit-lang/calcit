@@ -25,11 +25,11 @@ use wasm_encoder::{
 
 use calcit_core::perceus_rc::PerceusFn;
 
-use crate::WasiWorld;
 use crate::perceus_codegen::{
   CompileEnv, DESC_BUFFER, DESC_STRING, EnumLayout, PerceusCodegenError, PerceusWasmOptions, StructLayout, UserFnInfo,
   classify_ownership, intern_wasm_sig,
 };
+use crate::{Wasi02Version, WasiWorld};
 
 pub(crate) use cabi_types::CabiType;
 use cabi_types::{CabiExportAdapter, CabiImportAdapter};
@@ -140,6 +140,7 @@ pub(crate) struct ComponentModulePlan {
   needs_utf8_validator: bool,
   is_wasi: bool,
   world: WasiWorld,
+  wasi_version: Wasi02Version,
 
   uses_stdout: bool,
   uses_stderr: bool,
@@ -649,10 +650,12 @@ impl ComponentModulePlan {
         code_sec.function(&self.build_http_02_stdio_write_fn("stderr"));
       }
       if self.uses_env {
-        code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, "wasi:cli/environment@0.2.12"));
+        let env_iface = self.wasi_version.interface("wasi:cli/environment");
+        code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, &env_iface));
       }
       if self.uses_random {
-        code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, "wasi:random/random@0.2.12"));
+        let random_iface = self.wasi_version.interface("wasi:random/random");
+        code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, &random_iface));
       }
       if let Some((_, entry_func_idx)) = self.fn_http_handle {
         code_sec.function(&self.build_http_incoming_handler_fn(env, entry_func_idx));
@@ -697,9 +700,9 @@ impl ComponentModulePlan {
       }
     }
     if let Some((handle_idx, _)) = self.fn_http_handle {
-      let sym = "wasi:http/incoming-handler@0.2.12#handle";
-      if exported_names.insert(sym.to_owned()) {
-        export_sec.export(sym, ExportKind::Func, handle_idx);
+      let sym = format!("{}#handle", self.wasi_version.interface("wasi:http/incoming-handler"));
+      if exported_names.insert(sym.clone()) {
+        export_sec.export(&sym, ExportKind::Func, handle_idx);
       }
     }
     for adapter in &self.export_adapters {
@@ -733,7 +736,7 @@ pub(crate) fn package_perceus_component(
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
     WasiWorld::Http => {
       let has_non_upstream_custom_imports = plan.import_adapters.values().any(|a| a.module != crate::http_outgoing::MODULE);
-      crate::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports)
+      crate::http_outgoing::package_wasi_http_component(bytes, has_non_upstream_custom_imports, options.wasi_version)
         .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e))
     }
     WasiWorld::Realtime => {

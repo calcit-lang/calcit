@@ -64,11 +64,11 @@ defn handle-request (req)
       :body $ HttpBody :text |not-found
 ```
 
-编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 wasmCloud v2 Kubernetes `k8s/workload.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）：
+编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 wasmCloud v2 Kubernetes `k8s/workload.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）。若目标宿主或 wasmCloud provider 绑定在 WASI `0.2.0`–`0.2.6`，可显式传入 `--wasi-version <0.2.x>`（默认 `0.2.12`），编译器会同步输出对应版本的 `wasi:http/*`、`wasi:io/*`、`wasi:cli/*`、`wasi:clocks/*` 与 `wasi:random/*` 接口（含 `--emit-core`、DB 服务与 `calcit:http/upstream` 出站组合组件）：
 
 ```bash
 calcit wasi calcit.cirru --entry http --world http --emit-path out
-calcit calcit.cirru wasi --world http --output build/component.wasm
+calcit calcit.cirru wasi --world http --wasi-version 0.2.0 --output build/component.wasm
 wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 ```
 

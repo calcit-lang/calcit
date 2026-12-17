@@ -2625,3 +2625,298 @@ fn ambient_io_feature_policy_rejects_core_host_io_and_allows_defwasm_import() {
     String::from_utf8_lossy(&good_out.stderr)
   );
 }
+
+#[test]
+fn http_proxy_wasi_version_020_emits_consistent_component_core_db_upstream_and_serves() {
+  let engine = Engine::new(&Config::new()).expect("create Wasmtime engine");
+
+  // 1. Plain HTTP proxy with `--wasi-version 0.2.0` is deterministic and has zero `@0.2.12` interfaces.
+  let out_a = tempfile::tempdir().expect("emit dir a");
+  let out_b = tempfile::tempdir().expect("emit dir b");
+  for out in [&out_a, &out_b] {
+    let built = calcit(
+      &[
+        "tests/fixtures/wasi-http-proxy.cirru",
+        "wasi",
+        "--world",
+        "http",
+        "--wasi-version",
+        "0.2.0",
+      ],
+      out.path(),
+    );
+    assert!(
+      built.status.success(),
+      "plain 0.2.0 build failed:\n{}\n{}",
+      String::from_utf8_lossy(&built.stdout),
+      String::from_utf8_lossy(&built.stderr)
+    );
+  }
+  let wasm_a = fs::read(out_a.path().join("program.wasm")).expect("read 0.2.0 wasm a");
+  let wasm_b = fs::read(out_b.path().join("program.wasm")).expect("read 0.2.0 wasm b");
+  assert_eq!(wasm_a, wasm_b, "WASI 0.2.0 HTTP proxy Component must be byte-deterministic");
+
+  let comp = Component::new(&engine, &wasm_a).expect("valid WASI 0.2.0 HTTP proxy Component");
+  let comp_ty = comp.component_type();
+  let imports = comp_ty.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  let exports = comp_ty.exports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(imports.contains(&"wasi:http/types@0.2.0"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:io/streams@0.2.0"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:io/error@0.2.0"), "imports: {imports:?}");
+  assert!(
+    !imports.iter().any(|n| n.contains("@0.2.12")),
+    "0.2.0 component must not import any @0.2.12 interfaces: {imports:?}"
+  );
+  assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.0"]);
+
+  // Live Wasmtime serve smoke test on the WASI 0.2.0 component when `wasmtime` CLI is available.
+  if let Some(wasmtime_cli) = require_wasmtime_cli() {
+    let wasm_path = out_a.path().join("program.wasm");
+    let (mut child, addr) = spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &wasm_path, &[]);
+    let reply = send_http(&mut child.0, addr, "GET", "/health", &[], b"");
+    assert_eq!(
+      reply.status,
+      200,
+      "unexpected 0.2.0 /health status {}, body: {}",
+      reply.status,
+      String::from_utf8_lossy(&reply.body)
+    );
+    let _ = child.kill_and_collect_output();
+  }
+
+  // 2. HTTP with env + clocks + random + stdio at `--wasi-version 0.2.6`.
+  let tmp = tempfile::tempdir().expect("tempdir for 0.2.6 fixture");
+  let env_src = tmp.path().join("env-clocks.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &env_src).expect("copy proxy fixture");
+  edit_def(
+    &env_src,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (_req)\n",
+      "  println |stdout-026\n",
+      "  eprintln |stderr-026\n",
+      "  let\n",
+      "      mode $ .unwrap-or (get-env |APP_MODE) |default\n",
+      "      _t1 $ monotonic-time-ms\n",
+      "      _t2 $ unix-time-ms\n",
+      "      _rnd $ secure-random-bytes 4\n",
+      "    Result :ok $ plain-response 200 mode",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  );
+  let out_026 = tempfile::tempdir().expect("emit dir 0.2.6");
+  let built_026 = calcit(
+    &[env_src.to_str().unwrap(), "wasi", "--world", "http", "--wasi-version", "0.2.6"],
+    out_026.path(),
+  );
+  assert!(
+    built_026.status.success(),
+    "0.2.6 build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built_026.stdout),
+    String::from_utf8_lossy(&built_026.stderr)
+  );
+  let wasm_026 = fs::read(out_026.path().join("program.wasm")).expect("read 0.2.6 component");
+  let comp_026 = Component::new(&engine, &wasm_026).expect("valid WASI 0.2.6 Component");
+  let comp_026_ty = comp_026.component_type();
+  let imports_026 = comp_026_ty.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  let exports_026 = comp_026_ty.exports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  for expected in [
+    "wasi:http/types@0.2.6",
+    "wasi:io/streams@0.2.6",
+    "wasi:io/error@0.2.6",
+    "wasi:cli/stdout@0.2.6",
+    "wasi:cli/stderr@0.2.6",
+    "wasi:cli/environment@0.2.6",
+    "wasi:clocks/monotonic-clock@0.2.6",
+    "wasi:clocks/wall-clock@0.2.6",
+    "wasi:random/random@0.2.6",
+  ] {
+    assert!(imports_026.contains(&expected), "missing {expected} in {imports_026:?}");
+  }
+  assert!(
+    !imports_026.iter().any(|n| n.contains("@0.2.12")),
+    "0.2.6 component leaked @0.2.12: {imports_026:?}"
+  );
+  assert_eq!(exports_026, vec!["wasi:http/incoming-handler@0.2.6"]);
+
+  // 3. `--emit-core --wasi-version 0.2.0` emits core WASM module with `@0.2.0` imports and export.
+  let out_core = tempfile::tempdir().expect("emit dir core 0.2.0");
+  let built_core = calcit(
+    &[
+      "tests/fixtures/wasi-http-proxy.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+      "--emit-core",
+    ],
+    out_core.path(),
+  );
+  assert!(
+    built_core.status.success(),
+    "0.2.0 --emit-core failed:\n{}\n{}",
+    String::from_utf8_lossy(&built_core.stdout),
+    String::from_utf8_lossy(&built_core.stderr)
+  );
+  let core_bytes = fs::read(out_core.path().join("program.wasm")).expect("read 0.2.0 core module");
+  let core_mod = wasmtime::Module::new(&engine, &core_bytes).expect("valid 0.2.0 core module");
+  let core_import_mods = core_mod.imports().map(|i| i.module().to_owned()).collect::<Vec<_>>();
+  let core_export_names = core_mod.exports().map(|e| e.name().to_owned()).collect::<Vec<_>>();
+  assert!(
+    core_import_mods.iter().any(|m| m == "wasi:http/types@0.2.0"),
+    "{core_import_mods:?}"
+  );
+  assert!(
+    core_import_mods.iter().any(|m| m == "wasi:io/streams@0.2.0"),
+    "{core_import_mods:?}"
+  );
+  assert!(core_import_mods.iter().any(|m| m == "wasi:io/error@0.2.0"), "{core_import_mods:?}");
+  assert!(!core_import_mods.iter().any(|m| m.contains("@0.2.12")), "{core_import_mods:?}");
+  assert!(
+    core_export_names.iter().any(|e| e == "wasi:http/incoming-handler@0.2.0#handle"),
+    "{core_export_names:?}"
+  );
+
+  // 4. HTTP + DB service (`calcit:db/*`) with `--wasi-version 0.2.0`.
+  let out_db = tempfile::tempdir().expect("emit dir db 0.2.0");
+  let built_db = calcit(
+    &[
+      "tests/fixtures/wasi-http-db.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+    ],
+    out_db.path(),
+  );
+  assert!(
+    built_db.status.success(),
+    "0.2.0 db build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built_db.stdout),
+    String::from_utf8_lossy(&built_db.stderr)
+  );
+  let wasm_db = fs::read(out_db.path().join("program.wasm")).expect("read 0.2.0 db component");
+  let comp_db = Component::new(&engine, &wasm_db).expect("valid WASI 0.2.0 HTTP+DB Component");
+  let comp_db_ty = comp_db.component_type();
+  let imports_db = comp_db_ty.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  let exports_db = comp_db_ty.exports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(imports_db.contains(&"calcit:db/sql@0.1.0"), "imports: {imports_db:?}");
+  assert!(imports_db.contains(&"wasi:http/types@0.2.0"), "imports: {imports_db:?}");
+  assert!(!imports_db.iter().any(|n| n.contains("@0.2.12")), "imports: {imports_db:?}");
+  assert_eq!(exports_db, vec!["wasi:http/incoming-handler@0.2.0"]);
+
+  // 5. HTTP + upstream (`calcit:http/upstream` composed with `http-outgoing.wasm`) with `--wasi-version 0.2.0`.
+  let out_upstream = tempfile::tempdir().expect("emit dir upstream 0.2.0");
+  let built_upstream = calcit(
+    &[
+      "examples/wasmcloud-http/calcit.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+    ],
+    out_upstream.path(),
+  );
+  assert!(
+    built_upstream.status.success(),
+    "0.2.0 wasmcloud-http build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built_upstream.stdout),
+    String::from_utf8_lossy(&built_upstream.stderr)
+  );
+  let wasm_upstream = fs::read(out_upstream.path().join("program.wasm")).expect("read 0.2.0 upstream component");
+  let comp_upstream = Component::new(&engine, &wasm_upstream).expect("valid WASI 0.2.0 upstream Component");
+  let comp_upstream_ty = comp_upstream.component_type();
+  let imports_up = comp_upstream_ty.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  let exports_up = comp_upstream_ty.exports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(imports_up.contains(&"wasi:http/types@0.2.0"), "imports: {imports_up:?}");
+  assert!(!imports_up.iter().any(|n| n.contains("@0.2.12")), "imports: {imports_up:?}");
+  assert_eq!(exports_up, vec!["wasi:http/incoming-handler@0.2.0"]);
+
+  // 6. Explicit upstream composition test with `http-outgoing.wasm` rewritten to `@0.2.0`.
+  let out_up_comp = tempfile::tempdir().expect("emit dir upstream composed 0.2.0");
+  let built_up_comp = calcit(
+    &[
+      "wasm-runtime/http-outgoing/examples/calcit/calcit.cirru",
+      "--entry",
+      "http",
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.2.0",
+    ],
+    out_up_comp.path(),
+  );
+  assert!(
+    built_up_comp.status.success(),
+    "0.2.0 upstream composed build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built_up_comp.stdout),
+    String::from_utf8_lossy(&built_up_comp.stderr)
+  );
+  let wasm_up_comp = fs::read(out_up_comp.path().join("program.wasm")).expect("read 0.2.0 upstream composed component");
+  let comp_up_comp = Component::new(&engine, &wasm_up_comp).expect("valid WASI 0.2.0 composed upstream Component");
+  let comp_up_comp_ty = comp_up_comp.component_type();
+  let imports_up_comp = comp_up_comp_ty.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  let exports_up_comp = comp_up_comp_ty.exports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    imports_up_comp.contains(&"wasi:http/outgoing-handler@0.2.0")
+      && imports_up_comp.contains(&"wasi:http/types@0.2.0")
+      && imports_up_comp.contains(&"wasi:cli/environment@0.2.0"),
+    "composed 0.2.0 upstream missing expected imports: {imports_up_comp:?}"
+  );
+  assert!(
+    !imports_up_comp.iter().any(|n| n.contains("@0.2.12")),
+    "composed 0.2.0 upstream leaked @0.2.12: {imports_up_comp:?}"
+  );
+  assert_eq!(exports_up_comp, vec!["wasi:http/incoming-handler@0.2.0"]);
+
+  // 7. Rejection cases for invalid versions and non-http worlds.
+  let err_dir = tempfile::tempdir().expect("emit dir rejections");
+  for args in [
+    vec![
+      "tests/fixtures/wasi-http-proxy.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--wasi-version",
+      "0.3.0",
+    ],
+    vec![
+      "tests/fixtures/wasi-command-03.cirru",
+      "wasi",
+      "--world",
+      "command",
+      "--wasi-version",
+      "0.2.0",
+    ],
+    vec![
+      "tests/fixtures/wasi-http-proxy.cirru",
+      "wasi",
+      "--world",
+      "realtime",
+      "--wasi-version",
+      "0.2.0",
+    ],
+    vec![
+      "tests/fixtures/wasi-http-proxy.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--boundary",
+      "native",
+      "--wasi-version",
+      "0.2.0",
+    ],
+  ] {
+    let res = calcit(&args, err_dir.path());
+    assert!(!res.status.success(), "expected failure for {args:?}");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(
+      stderr.contains("E_WASI_COMMAND"),
+      "expected E_WASI_COMMAND for {args:?}, got:\n{stderr}"
+    );
+  }
+}
