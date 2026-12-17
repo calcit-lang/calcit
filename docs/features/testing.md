@@ -240,9 +240,7 @@ Test workflow 分两档，由 `plan` 任务（[`scripts/ci-plan.mjs`](../../scri
 
 `yarn check-core-tests` 的各条回放命令列在 [`scripts/core-test-runs.txt`](../../scripts/core-test-runs.txt)，每行一条，由 `run-core-tests.mjs --list` 依次执行；新增回放只需加一行，CI 会把各行拆开并行运行，并在行中引用的 fixture 被改动时选中该步骤。
 
-集成测试任务只运行 `tests/*.rs`（`cargo test --profile ci --test '*'`），lib 与 CLI 的单元
-测试只在 Rust unit tests 任务中运行一次。Rust 编译缓存只由 main 上的运行写入，PR 只读取，
-避免 PR 缓存挤占仓库缓存配额后把 main 的缓存淘汰。
+集成测试任务运行 `tests/` 下的 7 个主题测试二进制（`cli_core`、`cli_types`、`cli_edit_fix`、`cli_query_docs`、`cli_js`、`cli_wasm`、`cli_wasi`，对应 `cargo test --profile ci --test '*'`），lib 与 CLI 的单元测试只在 Rust unit tests 任务中运行一次。纯类型与静态检查用例优先通过 `calcit::test_support`（`crates/calcit-core/src/test_support.rs`）在进程内直接加载核心快照执行，减少 CLI 子进程启动开销；本地定位单项回归可直接运行对应主题测试（如 `cargo test --profile ci --test cli_types`）。Rust 编译缓存只由 main 上的运行写入，PR 只读取，避免 PR 缓存挤占仓库缓存配额后把 main 的缓存淘汰。
 
 full 档全绿时记录 `full-ci-tree-<tree>` artifact；发版 PR 合并后 main 上 tree 相同的
 发版提交（`chore: release` 标题，或 `Cargo.toml` 版本号有变化）据此保持 light，publish 流程等待的仍是该提交的 Test。

@@ -608,7 +608,7 @@ let
   assert= true $ (parse-float |bad).err?
 ```
 
-`get-in` / `assoc-in` / `update-in` / `dissoc-in` 已于 `0.64.0` 标记弃用（`W_DEPRECATED_CORE_CALL`，计划 `0.65.0` 移除）：新代码固定字段数据优先使用名义 `defstruct` + `(:field value)` / `.with`，嵌套 `Map` 优先使用显式 `.get` / `match` 链与 `.assoc` / `.dissoc`。维护既有代码时，需注意 `get-in` 返回 `Result<T, PathError>`（路径缺失为 `PathError :missing`，中间值形状错误为 `PathError :shape message`），不要按旧 `:some`/`:none` 匹配；见[升级手册](run/upgrade.md)。
+`get-in` / `assoc-in` / `update-in` / `dissoc-in` 已于 `0.65.0` 物理移除（继续调用报 `E_REMOVED_CORE_FUNCTION`）：固定字段数据使用名义 `defstruct` + `(:field value)` / `.with`，嵌套 `Map` 使用显式 `.get` / `match` 链与 `.assoc` / `.dissoc`；迁移细则见[升级手册](run/upgrade.md)。
 
 `update-in` 的 updater 仍接收 `Option<Leaf>`，不随查询结果改成 Result；字面量空路径保留整个接收者的类型，回调输出可不同型。动态路径、动态接收者和混合容器仍走开放边界，回调接收 `Option<Dynamic>`，具体使用 payload 前必须 decode/narrow，不能用回调返回类型证明输入。接收者、路径段和 updater 仍按源码顺序各求值一次。路径进入 Struct 时使用类型化的 `(:field value)` 或 `value.:field`，字段可缺失时声明 `Option<T>`。已证明的 Number 叶子可以如下处理缺失：
 
@@ -627,7 +627,7 @@ key 类型匹配，且更深处仍为 Dynamic，`assoc-in` / `update-in` 的成�
 原 Map 证明。这不改变运行时失败、求值次数或 Struct 边界，也不扩大 WASM/WASI
 对开放动态遍历的支持。
 
-已知具名 Struct 的字段读取一律写成 `(:field value)`（接收者优先的 invoke 简写为 `value.:field`），不要在应用代码中生成 `&struct:get`。Map 或动态接收者上的 `.:field` 简写已在 `0.63.0` 移除（`E_REMOVED_SYNTAX`），对 `Map` 统一使用 `(.get m :field)` 并处理 `Option<V>`。检查器会验证字段、返回声明类型，并把读取自动降为 `&struct:nth value <index>`；兼容模式直接写低层 primitive 会触发 `E_STRUCT_CONTRACT`，strict mode 会报告 `E_STRUCT_CONTRACT`。如果 receiver 已被显式声明为 `Dynamic`，而业务语义确实是按运行时 tag 做允许缺失的查询，则使用普通 `get` 并处理返回的 `Option<Dynamic>`；这不会替代静态 Struct 的必填字段访问。如果 `(:field value)` 报 `E_STRUCT_CONTRACT`，应补全 schema、先 narrow/unwrap，不能改写成 `&struct:get` 绕过分析。若诊断中的接收者只剩未限定的 `'Router` 一类 nominal TypeRef，应恢复或显式写成 `'app.schema/Router`，并检查声明所在依赖是否正确加载；嵌套字段声明中的同 namespace 短类型会由检查器自动保留声明 namespace。只有可复用 `defimpl` 尚未绑定具体 Struct 的实现体以及 core/runtime 底层代码，才把 `&struct:get` 作为明确的动态边界。`W_STRUCT_*` 属于项目源码迁移提示，不会要求调用方修改已安装依赖中的旧实现。
+已知具名 Struct 的字段读取一律写成 `(:field value)`（接收者优先的 invoke 简写为 `value.:field`），不要在应用代码中生成 `&struct:get`。Map 或动态接收者上的 `.:field` 简写已在 `0.63.0` 移除（`E_REMOVED_SYNTAX`），对 `Map` 统一使用 `(.get m :field)` 并处理 `Option<V>`。检查器会验证字段、返回声明类型，并把读取自动降为 `&struct:nth value <index>`；兼容模式直接写低层 primitive 会触发 `E_STRUCT_CONTRACT`，strict mode 会报告 `E_STRUCT_CONTRACT`。如果 receiver 已被显式声明为 `Dynamic`，而业务语义确实是按运行时 tag 做允许缺失的查询，则使用普通 `get` 并处理返回的 `Option<Dynamic>`；这不会替代静态 Struct 的必填字段访问。如果 `(:field value)` 报 `E_STRUCT_CONTRACT`，应补全 schema、先 narrow/unwrap，不能改写成 `&struct:get` 绕过分析。若诊断中的接收者只剩未限定的 `'Router` 一类 nominal TypeRef，应恢复或显式写成 `'app.schema/Router`，并检查声明所在依赖是否正确加载；嵌套字段声明中的同 namespace 短类型会由检查器自动保留声明 namespace。只有可复用 `defimpl` 尚未绑定具体 Struct 的实现体以及 core/runtime 底层代码，才把 `&struct:get` 作为明确的动态边界。`E_STRUCT_CONTRACT` 仅针对项目源码检查，不会要求调用方修改已安装依赖中的旧实现。
 
 ### 5.4 CLI 的 `quote` 是代码/数据边界
 

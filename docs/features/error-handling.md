@@ -129,7 +129,7 @@ core 中与服务端和边界解码相关的 API 已直接提供 `Result` / `Opt
 | 受检 Struct 边界解包 / 更新 | `try-struct->map`、`try-struct-assoc` | `Option (Map Tag Dynamic)` / `Result S String` |
 | JS 宿主异常捕获（`:features :js-ffi`） | `try-js` | `Result T String` |
 | Cirru 源码 / 列表解析（native / JS） | `try-parse-cirru`、`try-parse-cirru-list` | `Result<..., String>` |
-| 深层容器路径读取（已于 `0.64.0` 弃用，优先 `defstruct` / `.get` + `match`） | `get-in value path` | `Result Dynamic PathError`（`W_DEPRECATED_CORE_CALL`） |
+| 深层容器路径读取（已于 `0.65.0` 移除，报 `E_REMOVED_CORE_FUNCTION`） | `defstruct` + `(:field value)` 或 `.get` + `match` | `Option<V>` / 名义字段类型 |
 | 集合索引 / 环境变量 | `get`、`first`、`last`、`nth`、`get-env` | `Option T` |
 | 文件与目录读取 | `FsPath .read-text`、`.read-dir`、`.write-text!`、`read-stdin-text` | `Result<..., String>` |
 

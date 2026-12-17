@@ -125,7 +125,7 @@ let
 | 容器 | 构造 | 读取与判定 | 纯函数更新 / 转换 |
 | --- | --- | --- | --- |
 | **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`.fold`、`zip-with` |
-| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.64.0` 弃用） |
+| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.65.0` 移除） |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
 | **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
 | **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`（Native/JS 允许闭包/`Any`/`(Dyn Trait)`；WASM/WASI 与 `--static-core` 要求无环 `RefSafe`） |

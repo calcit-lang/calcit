@@ -81,7 +81,7 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 
 如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 的根包只定义目标 world，依赖包放在 `wit/deps/`。若根包定义了多个 world，先为目标 world 准备单独的根包，校验和封装都使用该目录。
 
-当目标 WIT world 导出**命名接口**（例如 wasmCloud `wadm.yaml` 通过 `link` 路由的 `wasmcloud:messaging/handler@0.2.0` 或自定义 `demo:pricing/engine@0.1.0`），可在 `defwasm-export` 定义的 `:ffi` 元数据中声明 `:wasm` 绑定（`:symbol` 可省略，默认取函数名）：
+当目标 WIT world 导出**命名接口**（例如 wasmCloud v2 / Kubernetes `WorkloadDeployment` 中通过 `hostInterfaces` 路由的 `wasmcloud:messaging/handler@0.2.0` 或自定义 `demo:pricing/engine@0.1.0`），可在 `defwasm-export` 定义的 `:ffi` 元数据中声明 `:wasm` 绑定（`:symbol` 可省略，默认取函数名）：
 
 ```cirru.no-check
 'handle-message $ %{} 'CodeEntry (:doc |)
@@ -97,15 +97,16 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 
 编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突；若同一导出符号（含 `cabi_post_*`、回调或保留的 `memory`/`cabi_realloc`）发生冲突，编译期会以 `E_COMPONENT_IR_CONTRACT` 拒绝。
 
-命名接口导出同样完整支持 record、variant、`Option`/`Result`、`List`、`Tuple`、`Char`、`flags`、WIT `resource`（`own<T>`/`borrow<T>`）以及超过 16 个展平参数的 `param_ptr` 溢出。封装完成后可直接在 wasmCloud `wadm.yaml` 中按 `namespace`/`package`/`interfaces` 路由（例如 NATS messaging provider 链接到导出 `wasmcloud:messaging/handler@0.2.0` 的组件）：
+命名接口导出同样完整支持 record、variant、`Option`/`Result`、`List`、`Tuple`、`Char`、`flags`、WIT `resource`（`own<T>`/`borrow<T>`）以及超过 16 个展平参数的 `param_ptr` 溢出。封装完成后可直接在 wasmCloud v2 / Kubernetes `k8s/workload.yaml` 的 `hostInterfaces` 中按 `namespace`/`package`/`interfaces` 绑定宿主能力（例如将 NATS messaging 绑定到导出 `wasmcloud:messaging/handler@0.2.0` 的组件）：
 
 ```yaml
-- type: link
-  properties:
-    target: messaging-handler
-    namespace: wasmcloud
+hostInterfaces:
+  - namespace: wasmcloud
     package: messaging
-    interfaces: [handler]
+    interfaces:
+      - handler
+      - consumer
+    version: 0.2.0
 ```
 
 完整的无状态纯 Calcit wasmCloud v2 / Kubernetes 端到端示例见 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（同时演示 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`、导出命名接口 `wasmcloud:messaging/handler@0.2.0` 与自定义检查接口、导入带受控 `resource bucket` 句柄的 `wasi:keyvalue/store@0.2.0-draft`、`wasmcloud.toml` / `k8s/workload.yaml` 及基于 `wasm-tools component wit` 的可复现构建校验脚本；面向 `wasi:http/incoming-handler` 的无状态 HTTP 示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）。

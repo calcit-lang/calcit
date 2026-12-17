@@ -157,5 +157,5 @@ cat calcit.cirru | calcit cirru parse-edn --file -
 
 ## 限制
 
-- `format-cirru-edn value inline?` 在 WASM 后端目前仅支持省略第二参数或字面量 `true`，传入 `false` 会报 `E_WASM_EDN_FORMAT_MODE`。
+- `format-cirru-edn value inline?` 在 WASM 后端目前仅支持省略第二参数或字面量 `true`，传入 `false` 会报 `E_WASM_TARGET`。
 - `Map` 与 `Set` 的格式化顺序仅用于可读性稳定输出，业务代码不应将其当作有序集合契约。
