@@ -223,10 +223,7 @@ impl Linter<'_, '_> {
       && callee_ns == CORE_NS
       && let Ty::List(elem_ty) = env.unfold_type_alias(&ret, ns).as_ref()
     {
-      let homo = |ty: &Arc<Ty>| match env.unfold_type_alias(ty, ns).as_ref() {
-        Ty::Tuple(slots) if Ty::homogeneous_tuple_item(slots).is_some() => Some(slots.len()),
-        _ => None,
-      };
+      let homo = |ty: &Arc<Ty>| env.unfold_type_alias(ty, ns).homogeneous_tuple_len();
       let out_len = match callee_def {
         "map" | "&list:map" | "map-indexed" if arg_tys.len() == 2 => homo(&arg_tys[0]),
         "zip-with" if arg_tys.len() == 3 => homo(&arg_tys[0]).zip(homo(&arg_tys[1])).map(|(a, b)| a.min(b)),

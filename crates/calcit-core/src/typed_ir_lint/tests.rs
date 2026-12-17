@@ -3851,3 +3851,95 @@ fn recursive_union_subtype_of_nullable_recursive_union_terminates() {
     "BadSceneNode (with Buffer member) must be rejected as a subtype of JsNullish<StateValue>"
   );
 }
+
+#[test]
+fn unified_phase2_shared_type_helpers_stay_consistent() {
+  use crate::calcit::type_annotation::{build_type_var_subst, insert_type_var_binding, lookup_type_var_binding, mentions_any_type_var};
+
+  assert_eq!(CalcitTypeAnnotation::predicate_target_kind("list?"), Some("list"));
+  assert_eq!(CalcitTypeAnnotation::predicate_target_kind("cirru-quote?"), Some("cirru-quote"));
+  assert_eq!(CalcitTypeAnnotation::predicate_target_kind("unknown?"), None);
+  assert_eq!(
+    CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)).runtime_type_kind(),
+    Some("list")
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)])).runtime_type_kind(),
+    Some("list")
+  );
+  assert_eq!(CalcitTypeAnnotation::String.runtime_type_kind(), Some("string"));
+  assert_eq!(CalcitTypeAnnotation::Dynamic.runtime_type_kind(), None);
+
+  let homo_tuple = CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Number),
+    Arc::new(CalcitTypeAnnotation::Number),
+  ]));
+  let hetero_tuple = CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Number),
+    Arc::new(CalcitTypeAnnotation::String),
+  ]));
+  assert_eq!(homo_tuple.homogeneous_tuple_len(), Some(2));
+  assert_eq!(hetero_tuple.homogeneous_tuple_len(), None);
+
+  let mut subst = build_type_var_subst(&[Arc::from("'T")], &[Arc::new(CalcitTypeAnnotation::String)]);
+  assert_eq!(
+    lookup_type_var_binding(&subst, "T").map(Arc::as_ref),
+    Some(&CalcitTypeAnnotation::String)
+  );
+  assert_eq!(
+    lookup_type_var_binding(&subst, "'T").map(Arc::as_ref),
+    Some(&CalcitTypeAnnotation::String)
+  );
+  insert_type_var_binding(&mut subst, &Arc::from("U"), Arc::new(CalcitTypeAnnotation::Bool));
+  assert_eq!(
+    lookup_type_var_binding(&subst, "'U").map(Arc::as_ref),
+    Some(&CalcitTypeAnnotation::Bool)
+  );
+  let targets = HashSet::from(["T".to_owned()]);
+  assert!(mentions_any_type_var(
+    &CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("'T")))),
+    &targets
+  ));
+  assert!(!mentions_any_type_var(
+    &CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)),
+    &targets
+  ));
+
+  let poly = CalcitFnTypeAnnotation::simple(
+    vec![Arc::from("'T")],
+    vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("'T")))],
+    None,
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    HashSet::new(),
+  );
+  let (freshened, names) = poly.freshen_generics("#p_", true, false);
+  assert_eq!(names, vec![Arc::from("#p_0_T")]);
+  assert_eq!(freshened.arg_types[0].as_ref(), &CalcitTypeAnnotation::TypeVar(Arc::from("#p_0_T")));
+  assert_eq!(freshened.return_type.as_ref(), &CalcitTypeAnnotation::TypeVar(Arc::from("#p_0_T")));
+
+  let res_ty = CalcitTypeAnnotation::core_result_type(Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String));
+  assert!(
+    matches!(res_ty.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if name.as_ref() == "calcit.core/Result" && args.len() == 2)
+  );
+  let io_sig = CalcitTypeAnnotation::core_io_print_schema()
+    .resolve_to_fn()
+    .expect("io print schema is Fn");
+  assert!(io_sig.features.iter().any(|f| f.ref_str() == "io"));
+  assert_eq!(io_sig.return_type.as_ref(), &CalcitTypeAnnotation::Unit);
+
+  let ok_idx = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Number),
+    TypedExprKind::Literal(TypedLiteral::Number(3.0)),
+  );
+  let neg_idx = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Number),
+    TypedExprKind::Literal(TypedLiteral::Number(-1.0)),
+  );
+  let frac_idx = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Number),
+    TypedExprKind::Literal(TypedLiteral::Number(1.5)),
+  );
+  assert_eq!(ok_idx.as_non_negative_int_literal(), Some(3));
+  assert_eq!(neg_idx.as_non_negative_int_literal(), None);
+  assert_eq!(frac_idx.as_non_negative_int_literal(), None);
+}

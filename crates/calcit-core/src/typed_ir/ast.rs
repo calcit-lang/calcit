@@ -665,6 +665,14 @@ impl TypedExpr {
     }
     self
   }
+
+  /// Extract a non-negative integer index when this expression is a numeric literal.
+  pub(crate) fn as_non_negative_int_literal(&self) -> Option<usize> {
+    match &self.kind {
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
+      _ => None,
+    }
+  }
 }
 
 /// Format an optional node coordinate as `" @<coord>"`, `" ~@<coord>"` (when inherited from an

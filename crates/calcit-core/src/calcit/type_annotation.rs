@@ -39,8 +39,8 @@ pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;
 pub(crate) use self::nominal_source::{code_declares_data_definition, code_resolves_to_nominal_type_def, dedup_generic_names};
 pub(crate) use self::relations::{
-  CallTypeProof, family_of_bound_trait, free_type_variable_names, lexical_type_variables_in_forms, proves_trait_bound,
-  same_data_schema_annotation,
+  CallTypeProof, build_type_var_subst, family_of_bound_trait, free_type_variable_names, insert_type_var_binding,
+  lexical_type_variables_in_forms, lookup_type_var_binding, mentions_any_type_var, proves_trait_bound, same_data_schema_annotation,
 };
 pub use self::relations::{TypeBoundaryReason, TypeProof};
 pub use self::runtime::{
@@ -1004,6 +1004,24 @@ impl CalcitTypeAnnotation {
   /// Construct the canonical `calcit.core/Option<T>` annotation.
   pub fn core_option_type(inner: Arc<Self>) -> Arc<Self> {
     Arc::new(Self::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner])))
+  }
+
+  /// Construct the canonical `calcit.core/Result<Ok, Err>` annotation.
+  pub fn core_result_type(ok_ty: Arc<Self>, err_ty: Arc<Self>) -> Arc<Self> {
+    Arc::new(Self::TypeRef(Arc::from("calcit.core/Result"), Arc::new(vec![ok_ty, err_ty])))
+  }
+
+  /// Canonical variadic IO schema shared by `println`, `eprintln`, and `echo`.
+  pub(crate) fn core_io_print_schema() -> Arc<Self> {
+    let t_var = Arc::new(Self::TypeVar(Arc::from("T")));
+    let features = HashSet::from([EdnTag::new("io")]);
+    Arc::new(Self::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+      vec![Arc::from("T")],
+      vec![],
+      Some(t_var),
+      Arc::new(Self::Unit),
+      features,
+    ))))
   }
 
   /// Whether a bare or qualified `TypeRef` name denotes `calcit.core/Option`.

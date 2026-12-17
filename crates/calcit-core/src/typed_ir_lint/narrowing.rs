@@ -388,28 +388,17 @@ pub(super) fn eval_static_type_predicate(ctx: LintCtx<'_, '_>, cond: &TypedExpr,
   let (sym, idx, tag) = extract_typeof_tag_guard(cond).or_else(|| {
     let (pred, target) = canonical_type_predicate_call(cond)?;
     let Kind::Local { sym, idx } = &target.kind else { return None };
-    let tag = pred.strip_suffix('?')?;
+    let tag = Ty::predicate_target_kind(pred)?;
     matches!(
       tag,
       "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
     )
     .then_some((sym, *idx, tag))
   })?;
-  let actual = match ctx.env.unfold_type_alias(scope.get(&(sym.clone(), idx))?, ctx.ns).as_ref() {
-    Ty::List(_) | Ty::Tuple(_) => "list",
-    Ty::String => "string",
-    Ty::Number | Ty::Numeric(_) => "number",
-    Ty::Map(_, _) => "map",
-    Ty::Set(_) => "set",
-    Ty::Nil => "nil",
-    Ty::Bool => "bool",
-    Ty::Tag => "tag",
-    Ty::Symbol => "symbol",
-    Ty::Fn(_) | Ty::DynFn => "fn",
-    Ty::Struct(_, _) => "struct",
-    Ty::Enum(_, _) => "enum",
-    _ => return None,
-  };
+  let actual = ctx
+    .env
+    .unfold_type_alias(scope.get(&(sym.clone(), idx))?, ctx.ns)
+    .runtime_type_kind()?;
   Some(actual == tag)
 }
 

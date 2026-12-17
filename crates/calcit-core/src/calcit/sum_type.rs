@@ -95,6 +95,16 @@ impl CalcitEnumDef {
     self
   }
 
+  /// Return the core stdlib helper namespace prefix (`"option"` or `"result"`)
+  /// when this nominal enum is `calcit.core/Option` or `calcit.core/Result`.
+  pub(crate) fn core_helper_prefix(&self) -> Option<&'static str> {
+    match self.definition_ref().map(AsRef::as_ref) {
+      Some("calcit.core/Option") => Some("option"),
+      Some("calcit.core/Result") => Some("result"),
+      _ => None,
+    }
+  }
+
   /// Return a cloned enum definition with every variant payload annotation transformed
   /// directly, preserving parameterized container payloads (`List<T>`, `Map<K, V>`, `Set<T>`,
   /// `Tuple`, `Ref`, etc.) without a lossy `Calcit` serialization roundtrip.

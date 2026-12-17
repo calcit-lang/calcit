@@ -10,9 +10,7 @@ use crate::calcit::{
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::Linter;
-use super::generics::{
-  bind_generic_vars, freshen_fn_generics, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding, lookup_tv_bounds,
-};
+use super::generics::{bind_generic_vars, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding, lookup_tv_bounds};
 use super::stdlib::CORE_STDLIB_INDEX;
 
 pub(super) fn prepend_ty(head: &Arc<Ty>, rest: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
@@ -210,11 +208,7 @@ impl Linter<'_, '_> {
         }
       }
       if let Some(ed) = &e_target
-        && let Some(prefix) = match ed.definition_ref().map(AsRef::as_ref) {
-          Some("calcit.core/Option") => Some("option"),
-          Some("calcit.core/Result") => Some("result"),
-          _ => None,
-        }
+        && let Some(prefix) = ed.core_helper_prefix()
       {
         let helper = format!("{prefix}:{clean}");
         if CORE_STDLIB_INDEX
@@ -347,7 +341,7 @@ impl Linter<'_, '_> {
       return None;
     }
     let (env, ns, ctx) = (self.env, self.ns, self.ctx);
-    let freshened = (!fn_sig.generics.is_empty()).then(|| freshen_fn_generics(fn_sig, "#callee_gen_", true, true).0);
+    let freshened = (!fn_sig.generics.is_empty()).then(|| fn_sig.freshen_generics("#callee_gen_", true, true).0);
     let fn_sig = freshened.as_ref().unwrap_or(fn_sig);
     let generics = fn_sig.generics.as_slice();
     let mut bindings: HashMap<Arc<str>, Arc<Ty>> = HashMap::new();
@@ -360,7 +354,7 @@ impl Linter<'_, '_> {
     let ret_hint = if let Some(rf) = env.resolve_to_fn(hint, ns)
       && !rf.generics.is_empty()
     {
-      let (mut stripped, _) = freshen_fn_generics(&rf, "#hint_gen_", true, true);
+      let (mut stripped, _) = rf.freshen_generics("#hint_gen_", true, true);
       stripped.generics = Arc::new(vec![]);
       Arc::new(Ty::Fn(Arc::new(stripped)))
     } else {
