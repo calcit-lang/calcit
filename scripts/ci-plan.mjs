@@ -26,7 +26,7 @@ const CI = [/^\.github\/workflows\/test\.yaml$/, /^scripts\/ci-(plan|check-all)\
 // WASI 0.3 job replays on the `wasi` backend (keep in sync with .github/workflows/test.yaml).
 const WASI = [
   ...CI, /^wasm-runtime\/http-outgoing\//, /^crates\/calcit-wasm\//, /^src\/bin\/wasi_preprocess_harness\.rs$/,
-  /wasi/i, /^scripts\/.*wasm/, /^tests\/(component_wasm_cli|wasm_support_matrix)\.rs$/,
+  /wasi/i, /^scripts\/.*wasm/, /^tests\/cli_wasm(?:\.rs|\/)/,
   /^tests\/fixtures\/component-/, /^(crates\/[^/]+\/)?Cargo\.toml$/, /^Cargo\.lock$/, /^rust-toolchain/,
   /^crates\/calcit-core\/cirru\/calcit-core\.cirru$/, /^calcit\/test-(types-inference|traits)\.cirru$/,
   /^tests\/fixtures\/def-value-schema\.cirru$/,
@@ -95,8 +95,10 @@ export function selectIntegrationTests(changed, testSources) {
   const picked = new Set();
   for (const path of changed) {
     // The HTTP+DB suite runs SQL results through the Component ABI and the typed EDN encoder.
-    if (/^crates\/calcit-wasm\/src\/perceus_(?:codegen|component|codecs|validation)\.rs$/.test(path) && names.includes("wasi_http_db_cli")) {
-      picked.add("wasi_http_db_cli");
+    if (/^crates\/calcit-wasm\/src\/perceus_(?:codegen|component|codecs|validation)\.rs$/.test(path)) {
+      for (const name of ["cli_wasi", "wasi_http_db_cli"]) {
+        if (names.includes(name)) picked.add(name);
+      }
     }
     const own = /^tests\/([\w-]+)(?:\.rs|\/.*\.rs)$/.exec(path);
     if (own && names.includes(own[1])) picked.add(own[1]);
@@ -111,7 +113,9 @@ export function selectIntegrationTests(changed, testSources) {
     if (srcPath.startsWith("src/") && srcPath.endsWith(".rs")) {
       const segments = [...dirname(srcPath).split("/"), basename(srcPath, ".rs")].filter((segment) => !GENERIC_SEGMENTS.has(segment));
       for (const segment of segments) {
-        for (const name of names) if (name === segment || name.startsWith(`${segment}_`)) picked.add(name);
+        for (const name of names) {
+          if (name === segment || name.startsWith(`${segment}_`) || name.split("_").includes(segment)) picked.add(name);
+        }
       }
     }
   }
@@ -170,11 +174,12 @@ function main() {
       let source = readFileSync(join("tests", file), "utf8");
       const subDir = join("tests", name);
       try {
-        for (const entry of readdirSync(subDir)) {
-          if (entry.endsWith(".rs")) source += `\n${readFileSync(join(subDir, entry), "utf8")}`;
+        for (const entry of readdirSync(subDir, { recursive: true })) {
+          const rel = String(entry);
+          if (rel.endsWith(".rs")) source += `\n${readFileSync(join(subDir, rel), "utf8")}`;
         }
       } catch {
-        // Most integration tests are single-file suites without a `tests/<name>/` folder.
+        // Single-file suites without a `tests/<name>/` folder.
       }
       return [name, source];
     }));

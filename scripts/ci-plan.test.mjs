@@ -4,13 +4,10 @@ import { extractPackageVersion, needsRustIntegration, planRun, selectIntegration
 
 const pr = (changed, extra = {}) => planRun({ event: "pull_request", ref: "refs/pull/1/merge", headRef: "fix/x", title: "fix: x", changed, ...extra });
 const sources = {
-  fix_cli: 'fixture("fixtures/fix-command.cirru")',
-  query_usages_cli: "",
-  query_entry_cli: "",
-  edit_cli: '"calcit/test-edit-defmacro.cirru"',
-  wasi_http_db_cli: "",
-  wasi_command_component_cli: "tests/fixtures/wasi-command-03.cirru",
-  native_async_exit_cli: 'join("tests/fixtures/native-async-exit/Cargo.toml")',
+  cli_edit_fix: 'fixture("fixtures/fix-command.cirru")\n"calcit/test-edit-defmacro.cirru"',
+  cli_query_docs: "",
+  cli_wasi: "tests/fixtures/wasi-command-03.cirru",
+  cli_core: 'join("tests/fixtures/native-async-exit/Cargo.toml")',
 };
 
 test("release pull requests and manual runs are full", () => {
@@ -60,18 +57,18 @@ test("the streaming business replay runs for its inputs and full checks", () => 
 });
 
 test("integration tests follow the changed files", () => {
-  assert.ok(selectIntegrationTests(["crates/calcit-wasm/src/perceus_codegen.rs"], sources).includes("wasi_http_db_cli"));
+  assert.ok(selectIntegrationTests(["crates/calcit-wasm/src/perceus_codegen.rs"], sources).includes("cli_wasi"));
   for (const module of ["component", "codecs", "validation"]) {
-    assert.ok(selectIntegrationTests([`crates/calcit-wasm/src/perceus_${module}.rs`], sources).includes("wasi_http_db_cli"));
+    assert.ok(selectIntegrationTests([`crates/calcit-wasm/src/perceus_${module}.rs`], sources).includes("cli_wasi"));
   }
-  assert.ok(!selectIntegrationTests(["crates/calcit-wasm/src/target.rs"], sources).includes("wasi_http_db_cli"));
-  assert.deepEqual(selectIntegrationTests(["tests/edit_cli.rs"], sources), ["edit_cli"]);
-  assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
-  assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);
-  assert.deepEqual(selectIntegrationTests(["calcit/test-edit-defmacro.cirru"], sources), ["edit_cli"]);
-  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/query.rs"], sources), ["query_entry_cli", "query_usages_cli"]);
-  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/fix/apply.rs"], sources), ["fix_cli"]);
-  assert.deepEqual(selectIntegrationTests(["tests/fixtures/native-async-exit/src/lib.rs"], sources), ["native_async_exit_cli"]);
+  assert.ok(!selectIntegrationTests(["crates/calcit-wasm/src/target.rs"], sources).includes("cli_wasi"));
+  assert.deepEqual(selectIntegrationTests(["tests/cli_edit_fix.rs"], sources), ["cli_edit_fix"]);
+  assert.deepEqual(selectIntegrationTests(["tests/cli_edit_fix/fix_cli/schema_synthesis.rs"], sources), ["cli_edit_fix"]);
+  assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["cli_edit_fix"]);
+  assert.deepEqual(selectIntegrationTests(["calcit/test-edit-defmacro.cirru"], sources), ["cli_edit_fix"]);
+  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/query.rs"], sources), ["cli_query_docs"]);
+  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/fix/apply.rs"], sources), ["cli_edit_fix"]);
+  assert.deepEqual(selectIntegrationTests(["tests/fixtures/native-async-exit/src/lib.rs"], sources), ["cli_core"]);
   assert.deepEqual(selectIntegrationTests(["src/lib.rs", "crates/calcit-cli/src/cli_handlers/mod.rs"], sources), []);
 });
 
@@ -83,7 +80,7 @@ test("extractPackageVersion reads both [package] and [workspace.package]", () =>
 test("needsRustIntegration skips integration job unless full or tests selected", () => {
   assert.equal(needsRustIntegration(pr(["docs/intro.md"])), false);
   assert.equal(needsRustIntegration(pr(["src/lib.rs"], { testSources: sources })), false);
-  assert.equal(needsRustIntegration(pr(["tests/edit_cli.rs"], { testSources: sources })), true);
+  assert.equal(needsRustIntegration(pr(["tests/cli_edit_fix.rs"], { testSources: sources })), true);
   assert.equal(needsRustIntegration(pr([], { headRef: "release/0.36.0" })), true);
   assert.equal(needsRustIntegration(planRun({ event: "push", ref: "refs/heads/main", headMessage: "fix: a (#1)", changed: null })), false);
 });

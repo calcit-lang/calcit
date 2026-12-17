@@ -19,7 +19,7 @@ fn typed_ir_js_cli_joins_named_union_map_and_callback_without_accepting_invalid_
   let root = tempfile::tempdir().expect("create temp workspace");
   let snapshot_path = root.path().join("calcit.cirru");
   let emit_path = root.path().join("js-out");
-  let snapshot = include_str!("fixtures/nested_union_map_callback.cirru");
+  let snapshot = include_str!("../fixtures/nested_union_map_callback.cirru");
   fs::write(&snapshot_path, snapshot).expect("write snapshot");
 
   let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);

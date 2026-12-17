@@ -1,5 +1,3 @@
-#![cfg(feature = "wasm")]
-
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
