@@ -14,55 +14,75 @@ use super::generics::{
   bind_generic_vars, build_type_var_subst, extract_non_negative_int_literal, instantiate_poly_fn_against, mentions_any_type_var,
   subst_opt,
 };
-use super::methods::unsolved_generic_names;
+use super::methods::{prepend_ty, unsolved_generic_names};
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{contains_dynamic_type, core_option_type, simple_fn_sig};
+use super::subtype::{anon_enum_ty, simple_fn_sig};
 
-fn visit_shortcut_tails(
+fn collect_shortcut_tails(
+  env: &CoreLintEnv<'_>,
+  c_ns: &str,
   expr: &TypedExpr,
   subst: &HashMap<Arc<str>, Arc<Ty>>,
   scope: &LocalScope,
-  on_leaf: &mut impl FnMut(&TypedExpr, &LocalScope),
-) {
+  unresolved: &HashSet<String>,
+  out: &mut (Vec<Arc<Ty>>, Vec<Arc<Ty>>),
+) -> bool {
   if matches!(subst_opt(&expr.ty, subst).as_ref(), Ty::Never) {
-    return;
+    return true;
   }
   match &expr.kind {
     Kind::Do(items) => items
       .last()
-      .into_iter()
-      .for_each(|t| visit_shortcut_tails(t, subst, scope, on_leaf)),
-    Kind::Let { binding, init, body } => {
-      if let Some(tail) = body.last() {
-        let mut inner = scope.clone();
-        let (bt, it) = (subst_opt(&binding.ty, subst), subst_opt(&init.ty, subst));
-        let bound = if contains_dynamic_type(&bt) && !contains_dynamic_type(&it) {
-          it
-        } else {
-          bt
-        };
-        inner.insert((binding.sym.clone(), binding.idx), bound);
-        visit_shortcut_tails(tail, subst, &inner, on_leaf);
-      }
-    }
+      .is_none_or(|t| collect_shortcut_tails(env, c_ns, t, subst, scope, unresolved, out)),
+    Kind::Let { binding, init, body } => body.last().is_none_or(|tail| {
+      let mut inner = scope.clone();
+      let (bt, it) = (subst_opt(&binding.ty, subst), subst_opt(&init.ty, subst));
+      inner.insert(
+        (binding.sym.clone(), binding.idx),
+        if bt.contains_dynamic() && !it.contains_dynamic() { it } else { bt },
+      );
+      collect_shortcut_tails(env, c_ns, tail, subst, &inner, unresolved, out)
+    }),
     Kind::If {
       then_branch, else_branch, ..
     } => {
-      visit_shortcut_tails(then_branch, subst, scope, on_leaf);
-      visit_shortcut_tails(else_branch, subst, scope, on_leaf);
+      collect_shortcut_tails(env, c_ns, then_branch, subst, scope, unresolved, out)
+        && collect_shortcut_tails(env, c_ns, else_branch, subst, scope, unresolved, out)
     }
-    Kind::Match { arms, .. } => {
-      for arm in arms {
-        let mut arm_sc = scope.clone();
-        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-          bindings.iter().for_each(|b| {
-            arm_sc.insert((b.sym.clone(), b.idx), subst_opt(&b.ty, subst));
-          });
-        }
-        visit_shortcut_tails(&arm.body, subst, &arm_sc, on_leaf);
+    Kind::Match { arms, .. } => arms.iter().all(|arm| {
+      let mut sc = scope.clone();
+      if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+        bindings.iter().for_each(|b| {
+          sc.insert((b.sym.clone(), b.idx), subst_opt(&b.ty, subst));
+        });
       }
+      collect_shortcut_tails(env, c_ns, &arm.body, subst, &sc, unresolved, out)
+    }),
+    Kind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args,
+    } if args.len() == 2 => {
+      let res = |e: &TypedExpr| match &e.kind {
+        Kind::Local { sym, idx } => scope.get(&(sym.clone(), *idx)).cloned().unwrap_or_else(|| subst_opt(&e.ty, subst)),
+        _ => subst_opt(&e.ty, subst),
+      };
+      let (ctrl, pay) = (res(&args[0]), res(&args[1]));
+      if pay.contains_dynamic() || !env.is_subtype(&ctrl, &Ty::Bool, c_ns) {
+        return false;
+      }
+      if !matches!(pay.as_ref(), Ty::Never) && !mentions_any_type_var(&pay, unresolved) {
+        match &args[0].kind {
+          Kind::Literal(TypedLiteral::Bool(false)) => out.0.push(pay),
+          Kind::Literal(TypedLiteral::Bool(true)) => out.1.push(pay),
+          _ => {
+            out.0.push(pay.clone());
+            out.1.push(pay);
+          }
+        }
+      }
+      true
     }
-    _ => on_leaf(expr, scope),
+    _ => false,
   }
 }
 
@@ -98,7 +118,7 @@ impl Linter<'_, '_> {
           Ty::Variadic(inner) => inner.as_ref(),
           other => other,
         };
-        if !contains_dynamic_type(target) && !target.contains_type_var() {
+        if !target.contains_dynamic() && !target.contains_type_var() {
           self.check_subtype_desc(actual, target, &format!("{label} argument #{idx}"));
         }
       }
@@ -115,7 +135,7 @@ impl Linter<'_, '_> {
     if !self.check_arity(label, arg_tys.len(), 4, Some(4)) {
       return None;
     }
-    if !self.allow_decode_dyn && arg_tys.iter().any(|t| contains_dynamic_type(t)) {
+    if !self.allow_decode_dyn && arg_tys.iter().any(|t| t.contains_dynamic()) {
       return self.fail(ErrKind::DynamicLeakage, format!("{label} carries unsealed `Dynamic` operand"));
     }
     let (env, ns, ctx) = (self.env, self.ns, self.ctx);
@@ -162,41 +182,9 @@ impl Linter<'_, '_> {
         fn_sc.insert((p.sym.clone(), p.idx), subst_opt(&p.ty, &subst));
       });
       let unresolved = unsolved_generic_names(&poly_g, &subst);
-      let (mut conts, mut shorts, mut valid) = (Vec::new(), Vec::new(), true);
-      visit_shortcut_tails(tail, &subst, &fn_sc, &mut |leaf, sc| {
-        let Kind::CallProc {
-          proc: CalcitProc::NativeEnum,
-          args,
-        } = &leaf.kind
-        else {
-          valid = false;
-          return;
-        };
-        let [ctrl_e, pay_e] = args.as_slice() else {
-          valid = false;
-          return;
-        };
-        let res = |e: &TypedExpr| match &e.kind {
-          Kind::Local { sym, idx } => sc.get(&(sym.clone(), *idx)).cloned().unwrap_or_else(|| subst_opt(&e.ty, &subst)),
-          _ => subst_opt(&e.ty, &subst),
-        };
-        let (ctrl, pay) = (res(ctrl_e), res(pay_e));
-        if contains_dynamic_type(&pay) || !env.is_subtype(&ctrl, &Ty::Bool, &c_ns) {
-          valid = false;
-          return;
-        }
-        if !matches!(pay.as_ref(), Ty::Never) && !mentions_any_type_var(&pay, &unresolved) {
-          match &ctrl_e.kind {
-            Kind::Literal(TypedLiteral::Bool(false)) => conts.push(pay),
-            Kind::Literal(TypedLiteral::Bool(true)) => shorts.push(pay),
-            _ => {
-              conts.push(pay.clone());
-              shorts.push(pay);
-            }
-          }
-        }
-      });
-      Some((conts, shorts, valid, c_ns))
+      let mut out = (Vec::new(), Vec::new());
+      let ok = collect_shortcut_tails(env, &c_ns, tail, &subst, &fn_sc, &unresolved, &mut out);
+      Some((out.0, out.1, ok, c_ns))
     };
     let join_with = |base: &Arc<Ty>, extra: &[Arc<Ty>]| {
       extra
@@ -209,13 +197,10 @@ impl Linter<'_, '_> {
     let eff_cb = if cb_sig.generics.is_empty() {
       cb_sig.as_ref().clone()
     } else {
-      let anon = Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def()));
-      let exp = simple_fn_sig(vec![], vec![acc_hint, elem_ty.clone()], None, anon, HashSet::new());
+      let exp = simple_fn_sig(vec![], vec![acc_hint, elem_ty.clone()], None, anon_enum_ty(), HashSet::new());
       let Some(inst) = instantiate_poly_fn_against(ctx, &cb_sig, &exp, &HashSet::new(), 3, true) else {
-        return self.fail_type(format!(
-          "{label} polymorphic reducer `{}` failed constraints",
-          arg_tys[3].to_brief_string()
-        ));
+        let rb = arg_tys[3].to_brief_string();
+        return self.fail_type(format!("{label} polymorphic reducer `{rb}` failed constraints"));
       };
       inst
     };
@@ -236,7 +221,7 @@ impl Linter<'_, '_> {
     if !matches!(ret.as_ref(), Ty::Never) && !ret.is_any_enum_family() && env.resolve_enum(ret, ns).is_none() {
       self.expect_type(&format!("{label} reducer return"), ret, "enum (`:: bool acc`)");
     }
-    let proven = !contains_dynamic_type(&res_ty)
+    let proven = !res_ty.contains_dynamic()
       && !eff_cb.is_async_invocation()
       && (matches!(ret.as_ref(), Ty::Never)
         || final_pass.is_some_and(|(cs, ss, ok, c_ns)| {
@@ -280,44 +265,51 @@ impl Linter<'_, '_> {
       }
       return Some(Arc::new(Ty::Tag));
     }
-
-    let resolved_subst = resolved.as_ref().map(|(ed, ta)| (ed, build_type_var_subst(ed.generics(), ta)));
-    let collect_slots = |ed: &crate::calcit::CalcitEnumDef, subst: &HashMap<Arc<str>, Arc<Ty>>, slot: Option<usize>| -> Vec<Arc<Ty>> {
+    let Some((ed, ta)) = resolved else {
+      return if is_assoc {
+        Some(e_arg.clone())
+      } else {
+        let eb = e_arg.to_brief_string();
+        self.fail(
+          ErrKind::InvalidEnumOp,
+          format!("`{op}` on `{eb}` cannot statically synthesize a closed slot type without `match`"),
+        )
+      };
+    };
+    let subst = build_type_var_subst(ed.generics(), &ta);
+    let slots = |slot: Option<usize>| -> Vec<Arc<Ty>> {
       ed.variants()
         .iter()
         .flat_map(|v| match slot {
           Some(k) => v.payload_types().get(k).into_iter().collect::<Vec<_>>(),
           None => v.payload_types().iter().collect(),
         })
-        .map(|p| subst_opt(p, subst))
+        .map(|p| subst_opt(p, &subst))
         .collect()
     };
-    if let Some((ed, subst)) = &resolved_subst
-      && let Some(k) = lit_idx
-      && (!is_assoc || !Ty::is_anonymous_enum_def(ed))
+    let is_anon = Ty::is_anonymous_enum_def(&ed);
+    if let Some(k) = lit_idx
+      && (!is_assoc || !is_anon)
     {
-      let slots = collect_slots(ed, subst, Some(k - 1));
-      if slots.is_empty() {
+      let ss = slots(Some(k - 1));
+      if ss.is_empty() {
         return self.fail(
           ErrKind::InvalidEnumOp,
           format!("`{op}` index {k} is out of range for enum `{}`", ed.name()),
         );
       }
       if !is_assoc {
-        return self.join_homogeneous_elements(label, &slots);
+        return self.join_homogeneous_elements(label, &ss);
       }
-      if !slots.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns)) {
+      if !ss.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns)) {
         let (ab, en) = (arg_tys[2].to_brief_string(), ed.name());
         self.type_err(format!("`{op}` payload `{ab}` is incompatible with slot #{} of `{en}`", k - 1));
       }
       return Some(e_arg.clone());
     }
     if !is_assoc {
-      if let Some((ed, subst)) = &resolved_subst
-        && ed.variants().len() == 1
-        && !ed.variants()[0].payload_types().is_empty()
-      {
-        return self.join_homogeneous_elements(label, &collect_slots(ed, subst, None));
+      if ed.variants().len() == 1 && !ed.variants()[0].payload_types().is_empty() {
+        return self.join_homogeneous_elements(label, &slots(None));
       }
       let eb = e_arg.to_brief_string();
       return self.fail(
@@ -325,10 +317,8 @@ impl Linter<'_, '_> {
         format!("`{op}` on `{eb}` cannot statically synthesize a closed slot type without `match`"),
       );
     }
-    if let Some((ed, subst)) = &resolved_subst
-      && !Ty::is_anonymous_enum_def(ed)
-    {
-      let all = collect_slots(ed, subst, None);
+    if !is_anon {
+      let all = slots(None);
       if !all.is_empty()
         && !self.env.is_subtype(&arg_tys[2], &Ty::Tag, self.ns)
         && !all.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns))
@@ -362,9 +352,7 @@ impl Linter<'_, '_> {
         Ty::Set(item) => Some(item.clone()),
         _ => None,
       } {
-      foldl_norm = std::iter::once(Arc::new(Ty::List(elem)))
-        .chain(arg_tys[1..].iter().cloned())
-        .collect();
+      foldl_norm = prepend_ty(&Arc::new(Ty::List(elem)), &arg_tys[1..]);
       &foldl_norm
     } else {
       arg_tys
@@ -375,16 +363,14 @@ impl Linter<'_, '_> {
         let elem = self.join_homogeneous_elements(label, arg_tys)?;
         return Some(Arc::new(if proc == CalcitProc::List { Ty::List(elem) } else { Ty::Set(elem) }));
       }
-      CalcitProc::AtomDeref => {
-        if let Ty::Ref(inner, _) = env.unfold_type_alias(arg_tys.first()?, ns).as_ref() {
-          return Some(inner.clone());
-        }
-        return self.fail_expect_type("`deref` (`@`)", &arg_tys[0], "`Ref<T>`");
-      }
+      CalcitProc::AtomDeref => match env.unfold_type_alias(arg_tys.first()?, ns).as_ref() {
+        Ty::Ref(inner, _) => return Some(inner.clone()),
+        _ => return self.fail_expect_type("`deref` (`@`)", &arg_tys[0], "`Ref<T>`"),
+      },
       CalcitProc::Ref => {
         let first = arg_tys.first()?;
         if let Ty::Ref(exp, _) = env.unfold_type_alias(hint, ns).as_ref()
-          && !contains_dynamic_type(exp)
+          && !exp.contains_dynamic()
           && env.is_subtype(first, exp, ns)
         {
           return Some(hint.clone());
@@ -421,12 +407,12 @@ impl Linter<'_, '_> {
           return self.fail_expect_type("`&map:get`", map_arg, "`Map<K, V>`");
         };
         let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic))
-          || (matches!(k_ty.as_ref(), Ty::Never) && !contains_dynamic_type(key_arg))
+          || (matches!(k_ty.as_ref(), Ty::Never) && !key_arg.contains_dynamic())
           || env.is_subtype(key_arg, k_ty, ns);
         if !key_ok {
           self.expect_ty(ErrKind::TypeMismatch, "`&map:get` key", key_arg, k_ty);
         }
-        return Some(core_option_type(v_ty.clone()));
+        return Some(Ty::core_option_type(v_ty.clone()));
       }
       CalcitProc::NativeMapAssoc => {
         let extra = arg_tys.len() - 1;
@@ -436,27 +422,27 @@ impl Linter<'_, '_> {
         if !matches!(env.unfold_type_alias(arg_tys.first()?, ns).as_ref(), Ty::Map(_, _)) {
           return self.fail_expect_type("`&map:assoc`", &arg_tys[0], "`Map<K, V>`");
         }
-        let hint_ok = matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if self.allow_decode_dyn || (!contains_dynamic_type(k) && !contains_dynamic_type(v)));
+        let hint_ok = matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if self.allow_decode_dyn || (!k.contains_dynamic() && !v.contains_dynamic()));
         return Some(if hint_ok { hint.clone() } else { arg_tys[0].clone() });
       }
-      CalcitProc::NativeBufListToList if matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::List(e) if self.allow_decode_dyn || !contains_dynamic_type(e)) =>
+      CalcitProc::NativeBufListToList if matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::List(e) if self.allow_decode_dyn || !e.contains_dynamic()) =>
       {
         return self
           .check_subtype_desc(arg_tys.first()?, &Ty::BufList, "`&buf-list:to-list`")
           .then(|| hint.clone());
       }
       CalcitProc::NativeStructDefinition => {
-        if let Some((sd, _)) = env.resolve_struct(arg_tys.first()?, ns) {
-          return Some(core_option_type(Arc::new(Ty::StructDef(sd))));
-        }
-        return self.fail_expect_type("`&struct:definition`", &arg_tys[0], "nominal struct");
+        return env
+          .resolve_struct(arg_tys.first()?, ns)
+          .map(|(sd, _)| Ty::core_option_type(Arc::new(Ty::StructDef(sd))))
+          .or_else(|| self.fail_expect_type("`&struct:definition`", &arg_tys[0], "nominal struct"));
       }
       CalcitProc::NativeStructToMap => {
         let a = arg_tys.first()?;
         if !a.is_any_struct_family() && env.resolve_struct(a, ns).is_none() {
           return self.fail_expect_type("`&struct:to-map`", a, "struct");
         }
-        if matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if matches!(k.as_ref(), Ty::Tag) && (self.allow_decode_dyn || !contains_dynamic_type(v)))
+        if matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if matches!(k.as_ref(), Ty::Tag) && (self.allow_decode_dyn || !v.contains_dynamic()))
         {
           return Some(hint.clone());
         }
@@ -488,10 +474,10 @@ impl Linter<'_, '_> {
       }
       CalcitProc::NativeEnumDefinition => {
         if let Some((ed, _)) = env.resolve_enum(&env.unfold_type_alias(arg_tys.first()?, ns), ns) {
-          return Some(core_option_type(Arc::new(Ty::EnumDef(ed))));
+          return Some(Ty::core_option_type(Arc::new(Ty::EnumDef(ed))));
         }
       }
-      CalcitProc::NativeEnum => return Some(Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def()))),
+      CalcitProc::NativeEnum => return Some(anon_enum_ty()),
       CalcitProc::NativeEnumAssoc | CalcitProc::NativeEnumNth => {
         return self.verify_enum_slot_proc(proc == CalcitProc::NativeEnumAssoc, proc.as_ref(), raw_args, arg_tys, label);
       }
@@ -514,7 +500,7 @@ impl Linter<'_, '_> {
         if arg_tys.is_empty() {
           return self.fail_arity(format!("{label} expects at least 1 argument, got 0"));
         }
-        if !self.allow_decode_dyn && arg_tys.iter().any(|t| contains_dynamic_type(t)) {
+        if !self.allow_decode_dyn && arg_tys.iter().any(|t| t.contains_dynamic()) {
           return self.fail(ErrKind::DynamicLeakage, format!("{label} carries unsealed `Dynamic` operand"));
         }
         if !is_valid_impl_head_type(env, &arg_tys[0], ns, 0) {
@@ -542,8 +528,7 @@ impl Linter<'_, '_> {
       _ => {}
     }
 
-    let core_key = (Arc::from(CORE_NS), Arc::from(proc.as_ref()));
-    if let Some(cs) = CORE_STDLIB_INDEX.schemas.get(&core_key)
+    if let Some(cs) = CORE_STDLIB_INDEX.schemas.get(&(Arc::from(CORE_NS), Arc::from(proc.as_ref())))
       && let Some(fn_sig) = cs.resolve_to_fn()
     {
       return self.check_fn_signature_call(&fn_sig, proc.arity(), true, arg_tys, hint, label);

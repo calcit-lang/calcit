@@ -16,7 +16,11 @@ use super::defs::{LintCtx, Linter, LocalScope};
 use super::env::CoreLintEnv;
 use super::narrowing::find_union_member_by_kind;
 use super::stdlib::{CORE_STDLIB_INDEX, MethodTargetMap, collect_core_method_targets};
-use super::subtype::{core_option_type, fn_type_from_typed_fn};
+use super::subtype::fn_type_from_typed_fn;
+
+fn core_option_type(inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  CalcitTypeAnnotation::core_option_type(inner)
+}
 use super::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -9,7 +9,7 @@ use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, Ty
 
 use super::env::CoreLintEnv;
 use super::narrowing::{bind_fresh_local, set_narrowed_local};
-use super::subtype::{contains_dynamic_type, fn_has_static_decode_boundary, fn_has_verified_closed_cases, specialize_trait_method_sig};
+use super::subtype::{fn_has_static_decode_boundary, fn_has_verified_closed_cases, specialize_trait_method_sig};
 use super::{CoreLintError, CoreLintErrorKind as ErrKind, CoreLintReport};
 
 pub(super) type LocalScope = HashMap<(Arc<str>, u16), Arc<Ty>>;
@@ -104,6 +104,15 @@ impl<'a, 'b> Linter<'a, 'b> {
   pub(super) fn match_err(&mut self, msg: impl Into<String>) {
     self.err(ErrKind::InvalidMatch, msg);
   }
+  pub(super) fn struct_err(&mut self, msg: impl Into<String>) {
+    self.err(ErrKind::InvalidStructOp, msg);
+  }
+  pub(super) fn enum_err(&mut self, msg: impl Into<String>) {
+    self.err(ErrKind::InvalidEnumOp, msg);
+  }
+  pub(super) fn any_err(&mut self, msg: impl Into<String>) {
+    self.err(ErrKind::InvalidAnyOp, msg);
+  }
   pub(super) fn expect_type(&mut self, desc: &str, got: &Ty, expected: &str) {
     self.expect_err(ErrKind::TypeMismatch, desc, got, expected);
   }
@@ -142,7 +151,7 @@ impl<'a, 'b> Linter<'a, 'b> {
     })
   }
   pub(super) fn check_no_dynamic(&mut self, ty: &Ty, allow_decode: bool, desc: &str) -> bool {
-    if !allow_decode && contains_dynamic_type(ty) {
+    if !allow_decode && ty.contains_dynamic() {
       self.dyn_err(format!("{desc} has unsealed dynamic type `{}`", ty.to_brief_string()));
       return false;
     }
@@ -158,10 +167,9 @@ impl<'a, 'b> Linter<'a, 'b> {
   ) {
     let (env, ns, oname) = (self.env, self.ns, &origin.name);
     let Some(tm_ty) = origin.lookup_method_type(mtag.ref_str()) else {
-      self.trait_err(format!(
+      return self.trait_err(format!(
         "impl `{impl_name}` defines method `{mtag}` which does not exist on trait `{oname}`"
       ));
-      return;
     };
     if env.unfold_type_alias(&tm_ty, ns).is_any_fn_family() {
       if synth_ty.and_then(|t| env.resolve_to_fn(t, ns)).is_none() {
@@ -176,10 +184,9 @@ impl<'a, 'b> Linter<'a, 'b> {
     };
     if sfn.arg_types.len() != tfn.arg_types.len() || sfn.rest_type.is_some() != tfn.rest_type.is_some() {
       let (sa, ta) = (sfn.arg_types.len(), tfn.arg_types.len());
-      self.arity_err(format!(
+      return self.arity_err(format!(
         "impl method `{mtag}` arity {sa} does not match trait `{oname}` method arity {ta}"
       ));
-      return;
     }
     let Some(recv_ty) = sfn.arg_types.first() else { return };
     let recv_gen = matches!(recv_ty.as_ref(), Ty::TypeVar(v) if sfn.generics.iter().any(|g| Ty::canonical_type_var_name(g) == Ty::canonical_type_var_name(v)));
@@ -189,20 +196,17 @@ impl<'a, 'b> Linter<'a, 'b> {
       specialize_trait_method_sig(&tfn, recv_ty)
     };
     let synth_fn_ty = if sfn.generics.is_empty() && !exp_tfn.generics.is_empty() {
-      let mut recv_vars = HashSet::new();
+      let mut rvars = HashSet::new();
       recv_ty.walk_components(&mut |n| {
         if let Ty::TypeVar(v) = n {
-          recv_vars.insert(Ty::canonical_type_var_name(v).to_owned());
+          rvars.insert(Ty::canonical_type_var_name(v).to_owned());
         }
         true
       });
-      if !recv_vars.is_empty() {
-        Arc::make_mut(&mut exp_tfn.generics).retain(|g| !recv_vars.contains(Ty::canonical_type_var_name(g)));
-      }
+      Arc::make_mut(&mut exp_tfn.generics).retain(|g| !rvars.contains(Ty::canonical_type_var_name(g)));
       if !exp_tfn.generics.is_empty() {
         let mut q = sfn.as_ref().clone();
-        q.generics = exp_tfn.generics.clone();
-        q.where_bounds = exp_tfn.where_bounds.clone();
+        (q.generics, q.where_bounds) = (exp_tfn.generics.clone(), exp_tfn.where_bounds.clone());
         Ty::Fn(Arc::new(q))
       } else {
         Ty::Fn(sfn.clone())
@@ -231,7 +235,7 @@ impl<'a, 'b> Linter<'a, 'b> {
       ));
       return false;
     }
-    let ok_rel = |a: &Ty, b: &Ty| {
+    let ok = |a: &Ty, b: &Ty| {
       if exact {
         env.types_equivalent(a, b, ns)
       } else {
@@ -239,7 +243,7 @@ impl<'a, 'b> Linter<'a, 'b> {
       }
     };
     for (idx, (p, s_arg)) in func.params.iter().zip(&sig.arg_types).enumerate() {
-      if !contains_dynamic_type(&p.ty) && !contains_dynamic_type(s_arg) && !ok_rel(s_arg, &p.ty) {
+      if !p.ty.contains_dynamic() && !s_arg.contains_dynamic() && !ok(s_arg, &p.ty) {
         self.expect_ty(
           ErrKind::TypeMismatch,
           &format!("parameter `{}` (#{idx}) for {desc}", p.sym),
@@ -250,16 +254,15 @@ impl<'a, 'b> Linter<'a, 'b> {
     }
     if exact
       && let (Some(rp), Some(sr)) = (&func.rest_param, &sig.rest_type)
-      && !contains_dynamic_type(&rp.ty)
-      && !contains_dynamic_type(sr)
+      && !rp.ty.contains_dynamic()
+      && !sr.contains_dynamic()
       && !env.types_equivalent(&rp.ty, &Ty::List(sr.clone()), ns)
       && !env.types_equivalent(&rp.ty, sr, ns)
     {
       let exp = format!("`List<{}>`", sr.to_brief_string());
       self.expect_err(ErrKind::TypeMismatch, &format!("rest parameter `{}`", rp.sym), &rp.ty, &exp);
     }
-    if !contains_dynamic_type(&func.return_ty) && !contains_dynamic_type(&sig.return_type) && !ok_rel(&func.return_ty, &sig.return_type)
-    {
+    if !func.return_ty.contains_dynamic() && !sig.return_type.contains_dynamic() && !ok(&func.return_ty, &sig.return_type) {
       self.expect_ty(
         ErrKind::TypeMismatch,
         &format!("function return_ty for {desc}"),
@@ -274,51 +277,53 @@ impl<'a, 'b> Linter<'a, 'b> {
     &mut self,
     func: &TypedFn,
     schema_fn: &CalcitFnTypeAnnotation,
-    type_var_bounds: &TypeVarBounds,
-    allow_decode_dyn: bool,
+    tv_bounds: &TypeVarBounds,
+    allow_decode: bool,
   ) {
     if schema_fn.cases.is_empty() {
       self.check_fn_sig_against(func, schema_fn, "declared schema", true);
       return;
     }
-    for (case_idx, case_sig) in schema_fn.cases.iter().enumerate() {
-      if !self.check_fn_sig_against(func, case_sig, &format!("declared `:cases` #{case_idx}"), false)
+    for (idx, case_sig) in schema_fn.cases.iter().enumerate() {
+      if !self.check_fn_sig_against(func, case_sig, &format!("declared `:cases` #{idx}"), false)
         || matches!(func.export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. })
       {
         continue;
       }
-      let mut case_bounds = type_var_bounds.clone();
-      insert_where_bounds(&mut case_bounds, &case_sig.where_bounds);
-      let mut case_scope = LocalScope::new();
-      for (p, ca) in func.params.iter().zip(&case_sig.arg_types) {
-        set_narrowed_local(&mut case_scope, &p.sym, p.idx, ca.clone());
-      }
+      let mut bounds = tv_bounds.clone();
+      insert_where_bounds(&mut bounds, &case_sig.where_bounds);
+      let mut scope = LocalScope::new();
+      func
+        .params
+        .iter()
+        .zip(&case_sig.arg_types)
+        .for_each(|(p, ca)| set_narrowed_local(&mut scope, &p.sym, p.idx, ca.clone()));
       if let (Some(rp), Some(cr)) = (&func.rest_param, &case_sig.rest_type) {
-        set_narrowed_local(&mut case_scope, &rp.sym, rp.idx, Arc::new(Ty::List(cr.clone())));
+        set_narrowed_local(&mut scope, &rp.sym, rp.idx, Arc::new(Ty::List(cr.clone())));
       }
-      let mut case_errors = Vec::new();
-      let case_ctx = LintCtx {
+      let mut errs = Vec::new();
+      let ctx = LintCtx {
         recur_target: Some(func),
-        type_var_bounds: &case_bounds,
-        allow_decode_dyn,
+        type_var_bounds: &bounds,
+        allow_decode_dyn: allow_decode,
         ..self.ctx
       };
       let mut sub = Linter {
-        ctx: case_ctx,
+        ctx,
         report: self.report,
-        errors: &mut case_errors,
+        errors: &mut errs,
       };
-      let mut case_ret = Some(Arc::new(Ty::Unit));
+      let mut ret = Some(Arc::new(Ty::Unit));
       for e in &func.body {
-        case_ret = sub.verify_expr_in_case(e, &case_scope);
+        ret = sub.verify_expr_in_case(e, &scope);
       }
-      if let Some(actual_ret) = case_ret
-        && !contains_dynamic_type(&actual_ret)
-        && !contains_dynamic_type(&case_sig.return_type)
+      if let Some(actual) = ret
+        && !actual.contains_dynamic()
+        && !case_sig.return_type.contains_dynamic()
       {
-        self.check_subtype_desc(&actual_ret, &case_sig.return_type, &format!("`:cases` #{case_idx} body"));
+        self.check_subtype_desc(&actual, &case_sig.return_type, &format!("`:cases` #{idx} body"));
       }
-      self.errors.extend(case_errors);
+      self.errors.extend(errs);
     }
   }
 
@@ -327,20 +332,23 @@ impl<'a, 'b> Linter<'a, 'b> {
     match &def.kind {
       TypedDefKind::StructDef(sd) => {
         for (tag, ft) in sd.fields.iter().zip(sd.field_types.iter()) {
-          let allow = js_mode && matches!(ft.as_ref(), Ty::Dynamic);
-          self.check_no_dynamic(ft, allow, &format!("struct `{}` field `{tag}`", sd.name));
+          self.check_no_dynamic(
+            ft,
+            js_mode && matches!(ft.as_ref(), Ty::Dynamic),
+            &format!("struct `{}` field `{tag}`", sd.name),
+          );
         }
       }
       TypedDefKind::EnumDef(ed) => {
         for v in ed.variants() {
-          for (idx, pt) in v.payload_types().iter().enumerate() {
-            self.check_no_dynamic(pt, false, &format!("enum `{}` variant `{}` payload #{idx}", ed.name(), v.tag));
+          for (i, pt) in v.payload_types().iter().enumerate() {
+            self.check_no_dynamic(pt, false, &format!("enum `{}` variant `{}` payload #{i}", ed.name(), v.tag));
           }
         }
       }
       TypedDefKind::TraitDef(td) => {
         for (tag, m_ty) in td.methods.iter().zip(td.method_types.iter()) {
-          let open = js_mode && def.effects.js_ffi && m_ty.resolve_to_fn().is_some_and(|s| !contains_dynamic_type(&s.return_type));
+          let open = js_mode && def.effects.js_ffi && m_ty.resolve_to_fn().is_some_and(|s| !s.return_type.contains_dynamic());
           self.check_no_dynamic(m_ty, open, &format!("trait `{}` method `{tag}`", td.name));
         }
       }
@@ -348,9 +356,9 @@ impl<'a, 'b> Linter<'a, 'b> {
         for (mtag, mexpr) in &impl_def.methods {
           let m_owner = format!("{owner}.{}", mtag.ref_str());
           let mut bounds = TypeVarBounds::new();
-          if let Some(origin) = &impl_def.origin
-            && let Some(m_ty) = origin.lookup_method_type(mtag.ref_str())
-            && let Some(tf) = env.resolve_to_fn(&m_ty, ns)
+          if let Some(o) = &impl_def.origin
+            && let Some(mt) = o.lookup_method_type(mtag.ref_str())
+            && let Some(tf) = env.resolve_to_fn(&mt, ns)
           {
             insert_where_bounds(&mut bounds, &tf.where_bounds);
           }
@@ -369,14 +377,14 @@ impl<'a, 'b> Linter<'a, 'b> {
         self.check_no_dynamic(&def.schema, false, "global ref schema");
         self.check_no_dynamic(value_ty, false, "global ref value_ty");
         if let Ty::Ref(inner, _) = env.unfold_type_alias(&def.schema, ns).as_ref()
-          && !contains_dynamic_type(inner)
-          && !contains_dynamic_type(value_ty)
+          && !inner.contains_dynamic()
+          && !value_ty.contains_dynamic()
           && !env.types_equivalent(value_ty, inner, ns)
         {
           self.expect_ty(ErrKind::TypeMismatch, "global ref `value_ty`", value_ty, inner);
         }
         if let Some(init_ty) = self.verify_expr(init, &LocalScope::new())
-          && !contains_dynamic_type(value_ty)
+          && !value_ty.contains_dynamic()
         {
           self.check_subtype_desc(&init_ty, value_ty, "global ref initializer");
         }
@@ -399,17 +407,17 @@ impl<'a, 'b> Linter<'a, 'b> {
         let allow_decode = js_mode && (fn_has_static_decode_boundary(env, ns, &def.schema, func) || allow_closed);
         let mut bounds = TypeVarBounds::new();
         if self.check_no_dynamic(&def.schema, allow_decode, "function schema")
-          && let Some(schema_fn) = env.resolve_to_fn(&def.schema, ns)
+          && let Some(sfn) = env.resolve_to_fn(&def.schema, ns)
         {
-          insert_where_bounds(&mut bounds, &schema_fn.where_bounds);
-          self.verify_fn_schema_and_cases(func, &schema_fn, &bounds, allow_decode);
+          insert_where_bounds(&mut bounds, &sfn.where_bounds);
+          self.verify_fn_schema_and_cases(func, &sfn, &bounds, allow_decode);
         }
-        let mut sub = self.with_ctx(LintCtx {
+        let ctx = LintCtx {
           type_var_bounds: &bounds,
           allow_decode_dyn: allow_decode,
           ..self.ctx
-        });
-        let _ = sub.verify_typed_fn(func, &LocalScope::new(), allow_closed);
+        };
+        let _ = self.with_ctx(ctx).verify_typed_fn(func, &LocalScope::new(), allow_closed);
       }
     }
   }
@@ -444,7 +452,7 @@ impl<'a, 'b> Linter<'a, 'b> {
     }
     let body_synth = sub.verify_seq(&func.body, &scope);
     if let Some(actual_ret) = &body_synth
-      && !contains_dynamic_type(&func.return_ty)
+      && !func.return_ty.contains_dynamic()
     {
       sub.check_subtype_desc(actual_ret, &func.return_ty, "function body");
     }

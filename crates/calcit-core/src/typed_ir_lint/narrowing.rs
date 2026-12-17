@@ -7,9 +7,26 @@ use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedJsHostOp, TypedLite
 
 use super::defs::{LintCtx, LocalScope};
 use super::env::CoreLintEnv;
-use super::subtype::{contains_dynamic_type, same_enum_identity, same_struct_identity};
+use super::subtype::{anon_enum_ty, same_enum_identity, same_struct_identity};
 
 const FFI_RESOURCE_SHAPE_JSON: &str = r#"{"root":0,"nodes":[{"k":"ffi_resource"}]}"#;
+const TYPE_PREDS: [&str; 15] = [
+  "nil?",
+  "ref?",
+  "buffer?",
+  "cirru-quote?",
+  "list?",
+  "bool?",
+  "number?",
+  "string?",
+  "tag?",
+  "symbol?",
+  "map?",
+  "set?",
+  "fn?",
+  "struct?",
+  "enum?",
+];
 
 pub(super) fn bind_fresh_local(scope: &mut LocalScope, sym: &Arc<str>, idx: u16, ty: Arc<Ty>) {
   scope.remove(&(Arc::from(format!("#narrowed:{sym}")), idx));
@@ -69,23 +86,6 @@ fn extract_typeof_tag_guard(expr: &TypedExpr) -> Option<(&Arc<str>, u16, &str)> 
 }
 
 fn canonical_type_predicate_call(expr: &TypedExpr) -> Option<(&'static str, &TypedExpr)> {
-  const PREDS: &[&str] = &[
-    "nil?",
-    "ref?",
-    "buffer?",
-    "cirru-quote?",
-    "list?",
-    "bool?",
-    "number?",
-    "string?",
-    "tag?",
-    "symbol?",
-    "map?",
-    "set?",
-    "fn?",
-    "struct?",
-    "enum?",
-  ];
   let (raw, arg, allow_nom) = match &expr.kind {
     Kind::CallDirect {
       callee_ns,
@@ -95,7 +95,11 @@ fn canonical_type_predicate_call(expr: &TypedExpr) -> Option<(&'static str, &Typ
     Kind::CallProc { proc, args } if args.len() == 1 => (proc.as_ref().trim_start_matches('&'), &args[0], true),
     _ => return None,
   };
-  let slice = if allow_nom { PREDS } else { &PREDS[..PREDS.len() - 2] };
+  let slice = if allow_nom {
+    &TYPE_PREDS[..]
+  } else {
+    &TYPE_PREDS[..TYPE_PREDS.len() - 2]
+  };
   slice.iter().copied().find(|&p| p == raw).map(|p| (p, arg))
 }
 
@@ -129,7 +133,9 @@ fn narrow_primitive_by_tag(ctx: LintCtx<'_, '_>, bound_ty: &Ty, tag: &str) -> Op
 
 fn unambiguous_union_members(env: &CoreLintEnv<'_>, bound_ty: &Ty, ns: &str) -> Option<Vec<(Arc<Ty>, Arc<Ty>)>> {
   let unfolded = env.unfold_raw(bound_ty, ns);
-  let Ty::TypeRef(name, args) = unfolded.as_ref() else { return None };
+  let Ty::TypeRef(name, args) = unfolded.as_ref() else {
+    return None;
+  };
   if !args.is_empty() {
     return None;
   }
@@ -137,7 +143,7 @@ fn unambiguous_union_members(env: &CoreLintEnv<'_>, bound_ty: &Ty, ns: &str) -> 
   let out: Vec<_> = members.into_iter().map(|m| (env.unfold_type_alias(&m, ns), m)).collect();
   (!out
     .iter()
-    .any(|(um, _)| matches!(um.as_ref(), Ty::Dynamic | Ty::TypeVar(_) | Ty::DynTrait(_) | Ty::Any)))
+    .any(|(u, _)| matches!(u.as_ref(), Ty::Dynamic | Ty::TypeVar(_) | Ty::DynTrait(_) | Ty::Any)))
   .then_some(out)
 }
 
@@ -364,7 +370,7 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
       find_union_member_by_kind(env, bt, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
         let ok = (ctx.allow_decode_dyn && matches!(u_bt.as_ref(), Ty::Dynamic | Ty::TypeVar(_)))
           || matches!(u_bt.as_ref(), Ty::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some());
-        ok.then(|| Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def())))
+        ok.then(anon_enum_ty)
       })
     }
     _ => None,
@@ -415,7 +421,7 @@ pub(super) fn join_branches_with_decode_fallback(
 ) -> Option<Arc<Ty>> {
   let (env, ns) = (ctx.env, ctx.ns);
   env.join_types_with_expected(expected, left, right, ns).or_else(|| {
-    if !ctx.allow_decode_dyn || (!contains_dynamic_type(left) && !contains_dynamic_type(right)) {
+    if !ctx.allow_decode_dyn || (!left.contains_dynamic() && !right.contains_dynamic()) {
       return None;
     }
     if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(left, ns), env.resolve_enum(right, ns))
@@ -429,7 +435,7 @@ pub(super) fn join_branches_with_decode_fallback(
         .collect();
       return Some(Arc::new(Ty::Enum(e1, Arc::new(args))));
     }
-    Some(if contains_dynamic_type(expected) {
+    Some(if expected.contains_dynamic() {
       expected.clone()
     } else {
       Arc::new(Ty::Dynamic)

@@ -14,10 +14,9 @@ use crate::typed_ir::TypedFn;
 
 use super::env::CoreLintEnv;
 use super::generics::{
-  bind_generic_vars, build_type_var_subst, insert_type_var_binding, lookup_binding, subst_opt, substitute_fn_sig_types,
-  where_bounds_satisfied,
+  bind_generic_vars, build_type_var_subst, freshen_fn_generics, insert_type_var_binding, lookup_binding, lookup_tv_bounds, subst_opt,
+  substitute_fn_sig_types, where_bounds_satisfied,
 };
-use super::stdlib::CORE_STDLIB_INDEX;
 
 impl<'a> CoreLintEnv<'a> {
   pub(super) fn is_subtype(&self, actual: &Ty, expected: &Ty, current_ns: &str) -> bool {
@@ -31,12 +30,12 @@ impl<'a> CoreLintEnv<'a> {
     ns: &str,
     assumed: &mut HashSet<(String, String)>,
   ) -> bool {
-    let norm = |ty: &Ty| {
-      let u = self.unfold_raw(ty, ns);
-      match u.as_ref() {
+    let norm = |ty: &Ty| match self.unfold_raw(ty, ns) {
+      u if matches!(u.as_ref(), Ty::TraitDef(_)) => match u.as_ref() {
         Ty::TraitDef(t) => Arc::new(Ty::trait_bound(t.clone())),
-        _ => u,
-      }
+        _ => unreachable!(),
+      },
+      u => u,
     };
     let (u_actual, u_expected) = (norm(raw_actual), norm(raw_expected));
     let (actual, expected) = (u_actual.as_ref(), u_expected.as_ref());
@@ -107,12 +106,12 @@ impl<'a> CoreLintEnv<'a> {
       let act_subst = build_type_var_subst(act_def.generics(), &act_args);
       let ok = exp_def.variants().iter().all(|ev| {
         act_def.find_variant_by_name(ev.tag.ref_str()).is_some_and(|av| {
-          ev.payload_types().len() == av.payload_types().len()
-            && ev
-              .payload_types()
+          let (ep, ap) = (ev.payload_types(), av.payload_types());
+          ep.len() == ap.len()
+            && ep
               .iter()
-              .zip(av.payload_types())
-              .all(|(ep, ap)| self.is_subtype_with_assumptions(&subst_opt(ap, &act_subst), ep, ns, assumed))
+              .zip(ap)
+              .all(|(e, a)| self.is_subtype_with_assumptions(&subst_opt(a, &act_subst), e, ns, assumed))
         })
       });
       if ok {
@@ -141,7 +140,7 @@ impl<'a> CoreLintEnv<'a> {
     if let (Some(t1), Some(t2)) = (self.resolve_trait(actual, ns), self.resolve_trait(expected, ns))
       && matches!(actual, Ty::DynTrait(_)) == matches!(expected, Ty::DynTrait(_))
     {
-      return trait_proves_trait(&t1, &t2);
+      return t1.proves_trait(&t2);
     }
     if let Some(result) = actual.leaf_subtype_relation(expected) {
       return result;
@@ -188,48 +187,36 @@ impl<'a> CoreLintEnv<'a> {
       };
     }
 
-    let strip = |sig: &CalcitFnTypeAnnotation, sub: &HashMap<Arc<str>, Arc<Ty>>| {
-      let mut out = substitute_fn_sig_types(sig, sub, false);
-      out.generics = Arc::new(vec![]);
-      out.where_bounds = Arc::new(vec![]);
-      out
-    };
-
-    // Unified System-F subtyping: skolemize `f2`'s generics (recording its where-bounds),
-    // then instantiate `f1`'s generics against the skolemized `f2` and verify `f1`'s where-bounds.
+    // Unified System-F subtyping: skolemize `f2`'s generics, instantiate `f1`'s generics, verify `where`-bounds.
     if !f1.generics.is_empty() || !f2.generics.is_empty() {
       static NEXT_SKOLEM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
       let mut skolem_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
-      let f2_mono = if !f2.generics.is_empty() {
-        let mut sub2 = HashMap::new();
-        for g2 in f2.generics.iter() {
-          let id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-          insert_type_var_binding(&mut sub2, g2, Arc::new(Ty::TypeVar(Arc::from(format!("#skolem_{id}")))));
+      let f2_mono = (!f2.generics.is_empty()).then(|| {
+        let id = NEXT_SKOLEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (mut fresh, _) = freshen_fn_generics(f2, &format!("#skolem_{id}_"), true, false);
+        for wb in fresh.where_bounds.iter() {
+          skolem_bounds.entry(wb.name.clone()).or_default().extend(wb.traits.iter().cloned());
         }
-        for wb in f2.where_bounds.iter() {
-          if let Some(Ty::TypeVar(sk)) = lookup_binding(&sub2, &wb.name).map(Arc::as_ref) {
-            skolem_bounds.entry(sk.clone()).or_default().extend(wb.traits.iter().cloned());
-          }
-        }
-        Some(strip(f2, &sub2))
-      } else {
-        None
-      };
+        fresh.generics = Arc::new(vec![]);
+        fresh.where_bounds = Arc::new(vec![]);
+        fresh
+      });
       let f2_ref = f2_mono.as_ref().unwrap_or(f2);
       if f1.generics.is_empty() {
         return self.fn_is_subtype(f1, f2_ref, ns, assumed);
       }
+      let generics = f1.generics.as_slice();
       if f1.where_bounds.iter().any(|wb| {
-        let canon = Ty::canonical_type_var_name(&wb.name);
-        !f1.generics.iter().any(|g| Ty::canonical_type_var_name(g) == canon)
+        !generics
+          .iter()
+          .any(|g| Ty::canonical_type_var_name(g) == Ty::canonical_type_var_name(&wb.name))
       }) {
         return false;
       }
-      let generics = f1.generics.as_slice();
       let mut bindings = HashMap::new();
       for (idx, exp_p) in f2_ref.arg_types.iter().enumerate() {
-        if let Some(act_tmpl) = f1.arg_types.get(idx).or(f1.rest_type.as_ref())
-          && !bind_generic_vars(self, act_tmpl, exp_p, generics, &mut bindings, ns)
+        if let Some(t) = f1.arg_types.get(idx).or(f1.rest_type.as_ref())
+          && !bind_generic_vars(self, t, exp_p, generics, &mut bindings, ns)
         {
           return false;
         }
@@ -248,7 +235,10 @@ impl<'a> CoreLintEnv<'a> {
       if !where_bounds_satisfied(self, &f1.where_bounds, &bindings, ns, &skolem_bounds) {
         return false;
       }
-      return self.fn_is_subtype(&strip(f1, &bindings), f2_ref, ns, assumed);
+      let mut f1_inst = substitute_fn_sig_types(f1, &bindings, false);
+      f1_inst.generics = Arc::new(vec![]);
+      f1_inst.where_bounds = Arc::new(vec![]);
+      return self.fn_is_subtype(&f1_inst, f2_ref, ns, assumed);
     }
 
     let (a_ar, e_ar) = (f1.call_arity(), f2.call_arity());
@@ -279,26 +269,25 @@ impl<'a> CoreLintEnv<'a> {
 
   /// Expected-type-guided join ($\tau_1 \sqcup_E \tau_2$) for branches (`if` / `match`).
   pub(super) fn join_types_with_expected(&self, expected: &Arc<Ty>, left: &Arc<Ty>, right: &Arc<Ty>, ns: &str) -> Option<Arc<Ty>> {
-    if !contains_dynamic_type(expected)
+    if !expected.contains_dynamic()
       && self.resolve_closed_union_members(expected, ns).is_some()
       && self.is_subtype(left, expected, ns)
       && self.is_subtype(right, expected, ns)
     {
       return Some(expected.clone());
     }
-    if let Some(joined) = self.join_types(left, right, ns) {
-      return Some(joined);
-    }
-    (!contains_dynamic_type(expected))
-      .then(|| {
-        self.join_structural(
-          Some(&self.unfold_type_alias(expected, ns)),
-          &self.unfold_type_alias(left, ns),
-          &self.unfold_type_alias(right, ns),
-          ns,
-        )
-      })
-      .flatten()
+    self.join_types(left, right, ns).or_else(|| {
+      (!expected.contains_dynamic())
+        .then(|| {
+          self.join_structural(
+            Some(&self.unfold_type_alias(expected, ns)),
+            &self.unfold_type_alias(left, ns),
+            &self.unfold_type_alias(right, ns),
+            ns,
+          )
+        })
+        .flatten()
+    })
   }
 
   /// Least Upper Bound ($\tau_1 \sqcup \tau_2$) in the Typed Core subtyping lattice.
@@ -310,7 +299,7 @@ impl<'a> CoreLintEnv<'a> {
     if matches!(u_r.as_ref(), Ty::Never) {
       return Some(left.clone());
     }
-    if contains_dynamic_type(&u_l) || contains_dynamic_type(&u_r) {
+    if u_l.contains_dynamic() || u_r.contains_dynamic() {
       return None;
     }
     if self.is_subtype(&u_l, &u_r, ns) {
@@ -331,7 +320,7 @@ impl<'a> CoreLintEnv<'a> {
       && Ty::is_anonymous_enum_def(&e1)
       && Ty::is_anonymous_enum_def(&e2)
     {
-      return Some(Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def())));
+      return Some(anon_enum_ty());
     }
     if (u_l.is_any_fn_family() && (u_r.is_any_fn_family() || self.resolve_to_fn(&u_r, ns).is_some()))
       || (u_r.is_any_fn_family() && self.resolve_to_fn(&u_l, ns).is_some())
@@ -368,9 +357,7 @@ impl<'a> CoreLintEnv<'a> {
         Some(exp) => Some(self.resolve_struct(exp, ns).filter(|(se, _)| same_struct_identity(se, &s1))?.1),
         None => None,
       };
-      if let Some(args) = join_list(exp_args.as_deref(), &a1, &a2) {
-        return Some(Arc::new(Ty::Struct(s1, args)));
-      }
+      return join_list(exp_args.as_deref(), &a1, &a2).map(|args| Arc::new(Ty::Struct(s1, args)));
     }
     if let (Some((e1, a1)), Some((e2, a2))) = (self.resolve_enum(u_l, ns), self.resolve_enum(u_r, ns))
       && same_enum_identity(&e1, &e2)
@@ -379,24 +366,42 @@ impl<'a> CoreLintEnv<'a> {
         Some(exp) => Some(self.resolve_enum(exp, ns).filter(|(ee, _)| same_enum_identity(ee, &e1))?.1),
         None => None,
       };
-      if let Some(args) = join_list(exp_args.as_deref(), &a1, &a2) {
-        return Some(Arc::new(Ty::Enum(e1, args)));
-      }
+      return join_list(exp_args.as_deref(), &a1, &a2).map(|args| Arc::new(Ty::Enum(e1, args)));
     }
 
-    match (u_l.as_ref(), u_r.as_ref(), u_exp.map(Arc::as_ref)) {
-      (Ty::List(a), Ty::List(b), None) => Some(Arc::new(Ty::List(join_one(None, a, b)?))),
-      (Ty::List(a), Ty::List(b), Some(Ty::List(e))) => Some(Arc::new(Ty::List(join_one(Some(e), a, b)?))),
-      (Ty::Set(a), Ty::Set(b), None) => Some(Arc::new(Ty::Set(join_one(None, a, b)?))),
-      (Ty::Set(a), Ty::Set(b), Some(Ty::Set(e))) => Some(Arc::new(Ty::Set(join_one(Some(e), a, b)?))),
+    fn unary(t: &Ty) -> Option<(u8, &Arc<Ty>)> {
+      match t {
+        Ty::List(x) => Some((0, x)),
+        Ty::Set(x) => Some((1, x)),
+        Ty::Nullable(x) => Some((2, x)),
+        _ => None,
+      }
+    }
+    let exp = u_exp.map(Arc::as_ref);
+    if let (Some((k1, a)), Some((k2, b))) = (unary(u_l), unary(u_r))
+      && k1 == k2
+    {
+      let ei = match exp {
+        None => None,
+        Some(e) => match unary(e) {
+          Some((ke, x)) if ke == k1 => Some(x),
+          _ => return None,
+        },
+      };
+      let j = join_one(ei, a, b)?;
+      return Some(Arc::new(match k1 {
+        0 => Ty::List(j),
+        1 => Ty::Set(j),
+        _ => Ty::Nullable(j),
+      }));
+    }
+    match (u_l.as_ref(), u_r.as_ref(), exp) {
       (Ty::Map(k1, v1), Ty::Map(k2, v2), None) => Some(Arc::new(Ty::Map(join_one(None, k1, k2)?, join_one(None, v1, v2)?))),
       (Ty::Map(k1, v1), Ty::Map(k2, v2), Some(Ty::Map(ke, ve))) => {
         Some(Arc::new(Ty::Map(join_one(Some(ke), k1, k2)?, join_one(Some(ve), v1, v2)?)))
       }
       (Ty::Tuple(t1), Ty::Tuple(t2), None) => Some(Arc::new(Ty::Tuple(join_list(None, t1, t2)?))),
       (Ty::Tuple(t1), Ty::Tuple(t2), Some(Ty::Tuple(te))) => Some(Arc::new(Ty::Tuple(join_list(Some(te), t1, t2)?))),
-      (Ty::Nullable(a), Ty::Nullable(b), None) => Some(Arc::new(Ty::Nullable(join_one(None, a, b)?))),
-      (Ty::Nullable(a), Ty::Nullable(b), Some(Ty::Nullable(e))) => Some(Arc::new(Ty::Nullable(join_one(Some(e), a, b)?))),
       (Ty::Nullable(a), o, None) | (o, Ty::Nullable(a), None) if !matches!(o, Ty::Nil) => {
         Some(Arc::new(Ty::Nullable(join_one(None, a, &Arc::new(o.clone()))?)))
       }
@@ -432,10 +437,8 @@ impl<'a> CoreLintEnv<'a> {
       return true;
     }
     if let Ty::TypeVar(v) = ty {
-      return tv_bounds
-        .get(Ty::canonical_type_var_name(v))
-        .or_else(|| tv_bounds.get(v))
-        .is_some_and(|bs| bs.iter().any(|b| trait_proves_trait(&self.hydrate_trait(b, ns), expected_trait)));
+      return lookup_tv_bounds(tv_bounds, v)
+        .is_some_and(|bs| bs.iter().any(|b| self.hydrate_trait(b, ns).proves_trait(expected_trait)));
     }
     if let Some((uk, members)) = self.resolve_closed_union_members(ty, ns) {
       if uk.starts_with("BranchJoin:")
@@ -443,27 +446,22 @@ impl<'a> CoreLintEnv<'a> {
       {
         return false;
       }
-      if !visited.insert(uk) {
-        return true;
-      }
-      return !members.is_empty()
-        && members
-          .iter()
-          .all(|m| self.type_implements_trait_with_visited(m, expected_trait, ns, tv_bounds, visited));
+      return !visited.insert(uk)
+        || (!members.is_empty()
+          && members
+            .iter()
+            .all(|m| self.type_implements_trait_with_visited(m, expected_trait, ns, tv_bounds, visited)));
     }
     let has_core = |names: &[&str]| names.contains(&expected_trait.name.ref_str()) && Ty::trait_is_core_ref(expected_trait);
     if let Some(t) = self.resolve_trait(ty, ns) {
-      return trait_proves_trait(&t, expected_trait)
+      return t.proves_trait(expected_trait)
         || (!matches!(ty, Ty::DynTrait(_)) && has_core(builtin_primitive_traits(&Ty::trait_bound(t))));
     }
     if let Ty::TraitSet(ts) = ty {
-      return ts.iter().any(|t| trait_proves_trait(t, expected_trait));
+      return ts.iter().any(|t| t.proves_trait(expected_trait));
     }
-    let has_attached = |impls: &[Arc<crate::calcit::CalcitImpl>]| {
-      impls
-        .iter()
-        .any(|i| i.origin().is_some_and(|o| trait_proves_trait(o, expected_trait)))
-    };
+    let has_attached =
+      |impls: &[Arc<crate::calcit::CalcitImpl>]| impls.iter().any(|i| i.origin().is_some_and(|o| o.proves_trait(expected_trait)));
     if let Some((sd, _)) = self.resolve_struct(ty, ns) {
       return has_attached(&sd.impls)
         || self.program_has_impl_for_nominal(expected_trait, Some(&sd), None)
@@ -481,16 +479,12 @@ impl<'a> CoreLintEnv<'a> {
     has_core(builtin_primitive_traits(ty))
   }
 
-  fn hydrate_trait(&self, t: &Arc<CalcitTrait>, ns: &str) -> Arc<CalcitTrait> {
-    if !t.requires.is_empty() {
+  pub(super) fn hydrate_trait(&self, t: &Arc<CalcitTrait>, ns: &str) -> Arc<CalcitTrait> {
+    if !t.methods.is_empty() || !t.requires.is_empty() {
       return t.clone();
     }
-    let lookup = |k: &str| self.traits.get(k).or_else(|| CORE_STDLIB_INDEX.traits.get(k));
-    t.definition_ref
-      .as_deref()
-      .and_then(lookup)
-      .or_else(|| t.definition_ref.is_none().then(|| lookup(&format!("{ns}/{}", t.name))).flatten())
-      .cloned()
+    self
+      .lookup_trait_by_name(t.definition_ref.as_deref().unwrap_or_else(|| t.name.ref_str()), ns)
       .unwrap_or_else(|| t.clone())
   }
 
@@ -515,7 +509,7 @@ impl<'a> CoreLintEnv<'a> {
     target_enum: Option<&Arc<CalcitEnumDef>>,
   ) -> bool {
     self.impls.iter().any(|(imp_ns, imp)| {
-      imp.origin.as_ref().is_some_and(|o| trait_proves_trait(o, expected_trait))
+      imp.origin.as_ref().is_some_and(|o| o.proves_trait(expected_trait))
         && imp.methods.iter().any(|(_, m)| {
           m.ty
             .resolve_to_fn()
@@ -545,12 +539,8 @@ pub(super) fn same_enum_identity(a: &Arc<CalcitEnumDef>, b: &Arc<CalcitEnumDef>)
     }
 }
 
-pub(super) fn trait_proves_trait(actual: &CalcitTrait, expected: &CalcitTrait) -> bool {
-  let direct = match (actual.definition_ref.as_deref(), expected.definition_ref.as_deref()) {
-    (Some(ra), Some(rb)) => ra == rb,
-    _ => actual.name == expected.name,
-  };
-  direct || actual.requires.iter().any(|req| trait_proves_trait(req, expected))
+pub(super) fn anon_enum_ty() -> Arc<Ty> {
+  Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def()))
 }
 
 pub(super) fn builtin_primitive_traits(ty: &Ty) -> &'static [&'static str] {
@@ -583,11 +573,6 @@ pub(super) fn primitive_methods_symbol(ty: &Ty) -> Option<&'static str> {
   }
 }
 
-/// Recursively check whether a type annotation contains `Dynamic`.
-pub fn contains_dynamic_type(ty: &Ty) -> bool {
-  ty.contains_dynamic()
-}
-
 pub(super) fn simple_fn_sig(
   generics: Vec<Arc<str>>,
   arg_types: Vec<Arc<Ty>>,
@@ -610,40 +595,7 @@ pub(super) fn simple_fn_sig(
   }
 }
 
-pub(super) fn has_never_type_arg(ty: &Ty) -> bool {
-  match ty {
-    Ty::Never => true,
-    Ty::List(i) | Ty::Set(i) | Ty::Ref(i, _) | Ty::Nullable(i) => has_never_type_arg(i),
-    Ty::Map(k, v) => has_never_type_arg(k) || has_never_type_arg(v),
-    Ty::Tuple(xs) | Ty::Struct(_, xs) | Ty::Enum(_, xs) | Ty::TypeRef(_, xs) => xs.iter().any(|i| has_never_type_arg(i)),
-    _ => false,
-  }
-}
-
-pub(super) fn is_trait_object_safe(trait_def: &CalcitTrait) -> bool {
-  let has_self = |ty: &Ty| ty.any_component(|n| matches!(n, Ty::TypeVar(name) if name.trim_start_matches('\'') == "Self"));
-  trait_def.method_types.iter().all(|m| {
-    m.resolve_to_fn().is_some_and(|sig| {
-      !sig.arg_types.is_empty() && !sig.arg_types.iter().skip(1).any(|p| has_self(p)) && !sig.rest_type.as_deref().is_some_and(has_self)
-    })
-  }) && trait_def.requires.iter().all(|req| is_trait_object_safe(req))
-}
-
-pub(super) fn core_option_type(inner: Arc<Ty>) -> Arc<Ty> {
-  Ty::core_option_type(inner)
-}
-
-pub(super) fn extract_core_option_payload<'a>(env: &CoreLintEnv<'_>, ty: &'a Ty, ns: &str) -> Option<&'a Arc<Ty>> {
-  ty.core_option_payload().or_else(|| match ty {
-    Ty::Enum(ed, args) if args.len() == 1 => env
-      .lookup_enum_by_name("calcit.core/Option", ns)
-      .is_some_and(|o| same_enum_identity(ed, &o))
-      .then(|| &args[0]),
-    _ => None,
-  })
-}
-
-pub(super) fn fn_type_from_typed_fn(func: &TypedFn) -> Arc<Ty> {
+pub(super) fn fn_sig_from_typed_fn(func: &TypedFn) -> CalcitFnTypeAnnotation {
   let rest_elem = func.rest_param.as_ref().map(|rp| match rp.ty.as_ref() {
     Ty::List(inner) => inner.clone(),
     _ => rp.ty.clone(),
@@ -657,21 +609,24 @@ pub(super) fn fn_type_from_typed_fn(func: &TypedFn) -> Arc<Ty> {
       id_gens.push(v.clone());
     }
   }
-  let arg_tys = func.params.iter().map(|p| p.ty.clone()).collect();
-  Arc::new(Ty::Fn(Arc::new(simple_fn_sig(
+  simple_fn_sig(
     id_gens,
-    arg_tys,
+    func.params.iter().map(|p| p.ty.clone()).collect(),
     rest_elem,
     func.return_ty.clone(),
     HashSet::new(),
-  ))))
+  )
+}
+
+pub(super) fn fn_type_from_typed_fn(func: &TypedFn) -> Arc<Ty> {
+  Arc::new(Ty::Fn(Arc::new(fn_sig_from_typed_fn(func))))
 }
 
 pub(super) fn fn_has_static_decode_boundary(env: &CoreLintEnv<'_>, ns: &str, schema: &Ty, f: &TypedFn) -> bool {
   env
     .resolve_to_fn(schema, ns)
     .is_some_and(|s| s.open_reason.0 == Some(FnOpenReason::Decode))
-    && !contains_dynamic_type(&f.return_ty)
+    && !f.return_ty.contains_dynamic()
 }
 
 pub(super) fn fn_has_verified_closed_cases(env: &CoreLintEnv<'_>, ns: &str, schema: &Ty) -> bool {
@@ -682,7 +637,7 @@ pub(super) fn fn_has_verified_closed_cases(env: &CoreLintEnv<'_>, ns: &str, sche
           .iter()
           .chain(&c.rest_type)
           .chain([&c.return_type])
-          .any(|t| contains_dynamic_type(t))
+          .any(|t| t.contains_dynamic())
       })
   })
 }

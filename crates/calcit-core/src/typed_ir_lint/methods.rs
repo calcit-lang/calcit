@@ -8,12 +8,14 @@ use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitGenericBound, CalcitT
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::CallLintArgs;
 use super::defs::Linter;
-use super::generics::{bind_generic_vars, freshen_fn_generics, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding};
+use super::generics::{
+  bind_generic_vars, freshen_fn_generics, insert_type_var_binding, instantiate_poly_fn_against, lookup_binding, lookup_tv_bounds,
+};
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::{builtin_primitive_traits, contains_dynamic_type, primitive_methods_symbol, specialize_trait_method_sig};
+use super::subtype::{builtin_primitive_traits, primitive_methods_symbol, specialize_trait_method_sig};
 
-pub(super) fn prepend_receiver(recv_ty: &Arc<Ty>, arg_tys: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
-  std::iter::once(recv_ty.clone()).chain(arg_tys.iter().cloned()).collect()
+pub(super) fn prepend_ty(head: &Arc<Ty>, rest: &[Arc<Ty>]) -> Vec<Arc<Ty>> {
+  std::iter::once(head.clone()).chain(rest.iter().cloned()).collect()
 }
 
 fn expected_arg_template(fn_sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<&Arc<Ty>> {
@@ -126,7 +128,7 @@ impl Linter<'_, '_> {
     allow_open: bool,
     label: &str,
   ) -> Option<Arc<Ty>> {
-    let full_args = prepend_receiver(recv_ty, arg_tys);
+    let full_args = prepend_ty(recv_ty, arg_tys);
     let mut spec = specialize_trait_method_sig(method_sig, recv_ty);
     if pin_recv && !spec.arg_types.is_empty() {
       spec.arg_types[0] = recv_ty.clone();
@@ -134,36 +136,41 @@ impl Linter<'_, '_> {
     self.check_fn_signature_call(&spec, None, allow_open, &full_args, hint, label)
   }
 
+  #[allow(clippy::too_many_arguments)]
+  fn try_trait_method_call(
+    &mut self,
+    t: &CalcitTrait,
+    resolve_ns: &str,
+    clean: &str,
+    recv_ty: &Arc<Ty>,
+    arg_tys: &[Arc<Ty>],
+    hint: &Arc<Ty>,
+    pin_recv: bool,
+    allow_open: bool,
+    label: &str,
+  ) -> Option<Option<Arc<Ty>>> {
+    let m_ty = t.lookup_method_type(clean)?;
+    let sig = self.env.resolve_to_fn(&m_ty, resolve_ns)?;
+    Some(self.verify_specialized_trait_method_call(&sig, recv_ty, arg_tys, hint, pin_recv, allow_open, label))
+  }
+
   pub(super) fn verify_method_call(&mut self, recv_ty: &Arc<Ty>, method: &str, arg_tys: &[Arc<Ty>], hint: &Arc<Ty>) -> Option<Arc<Ty>> {
     let (env, ns) = (self.env, self.ns);
     let clean = method.trim_start_matches(['.', ':']);
     let label = format!("method call `.{clean}`");
     let unfolded = env.unfold_type_alias(recv_ty, ns);
-    let full_args = prepend_receiver(recv_ty, arg_tys);
+    let full_args = prepend_ty(recv_ty, arg_tys);
 
     // 1. Trait object / trait value / external-object trait / bounded type variable dispatch.
     let traits: Vec<Arc<CalcitTrait>> = match unfolded.as_ref() {
       Ty::DynTrait(t) => vec![t.clone()],
       Ty::TraitSet(ts) => ts.as_ref().clone(),
-      Ty::TypeVar(v) => self
-        .type_var_bounds
-        .get(Ty::canonical_type_var_name(v))
-        .or_else(|| self.type_var_bounds.get(v))
-        .cloned()
-        .unwrap_or_default(),
+      Ty::TypeVar(v) => lookup_tv_bounds(self.type_var_bounds, v).cloned().unwrap_or_default(),
       _ => env.resolve_trait(&unfolded, ns).into_iter().collect(),
     };
     for t in &traits {
-      let resolved_t = if t.methods.is_empty() && t.requires.is_empty() {
-        env.lookup_trait_by_name(t.definition_ref.as_deref().unwrap_or_else(|| t.name.ref_str()), ns)
-      } else {
-        None
-      };
-      let effective_t = resolved_t.as_deref().unwrap_or_else(|| t.as_ref());
-      if let Some(m_ty) = effective_t.lookup_method_type(clean)
-        && let Some(sig) = env.resolve_to_fn(&m_ty, ns)
-      {
-        return self.verify_specialized_trait_method_call(&sig, recv_ty, arg_tys, hint, true, false, &label);
+      if let Some(res) = self.try_trait_method_call(&env.hydrate_trait(t, ns), ns, clean, recv_ty, arg_tys, hint, true, false, &label) {
+        return res;
       }
     }
 
@@ -179,11 +186,10 @@ impl Linter<'_, '_> {
         .map(|s| s.impls.as_slice())
         .unwrap_or_else(|| e_target.as_ref().unwrap().impls());
       for imp in attached {
-        if let Some(origin) = imp.origin()
-          && let Some(m_ty) = origin.lookup_method_type(clean)
-          && let Some(sig) = env.resolve_to_fn(&m_ty, ns)
+        if let Some(o) = imp.origin()
+          && let Some(res) = self.try_trait_method_call(o, ns, clean, recv_ty, arg_tys, hint, false, false, &label)
         {
-          return self.verify_specialized_trait_method_call(&sig, recv_ty, arg_tys, hint, false, false, &label);
+          return res;
         }
       }
       for (imp_ns, imp_def) in &env.impls {
@@ -224,10 +230,9 @@ impl Linter<'_, '_> {
         && matches!(unfolded.as_ref(), Ty::TypeRef(name, _) if name.as_ref() == "calcit.core/FsPath"));
     if is_fs_path
       && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
-      && let Some(m_ty) = ct.lookup_method_type(clean)
-      && let Some(sig) = env.resolve_to_fn(&m_ty, CORE_NS)
+      && let Some(res) = self.try_trait_method_call(ct, CORE_NS, clean, recv_ty, arg_tys, hint, false, false, &label)
     {
-      return self.verify_specialized_trait_method_call(&sig, recv_ty, arg_tys, hint, false, false, &label);
+      return res;
     }
 
     // 3. Built-in primitive & collection methods from `core_snapshot`.
@@ -236,7 +241,7 @@ impl Linter<'_, '_> {
         .resolve_to_fn(&arg_tys[1], ns)
         .or_else(|| self.fail_expect_type("`update`", &arg_tys[1], "unary callback `Fn`"))?;
       let ar = cb.call_arity();
-      let ok = self.check_arity("`update` callback", 1, ar.min, ar.max) && (self.allow_decode_dyn || !contains_dynamic_type(hint));
+      let ok = self.check_arity("`update` callback", 1, ar.min, ar.max) && (self.allow_decode_dyn || !hint.contains_dynamic());
       return ok.then(|| hint.clone());
     }
     if matches!(unfolded.as_ref(), Ty::Tuple(_)) {
@@ -244,7 +249,7 @@ impl Linter<'_, '_> {
         return Some(Arc::new(Ty::Bool));
       }
       if clean == "includes?" && arg_tys.len() == 1 {
-        if !self.allow_decode_dyn && (contains_dynamic_type(recv_ty) || contains_dynamic_type(&arg_tys[0])) {
+        if !self.allow_decode_dyn && (recv_ty.contains_dynamic() || arg_tys[0].contains_dynamic()) {
           let (a, b) = (recv_ty.to_brief_string(), arg_tys[0].to_brief_string());
           self.dyn_err(format!("`includes?` compares unsealed dynamic operands `{a}` and `{b}`"));
         }
@@ -266,16 +271,16 @@ impl Linter<'_, '_> {
     {
       if let Some(ct) = CORE_STDLIB_INDEX.traits.get(&format!("{CORE_NS}/{trait_name}"))
         && env.type_implements_trait(&unfolded, ct, ns, self.type_var_bounds)
-        && let Some(m_ty) = ct.lookup_method_type(clean)
-        && let Some(sig) = env.resolve_to_fn(&m_ty, CORE_NS)
+        && let Some(res) = self.try_trait_method_call(ct, CORE_NS, clean, recv_ty, arg_tys, hint, false, true, &label)
       {
-        return self.verify_specialized_trait_method_call(&sig, recv_ty, arg_tys, hint, false, true, &label);
+        return res;
       }
     }
 
+    let rb = recv_ty.to_brief_string();
     self.fail(
       ErrKind::InvalidTraitOp,
-      format!("unresolved method `.{clean}` on receiver of type `{}`", recv_ty.to_brief_string()),
+      format!("unresolved method `.{clean}` on receiver of type `{rb}`"),
     )
   }
 
@@ -286,10 +291,7 @@ impl Linter<'_, '_> {
         Some(joined) => acc = joined,
         None => {
           let (tb, ab) = (ty.to_brief_string(), acc.to_brief_string());
-          return self.fail(
-            ErrKind::TypeMismatch,
-            format!("{label} element #{idx} has incompatible type `{tb}` vs previous `{ab}`"),
-          );
+          return self.fail_type(format!("{label} element #{idx} has incompatible type `{tb}` vs previous `{ab}`"));
         }
       }
     }
@@ -311,22 +313,19 @@ impl Linter<'_, '_> {
         let ret = self
           .with_errors(&mut trial)
           .check_single_fn_case(sig, arity, allow_open, arg_tys, hint, label);
-        ret.filter(|r| trial.is_empty() && (!contains_dynamic_type(r) || self.allow_decode_dyn))
+        ret.filter(|r| trial.is_empty() && (!r.contains_dynamic() || self.allow_decode_dyn))
       };
       if let Some(ret) = fn_sig.cases.iter().find_map(|c| try_sig(c, None)) {
         return Some(ret);
       }
       if fn_sig.open_reason.0.is_none()
-        && !contains_dynamic_type(&fn_sig.return_type)
+        && !fn_sig.return_type.contains_dynamic()
         && let Some(ret) = try_sig(fn_sig, override_arity)
       {
         return Some(ret);
       }
       let rendered = arg_tys.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join(", ");
-      return self.fail(
-        ErrKind::TypeMismatch,
-        format!("{label} arguments ({rendered}) did not match any typed overload case"),
-      );
+      return self.fail_type(format!("{label} arguments ({rendered}) did not match any typed overload case"));
     }
     self.check_single_fn_case(fn_sig, override_arity, allow_open, arg_tys, hint, label)
   }
@@ -365,9 +364,7 @@ impl Linter<'_, '_> {
       hint.clone()
     };
     let bind_ret = |b: &mut HashMap<Arc<str>, Arc<Ty>>| {
-      !generics.is_empty()
-        && !contains_dynamic_type(&ret_hint)
-        && bind_generic_vars(env, &fn_sig.return_type, &ret_hint, generics, b, ns)
+      !generics.is_empty() && !ret_hint.contains_dynamic() && bind_generic_vars(env, &fn_sig.return_type, &ret_hint, generics, b, ns)
     };
     let conflict_msg = |idx: usize, actual: &Ty, tmpl: &Ty| {
       let (ab, tb) = (actual.to_brief_string(), tmpl.to_brief_string());
