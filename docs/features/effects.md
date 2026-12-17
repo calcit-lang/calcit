@@ -99,13 +99,14 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 entry 的 `:feature-policy` 控制检查强度，取值 `:allow`、`:warn`、`:error`：
 
 ```cirru.no-check
-:feature-policy $ {} (:state :error) (:io :error) (:dbg :error) (:dynamic :error) (:global-state :error) (:trap :error)
+:feature-policy $ {} (:state :error) (:io :error) (:dbg :error) (:dynamic :error) (:global-state :error) (:trap :error) (:ambient-io :error)
 ```
 
 - entry 未写 `:state` / `:io` 时按 `:error`：报 `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`，检查失败。
 - 未写 `:dynamic` 的入口默认按 `:error` 检查，对未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct`、`unsafe-coerce`、`::`/`%::`、`?{}` 与未注解 `defref` 报 `E_DYNAMIC_BOUNDARY_REQUIRED`；遗留项目迁移期可显式设 `:dynamic :warn`（报 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:dynamic :allow` 过渡。
 - `:global-state` 默认为 `:allow`；设为 `:warn` 时对顶层 `defref` 声明、顶层 `def` 初始化以及读写全局可变状态的函数（含未写 `Fn` schema 的辅助函数、`defwasm-export` 与已声明 `(:features :state)` 的函数）报 `W_GLOBAL_STATE_POLICY`，设为 `:error` 时报 `E_GLOBAL_STATE_POLICY`（函数内通过 `ref` 创建的局部可变引用不受影响），适合 wasmCloud v2 / Kubernetes 等需要水平扩缩容的无状态组件入口。
 - `:trap` 默认为 `:allow`；设为 `:warn` 时报 `W_PREPROCESS`，设为 `:error` 时报 `E_STATIC_CORE_BOUNDARY`。开启后会拦截 `raise`、`unreachable!`、`quit!`、`&list:nth`、`&enum:nth`、`option:unwrap`、`result:unwrap`、`&get-raw` 与 `.unwrap` 等易触发运行时 trap 的调用（覆盖普通 `defn`、`defwasm-export` 与未写 `Fn` schema 的辅助函数；编译期 `defmacro` 不受影响），引导无状态服务与 WASI 组件使用返回 `Result<T, E>` 或 `Option<T>` 的全函数（`match` / `let?` / `.get` / `.unwrap-or` / `.unwrap-or-else`）。
+- `:ambient-io` 默认为 `:allow`；设为 `:warn` 时报 `W_PREPROCESS`，设为 `:error` 时报 `E_STATIC_CORE_BOUNDARY`。开启后会拦截入口内直接调用环境隐式宿主 I/O（如标准流、文件、时钟、环境变量等 `:io` 原语，覆盖普通 `defn`、`defwasm-export` 与未写 `Fn` schema 的辅助函数），引导云原生无状态组件通过显式 WIT 能力接口获取外部资源。
 - 设为 `:warn` 时报对应警告，检查仍然通过；设为 `:allow` 时不检查。
 - 同一函数的同一 feature 只报第一处。
 
@@ -115,6 +116,7 @@ calcit config set feature-policy.io error
 calcit config set feature-policy.dynamic error
 calcit config set feature-policy.global-state error
 calcit config set feature-policy.trap error
+calcit config set feature-policy.ambient-io error
 ```
 
 ## 批量补声明

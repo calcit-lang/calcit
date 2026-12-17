@@ -24,21 +24,21 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.66.0 正式版：诊断编码收敛、`:trap` 策略、效果多态与 wasmCloud v2
+## 0.66.0 正式版：诊断编码收敛、`:trap` / `:ambient-io` 策略、效果多态与 wasmCloud v2
 
-升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.66.0`（npm 正式渠道 `latest`）。本版本将诊断编码收敛至 99 个正交编码，新增面向无状态 WASI / 云原生组件的 `:feature-policy (:trap ...)` 门禁，补齐高阶集合回调的效果多态与词法 `:js-ffi` 能力继承，将 wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes `WorkloadDeployment`，并完成 Core IR 脱糖、类型关系引擎与测试套件的深度统一。
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.66.0`（npm 正式渠道 `latest`）。本版本将诊断编码收敛至 99 个正交编码，新增面向无状态 WASI / 云原生组件的 `:feature-policy (:trap ...)` 与 `(:ambient-io ...)` 门禁，补齐高阶集合回调的效果多态与词法 `:js-ffi` 能力继承，将 wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes `WorkloadDeployment`，并完成 Core IR 脱糖、类型关系引擎与测试套件的深度统一。
 
 ### 新增语言与工具链能力
 
-- **新增 `:feature-policy (:trap :allow|:warn|:error)` 全函数策略**：
-  - 入口策略新增 `:trap` 选项（默认 `:allow`），用于约束无状态 WASI / wasmCloud 组件或严格服务入口不依赖不可恢复运行时 trap。
-  - 开启 `:trap :warn`（报非阻断 `W_PREPROCESS`）或 `:trap :error`（报阻断 `E_STATIC_CORE_BOUNDARY`）后，编译器会拦截 `raise`、`unreachable!`、`quit!`、`&list:nth`、`&enum:nth`、`option:unwrap`、`result:unwrap`、`&get-raw` 与 `.unwrap` 等易触发 trap 的调用（覆盖普通 `defn`、`defwasm-export` 与未标注 schema 的辅助函数；编译期 `defmacro` 不受影响）。
-  - 可通过 `calcit config set feature-policy.trap error` 配置；建议改用返回 `Result<T, E>` 或 `Option<T>` 的全函数（配合 `match`、`let?`、`.get`、`.unwrap-or` / `.unwrap-or-else`）。详见 [效果边界](../features/effects.md)。
+- **新增 `:feature-policy (:trap :allow|:warn|:error)` 与 `(:ambient-io :allow|:warn|:error)` 云原生边界策略**：
+  - `:trap`（默认 `:allow`）用于约束无状态 WASI / wasmCloud 组件或严格服务入口不依赖不可恢复运行时 trap；开启 `:trap :warn`（非阻断 `W_PREPROCESS`）或 `:trap :error`（阻断 `E_STATIC_CORE_BOUNDARY`）后，编译器会拦截 `raise`、`unreachable!`、`quit!`、`&list:nth`、`&enum:nth`、`option:unwrap`、`result:unwrap`、`&get-raw` 与 `.unwrap` 等易触发 trap 的调用（覆盖普通 `defn`、`defwasm-export` 与未标注 schema 的辅助函数；编译期 `defmacro` 不受影响）。
+  - `:ambient-io`（默认 `:allow`）用于禁止入口直接访问环境隐式宿主 I/O（如直接文件/标准流/时钟/环境变量原语，引导通过显式 WIT 能力接口注入）；开启 `:ambient-io :warn`（`W_PREPROCESS`）或 `:ambient-io :error`（`E_STATIC_CORE_BOUNDARY`）可在编译期拦截。
+  - 可通过 `calcit config set feature-policy.trap error` / `calcit config set feature-policy.ambient-io error` 配置；建议改用返回 `Result<T, E>` 或 `Option<T>` 的全函数及显式 WIT 能力导入。详见 [效果边界](../features/effects.md)。
 - **高阶集合回调效果多态与词法 `:js-ffi` 能力继承**：
   - `foldl`、`sort`、`map` 等集合高阶函数在调用点特化时完整保留回调槽位的 `(:features :pass)` 效果多态传播，避免合法效果回调触发多余告警。
   - 嵌套回调与宏生成的局部定义自动继承外层函数的词法能力（如 `:js-ffi`），无需为每个内联回调重复标注 `:js-ffi`；传递性效果（`:state` / `:io`）仍由效果检查器独立追踪，不隐式放宽。
 - **wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes**：
-  - [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/) 从已弃用的 `wadm.yaml`（wasmCloud v1）迁移至 Kubernetes 原生 `k8s/workload.yaml`（`runtime.wasmcloud.dev/v1alpha1` `WorkloadDeployment`），并默认开启 `:feature-policy (:dynamic :error) (:global-state :error) (:trap :error)`。详见 [WASM Component 边界](../installation/wasm-component-boundary.md)。
+  - [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/) 与 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/) 均已从已弃用的 `wadm.yaml`（wasmCloud v1）迁移至 Kubernetes 原生 `k8s/workload.yaml`（`runtime.wasmcloud.dev/v1alpha1` `WorkloadDeployment`），并开启 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`。详见 [WASM Component 边界](../installation/wasm-component-boundary.md)。
 
 ### 破坏性变更与迁移（脚本与 CI 断言）
 
