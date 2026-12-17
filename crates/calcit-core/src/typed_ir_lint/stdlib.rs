@@ -16,7 +16,6 @@ use crate::data::cirru::code_to_calcit;
 use super::subtype::{canonical_type_var_name, simple_fn_sig};
 
 pub(super) type MethodTargetMap = HashMap<(String, String), (Arc<str>, Arc<str>)>;
-
 pub(super) type TypeAliasEntry = (Vec<Arc<str>>, Arc<CalcitTypeAnnotation>);
 pub(super) type TypeAliasMap = HashMap<String, TypeAliasEntry>;
 
@@ -44,7 +43,6 @@ impl CoreStdlibIndex {
       traits: HashMap::new(),
       method_targets: HashMap::new(),
     };
-
     let Ok(snapshot) = crate::core_snapshot() else {
       return index;
     };
@@ -57,41 +55,48 @@ impl CoreStdlibIndex {
         HashMap::new()
       };
       for (def_name, entry) in &file.defs {
-        let def_arc: Arc<str> = Arc::from(def_name.as_str());
         let schema = with_core_proc_runtime_arity(qualify_core_type_refs(&entry.schema, file), def_name, &entry.code);
-        index.schemas.insert((ns_arc.clone(), def_arc), schema);
+        index.schemas.insert((ns_arc.clone(), Arc::from(def_name.as_str())), schema);
 
         if let Ok(calcit_code) = code_to_calcit(&entry.code, ns, def_name, vec![]) {
           let full_key = format!("{ns}/{def_name}");
           if let Some(alias) = crate::calcit::type_annotation::type_alias_from_code(&calcit_code) {
-            let norm_generics: Vec<Arc<str>> = alias.generics.iter().map(|g| Arc::from(canonical_type_var_name(g))).collect();
+            let norm_generics = alias.generics.iter().map(|g| Arc::from(canonical_type_var_name(g))).collect();
             let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
               &crate::calcit::declared_type_form(&alias.body),
               &alias.generics,
             );
-            let qualified = qualify_core_type_refs(&parsed, file);
-            index.type_aliases.insert(full_key.clone(), (norm_generics, qualified));
+            index
+              .type_aliases
+              .insert(full_key.clone(), (norm_generics, qualify_core_type_refs(&parsed, file)));
           }
-          if let Some(resolved) = resolve_type_def_from_code(&calcit_code) {
-            match resolved {
-              Calcit::StructDef(s) => {
-                let qualified = qualify_struct_def(&s, ns, def_name, file);
-                index.structs.insert(full_key, qualified);
-              }
-              Calcit::EnumDef(e) => {
-                let qualified = qualify_enum_def(&e, ns, def_name, file);
-                index.enums.insert(full_key, qualified);
-              }
-              Calcit::UnionDef(u) => {
-                let members: Vec<Arc<CalcitTypeAnnotation>> =
-                  u.members().into_iter().map(|m| qualify_core_type_refs(&m, file)).collect();
-                index.unions.insert(full_key, members);
-              }
-              _ => {}
+          match resolve_type_def_from_code(&calcit_code) {
+            Some(Calcit::StructDef(s)) => {
+              let mut cloned = if s.definition_ref.is_some() {
+                s.as_ref().clone()
+              } else {
+                s.as_ref().clone().with_definition_ref(ns, def_name)
+              };
+              cloned.field_types = Arc::new(cloned.field_types.iter().map(|ft| qualify_core_type_refs(ft, file)).collect());
+              index.structs.insert(full_key.clone(), Arc::new(cloned));
             }
+            Some(Calcit::EnumDef(e)) => {
+              let mut mapped = e.map_payload_types(|pt| qualify_core_type_refs(pt, file));
+              if mapped.definition_ref().is_none() {
+                mapped = mapped.with_definition_ref(ns, def_name);
+              }
+              index.enums.insert(full_key.clone(), Arc::new(mapped));
+            }
+            Some(Calcit::UnionDef(u)) => {
+              index.unions.insert(
+                full_key.clone(),
+                u.members().into_iter().map(|m| qualify_core_type_refs(&m, file)).collect(),
+              );
+            }
+            _ => {}
           }
           if let Some(trait_def) = parse_deftrait_from_calcit(&calcit_code, ns, def_name, file) {
-            index.traits.insert(format!("{ns}/{def_name}"), trait_def);
+            index.traits.insert(full_key, trait_def);
           }
         }
 
@@ -121,27 +126,26 @@ impl CoreStdlibIndex {
       t_var.clone(),
       HashSet::new(),
     );
-    let try_catch_schema = mk_fn(vec![Arc::from("T")], vec![thunk_ty, handler_ty], None, t_var, HashSet::new());
-    index
-      .schemas
-      .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);
-
+    index.schemas.insert(
+      (Arc::from(CORE_NS), Arc::from("&try-catch")),
+      mk_fn(vec![Arc::from("T")], vec![thunk_ty, handler_ty], None, t_var, HashSet::new()),
+    );
     index
   }
 }
 
-/// Core definitions implemented by a builtin proc (`&runtime-implementation` or a bare proc
-/// symbol such as `&read-dir`) accept the proc's runtime arity, which may make trailing schema
-/// parameters optional (e.g. `read-dir`, `trim`).
 pub(super) fn with_core_proc_runtime_arity(
   schema: Arc<CalcitTypeAnnotation>,
   def_name: &str,
   code: &Cirru,
 ) -> Arc<CalcitTypeAnnotation> {
-  let proc_name = match code {
-    Cirru::Leaf(leaf) if leaf.as_ref() == "&runtime-implementation" => def_name,
-    Cirru::Leaf(leaf) => leaf.as_ref(),
-    _ => return schema,
+  let Cirru::Leaf(leaf) = code else {
+    return schema;
+  };
+  let proc_name = if leaf.as_ref() == "&runtime-implementation" {
+    def_name
+  } else {
+    leaf.as_ref()
   };
   let Ok(proc) = CalcitProc::from_str(proc_name) else {
     return schema;
@@ -174,65 +178,25 @@ pub(super) fn qualify_core_type_refs(
   })
 }
 
-pub(super) fn qualify_struct_def(
-  raw: &CalcitStructDef,
-  ns: &str,
-  def_name: &str,
-  core_file: &crate::snapshot::FileInSnapShot,
-) -> Arc<CalcitStructDef> {
-  let mut cloned = if raw.definition_ref.is_some() {
-    raw.clone()
-  } else {
-    raw.clone().with_definition_ref(ns, def_name)
-  };
-  let qualified_fields: Vec<Arc<CalcitTypeAnnotation>> =
-    cloned.field_types.iter().map(|ft| qualify_core_type_refs(ft, core_file)).collect();
-  cloned.field_types = Arc::new(qualified_fields);
-  Arc::new(cloned)
-}
-
-pub(super) fn qualify_enum_def(
-  raw: &CalcitEnumDef,
-  ns: &str,
-  def_name: &str,
-  core_file: &crate::snapshot::FileInSnapShot,
-) -> Arc<CalcitEnumDef> {
-  let mut mapped = raw.map_payload_types(|pt| qualify_core_type_refs(pt, core_file));
-  if mapped.definition_ref().is_none() {
-    mapped = mapped.with_definition_ref(ns, def_name);
-  }
-  Arc::new(mapped)
-}
-
 pub(super) fn parse_deftrait_from_calcit(
   code: &Calcit,
   ns: &str,
   def_name: &str,
   core_file: &crate::snapshot::FileInSnapShot,
 ) -> Option<Arc<CalcitTrait>> {
-  let Calcit::List(items) = code else {
-    return None;
-  };
-  let head = items.first()?;
-  if let Calcit::Symbol { sym, .. } = head {
-    if sym.as_ref() == "def" {
-      return parse_deftrait_from_calcit(items.get(2)?, ns, def_name, core_file);
-    }
-    if sym.as_ref() == "quote" {
-      return parse_deftrait_from_calcit(items.get(1)?, ns, def_name, core_file);
-    }
+  let Calcit::List(items) = code else { return None };
+  match items.first()? {
+    Calcit::Symbol { sym, .. } if sym.as_ref() == "def" => return parse_deftrait_from_calcit(items.get(2)?, ns, def_name, core_file),
+    Calcit::Symbol { sym, .. } if sym.as_ref() == "quote" => return parse_deftrait_from_calcit(items.get(1)?, ns, def_name, core_file),
+    Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait" => {}
+    Calcit::Proc(CalcitProc::NativeTraitNew) => {}
+    _ => return None,
   }
-  if !matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deftrait")
-    && !matches!(head, Calcit::Proc(CalcitProc::NativeTraitNew))
-  {
-    return None;
-  }
-  let name_tag = match items.get(1)? {
+  let name = match items.get(1)? {
     Calcit::Symbol { sym, .. } | Calcit::Str(sym) => EdnTag::from(sym.trim_start_matches(':')),
     Calcit::Tag(t) => t.clone(),
     _ => return None,
   };
-
   let self_generics = [Arc::from("Self")];
   let (mut methods, mut method_types) = (Vec::new(), Vec::new());
   for clause in items.iter().skip(2) {
@@ -245,18 +209,17 @@ pub(super) fn parse_deftrait_from_calcit(
       Calcit::Tag(t) => t.ref_str(),
       _ => continue,
     };
-    if raw_name == "requires" {
-      continue;
+    if raw_name != "requires" {
+      methods.push(EdnTag::from(raw_name));
+      let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &self_generics);
+      method_types.push(qualify_core_type_refs(&parsed, core_file));
     }
-    let parsed_ty = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &self_generics);
-    methods.push(EdnTag::from(raw_name));
-    method_types.push(qualify_core_type_refs(&parsed_ty, core_file));
   }
   let n = methods.len();
   Some(Arc::new(CalcitTrait {
     runtime_id: None,
     definition_ref: Some(Arc::from(format!("{ns}/{def_name}"))),
-    name: name_tag,
+    name,
     methods: Arc::new(methods),
     defaults: Arc::new(vec![None; n]),
     method_types: Arc::new(method_types),
@@ -272,30 +235,28 @@ pub(super) fn collect_core_method_targets(
   imports: &HashMap<Arc<str>, Arc<crate::program::ImportRule>>,
   out: &mut MethodTargetMap,
 ) {
-  let Cirru::List(items) = code else {
-    return;
-  };
+  let Cirru::List(items) = code else { return };
   for item in items {
-    if let Cirru::List(pair) = item {
-      let is_tuple_pair = pair.len() == 3 && matches!(&pair[0], Cirru::Leaf(head) if head.as_ref() == "::");
-      if is_tuple_pair && let (Cirru::Leaf(method_leaf), Cirru::Leaf(target_leaf)) = (&pair[1], &pair[2]) {
-        let method_name = method_leaf.trim_start_matches(':').trim_start_matches('.').to_owned();
-        let target_raw = target_leaf.as_ref();
-        let (target_ns, target_def) = if let Some((prefix, rest)) = target_raw.split_once('/') {
-          let resolved_ns = match imports.get(prefix).map(AsRef::as_ref) {
-            Some(crate::program::ImportRule::NsAs(target)) => target.clone(),
-            _ => Arc::from(prefix),
-          };
-          (resolved_ns, Arc::from(rest))
-        } else if let Some(crate::program::ImportRule::NsReferDef(target_ns, target_def)) = imports.get(target_raw).map(AsRef::as_ref) {
-          (target_ns.clone(), target_def.clone())
-        } else {
-          (Arc::from(CORE_NS), Arc::from(target_raw))
+    let Cirru::List(pair) = item else { continue };
+    if let [Cirru::Leaf(head), Cirru::Leaf(method_leaf), Cirru::Leaf(target_leaf)] = pair.as_slice()
+      && head.as_ref() == "::"
+    {
+      let method_name = method_leaf.trim_start_matches(':').trim_start_matches('.').to_owned();
+      let target_raw = target_leaf.as_ref();
+      let target = if let Some((prefix, rest)) = target_raw.split_once('/') {
+        let resolved_ns = match imports.get(prefix).map(AsRef::as_ref) {
+          Some(crate::program::ImportRule::NsAs(target)) => target.clone(),
+          _ => Arc::from(prefix),
         };
-        out.insert((def_name.to_owned(), method_name), (target_ns, target_def));
+        (resolved_ns, Arc::from(rest))
+      } else if let Some(crate::program::ImportRule::NsReferDef(target_ns, target_def)) = imports.get(target_raw).map(AsRef::as_ref) {
+        (target_ns.clone(), target_def.clone())
       } else {
-        collect_core_method_targets(def_name, item, imports, out);
-      }
+        (Arc::from(CORE_NS), Arc::from(target_raw))
+      };
+      out.insert((def_name.to_owned(), method_name), target);
+    } else {
+      collect_core_method_targets(def_name, item, imports, out);
     }
   }
 }

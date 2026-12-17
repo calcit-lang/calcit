@@ -14,7 +14,7 @@ use super::defs::{FnVerifyCtx, LocalScope, insert_where_bounds, verify_typed_fn}
 use super::env::{CoreLintEnv, def_owner_ns};
 use super::generics::{bind_generic_vars, check_where_bounds};
 use super::match_check::verify_match_expr;
-use super::methods::{check_fn_signature_call, lookup_trait_method_type, verify_method_call};
+use super::methods::{check_fn_signature_call, lookup_trait_method_type, verify_method_call, verify_specialized_trait_method_call};
 use super::narrowing::{
   bind_fresh_local, canonical_type_predicate_call, extract_typeof_tag_guard, join_branches_with_decode_fallback, narrow_scopes_for_if,
   unwrap_negated_cond,
@@ -22,7 +22,7 @@ use super::narrowing::{
 use super::procs::verify_proc_call;
 use super::subtype::{
   contains_dynamic_type, core_option_type, extract_core_option_payload, fn_has_static_decode_boundary, fn_type_from_typed_fn,
-  has_never_type_arg, is_trait_object_safe, same_struct_identity, specialize_trait_method_sig,
+  has_never_type_arg, is_trait_object_safe, same_struct_identity,
 };
 use super::{CoreLintError, CoreLintErrorKind, CoreLintReport};
 
@@ -46,11 +46,50 @@ pub(super) fn verify_seq(
   if exprs.is_empty() {
     return Some(Arc::new(CalcitTypeAnnotation::Unit));
   }
-  let mut last = None;
-  for item in exprs {
-    last = verify_expr(ctx, item, scope, report, errors);
-  }
-  last
+  exprs.iter().fold(None, |_, item| verify_expr(ctx, item, scope, report, errors))
+}
+
+pub(super) fn finish_annotated(
+  ctx: &FnVerifyCtx<'_, '_>,
+  site: &str,
+  annotated: &Arc<CalcitTypeAnnotation>,
+  synth: Arc<CalcitTypeAnnotation>,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  check_node_annotation(ctx, site, annotated, &synth, true, errors);
+  Some(prefer_annotated_if_subtype(ctx, annotated, synth))
+}
+
+fn resolve_struct_field_ty(
+  ctx: &FnVerifyCtx<'_, '_>,
+  struct_def: &crate::calcit::CalcitStructDef,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  field: &EdnTag,
+  field_index: Option<usize>,
+  missing_prefix: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let Some(expected_idx) = struct_def.index_of(field.ref_str()) else {
+    ctx.struct_err(
+      errors,
+      format!("{missing_prefix} `{field}` does not exist on struct `{}`", struct_def.name),
+    );
+    return None;
+  };
+  check_recorded_index(
+    ctx,
+    CoreLintErrorKind::InvalidStructOp,
+    &format!("struct `{}` field `{field}`", struct_def.name),
+    expected_idx,
+    field_index,
+    errors,
+  );
+  Some(qualify_and_subst(
+    ctx.env,
+    def_owner_ns(struct_def.definition_ref.as_deref()),
+    struct_def.field_types.get(expected_idx)?,
+    bindings,
+  ))
 }
 
 fn instantiate_nominal_generics(
@@ -73,23 +112,12 @@ fn verify_collection_elements(
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
 ) -> Vec<Arc<CalcitTypeAnnotation>> {
-  if !ctx.allow_decode_dyn && contains_dynamic_type(elem_ty) {
-    ctx.dyn_err(
-      errors,
-      format!("{kind} literal `elem_ty` `{}` contains `Dynamic`", elem_ty.to_brief_string()),
-    );
-  }
+  ctx.check_no_dynamic(errors, elem_ty, ctx.allow_decode_dyn, &format!("{kind} literal `elem_ty`"));
   let mut resolved = Vec::with_capacity(elements.len());
   for (idx, el) in elements.iter().enumerate() {
     if let Some(el_ty) = verify_expr(ctx, el, scope, report, errors) {
       if !contains_dynamic_type(elem_ty) {
-        ctx.check_subtype(errors, &el_ty, elem_ty, || {
-          format!(
-            "{kind} literal element #{idx} synthesizes `{}`, expected `{}`",
-            el_ty.to_brief_string(),
-            elem_ty.to_brief_string()
-          )
-        });
+        ctx.check_subtype_desc(errors, &el_ty, elem_ty, &format!("{kind} literal element #{idx}"));
       }
       resolved.push(el_ty);
     }
@@ -97,8 +125,6 @@ fn verify_collection_elements(
   resolved
 }
 
-/// Evaluates a runtime type predicate on a statically typed local when checking a single `:cases`
-/// specialization, pruning branches that are statically dead for that case's argument types.
 pub(super) fn eval_static_type_predicate(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &LocalScope) -> Option<bool> {
   if let TypedExprKind::Literal(TypedLiteral::Bool(b)) = &cond.kind {
     return Some(*b);
@@ -106,34 +132,24 @@ pub(super) fn eval_static_type_predicate(ctx: &FnVerifyCtx<'_, '_>, cond: &Typed
   if let Some(inner) = unwrap_negated_cond(cond) {
     return eval_static_type_predicate(ctx, inner, scope).map(|b| !b);
   }
-  if let Some((sym, idx, tag_str)) = extract_typeof_tag_guard(cond) {
-    return scope
-      .get(&(sym.clone(), idx))
-      .and_then(|bound_ty| static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag_str));
-  }
-  let (pred_name, target_expr) = canonical_type_predicate_call(cond)?;
-  let TypedExprKind::Local { sym, idx } = &target_expr.kind else {
-    return None;
+  let (sym, idx, tag) = if let Some(hit) = extract_typeof_tag_guard(cond) {
+    hit
+  } else {
+    let (pred_name, target_expr) = canonical_type_predicate_call(cond)?;
+    let TypedExprKind::Local { sym, idx } = &target_expr.kind else {
+      return None;
+    };
+    let tag = pred_name.strip_suffix('?')?;
+    if !matches!(
+      tag,
+      "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
+    ) {
+      return None;
+    }
+    (sym, *idx, tag)
   };
-  let bound_ty = scope.get(&(sym.clone(), *idx))?;
-  let tag = pred_name.strip_suffix('?')?;
-  if !matches!(
-    tag,
-    "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
-  ) {
-    return None;
-  }
-  static_type_matches_tag(ctx.env, bound_ty, ctx.ns, tag)
-}
-
-pub(super) fn static_type_matches_tag(
-  env: &CoreLintEnv<'_>,
-  ty: &Arc<CalcitTypeAnnotation>,
-  ns: &str,
-  expected_tag: &str,
-) -> Option<bool> {
-  let u = env.unfold_type_alias(ty, ns);
-  let actual_tag = match u.as_ref() {
+  let bound_ty = scope.get(&(sym.clone(), idx))?;
+  let actual_tag = match ctx.env.unfold_type_alias(bound_ty, ctx.ns).as_ref() {
     CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => "list",
     CalcitTypeAnnotation::String => "string",
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => "number",
@@ -148,7 +164,7 @@ pub(super) fn static_type_matches_tag(
     CalcitTypeAnnotation::Enum(_, _) => "enum",
     _ => return None,
   };
-  Some(actual_tag == expected_tag)
+  Some(actual_tag == tag)
 }
 
 pub(super) fn verify_expr_in_case(
@@ -166,11 +182,13 @@ pub(super) fn verify_expr_in_case(
     && let Some(decided) = eval_static_type_predicate(ctx, cond, scope)
   {
     let (then_scope, else_scope) = narrow_scopes_for_if(ctx, cond, scope);
-    return if decided {
-      verify_expr_in_case(ctx, then_branch, &then_scope, report, errors)
-    } else {
-      verify_expr_in_case(ctx, else_branch, &else_scope, report, errors)
-    };
+    return verify_expr_in_case(
+      ctx,
+      if decided { then_branch } else { else_branch },
+      if decided { &then_scope } else { &else_scope },
+      report,
+      errors,
+    );
   }
   verify_expr(ctx, expr, scope, report, errors)
 }
@@ -246,16 +264,9 @@ pub(super) fn verify_expr_inner(
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   report.expressions_checked += 1;
-  let env = ctx.env;
-  let ns = ctx.ns;
-  let owner = ctx.owner;
+  let (env, ns, owner) = (ctx.env, ctx.ns, ctx.owner);
 
-  if !ctx.allow_decode_dyn && contains_dynamic_type(&expr.ty) {
-    ctx.dyn_err(
-      errors,
-      format!("expression carries unsealed dynamic type `{}`", expr.ty.to_brief_string()),
-    );
-  }
+  ctx.check_no_dynamic(errors, &expr.ty, ctx.allow_decode_dyn, "expression");
 
   match &expr.kind {
     TypedExprKind::Opaque(raw) => {
@@ -331,40 +342,31 @@ pub(super) fn verify_expr_inner(
     }
 
     TypedExprKind::Let { binding, init, body } => {
-      if !ctx.allow_decode_dyn && contains_dynamic_type(&binding.ty) {
-        ctx.dyn_err(
-          errors,
-          format!(
-            "`let` binding `{}` has unsealed dynamic type `{}`",
-            binding.sym,
-            binding.ty.to_brief_string()
-          ),
-        );
-      }
+      ctx.check_no_dynamic(
+        errors,
+        &binding.ty,
+        ctx.allow_decode_dyn,
+        &format!("`let` binding `{}`", binding.sym),
+      );
       let init_ty = verify_expr(ctx, init, scope, report, errors);
       let unannotated_decode_let = ctx.allow_decode_dyn && matches!(binding.ty.as_ref(), CalcitTypeAnnotation::Never);
       if let Some(actual_init) = &init_ty
         && !contains_dynamic_type(&binding.ty)
         && !unannotated_decode_let
       {
-        ctx.check_subtype(errors, actual_init, &binding.ty, || {
-          format!(
-            "`let` binding `{}` initializer synthesizes `{}`, expected `{}`",
-            binding.sym,
-            actual_init.to_brief_string(),
-            binding.ty.to_brief_string()
-          )
-        });
+        ctx.check_subtype_desc(
+          errors,
+          actual_init,
+          &binding.ty,
+          &format!("`let` binding `{}` initializer", binding.sym),
+        );
       }
-
       let mut inner_scope = scope.clone();
       let proven_diverging_fn = init_ty
         .as_ref()
         .and_then(|ty| env.resolve_to_fn(ty, ns))
         .is_some_and(|sig| matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Never));
-      let scope_binding_ty = if unannotated_decode_let && let Some(actual_init) = &init_ty {
-        actual_init.clone()
-      } else if (proven_diverging_fn
+      let refine_binding = proven_diverging_fn
         || matches!(
           binding.ty.as_ref(),
           CalcitTypeAnnotation::OpenFamily(
@@ -373,17 +375,15 @@ pub(super) fn verify_expr_inner(
               | crate::calcit::OpenTypeFamily::EnumDef
               | crate::calcit::OpenTypeFamily::ImplDef
           )
-        ))
-        && let Some(actual_init) = &init_ty
-        && !contains_dynamic_type(actual_init)
-        && env.is_subtype(actual_init, &binding.ty, ns)
-      {
-        actual_init.clone()
-      } else {
-        binding.ty.clone()
+        );
+      let scope_binding_ty = match &init_ty {
+        Some(actual_init) if unannotated_decode_let => actual_init.clone(),
+        Some(actual_init) if refine_binding && !contains_dynamic_type(actual_init) && env.is_subtype(actual_init, &binding.ty, ns) => {
+          actual_init.clone()
+        }
+        _ => binding.ty.clone(),
       };
       bind_fresh_local(&mut inner_scope, &binding.sym, binding.idx, scope_binding_ty);
-
       let body_ty = verify_seq(ctx, body, &inner_scope, report, errors)?;
       check_node_annotation(ctx, "`let` expression", &expr.ty, &body_ty, true, errors);
       Some(body_ty)
@@ -406,16 +406,14 @@ pub(super) fn verify_expr_inner(
       else_branch,
     } => {
       if let Some(cond_ty) = verify_expr(ctx, cond, scope, report, errors) {
-        ctx.check_subtype(errors, &cond_ty, &CalcitTypeAnnotation::Bool, || {
-          format!("`if` condition must synthesize `Bool`, got `{}`", cond_ty.to_brief_string())
-        });
+        ctx.check_subtype_desc(errors, &cond_ty, &CalcitTypeAnnotation::Bool, "`if` condition");
       }
       let (then_scope, else_scope) = narrow_scopes_for_if(ctx, cond, scope);
-      let then_ty = verify_expr(ctx, then_branch, &then_scope, report, errors);
-      let else_ty = verify_expr(ctx, else_branch, &else_scope, report, errors);
-      let (Some(t1), Some(t2)) = (then_ty, else_ty) else {
-        return None;
-      };
+      let (t1, t2) = (
+        verify_expr(ctx, then_branch, &then_scope, report, errors),
+        verify_expr(ctx, else_branch, &else_scope, report, errors),
+      );
+      let (Some(t1), Some(t2)) = (t1, t2) else { return None };
       let Some(joined) = join_branches_with_decode_fallback(ctx, &expr.ty, &t1, &t2) else {
         ctx.type_err(
           errors,
@@ -427,12 +425,11 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-      check_node_annotation(ctx, "`if` expression", &expr.ty, &joined, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, joined))
+      finish_annotated(ctx, "`if` expression", &expr.ty, joined, errors)
     }
 
     TypedExprKind::Recur(args) => {
-      let arg_tys: Vec<Option<Arc<CalcitTypeAnnotation>>> = args.iter().map(|a| verify_expr(ctx, a, scope, report, errors)).collect();
+      let arg_tys: Vec<_> = args.iter().map(|a| verify_expr(ctx, a, scope, report, errors)).collect();
       let Some(target_fn) = ctx.recur_target else {
         ctx.err(
           errors,
@@ -458,7 +455,7 @@ pub(super) fn verify_expr_inner(
       args,
     } => {
       let inline_try_body = callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch";
-      let checked_js_conversion = ctx.js_target_mode
+      let checked_js_conv = ctx.js_target_mode
         && callee_ns.as_ref() == CORE_NS
         && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")
         && !contains_dynamic_type(&expr.ty);
@@ -466,7 +463,6 @@ pub(super) fn verify_expr_inner(
         .iter()
         .enumerate()
         .map(|(idx, arg)| {
-          // JS emits this synthetic thunk in the enclosing function's control-flow scope.
           if inline_try_body
             && idx == 0
             && let TypedExprKind::Lambda(body) = &arg.kind
@@ -481,7 +477,7 @@ pub(super) fn verify_expr_inner(
             check_node_annotation(ctx, "inlined try thunk", &arg.ty, &thunk, false, errors);
             return Some(thunk);
           }
-          if checked_js_conversion
+          if checked_js_conv
             && idx == 0
             && let TypedExprKind::JsHostBoundary(
               op @ (crate::typed_ir::TypedJsHostOp::ToCalcitData { .. } | crate::typed_ir::TypedJsHostOp::ExtractCirruEdn { .. }),
@@ -489,9 +485,7 @@ pub(super) fn verify_expr_inner(
           {
             report.expressions_checked += 1;
             let mut valid = true;
-            op.for_each_child(|child| {
-              valid &= verify_expr(ctx, child, scope, report, errors).is_some();
-            });
+            op.for_each_child(|c| valid &= verify_expr(ctx, c, scope, report, errors).is_some());
             return valid.then(|| Arc::new(CalcitTypeAnnotation::Dynamic));
           }
           verify_expr(ctx, arg, scope, report, errors)
@@ -538,26 +532,20 @@ pub(super) fn verify_expr_inner(
     TypedExprKind::CallDynamic { callee, args } => {
       let callee_ty = verify_expr(ctx, callee, scope, report, errors)?;
       let resolved_args = verify_exprs(ctx, args, scope, report, errors)?;
-
-      let unfolded_callee = env.unfold_type_alias(&callee_ty, ns);
-      let is_narrowed_open_fn_callee = matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::DynFn)
-        && matches!(
-          &callee.kind,
-          TypedExprKind::Local { sym, idx }
-            if scope.contains_key(&(Arc::from(format!("#narrowed_open_fn:{sym}")), *idx))
-        );
+      let unfolded = env.unfold_type_alias(&callee_ty, ns);
+      let is_open_fn = matches!(unfolded.as_ref(), CalcitTypeAnnotation::DynFn)
+        && matches!(&callee.kind, TypedExprKind::Local { sym, idx } if scope.contains_key(&(Arc::from(format!("#narrowed_open_fn:{sym}")), *idx)));
       if ctx.allow_decode_dyn
-        && (matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::Dynamic)
-          || (ctx.js_target_mode && matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject))
-          || is_narrowed_open_fn_callee)
+        && (matches!(unfolded.as_ref(), CalcitTypeAnnotation::Dynamic)
+          || (ctx.js_target_mode && matches!(unfolded.as_ref(), CalcitTypeAnnotation::JsObject))
+          || is_open_fn)
       {
         return Some(ret_or_never(&resolved_args, Arc::new(CalcitTypeAnnotation::Dynamic)));
       }
-
       let Some(fn_sig) = env.resolve_to_fn(&callee_ty, ns) else {
-        let is_js_host = matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject)
+        let is_js_host = matches!(unfolded.as_ref(), CalcitTypeAnnotation::JsObject)
           || env
-            .resolve_struct(unfolded_callee.as_ref(), ns)
+            .resolve_struct(unfolded.as_ref(), ns)
             .is_some_and(|(s, _)| s.definition_ref.as_deref() == Some("calcit.core/JsCallable"));
         let hint = if is_js_host {
           " (narrow JS host functions with `js-cast` / `try-js-cast` to a closed `Fn` signature inside a `:features :js-ffi` adapter, or declare a `defexternal` host trait / `:ffi :js` binding)"
@@ -573,7 +561,6 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
       let ret_ty = check_fn_signature_call(
         ctx,
         &fn_sig,
@@ -607,7 +594,6 @@ pub(super) fn verify_expr_inner(
       let trait_ref_ty = verify_expr(ctx, trait_ref, scope, report, errors);
       let recv_ty = verify_expr(ctx, receiver, scope, report, errors)?;
       let resolved_args = verify_exprs(ctx, args, scope, report, errors)?;
-
       let Some(target_trait) = trait_def
         .clone()
         .or_else(|| trait_ref_ty.as_ref().and_then(|t| env.resolve_trait(t, ns)))
@@ -618,7 +604,6 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
       if !env.type_implements_trait(&recv_ty, &target_trait, ns, &ctx.type_var_bounds) {
         ctx.trait_err(
           errors,
@@ -629,7 +614,6 @@ pub(super) fn verify_expr_inner(
           ),
         );
       }
-
       let Some(method_ty) = lookup_trait_method_type(&target_trait, method.ref_str()) else {
         ctx.trait_err(
           errors,
@@ -647,18 +631,9 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
-      let mut full_args = Vec::with_capacity(1 + resolved_args.len());
-      full_args.push(recv_ty.clone());
-      full_args.extend(resolved_args);
-
-      let mut specialized_sig = specialize_trait_method_sig(&method_sig, &recv_ty);
-      if !specialized_sig.arg_types.is_empty() {
-        specialized_sig.arg_types[0] = recv_ty;
-      }
-
       let label = format!("trait call `{}/{}`", target_trait.name, method);
-      let ret_ty = check_fn_signature_call(ctx, &specialized_sig, None, false, &full_args, &expr.ty, &label, errors)?;
+      let ret_ty =
+        verify_specialized_trait_method_call(ctx, &method_sig, &recv_ty, &resolved_args, &expr.ty, true, false, &label, errors)?;
       check_node_annotation(ctx, &label, &expr.ty, &ret_ty, true, errors);
       Some(ret_ty)
     }
@@ -675,11 +650,8 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
       let struct_owner_ns = def_owner_ns(def.definition_ref.as_deref());
-      let mut seen_fields: HashSet<EdnTag> = HashSet::new();
-      let mut generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-
+      let (mut seen_fields, mut generic_bindings) = (HashSet::<EdnTag>::new(), HashMap::new());
       for (field_tag, maybe_val_ty) in &field_tys {
         if !seen_fields.insert((*field_tag).clone()) {
           ctx.struct_err(
@@ -693,11 +665,16 @@ pub(super) fn verify_expr_inner(
           continue;
         };
         if let (Some(expected_tmpl), Some(val_ty)) = (def.field_types.get(field_idx), maybe_val_ty) {
-          let qual_tmpl = env.qualify_type_refs_in_ns(expected_tmpl, struct_owner_ns);
-          bind_generic_vars(env, &qual_tmpl, val_ty, &def.generics, &mut generic_bindings, ns);
+          bind_generic_vars(
+            env,
+            &env.qualify_type_refs_in_ns(expected_tmpl, struct_owner_ns),
+            val_ty,
+            &def.generics,
+            &mut generic_bindings,
+            ns,
+          );
         }
       }
-
       for (idx, required_field) in def.fields.iter().enumerate() {
         if !seen_fields.contains(required_field) && def.field_default(idx).is_none() {
           ctx.struct_err(
@@ -706,8 +683,6 @@ pub(super) fn verify_expr_inner(
           );
         }
       }
-
-      // Allow `expr.ty` to supply uninferred generic args (e.g. an empty `List<Never>` field).
       if !def.generics.is_empty()
         && let Some((annot_s, annot_args)) = env.resolve_struct(&expr.ty, ns)
         && same_struct_identity(def, &annot_s)
@@ -717,16 +692,14 @@ pub(super) fn verify_expr_inner(
           generic_bindings.entry(g.clone()).or_insert_with(|| a.clone());
         }
       }
-
       for (field_tag, maybe_val_ty) in &field_tys {
         if let (Some(field_idx), Some(val_ty)) = (def.index_of(field_tag.ref_str()), maybe_val_ty)
           && let Some(expected_tmpl) = def.field_types.get(field_idx)
         {
-          let expected_ty = env
-            .qualify_type_refs_in_ns(expected_tmpl, struct_owner_ns)
-            .substitute_type_vars(&generic_bindings);
-          let open_js_field = ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
-          if !open_js_field && !env.is_subtype(val_ty, &expected_ty, ns) {
+          let expected_ty = qualify_and_subst(env, struct_owner_ns, expected_tmpl, &generic_bindings);
+          if !(ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+            && !env.is_subtype(val_ty, &expected_ty, ns)
+          {
             ctx.struct_err(
               errors,
               format!(
@@ -739,17 +712,11 @@ pub(super) fn verify_expr_inner(
           }
         }
       }
-
       check_where_bounds(ctx, &def.where_bounds, &generic_bindings, &format!("struct `{}`", def.name), errors);
-
-      let synth = if def.generics.is_empty() {
-        Arc::new(CalcitTypeAnnotation::struct_type(def.clone()))
-      } else {
-        Arc::new(CalcitTypeAnnotation::Struct(
-          def.clone(),
-          Arc::new(instantiate_nominal_generics(&def.generics, &generic_bindings)),
-        ))
-      };
+      let synth = Arc::new(CalcitTypeAnnotation::Struct(
+        def.clone(),
+        Arc::new(instantiate_nominal_generics(&def.generics, &generic_bindings)),
+      ));
       check_node_annotation(ctx, &format!("struct `{}` construct", def.name), &expr.ty, &synth, true, errors);
       Some(synth)
     }
@@ -770,26 +737,8 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-      let Some(expected_idx) = struct_def.index_of(field.ref_str()) else {
-        ctx.struct_err(errors, format!("field `{field}` does not exist on struct `{}`", struct_def.name));
-        return None;
-      };
-      check_recorded_index(
-        ctx,
-        CoreLintErrorKind::InvalidStructOp,
-        &format!("struct `{}` field `{field}`", struct_def.name),
-        expected_idx,
-        *field_index,
-        errors,
-      );
-
-      let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
-      let synth = qualify_and_subst(
-        env,
-        def_owner_ns(struct_def.definition_ref.as_deref()),
-        struct_def.field_types.get(expected_idx)?,
-        &bindings,
-      );
+      let bindings: HashMap<_, _> = struct_def.generics.iter().cloned().zip(type_args).collect();
+      let synth = resolve_struct_field_ty(ctx, &struct_def, &bindings, field, *field_index, "field", errors)?;
       check_node_annotation(
         ctx,
         &format!("struct field `{}.{field}`", struct_def.name),
@@ -819,45 +768,30 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
-      let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
-      let struct_owner_ns = def_owner_ns(struct_def.definition_ref.as_deref());
-
+      let bindings: HashMap<_, _> = struct_def.generics.iter().cloned().zip(type_args).collect();
       for upd in updates {
         let val_ty = verify_expr(ctx, &upd.value, scope, report, errors);
-        let Some(expected_idx) = struct_def.index_of(upd.field.ref_str()) else {
-          ctx.struct_err(
-            errors,
-            format!("updated field `{}` does not exist on struct `{}`", upd.field, struct_def.name),
-          );
+        let Some(expected_ty) =
+          resolve_struct_field_ty(ctx, &struct_def, &bindings, &upd.field, upd.field_index, "updated field", errors)
+        else {
           continue;
         };
-        check_recorded_index(
-          ctx,
-          CoreLintErrorKind::InvalidStructOp,
-          &format!("struct `{}` field `{}`", struct_def.name, upd.field),
-          expected_idx,
-          upd.field_index,
-          errors,
-        );
-        if let (Some(raw_field_ty), Some(actual_val_ty)) = (struct_def.field_types.get(expected_idx), val_ty) {
-          let expected_ty = qualify_and_subst(env, struct_owner_ns, raw_field_ty, &bindings);
-          let open_js_field = ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic);
-          if !open_js_field && !env.is_subtype(&actual_val_ty, &expected_ty, ns) {
-            ctx.struct_err(
-              errors,
-              format!(
-                "struct `{}` field `{}` update expects `{}`, got `{}`",
-                struct_def.name,
-                upd.field,
-                expected_ty.to_brief_string(),
-                actual_val_ty.to_brief_string()
-              ),
-            );
-          }
+        if let Some(actual_val_ty) = val_ty
+          && !(ctx.js_target_mode && matches!(expected_ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+          && !env.is_subtype(&actual_val_ty, &expected_ty, ns)
+        {
+          ctx.struct_err(
+            errors,
+            format!(
+              "struct `{}` field `{}` update expects `{}`, got `{}`",
+              struct_def.name,
+              upd.field,
+              expected_ty.to_brief_string(),
+              actual_val_ty.to_brief_string()
+            ),
+          );
         }
       }
-
       check_node_annotation(
         ctx,
         &format!("struct `{}` field update", struct_def.name),
@@ -875,9 +809,7 @@ pub(super) fn verify_expr_inner(
       variant_index,
       payloads,
     } => {
-      let payload_tys: Vec<Option<Arc<CalcitTypeAnnotation>>> =
-        payloads.iter().map(|p| verify_expr(ctx, p, scope, report, errors)).collect();
-
+      let payload_tys: Vec<_> = payloads.iter().map(|p| verify_expr(ctx, p, scope, report, errors)).collect();
       let Some(def) = enum_def.as_ref() else {
         ctx.enum_err(
           errors,
@@ -885,32 +817,25 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       };
-
-      // `::` tuples build `calcit.core/AnonymousEnum` values whose variants and payload counts
-      // are open; only require every payload to synthesize a closed static type.
       if CalcitTypeAnnotation::is_anonymous_enum_def(def) {
-        let resolved_payloads: Vec<Arc<CalcitTypeAnnotation>> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
-        for (idx, payload_ty) in resolved_payloads.iter().enumerate() {
-          if !ctx.allow_decode_dyn && contains_dynamic_type(payload_ty) {
-            ctx.dyn_err(
-              errors,
-              format!(
-                "anonymous enum `:{variant}` payload #{idx} has unsealed dynamic type `{}`",
-                payload_ty.to_brief_string()
-              ),
-            );
-          }
+        let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
+        for (idx, pt) in resolved.iter().enumerate() {
+          ctx.check_no_dynamic(
+            errors,
+            pt,
+            ctx.allow_decode_dyn,
+            &format!("anonymous enum `:{variant}` payload #{idx}"),
+          );
         }
-        let annotated_is_adhoc = env
+        let annotated_adhoc = env
           .resolve_enum(&expr.ty, ns)
           .is_some_and(|(e, _)| CalcitTypeAnnotation::is_anonymous_enum_def(&e));
-        return Some(if annotated_is_adhoc && !contains_dynamic_type(&expr.ty) {
+        return Some(if annotated_adhoc && !contains_dynamic_type(&expr.ty) {
           expr.ty.clone()
         } else {
           Arc::new(CalcitTypeAnnotation::enum_type(def.clone()))
         });
       }
-
       let Some(expected_idx) = def.variants().iter().position(|v| v.tag == *variant) else {
         ctx.enum_err(errors, format!("variant `:{variant}` does not exist on enum `{}`", def.name()));
         return None;
@@ -923,7 +848,6 @@ pub(super) fn verify_expr_inner(
         *variant_index,
         errors,
       );
-
       let var_def = &def.variants()[expected_idx];
       if payloads.len() != var_def.arity() {
         ctx.enum_err(
@@ -937,21 +861,21 @@ pub(super) fn verify_expr_inner(
         );
         return None;
       }
-
       let enum_owner_ns = def_owner_ns(def.definition_ref().map(AsRef::as_ref)).to_owned();
-      let resolved_payloads: Vec<Arc<CalcitTypeAnnotation>> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
-      let generic_names: Vec<Arc<str>> = def.generics().to_vec();
-      let mut generic_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-
-      for (expected_tmpl, actual_payload) in var_def.payload_types().iter().zip(resolved_payloads.iter()) {
-        let qual_tmpl = env.qualify_type_refs_in_ns(expected_tmpl, &enum_owner_ns);
-        bind_generic_vars(env, &qual_tmpl, actual_payload, &generic_names, &mut generic_bindings, ns);
+      let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
+      let mut generic_bindings = HashMap::new();
+      for (expected_tmpl, actual_payload) in var_def.payload_types().iter().zip(resolved.iter()) {
+        bind_generic_vars(
+          env,
+          &env.qualify_type_refs_in_ns(expected_tmpl, &enum_owner_ns),
+          actual_payload,
+          def.generics(),
+          &mut generic_bindings,
+          ns,
+        );
       }
-
-      for (idx, (expected_tmpl, actual_payload)) in var_def.payload_types().iter().zip(resolved_payloads.iter()).enumerate() {
-        let expected_ty = env
-          .qualify_type_refs_in_ns(expected_tmpl, &enum_owner_ns)
-          .substitute_type_vars(&generic_bindings);
+      for (idx, (expected_tmpl, actual_payload)) in var_def.payload_types().iter().zip(resolved.iter()).enumerate() {
+        let expected_ty = qualify_and_subst(env, &enum_owner_ns, expected_tmpl, &generic_bindings);
         if !env.is_subtype(actual_payload, &expected_ty, ns) {
           ctx.enum_err(
             errors,
@@ -964,7 +888,6 @@ pub(super) fn verify_expr_inner(
           );
         }
       }
-
       check_where_bounds(
         ctx,
         def.where_bounds(),
@@ -972,25 +895,17 @@ pub(super) fn verify_expr_inner(
         &format!("enum `{}`", def.name()),
         errors,
       );
-
-      let synth = if def.generics().is_empty() {
-        Arc::new(CalcitTypeAnnotation::enum_type(def.clone()))
-      } else {
-        Arc::new(CalcitTypeAnnotation::Enum(
-          def.clone(),
-          Arc::new(instantiate_nominal_generics(def.generics(), &generic_bindings)),
-        ))
-      };
-      check_node_annotation(
+      let synth = Arc::new(CalcitTypeAnnotation::Enum(
+        def.clone(),
+        Arc::new(instantiate_nominal_generics(def.generics(), &generic_bindings)),
+      ));
+      finish_annotated(
         ctx,
         &format!("enum `{}` `:{variant}` construct", def.name()),
         &expr.ty,
-        &synth,
-        true,
+        synth,
         errors,
-      );
-      // If `expr.ty` supplies concrete arguments for unconstrained `Never` slots (e.g. via `assert-type`), propagate `expr.ty`.
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+      )
     }
 
     TypedExprKind::Match { scrutinee, enum_def, arms } => {
@@ -999,27 +914,26 @@ pub(super) fn verify_expr_inner(
 
     TypedExprKind::ListLiteral { elem_ty, elements } => {
       let resolved_elems = verify_collection_elements(ctx, "list", elem_ty, elements, scope, report, errors);
-      // `assert-type ([] :id 1) (Tuple Tag Number)` lowers as a `ListLiteral` whose `expr.ty` (or unfolded alias) is `Tuple`.
-      let unfolded_expr_ty = env.unfold_type_alias(&expr.ty, ns);
-      if let CalcitTypeAnnotation::Tuple(tuple_slots) = unfolded_expr_ty.as_ref()
+      if let CalcitTypeAnnotation::Tuple(tuple_slots) = env.unfold_type_alias(&expr.ty, ns).as_ref()
         && tuple_slots.len() == resolved_elems.len()
-        && resolved_elems
-          .iter()
-          .zip(tuple_slots.iter())
-          .all(|(actual, slot)| env.is_subtype(actual, slot, ns))
+        && resolved_elems.iter().zip(tuple_slots.iter()).all(|(a, s)| env.is_subtype(a, s, ns))
       {
         return Some(expr.ty.clone());
       }
-      let synth = Arc::new(CalcitTypeAnnotation::List(elem_ty.clone()));
-      check_node_annotation(ctx, "list literal", &expr.ty, &synth, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+      finish_annotated(
+        ctx,
+        "list literal",
+        &expr.ty,
+        Arc::new(CalcitTypeAnnotation::List(elem_ty.clone())),
+        errors,
+      )
     }
 
     TypedExprKind::TupleLiteral { elements } => {
-      let slot_tys = verify_exprs(ctx, elements, scope, report, errors)?;
-      let synth = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys)));
-      check_node_annotation(ctx, "tuple literal", &expr.ty, &synth, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+      let synth = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(verify_exprs(
+        ctx, elements, scope, report, errors,
+      )?)));
+      finish_annotated(ctx, "tuple literal", &expr.ty, synth, errors)
     }
 
     TypedExprKind::TupleNth { tuple, index } => {
@@ -1049,40 +963,34 @@ pub(super) fn verify_expr_inner(
 
     TypedExprKind::SetLiteral { elem_ty, elements } => {
       let _ = verify_collection_elements(ctx, "set", elem_ty, elements, scope, report, errors);
-      let synth = Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone()));
-      check_node_annotation(ctx, "set literal", &expr.ty, &synth, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+      finish_annotated(
+        ctx,
+        "set literal",
+        &expr.ty,
+        Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone())),
+        errors,
+      )
     }
 
     TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
-      if !ctx.allow_decode_dyn && (contains_dynamic_type(key_ty) || contains_dynamic_type(val_ty)) {
-        ctx.dyn_err(
-          errors,
-          format!(
-            "map literal carries unsealed dynamic key/value type (`{}`, `{}`)",
-            key_ty.to_brief_string(),
-            val_ty.to_brief_string()
-          ),
-        );
-      }
+      ctx.check_no_dynamic(errors, key_ty, ctx.allow_decode_dyn, "map literal key type");
+      ctx.check_no_dynamic(errors, val_ty, ctx.allow_decode_dyn, "map literal value type");
       for (idx, (k, v)) in entries.iter().enumerate() {
         for (expr_item, expected, role) in [(k, key_ty, "key"), (v, val_ty, "value")] {
           if let Some(actual) = verify_expr(ctx, expr_item, scope, report, errors)
             && !contains_dynamic_type(expected)
           {
-            ctx.check_subtype(errors, &actual, expected, || {
-              format!(
-                "map literal entry #{idx} {role} synthesizes `{}`, expected `{}`",
-                actual.to_brief_string(),
-                expected.to_brief_string()
-              )
-            });
+            ctx.check_subtype_desc(errors, &actual, expected, &format!("map literal entry #{idx} {role}"));
           }
         }
       }
-      let synth = Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()));
-      check_node_annotation(ctx, "map literal", &expr.ty, &synth, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, synth))
+      finish_annotated(
+        ctx,
+        "map literal",
+        &expr.ty,
+        Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
+        errors,
+      )
     }
 
     TypedExprKind::DynBox { value, trait_def } => {
@@ -1117,12 +1025,12 @@ pub(super) fn verify_expr_inner(
       type_hash,
     } => {
       let val_ty = verify_expr(ctx, value, scope, report, errors)?;
-      let effective_val_ty = if !contains_dynamic_type(&value.ty) && env.is_subtype(&val_ty, &value.ty, ns) {
+      let eff_ty = if !contains_dynamic_type(&value.ty) && env.is_subtype(&val_ty, &value.ty, ns) {
         &value.ty
       } else {
         &val_ty
       };
-      verify_any_type_key_and_hash(ctx, "`any:box`", "operand", effective_val_ty, type_key, *type_hash, errors);
+      verify_any_type_key_and_hash(ctx, "`any:box`", "operand", eff_ty, type_key, *type_hash, errors);
       if !matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Any) {
         ctx.any_err(
           errors,
@@ -1138,12 +1046,7 @@ pub(super) fn verify_expr_inner(
       type_key,
       type_hash,
     } => {
-      if contains_dynamic_type(target_ty) {
-        ctx.dyn_err(
-          errors,
-          format!("`any:downcast` target type `{}` contains `Dynamic`", target_ty.to_brief_string()),
-        );
-      }
+      ctx.check_no_dynamic(errors, target_ty, false, "`any:downcast` target type");
       let boxed_ty = verify_expr(ctx, boxed, scope, report, errors)?;
       if !env.is_subtype(&boxed_ty, &CalcitTypeAnnotation::Any, ns) {
         ctx.any_err(
@@ -1161,11 +1064,11 @@ pub(super) fn verify_expr_inner(
             expr.ty.to_brief_string()
           ),
         ),
-        Some(inner_opt_ty) if !env.types_equivalent(inner_opt_ty, target_ty, ns) => ctx.any_err(
+        Some(inner) if !env.types_equivalent(inner, target_ty, ns) => ctx.any_err(
           errors,
           format!(
             "`any:downcast` Option payload `{}` does not match target type `{}`",
-            inner_opt_ty.to_brief_string(),
+            inner.to_brief_string(),
             target_ty.to_brief_string()
           ),
         ),
@@ -1237,21 +1140,14 @@ pub(super) fn verify_expr_inner(
       }
       match unfolded_target.as_ref() {
         CalcitTypeAnnotation::Ref(inner_ty, _) => {
-          ctx.check_subtype(errors, &val_ty, inner_ty, || {
-            format!(
-              "`reset!` value of type `{}` is not assignable to `Ref<{}>`",
-              val_ty.to_brief_string(),
-              inner_ty.to_brief_string()
-            )
-          });
+          ctx.check_subtype_desc(errors, &val_ty, inner_ty, "`reset!` value");
         }
         _ => ctx.type_err(
           errors,
           format!("`reset!` target must have type `Ref<T>`, got `{}`", target_ty.to_brief_string()),
         ),
       }
-      check_node_annotation(ctx, "`reset!`", &expr.ty, &val_ty, true, errors);
-      Some(prefer_annotated_if_subtype(ctx, &expr.ty, val_ty))
+      finish_annotated(ctx, "`reset!`", &expr.ty, val_ty, errors)
     }
 
     TypedExprKind::JsHostBoundary(op) => {
@@ -1265,11 +1161,7 @@ pub(super) fn verify_expr_inner(
       op.for_each_child(|child| {
         let _ = verify_expr(ctx, child, scope, report, errors);
       });
-      if ctx.js_target_mode && (!contains_dynamic_type(&expr.ty) || ctx.allow_decode_dyn) {
-        Some(expr.ty.clone())
-      } else {
-        None
-      }
+      (ctx.js_target_mode && (!contains_dynamic_type(&expr.ty) || ctx.allow_decode_dyn)).then(|| expr.ty.clone())
     }
   }
 }
@@ -1359,13 +1251,9 @@ pub(super) fn check_node_annotation(
     );
     return;
   }
-  if ctx.env.is_subtype(synthesized, annotated, ctx.ns) {
-    return;
-  }
-  // `typed_ir` records the first arm's `Enum(Result, [T, Never])` on `If`/`Match` when a
-  // later arm constructs `Enum(Result, [Never, E])`; allow `annotated <: synthesized` only
-  // when `annotated` differs strictly by an unconstructed `Never` type argument.
-  if allow_partial_never_join && has_never_type_arg(annotated) && ctx.env.is_subtype(annotated, synthesized, ctx.ns) {
+  if ctx.env.is_subtype(synthesized, annotated, ctx.ns)
+    || (allow_partial_never_join && has_never_type_arg(annotated) && ctx.env.is_subtype(annotated, synthesized, ctx.ns))
+  {
     return;
   }
   ctx.type_err(
@@ -1398,19 +1286,10 @@ pub(super) fn check_recur_args(
     if let Some(arg_ty) = maybe_arg
       && !contains_dynamic_type(&param.ty)
     {
-      ctx.check_subtype(errors, arg_ty, &param.ty, || {
-        format!(
-          "`recur` argument #{idx} synthesizes `{}`, expected parameter `{}` type `{}`",
-          arg_ty.to_brief_string(),
-          param.sym,
-          param.ty.to_brief_string()
-        )
-      });
+      ctx.check_subtype_desc(errors, arg_ty, &param.ty, &format!("`recur` argument #{idx} (`{}`)", param.sym));
     }
   }
-  let Some(rest_param) = &target_fn.rest_param else {
-    return;
-  };
+  let Some(rest_param) = &target_fn.rest_param else { return };
   if arg_tys.len() == fixed + 1
     && let Some(single_rest) = &arg_tys[fixed]
     && ctx.env.is_subtype(single_rest, &rest_param.ty, ctx.ns)
@@ -1425,14 +1304,12 @@ pub(super) fn check_recur_args(
     if let Some(extra_ty) = maybe_extra
       && !contains_dynamic_type(rest_elem)
     {
-      ctx.check_subtype(errors, extra_ty, rest_elem, || {
-        format!(
-          "`recur` variadic argument #{} synthesizes `{}`, expected `{}`",
-          fixed + offset,
-          extra_ty.to_brief_string(),
-          rest_elem.to_brief_string()
-        )
-      });
+      ctx.check_subtype_desc(
+        errors,
+        extra_ty,
+        rest_elem,
+        &format!("`recur` variadic argument #{}", fixed + offset),
+      );
     }
   }
 }

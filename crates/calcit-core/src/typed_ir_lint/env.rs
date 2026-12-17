@@ -36,10 +36,9 @@ fn lookup_entry_in_ns<'m, V>(
   {
     return Some(found);
   }
-  if let Some(found) = stdlib.get_key_value(&format!("{CORE_NS}/{name}")) {
-    return Some(found);
-  }
-  if fallback_bare { local.get_key_value(name) } else { None }
+  stdlib
+    .get_key_value(&format!("{CORE_NS}/{name}"))
+    .or_else(|| fallback_bare.then(|| local.get_key_value(name)).flatten())
 }
 
 pub(super) struct CoreLintEnv<'a> {
@@ -67,32 +66,34 @@ impl<'a> CoreLintEnv<'a> {
     };
 
     for ((ext_ns, ext_name), ext_ty) in &program.external_schemas {
-      if ext_ns.as_ref() == "#deftype" {
-        if let CalcitTypeAnnotation::Fn(sig) = ext_ty.as_ref() {
-          let generics: Vec<Arc<str>> = sig.generics.iter().map(|g| Arc::from(canonical_type_var_name(g))).collect();
-          env.harvest_type(&sig.return_type, def_owner_ns(Some(ext_name)));
-          env.type_aliases.insert(ext_name.to_string(), (generics, sig.return_type.clone()));
-        }
-        continue;
-      }
-      if ext_ns.as_ref() == "#union-members" {
-        if let CalcitTypeAnnotation::Tuple(members) = ext_ty.as_ref() {
-          let decl_ns = def_owner_ns(Some(ext_name));
-          for m in members.iter() {
-            env.harvest_type(m, decl_ns);
+      match ext_ns.as_ref() {
+        "#deftype" => {
+          if let CalcitTypeAnnotation::Fn(sig) = ext_ty.as_ref() {
+            let generics = sig.generics.iter().map(|g| Arc::from(canonical_type_var_name(g))).collect();
+            env.harvest_type(&sig.return_type, def_owner_ns(Some(ext_name)));
+            env.type_aliases.insert(ext_name.to_string(), (generics, sig.return_type.clone()));
           }
-          env.unions.insert(ext_name.to_string(), members.to_vec());
         }
-        continue;
+        "#union-members" => {
+          if let CalcitTypeAnnotation::Tuple(members) = ext_ty.as_ref() {
+            let decl_ns = def_owner_ns(Some(ext_name));
+            for m in members.iter() {
+              env.harvest_type(m, decl_ns);
+            }
+            env.unions.insert(ext_name.to_string(), members.to_vec());
+          }
+        }
+        _ => {
+          let full_key = format!("{ext_ns}/{ext_name}");
+          match ext_ty.as_ref() {
+            CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::Struct(s, _) => env.register_struct(Some(&full_key), s),
+            CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::Enum(e, _) => env.register_enum(Some(&full_key), e),
+            CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => env.register_trait(Some(&full_key), &ts[0]),
+            _ => {}
+          }
+          env.harvest_type(ext_ty, ext_ns);
+        }
       }
-      let full_key = format!("{ext_ns}/{ext_name}");
-      match ext_ty.as_ref() {
-        CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::Struct(s, _) => env.register_struct(Some(&full_key), s),
-        CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::Enum(e, _) => env.register_enum(Some(&full_key), e),
-        CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => env.register_trait(Some(&full_key), &ts[0]),
-        _ => {}
-      }
-      env.harvest_type(ext_ty, ext_ns);
     }
 
     for (ns, module) in &program.modules {
@@ -101,15 +102,9 @@ impl<'a> CoreLintEnv<'a> {
         let full_key = format!("{ns}/{name}");
         env.harvest_type(&def.schema, ns);
         match &def.kind {
-          TypedDefKind::StructDef(s) => {
-            env.register_struct(Some(&full_key), s);
-          }
-          TypedDefKind::EnumDef(e) => {
-            env.register_enum(Some(&full_key), e);
-          }
-          TypedDefKind::TraitDef(t) => {
-            env.register_trait(Some(&full_key), t);
-          }
+          TypedDefKind::StructDef(s) => env.register_struct(Some(&full_key), s),
+          TypedDefKind::EnumDef(e) => env.register_enum(Some(&full_key), e),
+          TypedDefKind::TraitDef(t) => env.register_trait(Some(&full_key), t),
           TypedDefKind::ImplDef(imp) => {
             if let Some(origin) = &imp.origin {
               env.register_trait(None, origin);
@@ -119,15 +114,12 @@ impl<'a> CoreLintEnv<'a> {
             }
             env.impls.push((ns.as_ref(), imp));
           }
-          TypedDefKind::Function(f) => {
-            env.harvest_fn(f, ns);
-          }
+          TypedDefKind::Function(f) => env.harvest_fn(f, ns),
           TypedDefKind::GlobalRef { init, value_ty } => {
             env.harvest_type(value_ty, ns);
             env.harvest_expr(init, ns);
           }
           TypedDefKind::Const(expr) => {
-            // `def PointAlias Point` names an existing nominal definition; register the alias key.
             match (&expr.kind, expr.ty.as_ref()) {
               (TypedExprKind::TypeValue(TypedTypeValue::StructDef(s)), _) | (_, CalcitTypeAnnotation::StructDef(s)) => {
                 env.register_struct(Some(&full_key), s);
@@ -144,6 +136,12 @@ impl<'a> CoreLintEnv<'a> {
     }
 
     env
+  }
+
+  fn insert_anon_fallback<V: Clone>(map: &mut HashMap<String, V>, has_def_ref: bool, ns: &str, name: &str, val: &V) {
+    if !has_def_ref && !ns.is_empty() {
+      map.entry(format!("{ns}/{name}")).or_insert_with(|| val.clone());
+    }
   }
 
   pub(super) fn register_struct(&mut self, explicit_key: Option<&str>, s: &Arc<CalcitStructDef>) {
@@ -174,73 +172,6 @@ impl<'a> CoreLintEnv<'a> {
     }
   }
 
-  fn register_nominal_in_ns(&mut self, ns: &str, ty: &CalcitTypeAnnotation) {
-    match ty {
-      CalcitTypeAnnotation::Struct(s, _) | CalcitTypeAnnotation::StructDef(s) => {
-        if s.definition_ref.is_none() && !ns.is_empty() {
-          self.structs.entry(format!("{ns}/{}", s.name)).or_insert_with(|| s.clone());
-        }
-        self.register_struct(None, s);
-      }
-      CalcitTypeAnnotation::Enum(e, _) | CalcitTypeAnnotation::EnumDef(e) => {
-        if e.definition_ref().is_none() && !ns.is_empty() {
-          self.enums.entry(format!("{ns}/{}", e.name())).or_insert_with(|| e.clone());
-        }
-        self.register_enum(None, e);
-      }
-      CalcitTypeAnnotation::DynTrait(t) => {
-        if t.definition_ref.is_none() && !ns.is_empty() {
-          self.traits.entry(format!("{ns}/{}", t.name)).or_insert_with(|| t.clone());
-        }
-        self.register_trait(None, t);
-      }
-      CalcitTypeAnnotation::TraitSet(ts) => {
-        for t in ts.iter() {
-          if t.definition_ref.is_none() && !ns.is_empty() {
-            self.traits.entry(format!("{ns}/{}", t.name)).or_insert_with(|| t.clone());
-          }
-          self.register_trait(None, t);
-        }
-      }
-      _ => {}
-    }
-  }
-
-  pub(super) fn qualify_type_refs_in_ns(&self, ty: &Arc<CalcitTypeAnnotation>, owner_ns: &str) -> Arc<CalcitTypeAnnotation> {
-    if owner_ns.is_empty() {
-      return ty.clone();
-    }
-    let is_known = |k: &str| -> bool {
-      self.structs.contains_key(k)
-        || self.enums.contains_key(k)
-        || self.unions.contains_key(k)
-        || self.traits.contains_key(k)
-        || self.type_aliases.contains_key(k)
-    };
-    crate::calcit::type_refs::map_type_references(ty.clone(), &|name, new_args| {
-      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
-      if !stripped.contains('/') {
-        let cand = format!("{owner_ns}/{stripped}");
-        if is_known(&cand) {
-          return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(cand), new_args));
-        }
-        let core_cand = format!("{CORE_NS}/{stripped}");
-        if is_known(&core_cand) {
-          return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(core_cand), new_args));
-        }
-      }
-      if !is_known(stripped)
-        && let Some((resolved_ns, resolved_def)) = crate::program::resolve_type_name_in_ns(owner_ns, stripped)
-      {
-        return Arc::new(CalcitTypeAnnotation::TypeRef(
-          Arc::from(format!("{resolved_ns}/{resolved_def}")),
-          new_args,
-        ));
-      }
-      Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), new_args))
-    })
-  }
-
   pub(super) fn register_trait(&mut self, explicit_key: Option<&str>, t: &Arc<CalcitTrait>) {
     if let Some(key) = explicit_key {
       self.traits.insert(key.to_owned(), t.clone());
@@ -253,12 +184,63 @@ impl<'a> CoreLintEnv<'a> {
     }
   }
 
-  pub(super) fn harvest_fn(&mut self, f: &TypedFn, ns: &str) {
-    for p in &f.params {
-      self.harvest_type(&p.ty, ns);
+  fn register_nominal_in_ns(&mut self, ns: &str, ty: &CalcitTypeAnnotation) {
+    match ty {
+      CalcitTypeAnnotation::Struct(s, _) | CalcitTypeAnnotation::StructDef(s) => {
+        Self::insert_anon_fallback(&mut self.structs, s.definition_ref.is_some(), ns, s.name.ref_str(), s);
+        self.register_struct(None, s);
+      }
+      CalcitTypeAnnotation::Enum(e, _) | CalcitTypeAnnotation::EnumDef(e) => {
+        Self::insert_anon_fallback(&mut self.enums, e.definition_ref().is_some(), ns, e.name().ref_str(), e);
+        self.register_enum(None, e);
+      }
+      CalcitTypeAnnotation::DynTrait(t) => {
+        Self::insert_anon_fallback(&mut self.traits, t.definition_ref.is_some(), ns, t.name.ref_str(), t);
+        self.register_trait(None, t);
+      }
+      CalcitTypeAnnotation::TraitSet(ts) => {
+        for t in ts.iter() {
+          Self::insert_anon_fallback(&mut self.traits, t.definition_ref.is_some(), ns, t.name.ref_str(), t);
+          self.register_trait(None, t);
+        }
+      }
+      _ => {}
     }
-    if let Some(rp) = &f.rest_param {
-      self.harvest_type(&rp.ty, ns);
+  }
+
+  pub(super) fn qualify_type_refs_in_ns(&self, ty: &Arc<CalcitTypeAnnotation>, owner_ns: &str) -> Arc<CalcitTypeAnnotation> {
+    if owner_ns.is_empty() {
+      return ty.clone();
+    }
+    let is_known = |k: &str| {
+      self.structs.contains_key(k)
+        || self.enums.contains_key(k)
+        || self.unions.contains_key(k)
+        || self.traits.contains_key(k)
+        || self.type_aliases.contains_key(k)
+    };
+    crate::calcit::type_refs::map_type_references(ty.clone(), &|name, new_args| {
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      if !stripped.contains('/') {
+        for prefix in [owner_ns, CORE_NS] {
+          let cand = format!("{prefix}/{stripped}");
+          if is_known(&cand) {
+            return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(cand), new_args));
+          }
+        }
+      }
+      if !is_known(stripped)
+        && let Some((r_ns, r_def)) = crate::program::resolve_type_name_in_ns(owner_ns, stripped)
+      {
+        return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{r_ns}/{r_def}")), new_args));
+      }
+      Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), new_args))
+    })
+  }
+
+  pub(super) fn harvest_fn(&mut self, f: &TypedFn, ns: &str) {
+    for p in f.params.iter().chain(f.rest_param.iter()) {
+      self.harvest_type(&p.ty, ns);
     }
     self.harvest_type(&f.return_ty, ns);
     for expr in &f.body {
@@ -276,27 +258,32 @@ impl<'a> CoreLintEnv<'a> {
   pub(super) fn harvest_expr(&mut self, expr: &TypedExpr, ns: &str) {
     self.harvest_type(&expr.ty, ns);
     match &expr.kind {
-      TypedExprKind::TypeValue(tv) => match tv {
-        TypedTypeValue::StructDef(s) => self.register_struct(None, s),
-        TypedTypeValue::EnumDef(e) => self.register_enum(None, e),
-        TypedTypeValue::Trait(t) => self.register_trait(None, t),
-        TypedTypeValue::Impl(imp) => {
-          if let Some(origin) = &imp.origin {
-            self.register_trait(None, origin);
-          }
+      TypedExprKind::TypeValue(TypedTypeValue::StructDef(s)) => self.register_struct(None, s),
+      TypedExprKind::TypeValue(TypedTypeValue::EnumDef(e)) => self.register_enum(None, e),
+      TypedExprKind::TypeValue(TypedTypeValue::Trait(t))
+      | TypedExprKind::TraitCall { trait_def: Some(t), .. }
+      | TypedExprKind::DynBox { trait_def: t, .. }
+      | TypedExprKind::JsHostBoundary(
+        crate::typed_ir::TypedJsHostOp::JsCast { trait_def: t, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def: t, .. },
+      ) => self.register_trait(None, t),
+      TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)) => {
+        if let Some(origin) = &imp.origin {
+          self.register_trait(None, origin);
         }
-      },
+      }
       TypedExprKind::Let { binding, .. } => self.harvest_type(&binding.ty, ns),
-      TypedExprKind::TraitCall { trait_def: Some(t), .. } => self.register_trait(None, t),
       TypedExprKind::StructConstruct { struct_def: Some(s), .. } => {
-        self.register_nominal_in_ns(ns, &CalcitTypeAnnotation::StructDef(s.clone()));
+        Self::insert_anon_fallback(&mut self.structs, s.definition_ref.is_some(), ns, s.name.ref_str(), s);
+        self.register_struct(None, s);
       }
       TypedExprKind::EnumConstruct { enum_def: Some(e), .. } => {
-        self.register_nominal_in_ns(ns, &CalcitTypeAnnotation::EnumDef(e.clone()));
+        Self::insert_anon_fallback(&mut self.enums, e.definition_ref().is_some(), ns, e.name().ref_str(), e);
+        self.register_enum(None, e);
       }
       TypedExprKind::Match { enum_def, arms, .. } => {
         if let Some(e) = enum_def {
-          self.register_nominal_in_ns(ns, &CalcitTypeAnnotation::EnumDef(e.clone()));
+          Self::insert_anon_fallback(&mut self.enums, e.definition_ref().is_some(), ns, e.name().ref_str(), e);
+          self.register_enum(None, e);
         }
         for arm in arms {
           if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
@@ -306,31 +293,21 @@ impl<'a> CoreLintEnv<'a> {
           }
         }
       }
-      TypedExprKind::ListLiteral { elem_ty, .. } | TypedExprKind::SetLiteral { elem_ty, .. } => {
-        self.harvest_type(elem_ty, ns);
-      }
+      TypedExprKind::ListLiteral { elem_ty, .. } | TypedExprKind::SetLiteral { elem_ty, .. } => self.harvest_type(elem_ty, ns),
       TypedExprKind::MapLiteral { key_ty, val_ty, .. } => {
         self.harvest_type(key_ty, ns);
         self.harvest_type(val_ty, ns);
       }
-      TypedExprKind::DynBox { trait_def, .. } => self.register_trait(None, trait_def),
       TypedExprKind::AnyDowncast { target_ty, .. } => self.harvest_type(target_ty, ns),
       TypedExprKind::Lambda(f) => {
         self.harvest_fn(f, ns);
         return;
       }
-      TypedExprKind::JsHostBoundary(op) => match op {
-        crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } => {
-          self.register_trait(None, trait_def);
+      TypedExprKind::JsHostBoundary(crate::typed_ir::TypedJsHostOp::JsCastFn { fn_sig, .. }) => {
+        for arg in fn_sig.arg_types.iter().chain(std::iter::once(&fn_sig.return_type)) {
+          self.harvest_type(arg, ns);
         }
-        crate::typed_ir::TypedJsHostOp::JsCastFn { fn_sig, .. } => {
-          for arg in &fn_sig.arg_types {
-            self.harvest_type(arg, ns);
-          }
-          self.harvest_type(&fn_sig.return_type, ns);
-        }
-        _ => {}
-      },
+      }
       _ => {}
     }
     expr.for_each_child(|child| self.harvest_expr(child, ns));
@@ -375,8 +352,8 @@ impl<'a> CoreLintEnv<'a> {
       }
       let mix = |a: (u64, u64), b: (u64, u64), tag: u64| hash2(tag, |h| (a, b).hash(h));
       let hs = |tag: u64, s1: &str, s2: &str| hash2(tag, |h| (s1, s2).hash(h));
-      let fold = |init: (u64, u64), xs: &[Arc<CalcitTypeAnnotation>], tag: u64, memo: &mut HashMap<usize, (u64, u64)>| {
-        xs.iter().fold(init, |acc, x| mix(acc, digest(x, ns, memo), tag))
+      let fold = |init: (u64, u64), xs: &[Arc<CalcitTypeAnnotation>], tag: u64, m: &mut HashMap<usize, (u64, u64)>| {
+        xs.iter().fold(init, |acc, x| mix(acc, digest(x, ns, m), tag))
       };
       let out = match ty.as_ref() {
         CalcitTypeAnnotation::List(e) => mix(hs(24, ns, ""), digest(e, ns, memo), 24),
@@ -402,15 +379,10 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::TraitSet(ts) => ts.iter().fold(hs(37, ns, &ts.len().to_string()), |acc, t| {
           mix(acc, hs(37, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()), 37)
         }),
-        CalcitTypeAnnotation::AssocType(base, assoc, args) => {
-          let init = mix(digest(base, ns, memo), hs(44, ns, assoc.ref_str()), 44);
-          fold(init, args, 44, memo)
-        }
+        CalcitTypeAnnotation::AssocType(b, a, args) => fold(mix(digest(b, ns, memo), hs(44, ns, a.ref_str()), 44), args, 44, memo),
         CalcitTypeAnnotation::Fn(f) => {
-          let mut acc = fold(hs(38, ns, &f.generics.join(",")), &f.arg_types, 38, memo);
-          if let Some(r) = &f.rest_type {
-            acc = mix(acc, digest(r, ns, memo), 39);
-          }
+          let acc = fold(hs(38, ns, &f.generics.join(",")), &f.arg_types, 38, memo);
+          let acc = f.rest_type.as_ref().map_or(acc, |r| mix(acc, digest(r, ns, memo), 39));
           mix(acc, digest(&f.return_type, ns, memo), 40)
         }
         CalcitTypeAnnotation::Union(u) => fold(hs(41, ns, u.name.ref_str()), &u.members(), 41, memo),
@@ -451,14 +423,6 @@ impl<'a> CoreLintEnv<'a> {
       fn join(&mut self, items: &[Arc<CalcitTypeAnnotation>], sep: &str, ns: &str, depth: usize) -> String {
         items.iter().map(|a| self.key(a, ns, depth)).collect::<Vec<_>>().join(sep)
       }
-      fn struct_fields(&mut self, s: &CalcitStructDef, ns: &str, depth: usize) -> String {
-        s.fields
-          .iter()
-          .zip(s.field_types.iter())
-          .map(|(f, ft)| format!("{}:{}", f.ref_str(), self.key(ft, ns, depth)))
-          .collect::<Vec<_>>()
-          .join(",")
-      }
       fn key(&mut self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str, mut depth: usize) -> String {
         const MAX_DEPTH: usize = 64;
         if self.budget == 0 {
@@ -466,54 +430,52 @@ impl<'a> CoreLintEnv<'a> {
         }
         let (mut current, mut active_ns, mut pushed) = (ty.clone(), current_ns.to_owned(), Vec::new());
         let cycle_key: Option<String> = loop {
-          match current.as_ref() {
-            CalcitTypeAnnotation::TypeRef(name, args) => {
-              let Some((alias_key, (generics, body))) = self.env.lookup_type_alias(name, &active_ns) else {
-                break None;
-              };
-              if generics.len() != args.len() {
-                break None;
-              }
-              let mut arg_keys = Vec::with_capacity(args.len());
-              for a in args.iter() {
-                let k = self.key(a, &active_ns, depth);
-                self.budget = self.budget.saturating_sub(k.len());
-                if self.budget == 0 {
-                  break;
-                }
-                arg_keys.push(k);
-              }
-              if self.budget == 0 {
-                break Some(Self::limit("budget_limit", &current, &active_ns));
-              }
-              let visit_sig = format!("alias:{alias_key}<{}>", arg_keys.join(","));
-              if !self.active.insert(visit_sig.clone()) {
-                break Some(format!("rec<{visit_sig}>"));
-              }
-              if depth >= MAX_DEPTH || visit_sig.len() >= self.budget {
-                self.active.remove(&visit_sig);
-                self.budget = 0;
-                break Some(Self::limit("unfold_limit", &current, &active_ns));
-              }
-              depth += 1;
-              pushed.push(visit_sig);
-              def_owner_ns(Some(&alias_key)).clone_into(&mut active_ns);
-              current = if generics.is_empty() {
-                body.clone()
-              } else {
-                let mut subst = HashMap::new();
-                for (g, ak) in generics.iter().zip(arg_keys.iter()) {
-                  insert_type_var_binding(
-                    &mut subst,
-                    g,
-                    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#prekeyed:{ak}")))),
-                  );
-                }
-                body.substitute_type_vars(&subst)
-              };
-            }
-            _ => break None,
+          let CalcitTypeAnnotation::TypeRef(name, args) = current.as_ref() else {
+            break None;
+          };
+          let Some((alias_key, (generics, body))) = self.env.lookup_type_alias(name, &active_ns) else {
+            break None;
+          };
+          if generics.len() != args.len() {
+            break None;
           }
+          let mut arg_keys = Vec::with_capacity(args.len());
+          for a in args.iter() {
+            let k = self.key(a, &active_ns, depth);
+            self.budget = self.budget.saturating_sub(k.len());
+            if self.budget == 0 {
+              break;
+            }
+            arg_keys.push(k);
+          }
+          if self.budget == 0 {
+            break Some(Self::limit("budget_limit", &current, &active_ns));
+          }
+          let visit_sig = format!("alias:{alias_key}<{}>", arg_keys.join(","));
+          if !self.active.insert(visit_sig.clone()) {
+            break Some(format!("rec<{visit_sig}>"));
+          }
+          if depth >= MAX_DEPTH || visit_sig.len() >= self.budget {
+            self.active.remove(&visit_sig);
+            self.budget = 0;
+            break Some(Self::limit("unfold_limit", &current, &active_ns));
+          }
+          depth += 1;
+          pushed.push(visit_sig);
+          def_owner_ns(Some(&alias_key)).clone_into(&mut active_ns);
+          current = if generics.is_empty() {
+            body.clone()
+          } else {
+            let mut subst = HashMap::new();
+            for (g, ak) in generics.iter().zip(arg_keys.iter()) {
+              insert_type_var_binding(
+                &mut subst,
+                g,
+                Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(format!("#prekeyed:{ak}")))),
+              );
+            }
+            body.substitute_type_vars(&subst)
+          };
         };
         if let Some(rec) = cycle_key {
           for k in pushed {
@@ -522,98 +484,62 @@ impl<'a> CoreLintEnv<'a> {
           return rec;
         }
         let ns = active_ns.as_str();
+        let trait_id = |t: &CalcitTrait| {
+          format!(
+            "{}#{}@{:?}",
+            t.definition_ref.as_deref().unwrap_or("<anon>"),
+            t.name.ref_str(),
+            t.runtime_id
+          )
+        };
         let out = match current.as_ref() {
-          CalcitTypeAnnotation::Syntax(k) => format!("syntax:{k:?}"),
-          CalcitTypeAnnotation::Macro(m) => format!("macro<{m:?}>"),
-          CalcitTypeAnnotation::TypeSlot(s) => format!("typeslot<{s}>"),
           CalcitTypeAnnotation::TypeVar(v) => v
             .strip_prefix("#prekeyed:")
             .map_or_else(|| format!("tv:{}", canonical_type_var_name(v)), str::to_owned),
           CalcitTypeAnnotation::AssocType(base, assoc, args) => {
-            let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
-            if projected.as_ref() != current.as_ref() {
-              self.key(&projected, ns, depth + 1)
+            let proj = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
+            if proj.as_ref() != current.as_ref() {
+              self.key(&proj, ns, depth + 1)
             } else {
-              let bk = self.key(base, ns, depth);
-              if args.is_empty() {
-                format!("assoc<{bk}::{}>", assoc.ref_str())
-              } else {
-                format!("assoc<{bk}::{}<{}>>", assoc.ref_str(), self.join(args, ",", ns, depth))
-              }
+              format!(
+                "assoc<{}::{}<{}>",
+                self.key(base, ns, depth),
+                assoc.ref_str(),
+                self.join(args, ",", ns, depth)
+              )
             }
           }
-          CalcitTypeAnnotation::List(inner)
-          | CalcitTypeAnnotation::Set(inner)
-          | CalcitTypeAnnotation::Ref(inner, _)
-          | CalcitTypeAnnotation::Variadic(inner)
-          | CalcitTypeAnnotation::Nullable(inner) => {
-            let prefix = match current.as_ref() {
-              CalcitTypeAnnotation::List(_) => "list",
-              CalcitTypeAnnotation::Set(_) => "set",
-              CalcitTypeAnnotation::Ref(_, _) => "ref",
-              CalcitTypeAnnotation::Variadic(_) => "var",
-              _ => "null",
-            };
-            format!("{prefix}<{}>", self.key(inner, ns, depth))
-          }
+          CalcitTypeAnnotation::List(i) => format!("list<{}>", self.key(i, ns, depth)),
+          CalcitTypeAnnotation::Set(i) => format!("set<{}>", self.key(i, ns, depth)),
+          CalcitTypeAnnotation::Ref(i, _) => format!("ref<{}>", self.key(i, ns, depth)),
+          CalcitTypeAnnotation::Variadic(i) => format!("var<{}>", self.key(i, ns, depth)),
+          CalcitTypeAnnotation::Nullable(i) => format!("null<{}>", self.key(i, ns, depth)),
           CalcitTypeAnnotation::Map(k, v) => format!("map<{},{}>", self.key(k, ns, depth), self.key(v, ns, depth)),
           CalcitTypeAnnotation::Tuple(xs) => format!("tuple<[{}]>", self.join(xs, ",", ns, depth)),
-          CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::Struct(s, _) => {
-            let (owner, fields) = (s.definition_ref.as_deref().unwrap_or("<anon>"), self.struct_fields(s, ns, depth));
-            match current.as_ref() {
-              CalcitTypeAnnotation::Struct(_, args) => {
-                format!(
-                  "struct<{owner}#{}[{fields}]<{}>>",
-                  s.name.ref_str(),
-                  self.join(args, ",", ns, depth)
-                )
-              }
-              _ => format!("struct_def<{owner}#{}[{fields}]>", s.name.ref_str()),
-            }
-          }
-          CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::Enum(e, _) => {
-            let owner = e.definition_ref().map_or("<anon>", |v| v.as_ref());
-            match current.as_ref() {
-              CalcitTypeAnnotation::Enum(_, args) => {
-                format!("enum<{owner}#{}<{}>>", e.name().ref_str(), self.join(args, ",", ns, depth))
-              }
-              _ => {
-                let vars = e
-                  .variants()
-                  .iter()
-                  .map(|v| format!("{}:({})", v.tag.ref_str(), self.join(v.payload_types(), ",", ns, depth)))
-                  .collect::<Vec<_>>()
-                  .join("|");
-                format!("enum_def<{owner}#{}{{{vars}}}>", e.name().ref_str())
-              }
-            }
-          }
-          CalcitTypeAnnotation::DynTrait(t) => format!(
-            "dyn_trait<{}#{}@{:?}>",
-            t.definition_ref.as_deref().unwrap_or("<anon>"),
-            t.name.ref_str(),
-            t.runtime_id
+          CalcitTypeAnnotation::Struct(s, args) => format!(
+            "struct<{}#{}<{}>>",
+            s.definition_ref.as_deref().unwrap_or("<anon>"),
+            s.name.ref_str(),
+            self.join(args, ",", ns, depth)
           ),
-          CalcitTypeAnnotation::TraitSet(ts) => match ts.as_slice() {
-            [t] => format!(
-              "trait<{}#{}@{:?}>",
-              t.definition_ref.as_deref().unwrap_or("<anon>"),
-              t.name.ref_str(),
-              t.runtime_id
-            ),
-            _ => format!(
-              "traits<[{}]>",
-              ts.iter()
-                .map(|t| format!(
-                  "{}#{}@{:?}",
-                  t.definition_ref.as_deref().unwrap_or("<anon>"),
-                  t.name.ref_str(),
-                  t.runtime_id
-                ))
-                .collect::<Vec<_>>()
-                .join("+")
-            ),
-          },
+          CalcitTypeAnnotation::StructDef(s) => format!(
+            "struct_def<{}#{}>",
+            s.definition_ref.as_deref().unwrap_or("<anon>"),
+            s.name.ref_str()
+          ),
+          CalcitTypeAnnotation::Enum(e, args) => format!(
+            "enum<{}#{}<{}>>",
+            e.definition_ref().map_or("<anon>", |v| v.as_ref()),
+            e.name().ref_str(),
+            self.join(args, ",", ns, depth)
+          ),
+          CalcitTypeAnnotation::EnumDef(e) => format!(
+            "enum_def<{}#{}>",
+            e.definition_ref().map_or("<anon>", |v| v.as_ref()),
+            e.name().ref_str()
+          ),
+          CalcitTypeAnnotation::DynTrait(t) => format!("dyn_trait<{}>", trait_id(t)),
+          CalcitTypeAnnotation::TraitSet(ts) => format!("traits<[{}]>", ts.iter().map(|t| trait_id(t)).collect::<Vec<_>>().join("+")),
           CalcitTypeAnnotation::TypeRef(name, args) => {
             let arg_s = self.join(args, ",", ns, depth);
             if let Some(s) = self.env.lookup_struct_by_name(name, ns) {
@@ -633,12 +559,15 @@ impl<'a> CoreLintEnv<'a> {
             }
           }
           CalcitTypeAnnotation::Fn(f) => {
-            let params = self.join(&f.arg_types, ",", ns, depth);
             let rest = f
               .rest_type
               .as_ref()
               .map_or_else(String::new, |r| format!("..{}", self.key(r, ns, depth)));
-            format!("fn<({params}{rest})->{}>", self.key(&f.return_type, ns, depth))
+            format!(
+              "fn<({}{rest})->{}>",
+              self.join(&f.arg_types, ",", ns, depth),
+              self.key(&f.return_type, ns, depth)
+            )
           }
           CalcitTypeAnnotation::Union(u) => format!("union_custom<{}[{}]>", u.name.ref_str(), self.join(&u.members(), "|", ns, depth)),
           CalcitTypeAnnotation::TraitDef(t) => {
@@ -690,10 +619,9 @@ impl<'a> CoreLintEnv<'a> {
           .definition_ref()
           .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
           .unwrap_or(current_ns);
-        let mut members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+        let mut members = Vec::new();
         for raw_m in u.members() {
-          let qualified = self.qualify_type_refs_in_ns(&raw_m, decl_ns);
-          let unfolded = self.unfold_type_alias(&qualified, decl_ns);
+          let unfolded = self.unfold_type_alias(&self.qualify_type_refs_in_ns(&raw_m, decl_ns), decl_ns);
           if let Some((_, nested)) = self.resolve_closed_union_members(&unfolded, decl_ns) {
             members.extend(nested);
           } else {
@@ -704,7 +632,7 @@ impl<'a> CoreLintEnv<'a> {
           "BranchJoin".to_owned()
         } else {
           u.definition_ref()
-            .map(|r| r.to_string())
+            .map(ToString::to_string)
             .unwrap_or_else(|| format!("UnionDef:{}", u.name.ref_str()))
         };
         let key = format!(
@@ -727,8 +655,7 @@ impl<'a> CoreLintEnv<'a> {
     current_ns: &str,
   ) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)> {
     let (root_key, _) = self.lookup_union_key_and_raw_members(raw_name, current_ns)?;
-    let mut visited = HashSet::new();
-    let mut out = Vec::new();
+    let (mut visited, mut out) = (HashSet::new(), Vec::new());
     self.collect_union_members_into(&root_key, current_ns, &mut visited, &mut out);
     Some((root_key, out))
   }
@@ -743,7 +670,7 @@ impl<'a> CoreLintEnv<'a> {
     if !visited.insert(union_key.to_owned()) {
       return;
     }
-    let decl_ns = union_key.rsplit_once('/').map(|(ns, _)| ns).unwrap_or(current_ns);
+    let decl_ns = union_key.rsplit_once('/').map_or(current_ns, |(ns, _)| ns);
     if let Some((_, raw_members)) = self.lookup_union_key_and_raw_members(union_key, decl_ns) {
       for member in raw_members {
         let unfolded = self.unfold_type_alias(&member, decl_ns);
@@ -759,79 +686,73 @@ impl<'a> CoreLintEnv<'a> {
     }
   }
 
-  /// Unfold `deftype` / non-constructor value-schema `TypeRef` aliases
-  /// without consulting `PROGRAM_CODE_DATA`, stopping at concrete types or nominal `Struct`/`Enum`/`Union`/`Trait`.
+  /// Unfold `deftype` / non-constructor value-schema `TypeRef` aliases without consulting `PROGRAM_CODE_DATA`.
   pub(super) fn unfold_type_alias(&self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> Arc<CalcitTypeAnnotation> {
-    let mut current = ty.clone();
-    let mut active_ns = current_ns.to_owned();
-    let mut visited: Vec<String> = Vec::new();
-
+    let (mut current, mut active_ns, mut visited) = (ty.clone(), current_ns.to_owned(), Vec::new());
     for _ in 0..64 {
-      match current.as_ref() {
-        CalcitTypeAnnotation::TypeRef(name, args) => {
-          if let Some((alias_key, (generics, body))) = self.lookup_type_alias(name, &active_ns) {
-            if generics.len() != args.len() {
-              return current;
-            }
-            let visit_sig = format!("alias:{alias_key}:{}", current.to_brief_string());
-            if visited.contains(&visit_sig) {
-              return current;
-            }
-            visited.push(visit_sig);
-            active_ns = alias_key.rsplit_once('/').map(|(ns, _)| ns.to_owned()).unwrap_or_default();
-            if generics.is_empty() {
-              current = body.clone();
-            } else {
-              current = body.substitute_type_vars(&build_type_var_subst(generics, args));
-            }
-            continue;
-          }
-
-          let stripped = name.trim_start_matches('\'').trim_start_matches(':');
-          if args.is_empty()
-            && self.lookup_struct_by_name(stripped, &active_ns).is_none()
-            && self.lookup_enum_by_name(stripped, &active_ns).is_none()
-            && self.lookup_union_key_and_raw_members(stripped, &active_ns).is_none()
-            && self.lookup_trait_by_name(stripped, &active_ns).is_none()
-          {
-            let (cand_ns, cand_def) = match stripped.split_once('/') {
-              Some((n, d)) => (n, d),
-              None if !active_ns.is_empty() => (active_ns.as_str(), stripped),
-              None => (CORE_NS, stripped),
-            };
-            let lookup_key = (Arc::from(cand_ns), Arc::from(cand_def));
-            let val_schema = self
-              .defs
-              .get(&lookup_key)
-              .and_then(|d| matches!(d.kind, TypedDefKind::Const(_) | TypedDefKind::Function(_)).then_some(&d.schema))
-              .or_else(|| self.external_schemas.get(&lookup_key));
-            if let Some(schema) = val_schema
-              && !matches!(
-                schema.as_ref(),
-                CalcitTypeAnnotation::Dynamic
-                  | CalcitTypeAnnotation::StructDef(_)
-                  | CalcitTypeAnnotation::EnumDef(_)
-                  | CalcitTypeAnnotation::TraitDef(_)
-                  | CalcitTypeAnnotation::ImplDef(_)
-                  | CalcitTypeAnnotation::OpenFamily(_)
-                  | CalcitTypeAnnotation::Macro(_)
-                  | CalcitTypeAnnotation::Syntax(_)
-                  | CalcitTypeAnnotation::TraitSet(_)
-              )
-            {
-              let visit_sig = format!("val:{cand_ns}/{cand_def}");
-              if !visited.contains(&visit_sig) {
-                visited.push(visit_sig);
-                active_ns = cand_ns.to_owned();
-                current = schema.clone();
-                continue;
-              }
-            }
-          }
+      let CalcitTypeAnnotation::TypeRef(name, args) = current.as_ref() else {
+        return current;
+      };
+      if let Some((alias_key, (generics, body))) = self.lookup_type_alias(name, &active_ns) {
+        if generics.len() != args.len() {
           return current;
         }
-        _ => return current,
+        let sig = format!("alias:{alias_key}:{}", current.to_brief_string());
+        if visited.contains(&sig) {
+          return current;
+        }
+        visited.push(sig);
+        active_ns = alias_key.rsplit_once('/').map(|(ns, _)| ns.to_owned()).unwrap_or_default();
+        current = if generics.is_empty() {
+          body.clone()
+        } else {
+          body.substitute_type_vars(&build_type_var_subst(generics, args))
+        };
+        continue;
       }
+
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      if args.is_empty()
+        && self.lookup_struct_by_name(stripped, &active_ns).is_none()
+        && self.lookup_enum_by_name(stripped, &active_ns).is_none()
+        && self.lookup_union_key_and_raw_members(stripped, &active_ns).is_none()
+        && self.lookup_trait_by_name(stripped, &active_ns).is_none()
+      {
+        let (cand_ns, cand_def) = match stripped.split_once('/') {
+          Some((n, d)) => (n, d),
+          None if !active_ns.is_empty() => (active_ns.as_str(), stripped),
+          None => (CORE_NS, stripped),
+        };
+        let lookup_key = (Arc::from(cand_ns), Arc::from(cand_def));
+        let val_schema = self
+          .defs
+          .get(&lookup_key)
+          .and_then(|d| matches!(d.kind, TypedDefKind::Const(_) | TypedDefKind::Function(_)).then_some(&d.schema))
+          .or_else(|| self.external_schemas.get(&lookup_key));
+        if let Some(schema) = val_schema
+          && !matches!(
+            schema.as_ref(),
+            CalcitTypeAnnotation::Dynamic
+              | CalcitTypeAnnotation::StructDef(_)
+              | CalcitTypeAnnotation::EnumDef(_)
+              | CalcitTypeAnnotation::TraitDef(_)
+              | CalcitTypeAnnotation::ImplDef(_)
+              | CalcitTypeAnnotation::OpenFamily(_)
+              | CalcitTypeAnnotation::Macro(_)
+              | CalcitTypeAnnotation::Syntax(_)
+              | CalcitTypeAnnotation::TraitSet(_)
+          )
+        {
+          let sig = format!("val:{cand_ns}/{cand_def}");
+          if !visited.contains(&sig) {
+            visited.push(sig);
+            active_ns = cand_ns.to_owned();
+            current = schema.clone();
+            continue;
+          }
+        }
+      }
+      return current;
     }
     current
   }
@@ -844,8 +765,7 @@ impl<'a> CoreLintEnv<'a> {
   }
 
   pub(super) fn resolve_to_fn(&self, ty: &CalcitTypeAnnotation, current_ns: &str) -> Option<Arc<CalcitFnTypeAnnotation>> {
-    let unfolded = self.unfold_raw(ty, current_ns);
-    unfolded.resolve_to_fn()
+    self.unfold_raw(ty, current_ns).resolve_to_fn()
   }
 
   pub(super) fn lookup_trait_by_name(&self, raw_name: &str, current_ns: &str) -> Option<Arc<CalcitTrait>> {
@@ -857,13 +777,9 @@ impl<'a> CoreLintEnv<'a> {
     ty: &CalcitTypeAnnotation,
     current_ns: &str,
   ) -> Option<(Arc<CalcitStructDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
-    let unfolded = self.unfold_raw(ty, current_ns);
-    match unfolded.as_ref() {
+    match self.unfold_raw(ty, current_ns).as_ref() {
       CalcitTypeAnnotation::Struct(s, args) => Some((s.clone(), args.as_ref().clone())),
-      CalcitTypeAnnotation::TypeRef(name, args) => {
-        let s = self.lookup_struct_by_name(name, current_ns)?;
-        Some((s, args.as_ref().clone()))
-      }
+      CalcitTypeAnnotation::TypeRef(name, args) => Some((self.lookup_struct_by_name(name, current_ns)?, args.as_ref().clone())),
       _ => None,
     }
   }
@@ -873,20 +789,15 @@ impl<'a> CoreLintEnv<'a> {
     ty: &CalcitTypeAnnotation,
     current_ns: &str,
   ) -> Option<(Arc<CalcitEnumDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
-    let unfolded = self.unfold_raw(ty, current_ns);
-    match unfolded.as_ref() {
+    match self.unfold_raw(ty, current_ns).as_ref() {
       CalcitTypeAnnotation::Enum(e, args) => Some((e.clone(), args.as_ref().clone())),
-      CalcitTypeAnnotation::TypeRef(name, args) => {
-        let e = self.lookup_enum_by_name(name, current_ns)?;
-        Some((e, args.as_ref().clone()))
-      }
+      CalcitTypeAnnotation::TypeRef(name, args) => Some((self.lookup_enum_by_name(name, current_ns)?, args.as_ref().clone())),
       _ => None,
     }
   }
 
   pub(super) fn resolve_trait(&self, ty: &CalcitTypeAnnotation, current_ns: &str) -> Option<Arc<CalcitTrait>> {
-    let unfolded = self.unfold_raw(ty, current_ns);
-    match unfolded.as_ref() {
+    match self.unfold_raw(ty, current_ns).as_ref() {
       CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
       CalcitTypeAnnotation::TraitSet(ts) if ts.len() == 1 => Some(ts[0].clone()),
       CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => self.lookup_trait_by_name(name, current_ns),
@@ -894,49 +805,26 @@ impl<'a> CoreLintEnv<'a> {
     }
   }
 
-  /// Normalize `TypeRef` and `TypeSlot` references to concrete nodes so
-  /// `canonical_type_key` can compute deterministic keys without touching
-  /// `PROGRAM_CODE_DATA`.
+  /// Normalize `TypeRef` references to concrete nodes so `canonical_type_key` works without `PROGRAM_CODE_DATA`.
   pub(super) fn normalize_for_type_id(&self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> Arc<CalcitTypeAnnotation> {
-    let unfolded = self.unfold_type_alias(ty, current_ns);
-    let norm_list = |xs: &[Arc<CalcitTypeAnnotation>]| Arc::new(xs.iter().map(|a| self.normalize_for_type_id(a, current_ns)).collect());
-    match unfolded.as_ref() {
-      CalcitTypeAnnotation::TypeRef(name, args) => {
-        let norm_args = norm_list(args);
-        if let Some(s) = self.lookup_struct_by_name(name, current_ns) {
-          return Arc::new(CalcitTypeAnnotation::Struct(s, norm_args));
+    crate::calcit::type_refs::map_type_references(ty.clone(), &|name, args| {
+      let unfolded = self.unfold_type_alias(&Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), args)), current_ns);
+      match unfolded.as_ref() {
+        CalcitTypeAnnotation::TypeRef(uname, uargs) => {
+          if let Some(s) = self.lookup_struct_by_name(uname, current_ns) {
+            Arc::new(CalcitTypeAnnotation::Struct(s, uargs.clone()))
+          } else if let Some(e) = self.lookup_enum_by_name(uname, current_ns) {
+            Arc::new(CalcitTypeAnnotation::Enum(e, uargs.clone()))
+          } else {
+            unfolded
+          }
         }
-        if let Some(e) = self.lookup_enum_by_name(name, current_ns) {
-          return Arc::new(CalcitTypeAnnotation::Enum(e, norm_args));
-        }
-        Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), norm_args))
+        _ => self.normalize_for_type_id(&unfolded, current_ns),
       }
-      CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(self.normalize_for_type_id(inner, current_ns))),
-      CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(self.normalize_for_type_id(inner, current_ns))),
-      CalcitTypeAnnotation::Ref(inner, note) => {
-        Arc::new(CalcitTypeAnnotation::Ref(self.normalize_for_type_id(inner, current_ns), *note))
-      }
-      CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(self.normalize_for_type_id(inner, current_ns))),
-      CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
-        self.normalize_for_type_id(k, current_ns),
-        self.normalize_for_type_id(v, current_ns),
-      )),
-      CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(norm_list(items))),
-      CalcitTypeAnnotation::Struct(s, args) => Arc::new(CalcitTypeAnnotation::Struct(s.clone(), norm_list(args))),
-      CalcitTypeAnnotation::Enum(e, args) => Arc::new(CalcitTypeAnnotation::Enum(e.clone(), norm_list(args))),
-      CalcitTypeAnnotation::Fn(sig) => {
-        let mut cloned = sig.as_ref().clone();
-        cloned.arg_types = sig.arg_types.iter().map(|a| self.normalize_for_type_id(a, current_ns)).collect();
-        cloned.rest_type = sig.rest_type.as_ref().map(|r| self.normalize_for_type_id(r, current_ns));
-        cloned.return_type = self.normalize_for_type_id(&sig.return_type, current_ns);
-        Arc::new(CalcitTypeAnnotation::Fn(Arc::new(cloned)))
-      }
-      _ => unfolded,
-    }
+    })
   }
 
-  /// Self-contained canonical `Any` type key computation that resolves `defunion`
-  /// `TypeRef`s from `CoreLintEnv` without consulting `PROGRAM_CODE_DATA`.
+  /// Self-contained canonical `Any` type key computation without consulting `PROGRAM_CODE_DATA`.
   pub(super) fn canonical_type_key(
     &self,
     ty: &Arc<CalcitTypeAnnotation>,
@@ -944,10 +832,9 @@ impl<'a> CoreLintEnv<'a> {
   ) -> Result<String, crate::calcit::CanonicalTypeIdError> {
     let normalized = self.normalize_for_type_id(ty, current_ns);
     let resolve_union = |name: &str| {
-      self.resolve_union_members_flat(name, current_ns).map(|(key, members)| {
-        let norm_members = members.iter().map(|m| self.normalize_for_type_id(m, current_ns)).collect();
-        (key, norm_members)
-      })
+      self
+        .resolve_union_members_flat(name, current_ns)
+        .map(|(key, members)| (key, members.iter().map(|m| self.normalize_for_type_id(m, current_ns)).collect()))
     };
     canonical_type_key_with_union_resolver(&normalized, None, Some(&resolve_union))
   }
