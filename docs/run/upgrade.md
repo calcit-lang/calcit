@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.66.0-rc.2（预览版）：Core IR 脱糖保留二元数值 `&min`/`&max`
+
+本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.2`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。在 `0.66.0-rc.1` 基础上修复一项 Core IR 脱糖回归：
+
+- **保留二元数值 `&min`/`&max`**：修复 Core IR 脱糖阶段误将二元数值 `&min`/`&max` 展开或改写的问题，确保 JS 与 WASM 后端一致保留二元数值最值语义，解除 `Respo/respo.calcit`、`WebGPU-Art/lagopus` 与 `Phlox-GL/phlox` 的构建/运行阻塞。
+
 ## 0.66.0-rc.1（预览版）：诊断编码收敛与编译器管线统一
 
 本预览版将 Calcit CLI 与 `@calcit/procs` 同步发布为 `0.66.0-rc.1`（npm 预览渠道 `next`，正式渠道 `latest` 仍保持 `0.65.0`）。本版本聚焦编译器深度精简与效果多态补齐：
