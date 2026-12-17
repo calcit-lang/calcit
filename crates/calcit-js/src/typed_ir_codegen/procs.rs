@@ -377,11 +377,8 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
 pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   match (def, emitted.as_slice()) {
-    ("identity" | "js-value:from", [x]) => format!("({x})"),
+    ("js-value:from", [x]) => format!("({x})"),
     ("constantly", [x]) => format!("(($v) => () => $v)({x})"),
-    ("inc", [x]) => format!("(({x}) + 1)"),
-    ("dec", [x]) => format!("(({x}) - 1)"),
-    ("negate", [x]) => format!("(-({x}))"),
     ("&call-spread", [callee, rest @ ..]) if !rest.is_empty() => format!("$callSpread({callee}, {})", rest.join(", ")),
     ("&method-spread", [m, rest @ ..]) if !rest.is_empty() => format!("$methodSpread({m}, {})", rest.join(", ")),
     ("&apply-proc", [p, rest @ ..]) if !rest.is_empty() => format!("$applyProc({p}, {})", rest.join(", ")),
@@ -411,7 +408,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("format-cirru-edn", [v, inline_opt]) => format!("$formatCirruEdn({v}, {inline_opt})"),
     ("edn:format", [v]) => format!("$ednFormatValue({v}, true)"),
     ("edn:format", [v, inline_opt]) => format!("$ednFormatValue({v}, {inline_opt})"),
-    ("'", xs) => format!("[{}]", xs.join(", ")),
     ("&init-builtin-impls!", []) => "undefined".to_owned(),
     (d, [n]) if number_convert_kind(d).is_some() => {
       let kind = number_convert_kind(d).expect("checked Some");
@@ -419,54 +415,19 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     }
     ("to-tag", [s]) => format!("Symbol.for(\":\" + $turnStr({s}))"),
     ("to-symbol", [s]) => format!("$sym($turnStr({s}))"),
-    ("number?", [v]) => format!("(typeof ({v}) === \"number\")"),
-    ("string?", [v]) => format!("(typeof ({v}) === \"string\")"),
-    ("bool?", [v]) => format!("(typeof ({v}) === \"boolean\")"),
-    ("nil?", [v]) => format!("(({v}) === null)"),
-    ("tag?", [v]) => format!("(typeof ({v}) === \"symbol\")"),
-    ("map?", [v]) => format!("(({v}) instanceof Map)"),
-    ("set?", [v]) => format!("(({v}) instanceof Set)"),
-    ("fn?", [v]) => format!("(typeof ({v}) === \"function\")"),
-    ("blank?", [s]) => format!("(({s}).trim().length === 0)"),
     ("min", [xs]) => format!("$collMin({xs})"),
     ("max", [xs]) => format!("$collMax({xs})"),
-    ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
-    ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
-    ("+", []) => "0".to_owned(),
-    ("+", [x]) => format!("(+({x}))"),
-    ("+", xs) => format!("({})", xs.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" + ")),
+    ("min", [a, b]) => format!("Math.min({a}, {b})"),
+    ("max", [a, b]) => format!("Math.max({a}, {b})"),
     ("-", [x]) => format!("(-({x}))"),
-    ("-", [head, rest @ ..]) if !rest.is_empty() => {
-      let mut acc = format!("({head})");
-      for item in rest {
-        acc = format!("({acc} - ({item}))");
-      }
-      acc
-    }
-    ("*", []) => "1".to_owned(),
-    ("*", [x]) => format!("(+({x}))"),
-    ("*", xs) => format!("({})", xs.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" * ")),
-    ("/", [x]) => format!("(1 / ({x}))"),
-    ("/", [head, rest @ ..]) if !rest.is_empty() => {
-      let mut acc = format!("({head})");
-      for item in rest {
-        acc = format!("({acc} / ({item}))");
-      }
-      acc
-    }
     ("=", [_]) => "true".to_owned(),
-    ("=", [a, b]) => format!("$eq({a}, {b})"),
     ("=", xs) if xs.len() > 2 => format!("$eqAll({})", xs.join(", ")),
-    ("not=" | "/=", [a, b]) => format!("(!$eq({a}, {b}))"),
-    ("<", [a, b]) => format!("(({a}) < ({b}))"),
     ("<", xs) if xs.len() > 2 => format!("$ltChain({})", xs.join(", ")),
-    (">", [a, b]) => format!("(({a}) > ({b}))"),
     (">", xs) if xs.len() > 2 => format!("$gtChain({})", xs.join(", ")),
-    ("<=" | "&<=", [a, b]) => format!("(({a}) <= ({b}))"),
+    ("<=", [a, b]) => format!("(({a}) <= ({b}))"),
     ("<=", xs) if xs.len() > 2 => format!("$leChain({})", xs.join(", ")),
-    (">=" | "&>=", [a, b]) => format!("(({a}) >= ({b}))"),
+    (">=", [a, b]) => format!("(({a}) >= ({b}))"),
     (">=", xs) if xs.len() > 2 => format!("$geChain({})", xs.join(", ")),
-    ("non-nil?", [v]) => format!("(({v}) !== null)"),
     ("buffer?", [v]) => format!("(({v}) instanceof Uint8Array)"),
     ("str", []) => "\"\"".to_owned(),
     ("str", [x]) => format!("$toStr({x})"),
@@ -484,29 +445,12 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("&number:empty", [x]) => format!("(({x}), 0)"),
     ("&str:empty", [x]) => format!("(({x}), \"\")"),
     ("&dbg-print", [v]) => format!("(console.log($printable({v})), undefined)"),
-    ("&edn:parse-pure", [s]) => format!("$ednParseValue({s})"),
-    ("butlast", [xs]) => format!("({xs}).slice(0, -1)"),
-    ("append", [xs, item]) => format!("[...({xs}), {item}]"),
-    ("prepend", [xs, item]) => format!("[{item}, ...({xs})]"),
-    ("sort", [xs]) => format!("$listSort({xs}, $compare)"),
-    ("sort", [xs, cmp]) => format!("$listSort({xs}, {cmp})"),
-    ("keys" | "&map:keys", [m]) => format!("new Set(({m}).keys())"),
-    ("values" | "vals" | "&map:vals", [m]) => format!("Array.from(({m}).values())"),
-    ("&map:to-list", [m]) => format!("Array.from(({m}).entries())"),
     (d, [s, rest @ ..]) if core_set_op_helper(d).is_some() => {
       if rest.is_empty() {
         format!("new Set({s})")
       } else {
         let helper = core_set_op_helper(d).expect("checked Some");
         format!("{helper}({s}, {})", rest.join(", "))
-      }
-    }
-    ("&list:foldl-shortcut", [xs, init, def, f]) => format!("$listFoldlShortcut({xs}, {init}, {def}, {f})"),
-    ("::" | "&::", [tag, rest @ ..]) => {
-      if rest.is_empty() {
-        format!("$anonEnum({tag})")
-      } else {
-        format!("$anonEnum({tag}, {})", rest.join(", "))
       }
     }
     ("concat", []) => "[]".to_owned(),
@@ -548,7 +492,6 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("read-stdin-text", []) => {
       "$readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\")".to_owned()
     }
-    ("try-struct-assoc", [s, k, v]) => format!("$structTryWith({s}, {k}, {v})"),
     ("wait-ms", [ms]) => format!("$waitMs({ms}, \"wait-ms failed\")"),
     ("secure-random-bytes", [size]) => format!("$secureRandomBytes({size}, \"secure-random-bytes failed\")"),
     ("dbg", [x]) => format!("$dbg({x})"),
@@ -715,9 +658,9 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     NativeListFirst => check_unary(proc, &emitted, ctx, |xs| format!("$listFirst({xs})")),
     NativeListLast => check_unary(proc, &emitted, ctx, |xs| format!("$listLast({xs})")),
     NativeListRest => check_unary(proc, &emitted, ctx, |xs| format!("({xs}).slice(1)")),
-    NativeListButlast | Butlast => check_unary(proc, &emitted, ctx, |xs| format!("({xs}).slice(0, -1)")),
-    NativeListAppend | Append => check_binary(proc, &emitted, ctx, |xs, item| format!("[...({xs}), {item}]")),
-    NativeListPrepend | Prepend => check_binary(proc, &emitted, ctx, |xs, item| format!("[{item}, ...({xs})]")),
+    NativeListButlast => check_unary(proc, &emitted, ctx, |xs| format!("({xs}).slice(0, -1)")),
+    NativeListAppend => check_binary(proc, &emitted, ctx, |xs, item| format!("[...({xs}), {item}]")),
+    NativeListPrepend => check_binary(proc, &emitted, ctx, |xs, item| format!("[{item}, ...({xs})]")),
     NativeListConcat => format!("[].concat({})", emitted.join(", ")),
     NativeListReverse => check_unary(proc, &emitted, ctx, |xs| format!("$listReverse({xs})")),
     NativeListSlice => match emitted.as_slice() {
@@ -733,7 +676,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     NativeListAssocAfter => check_ternary(proc, &emitted, ctx, |xs, idx, val| format!("$listAssocAfter({xs}, {idx}, {val})")),
     NativeListDissoc => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listDissoc({xs}, {idx})")),
     NativeListDistinct => check_unary(proc, &emitted, ctx, |xs| format!("$listDistinct({xs})")),
-    NativeListSort | Sort => match emitted.as_slice() {
+    NativeListSort => match emitted.as_slice() {
       [xs] => format!("$listSort({xs}, $compare)"),
       [xs, cmp] => format!("$listSort({xs}, {cmp})"),
       _ => {
@@ -743,7 +686,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     },
     NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listContains({xs}, {idx})")),
     NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("$listIncludes({xs}, {item})")),
-    NativeListFoldl | Foldl => check_ternary(proc, &emitted, ctx, |xs, init, f| format!("$listFoldl({xs}, {init}, {f})")),
+    NativeListFoldl => check_ternary(proc, &emitted, ctx, |xs, init, f| format!("$listFoldl({xs}, {init}, {f})")),
     NativeListFoldlShortcut => {
       if emitted.len() != 4 {
         ctx.push_error(format!("proc `{proc}` expects 4 arguments, got {}", emitted.len()));
@@ -752,7 +695,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       format!("$listFoldlShortcut({}, {}, {}, {})", emitted[0], emitted[1], emitted[2], emitted[3])
     }
     NativeListToSet => check_unary(proc, &emitted, ctx, |xs| format!("$listToSet({xs})")),
-    NativeListRange | Range => format!("$range({})", emitted.join(", ")),
+    NativeListRange => format!("$range({})", emitted.join(", ")),
     NativeBufListNew => format!("$makeBufList({})", emitted.join(", ")),
     NativeBufListPush => check_binary(proc, &emitted, ctx, |b, x| format!("$bufListPush({b}, {x})")),
     NativeBufListConcat => check_binary(proc, &emitted, ctx, |b, xs| format!("$bufListConcat({b}, {xs})")),

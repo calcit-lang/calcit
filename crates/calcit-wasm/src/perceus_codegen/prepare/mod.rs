@@ -333,5 +333,8 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   }
 
   specialize_hof_lambda_params_in_program(&mut out);
+  // Re-run Core IR desugaring on any synthetic `calcit.core` calls introduced by
+  // eta-expansion, monomorphization, or HOF specialization before Perceus RC lowering.
+  calcit_core::typed_ir::desugar_typed_program(&mut out);
   Ok(out)
 }
