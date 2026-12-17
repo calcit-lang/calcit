@@ -1,3 +1,6 @@
+#[path = "cli_types/in_process.rs"]
+pub(crate) mod in_process;
+
 #[path = "cli_types/any_box_cli.rs"]
 mod any_box_cli;
 #[path = "cli_types/branch_diagnostics_cli.rs"]

@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::in_process::{assert_def_passed, check_all_defs_edn, format_check_diagnostics};
+
 const FIXTURE: &str = "tests/fixtures/data-generics-clauses.cirru";
 
 fn temp_snapshot(source: &str, label: &str) -> (PathBuf, PathBuf) {
@@ -34,11 +36,9 @@ fn run(snapshot: &Path, args: &[&str]) -> (bool, String) {
   (output.status.success(), text)
 }
 
-fn check(source: &str, label: &str) -> (bool, String) {
-  let (dir, snapshot) = temp_snapshot(source, label);
-  let result = run(&snapshot, &["--check-only", "--ns", "demo.main"]);
-  let _ = fs::remove_dir_all(&dir);
-  result
+fn check(source: &str, _label: &str) -> (bool, String) {
+  let outcome = check_all_defs_edn(source);
+  (outcome.is_ok(), format_check_diagnostics(&outcome))
 }
 
 fn replaced(from: &str, to: &str) -> String {
@@ -49,10 +49,10 @@ fn replaced(from: &str, to: &str) -> String {
 
 #[test]
 fn generics_and_where_clauses_type_check() {
-  let (ok, text) = check(&fs::read_to_string(FIXTURE).unwrap(), "pass");
-  assert!(ok, "{text}");
+  let outcome = check_all_defs_edn(&fs::read_to_string(FIXTURE).unwrap());
+  assert!(outcome.is_ok(), "{}", format_check_diagnostics(&outcome));
   for def in ["Box", "Pair", "Shown", "box-value", "first-of", "main!"] {
-    assert!(text.contains(&format!("[passed] demo.main/{def} ")), "{def}:\n{text}");
+    assert_def_passed(&outcome, "demo.main", def);
   }
 }
 
@@ -75,9 +75,9 @@ fn positional_generics_still_load_and_format_into_clauses() {
     !legacy.contains("(:generics T") && !legacy.contains("(:generics A"),
     "every declaration uses the positional spelling"
   );
-  let (dir, snapshot) = temp_snapshot(&legacy, "legacy");
-  let (ok, text) = run(&snapshot, &["--check-only", "--ns", "demo.main"]);
+  let (ok, text) = check(&legacy, "legacy");
   assert!(ok, "positional generics stay accepted in 0.42:\n{text}");
+  let (dir, snapshot) = temp_snapshot(&legacy, "legacy");
   let (ok, text) = run(&snapshot, &["edit", "format"]);
   assert!(ok, "{text}");
   let formatted = fs::read_to_string(&snapshot).unwrap();

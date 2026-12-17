@@ -2,32 +2,18 @@
 //! checks its result against that type, as `update` on a Map does (#2647).
 
 use std::fs;
-use std::process::Command;
+
+use crate::in_process::{assert_def_passed, check_all_defs_edn, format_check_diagnostics};
 
 #[test]
 fn struct_update_callbacks_take_the_field_type() {
-  let dir = std::env::temp_dir().join(format!("calcit-struct-update-{}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).unwrap();
-  let snapshot = dir.join("calcit.cirru");
-  fs::copy("tests/fixtures/struct-update-callback.cirru", &snapshot).unwrap();
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args(["--tips-level", "none"])
-    .arg(&snapshot)
-    .args(["--check-only", "--ns", "demo.main"])
-    .output()
-    .expect("calcit command should run");
-  let _ = fs::remove_dir_all(&dir);
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  assert!(!output.status.success(), "{text}");
-  assert!(text.contains("[passed] demo.main/c-ok (fn)"), "{text}");
+  let source = fs::read_to_string("tests/fixtures/struct-update-callback.cirru").unwrap();
+  let outcome = check_all_defs_edn(&source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "{text}");
+  assert_def_passed(&outcome, "demo.main", "c-ok");
   // A field typed by the Struct's own parameter keeps the existing check.
-  assert!(text.contains("[passed] demo.main/box-inc (fn)"), "{text}");
+  assert_def_passed(&outcome, "demo.main", "box-inc");
   // The callback input is the `:title` String, not an open value.
   assert!(
     text.contains("`calcit.core/+` arg 2 expects type `:number`, but got `:string` in call at demo.main/c12"),

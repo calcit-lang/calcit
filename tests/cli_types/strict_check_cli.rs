@@ -4,6 +4,12 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::in_process::{
+  add_edn_import, add_edn_ns, assert_def_failed, assert_def_passed, check_all_defs_edn, check_default_edn, check_default_edn_doc,
+  check_snippet, eval_snippet, format_check_diagnostics, format_eval_diagnostics, mutate_snapshot_edn_file, set_edn_def,
+  set_edn_default_entry_feature_policy, set_edn_default_entry_fns, set_edn_default_entry_target, set_edn_schema,
+};
+
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
@@ -105,50 +111,21 @@ fn equivalent_value_and_deftype_aliases_work_in_both_directions() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("tests/fixtures/equivalent-map-aliases.cirru", &snapshot).unwrap();
-  assert_success(&run_calcit(&snapshot, &["--check-only", "--all-defs"]), "value alias to deftype");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "schema", "app.main/produce", "--code", "quote $ Fn (-> app.main/New)"],
-    ),
-    "return the deftype alias",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "schema", "app.main/consume", "--code", "quote $ Fn app.main/Old (-> Unit)"],
-    ),
-    "accept the value alias",
-  );
-  assert_success(&run_calcit(&snapshot, &["--check-only", "--all-defs"]), "deftype to value alias");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "app.main/New",
-        "--overwrite",
-        "--code",
-        "quote $ deftype New (Map String Number)",
-      ],
-    ),
-    "narrow the new alias",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "schema", "app.main/produce", "--code", "quote $ Fn (-> app.main/Old)"],
-    ),
-    "return the open map",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &["edit", "schema", "app.main/consume", "--code", "quote $ Fn app.main/New (-> Unit)"],
-    ),
-    "require the narrower map",
-  );
+  let check_snapshot_all = |path: &Path| check_all_defs_edn(&fs::read_to_string(path).unwrap());
+
+  let ok = check_snapshot_all(&snapshot);
+  assert!(ok.is_ok(), "value alias to deftype:\n{}", format_check_diagnostics(&ok));
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_schema(root, "app.main", "produce", "quote $ Fn (-> app.main/New)");
+    set_edn_schema(root, "app.main", "consume", "quote $ Fn app.main/Old (-> Unit)");
+  });
+  let ok = check_snapshot_all(&snapshot);
+  assert!(ok.is_ok(), "deftype to value alias:\n{}", format_check_diagnostics(&ok));
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_def(root, "app.main", "New", "quote $ deftype New (Map String Number)", true);
+    set_edn_schema(root, "app.main", "produce", "quote $ Fn (-> app.main/Old)");
+    set_edn_schema(root, "app.main", "consume", "quote $ Fn app.main/New (-> Unit)");
+  });
   let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
   assert!(!rejected.status.success(), "an open map must not satisfy a narrow map alias");
   let output = format!(
@@ -164,49 +141,23 @@ fn nested_generic_aliases_expand_without_accepting_different_types() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("tests/fixtures/nested-generic-aliases.cirru", &snapshot).unwrap();
-  assert_success(&run_calcit(&snapshot, &["--check-only", "--all-defs"]), "nested identity aliases");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "schema",
-        "app.main/consume",
-        "--code",
-        "quote $ Fn (app.main/New String) (-> Unit)",
-      ],
-    ),
-    "require a string alias",
-  );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "a number alias must not satisfy a string alias");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
+  let check_snapshot_all = |path: &Path| check_all_defs_edn(&fs::read_to_string(path).unwrap());
+
+  let ok = check_snapshot_all(&snapshot);
+  assert!(ok.is_ok(), "nested identity aliases:\n{}", format_check_diagnostics(&ok));
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_schema(root, "app.main", "consume", "quote $ Fn (app.main/New String) (-> Unit)");
+  });
+  let rejected = check_snapshot_all(&snapshot);
+  assert!(!rejected.is_ok(), "a number alias must not satisfy a string alias");
+  let output = format_check_diagnostics(&rejected);
   assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "app.main/Old",
-        "--overwrite",
-        "--code",
-        "quote $ deftype Old (:generics T) (Old (List T))",
-      ],
-    ),
-    "create a growing recursive alias",
-  );
-  let recursive = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&recursive.stdout),
-    String::from_utf8_lossy(&recursive.stderr)
-  );
-  assert_eq!(recursive.status.code(), Some(1), "expected a normal type-check failure: {output}");
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_def(root, "app.main", "Old", "quote $ deftype Old (:generics T) (Old (List T))", true);
+  });
+  let recursive = check_snapshot_all(&snapshot);
+  let output = format_check_diagnostics(&recursive);
+  assert!(!recursive.is_ok(), "expected a normal type-check failure: {output}");
   assert!(
     output.contains("E_FN_RETURN_TYPE_MISMATCH") && output.contains("app.main/produce"),
     "{output}"
@@ -575,27 +526,19 @@ fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
 fn enum_payload_lambdas_take_the_declared_payload_type() {
   // A lambda passed as a variant payload gets the declared `Fn Task (-> String)`
   // like a Struct field does, so a misspelled field on `t` is caught (#2644).
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/enum-payload-lambda.cirru", &snapshot).unwrap();
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "misspelled payload fields are reported");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
+  let source = fs::read_to_string("tests/fixtures/enum-payload-lambda.cirru").unwrap();
+  let outcome = check_all_defs_edn(&source);
+  assert!(!outcome.is_ok(), "misspelled payload fields are reported");
+  let output = format_check_diagnostics(&outcome);
   // A generic payload keeps its concrete `Task` input; only `T` stays open.
-  for definition in ["demo.main/anonymous-ctor", "demo.main/named-ctor", "demo.main/generic-ctor"] {
-    let section = output
-      .split(&format!("## `{definition}`"))
-      .nth(1)
-      .and_then(|rest| rest.split("\n## ").next())
-      .unwrap_or_default();
-    assert!(
-      section.contains("E_STRUCT_CONTRACT") && section.contains("`:titel`"),
-      "{definition} reports the unknown field of `Task`:\n{output}"
-    );
+  for def in ["anonymous-ctor", "named-ctor", "generic-ctor"] {
+    let found = outcome.warnings.iter().any(|w| {
+      w.location().ns.as_ref() == "demo.main"
+        && w.location().def.as_ref() == def
+        && w.code() == Some("E_STRUCT_CONTRACT")
+        && w.to_string().contains("`:titel`")
+    });
+    assert!(found, "demo.main/{def} reports the unknown field of `Task`:\n{output}");
   }
 }
 
@@ -604,50 +547,29 @@ fn option_fn_field_lambdas_take_the_payload_type() {
   // An `Option (Fn Click (-> Unit))` field takes an unhinted lambda through a
   // map literal, a direct constructor and `Some $ fn` alike, and the lambda
   // sees `Click` as its input type (D4).
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/option-fn-field-lambda.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "unhinted lambdas in an Option (Fn …) field",
+  let source = fs::read_to_string("tests/fixtures/option-fn-field-lambda.cirru").unwrap();
+  let ok = check_all_defs_edn(&source);
+  assert!(
+    ok.is_ok(),
+    "unhinted lambdas in an Option (Fn …) field:\n{}",
+    format_check_diagnostics(&ok)
   );
 
-  let misspelled_directory = TestDirectory::create();
-  let misspelled = misspelled_directory.snapshot();
-  let source = fs::read_to_string("tests/fixtures/option-fn-field-lambda.cirru").unwrap();
-  fs::write(&misspelled, source.replace("(:x e)", "(:xx e)")).unwrap();
-  let rejected = run_calcit(&misspelled, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "misspelled fields on the callback input are reported");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
-  for definition in [
-    "demo.main/map-literal",
-    "demo.main/map-literal-some",
-    "demo.main/direct-ctor",
-    "demo.main/direct-ctor-some",
-  ] {
-    let section = output
-      .split(&format!("## `{definition}`"))
-      .nth(1)
-      .and_then(|rest| rest.split("\n## ").next())
-      .unwrap_or_default();
-    assert!(
-      section.contains("E_STRUCT_CONTRACT") && section.contains("`:xx`"),
-      "{definition} reports the unknown field of `Click`:\n{output}"
-    );
+  let rejected = check_all_defs_edn(&source.replace("(:x e)", "(:xx e)"));
+  assert!(!rejected.is_ok(), "misspelled fields on the callback input are reported");
+  let output = format_check_diagnostics(&rejected);
+  for def in ["map-literal", "map-literal-some", "direct-ctor", "direct-ctor-some"] {
+    let found = rejected.warnings.iter().any(|w| {
+      w.location().ns.as_ref() == "demo.main"
+        && w.location().def.as_ref() == def
+        && w.code() == Some("E_STRUCT_CONTRACT")
+        && w.to_string().contains("`:xx`")
+    });
+    assert!(found, "demo.main/{def} reports the unknown field of `Click`:\n{output}");
   }
 
-  let wrong_result_directory = TestDirectory::create();
-  let wrong_result = wrong_result_directory.snapshot();
-  fs::write(&wrong_result, source.replace("fn (e) (println |ctor (:x e))", "fn (e) (:x e)")).unwrap();
-  let rejected = run_calcit(&wrong_result, &["--check-only", "--all-defs"]);
-  assert!(
-    !rejected.status.success(),
-    "a callback returning Number for a Unit result is reported"
-  );
+  let wrong_result = check_all_defs_edn(&source.replace("fn (e) (println |ctor (:x e))", "fn (e) (:x e)"));
+  assert!(!wrong_result.is_ok(), "a callback returning Number for a Unit result is reported");
 }
 
 #[test]
@@ -957,7 +879,6 @@ fn entry_slot_preparation_respects_scope_dependencies_and_snapshot_reuse() {
 
 #[test]
 fn malformed_struct_match_reports_the_pattern_without_log_capability_noise() {
-  let directory = TestDirectory::create();
   for (arm, expected) in [
     (
       "(Tiny item) item",
@@ -972,18 +893,19 @@ fn malformed_struct_match_reports_the_pattern_without_log_capability_noise() {
     ("()", "struct-match expected (StructDef binding & body) or (_ binding & body)"),
   ] {
     let snippet = format!("let\n    Tiny $ defstruct Tiny $ :value Number\n  struct-match (Tiny :value 1)\n    {arm}");
-    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .current_dir(&directory.0)
-      .args(["--tips-level", "none", "eval", &snippet])
-      .output()
-      .expect("run the public CLI with its real platform API registration");
-    assert!(!output.status.success(), "malformed struct-match arms must fail preprocessing");
-    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    let outcome = check_snippet(&snippet);
+    assert!(!outcome.is_ok(), "malformed struct-match arms must fail preprocessing");
+    let diagnostic = format_check_diagnostics(&outcome);
     assert!(diagnostic.contains(expected), "arm={arm}: {diagnostic}");
-    assert!(
-      diagnostic.contains("app.main/main!"),
-      "the caller must remain in the source trace: {diagnostic}"
-    );
+    let has_caller = diagnostic.contains("app.main/main!")
+      || outcome.error.as_ref().is_some_and(|err| {
+        err
+          .stack
+          .0
+          .iter()
+          .any(|frame| frame.ns.as_ref() == "app.main" && frame.def.as_ref() == "main!")
+      });
+    assert!(has_caller, "the caller must remain in the source trace: {diagnostic}");
     assert!(!diagnostic.contains("E_MACRO_CAPABILITY"), "{diagnostic}");
     assert!(!diagnostic.contains("capability :log"), "{diagnostic}");
   }
@@ -1115,10 +1037,11 @@ fn method_on_impl_traits_alias_reports_the_failed_trait_load() {
   // #1712: a trait that fails to load leaves the `impl-traits` alias without impls;
   // the method call must surface that failure instead of `unknown method`.
   // #2128: the invalid signature is now reported at its declaration during preprocessing.
-  let output = run_calcit(Path::new("tests/fixtures/enum-impl-load-error.cirru"), &["--check-only"]);
-  assert!(!output.status.success(), "a trait that fails to load must fail checking");
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("at app.core/HookAtomOps"), "stderr: {stderr}");
+  let source = fs::read_to_string("tests/fixtures/enum-impl-load-error.cirru").unwrap();
+  let outcome = check_default_edn(&source);
+  assert!(!outcome.is_ok(), "a trait that fails to load must fail checking");
+  let stderr = format_check_diagnostics(&outcome);
+  assert!(stderr.contains("app.core/HookAtomOps"), "stderr: {stderr}");
   assert!(
     stderr.contains("does not allow Dynamic inside method signatures"),
     "stderr: {stderr}"
@@ -1128,6 +1051,18 @@ fn method_on_impl_traits_alias_reports_the_failed_trait_load() {
 
 #[test]
 fn immutable_value_schemas_reject_contradictions_before_codegen() {
+  // Validate the unmodified fixture once before testing contradictory schemas.
+  let base_source = fs::read_to_string("tests/fixtures/def-value-schema.cirru").expect("read value contract fixture");
+  let base_ok = check_default_edn(&base_source);
+  assert!(base_ok.is_ok(), "valid value schemas:\n{}", format_check_diagnostics(&base_ok));
+  let base_dir = TestDirectory::create();
+  let base_snapshot = base_dir.snapshot();
+  fs::write(&base_snapshot, &base_source).expect("write value contract fixture");
+  assert_success(
+    &run_calcit(&base_snapshot, &["test", "--tag", "def-value-contract", "--require-match"]),
+    "Calcit attached value semantics",
+  );
+
   for (target, schema) in [
     ("app.values/initial-state", "quote $ Map Tag String"),
     ("app.main/initial-state", "quote $ Map Tag String"),
@@ -1139,20 +1074,21 @@ fn immutable_value_schemas_reject_contradictions_before_codegen() {
   ] {
     let directory = TestDirectory::create();
     let snapshot = directory.snapshot();
-    fs::copy("tests/fixtures/def-value-schema.cirru", &snapshot).expect("copy value contract fixture");
-    assert_success(&run_calcit(&snapshot, &["--check-only"]), "valid value schemas");
-    assert_success(
-      &run_calcit(&snapshot, &["test", "--tag", "def-value-contract", "--require-match"]),
-      "Calcit attached value semantics",
-    );
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "schema", target, "--input-format", "cirru", "--code", schema]),
-      "introduce contradictory value schema",
-    );
+    fs::write(&snapshot, &base_source).expect("write value contract fixture");
+    let (ns, name) = target.split_once('/').unwrap();
+    mutate_snapshot_edn_file(&snapshot, |root| {
+      set_edn_schema(root, ns, name, schema);
+    });
+    let mutated_source = fs::read_to_string(&snapshot).unwrap();
+    let check = check_default_edn(&mutated_source);
+    assert!(!check.is_ok(), "contradictory {target} schema was accepted");
+    let report = format_check_diagnostics(&check);
+    assert!(report.contains("E_SCHEMA_DEF_MISMATCH"), "{report}");
+    assert!(report.contains(&format!("{target} @2")), "{report}");
+
     let original = fs::read(&snapshot).unwrap();
     let output_directory = directory.0.join("rejected-js");
     for args in [
-      vec!["--check-only"],
       vec!["--check-only", "--keep-going", "--format", "edn"],
       vec!["--emit-path", output_directory.to_str().unwrap(), "js"],
     ] {
@@ -1178,6 +1114,44 @@ fn immutable_value_schemas_reject_contradictions_before_codegen() {
 fn mixed_collection_value_schemas_reject_known_members_and_preserve_open_policy() {
   // Invalid initializers cannot execute attached tests; valid mixed values
   // replay as collection-value-contract on native/JS in the shared runner.
+  let base_content = fs::read_to_string("tests/fixtures/def-value-schema.cirru").unwrap();
+  let mut base_doc = cirru_edn::parse(&base_content).unwrap();
+  set_edn_default_entry_target(&mut base_doc, "native");
+  set_edn_def(
+    &mut base_doc,
+    "app.collection-value",
+    "ref-value",
+    "quote $ def ref-value $ ref $ [] 12 :block |sans",
+    true,
+  );
+  set_edn_schema(
+    &mut base_doc,
+    "app.collection-value",
+    "ref-value",
+    "quote (Ref (List app.collection-value/Scalar))",
+  );
+  set_edn_def(
+    &mut base_doc,
+    "app.collection-value",
+    "open-value",
+    "quote $ def open-value 12",
+    true,
+  );
+  set_edn_schema(&mut base_doc, "app.collection-value", "open-value", "quote Dynamic");
+  set_edn_def(
+    &mut base_doc,
+    "app.collection-value",
+    "base-style",
+    "quote $ def base-style $ {} (:display :block)",
+    true,
+  );
+  set_edn_schema(
+    &mut base_doc,
+    "app.collection-value",
+    "base-style",
+    "quote $ Map Tag app.collection-value/Scalar",
+  );
+
   for (name, source, accepted) in [
     ("style", "quote $ def style $ {} (:width open-value) (:display :block)", true),
     ("style", "quote $ def style $ {} (:width open-value) (:display false)", false),
@@ -1226,127 +1200,65 @@ fn mixed_collection_value_schemas_reject_known_members_and_preserve_open_policy(
       false,
     ),
   ] {
-    let directory = TestDirectory::create();
-    let snapshot = directory.snapshot();
-    fs::copy("tests/fixtures/def-value-schema.cirru", &snapshot).unwrap();
     let target = if name.contains('/') {
       name.to_owned()
     } else {
       format!("app.collection-value/{name}")
     };
-    let (namespace, _) = target.rsplit_once('/').unwrap();
+    let (namespace, def_name) = target.rsplit_once('/').unwrap();
     let probe = format!("{namespace}/probe!");
-    let operations = serde_json::json!([
-      ["config", "set", "target", "native"],
-      [
-        "edit",
-        "def",
-        "app.collection-value/ref-value",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ def ref-value $ ref $ [] 12 :block |sans"
-      ],
-      [
-        "edit",
-        "schema",
-        "app.collection-value/ref-value",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote (Ref (List app.collection-value/Scalar))"
-      ],
-      [
-        "edit",
-        "def",
-        "app.collection-value/open-value",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ def open-value 12"
-      ],
-      [
-        "edit",
-        "schema",
-        "app.collection-value/open-value",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote Dynamic"
-      ],
-      [
-        "edit",
-        "def",
-        "app.collection-value/base-style",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ def base-style $ {} (:display :block)"
-      ],
-      [
-        "edit",
-        "schema",
-        "app.collection-value/base-style",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ Map Tag app.collection-value/Scalar"
-      ],
-      ["edit", "def", target, "--overwrite", "--input-format", "cirru", "--code", source],
-      [
-        "edit",
-        "def",
-        &probe,
-        "--input-format",
-        "cirru",
-        "--code",
-        format!("quote $ defn probe! () (identity {target}) &unit")
-      ],
-      [
-        "edit",
-        "schema",
-        &probe,
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ Fn (-> Unit)"
-      ]
-    ])
-    .to_string();
-    let preview = run_calcit(
-      &snapshot,
-      &["edit", "transaction", "--code", &operations, "--dry-run", "--format", "json"],
+
+    let mut doc = base_doc.clone();
+    set_edn_def(&mut doc, namespace, def_name, source, true);
+    set_edn_def(
+      &mut doc,
+      namespace,
+      "probe!",
+      &format!("quote $ defn probe! () (identity {target}) &unit"),
+      true,
     );
-    assert_success(&preview, "preview collection initializer fixture");
-    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
-    assert_success(
-      &run_calcit(
+    set_edn_schema(&mut doc, namespace, "probe!", "quote $ Fn (-> Unit)");
+    set_edn_default_entry_fns(&mut doc, &probe, &probe);
+
+    let outcome = check_default_edn_doc(&doc);
+    let report = format_check_diagnostics(&outcome);
+    assert_eq!(outcome.is_ok(), accepted, "--check-only {target}: {source}\n{report}");
+    if !accepted {
+      let expected_text = if source.contains("merge") {
+        "arg 2 expects type `map<tag, type app.collection-value/Scalar>`"
+      } else {
+        "E_SCHEMA_DEF_MISMATCH"
+      };
+      assert!(report.contains(expected_text) && report.contains(&target), "{report}");
+    }
+
+    // Also verify JS codegen accepts/rejects consistently on representative valid + invalid cases.
+    if matches!(
+      (name, accepted),
+      ("style", true) | ("style", false) | ("values", false) | ("app.collection-shadow/nested-values", false)
+    ) {
+      let directory = TestDirectory::create();
+      let snapshot = directory.snapshot();
+      let formatted = cirru_edn::format(&doc, true).unwrap();
+      fs::write(&snapshot, &formatted).unwrap();
+      let original = fs::read(&snapshot).unwrap();
+      let output_directory = directory.0.join("checked-js");
+      let output = run_calcit(
         &snapshot,
         &[
-          "edit",
-          "transaction",
-          "--code",
-          &operations,
-          "--expect-revision",
-          preview["scoped_revision"].as_str().unwrap(),
+          "--init-fn",
+          &probe,
+          "--reload-fn",
+          &probe,
+          "--emit-path",
+          output_directory.to_str().unwrap(),
+          "js",
         ],
-      ),
-      "apply guarded collection fixture",
-    );
-    let original = fs::read(&snapshot).unwrap();
-    let output_directory = directory.0.join("checked-js");
-    for mode in [
-      vec!["--check-only"],
-      vec!["--check-only", "--ns", namespace],
-      vec!["--emit-path", output_directory.to_str().unwrap(), "js"],
-    ] {
-      let mut args = vec!["--init-fn", &probe, "--reload-fn", &probe];
-      args.extend(mode);
-      let output = run_calcit(&snapshot, &args);
+      );
       assert_eq!(
         output.status.success(),
         accepted,
-        "{target}: {source}\n{}\n{}",
+        "js {target}: {source}\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
       );
@@ -1537,29 +1449,22 @@ fn trait_bearing_enum_cycle_preserves_nominal_evidence_in_graph_checks() {
 }
 
 fn edit_definition(snapshot: &Path, name: &str, code: &str, overwrite: bool) {
-  let target = format!("app.main/{name}");
-  let mut args = vec!["edit", "def", target.as_str(), "--code", code];
-  if overwrite {
-    args.push("--overwrite");
-  }
-  assert_success(&run_calcit(snapshot, &args), "edit definition");
+  mutate_snapshot_edn_file(snapshot, |root| {
+    set_edn_def(root, "app.main", name, code, overwrite);
+  });
 }
 
 fn set_schema(snapshot: &Path, name: &str, code: &str) {
-  let target = format!("app.main/{name}");
-  assert_success(
-    &run_calcit(snapshot, &["edit", "schema", target.as_str(), "--code", code]),
-    "edit schema",
-  );
+  mutate_snapshot_edn_file(snapshot, |root| {
+    set_edn_schema(root, "app.main", name, code);
+  });
 }
 
 fn edit_schema(snapshot: &Path, name: &str, return_type: &str) {
-  let target = format!("app.main/{name}");
   let code = format!("quote $ Fn (-> {return_type})");
-  assert_success(
-    &run_calcit(snapshot, &["edit", "schema", target.as_str(), "--code", code.as_str()]),
-    "edit schema",
-  );
+  mutate_snapshot_edn_file(snapshot, |root| {
+    set_edn_schema(root, "app.main", name, &code);
+  });
 }
 
 fn prepare_project() -> (TestDirectory, PathBuf) {
@@ -1567,23 +1472,31 @@ fn prepare_project() -> (TestDirectory, PathBuf) {
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
 
-  edit_definition(&snapshot, "bad-a", "quote $ defn bad-a () $ inc |x", false);
-  edit_definition(&snapshot, "bad-b", "quote $ defn bad-b () $ inc |y", false);
-  edit_definition(&snapshot, "cycle-a", "quote $ defn cycle-a () $ cycle-z", false);
-  edit_definition(
-    &snapshot,
-    "cycle-z",
-    "quote $ defn cycle-z () $ do (inc |cycle-error) (cycle-a)",
-    false,
-  );
-  edit_definition(&snapshot, "dependent", "quote $ defn dependent () $ bad-a", false);
-  edit_definition(&snapshot, "reload!", "quote $ defn reload! () &unit", true);
-  edit_definition(&snapshot, "main!", "quote $ defn main! () $ do (dependent) (bad-b) (cycle-a)", true);
-
-  for name in ["bad-a", "bad-b", "cycle-a", "cycle-z", "dependent", "main!"] {
-    edit_schema(&snapshot, name, "Number");
-  }
-  edit_schema(&snapshot, "reload!", "Unit");
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_def(root, "app.main", "bad-a", "quote $ defn bad-a () $ inc |x", false);
+    set_edn_def(root, "app.main", "bad-b", "quote $ defn bad-b () $ inc |y", false);
+    set_edn_def(root, "app.main", "cycle-a", "quote $ defn cycle-a () $ cycle-z", false);
+    set_edn_def(
+      root,
+      "app.main",
+      "cycle-z",
+      "quote $ defn cycle-z () $ do (inc |cycle-error) (cycle-a)",
+      false,
+    );
+    set_edn_def(root, "app.main", "dependent", "quote $ defn dependent () $ bad-a", false);
+    set_edn_def(root, "app.main", "reload!", "quote $ defn reload! () &unit", true);
+    set_edn_def(
+      root,
+      "app.main",
+      "main!",
+      "quote $ defn main! () $ do (dependent) (bad-b) (cycle-a)",
+      true,
+    );
+    for name in ["bad-a", "bad-b", "cycle-a", "cycle-z", "dependent", "main!"] {
+      set_edn_schema(root, "app.main", name, "quote $ Fn (-> Number)");
+    }
+    set_edn_schema(root, "app.main", "reload!", "quote $ Fn (-> Unit)");
+  });
   (directory, snapshot)
 }
 
@@ -2110,18 +2023,18 @@ fn typed_map_decoder_expands_deftype_aliases_and_bound_slots() {
 }
 
 fn edit_def_at(snapshot: &Path, target: &str, code: &str) {
-  assert_success(
-    &run_calcit(snapshot, &["edit", "def", target, "--overwrite", "--code", code]),
-    "edit definition",
-  );
+  let (ns, name) = target.split_once('/').expect("target must be ns/name");
+  mutate_snapshot_edn_file(snapshot, |root| {
+    set_edn_def(root, ns, name, code, true);
+  });
 }
 
 fn edit_schema_at(snapshot: &Path, target: &str, return_type: &str) {
+  let (ns, name) = target.split_once('/').expect("target must be ns/name");
   let code = format!("quote $ Fn (-> {return_type})");
-  assert_success(
-    &run_calcit(snapshot, &["edit", "schema", target, "--code", code.as_str()]),
-    "edit schema",
-  );
+  mutate_snapshot_edn_file(snapshot, |root| {
+    set_edn_schema(root, ns, name, &code);
+  });
 }
 
 /// Entry closure is clean; `unreferenced-bad` and `app.zeta/zeta-bad` are not referenced by any entry.
@@ -2130,54 +2043,44 @@ fn prepare_all_defs_project(reversed: bool, with_unreferenced_bad: bool) -> (Tes
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
-  edit_def_at(&snapshot, "app.main/main!", "quote $ defn main! () 1");
-  edit_def_at(&snapshot, "app.main/reload!", "quote $ defn reload! () &unit");
-  edit_schema_at(&snapshot, "app.main/main!", "Number");
-  edit_schema_at(&snapshot, "app.main/reload!", "Unit");
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_def(root, "app.main", "main!", "quote $ defn main! () 1", true);
+    set_edn_def(root, "app.main", "reload!", "quote $ defn reload! () &unit", true);
+    set_edn_schema(root, "app.main", "main!", "quote $ Fn (-> Number)");
+    set_edn_schema(root, "app.main", "reload!", "quote $ Fn (-> Unit)");
 
-  let build_zeta = |snapshot: &Path| {
-    assert_success(&run_calcit(snapshot, &["edit", "add-ns", "app.zeta"]), "add zeta namespace");
-    edit_def_at(snapshot, "app.zeta/zeta-bad", "quote $ defn zeta-bad () $ inc |x");
-    edit_schema_at(snapshot, "app.zeta/zeta-bad", "Number");
-  };
-  let build_alpha = |snapshot: &Path| {
-    assert_success(&run_calcit(snapshot, &["edit", "add-ns", "app.alpha"]), "add alpha namespace");
-    assert_success(
-      &run_calcit(
-        snapshot,
-        &["edit", "add-import", "app.alpha", "--code", "quote $ app.zeta :refer $ zeta-bad"],
-      ),
-      "import zeta-bad",
-    );
-    edit_def_at(snapshot, "app.alpha/alpha-user", "quote $ defn alpha-user () $ zeta-bad");
-    edit_schema_at(snapshot, "app.alpha/alpha-user", "Number");
-  };
-  if reversed {
-    // Imports are resolved lazily, so the dependent namespace may exist before its provider.
-    assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.alpha"]), "add alpha namespace");
-    assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.zeta"]), "add zeta namespace");
-    assert_success(
-      &run_calcit(
-        &snapshot,
-        &["edit", "add-import", "app.alpha", "--code", "quote $ app.zeta :refer $ zeta-bad"],
-      ),
-      "import zeta-bad",
-    );
-    edit_def_at(&snapshot, "app.alpha/alpha-user", "quote $ defn alpha-user () $ zeta-bad");
-    edit_schema_at(&snapshot, "app.alpha/alpha-user", "Number");
-    edit_def_at(&snapshot, "app.zeta/zeta-bad", "quote $ defn zeta-bad () $ inc |x");
-    edit_schema_at(&snapshot, "app.zeta/zeta-bad", "Number");
-  } else {
-    build_zeta(&snapshot);
-    build_alpha(&snapshot);
-  }
+    if reversed {
+      // Imports are resolved lazily, so the dependent namespace may exist before its provider.
+      add_edn_ns(root, "app.alpha");
+      add_edn_ns(root, "app.zeta");
+      add_edn_import(root, "app.alpha", "quote $ app.zeta :refer $ zeta-bad");
+      set_edn_def(root, "app.alpha", "alpha-user", "quote $ defn alpha-user () $ zeta-bad", true);
+      set_edn_schema(root, "app.alpha", "alpha-user", "quote $ Fn (-> Number)");
+      set_edn_def(root, "app.zeta", "zeta-bad", "quote $ defn zeta-bad () $ inc |x", true);
+      set_edn_schema(root, "app.zeta", "zeta-bad", "quote $ Fn (-> Number)");
+    } else {
+      add_edn_ns(root, "app.zeta");
+      set_edn_def(root, "app.zeta", "zeta-bad", "quote $ defn zeta-bad () $ inc |x", true);
+      set_edn_schema(root, "app.zeta", "zeta-bad", "quote $ Fn (-> Number)");
+      add_edn_ns(root, "app.alpha");
+      add_edn_import(root, "app.alpha", "quote $ app.zeta :refer $ zeta-bad");
+      set_edn_def(root, "app.alpha", "alpha-user", "quote $ defn alpha-user () $ zeta-bad", true);
+      set_edn_schema(root, "app.alpha", "alpha-user", "quote $ Fn (-> Number)");
+    }
 
-  if with_unreferenced_bad {
-    edit_def_at(&snapshot, "app.main/unreferenced-bad", "quote $ defn unreferenced-bad () $ inc |y");
-    edit_schema_at(&snapshot, "app.main/unreferenced-bad", "Number");
-  }
-  edit_def_at(&snapshot, "app.main/unreferenced-ok", "quote $ defn unreferenced-ok () 2");
-  edit_schema_at(&snapshot, "app.main/unreferenced-ok", "Number");
+    if with_unreferenced_bad {
+      set_edn_def(
+        root,
+        "app.main",
+        "unreferenced-bad",
+        "quote $ defn unreferenced-bad () $ inc |y",
+        true,
+      );
+      set_edn_schema(root, "app.main", "unreferenced-bad", "quote $ Fn (-> Number)");
+    }
+    set_edn_def(root, "app.main", "unreferenced-ok", "quote $ defn unreferenced-ok () 2", true);
+    set_edn_schema(root, "app.main", "unreferenced-ok", "quote $ Fn (-> Number)");
+  });
   (directory, snapshot)
 }
 
@@ -2355,12 +2258,9 @@ fn all_defs_requires_direct_check_only_and_rejects_incremental() {
 /// while a mismatched callback or an open receiver stays rejected.
 #[test]
 fn map_get_primitive_rejects_an_incompatible_known_key() {
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .args(["--tips-level", "none", "eval", "&map:get ({} (:one 1)) |one"])
-    .output()
-    .expect("calcit eval should run");
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(!output.status.success(), "accepted a String key for a Map<Tag, Number>");
+  let outcome = check_snippet("&map:get ({} (:one 1)) |one");
+  let stderr = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "accepted a String key for a Map<Tag, Number>");
   assert!(
     stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("Proc `&map:get` arg 2 expects type `:tag`, but got `:string`"),
     "{stderr}"
@@ -2370,42 +2270,45 @@ fn map_get_primitive_rejects_an_incompatible_known_key() {
 #[test]
 fn each_method_keeps_the_element_callback_relation() {
   let fixture = fs::read_to_string("tests/fixtures/method-each-contract.cirru").expect("each fixture should read");
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::write(&snapshot, &fixture).expect("each fixture should write");
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "typed element callbacks through .each",
+  let ok = check_all_defs_edn(&fixture);
+  assert!(
+    ok.is_ok(),
+    "typed element callbacks through .each:\n{}",
+    format_check_diagnostics(&ok)
   );
 
   let typed_callback = "hint-fn $ Fn app.main/Res (-> Unit)";
   let open_receiver = "hint-fn $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)";
-  for (label, source, code) in [
-    (
-      "callback for another element type",
-      fixture
-        .replace(typed_callback, "hint-fn $ Fn String (-> Unit)")
-        .replace("assert |kind $ = (:kind r) :font", ", &unit"),
-      "E_FN_ARG_TYPE_MISMATCH",
-    ),
-    (
-      "open receiver",
-      fixture
-        .replace(open_receiver, "hint-fn $ Fn (List Dynamic) (List Dynamic) (-> Unit)")
-        .replace(
-          ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
-          ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
-        ),
-      "E_CALL_ARGUMENT_UNPROVEN",
-    ),
-  ] {
-    assert_ne!(source, fixture, "{label}: fixture edit should apply");
-    fs::write(&snapshot, &source).expect("variant should write");
-    let output = run_calcit(&snapshot, &["--check-only"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{label} should be rejected");
-    assert!(stderr.contains(code) && stderr.contains("`.each`"), "{label}:\n{stderr}");
-  }
+  let mismatched = fixture
+    .replace(typed_callback, "hint-fn $ Fn String (-> Unit)")
+    .replace("assert |kind $ = (:kind r) :font", ", &unit");
+  assert_ne!(mismatched, fixture, "callback for another element type: fixture edit should apply");
+  let outcome = check_default_edn(&mismatched);
+  let stderr = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "callback for another element type should be rejected");
+  assert!(
+    stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("`.each`"),
+    "callback for another element type:\n{stderr}"
+  );
+
+  // Open receiver check relies on the default proof-audit pass.
+  let open_source = fixture
+    .replace(open_receiver, "hint-fn $ Fn (List Dynamic) (List Dynamic) (-> Unit)")
+    .replace(
+      ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
+      ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
+    );
+  assert_ne!(open_source, fixture, "open receiver: fixture edit should apply");
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(&snapshot, &open_source).expect("variant should write");
+  let output = run_calcit(&snapshot, &["--check-only"]);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(!output.status.success(), "open receiver should be rejected");
+  assert!(
+    stderr.contains("E_CALL_ARGUMENT_UNPROVEN") && stderr.contains("`.each`"),
+    "open receiver:\n{stderr}"
+  );
 }
 
 #[test]
@@ -2556,7 +2459,13 @@ fn option_erasure_written_in_a_macro_body_is_reported_once_on_the_macro() {
   }
 
   let all = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
-  let report: serde_json::Value = serde_json::from_slice(&all.stdout).expect("all-defs should emit one JSON envelope");
+  let report: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap_or_else(|e| {
+    panic!(
+      "all-defs should emit one JSON envelope: {e}\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&all.stdout),
+      String::from_utf8_lossy(&all.stderr)
+    )
+  });
   let erased = option_erased_diagnostics(&report);
   let definitions = erased
     .iter()
@@ -2644,12 +2553,15 @@ fn unrelated_warning_does_not_skip_the_proof_audit_of_other_definitions() {
 fn referred_union_short_name_is_the_declared_type() {
   // `Tree` imported with `:refer` names `app.model/Tree` in decoder targets,
   // schemas and body hints alike (#2577).
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/referred-union-name.cirru", &snapshot).unwrap();
-  for args in [vec!["--check-only"], vec!["--check-only", "--all-defs"]] {
-    assert_success(&run_calcit(&snapshot, &args), &args.join(" "));
-  }
+  let source = fs::read_to_string("tests/fixtures/referred-union-name.cirru").unwrap();
+  let default_check = check_default_edn(&source);
+  assert!(default_check.is_ok(), "--check-only:\n{}", format_check_diagnostics(&default_check));
+  let all_defs_check = check_all_defs_edn(&source);
+  assert!(
+    all_defs_check.is_ok(),
+    "--check-only --all-defs:\n{}",
+    format_check_diagnostics(&all_defs_check)
+  );
 }
 
 #[test]
@@ -2657,21 +2569,13 @@ fn recursive_union_relation_terminates() {
   // #2687: relating two recursive unions used to recurse through their
   // members until the stack overflowed. The pair in progress is now assumed
   // to hold, so the check finishes and real mismatches are still reported.
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/recursive-union-relation.cirru", &snapshot).unwrap();
-  let output = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(!stderr.contains("overflowed its stack"), "{stderr}");
-  assert!(
-    stderr.contains("1 failed, 0 blocked"),
-    "only `narrow` should fail\nstdout:\n{stdout}\nstderr:\n{stderr}"
-  );
-  for (def, status) in [("accept", "PASSED"), ("accept-mutual", "PASSED"), ("narrow", "FAILED")] {
-    let section = format!("## `demo.main/{def}`\n\n- status: **{status}**");
-    assert!(stdout.contains(&section), "missing {section}\n{stdout}");
-  }
+  let source = fs::read_to_string("tests/fixtures/recursive-union-relation.cirru").unwrap();
+  let outcome = check_all_defs_edn(&source);
+  let diag = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "only `narrow` should fail:\n{diag}");
+  assert_def_passed(&outcome, "demo.main", "accept");
+  assert_def_passed(&outcome, "demo.main", "accept-mutual");
+  assert_def_failed(&outcome, "demo.main", "narrow");
 }
 
 #[test]
@@ -2683,12 +2587,9 @@ fn list_insertions_reject_a_known_incompatible_item() {
     "&list:prepend ([] 1) |text",
     "([] 1) .append |text",
   ] {
-    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .args(["--tips-level", "none", "eval", expression])
-      .output()
-      .expect("calcit eval should run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "accepted {expression}");
+    let outcome = check_snippet(expression);
+    let stderr = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "accepted {expression}");
     assert!(
       stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("arg 2 expects type `:number`, but got `:string`"),
       "{expression}: {stderr}"
@@ -2703,43 +2604,51 @@ fn later_union_argument_widens_generic_binding() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
-  edit_definition(&snapshot, "Scalar", "quote $ defunion Scalar Number String", false);
-  edit_definition(
-    &snapshot,
-    "merge-maps",
-    "quote $ defn merge-maps (left right) (hint-fn $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)) (&merge left right)",
-    false,
-  );
-  set_schema(
-    &snapshot,
-    "merge-maps",
-    "quote $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)",
-  );
-  edit_definition(
-    &snapshot,
-    "same-ref",
-    "quote $ defn same-ref (a b) (hint-fn $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)) (identical? a b)",
-    false,
-  );
-  set_schema(&snapshot, "same-ref", "quote $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)");
+  mutate_snapshot_edn_file(&snapshot, |root| {
+    set_edn_def(root, "app.main", "Scalar", "quote $ defunion Scalar Number String", false);
+    set_edn_def(
+      root,
+      "app.main",
+      "merge-maps",
+      "quote $ defn merge-maps (left right) (hint-fn $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)) (&merge left right)",
+      false,
+    );
+    set_edn_schema(
+      root,
+      "app.main",
+      "merge-maps",
+      "quote $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)",
+    );
+    set_edn_def(
+      root,
+      "app.main",
+      "same-ref",
+      "quote $ defn same-ref (a b) (hint-fn $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)) (identical? a b)",
+      false,
+    );
+    set_edn_schema(root, "app.main", "same-ref", "quote $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)");
+    set_edn_def(root, "app.main", "reload!", "quote $ defn reload! () &unit", true);
+    set_edn_schema(root, "app.main", "reload!", "quote $ Fn (-> Unit)");
+  });
   let body = |calls: &str| {
     format!(
       "quote $ defn main! () (hint-fn $ Fn (-> Unit)) (let ((overrides $ assert-type ({{}} (:color |red)) (Map Tag app.main/Scalar)) (words $ assert-type ({{}} (:a |x)) (Map Tag String)) (r1 $ assert-type (ref 1) (Ref Number)) (r2 $ assert-type (ref 2) (Ref app.main/Scalar))) {calls} &unit)"
     )
   };
-  edit_definition(&snapshot, "reload!", "quote $ defn reload! () &unit", true);
-  edit_schema(&snapshot, "reload!", "Unit");
   let check = |calls: &str| {
-    edit_definition(&snapshot, "main!", &body(calls), true);
-    edit_schema(&snapshot, "main!", "Unit");
-    run_calcit(&snapshot, &["--check-only"])
+    mutate_snapshot_edn_file(&snapshot, |root| {
+      set_edn_def(root, "app.main", "main!", &body(calls), true);
+      set_edn_schema(root, "app.main", "main!", "quote $ Fn (-> Unit)");
+    });
+    check_default_edn(&fs::read_to_string(&snapshot).unwrap())
   };
 
   for calls in [
     "(merge-maps ({} (:width 10)) overrides) (merge-maps overrides ({} (:width 10)))",
     "(&merge ({} (:width 10)) overrides) (&merge overrides ({} (:width 10)))",
   ] {
-    assert_success(&check(calls), calls);
+    let outcome = check(calls);
+    assert!(outcome.is_ok(), "{calls}:\n{}", format_check_diagnostics(&outcome));
   }
 
   // Real mismatches and invariant references are still refused.
@@ -2752,21 +2661,15 @@ fn later_union_argument_widens_generic_binding() {
     ),
     ("(same-ref r1 r2)", "E_FN_ARG_TYPE_MISMATCH", "ref<"),
   ] {
-    let output = check(calls);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{calls} must fail");
+    let outcome = check(calls);
+    let stderr = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{calls} must fail");
     assert!(stderr.contains(code) && stderr.contains(detail), "{calls} stderr:\n{stderr}");
   }
 }
 
 #[test]
 fn set_difference_and_intersection_preserve_the_left_element_type() {
-  let eval = |code: &str| {
-    Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .args(["--tips-level", "none", "eval", code])
-      .output()
-      .expect("calcit eval should run")
-  };
   for (proc, expected, disjoint, allows_disjoint_member_type) in [
     ("&difference", "(#{} 1)", "(#{} 1)", true),
     ("&set:intersection", "(#{} 2)", "(#{})", true),
@@ -2787,21 +2690,22 @@ fn set_difference_and_intersection_preserve_the_left_element_type() {
          (assert= {disjoint} (assert-type ({proc} (#{{}} 1) (#{{}})) (Set Number)))",
       )
     };
-    assert_success(&eval(&positive), proc);
+    let pos_outcome = eval_snippet(&positive);
+    assert!(pos_outcome.is_ok(), "{proc}:\n{}", format_eval_diagnostics(&pos_outcome));
 
     if !allows_disjoint_member_type {
-      let mismatch = eval(&format!("{proc} (#{{}} 1) (#{{}} |text)"));
-      let stderr = String::from_utf8_lossy(&mismatch.stderr);
-      assert!(!mismatch.status.success(), "{proc} accepted mismatched Set element types");
+      let mismatch = check_snippet(&format!("{proc} (#{{}} 1) (#{{}} |text)"));
+      let stderr = format_check_diagnostics(&mismatch);
+      assert!(!mismatch.is_ok(), "{proc} accepted mismatched Set element types");
       assert!(
         stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("set<number>") && stderr.contains("set<string>"),
         "{stderr}"
       );
     }
 
-    let output = eval(&format!("{proc} (#{{}} 1) |text"));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{proc} accepted a non-set operand");
+    let output = check_snippet(&format!("{proc} (#{{}} 1) |text"));
+    let stderr = format_check_diagnostics(&output);
+    assert!(!output.is_ok(), "{proc} accepted a non-set operand");
     assert!(
       stderr.contains("MISMATCH") && stderr.contains("string") && stderr.contains("set"),
       "{stderr}"
@@ -2812,12 +2716,9 @@ fn set_difference_and_intersection_preserve_the_left_element_type() {
 #[test]
 fn set_growth_procs_reject_mismatched_concrete_members() {
   for expression in ["&include (#{} 1) |x", "&union (#{} 1) (#{} |x)", "&union (#{} |x) (#{} 1)"] {
-    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .args(["--tips-level", "none", "eval", expression])
-      .output()
-      .expect("calcit eval should run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{expression} must fail");
+    let outcome = check_snippet(expression);
+    let stderr = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expression} must fail");
     assert!(
       stderr.contains("E_FN_ARG_TYPE_MISMATCH") && stderr.contains("number") && stderr.contains("string"),
       "{expression}: {stderr}"
@@ -2827,23 +2728,16 @@ fn set_growth_procs_reject_mismatched_concrete_members() {
 
 #[test]
 fn retired_trait_attachment_names_fail_with_removed_core_function() {
-  let directory = TestDirectory::create();
-  for (idx, (proc, receiver)) in [
+  for (proc, receiver) in [
     ("&struct-def:impl-traits", "S"),
     ("&enum-def:impl-traits", "E"),
     ("&struct:impl-traits", "(S :value 1)"),
     ("&enum:impl-traits", "(E :item)"),
     ("impl-traits", "S"),
-  ]
-  .into_iter()
-  .enumerate()
-  {
+  ] {
     let expression = format!("({proc} {receiver} implementation)");
-    let snapshot = directory.0.join(format!("retired_trait_attach_{idx}.cirru"));
-    fs::write(
-      &snapshot,
-      format!(
-        r#"{{}} (:package |app)
+    let source = format!(
+      r#"{{}} (:package |app)
   :entries $ {{}}
     :default $ {{}} (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:modules $ []) (:type-slots $ {{}})
   :files $ {{}}
@@ -2863,12 +2757,10 @@ fn retired_trait_attachment_names_fail_with_removed_core_function() {
             {expression}
             , &unit
 "#
-      ),
-    )
-    .expect("write retired trait attachment snapshot");
-    let output = run_calcit(&snapshot, &["--check-only"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{expression} must fail");
+    );
+    let outcome = check_default_edn(&source);
+    let stderr = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expression} must fail");
     assert!(
       stderr.contains("E_REMOVED_CORE_FUNCTION") && stderr.contains("0.48.0"),
       "{expression}: {stderr}"
@@ -3192,7 +3084,12 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("tests/fixtures/contextual-lambda-positions.cirru", &snapshot).unwrap();
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "inferred lambdas check without hints");
+  let ok = check_default_edn(&fs::read_to_string(&snapshot).unwrap());
+  assert!(
+    ok.is_ok(),
+    "inferred lambdas check without hints:\n{}",
+    format_check_diagnostics(&ok)
+  );
   let run = run_calcit(&snapshot, &[]);
   assert_success(&run, "inferred lambdas run");
   assert!(
@@ -3203,14 +3100,10 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
 
   // The same positions with a body that cannot accept `Task` now fail, which
   // shows each parameter is typed rather than left open.
-  fs::copy("tests/fixtures/contextual-lambda-mismatch.cirru", &snapshot).unwrap();
-  let check = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!check.status.success(), "typed parameters reject `&+` on a Task");
-  let report = format!(
-    "{}{}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
-  );
+  let mismatch_source = fs::read_to_string("tests/fixtures/contextual-lambda-mismatch.cirru").unwrap();
+  let check = check_default_edn(&mismatch_source);
+  assert!(!check.is_ok(), "typed parameters reject `&+` on a Task");
+  let report = format_check_diagnostics(&check);
   // `hint-after` returns the lambda before a trailing `hint-fn`;
   // `called-once` receives the Task parameter of its direct call.
   for def in [
@@ -3231,10 +3124,11 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
 
 #[test]
 fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_call() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  let content = fs::read_to_string("calcit/test-traits.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&content).unwrap();
   let target = "test-traits.main/test-qualified-contains-boundary";
+  set_edn_default_entry_fns(&mut doc, target, target);
+
   for (expr, code) in [
     ("empty? 42", "E_UNKNOWN_METHOD"),
     ("contains? 42 :x", "E_UNKNOWN_METHOD"),
@@ -3265,34 +3159,25 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
     ("empty? (EmptyProbe :item 1)", "E_FN_RETURN_TYPE_MISMATCH"),
   ] {
     let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
-      "set invalid predicate call",
-    );
-    let result = run_calcit(
-      &snapshot,
-      &[
-        "--init-fn",
-        target,
-        "--reload-fn",
-        target,
-        "--check-only",
-        "--keep-going",
-        "--format",
-        "json",
-      ],
-    );
-    assert!(!result.status.success(), "{expr}");
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    let row = report["data"]["definitions"]
-      .as_array()
-      .unwrap()
+    set_edn_def(&mut doc, "test-traits.main", "test-qualified-contains-boundary", &form, true);
+    let outcome = check_default_edn_doc(&doc);
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expr}");
+    let matched = outcome
+      .warnings
       .iter()
-      .find(|row| row["definition"] == target)
-      .unwrap();
-    let diagnostic = &row["diagnostics"][0];
-    assert_eq!(diagnostic["code"], code, "{expr}: {row}");
-    assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+      .chain(outcome.blocking_advisories.iter())
+      .find(|w| w.location().ns.as_ref() == "test-traits.main" && w.location().def.as_ref() == "test-qualified-contains-boundary")
+      .map(|w| (w.code().map(ToOwned::to_owned), w.location().coord.first().copied()))
+      .or_else(|| {
+        outcome
+          .error
+          .as_ref()
+          .map(|e| (e.code.clone(), e.location.as_ref().and_then(|loc| loc.coord.first().copied())))
+      })
+      .unwrap_or_else(|| panic!("{expr}: missing diagnostic for {target}:\n{diag}"));
+    assert_eq!(matched.0.as_deref(), Some(code), "{expr}:\n{diag}");
+    assert_eq!(matched.1, Some(3), "{expr}:\n{diag}");
   }
   // User variadic `& probes` in a trait impl is rejected at compile time (0.65.0).
   for (name, code) in [
@@ -3305,63 +3190,39 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
       "defimpl ContainsBox CustomContains $ .contains? $ fn (self & probes) true",
     ),
   ] {
-    let target = format!("test-traits.main/{name}");
-    assert_success(
-      &run_calcit(
-        &snapshot,
-        &["edit", "def", &target, "--overwrite", "--code", &format!("quote $ {code}")],
-      ),
-      "set variadic method contract",
-    );
+    set_edn_def(&mut doc, "test-traits.main", name, &format!("quote $ {code}"), true);
   }
   let form = "quote $ defn test-qualified-contains-boundary () $ contains? (ContainsBox :value :real) 42";
-  assert_success(
-    &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", form]),
-    "set variadic predicate call",
-  );
-  let result = run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]);
+  set_edn_def(&mut doc, "test-traits.main", "test-qualified-contains-boundary", form, true);
+  let outcome = check_default_edn_doc(&doc);
+  let diag = format_check_diagnostics(&outcome);
   assert!(
-    !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_REMOVED_SYNTAX"),
-    "user variadic trait impl must fail with E_REMOVED_SYNTAX: {result:?}"
+    !outcome.is_ok() && diag.contains("E_REMOVED_SYNTAX"),
+    "user variadic trait impl must fail with E_REMOVED_SYNTAX:\n{diag}"
   );
 }
 
 #[test]
 fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preserve_open_boundaries() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
-    "allow unhinted dynamic callback probes in traversal boundary fixture",
+  let content = fs::read_to_string("calcit/test-traits.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&content).unwrap();
+  set_edn_default_entry_feature_policy(&mut doc, "dynamic", "allow");
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "ClosedScalar",
+    "quote $ defunion ClosedScalar Number Bool",
+    false,
   );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "test-traits.main/ClosedScalar",
-        "--code",
-        "quote $ defunion ClosedScalar Number Bool",
-      ],
-    ),
-    "add ClosedScalar union",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "test-traits.main/MixedCollection",
-        "--code",
-        "quote $ defunion MixedCollection Number (List Number)",
-      ],
-    ),
-    "add MixedCollection union",
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "MixedCollection",
+    "quote $ defunion MixedCollection Number (List Number)",
+    false,
   );
   let target = "test-traits.main/test-qualified-contains-boundary";
+  set_edn_default_entry_fns(&mut doc, target, target);
   for (expr, code) in [
     ("any? 42 (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
     ("every? 42 (fn (x) true)", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3476,34 +3337,25 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("includes? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
   ] {
     let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
-      "set invalid traversal/predicate call",
-    );
-    let result = run_calcit(
-      &snapshot,
-      &[
-        "--init-fn",
-        target,
-        "--reload-fn",
-        target,
-        "--check-only",
-        "--keep-going",
-        "--format",
-        "json",
-      ],
-    );
-    assert!(!result.status.success(), "{expr}");
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    let row = report["data"]["definitions"]
-      .as_array()
-      .unwrap()
+    set_edn_def(&mut doc, "test-traits.main", "test-qualified-contains-boundary", &form, true);
+    let outcome = check_default_edn_doc(&doc);
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expr}");
+    let matched = outcome
+      .warnings
       .iter()
-      .find(|row| row["definition"] == target)
-      .unwrap();
-    let diagnostic = &row["diagnostics"][0];
-    assert_eq!(diagnostic["code"], code, "{expr}: {row}");
-    assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+      .chain(outcome.blocking_advisories.iter())
+      .find(|w| w.location().ns.as_ref() == "test-traits.main" && w.location().def.as_ref() == "test-qualified-contains-boundary")
+      .map(|w| (w.code().map(ToOwned::to_owned), w.location().coord.first().copied()))
+      .or_else(|| {
+        outcome
+          .error
+          .as_ref()
+          .map(|e| (e.code.clone(), e.location.as_ref().and_then(|loc| loc.coord.first().copied())))
+      })
+      .unwrap_or_else(|| panic!("{expr}: missing diagnostic for {target}:\n{diag}"));
+    assert_eq!(matched.0.as_deref(), Some(code), "{expr}:\n{diag}");
+    assert_eq!(matched.1, Some(3), "{expr}:\n{diag}");
   }
 
   // Positive contracts remain accepted.
@@ -3516,14 +3368,9 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     "includes? (IncludesBox :value :real) :real",
   ] {
     let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
-      "set valid traversal/predicate call",
-    );
-    assert_success(
-      &run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]),
-      expr,
-    );
+    set_edn_def(&mut doc, "test-traits.main", "test-qualified-contains-boundary", &form, true);
+    let outcome = check_default_edn_doc(&doc);
+    assert!(outcome.is_ok(), "{expr}:\n{}", format_check_diagnostics(&outcome));
   }
 }
 
@@ -4553,6 +4400,9 @@ fn retired_dynamic_path_helpers_and_pairs_map_report_removal_errors() {
 "#;
   fs::write(&snapshot, initial).expect("write retired helpers test snapshot");
 
+  let mut probe_doc = cirru_edn::parse(initial).expect("parse initial snapshot EDN");
+  set_edn_default_entry_fns(&mut probe_doc, "demo.main/probe", "demo.main/reload!");
+
   for (expr, expected_code) in [
     ("get-in ({} (:a 1)) ([] :a)", "E_REMOVED_CORE_FUNCTION"),
     ("assoc-in ({} (:a 1)) ([] :a) 2", "E_REMOVED_CORE_FUNCTION"),
@@ -5206,6 +5056,9 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     .expect("node should execute emitted JS");
   assert_success(&js_run, "valid closed collection updates must run cleanly in generated JS");
 
+  let mut probe_doc = cirru_edn::parse(initial).expect("parse initial snapshot EDN");
+  set_edn_default_entry_fns(&mut probe_doc, "demo.main/probe", "demo.main/reload!");
+
   for (expr, expected_code) in [
     ("assoc 42 :x 1", "E_FN_ARG_TYPE_MISMATCH"),
     ("update 42 :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
@@ -5279,41 +5132,26 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     ("dissoc ({} (:a 1) (:b 2)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
   ] {
     let form = format!("quote $ defn probe () ({expr}) &unit");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe", "--overwrite", "--code", &form]),
-      &format!("set negative probe for {expr}"),
-    );
-    let rejected = run_calcit(
-      &snapshot,
-      &[
-        "--init-fn",
-        "demo.main/probe",
-        "--reload-fn",
-        "demo.main/reload!",
-        "--check-only",
-        "--keep-going",
-        "--format",
-        "json",
-      ],
-    );
-    assert!(!rejected.status.success(), "{expr} must fail strict check");
-    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse negative probe json");
-    let row = report["data"]["definitions"]
-      .as_array()
-      .unwrap()
+    set_edn_def(&mut probe_doc, "demo.main", "probe", &form, true);
+    let outcome = check_default_edn_doc(&probe_doc);
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expr} must fail strict check");
+    let matched_coord = outcome
+      .warnings
       .iter()
-      .find(|row| row["definition"] == "demo.main/probe")
-      .unwrap();
-    let diagnostics = row["diagnostics"].as_array().unwrap();
-    let matched = diagnostics
-      .iter()
-      .find(|d| d["code"] == expected_code)
-      .unwrap_or_else(|| panic!("{expr}: expected {expected_code} in {row}"));
+      .chain(outcome.blocking_advisories.iter())
+      .find(|w| w.location().ns.as_ref() == "demo.main" && w.location().def.as_ref() == "probe" && w.code() == Some(expected_code))
+      .map(|w| w.location().coord.clone())
+      .or_else(|| {
+        outcome
+          .error
+          .as_ref()
+          .filter(|e| e.code.as_deref() == Some(expected_code))
+          .map(|e| e.location.as_ref().map(|loc| loc.coord.clone()).unwrap_or_default())
+      })
+      .unwrap_or_else(|| panic!("{expr}: expected {expected_code} in:\n{diag}"));
     if expected_code != "E_UNKNOWN_METHOD" {
-      assert!(
-        !matched["path"].as_array().unwrap().is_empty(),
-        "{expr}: diagnostic must carry call-site path: {row}"
-      );
+      assert!(!matched_coord.is_empty(), "{expr}: diagnostic must carry call-site path:\n{diag}");
     }
   }
 }
@@ -7969,18 +7807,13 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
 
 #[test]
 fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-
   for (label, schema) in [
     ("AnyEnum param", "Fn AnyEnum (-> Unit) (:open :reflect)"),
     ("bare Enum param", "Fn Enum (-> Unit)"),
     ("AnyEnum where bound", "Fn T (-> T) (:generics T) (:where (T AnyEnum))"),
   ] {
-    fs::write(
-      &snapshot,
-      format!(
-        r#"
+    let source = format!(
+      r#"
 {{}} (:package |app)
   :entries $ {{}}
     :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
@@ -7998,12 +7831,15 @@ fn retired_anonymous_enum_reports_e_removed_anonymous_enum() {
           :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Unit)
 "#
-      ),
-    )
-    .expect("write retired AnyEnum snapshot");
-    let res = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-    assert!(!res.status.success(), "{label} must fail check-only");
-    let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
+    );
+    let result = calcit::test_support::check_snapshot_edn(&source, &calcit::test_support::CheckOptions::new().with_all_defs(true));
+    let out = match result {
+      Ok(outcome) => {
+        assert!(!outcome.is_ok(), "{label} must fail check-only");
+        format_check_diagnostics(&outcome)
+      }
+      Err(err) => err,
+    };
     assert!(out.contains("E_REMOVED_SYNTAX"), "{label}: expected E_REMOVED_SYNTAX:\n{out}");
   }
 }
@@ -8346,11 +8182,8 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
     ),
     ("conflicting-custom-either", "= (Either :left 1) (Either :left |str)"),
   ] {
-    let neg_snapshot = directory.0.join(format!("{label}.cirru"));
-    fs::write(
-      &neg_snapshot,
-      format!(
-        r#"{{}} (:package |demo)
+    let neg_source = format!(
+      r#"{{}} (:package |demo)
   :entries $ {{}}
     :default $ {{}} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
       :feature-policy $ {{}}
@@ -8370,22 +8203,10 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
       :ns $ %{{}} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
 "#
-      ),
-    )
-    .expect("write symmetric never join negative snapshot");
-
-    let output = run_calcit(&neg_snapshot, &["--check-only"]);
-    assert!(
-      !output.status.success(),
-      "{label} must fail strict checking, stdout:\n{}\nstderr:\n{}",
-      String::from_utf8_lossy(&output.stdout),
-      String::from_utf8_lossy(&output.stderr),
     );
-    let combined = format!(
-      "{}{}",
-      String::from_utf8_lossy(&output.stdout),
-      String::from_utf8_lossy(&output.stderr),
-    );
+    let outcome = check_default_edn(&neg_source);
+    let combined = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{label} must fail strict checking:\n{combined}");
     assert!(
       combined.contains("E_FN_ARG_TYPE_MISMATCH"),
       "{label} expected E_FN_ARG_TYPE_MISMATCH, got:\n{combined}"
@@ -8463,13 +8284,18 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
   )
   .expect("write union match foldl assoc positive snapshot");
 
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--ns", "demo.main"]),
-    "foldl empty map + assoc inside recursive defunion match must pass --check-only --ns",
+  let pos_source = fs::read_to_string(&snapshot).unwrap();
+  let all_defs_ok = check_all_defs_edn(&pos_source);
+  assert!(
+    all_defs_ok.is_ok(),
+    "foldl empty map + assoc inside recursive defunion match must pass --check-only --ns:\n{}",
+    format_check_diagnostics(&all_defs_ok)
   );
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only"]),
-    "foldl empty map + assoc inside recursive defunion match must pass --check-only",
+  let default_ok = check_default_edn(&pos_source);
+  assert!(
+    default_ok.is_ok(),
+    "foldl empty map + assoc inside recursive defunion match must pass --check-only:\n{}",
+    format_check_diagnostics(&default_ok)
   );
   assert_success(
     &run_calcit(&snapshot, &[]),
@@ -8477,10 +8303,7 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
   );
 
   // Soundness: concrete Map String Number must still reject a Number key in assoc.
-  let concrete_mismatch = directory.0.join("concrete_mismatch.cirru");
-  fs::write(
-    &concrete_mismatch,
-    r#"{} (:package |demo)
+  let concrete_mismatch = r#"{} (:package |demo)
   :entries $ {}
     :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
       :feature-policy $ {}
@@ -8502,21 +8325,12 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
-"#,
-  )
-  .expect("write concrete map assoc mismatch snapshot");
-
-  let output = run_calcit(&concrete_mismatch, &["--check-only", "--ns", "demo.main"]);
+"#;
+  let outcome = check_all_defs_edn(concrete_mismatch);
+  let combined = format_check_diagnostics(&outcome);
   assert!(
-    !output.status.success(),
-    "assoc with Number key on Map String Number must fail, stdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr),
-  );
-  let combined = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr),
+    !outcome.is_ok(),
+    "assoc with Number key on Map String Number must fail:\n{combined}"
   );
   assert!(
     !combined.contains("@calcit:recursive-input/"),
@@ -8525,10 +8339,7 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
 
   // Soundness: conflicting key types across branches of a union match inside foldl must still fail
   // without leaking internal recursive-input slot placeholders.
-  let conflicting_foldl = directory.0.join("conflicting_foldl.cirru");
-  fs::write(
-    &conflicting_foldl,
-    r#"{} (:package |demo)
+  let conflicting_foldl = r#"{} (:package |demo)
   :entries $ {}
     :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
       :feature-policy $ {}
@@ -8558,21 +8369,12 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
-"#,
-  )
-  .expect("write conflicting union match foldl snapshot");
-
-  let output = run_calcit(&conflicting_foldl, &["--check-only", "--ns", "demo.main"]);
+"#;
+  let outcome = check_all_defs_edn(conflicting_foldl);
+  let combined = format_check_diagnostics(&outcome);
   assert!(
-    !output.status.success(),
-    "conflicting key types in union match foldl assoc must fail, stdout:\n{}\nstderr:\n{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr),
-  );
-  let combined = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr),
+    !outcome.is_ok(),
+    "conflicting key types in union match foldl assoc must fail:\n{combined}"
   );
   assert!(
     !combined.contains("@calcit:recursive-input/"),

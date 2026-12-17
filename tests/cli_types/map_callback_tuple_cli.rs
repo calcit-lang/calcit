@@ -1,31 +1,15 @@
 //! 0.35.0 passes Map entries to `filter` / `map` callbacks as `Tuple K V`, and a
 //! `map` callback returning a `[] key value` pair produces `Map K2 V2` (#2561).
 
-use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use crate::in_process::{eval_snippet, format_eval_diagnostics};
 
 fn eval(snippet: &str) -> (bool, String) {
-  let mut child = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args(["--tips-level", "none", "eval", "--stdin"])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .expect("calcit command should run");
-  child
-    .stdin
-    .take()
-    .expect("stdin")
-    .write_all(snippet.as_bytes())
-    .expect("write stdin");
-  let output: Output = child.wait_with_output().expect("calcit output");
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  (output.status.success(), text)
+  let outcome = eval_snippet(snippet);
+  if outcome.is_ok() {
+    (true, format!("{}", outcome.value.expect("eval value")))
+  } else {
+    (false, format_eval_diagnostics(&outcome))
+  }
 }
 
 #[test]

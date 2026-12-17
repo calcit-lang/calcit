@@ -3,29 +3,15 @@
 //! from those later arguments instead of needing a `hint-fn` (#2648).
 
 use std::fs;
-use std::process::Command;
+
+use crate::in_process::{assert_def_passed, check_all_defs_edn, eval_snippet, format_check_diagnostics, format_eval_diagnostics};
 
 #[test]
 fn callbacks_take_generics_from_later_arguments() {
-  let dir = std::env::temp_dir().join(format!("calcit-callback-generic-{}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).unwrap();
-  let snapshot = dir.join("calcit.cirru");
-  fs::copy("tests/fixtures/callback-generic-binding.cirru", &snapshot).unwrap();
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args(["--tips-level", "none"])
-    .arg(&snapshot)
-    .args(["--check-only", "--ns", "demo.main"])
-    .output()
-    .expect("calcit command should run");
-  let _ = fs::remove_dir_all(&dir);
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  assert!(!output.status.success(), "{text}");
+  let source = fs::read_to_string("tests/fixtures/callback-generic-binding.cirru").unwrap();
+  let outcome = check_all_defs_edn(&source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "{text}");
   // `param-bound` calls a parameter typed with the generic signature, which
   // takes the indirect-call path rather than the named-function one.
   for def in [
@@ -36,7 +22,7 @@ fn callbacks_take_generics_from_later_arguments() {
     "rest-bound",
     "rest-param-bound",
   ] {
-    assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
+    assert_def_passed(&outcome, "demo.main", def);
   }
   assert!(!text.contains("E_CALL_ARGUMENT_UNPROVEN"), "{text}");
   // The callback's `store` is the String bound from `|base`, so `+` rejects it.
@@ -82,17 +68,9 @@ fn callback_parameters_keep_their_callable_signature() {
     ("(JsNullish AnyFn)", ", &unit", false),
   ] {
     let code = snippet.replace("CALLBACK_TYPE", parameter).replace("CALLBACK_BODY", body);
-    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .env("NO_COLOR", "1")
-      .args(["eval", &code])
-      .output()
-      .expect("calcit command should run");
-    let text = format!(
-      "{}{}",
-      String::from_utf8_lossy(&output.stdout),
-      String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.status.success(), accepted, "{text}");
+    let outcome = eval_snippet(&code);
+    let text = format_eval_diagnostics(&outcome);
+    assert_eq!(outcome.is_ok(), accepted, "{text}");
     if !accepted {
       assert!(text.contains("E_FN_ARG_TYPE_MISMATCH"), "{text}");
     }
@@ -196,27 +174,9 @@ fn compositional_generics_branch_joins_and_core_callbacks() {
           :schema $ quote $ Fn (-> Unit)
 "#;
 
-  let dir = std::env::temp_dir().join(format!("calcit-compositional-wave3-{}", std::process::id()));
-  let _ = fs::remove_dir_all(&dir);
-  fs::create_dir_all(&dir).unwrap();
-  let snapshot = dir.join("calcit.cirru");
-  fs::write(&snapshot, snapshot_source).unwrap();
-
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args(["--tips-level", "none"])
-    .arg(&snapshot)
-    .args(["--check-only", "--ns", "demo.main"])
-    .output()
-    .expect("calcit command should run");
-  let _ = fs::remove_dir_all(&dir);
-
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  assert!(!output.status.success(), "{text}");
+  let outcome = check_all_defs_edn(snapshot_source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "{text}");
 
   for def in [
     "pick-either",
@@ -227,7 +187,7 @@ fn compositional_generics_branch_joins_and_core_callbacks() {
     "use-my-group-open",
     "core-regressions",
   ] {
-    assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
+    assert_def_passed(&outcome, "demo.main", def);
   }
 
   assert!(
