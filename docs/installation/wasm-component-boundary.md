@@ -109,7 +109,20 @@ hostInterfaces:
     version: 0.2.0
 ```
 
-完整的无状态纯 Calcit wasmCloud v2 / Kubernetes 端到端示例见 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（同时演示 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`、导出命名接口 `wasmcloud:messaging/handler@0.2.0` 与自定义检查接口、导入带受控 `resource bucket` 句柄的 `wasi:keyvalue/store@0.2.0-draft`、`wasmcloud.toml` / `k8s/workload.yaml` 及基于 `wasm-tools component wit` 的可复现构建校验脚本；面向 `wasi:http/incoming-handler` 的无状态 HTTP 示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)，在 `calcit wasi --world http` 中声明标准 WIT 路径的同步 `defwasm-import` 还会自动组装对应 WIT world 并直接输出 Component，详见 [WASI HTTP 文档](wasi-http.md#6-通用-defwasm-import-自动-wit-world-组装与外部组合)）。
+完整的无状态纯 Calcit wasmCloud v2 / Kubernetes 端到端示例见 [`examples/wasmcloud-messaging-kv/`](../../examples/wasmcloud-messaging-kv/)（同时演示 `:feature-policy (:ambient-io :error) (:dynamic :error) (:global-state :error) (:trap :error)`、导出命名接口 `wasmcloud:messaging/handler@0.2.0` 与自定义检查接口、导入带受控 `resource bucket` 句柄的 `wasi:keyvalue/store@0.2.0-draft`、`wasmcloud.toml` / `k8s/workload.yaml` 以及直接通过 `calcit calcit.cirru wasi --world component --output build/component.wasm` 自动组装 WIT world 并产出标准 WASI Component 的构建流程；面向 `wasi:http/incoming-handler` 的无状态 HTTP 示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)，在 `calcit wasi --world http` 中声明标准 WIT 路径的同步 `defwasm-import` 与命名 WIT `defwasm-export` 同样会自动组装对应 WIT world 并直接输出 Component，详见 [WASI HTTP 文档](wasi-http.md#6-通用-defwasm-import--defwasm-export-自动-wit-world-组装与外部组合)）。
+
+### 直接打包独立组件（`calcit wasi --world component`）
+
+对于非 HTTP、非 CLI 的独立云原生组件（例如 wasmCloud v2 消息处理器、键值/定时任务 Worker 或自定义 RPC 组件），可直接运行 `calcit wasi --world component` 根据入口包中的同步 `defwasm-export`（支持命名 WIT 接口与顶层 world 函数）与可达的 `defwasm-import` 自动组装完整 WIT world 并打包输出验证通过的 WASI Component，无需维护手写 `.wit` 或安装外部 `wasm-tools`：
+
+```bash
+calcit calcit.cirru wasi --world component --output build/component.wasm
+# 如需跳过内置封装、配合外部手写 WIT world 或异步接口使用：
+calcit calcit.cirru wasi --world component --emit-core --output build/core.wasm
+```
+
+- `--world component` 要求至少声明一个 `defwasm-export`，并按纯能力注入模型拒绝环境型宿主 IO（如 `println`、`get-env`、`FsPath`、`quit!` 报 `E_WASM_CAPABILITY`）；宿主能力统一通过 `defwasm-import` 导入（未被引用的导入会自动裁剪）。
+- 导出接口与导入接口引用受控 WIT `resource` 句柄时，编译器会自动在拥有该资源的导入接口注册 `resource` 并在导出接口生成跨接口 `use` 引用，支持 `borrow<T>` 与 `:own-params` `own<T>` 零泄漏往返。
 
 ```bash
 out=$(mktemp -d)

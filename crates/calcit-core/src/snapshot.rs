@@ -706,10 +706,21 @@ pub enum ModuleTarget {
   WasiHttp,
   #[serde(rename = "wasi/realtime")]
   WasiRealtime,
+  #[serde(rename = "wasi/component")]
+  WasiComponent,
 }
 
 impl ModuleTarget {
-  pub const ALL_NAMES: &'static [&'static str] = &["browser", "node", "native", "wasm", "wasi/command", "wasi/http", "wasi/realtime"];
+  pub const ALL_NAMES: &'static [&'static str] = &[
+    "browser",
+    "node",
+    "native",
+    "wasm",
+    "wasi/command",
+    "wasi/http",
+    "wasi/realtime",
+    "wasi/component",
+  ];
 
   pub fn as_str(self) -> &'static str {
     match self {
@@ -720,6 +731,7 @@ impl ModuleTarget {
       Self::WasiCommand => "wasi/command",
       Self::WasiHttp => "wasi/http",
       Self::WasiRealtime => "wasi/realtime",
+      Self::WasiComponent => "wasi/component",
     }
   }
 
@@ -732,6 +744,7 @@ impl ModuleTarget {
       "wasi/command" => Some(Self::WasiCommand),
       "wasi/http" => Some(Self::WasiHttp),
       "wasi/realtime" => Some(Self::WasiRealtime),
+      "wasi/component" => Some(Self::WasiComponent),
       _ => None,
     }
   }
@@ -750,6 +763,7 @@ impl ModuleTarget {
       "command" => Some(Self::WasiCommand),
       "http" => Some(Self::WasiHttp),
       "realtime" => Some(Self::WasiRealtime),
+      "component" => Some(Self::WasiComponent),
       _ => None,
     }
   }
@@ -760,7 +774,10 @@ impl ModuleTarget {
       return true;
     }
     declared.contains(&required)
-      || (matches!(required, Self::WasiCommand | Self::WasiHttp | Self::WasiRealtime) && declared.contains(&Self::Wasm))
+      || (matches!(
+        required,
+        Self::WasiCommand | Self::WasiHttp | Self::WasiRealtime | Self::WasiComponent
+      ) && declared.contains(&Self::Wasm))
   }
 }
 

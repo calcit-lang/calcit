@@ -304,10 +304,14 @@ pub(in crate::perceus_codegen) fn prune_unreachable_http_functions(program: &mut
   }
   for (ns, module) in &program.modules {
     for (def_name, def) in &module.defs {
-      if matches!(
-        def.kind,
+      let is_root = matches!(
+        &def.kind,
         TypedDefKind::GlobalRef { .. } | TypedDefKind::Const(_) | TypedDefKind::ImplDef(_)
-      ) {
+      ) || matches!(
+        &def.kind,
+        TypedDefKind::Function(tf) if matches!(tf.export_kind, TypedExportKind::WasmExport { .. })
+      );
+      if is_root {
         let key = (ns.clone(), def_name.clone());
         if reached.insert(key.clone()) {
           queue.push(key);
@@ -358,7 +362,13 @@ pub(in crate::perceus_codegen) fn scope_realtime_foreign_exports_and_imports(
   let Some((entry_ns, _)) = options.entry.as_ref() else {
     return program.clone();
   };
-  if !options.wasi || options.world != crate::WasiWorld::Realtime || entry_ns.is_empty() {
+  if !options.wasi
+    || !matches!(
+      options.world,
+      crate::WasiWorld::Realtime | crate::WasiWorld::Component | crate::WasiWorld::Http
+    )
+    || entry_ns.is_empty()
+  {
     return program.clone();
   }
   let is_entry_pkg = |ns: &str| -> bool {

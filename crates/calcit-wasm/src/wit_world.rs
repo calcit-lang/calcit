@@ -1,21 +1,23 @@
-//! Automatic WIT world assembly for generic `defwasm-import` interfaces.
+//! Automatic WIT world assembly for generic `defwasm-import` and `defwasm-export` interfaces.
 //!
-//! Converts validated Canonical ABI `defwasm-import` adapters (`CabiImportAdapter`)
-//! into `wit_parser` packages, interfaces, nominal types, resources, and world
-//! imports so `calcit wasi --world http` can package components directly against
-//! standard WASI / wasmCloud capability interfaces (`wasi:logging/logging`,
-//! `wasi:config/store`, `wasi:keyvalue/store`, `wasmcloud:messaging/consumer`,
-//! and custom WIT interfaces) without requiring `--emit-core` or handwritten WIT.
+//! Converts validated Canonical ABI `defwasm-import` (`CabiImportAdapter`) and
+//! `defwasm-export` (`CabiExportAdapter`) adapters into `wit_parser` packages,
+//! interfaces, nominal types, resources, and world imports/exports so both
+//! `calcit wasi --world component` and `calcit wasi --world http` can package
+//! standard WASI / wasmCloud components directly without requiring `--emit-core`
+//! or handwritten WIT.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use calcit_core::calcit::CalcitNumericRefinement;
+use wasm_encoder::Section;
 use wit_parser::{
   Case, Docs, Enum, EnumCase, Field, Function, FunctionKind, Handle, Interface, InterfaceId, Package, PackageName, Param, Record,
-  Resolve, Result_, Span, Stability, Tuple, Type, TypeDef, TypeDefKind, TypeId, TypeOwner, Variant, WorldId, WorldItem, WorldKey,
+  Resolve, Result_, Span, Stability, Tuple, Type, TypeDef, TypeDefKind, TypeId, TypeOwner, Variant, World, WorldId, WorldItem,
+  WorldKey,
 };
 
-use crate::perceus_component::{CabiImportAdapter, CabiType};
+use crate::perceus_component::{CabiExportAdapter, CabiImportAdapter, CabiType};
 
 /// Parsed WIT interface path `<namespace>:<package>/<interface>[@<semver>]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +251,38 @@ pub(crate) fn validate_custom_wit_import(owner: &str, adapter: &CabiImportAdapte
   }
 }
 
+/// Validate a `defwasm-export` adapter for automatic WIT world assembly.
+pub(crate) fn validate_custom_wit_export(owner: &str, adapter: &CabiExportAdapter) -> Result<(), String> {
+  if adapter.is_async || adapter.is_streaming() {
+    return Err(format!(
+      "`{owner}` (`{}`): async/streaming `defwasm-export` is not supported by automatic WIT world assembly (pass `--emit-core` to embed an external WIT world)",
+      adapter.raw_symbol
+    ));
+  }
+  let context = if let Some(iface) = adapter.interface.as_deref() {
+    parse_wit_interface_path(iface)?;
+    format!("`{owner}` (`{iface}#{}`)", adapter.raw_symbol)
+  } else {
+    format!("`{owner}` (`{}`)", adapter.raw_symbol)
+  };
+  if adapter.raw_symbol.starts_with('[') {
+    return Err(format!(
+      "{context}: guest-exported resource members (`{}`) are not supported by automatic WIT world assembly; export a freestanding WIT function instead",
+      adapter.raw_symbol
+    ));
+  }
+  wit_parser::validate_id(&adapter.raw_symbol)
+    .map_err(|e| format!("{context}: invalid WIT export function name `{}`: {e}", adapter.raw_symbol))?;
+
+  for (idx, (p_ty, _)) in adapter.params.iter().enumerate() {
+    validate_wit_value_type(p_ty, &format!("{context} parameter {idx}"))?;
+  }
+  if !matches!(adapter.result.0, CabiType::Unit) {
+    validate_wit_value_type(&adapter.result.0, &format!("{context} return type"))?;
+  }
+  Ok(())
+}
+
 /// Convert an arbitrary Calcit identifier (PascalCase, camelCase, snake_case, kebab-case)
 /// into a valid lowercase WIT kebab-case identifier.
 fn wit_kebab_ident(raw: &str, fallback: &str) -> String {
@@ -383,18 +417,22 @@ fn ensure_interface_in_resolve(
   Ok(iface_id)
 }
 
-struct InterfaceTypeLowerer<'a> {
+enum LowerOwner<'a> {
+  Interface { id: InterfaceId, name: &'a str },
+  World { id: WorldId },
+}
+
+struct WitTypeLowerer<'a> {
   resolve: &'a mut Resolve,
-  iface_id: InterfaceId,
-  iface_name: &'a str,
+  owner: LowerOwner<'a>,
   resource_origins: &'a HashMap<(String, String), TypeId>,
   named_cache: HashMap<CabiType, TypeId>,
   resource_aliases: HashMap<(String, String), TypeId>,
   used_names: HashSet<String>,
 }
 
-impl<'a> InterfaceTypeLowerer<'a> {
-  fn new(
+impl<'a> WitTypeLowerer<'a> {
+  fn for_interface(
     resolve: &'a mut Resolve,
     iface_id: InterfaceId,
     iface_name: &'a str,
@@ -403,12 +441,65 @@ impl<'a> InterfaceTypeLowerer<'a> {
     let used_names: HashSet<String> = resolve.interfaces[iface_id].types.keys().cloned().collect();
     Self {
       resolve,
-      iface_id,
-      iface_name,
+      owner: LowerOwner::Interface {
+        id: iface_id,
+        name: iface_name,
+      },
       resource_origins,
       named_cache: HashMap::new(),
       resource_aliases: HashMap::new(),
       used_names,
+    }
+  }
+
+  fn for_world(
+    resolve: &'a mut Resolve,
+    world_id: WorldId,
+    resource_origins: &'a HashMap<(String, String), TypeId>,
+    reserved_export_names: impl IntoIterator<Item = String>,
+  ) -> Self {
+    let mut used_names: HashSet<String> = HashSet::new();
+    for key in resolve.worlds[world_id]
+      .imports
+      .keys()
+      .chain(resolve.worlds[world_id].exports.keys())
+    {
+      if let WorldKey::Name(n) = key {
+        used_names.insert(n.clone());
+      }
+    }
+    used_names.extend(reserved_export_names);
+    Self {
+      resolve,
+      owner: LowerOwner::World { id: world_id },
+      resource_origins,
+      named_cache: HashMap::new(),
+      resource_aliases: HashMap::new(),
+      used_names,
+    }
+  }
+
+  fn type_owner(&self) -> TypeOwner {
+    match self.owner {
+      LowerOwner::Interface { id, .. } => TypeOwner::Interface(id),
+      LowerOwner::World { id } => TypeOwner::World(id),
+    }
+  }
+
+  fn register_named_type(&mut self, wit_name: String, ty_id: TypeId) {
+    match self.owner {
+      LowerOwner::Interface { id, .. } => {
+        self.resolve.interfaces[id].types.insert(wit_name, ty_id);
+      }
+      LowerOwner::World { id } => {
+        self.resolve.worlds[id].imports.insert(
+          WorldKey::Name(wit_name),
+          WorldItem::Type {
+            id: ty_id,
+            span: Span::default(),
+          },
+        );
+      }
     }
   }
 
@@ -430,7 +521,9 @@ impl<'a> InterfaceTypeLowerer<'a> {
       .resource_origins
       .get(&key)
       .ok_or_else(|| format!("internal WIT assembly error: missing pre-registered resource `{res_iface}.{res_name}`"))?;
-    if res_iface == self.iface_name {
+    if let LowerOwner::Interface { name, .. } = self.owner
+      && res_iface == name
+    {
       return Ok(origin_id);
     }
     if let Some(&alias_id) = self.resource_aliases.get(&key) {
@@ -440,13 +533,13 @@ impl<'a> InterfaceTypeLowerer<'a> {
     let alias_id = self.resolve.types.alloc(TypeDef {
       name: Some(alias_name.clone()),
       kind: TypeDefKind::Type(Type::Id(origin_id)),
-      owner: TypeOwner::Interface(self.iface_id),
+      owner: self.type_owner(),
       docs: Docs::default(),
       stability: Stability::Unknown,
       span: Span::default(),
       external_id: None,
     });
-    self.resolve.interfaces[self.iface_id].types.insert(alias_name, alias_id);
+    self.register_named_type(alias_name, alias_id);
     self.resource_aliases.insert(key, alias_id);
     Ok(alias_id)
   }
@@ -522,13 +615,13 @@ impl<'a> InterfaceTypeLowerer<'a> {
         let ty_id = self.resolve.types.alloc(TypeDef {
           name: Some(wit_name.clone()),
           kind: TypeDefKind::Record(Record { fields }),
-          owner: TypeOwner::Interface(self.iface_id),
+          owner: self.type_owner(),
           docs: Docs::default(),
           stability: Stability::Unknown,
           span: Span::default(),
           external_id: None,
         });
-        self.resolve.interfaces[self.iface_id].types.insert(wit_name, ty_id);
+        self.register_named_type(wit_name, ty_id);
         self.named_cache.insert(ty.clone(), ty_id);
         Ok(Type::Id(ty_id))
       }
@@ -577,13 +670,13 @@ impl<'a> InterfaceTypeLowerer<'a> {
         let ty_id = self.resolve.types.alloc(TypeDef {
           name: Some(wit_name.clone()),
           kind,
-          owner: TypeOwner::Interface(self.iface_id),
+          owner: self.type_owner(),
           docs: Docs::default(),
           stability: Stability::Unknown,
           span: Span::default(),
           external_id: None,
         });
-        self.resolve.interfaces[self.iface_id].types.insert(wit_name, ty_id);
+        self.register_named_type(wit_name, ty_id);
         self.named_cache.insert(ty.clone(), ty_id);
         Ok(Type::Id(ty_id))
       }
@@ -718,7 +811,7 @@ pub(crate) fn assemble_custom_imports_into_world(
     if imported_iface_seen.insert(iface_id) {
       imported_iface_order.push(iface_id);
     }
-    let mut lowerer = InterfaceTypeLowerer::new(resolve, iface_id, module, &resource_origins);
+    let mut lowerer = WitTypeLowerer::for_interface(resolve, iface_id, module, &resource_origins);
     for (symbol, adapter) in fns {
       let parsed_sym = parse_wit_import_symbol(symbol)?;
       let kind = match parsed_sym {
@@ -792,6 +885,291 @@ pub(crate) fn assemble_custom_imports_into_world(
   }
 
   Ok(())
+}
+
+/// Assemble `defwasm-export` named WIT interfaces and top-level world functions
+/// into an existing `wit_parser::Resolve` and `WorldId`.
+pub(crate) fn assemble_custom_exports_into_world(
+  resolve: &mut Resolve,
+  world: WorldId,
+  custom_exports: &[&CabiExportAdapter],
+) -> Result<(), String> {
+  if custom_exports.is_empty() {
+    return Ok(());
+  }
+
+  let mut iface_by_id: HashMap<String, InterfaceId> = HashMap::new();
+  let mut existing_ifaces: HashSet<String> = HashSet::new();
+  let mut resource_origins: HashMap<(String, String), TypeId> = HashMap::new();
+  for (iface_id, iface) in resolve.interfaces.iter() {
+    if let Some(id_str) = resolve.id_of(iface_id) {
+      existing_ifaces.insert(id_str.clone());
+      iface_by_id.insert(id_str.clone(), iface_id);
+      for (ty_name, &ty_id) in &iface.types {
+        if matches!(resolve.types[ty_id].kind, TypeDefKind::Resource) {
+          resource_origins.insert((id_str.clone(), ty_name.clone()), ty_id);
+        }
+      }
+    }
+  }
+
+  let mut grouped_ifaces: BTreeMap<&str, BTreeMap<&str, &CabiExportAdapter>> = BTreeMap::new();
+  let mut top_level_exports: BTreeMap<&str, &CabiExportAdapter> = BTreeMap::new();
+
+  for &adapter in custom_exports {
+    validate_custom_wit_export(&adapter.owner, adapter)?;
+    if let Some(iface) = adapter.interface.as_deref() {
+      if existing_ifaces.contains(iface) {
+        return Err(format!(
+          "E_COMPONENT_IR_CONTRACT: `{}` exports WIT interface `{iface}`, which is already imported or reserved in the target world",
+          adapter.owner
+        ));
+      }
+      let entry = grouped_ifaces.entry(iface).or_default();
+      if let Some(prev) = entry.insert(adapter.raw_symbol.as_str(), adapter) {
+        return Err(format!(
+          "E_COMPONENT_IR_CONTRACT: duplicate WIT export `{iface}#{}` between `{}` and `{}`",
+          adapter.raw_symbol, prev.owner, adapter.owner
+        ));
+      }
+    } else if let Some(prev) = top_level_exports.insert(adapter.raw_symbol.as_str(), adapter) {
+      return Err(format!(
+        "E_COMPONENT_IR_CONTRACT: duplicate top-level WIT export `{}` between `{}` and `{}`",
+        adapter.raw_symbol, prev.owner, adapter.owner
+      ));
+    }
+  }
+
+  // Pass 1: Pre-register every WIT resource referenced by exported signatures in its owning
+  // imported interface so exported functions can borrow or take ownership of host resources.
+  let mut referenced_resources: BTreeSet<(String, String)> = BTreeSet::new();
+  for &adapter in custom_exports {
+    for (p_ty, _) in &adapter.params {
+      collect_cabi_resource_refs(p_ty, &mut referenced_resources);
+    }
+    collect_cabi_resource_refs(&adapter.result.0, &mut referenced_resources);
+  }
+
+  for (res_iface, res_name) in referenced_resources {
+    if grouped_ifaces.contains_key(res_iface.as_str()) {
+      return Err(format!(
+        "E_COMPONENT_IR_CONTRACT: exported interface `{res_iface}` cannot own resource `{res_name}`; only imported WIT resources are supported in automatic WIT world assembly"
+      ));
+    }
+    let iface_id = ensure_interface_in_resolve(resolve, &mut iface_by_id, &res_iface)?;
+    let ty_id = if let Some(&existing) = resolve.interfaces[iface_id].types.get(&res_name) {
+      existing
+    } else {
+      let id = resolve.types.alloc(TypeDef {
+        name: Some(res_name.clone()),
+        kind: TypeDefKind::Resource,
+        owner: TypeOwner::Interface(iface_id),
+        docs: Docs::default(),
+        stability: Stability::Unknown,
+        span: Span::default(),
+        external_id: None,
+      });
+      resolve.interfaces[iface_id].types.insert(res_name.clone(), id);
+      id
+    };
+    resource_origins.insert((res_iface, res_name), ty_id);
+    resolve.worlds[world]
+      .imports
+      .entry(WorldKey::Interface(iface_id))
+      .or_insert(WorldItem::Interface {
+        id: iface_id,
+        stability: Stability::Unknown,
+        external_id: None,
+        docs: Docs::default(),
+        span: Span::default(),
+      });
+  }
+
+  // Pass 2: Assemble named WIT interface exports.
+  for (iface_path, fns) in grouped_ifaces {
+    let iface_id = ensure_interface_in_resolve(resolve, &mut iface_by_id, iface_path)?;
+    let mut lowerer = WitTypeLowerer::for_interface(resolve, iface_id, iface_path, &resource_origins);
+    for (symbol, adapter) in fns {
+      let mut used_param_names: HashSet<String> = HashSet::new();
+      let mut params = Vec::with_capacity(adapter.params.len());
+      for (idx, (p_cabi, _)) in adapter.params.iter().enumerate() {
+        let raw = adapter.param_names.get(idx).map(String::as_str).unwrap_or("");
+        let base = wit_kebab_ident(raw, &format!("arg-{idx}"));
+        let param_name = ensure_unique_wit_name(&base, &mut used_param_names);
+        let param_ty = lowerer.lower_type(p_cabi)?;
+        params.push(Param {
+          name: param_name,
+          ty: param_ty,
+          span: Span::default(),
+        });
+      }
+      let result = if matches!(adapter.result.0, CabiType::Unit) {
+        None
+      } else {
+        Some(lowerer.lower_type(&adapter.result.0)?)
+      };
+      let func = Function {
+        name: symbol.to_owned(),
+        kind: FunctionKind::Freestanding,
+        params,
+        result,
+        docs: Docs::default(),
+        stability: Stability::Unknown,
+        span: Span::default(),
+        external_id: None,
+      };
+      lowerer.resolve.interfaces[iface_id].functions.insert(symbol.to_owned(), func);
+    }
+    resolve.worlds[world]
+      .exports
+      .entry(WorldKey::Interface(iface_id))
+      .or_insert(WorldItem::Interface {
+        id: iface_id,
+        stability: Stability::Unknown,
+        external_id: None,
+        docs: Docs::default(),
+        span: Span::default(),
+      });
+  }
+
+  // Pass 3: Assemble top-level world function exports.
+  if !top_level_exports.is_empty() {
+    let reserved_export_names: Vec<String> = top_level_exports.keys().map(|s| (*s).to_owned()).collect();
+    let mut lowered_funcs: Vec<(String, Function)> = Vec::with_capacity(top_level_exports.len());
+    {
+      let mut lowerer = WitTypeLowerer::for_world(resolve, world, &resource_origins, reserved_export_names);
+      for (symbol, adapter) in top_level_exports {
+        let mut used_param_names: HashSet<String> = HashSet::new();
+        let mut params = Vec::with_capacity(adapter.params.len());
+        for (idx, (p_cabi, _)) in adapter.params.iter().enumerate() {
+          let raw = adapter.param_names.get(idx).map(String::as_str).unwrap_or("");
+          let base = wit_kebab_ident(raw, &format!("arg-{idx}"));
+          let param_name = ensure_unique_wit_name(&base, &mut used_param_names);
+          let param_ty = lowerer.lower_type(p_cabi)?;
+          params.push(Param {
+            name: param_name,
+            ty: param_ty,
+            span: Span::default(),
+          });
+        }
+        let result = if matches!(adapter.result.0, CabiType::Unit) {
+          None
+        } else {
+          Some(lowerer.lower_type(&adapter.result.0)?)
+        };
+        lowered_funcs.push((
+          symbol.to_owned(),
+          Function {
+            name: symbol.to_owned(),
+            kind: FunctionKind::Freestanding,
+            params,
+            result,
+            docs: Docs::default(),
+            stability: Stability::Unknown,
+            span: Span::default(),
+            external_id: None,
+          },
+        ));
+      }
+    }
+    for (symbol, func) in lowered_funcs {
+      resolve.worlds[world]
+        .exports
+        .insert(WorldKey::Name(symbol), WorldItem::Function(func));
+    }
+  }
+
+  Ok(())
+}
+
+/// Build a standalone `wit_parser::Resolve` and `WorldId` directly from custom
+/// `defwasm-import` and `defwasm-export` adapters.
+pub(crate) fn build_standalone_component_world(
+  custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
+) -> Result<(Resolve, WorldId), String> {
+  if custom_exports.is_empty() {
+    return Err(
+      "E_COMPONENT_IR_CONTRACT: `calcit wasi --world component` requires at least one `defwasm-export` definition".to_owned(),
+    );
+  }
+
+  let mut resolve = Resolve::default();
+  let root_pkg_name = PackageName {
+    namespace: "calcit".to_owned(),
+    name: "component".to_owned(),
+    version: Some(semver::Version::new(0, 1, 0)),
+  };
+  let root_pkg_id = resolve.packages.alloc(Package {
+    name: root_pkg_name.clone(),
+    docs: Docs::default(),
+    interfaces: Default::default(),
+    worlds: Default::default(),
+  });
+  resolve.package_names.insert(root_pkg_name, root_pkg_id);
+
+  // Pick a world name inside `calcit:component@0.1.0` that cannot collide with any user
+  // interface declared under the same package name.
+  let mut reserved_pkg_names: HashSet<String> = HashSet::new();
+  for adapter in custom_imports {
+    if let Ok(parsed) = parse_wit_interface_path(&adapter.module)
+      && parsed.namespace == "calcit"
+      && parsed.package == "component"
+      && parsed.version.as_ref() == Some(&semver::Version::new(0, 1, 0))
+    {
+      reserved_pkg_names.insert(parsed.interface);
+    }
+  }
+  for adapter in custom_exports {
+    if let Some(iface) = adapter.interface.as_deref()
+      && let Ok(parsed) = parse_wit_interface_path(iface)
+      && parsed.namespace == "calcit"
+      && parsed.package == "component"
+      && parsed.version.as_ref() == Some(&semver::Version::new(0, 1, 0))
+    {
+      reserved_pkg_names.insert(parsed.interface);
+    }
+  }
+  let world_name = ensure_unique_wit_name("component", &mut reserved_pkg_names);
+
+  let world_id = resolve.worlds.alloc(World {
+    name: world_name.clone(),
+    imports: Default::default(),
+    exports: Default::default(),
+    package: Some(root_pkg_id),
+    docs: Docs::default(),
+    stability: Stability::Unknown,
+    includes: Vec::new(),
+    span: Span::default(),
+  });
+  resolve.packages[root_pkg_id].worlds.insert(world_name, world_id);
+
+  assemble_custom_imports_into_world(&mut resolve, world_id, custom_imports)?;
+  assemble_custom_exports_into_world(&mut resolve, world_id, custom_exports)?;
+  Ok((resolve, world_id))
+}
+
+/// Package a Canonical ABI core module directly into a validated WASI Component
+/// using an automatically assembled WIT world from `defwasm-import` and `defwasm-export`.
+pub(crate) fn package_standalone_component(
+  mut core: Vec<u8>,
+  custom_imports: &[&CabiImportAdapter],
+  custom_exports: &[&CabiExportAdapter],
+) -> Result<Vec<u8>, String> {
+  let (resolve, world_id) = build_standalone_component_world(custom_imports, custom_exports)?;
+  let metadata = wit_component::metadata::encode(&resolve, world_id, wit_component::StringEncoding::UTF8, None)
+    .map_err(|e| format!("E_COMPONENT_IR_CONTRACT: failed to encode assembled Component WIT metadata: {e:#}"))?;
+  wasm_encoder::CustomSection {
+    name: "component-type".into(),
+    data: metadata.into(),
+  }
+  .append_to(&mut core);
+  wit_component::ComponentEncoder::default()
+    .module(&core)
+    .map_err(|e| format!("E_COMPONENT_IR_CONTRACT: core module does not match assembled Component Canonical ABI: {e:#}"))?
+    .validate(true)
+    .encode()
+    .map_err(|e| format!("E_COMPONENT_IR_CONTRACT: failed to encode assembled WASI Component: {e:#}"))
 }
 
 #[cfg(test)]
@@ -1128,5 +1506,208 @@ mod tests {
     );
     let err = validate_custom_wit_import("app.main/bad-get", &bad_method).expect_err("must reject bad method receiver");
     assert!(err.contains("borrowed resource `bucket`"), "{err}");
+  }
+
+  fn mk_export_adapter(
+    owner: &str,
+    interface: Option<&str>,
+    symbol: &str,
+    param_names: &[&str],
+    params: Vec<CabiType>,
+    result: CabiType,
+  ) -> CabiExportAdapter {
+    CabiExportAdapter::new_for_test(
+      owner.to_owned(),
+      interface.map(str::to_owned),
+      symbol.to_owned(),
+      param_names.iter().map(|s| (*s).to_owned()).collect(),
+      params.into_iter().map(|t| (t, dummy_ann())).collect(),
+      (result, dummy_ann()),
+    )
+  }
+
+  #[test]
+  fn builds_standalone_component_world_with_named_interfaces_top_level_exports_and_resources() {
+    let kv_err = CabiType::Enum {
+      base_key: "app.main/KvError".to_owned(),
+      desc_id: 12,
+      wit_variants: vec![
+        (EdnTag::new("no-such-store"), vec![]),
+        (EdnTag::new("access-denied"), vec![]),
+        (EdnTag::new("other"), vec![CabiType::String]),
+      ],
+    };
+    let own_bucket = CabiType::Resource {
+      base_key: "app.main/Bucket".to_owned(),
+      desc_id: 13,
+      interface: "wasi:keyvalue/store@0.2.0-draft".to_owned(),
+      resource: "bucket".to_owned(),
+      owned: true,
+    };
+    let borrow_bucket = CabiType::Resource {
+      base_key: "app.main/Bucket".to_owned(),
+      desc_id: 13,
+      interface: "wasi:keyvalue/store@0.2.0-draft".to_owned(),
+      resource: "bucket".to_owned(),
+      owned: false,
+    };
+    let broker_msg = CabiType::Struct {
+      base_key: "app.main/BrokerMessage".to_owned(),
+      desc_id: 14,
+      wit_fields: vec![
+        (EdnTag::new("subject"), CabiType::String),
+        (EdnTag::new("reply-to"), CabiType::Option(Box::new(CabiType::String))),
+        (EdnTag::new("body"), CabiType::Buffer),
+      ],
+    };
+
+    let kv_open = mk_adapter(
+      "wasi:keyvalue/store@0.2.0-draft",
+      "open",
+      &["identifier"],
+      vec![CabiType::String],
+      CabiType::Result(Box::new(own_bucket.clone()), Box::new(kv_err.clone())),
+    );
+    let kv_get = mk_adapter(
+      "wasi:keyvalue/store@0.2.0-draft",
+      "[method]bucket.get",
+      &["b", "key"],
+      vec![borrow_bucket.clone(), CabiType::String],
+      CabiType::Result(Box::new(CabiType::Option(Box::new(CabiType::Buffer))), Box::new(kv_err.clone())),
+    );
+    let msg_publish = mk_adapter(
+      "wasmcloud:messaging/consumer@0.2.0",
+      "publish",
+      &["msg"],
+      vec![broker_msg.clone()],
+      CabiType::Result(Box::new(CabiType::Unit), Box::new(CabiType::String)),
+    );
+
+    let handle_message = mk_export_adapter(
+      "app.main/handle-message",
+      Some("wasmcloud:messaging/handler@0.2.0"),
+      "handle-message",
+      &["msg"],
+      vec![broker_msg.clone()],
+      CabiType::Result(Box::new(CabiType::Unit), Box::new(CabiType::String)),
+    );
+    let peek_entry = mk_export_adapter(
+      "app.main/peek-entry",
+      Some("calcit:wasmcloud-messaging-kv/inspector@0.1.0"),
+      "peek-entry",
+      &["b", "key"],
+      vec![borrow_bucket.clone(), CabiType::String],
+      CabiType::Result(Box::new(CabiType::Option(Box::new(CabiType::Buffer))), Box::new(kv_err.clone())),
+    );
+    let stamp_and_drop = mk_export_adapter(
+      "app.main/stamp-and-drop",
+      Some("calcit:wasmcloud-messaging-kv/inspector@0.1.0"),
+      "stamp-and-drop",
+      &["b", "key", "value"],
+      vec![own_bucket, CabiType::String, CabiType::Buffer],
+      CabiType::Result(Box::new(CabiType::Unit), Box::new(kv_err)),
+    );
+    let top_level_ping = mk_export_adapter(
+      "app.main/ping-broker",
+      None,
+      "ping-broker",
+      &["msg", "b"],
+      vec![broker_msg, borrow_bucket],
+      CabiType::String,
+    );
+
+    let (resolve, world_id) = build_standalone_component_world(
+      &[&kv_open, &kv_get, &msg_publish],
+      &[&handle_message, &peek_entry, &stamp_and_drop, &top_level_ping],
+    )
+    .expect("assemble standalone component world");
+    resolve.assert_valid();
+
+    let encoded = wit_component::metadata::encode(&resolve, world_id, wit_component::StringEncoding::UTF8, None)
+      .expect("encode standalone metadata");
+    let decoded = wit_component::decode(&encoded).expect("decode standalone metadata");
+    let (res, w) = match decoded {
+      wit_component::DecodedWasm::Component(res, w) => (res, w),
+      wit_component::DecodedWasm::WitPackage(res, pkg_id) => {
+        let w = res.select_world(&[pkg_id], None).expect("select standalone world");
+        (res, w)
+      }
+    };
+    res.assert_valid();
+
+    let exports: Vec<String> = res.worlds[w]
+      .exports
+      .keys()
+      .filter_map(|k| match k {
+        WorldKey::Interface(id) => res.id_of(*id),
+        WorldKey::Name(n) => Some(n.clone()),
+      })
+      .collect();
+    for expected in [
+      "wasmcloud:messaging/handler@0.2.0",
+      "calcit:wasmcloud-messaging-kv/inspector@0.1.0",
+      "ping-broker",
+    ] {
+      assert!(
+        exports.iter().any(|e| e == expected),
+        "missing assembled export `{expected}` in {exports:?}"
+      );
+    }
+
+    // Verify named interface export can also be attached onto the base HTTP proxy world.
+    let (mut http_resolve, http_world) = decode_http_base_world();
+    assemble_custom_exports_into_world(&mut http_resolve, http_world, &[&handle_message])
+      .expect("assemble named interface export onto HTTP base world");
+    http_resolve.assert_valid();
+  }
+
+  #[test]
+  fn rejects_invalid_and_colliding_custom_wit_exports() {
+    let empty_err = build_standalone_component_world(&[], &[]).expect_err("must require at least one export");
+    assert!(empty_err.contains("at least one `defwasm-export`"), "{empty_err}");
+
+    // Exported interface colliding with imported interface must fail cleanly.
+    let imp = mk_adapter("acme:shared/api@0.1.0", "call-host", &["x"], vec![CabiType::String], CabiType::Bool);
+    let exp = mk_export_adapter(
+      "app.main/call-guest",
+      Some("acme:shared/api@0.1.0"),
+      "call-guest",
+      &["x"],
+      vec![CabiType::String],
+      CabiType::Bool,
+    );
+    let col_err = build_standalone_component_world(&[&imp], &[&exp]).expect_err("must reject import/export interface collision");
+    assert!(col_err.contains("already imported or reserved"), "{col_err}");
+
+    // Guest-defined resource member export is unsupported.
+    let bad_member = mk_export_adapter(
+      "app.main/bad-method",
+      Some("acme:svc/api@0.1.0"),
+      "[method]item.get",
+      &["x"],
+      vec![CabiType::String],
+      CabiType::Bool,
+    );
+    let member_err = validate_custom_wit_export("app.main/bad-method", &bad_member).expect_err("must reject resource method export");
+    assert!(member_err.contains("guest-exported resource members"), "{member_err}");
+
+    // Exporting an interface that owns a resource handle must fail cleanly.
+    let owned_guest_res = CabiType::Resource {
+      base_key: "app.main/Item".to_owned(),
+      desc_id: 99,
+      interface: "acme:svc/api@0.1.0".to_owned(),
+      resource: "item".to_owned(),
+      owned: true,
+    };
+    let bad_owner = mk_export_adapter(
+      "app.main/make-item",
+      Some("acme:svc/api@0.1.0"),
+      "make-item",
+      &[],
+      vec![],
+      owned_guest_res,
+    );
+    let owner_err = build_standalone_component_world(&[], &[&bad_owner]).expect_err("must reject guest-owned resource");
+    assert!(owner_err.contains("cannot own resource `item`"), "{owner_err}");
   }
 }

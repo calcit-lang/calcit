@@ -21,8 +21,9 @@ use super::expr_hooks::{
   extract_perceus_stream_consumer, require_wasi_clock_or_random_capability, validate_consume_stream_call_static,
 };
 use super::validation::{
-  collect_referenced_program_defs, require_wasi_component_capability, require_wasi_wait_capability, validate_component_export_symbols,
-  validate_http_entry_signature, validate_perceus_http_imports, validate_perceus_realtime_component,
+  collect_referenced_program_defs, is_perceus_reserved_wasi_http_module, require_wasi_component_capability,
+  require_wasi_wait_capability, validate_component_export_symbols, validate_http_entry_signature, validate_perceus_component_world,
+  validate_perceus_http_exports, validate_perceus_http_imports, validate_perceus_realtime_component,
 };
 use super::{
   CABI_MAX_FLAT_PARAMS, CABI_MAX_FLAT_RESULTS, ComponentModulePlan, FS_READ_BYTES_ERR_MSG, FS_READ_ERR_MSG, FS_WRITE_ERR_MSG,
@@ -67,6 +68,12 @@ pub(crate) fn prepare_component_for_program(
         "`calcit wasi --world http` targets `wasi:http/proxy@{}` and requires `--boundary component`",
         options.wasi_version
       ),
+    ));
+  }
+  if options.wasi && options.world == WasiWorld::Component && options.boundary != WasmBoundary::Component {
+    return Err(PerceusCodegenError::new(
+      "wasi",
+      "E_WASI_COMMAND: `--world component` requires `--boundary component`; WASI Preview 1 has no Component Model world",
     ));
   }
 
@@ -137,15 +144,31 @@ pub(crate) fn prepare_component_for_program(
                   ));
                 }
                 if options.wasi && options.world == WasiWorld::Http {
-                  return Err(PerceusCodegenError::new(
-                    &owner,
-                    format!(
-                      "E_WASI_HTTP: `calcit wasi --world http` only exports `{}`",
-                      options.wasi_version.interface("wasi:http/incoming-handler")
-                    ),
-                  ));
+                  let Some(iface) = interface.as_deref() else {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASI_HTTP: `calcit wasi --world http` only exports `{}` and named WIT interfaces (`:ffi (:wasm (:interface ...))`)",
+                        options.wasi_version.interface("wasi:http/incoming-handler")
+                      ),
+                    ));
+                  };
+                  if is_perceus_reserved_wasi_http_module(iface) {
+                    return Err(PerceusCodegenError::new(
+                      &owner,
+                      format!(
+                        "E_WASI_HTTP: `{owner}` declares reserved WASI HTTP export interface `{iface}`; compiler-managed interfaces cannot be overridden"
+                      ),
+                    ));
+                  }
                 }
                 let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
+                if options.wasi && options.world == WasiWorld::Http && is_async {
+                  return Err(PerceusCodegenError::new(
+                    &owner,
+                    format!("E_WASI_HTTP: async `defwasm-export` `{owner}` is not supported in synchronous Preview 2 `--world http`"),
+                  ));
+                }
                 if options.wasi && options.world == WasiWorld::Realtime && is_async {
                   return Err(PerceusCodegenError::new(
                     &owner,
@@ -190,6 +213,7 @@ pub(crate) fn prepare_component_for_program(
                     params.push(resolved);
                   }
                 }
+                let param_names = pf.params.iter().map(|p| p.sym.to_string()).collect();
                 let emitted_symbol = if stream_consumer.is_some() {
                   format!("[async-lift]{base_symbol}")
                 } else if is_async {
@@ -210,6 +234,7 @@ pub(crate) fn prepare_component_for_program(
                   is_async,
                   task_return_import_idx: None,
                   stream_consumer,
+                  param_names,
                   params,
                   result,
                   adapter_func_idx: 0,
@@ -352,10 +377,15 @@ pub(crate) fn prepare_component_for_program(
       referenced.insert(format!("{entry_ns}/{entry_def}"));
     }
     plan.import_adapters.retain(|owner, _| referenced.contains(owner));
+    validate_perceus_http_exports(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
   }
 
   if options.wasi && options.world == WasiWorld::Realtime {
     validate_perceus_realtime_component(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
+  } else if options.wasi && options.world == WasiWorld::Component {
+    validate_perceus_component_world(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
+    let referenced = collect_referenced_program_defs(program);
+    plan.import_adapters.retain(|owner, _| referenced.contains(owner));
   } else if plan.is_component {
     validate_component_export_symbols(&plan.export_adapters)?;
   }
@@ -679,7 +709,7 @@ pub(crate) fn prepare_component_for_program(
             );
           }
         }
-        WasiWorld::Realtime => {}
+        WasiWorld::Realtime | WasiWorld::Component => {}
       }
     }
 
@@ -1054,6 +1084,12 @@ fn scan_expr_wasi_usage(
                 ),
               ));
             }
+            if options.wasi && options.world == WasiWorld::Component {
+              return Err(PerceusCodegenError::new(
+                owner,
+                "E_WASM_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world component`; import a capability interface such as `wasi:logging/logging` via `defwasm-import` instead",
+              ));
+            }
             if options.wasi && options.boundary == WasmBoundary::Component {
               plan.uses_stdout = true;
             }
@@ -1068,6 +1104,12 @@ fn scan_expr_wasi_usage(
                 ),
               ));
             }
+            if options.wasi && options.world == WasiWorld::Component {
+              return Err(PerceusCodegenError::new(
+                owner,
+                "E_WASM_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world component`; import a capability interface such as `wasi:logging/logging` via `defwasm-import` instead",
+              ));
+            }
             if options.wasi && options.boundary == WasmBoundary::Component {
               plan.uses_stderr = true;
             }
@@ -1075,6 +1117,7 @@ fn scan_expr_wasi_usage(
           "&apply-proc" => {
             if options.wasi
               && options.boundary == WasmBoundary::Component
+              && !matches!(options.world, WasiWorld::Realtime | WasiWorld::Component)
               && matches!(args.first().map(|a| &a.kind), Some(PerceusExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Str(s))) if s.as_ref() == "raise")
             {
               plan.uses_stderr = true;
@@ -1097,7 +1140,11 @@ fn scan_expr_wasi_usage(
       }
     }
     PerceusExprKind::CallProc { proc, args } => {
-      if matches!(proc, CalcitProc::Raise) && options.wasi && options.boundary == WasmBoundary::Component {
+      if matches!(proc, CalcitProc::Raise)
+        && options.wasi
+        && options.boundary == WasmBoundary::Component
+        && !matches!(options.world, WasiWorld::Realtime | WasiWorld::Component)
+      {
         plan.uses_stderr = true;
       }
       for arg in args {
@@ -1139,6 +1186,12 @@ fn scan_expr_wasi_usage(
                 "E_WASI_REALTIME: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
                 crate::realtime_server::MODULE
               ),
+            ));
+          }
+          if options.world == WasiWorld::Component {
+            return Err(PerceusCodegenError::new(
+              owner,
+              "E_WASM_CAPABILITY: `quit!` is not supported in `--world component`; return `Result :err` instead",
             ));
           }
           if options.boundary == WasmBoundary::Component {

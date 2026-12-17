@@ -4,7 +4,7 @@
 
 - **命名 WIT 接口导出**：导出标准 `wasmcloud:messaging/handler@0.2.0`（`handle-message`）与自定义检查接口 `calcit:wasmcloud-messaging-kv/inspector@0.1.0`（`peek-entry`、`stamp-and-drop`）。
 - **受控 WIT `resource` 句柄导入**：导入标准 `wasi:keyvalue/store@0.2.0-draft`（含不透明资源 `resource bucket`）与 `wasmcloud:messaging/consumer@0.2.0`（`publish`）。`handle-message` 通过 `open("default")` 获取拥有型 `own<bucket>`，借用给 `bucket.get`/`set`/`delete`/`exists`，并在作用域结束时由 Perceus RC 自动触发 `[resource-drop]bucket`；`inspector` 额外演示导出边界上的 `borrow<bucket>` 与 `own<bucket>`（`:own-params $ [] 0`）零泄漏往返。
-- **wasmCloud v2 / Kubernetes 原生部署清单**：提供 `wit/` 接口定义、`wasmcloud.toml`、Kubernetes `WorkloadDeployment` 清单（`k8s/workload.yaml`）与基于 `wasm-tools component wit` 的可复现构建校验脚本 `build.sh`。
+- **wasmCloud v2 / Kubernetes 原生部署清单**：通过 `calcit wasi --world component --output build/component.wasm` 根据 `defwasm-import` / `defwasm-export` 闭合签名自动组装 WIT world 并直接产出标准 WASI Component（无需外部 `wasm-tools` 封装），同时保留参考 `wit/` 契约、`wasmcloud.toml`、Kubernetes `WorkloadDeployment` 清单（`k8s/workload.yaml`）与构建脚本 `build.sh`。
 
 ## 消息协议
 
@@ -28,11 +28,12 @@ bash ./build.sh
 
 脚本会依次执行：
 
-1. `calcit calcit.cirru --check-only --all-defs`（全定义校验无 `Dynamic`、无全局状态、无隐式 trap）；
+1. `calcit calcit.cirru --check-only --all-defs`（全定义校验无环境型宿主 IO、无 `Dynamic`、无全局状态、无隐式 trap）；
 2. `calcit calcit.cirru test --tag unit --require-match`（运行纯 Calcit 路由与错误格式化 `:unit` 测试）；
-3. `calcit calcit.cirru wasm --boundary component --output build/core.wasm`（生成 Component Core WASM）；
-4. `wasm-tools component embed wit --world messaging-kv` 与 `wasm-tools component new`（封装为 `build/component.wasm`）；
-5. `wasm-tools validate --features all` 与 `wasm-tools component wit`（校验组件合法性与导出的命名接口）。
+3. `calcit calcit.cirru wasi --world component --output build/component.wasm`（自动组装 WIT world 并直接输出验证通过的 WASI Component）；
+4. 若本机安装了 `wasm-tools`，额外执行 `wasm-tools validate --features all` 与 `wasm-tools component wit` 校验接口。
+
+如需基于外部手工维护的 `wit/` 自行嵌入封装，仍可使用 `calcit calcit.cirru wasi --world component --emit-core` 或 `calcit calcit.cirru wasm --boundary component` 导出 Canonical ABI core module。
 
 ## 推送 OCI Component 并部署到 wasmCloud v2 / Kubernetes
 
@@ -45,5 +46,5 @@ kubectl apply -f k8s/workload.yaml
 ## 限制
 
 - `k8s/workload.yaml` 中的 OCI 镜像地址为占位示例，部署到集群前需先将 `build/component.wasm` 推送至可访问的 OCI 仓库并替换镜像引用。
-- 集群内的 `wasmcloud:messaging` 与 `wasi:keyvalue/store` 宿主绑定依赖可访问的 NATS 与 Redis 服务；仓库自动化集成测试通过 `wasm-tools component wit` 与 Wasmtime 内存宿主离线验证完整 ABI、命名接口导出与资源生命周期。
-- `build.sh` 依赖已安装的 `wasm-tools`（用于嵌入外部 WIT、封装 Component 并执行接口校验）。
+- 集群内的 `wasmcloud:messaging` 与 `wasi:keyvalue/store` 宿主绑定依赖可访问的 NATS 与 Redis 服务；仓库自动化集成测试通过 Wasmtime 内存宿主离线验证完整 ABI、命名接口导出与资源生命周期。
+- `build.sh` 第 4 步的外部 WIT 打印会在本机未安装 `wasm-tools` 时自动跳过，不影响 `build/component.wasm` 的直接构建。

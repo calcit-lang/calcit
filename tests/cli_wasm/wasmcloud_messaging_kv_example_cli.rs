@@ -142,6 +142,211 @@ fn assert_success(out: &Output, label: &str) {
   );
 }
 
+fn run_wasmtime_messaging_kv_suite(component_wasm: &Path) {
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  let engine = Engine::new(&config).expect("wasmtime engine");
+  let component = Component::from_file(&engine, component_wasm).expect("load component");
+  let comp_ty = component.component_type();
+  let imports: Vec<&str> = comp_ty.imports(&engine).map(|(n, _)| n).collect();
+  let exports: Vec<&str> = comp_ty.exports(&engine).map(|(n, _)| n).collect();
+  for expected_import in ["wasi:keyvalue/store@0.2.0-draft", "wasmcloud:messaging/consumer@0.2.0"] {
+    assert!(
+      imports.contains(&expected_import),
+      "missing expected component import `{expected_import}` in {imports:?}"
+    );
+  }
+  for expected_export in ["wasmcloud:messaging/handler@0.2.0", "calcit:wasmcloud-messaging-kv/inspector@0.1.0"] {
+    assert!(
+      exports.contains(&expected_export),
+      "missing expected component export `{expected_export}` in {exports:?}"
+    );
+  }
+
+  let mut linker: Linker<MessagingKvHostState> = Linker::new(&engine);
+  MessagingKv::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state).expect("link messaging-kv");
+
+  let mut store = Store::new(&engine, MessagingKvHostState::default());
+  let bindings = MessagingKv::instantiate(&mut store, &component, &linker).expect("instantiate messaging-kv");
+
+  let msg_handler = bindings.wasmcloud_messaging_handler();
+  let binary_payload = vec![0, 1, 2, 255, b'A'];
+
+  // `kv.set.user:1` stores binary bytes, replies on `reply-to`, and drops the opened bucket.
+  let set_res = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.set.user:1".to_owned(),
+        reply_to: Some("ack.set".to_owned()),
+        body: binary_payload.clone(),
+      },
+    )
+    .expect("call handle-message kv.set");
+  assert_eq!(set_res, Ok(()));
+  assert_eq!(store.data().live_buckets(), 0, "opened bucket must be dropped after kv.set");
+  assert_eq!(store.data().created, 1);
+  assert_eq!(store.data().dropped, 1);
+  assert_eq!(store.data().published.len(), 1);
+  assert_eq!(store.data().published[0].subject, "ack.set");
+  assert_eq!(store.data().published[0].body, binary_payload);
+
+  // `kv.get.user:1` reads back exact binary bytes and replies on `reply-to`.
+  let get_res = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.get.user:1".to_owned(),
+        reply_to: Some("ack.get".to_owned()),
+        body: vec![],
+      },
+    )
+    .expect("call handle-message kv.get");
+  assert_eq!(get_res, Ok(()));
+  assert_eq!(store.data().live_buckets(), 0);
+  assert_eq!(store.data().created, 2);
+  assert_eq!(store.data().dropped, 2);
+  assert_eq!(store.data().published.len(), 2);
+  assert_eq!(store.data().published[1].subject, "ack.get");
+  assert_eq!(store.data().published[1].body, binary_payload);
+
+  // `kv.exists.user:1` replies "true".
+  let exists_res = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.exists.user:1".to_owned(),
+        reply_to: Some("ack.exists".to_owned()),
+        body: vec![],
+      },
+    )
+    .expect("call handle-message kv.exists");
+  assert_eq!(exists_res, Ok(()));
+  assert_eq!(store.data().live_buckets(), 0);
+  assert_eq!(store.data().published[2].subject, "ack.exists");
+  assert_eq!(store.data().published[2].body, b"true");
+
+  // `kv.delete.user:1` deletes key and replies "deleted".
+  let del_res = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.delete.user:1".to_owned(),
+        reply_to: Some("ack.delete".to_owned()),
+        body: vec![],
+      },
+    )
+    .expect("call handle-message kv.delete");
+  assert_eq!(del_res, Ok(()));
+  assert_eq!(store.data().live_buckets(), 0);
+  assert_eq!(store.data().published[3].subject, "ack.delete");
+  assert_eq!(store.data().published[3].body, b"deleted");
+
+  // `kv.get.user:1` after delete returns Err("key-not-found:user:1") and still drops bucket.
+  let missing_res = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.get.user:1".to_owned(),
+        reply_to: Some("ack.missing".to_owned()),
+        body: vec![],
+      },
+    )
+    .expect("call handle-message kv.get missing");
+  assert_eq!(missing_res, Err("key-not-found:user:1".to_owned()));
+  assert_eq!(store.data().live_buckets(), 0);
+
+  // `kv.exists.user:1` after delete replies "false".
+  let exists_after = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.exists.user:1".to_owned(),
+        reply_to: Some("ack.exists.after".to_owned()),
+        body: vec![],
+      },
+    )
+    .expect("call handle-message kv.exists after delete");
+  assert_eq!(exists_after, Ok(()));
+  assert_eq!(store.data().live_buckets(), 0);
+  assert_eq!(store.data().published[4].subject, "ack.exists.after");
+  assert_eq!(store.data().published[4].body, b"false");
+
+  // Unsupported subject returns Err without opening a bucket.
+  let created_before = store.data().created;
+  let bad_subj = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "orders.created".to_owned(),
+        reply_to: None,
+        body: vec![],
+      },
+    )
+    .expect("call handle-message unsupported subject");
+  assert_eq!(bad_subj, Err("unsupported-subject:orders.created".to_owned()));
+  assert_eq!(store.data().created, created_before);
+
+  // Host `open` error propagates cleanly as formatted KvError string.
+  store.data_mut().deny_open = true;
+  let denied = msg_handler
+    .call_handle_message(
+      &mut store,
+      &wasmcloud::messaging::types::BrokerMessage {
+        subject: "kv.get.user:1".to_owned(),
+        reply_to: None,
+        body: vec![],
+      },
+    )
+    .expect("call handle-message denied open");
+  assert_eq!(denied, Err("kv:access-denied".to_owned()));
+  assert_eq!(store.data().live_buckets(), 0);
+  store.data_mut().deny_open = false;
+
+  // `inspector#peek-entry` borrows host bucket (`borrow<bucket>`) without dropping it.
+  let inspector = bindings.calcit_wasmcloud_messaging_kv_inspector();
+  let host_bucket = store.data_mut().alloc_bucket("audit");
+  let host_rep = host_bucket.rep();
+  store
+    .data_mut()
+    .store_for("audit")
+    .lock()
+    .expect("lock audit store")
+    .insert("version".to_owned(), b"0.64.0".to_vec());
+
+  let peeked = inspector
+    .call_peek_entry(&mut store, Resource::new_borrow(host_rep), "version")
+    .expect("call inspector.peek-entry")
+    .expect("peek-entry ok");
+  assert_eq!(peeked.as_deref(), Some(b"0.64.0".as_slice()));
+  assert_eq!(
+    store.data().live_buckets(),
+    1,
+    "borrow<bucket> export must NOT drop host-owned bucket"
+  );
+
+  // `inspector#stamp-and-drop` takes ownership (`own<bucket>`), writes key, and Perceus drops it!
+  let stamped = inspector
+    .call_stamp_and_drop(&mut store, host_bucket, "stamped", b"by-calcit")
+    .expect("call inspector.stamp-and-drop");
+  stamped.expect("stamp-and-drop ok");
+  assert_eq!(
+    store.data().live_buckets(),
+    0,
+    "own<bucket> export must be dropped deterministically by Perceus"
+  );
+  assert_eq!(store.data().created, store.data().dropped);
+
+  let persisted = store
+    .data_mut()
+    .store_for("audit")
+    .lock()
+    .expect("lock audit store")
+    .get("stamped")
+    .cloned();
+  assert_eq!(persisted.as_deref(), Some(b"by-calcit".as_slice()));
+}
+
 #[test]
 fn wasmcloud_messaging_kv_example_end_to_end() {
   let example_dir = Path::new("examples/wasmcloud-messaging-kv");
@@ -180,8 +385,40 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
     "expected 6 imports + 3 exports in wasmcloud-messaging-kv: {ir_json}"
   );
 
-  // 3. Compile Component core WASM module via `--output` and validate core WASM.
+  // 3. Build packaged WASI Component directly via `calcit wasi --world component --output`
+  //    (zero external `wasm-tools`, zero handwritten `.wit`) and execute live in Wasmtime!
   let tmp = TempDir::new().expect("tempdir");
+  let direct_a = tmp.path().join("direct-a.component.wasm");
+  let direct_b = tmp.path().join("direct-b.component.wasm");
+  for out_path in [&direct_a, &direct_b] {
+    let direct_out = calcit_cmd(&[
+      snapshot_str,
+      "wasi",
+      "--world",
+      "component",
+      "--output",
+      out_path.to_str().expect("utf8 direct component path"),
+    ]);
+    assert_success(&direct_out, "calcit wasi --world component --output");
+    assert!(out_path.is_file(), "expected direct component at {}", out_path.display());
+  }
+  let direct_bytes_a = std::fs::read(&direct_a).expect("read direct-a.component.wasm");
+  let direct_bytes_b = std::fs::read(&direct_b).expect("read direct-b.component.wasm");
+  assert_eq!(
+    direct_bytes_a, direct_bytes_b,
+    "calcit wasi --world component output must be byte-deterministic"
+  );
+  assert!(
+    wasmparser::Parser::is_component(&direct_bytes_a),
+    "expected packaged WebAssembly Component from --world component"
+  );
+  let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
+  validator
+    .validate_all(&direct_bytes_a)
+    .expect("direct --world component output must pass wasmparser validation");
+  run_wasmtime_messaging_kv_suite(&direct_a);
+
+  // 4. Also verify core module emission (`wasm --boundary component`) remains valid.
   let core_wasm = tmp.path().join("core.wasm");
   let core_str = core_wasm.to_str().expect("utf8 core path");
   let compile_out = calcit_cmd(&[snapshot_str, "wasm", "--boundary", "component", "--output", core_str]);
@@ -189,10 +426,10 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
   assert!(core_wasm.is_file(), "expected core module at {}", core_wasm.display());
 
   let core_bytes = std::fs::read(&core_wasm).expect("read core.wasm");
-  let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
-  validator.validate_all(&core_bytes).expect("compiled core.wasm must validate");
+  let mut core_validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
+  core_validator.validate_all(&core_bytes).expect("compiled core.wasm must validate");
 
-  // 4. Check wasmCloud v2 Kubernetes workload manifest & wasmcloud.toml invariants.
+  // 5. Check wasmCloud v2 Kubernetes workload manifest & wasmcloud.toml invariants.
   let k8s_text = std::fs::read_to_string(&k8s_workload_path).expect("read k8s/workload.yaml");
   for expected in [
     "apiVersion: runtime.wasmcloud.dev/v1alpha1",
@@ -220,13 +457,31 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
 
   let require_live_tools = std::env::var("CALCIT_WASI_REQUIRE_LIVE_TOOLS").ok().as_deref() == Some("1");
 
-  // 5. Embed WIT, wrap Component, validate, inspect WIT, and execute live in Wasmtime.
+  // 6. Optional external `wasm-tools` parity check (both direct Component and manual `wit/` embed).
   let Some(wasm_tools) = find_wasm_tools_cli() else {
     if require_live_tools {
       panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires `wasm-tools` CLI to be available");
     }
     return;
   };
+
+  let direct_wit_out = Command::new(&wasm_tools)
+    .args(["component", "wit", direct_a.to_str().expect("direct component path")])
+    .output()
+    .expect("run wasm-tools component wit on direct component");
+  assert_success(&direct_wit_out, "wasm-tools component wit (direct)");
+  let direct_wit_text = String::from_utf8_lossy(&direct_wit_out.stdout);
+  for expected in [
+    "import wasi:keyvalue/store@0.2.0-draft;",
+    "import wasmcloud:messaging/consumer@0.2.0;",
+    "export wasmcloud:messaging/handler@0.2.0;",
+    "export calcit:wasmcloud-messaging-kv/inspector@0.1.0;",
+  ] {
+    assert!(
+      direct_wit_text.contains(expected),
+      "missing `{expected}` in direct component WIT:\n{direct_wit_text}"
+    );
+  }
 
   let embedded_wasm = tmp.path().join("embedded.wasm");
   let embed_out = Command::new(&wasm_tools)
@@ -278,193 +533,7 @@ fn wasmcloud_messaging_kv_example_end_to_end() {
     assert!(wit_text.contains(expected), "missing `{expected}` in component WIT:\n{wit_text}");
   }
 
-  // 7. Instantiate in Wasmtime and test named interface export + own<bucket>/borrow<bucket> zero-leak round-trip.
-  let mut config = Config::new();
-  config.wasm_component_model(true);
-  let engine = Engine::new(&config).expect("wasmtime engine");
-  let component = Component::from_file(&engine, &component_wasm).expect("load component");
-  let mut linker: Linker<MessagingKvHostState> = Linker::new(&engine);
-  MessagingKv::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state).expect("link messaging-kv");
-
-  let mut store = Store::new(&engine, MessagingKvHostState::default());
-  let bindings = MessagingKv::instantiate(&mut store, &component, &linker).expect("instantiate messaging-kv");
-
-  let msg_handler = bindings.wasmcloud_messaging_handler();
-  let binary_payload = vec![0, 1, 2, 255, b'A'];
-
-  // 7a. `kv.set.user:1` stores binary bytes, replies on `reply-to`, and drops the opened bucket.
-  let set_res = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.set.user:1".to_owned(),
-        reply_to: Some("ack.set".to_owned()),
-        body: binary_payload.clone(),
-      },
-    )
-    .expect("call handle-message kv.set");
-  assert_eq!(set_res, Ok(()));
-  assert_eq!(store.data().live_buckets(), 0, "opened bucket must be dropped after kv.set");
-  assert_eq!(store.data().created, 1);
-  assert_eq!(store.data().dropped, 1);
-  assert_eq!(store.data().published.len(), 1);
-  assert_eq!(store.data().published[0].subject, "ack.set");
-  assert_eq!(store.data().published[0].body, binary_payload);
-
-  // 7b. `kv.get.user:1` reads back exact binary bytes and replies on `reply-to`.
-  let get_res = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.get.user:1".to_owned(),
-        reply_to: Some("ack.get".to_owned()),
-        body: vec![],
-      },
-    )
-    .expect("call handle-message kv.get");
-  assert_eq!(get_res, Ok(()));
-  assert_eq!(store.data().live_buckets(), 0);
-  assert_eq!(store.data().created, 2);
-  assert_eq!(store.data().dropped, 2);
-  assert_eq!(store.data().published.len(), 2);
-  assert_eq!(store.data().published[1].subject, "ack.get");
-  assert_eq!(store.data().published[1].body, binary_payload);
-
-  // 7c. `kv.exists.user:1` replies "true".
-  let exists_res = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.exists.user:1".to_owned(),
-        reply_to: Some("ack.exists".to_owned()),
-        body: vec![],
-      },
-    )
-    .expect("call handle-message kv.exists");
-  assert_eq!(exists_res, Ok(()));
-  assert_eq!(store.data().live_buckets(), 0);
-  assert_eq!(store.data().published[2].subject, "ack.exists");
-  assert_eq!(store.data().published[2].body, b"true");
-
-  // 7d. `kv.delete.user:1` deletes key and replies "deleted".
-  let del_res = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.delete.user:1".to_owned(),
-        reply_to: Some("ack.delete".to_owned()),
-        body: vec![],
-      },
-    )
-    .expect("call handle-message kv.delete");
-  assert_eq!(del_res, Ok(()));
-  assert_eq!(store.data().live_buckets(), 0);
-  assert_eq!(store.data().published[3].subject, "ack.delete");
-  assert_eq!(store.data().published[3].body, b"deleted");
-
-  // 7e. `kv.get.user:1` after delete returns Err("key-not-found:user:1") and still drops bucket.
-  let missing_res = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.get.user:1".to_owned(),
-        reply_to: Some("ack.missing".to_owned()),
-        body: vec![],
-      },
-    )
-    .expect("call handle-message kv.get missing");
-  assert_eq!(missing_res, Err("key-not-found:user:1".to_owned()));
-  assert_eq!(store.data().live_buckets(), 0);
-
-  // 7f. `kv.exists.user:1` after delete replies "false".
-  let exists_after = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.exists.user:1".to_owned(),
-        reply_to: Some("ack.exists.after".to_owned()),
-        body: vec![],
-      },
-    )
-    .expect("call handle-message kv.exists after delete");
-  assert_eq!(exists_after, Ok(()));
-  assert_eq!(store.data().live_buckets(), 0);
-  assert_eq!(store.data().published[4].subject, "ack.exists.after");
-  assert_eq!(store.data().published[4].body, b"false");
-
-  // 7g. Unsupported subject returns Err without opening a bucket.
-  let created_before = store.data().created;
-  let bad_subj = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "orders.created".to_owned(),
-        reply_to: None,
-        body: vec![],
-      },
-    )
-    .expect("call handle-message unsupported subject");
-  assert_eq!(bad_subj, Err("unsupported-subject:orders.created".to_owned()));
-  assert_eq!(store.data().created, created_before);
-
-  // 7h. Host `open` error propagates cleanly as formatted KvError string.
-  store.data_mut().deny_open = true;
-  let denied = msg_handler
-    .call_handle_message(
-      &mut store,
-      &wasmcloud::messaging::types::BrokerMessage {
-        subject: "kv.get.user:1".to_owned(),
-        reply_to: None,
-        body: vec![],
-      },
-    )
-    .expect("call handle-message denied open");
-  assert_eq!(denied, Err("kv:access-denied".to_owned()));
-  assert_eq!(store.data().live_buckets(), 0);
-  store.data_mut().deny_open = false;
-
-  // 7i. `inspector#peek-entry` borrows host bucket (`borrow<bucket>`) without dropping it.
-  let inspector = bindings.calcit_wasmcloud_messaging_kv_inspector();
-  let host_bucket = store.data_mut().alloc_bucket("audit");
-  let host_rep = host_bucket.rep();
-  store
-    .data_mut()
-    .store_for("audit")
-    .lock()
-    .expect("lock audit store")
-    .insert("version".to_owned(), b"0.64.0".to_vec());
-
-  let peeked = inspector
-    .call_peek_entry(&mut store, Resource::new_borrow(host_rep), "version")
-    .expect("call inspector.peek-entry")
-    .expect("peek-entry ok");
-  assert_eq!(peeked.as_deref(), Some(b"0.64.0".as_slice()));
-  assert_eq!(
-    store.data().live_buckets(),
-    1,
-    "borrow<bucket> export must NOT drop host-owned bucket"
-  );
-
-  // 7j. `inspector#stamp-and-drop` takes ownership (`own<bucket>`), writes key, and Perceus drops it!
-  let stamped = inspector
-    .call_stamp_and_drop(&mut store, host_bucket, "stamped", b"by-calcit")
-    .expect("call inspector.stamp-and-drop");
-  stamped.expect("stamp-and-drop ok");
-  assert_eq!(
-    store.data().live_buckets(),
-    0,
-    "own<bucket> export must be dropped deterministically by Perceus"
-  );
-  assert_eq!(store.data().created, store.data().dropped);
-
-  let persisted = store
-    .data_mut()
-    .store_for("audit")
-    .lock()
-    .expect("lock audit store")
-    .get("stamped")
-    .cloned();
-  assert_eq!(persisted.as_deref(), Some(b"by-calcit".as_slice()));
+  run_wasmtime_messaging_kv_suite(&component_wasm);
 }
 
 #[test]

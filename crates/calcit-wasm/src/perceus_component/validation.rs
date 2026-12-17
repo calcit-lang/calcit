@@ -48,6 +48,14 @@ pub(super) fn require_wasi_component_capability(
       ),
     ));
   }
+  if options.world == WasiWorld::Component {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASM_CAPABILITY: `{op}` is not supported in `--world component`; import a capability interface via `defwasm-import` instead"
+      ),
+    ));
+  }
   Ok(())
 }
 
@@ -76,13 +84,21 @@ pub(super) fn require_wasi_wait_capability(owner: &str, op: &str, options: &Perc
       ),
     ));
   }
+  if options.world == WasiWorld::Component {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASM_CAPABILITY: `{op}` is not supported in `--world component`; import a capability interface via `defwasm-import` instead"
+      ),
+    ));
+  }
   Ok(())
 }
 
 const PERCEUS_WASI_DB_SQL_MODULE: &str = "calcit:db/sql@0.1.0";
 const PERCEUS_WASI_DB_KV_MODULE: &str = "calcit:db/kv@0.1.0";
 
-fn is_perceus_reserved_wasi_http_module(module: &str) -> bool {
+pub(super) fn is_perceus_reserved_wasi_http_module(module: &str) -> bool {
   ["wasi:http/", "wasi:io/", "wasi:clocks/", "wasi:cli/", "wasi:random/"]
     .iter()
     .any(|prefix| module.starts_with(prefix))
@@ -1050,6 +1066,94 @@ pub(super) fn validate_perceus_realtime_component(
         missing.join(", ")
       ),
     ));
+  }
+  Ok(())
+}
+
+pub(super) fn validate_perceus_http_exports(
+  emit_core: bool,
+  import_adapters: &HashMap<String, CabiImportAdapter>,
+  export_adapters: &[CabiExportAdapter],
+) -> Result<(), PerceusCodegenError> {
+  if emit_core || export_adapters.is_empty() {
+    return Ok(());
+  }
+  let imported_ifaces: HashSet<&str> = import_adapters.values().map(|a| a.module.as_str()).collect();
+  for adapter in export_adapters {
+    crate::wit_world::validate_custom_wit_export(&adapter.owner, adapter)
+      .map_err(|e| PerceusCodegenError::new(&adapter.owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?;
+    if let Some(iface) = adapter.interface.as_deref()
+      && imported_ifaces.contains(iface)
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_COMPONENT_IR_CONTRACT: `{}` exports WIT interface `{iface}`, which is also imported in the same component world",
+          adapter.owner
+        ),
+      ));
+    }
+  }
+  Ok(())
+}
+
+pub(super) fn validate_perceus_component_world(
+  emit_core: bool,
+  import_adapters: &HashMap<String, CabiImportAdapter>,
+  export_adapters: &[CabiExportAdapter],
+) -> Result<(), PerceusCodegenError> {
+  if export_adapters.is_empty() {
+    return Err(PerceusCodegenError::new(
+      "wasi_component",
+      "E_COMPONENT_IR_CONTRACT: `calcit wasi --world component` requires at least one `defwasm-export` definition",
+    ));
+  }
+  validate_component_export_symbols(export_adapters)?;
+  if emit_core {
+    return Ok(());
+  }
+
+  let mut owners: Vec<&String> = import_adapters.keys().collect();
+  owners.sort();
+  let mut imported_ifaces: HashSet<&str> = HashSet::new();
+  for owner in owners {
+    let adapter = &import_adapters[owner];
+    if adapter.is_async {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_COMPONENT_IR_CONTRACT: async `defwasm-import` `{owner}` is not supported by automatic WIT world assembly in `--world component` (pass `--emit-core` to embed an external WIT world)"
+        ),
+      ));
+    }
+    if let Err(err) = crate::wit_world::parse_wit_interface_path(&adapter.module) {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASM_CAPABILITY: `{owner}` declares non-WIT WASM import `{}` ({err}); `calcit wasi --world component` automatically assembles valid WIT interfaces `<namespace>:<package>/<interface>[@<semver>]` (pass `--emit-core` to emit a composable core module)",
+          adapter.module
+        ),
+      ));
+    }
+    crate::wit_world::validate_custom_wit_import(owner, adapter)
+      .map_err(|e| PerceusCodegenError::new(owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?;
+    imported_ifaces.insert(adapter.module.as_str());
+  }
+
+  for adapter in export_adapters {
+    crate::wit_world::validate_custom_wit_export(&adapter.owner, adapter)
+      .map_err(|e| PerceusCodegenError::new(&adapter.owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?;
+    if let Some(iface) = adapter.interface.as_deref()
+      && imported_ifaces.contains(iface)
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_COMPONENT_IR_CONTRACT: `{}` exports WIT interface `{iface}`, which is also imported in the same component world",
+          adapter.owner
+        ),
+      ));
+    }
   }
   Ok(())
 }

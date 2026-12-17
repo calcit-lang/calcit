@@ -872,6 +872,14 @@ pub(super) fn require_wasi_clock_or_random_capability(
       ),
     ));
   }
+  if options.world == WasiWorld::Component {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASM_CAPABILITY: `{op}` is not supported in `--world component`; import a capability interface via `defwasm-import` instead"
+      ),
+    ));
+  }
   if options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       owner,
@@ -1388,6 +1396,12 @@ pub(super) fn validate_consume_stream_call_static(
         "E_WASI_REALTIME: `consume-readable-byte-stream` is not supported in `--world realtime` (`{}`)",
         crate::realtime_server::MODULE
       ),
+    ));
+  }
+  if options.wasi && options.world == WasiWorld::Component && !options.emit_core {
+    return Err(PerceusCodegenError::new(
+      owner,
+      "E_WASM_CAPABILITY: `consume-readable-byte-stream` is not supported by automatic WIT world assembly in `--world component` (pass `--emit-core` to embed an external async WIT world)",
     ));
   }
   Err(PerceusCodegenError::new(
