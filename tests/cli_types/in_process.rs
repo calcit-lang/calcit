@@ -1,6 +1,8 @@
 //! Shared helpers for running pure type-check and evaluation tests in-process
 //! via `calcit::test_support` instead of spawning cold `calcit` subprocesses.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Once;
@@ -275,6 +277,150 @@ pub fn check_edn_doc_with_libraries(root: &Edn, lib_docs: &[&Edn], options: &Che
 #[allow(dead_code)]
 pub fn check_all_defs_edn_doc(root: &Edn) -> CheckOutcome {
   check_edn_doc_with(root, &CheckOptions::new().with_all_defs(true))
+}
+
+/// Check and evaluate an already-parsed snapshot EDN document in-process.
+#[allow(dead_code)]
+pub fn eval_default_edn_doc(root: &Edn, options: &CheckOptions) -> EvalOutcome {
+  ensure_platform_apis();
+  let mut session = calcit::test_support::InProcessSession::new();
+  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-eval>").expect("snapshot EDN should load");
+  session
+    .eval_snapshot(&snapshot, options)
+    .expect("snapshot should evaluate in-process")
+}
+
+/// Trace and proof-audit a list of `(ns, def)` targets in a single [`calcit::test_support::InProcessSession`],
+/// matching `calcit fix --rule *-proof-v1 --ns <ns> --def <def>` without spawning subprocesses.
+#[allow(dead_code)]
+pub fn check_proof_targets_edn_doc(root: &Edn, lib_docs: &[&Edn], targets: &[(&str, &str)]) -> Vec<(String, CheckOutcome)> {
+  ensure_platform_apis();
+  let _session = calcit::test_support::InProcessSession::new();
+  let mut snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-proof>").expect("snapshot EDN should load");
+  let project_namespaces: HashSet<String> = snapshot.files.keys().cloned().collect();
+  for lib_doc in lib_docs {
+    let lib_snapshot = calcit::snapshot::load_snapshot_data(lib_doc, "<in-process-lib>").expect("library EDN should load");
+    for (ns, file) in lib_snapshot.files {
+      snapshot.files.insert(ns, file);
+    }
+  }
+
+  calcit::runner::preprocess::set_strict_types(true);
+  calcit::runner::preprocess::set_default_proof_audit(true);
+  calcit::runner::preprocess::set_project_namespaces(&project_namespaces);
+  let _ = calcit::runner::preprocess::take_advisories();
+
+  let program_data = calcit::program::extract_program_data_with_core(&snapshot, true).expect("program data should extract in-process");
+  {
+    let mut prgm = calcit::program::PROGRAM_CODE_DATA.write().expect("write program code data");
+    *prgm = program_data;
+  }
+
+  let selected_entry = snapshot.active_entry().expect("active entry");
+  let (init_ns_str, _) = calcit::util::string::extract_ns_def(&selected_entry.init_fn).expect("init-fn");
+  let (reload_ns_str, _) = calcit::util::string::extract_ns_def(&selected_entry.reload_fn).expect("reload-fn");
+  calcit::program::clear_runtime_caches_for_reload(init_ns_str.into(), reload_ns_str.into(), true)
+    .expect("runtime caches should reset");
+
+  let builtin_warnings = RefCell::new(calcit::calcit::LocatedWarning::default_list());
+  calcit::runner::preprocess::ensure_ns_def_compiled(
+    calcit::calcit::CORE_NS,
+    calcit::calcit::BUILTIN_IMPLS_ENTRY,
+    &builtin_warnings,
+    &calcit::call_stack::CallStackList::default(),
+  )
+  .expect("builtin impls should compile");
+
+  let include_core = project_namespaces.contains(calcit::calcit::CORE_NS);
+  let mut results = Vec::with_capacity(targets.len());
+  for (ns, def) in targets {
+    let _ = calcit::runner::preprocess::take_advisories();
+    let warnings = RefCell::new(calcit::calcit::LocatedWarning::default_list());
+    let res = calcit::runner::preprocess::with_assertion_proof(|| {
+      calcit::runner::preprocess::trace_definition_source_expressions(ns, def, &warnings, &calcit::call_stack::CallStackList::default())
+    });
+    let (blocking_advisories, advisories) =
+      calcit::runner::preprocess::split_blocking_advisories(calcit::runner::preprocess::take_advisories());
+    let keep_warning = |w: &calcit::calcit::LocatedWarning| -> bool {
+      let loc = w.location();
+      if !include_core && loc.ns.as_ref() == calcit::calcit::CORE_NS {
+        return false;
+      }
+      !matches!(
+        calcit::program::lookup_def_schema(&loc.ns, &loc.def).as_ref(),
+        calcit::CalcitTypeAnnotation::Macro(_)
+      )
+    };
+    let filtered_warnings = warnings.into_inner().into_iter().filter(keep_warning).collect();
+    let filtered_blocking = blocking_advisories
+      .into_iter()
+      .filter(|w| keep_warning(w) && (w.location().ns.as_ref() == *ns && w.location().def.as_ref() == *def))
+      .collect();
+    let outcome = CheckOutcome {
+      warnings: filtered_warnings,
+      blocking_advisories: filtered_blocking,
+      advisories,
+      error: res.err(),
+    };
+    results.push((format!("{ns}/{def}"), outcome));
+  }
+  results
+}
+
+/// Run the full `calcit wasm --check-only` or `calcit wasi --check-only` pipeline in-process
+/// inside [`calcit::test_support::InProcessSession`], returning any preprocessing, validation,
+/// Typed Core IR lint/static-core audit, or Perceus WASM emission error text.
+#[cfg(feature = "wasm")]
+#[allow(dead_code)]
+pub fn check_wasm_edn_doc(root: &Edn, is_wasi: bool, boundary: calcit::wasm::WasmBoundary) -> Result<(), String> {
+  ensure_platform_apis();
+  let mut session = calcit::test_support::InProcessSession::new();
+  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-wasm>").expect("snapshot EDN should load");
+  let precheck = session
+    .check_snapshot(&snapshot, &CheckOptions::new().with_all_defs(true))
+    .expect("in-process precheck should run");
+  if !precheck.is_ok() {
+    return Err(format_check_diagnostics(&precheck));
+  }
+
+  let dir = tempfile::tempdir().expect("tempdir for in-process wasm check");
+  let snap_path = dir.path().join("calcit.cirru");
+  let formatted = cirru_edn::format(root, true).expect("format wasm test snapshot");
+  fs::write(&snap_path, formatted).expect("write wasm test snapshot");
+
+  calcit::runner::preprocess::set_strict_types(true);
+  calcit::runner::preprocess::set_default_proof_audit(false);
+  let target = if is_wasi {
+    calcit::wasm::WasmTarget::Wasi
+  } else {
+    calcit::wasm::WasmTarget::Core
+  };
+  let opts = calcit::wasm::WasmCliOptions {
+    input: snap_path.to_string_lossy().into_owned(),
+    emit_path: dir.path().join("out").to_string_lossy().into_owned(),
+    output_file: None,
+    init_fn: None,
+    reload_fn: None,
+    entry: None,
+    check_only: true,
+    boundary,
+    world: calcit::wasm::WasiWorld::Command,
+    wasi_version: None,
+    emit_core: false,
+  };
+  calcit::wasm::run(&opts, target)
+}
+
+/// Remove a definition from `ns` inside a snapshot EDN document if present.
+#[allow(dead_code)]
+pub fn remove_edn_def(root: &mut Edn, ns: &str, name: &str) {
+  let files = files_map_mut(root);
+  if let Some(Edn::Struct(file_rec)) = find_key(files, ns)
+    && let Some(Edn::Map(defs_map)) = struct_field_mut(file_rec, "defs")
+  {
+    defs_map.0.remove(&Edn::Symbol(name.into()));
+    defs_map.0.remove(&Edn::Str(name.into()));
+  }
 }
 
 /// Mutate a snapshot EDN file on disk in-process, avoiding a cold `calcit edit` subprocess spawn.
