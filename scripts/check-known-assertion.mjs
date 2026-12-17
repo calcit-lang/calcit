@@ -3428,115 +3428,26 @@ try {
       }
       setBody(scalar.map(test => test.code));
 
-      // The shared preprocessor must reject before execution or either codegen.
+      // The full 42-case shared-preprocessor rejection matrix runs in-process in
+      // `tests/cli_types/known_assertion_rejections_cli.rs`. Keep one representative
+      // CLI smoke check across all 7 backend modes to verify exit codes and artifact isolation.
       const output = join(project, "js-out");
-      const bad = [
-        "let ((x |hello)) (assert-type x 'Number)",
-        "let ((x 3)) (assert-type x 'String)",
-        "let ((x ([] 1 2))) (assert-type x (:: 'List 'String))",
-        "let ((x (Option :some 3))) (assert-type x (:: 'Option 'String))",
-        "assert-type |hello 'Number",
-        "assert-type 3 'String",
-        "assert-type (+ 1 2) 'String",
-        "assert-type (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) 'AnyFn",
-        "assert-type ([] 1 2) (:: 'List 'String)",
-        "assert-type (Option :some 3) (:: 'Option 'String)",
-        "assert-type (Option :some 3) (:: 'Result 'Number 'String)",
-      ];
-      const detailed = new Map([
-        ["assert-type (to-pairs (&{} :a 1)) (:: 'Set (:: 'Option 'Number))",
-          ["expected `set<'Option<:number>>`", "got `set<tuple<:tag, :number>>`"]],
-        ["assert-type (.map (Option :some 3) $ fn (x) ([] x)) (:: 'Option (:: 'List 'String))",
-          ["expected `'Option<list<:string>>`", "got `'calcit.core/Option<list<:number>>`"]],
-        ["assert-type (.map (Result :ok 3) $ fn (x) ([] x)) (:: 'Result (:: 'List 'String) 'String)",
-          ["expected `'Result<list<:string>, :string>`", "got `'calcit.core/Result<list<:number>, :never>`"]],
-        ["assert-type ({} (:a ([] 1))) (:: 'Map 'Tag (:: 'List 'String))",
-          ["expected `map<:tag,list<:string>>`", "got `map<:tag,list<:number>>`"]],
-        ["assert-type (#{} 1) (:: 'Set 'String)",
-          ["expected `set<:string>`", "got `set<:number>`"]],
-        ["assert-type (ref 1) (:: 'Ref 'String)",
-          ["expected `ref<:string>`", "got `ref<:number>`"]],
-      ]);
-      bad.push(...detailed.keys());
-      const badReturns = [
-        "let ((empty (fn () (hint-fn ({} (:args ([])) (:return 'Number)))))) (empty)",
-        "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Number))) callback))) facade (fn (x) x)",
-        "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'String))) callback))) facade (fn (x) x)",
-        "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) callback))) facade (fn (x) x)",
-        "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return (:: 'List 'Number)))) callback))) facade (fn (x) x)",
-        "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return (:: 'Option 'Number)))) callback))) facade (fn (x) x)",
-        "let ((facade (fn (value) (hint-fn ({} (:args ([] 'String)) (:return 'Number))) value))) facade |hello",
-        "let ((facade (fn (value) (hint-fn ({} (:args ([] (:: 'List 'Number))) (:return (:: 'List 'String)))) value))) facade ([] 1 2)",
-        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'Number)) (:return 'Number))) x)) (forward (fn (x) (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) (load x)))) (forward 1)",
-        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'String))) x)) (forward (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'Number))) (load x)))) (forward |a)",
-      ];
-      const badCalls = [
-        "let ((consume (fn (value) (hint-fn ({} (:args ([] 'Number)) (:return 'Unit))) &unit))) (consume |hello)",
-        "let ((consume (fn (value) (hint-fn ({} (:args ([] 'String)) (:return 'Unit))) &unit))) (consume 3)",
-        "let ((consume (fn (values) (hint-fn ({} (:args ([] (:: 'List 'Number))) (:return 'Unit))) &unit))) (consume ([] |hello))",
-        "let ((consume (fn (value) (hint-fn ({} (:args ([] (:: 'Option 'Number))) (:return 'Unit))) &unit))) (consume (Option :some |hello))",
-        "let ((consume (fn (callback) (hint-fn ({} (:args ([] (:: 'Fn ({} (:args ([] 'Number)) (:return 'Number))))) (:return 'Unit))) &unit)) (wrong (fn (x) (hint-fn ({} (:args ([] 'String)) (:return 'String))) x))) (consume wrong)",
-        "let ((consume (fn (value) (hint-fn ({} (:args ([] 'Number)) (:return 'Unit))) &unit)) (forward (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) (consume callback)))) (forward (fn (x) x))",
-        // Annotation expressions are Nil, including through bindings and helpers.
-        "let ((consume (fn (callback) (hint-fn ({} (:args ([] (:: 'Fn ({} (:args ([] 'Number)) (:return 'Number))))) (:return 'Number))) (callback 1)))) (consume (hint-fn ({} (:args ([] 'Number)) (:return 'Number))))",
-        "let ((consume (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) &unit)) (callback (hint-fn ({} (:args ([] 'Number)) (:return 'Number))))) (consume callback)",
-        "let ((consume (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return 'Unit))) &unit)) (make-metadata (fn () (hint-fn ({} (:args ([])) (:return 'Unit))) &unit))) (consume (make-metadata))",
-      ];
-      // Open values need their own proof before a concrete parameter or payload (#1767).
-      const numberOnly = "(number-only (fn (value) (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) (&+ value 1)))";
-      const openCalls = [
-        [`let (${numberOnly} (from-open (fn (items) (hint-fn ({} (:args ([] (:: 'List 'Dynamic))) (:return 'Number))) (number-only (&list:nth items 0))))) (from-open ([] |wrong))`,
-          "@3.1.1.1.3.1"],
-        [`let (${numberOnly} (from-open (fn (value) (hint-fn ({} (:args ([] 'Dynamic)) (:return 'Number))) (number-only value)))) (from-open |wrong)`,
-          "@3.1.1.1.3.1"],
-        ["let ((classify (fn (items) (hint-fn ({} (:args ([] (:: 'List 'Dynamic))) (:return 'Data))) (Data :number (&list:nth items 0))))) (classify ([] |wrong))",
-          "@3.1.0.1.3.2"],
-        [`let (${numberOnly} (from-open (fn (items) (hint-fn ({} (:args ([] (:: 'List 'Dynamic))) (:return 'Number))) (&let (v (&list:nth items 0)) (number-only v))))) (from-open ([] |wrong))`,
-          "@3.1.1.1.3.2.1"],
-      ];
-      const openCallLocations = new Map(openCalls);
-      const rejected = [
-        ...bad.map(expression => [expression, "E_ASSERT_TYPE_MISMATCH"]),
-        ...openCalls.map(([expression]) => [expression, "E_CALL_ARGUMENT_UNPROVEN"]),
-        ...badReturns.map(expression => [expression, "E_FN_RETURN_TYPE_MISMATCH"]),
-        ...badCalls.map(expression => [expression, "E_FN_ARG_TYPE_MISMATCH"]),
-        ["config/consume-callback (hint-fn ({} (:args ([] 'Number)) (:return 'Number)))", "E_FN_ARG_TYPE_MISMATCH"],
-        ["let ((empty (fn () (hint-fn ({} (:args ([])) (:return 'Unit)))))) (empty)", "E_NIL_LITERAL_FORBIDDEN"],
-      ];
-      for (const [expression, diagnostic] of rejected) {
-        run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defwasm-export run-tests () (${expression}) 1`);
+      run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
+        "quote $ defwasm-export run-tests () (assert-type |hello 'Number) 1");
+      {
         const modes = [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]];
-        // Each mode emits into its own directory so the runs can proceed in parallel.
         const modeOutputs = modes.map((mode) => join(output, mode.join("-") || "native"));
         const runs = await Promise.all(modes.map((mode, index) => spawnAsync(binary, ["--emit-path", modeOutputs[index], snapshot, ...mode])));
         for (const [index, mode] of modes.entries()) {
           const result = runs[index];
           if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${expression} ${mode}\n${result.stdout}\n${result.stderr}`);
-          // JS warning diagnostics use stdout and the existing build-error artifact.
+          assert.equal(result.status, 1, `assert-type |hello 'Number ${mode}\n${result.stdout}\n${result.stderr}`);
           const diagnostics = `${result.stdout}\n${result.stderr}`;
-          assert.ok(diagnostics.includes(diagnostic), `${expression} ${mode}\n${diagnostics}`);
+          assert.ok(diagnostics.includes("E_ASSERT_TYPE_MISMATCH"), `${mode}\n${diagnostics}`);
           assert.ok(diagnostics.includes("calcit.assert-evidence/run-tests"), diagnostics);
-          if (diagnostic === "E_ASSERT_TYPE_MISMATCH") {
-            assert.ok(diagnostics.includes("expected") && diagnostics.includes("got"), diagnostics);
-          } else if (diagnostic === "E_FN_RETURN_TYPE_MISMATCH") {
-            assert.ok(diagnostics.includes("declares return type") && diagnostics.includes("body returns"), diagnostics);
-          } else if (diagnostic === "E_NIL_LITERAL_FORBIDDEN") {
-            assert.ok(diagnostics.includes("declares Unit but returns nil"), diagnostics);
-          } else if (diagnostic === "E_CALL_ARGUMENT_UNPROVEN") {
-            assert.ok(diagnostics.includes("has no proof for concrete parameter"), diagnostics);
-            // Point at the open argument, not at arithmetic inside the callee.
-            assert.ok(diagnostics.includes(`calcit.assert-evidence/run-tests ${openCallLocations.get(expression)}`), diagnostics);
-          } else {
-            assert.ok(diagnostics.includes("expects type") && diagnostics.includes("but got"), diagnostics);
-          }
           assert.ok(/preprocessing|(?:warnings|errors), (?:runner|codegen) blocked/.test(diagnostics), diagnostics);
           if (mode.includes("wasm") || mode.includes("wasi")) {
             await assert.rejects(readFile(join(modeOutputs[index], "program.wasm")), { code: "ENOENT" });
-          }
-          for (const fragment of detailed.get(expression) ?? []) {
-            assert.ok(diagnostics.includes(fragment), `${expression} must preserve ${fragment}\n${diagnostics}`);
           }
         }
       }
@@ -3557,24 +3468,25 @@ try {
       const nominalModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
       assert.equal(new WebAssembly.Instance(nominalModule, imports).exports["run-tests"](), 1);
     },
-    // Two parts share the recursive fixture and split its rejected expressions by `half`.
-    ...[0, 1].map(half => async () => {
+    async () => {
       const { imports, nominalTests } = await replayEvidence("nominal");
       const nominalWasmOutput = join(project, "nominal-write-wasm");
       // Recursive nominal fields must be checked after nested constructors lower.
       // This is the shared Respo #194 boundary, not a consumer-specific rule (#1553).
-      run("edit", "add-ns", "calcit.constructor-wrappers");
-      run("edit", "def", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code",
-        "quote $ defstruct ImportedShape (:left Number) (:right Number)");
-      run("edit", "schema", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code", "quote 'StructDef");
-      for (const [name, expression] of [["empty-tree", "Option :none"], ["open-tree", "Option :some 1"]]) {
-        run("edit", "def", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code",
-          `quote $ defn ${name} () $ ${expression}`);
-        run("edit", "schema", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code",
-          "quote $ Fn (-> $ Option Dynamic)");
-      }
-      run("edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
-        "quote $ calcit.constructor-wrappers :as wrappers");
+      const recursiveSetupEdits = [
+        ["edit", "add-ns", "calcit.constructor-wrappers"],
+        ["edit", "def", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code",
+          "quote $ defstruct ImportedShape (:left Number) (:right Number)"],
+        ["edit", "schema", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code", "quote 'StructDef"],
+        ...[["empty-tree", "Option :none"], ["open-tree", "Option :some 1"]].flatMap(([name, expression]) => [
+          ["edit", "def", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code",
+            `quote $ defn ${name} () $ ${expression}`],
+          ["edit", "schema", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code",
+            "quote $ Fn (-> $ Option Dynamic)"],
+        ]),
+        ["edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
+          "quote $ calcit.constructor-wrappers :as wrappers"],
+      ];
       for (const [name, code, schema] of [
         ["RecursiveNode", "defenum RecursiveNode (:element calcit.assert-evidence/RecursiveElement) (:component calcit.assert-evidence/RecursiveComponent)", "'EnumDef"],
         ["RecursivePair", "defstruct RecursivePair (:key Dynamic) (:node calcit.assert-evidence/RecursiveNode)", "'StructDef"],
@@ -3640,10 +3552,13 @@ try {
         (:none) 0
         (:some child) $ recursive-count child`, ":: 'Fn $ {} (:args $ [] 'calcit.assert-evidence/RecursiveNode) (:return 'Number)"],
       ]) {
-        run("edit", "def", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", `quote $ ${code}`);
-        run("edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code",
-          `quote ${schema.startsWith("::") ? "$ " : ""}${schema}`);
+        recursiveSetupEdits.push(
+          ["edit", "def", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", `quote $ ${code}`],
+          ["edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code",
+            `quote ${schema.startsWith("::") ? "$ " : ""}${schema}`],
+        );
       }
+      runEditsTransaction(recursiveSetupEdits);
       run("edit", "add-test", "calcit.assert-evidence/recursive-count", "recursive-nominal-fields", "--tags", "recursive-fields",
         "--input-format", "cirru", "--code", `quote $ let
     leaf $ RecursiveElement :children $ []
@@ -3771,196 +3686,55 @@ try {
   assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type (make-open-number) 'Number) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
   assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type (loop-assertion-source value) (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
   assert= 42 $ loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type (loop-assertion-source value) (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some |kept)) (check)))`);
-      for (const name of ["first-method-direct", "first-method-reversed", "first-method-alias", "first-method-captured", "first-method-shadowed", "first-method-effects", "first-method-forwarded", "first-method-staged", "first-method-match-join", "first-method-if-join", "first-method-independent-boundary"]) {
-        run("edit", "add-test", "calcit.assert-evidence/recursive-count", name, "--tags", "recursive-fields,recursive-method-phase",
-          "--input-format", "cirru", "--code", `quote $ assert= |7 $ ${name}`);
-      }
-      if (half === 0) {
-        run("test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-fields", "--require-match");
-        const recursiveTests = JSON.parse(run("query", "def", "calcit.assert-evidence/recursive-count", "--format", "json"))
-          .data.tests.filter(test => test.tags.includes("recursive-fields"));
-        assert.equal(recursiveTests.length, 13);
-        setBody(recursiveTests.map(test => test.code));
-        const loggedLoop = spawnSync(binary, [snapshot, "--check-only"], options);
-        if (loggedLoop.error) throw loggedLoop.error;
-        assert.equal(loggedLoop.status, 0, `${loggedLoop.stdout}\n${loggedLoop.stderr}`);
-        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-expansion-token/g) ?? []).length, 1,
-          "solving loop input constraints must not repeat an effectful macro expansion");
-        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-occurrence-token/g) ?? []).length, 5,
-          "two interpolated occurrences, two nested function occurrences and a pre-dispatch transfer must each expand exactly once");
-        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-assertion-token/g) ?? []).length, 2,
-          "direct and captured assertion inputs must keep their source identity during retries");
-        run();
-        const recursiveOutput = join(project, "recursive-fields-js");
-        const openRecursiveJs = spawnSync(binary, [snapshot, "--emit-path", recursiveOutput, "js"], options);
-        assert.equal(openRecursiveJs.status, 1, "Typed Core IR JS rejects open Dynamic recursive helpers");
-        assert.match(openRecursiveJs.stdout + openRecursiveJs.stderr, /Dynamic/);
-        const staticRecursiveTests = recursiveTests.filter(
-          test =>
-            test.name !== "recursive-nominal-fields" &&
-            test.name !== "loop-source-contracts" &&
-            test.name !== "first-method-independent-boundary",
-        );
-        assert.equal(staticRecursiveTests.length, 10);
-        setBody(staticRecursiveTests.map(test => test.code));
-        run("--emit-path", recursiveOutput, "js");
-        const recursiveJs = await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href);
-        assert.equal(recursiveJs.run_tests(), 1);
-      }
-      const recursiveRejections = [
-        ["wrong-scalar-literal", "WriteState :count |wrong :label |kept"],
-        ["wrong-scalar-head", "WriteState :count |wrong :label |kept"],
-        ["broad-enum-payload", "SpecificNodeHolder :cell (RecursiveCell :value (RecursiveElement :children ([]))) :tree $ Option :some $ make-broad-element"],
-        ["broad-struct-payload", "SpecificNodeHolder :cell (RecursiveCell :value (make-broad-element)) :tree $ Option :none"],
-        ["open-enum-payload", "RecursiveComponent :tree $ make-open-tree"],
-        ["open-local-payload", "let ((open-tree (make-open-tree))) (RecursiveComponent :tree open-tree)"],
-        ["wrong-fold-payload", "RecursiveComponent :tree $ option:fold (Option :some true) (fn () $ Option :none) (fn (present?) $ Option :some 1)"],
-        ["open-fold-output", "(fn (flag) (RecursiveComponent :tree (option:fold (Option :some flag) (fn () (Option :none)) (fn (present?) (make-open-number))))) true"],
-        ["wrong-loop-payload-use", "loop ((n 0) (tree (Option :none))) (if (&< n 1) (recur 1 (Option :some |wrong)) (RecursiveComponent :tree tree))"],
-        ["open-pre-dispatch-payload", "loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (make-open-number))) ((value .unwrap) .to-string))"],
-        ["open-pre-dispatch-alias", "loop ((n 0) (value (Option :none))) (let ((alias value)) (if (&< n 1) (recur 1 (Option :some (make-open-number))) ((alias .unwrap) .to-string)))"],
-        ["open-pre-dispatch-capture", "loop ((n 0) (value (Option :none))) (let ((render (fn () ((value .unwrap) .to-string)))) (if (&< n 1) (recur 1 (Option :some (make-open-number))) (render)))"],
-        ["wrong-pre-dispatch-method", "loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some 7)) ((value .unwrap) .unknown-method))"],
-        ["wrong-static-literal-method", "7 .unknown-method"],
-        ["wrong-static-expression-method", "(+ 3 4) .unknown-method"],
-        ["recursive-pre-dispatch-slot", "loop ((value (Option :none))) (recur (Option :some value))"],
-        ["indirect-recursive-pre-dispatch-slots", "loop ((left (Option :none)) (right (Option :none))) (recur (Option :some right) left)"],
-        ["nonexhaustive-pre-dispatch-match", "loop ((n 0) (value (Option :none))) (match value ((:none) (if (&< n 1) (recur 1 (Option :some 7)) 42)))"],
-        ["duplicate-pre-dispatch-constructor-field", "loop ((n 0) (value (Option :none))) (WriteState :count 1 :label |kept :count 2) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["unknown-pre-dispatch-constructor-variant", "loop ((n 0) (value (Option :none))) (Option :unknown) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-literal", "require-string-expression 7"],
-        ["wrong-macro-local", "let ((value 7)) (require-string-expression value)"],
-        ["wrong-macro-alias", "let ((value 7) (alias value)) (require-string-expression alias)"],
-        ["wrong-macro-capture", "let ((value 7) (render (fn () (require-string-expression value)))) (render)"],
-        ["wrong-macro-loop", "loop ((n 0) (value (Option :none))) (require-string-option value) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-internal-recur", "loop ((n 0) (value (Option :none))) (string-option-recur (Option :none) value true) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-loop-alias", "loop ((n 0) (value (Option :none))) (let ((alias value)) (require-string-option alias)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-loop-capture", "loop ((n 0) (value (Option :none))) (let ((check (fn () (require-string-option value)))) (check)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-loop-head", "loop ((n 0) (value (Option :none))) ((string-option-head value)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-loop-constructor-head", "loop ((n 0) (value (Option :none))) ((string-option-type value) :some 7) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-result-loop", "loop ((n 0) (value (Option :none))) (string-option-result value) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-result-alias", "loop ((n 0) (value (Option :none))) (let ((alias value)) (string-option-result alias)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-macro-result-capture", "loop ((n 0) (value (Option :none))) (let ((check (fn () (string-option-result value) 42))) (check)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["wrong-matched-loop-payload", "loop ((tree (Option :none))) (match tree ((:none) (recur (Option :some |wrong))) ((:some payload) (RecursiveComponent :tree (Option :some payload))))"],
-        ["contradictory-loop-assertion", "loop ((n 0) (value (Option :none))) (assert-type value (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some 7)) 42)"],
-        ["contradictory-captured-loop-assertion", "loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type value (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some 7)) (check)))"],
-        ["unproven-loop-assertion", "loop ((n 0) (value (Option :none))) (assert-type value (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some (make-open-number))) 42)"],
-        ["unproven-captured-loop-assertion", "loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type value (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some (make-open-number))) (check)))"],
-        ["unproven-loop-expression-assertion", "loop ((n 0) (value (Option :none))) (assert-type (if (&< n 1) value value) (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some (make-open-number))) 42)"],
-        ["unproven-captured-loop-expression-assertion", "loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type (if (&< n 1) value value) (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some (make-open-number))) (check)))"],
-        ["open-loop-payload-use", "loop ((n 0) (tree (Option :none))) (if (&< n 1) (recur 1 (Option :some (make-open-number))) (RecursiveComponent :tree tree))"],
-        ["mixed-loop-payloads", "(fn (flag) (loop ((n 0) (tree (Option :none))) (if (&< n 1) (recur 1 (if flag (Option :some 1) (Option :some |wrong))) (RecursiveComponent :tree tree)))) true"],
-        ["wrong-loop-family", "loop ((n 0) (signal (RecursiveSignal :idle))) (if (&< n 1) (recur 1 (Option :some 1)) (RecursiveSignalHolder :signal signal))"],
-        // A Ref's payload is fixed at construction; an empty initializer needs explicit Option<T> context (#1737).
-        ["empty-ref-wrong-write", "let ((cell (ref (assert-type (Option :none) (:: 'Option 'Number))))) (reset! cell (Option :some |wrong))"],
-        ["empty-ref-alias-write", "let ((cell (ref (assert-type (Option :none) (:: 'Option 'Number)))) (alias cell)) (reset! alias (Option :some |wrong))"],
-        ["empty-ref-unannotated-write", "let ((cell (ref (Option :none)))) (reset! cell (Option :some 7))"],
-        ["invariant-loop-ref", "let ((fixed (assert-type (ref (Option :some 7)) (:: 'Ref (:: 'Option 'Number))))) (loop ((n 0) (cell (ref (assert-type (Option :none) (:: 'Option 'Dynamic))))) (hint-fn ({} (:args ([] 'Number (:: 'Ref (:: 'Option 'Dynamic)))) (:return 'Number))) (if (&< n 1) (recur 1 fixed) 42))"],
-        ["explicit-loop-contract", "loop ((n 0) (value (Option :none))) (hint-fn ({} (:args ([] 'Number (:: 'Option 'Number))) (:return 'Number))) (if (&< n 1) (recur 1 (Option :some |wrong)) (option:unwrap-or value 0))"],
-        ["explicit-loop-unknown-update", "(fn (flag) (loop ((n 0) (value (Option :none))) (hint-fn ({} (:args ([] 'Number (:: 'Option 'Number))) (:return 'Number))) (if (&< n 1) (recur 1 (Option :some (if flag 7 |wrong))) (option:unwrap-or value 0)))) true"],
-        ["wrong-empty-family", "let ((absent-tree (Option :none))) (RecursiveSignalHolder :signal absent-tree)"],
-        ["open-signal-local", "let ((open-signal (make-open-signal))) (RecursiveSignalHolder :signal open-signal)"],
-        ["wrong-callback-return", "CallbackHolder :handler $ fn (value) |wrong"],
-        ["open-imported-branch", "(fn (flag) (RecursiveComponent :tree (if flag (wrappers/open-tree) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))))) false"],
-        ["wrong-variant-payload", "RecursiveNode :element $ RecursiveComponent :tree $ Option :none"],
-        ["unwrapped-node-literal", "RecursivePair :key :a :node $ RecursiveElement :children $ []"],
-        ["unwrapped-node-head", "RecursivePair :key :a :node $ RecursiveElement :children $ []"],
-        ["raw-pair-list-literal", "RecursiveElement :children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []"],
-        ["raw-pair-list-head", "RecursiveElement :children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []"],
-        ["wrong-matched-field", "let ((node (RecursiveNode :component (RecursiveComponent :tree (Option :none))))) (match node ((:element element) (:children element)) ((:component component) (:children component)))"],
-        ["raw-shape-missing", "let ((Shape WriteState)) (%{} Shape (:count 1))"],
-        ["raw-shape-duplicate", "let ((Shape WriteState)) (%{} Shape (:count 1) (:count 2))"],
-        ["raw-shape-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) (:other |wrong))"],
-        ["raw-shape-string-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) (|other |wrong))"],
-        ["raw-shape-string-duplicate", "let ((Shape WriteState)) (%{} Shape (|count 1) (|count 2))"],
-        ["raw-shape-symbol-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) ('other |wrong))"],
-        ["raw-shape-invalid-key", "let ((Shape WriteState)) (%{} Shape (:count 1) (42 |wrong))"],
-        ["raw-shape-invalid-quoted-key", "let ((Shape WriteState)) (%{} Shape (:count 1) ((quote true) |wrong))"],
-        ["raw-shape-string-payload", "let ((Shape WriteState)) (%{} Shape (|count |wrong) (|label |kept))"],
-        ["raw-shape-symbol-payload", "let ((Shape WriteState)) (%{} Shape ('count |wrong) ('label |kept))"],
-        ["raw-shape-local-alias", "let ((Shape WriteState)) (%{} Shape (:count 1))"],
-        ["raw-shape-imported", "let ((Shape wrappers/ImportedShape)) (%{} Shape (:left 1))"],
-        ["raw-shape-imported-alias", "let ((Shape wrappers/ImportedShape)) (%{} Shape (:left 1))"],
-        ["raw-shape-payload", "let ((Shape WriteState)) (%{} Shape (:count |wrong) (:label |kept))"],
-      ];
-      for (const [name, expression] of recursiveRejections.filter((_, index) => index % 2 === half)) {
-        run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defwasm-export run-tests () (${expression}) 1`);
-        const original = await readFile(snapshot);
-        const expectedDiagnostic = name.startsWith("raw-shape-") ? /E_LEGACY_SYNTAX/
-          : name.startsWith("empty-ref-") || name === "invariant-loop-ref" ? /expects type|E_SCHEMA_DEF_MISMATCH/
-          : name.startsWith("open-pre-dispatch-") ? /E_DYNAMIC_METHOD_DISPATCH/
-          : name === "nonexhaustive-pre-dispatch-match" ? /match on `Option` is not exhaustive/
-          : name === "duplicate-pre-dispatch-constructor-field" ? /duplicate field `:count`/
-          : name === "unknown-pre-dispatch-constructor-variant" ? /enum `Option` does not have variant `:unknown`/
-          : ["recursive-pre-dispatch-slot", "indirect-recursive-pre-dispatch-slots"].includes(name) ? /E_FN_ARG_TYPE_MISMATCH/
-          : ["wrong-pre-dispatch-method", "wrong-static-literal-method", "wrong-static-expression-method"].includes(name) ? /unknown method `.unknown-method`/
-          : name.startsWith("wrong-macro-result-") ? /E_MACRO_CONTRACT/
-          : name.startsWith("wrong-macro-") ? /E_MACRO_CONTRACT/
-          : name.startsWith("contradictory-") ? /E_ASSERT_TYPE_MISMATCH/
-          : name.startsWith("unproven-") ? /E_ASSERT_TYPE_UNPROVEN/
-          : name === "wrong-variant-payload" ? /Enum `RecursiveNode::element` payload 1 expects type/
-          : name === "wrong-matched-field" ? /Field `:children` does not exist in struct `RecursiveComponent`/
-          : /expects type/;
-        const modes = [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]];
-        const destinations = modes.map((mode) => join(project, `recursive-rejected-${name}-${mode.join("-") || "native"}`));
-        const runs = await Promise.all(modes.map((mode, index) => spawnAsync(binary, [snapshot, "--emit-path", destinations[index], ...mode])));
-        for (const [index, mode] of modes.entries()) {
-          const destination = destinations[index];
-          const rejected = runs[index];
-          if (rejected.error) throw rejected.error;
-          assert.equal(rejected.status, 1, `${name} ${mode}\n${rejected.stdout}\n${rejected.stderr}`);
-          const diagnostics = `${rejected.stdout}\n${rejected.stderr}`;
-          if (name === "nonexhaustive-pre-dispatch-match") {
-            assert.equal((diagnostics.match(/match on `Option` is not exhaustive/g) ?? []).length, 1,
-              `${mode}: preparation must defer ordinary match warnings to the actual checking stage`);
-          }
-          if (name === "duplicate-pre-dispatch-constructor-field" || name === "unknown-pre-dispatch-constructor-variant") {
-            const constructorWarning = name === "duplicate-pre-dispatch-constructor-field"
-              ? /duplicate field `:count`/g : /enum `Option` does not have variant `:unknown`/g;
-            assert.equal((diagnostics.match(constructorWarning) ?? []).length, 1,
-              `${mode}: preparation must defer skipped constructor warnings to ordinary source checking`);
-          }
-          assert.match(diagnostics, expectedDiagnostic);
-          assert.match(diagnostics, /calcit.assert-evidence/);
-          if (name.startsWith("raw-shape-")) {
-            assert.match(diagnostics, /E_LEGACY_SYNTAX/);
-            assert.match(diagnostics, /@calcit\.assert-evidence\/run-tests @[0-9]/,
-              "rejected dynamic %{} constructors must locate the source call");
-          }
-          if (name.startsWith("empty-ref-")) {
-            assert.match(diagnostics, /E_FN_ARG_TYPE_MISMATCH/);
-            const fixHint = /give the initializer explicit type context, e\.g\. `ref \$ assert-type \(Option :none\) \$ :: 'Option 'Number`/;
-            if (name === "empty-ref-unannotated-write") assert.match(diagnostics, fixHint);
-            else assert.doesNotMatch(diagnostics, fixHint);
-          }
-          if (name === "contradictory-loop-assertion" || name === "contradictory-captured-loop-assertion") {
-            assert.match(diagnostics, /E_ASSERT_TYPE_MISMATCH/);
-            assert.match(diagnostics, /assert-type cannot prove local `value`/);
-          }
-          if (name.startsWith("unproven-") && name.endsWith("-assertion")) {
-            assert.match(diagnostics, /E_ASSERT_TYPE_UNPROVEN/);
-            assert.match(diagnostics, /assert-type lacks independent input proof/);
-          }
-          const field = name.startsWith("wrong-scalar") ? "count"
-            : ["broad-enum-payload", "open-enum-payload", "open-local-payload", "open-imported-branch", "wrong-fold-payload", "open-fold-output", "wrong-loop-payload-use", "wrong-matched-loop-payload", "open-loop-payload-use"].includes(name) ? "tree"
-            : name === "broad-struct-payload" ? "cell"
-            : ["wrong-empty-family", "open-signal-local"].includes(name) ? "signal"
-            : name === "wrong-callback-return" ? "handler"
-            : name.startsWith("unwrapped-node") ? "node"
-            : name.startsWith("raw-pair-list") ? "children" : null;
-          if (field !== null) {
-            assert.match(diagnostics, /E_FN_ARG_TYPE_MISMATCH/);
-            assert.ok(diagnostics.includes(`field \`:${field}\` expects type`), diagnostics);
-            assert.match(diagnostics, /@calcit\.assert-evidence\/run-tests @[0-9]/,
-              "constructor diagnostics must locate the source call, not only a generated macro");
-          }
-          await assertRejectedArtifacts(destination, `${name} ${mode}`, expectedDiagnostic, mode.includes("js"));
-          assert.deepEqual(await readFile(snapshot), original);
-        }
-      }
-      // The raw WASM export checks run once, in the second half.
-      if (half === 0) return;
+      runEditsTransaction(
+        ["first-method-direct", "first-method-reversed", "first-method-alias", "first-method-captured", "first-method-shadowed", "first-method-effects", "first-method-forwarded", "first-method-staged", "first-method-match-join", "first-method-if-join", "first-method-independent-boundary"]
+          .map(name => ["edit", "add-test", "calcit.assert-evidence/recursive-count", name, "--tags", "recursive-fields,recursive-method-phase",
+            "--input-format", "cirru", "--code", `quote $ assert= |7 $ ${name}`]),
+      );
+      run("test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-fields", "--require-match");
+      const recursiveTests = JSON.parse(run("query", "def", "calcit.assert-evidence/recursive-count", "--format", "json"))
+        .data.tests.filter(test => test.tags.includes("recursive-fields"));
+      assert.equal(recursiveTests.length, 13);
+      setBody(recursiveTests.map(test => test.code));
+      const loggedLoop = spawnSync(binary, [snapshot, "--check-only"], options);
+      if (loggedLoop.error) throw loggedLoop.error;
+      assert.equal(loggedLoop.status, 0, `${loggedLoop.stdout}\n${loggedLoop.stderr}`);
+      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-expansion-token/g) ?? []).length, 1,
+        "solving loop input constraints must not repeat an effectful macro expansion");
+      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-occurrence-token/g) ?? []).length, 5,
+        "two interpolated occurrences, two nested function occurrences and a pre-dispatch transfer must each expand exactly once");
+      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-assertion-token/g) ?? []).length, 2,
+        "direct and captured assertion inputs must keep their source identity during retries");
+      run();
+      const recursiveOutput = join(project, "recursive-fields-js");
+      const openRecursiveJs = spawnSync(binary, [snapshot, "--emit-path", recursiveOutput, "js"], options);
+      assert.equal(openRecursiveJs.status, 1, "Typed Core IR JS rejects open Dynamic recursive helpers");
+      assert.match(openRecursiveJs.stdout + openRecursiveJs.stderr, /Dynamic/);
+      const staticRecursiveTests = recursiveTests.filter(
+        test =>
+          test.name !== "recursive-nominal-fields" &&
+          test.name !== "loop-source-contracts" &&
+          test.name !== "first-method-independent-boundary",
+      );
+      assert.equal(staticRecursiveTests.length, 10);
+      setBody(staticRecursiveTests.map(test => test.code));
+      run("--emit-path", recursiveOutput, "js");
+      const recursiveJs = await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href);
+      assert.equal(recursiveJs.run_tests(), 1);
+
+      // The full 74-case recursive/loop/macro/raw-shape rejection matrix runs in-process in
+      // `tests/cli_types/known_assertion_rejections_cli.rs`. Keep one representative CLI
+      // mode-rejection smoke check across all 7 backend modes with artifact isolation checks.
+      run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
+        "quote $ defwasm-export run-tests () (WriteState :count |wrong :label |kept) 1");
+      await assertModesRejected({
+        modes: [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]],
+        emitPrefix: "recursive-rejected-smoke",
+        label: "wrong-scalar-literal",
+        diagnostic: /E_FN_ARG_TYPE_MISMATCH/,
+        requireJsArtifact: true,
+      });
+
       setBody(nominalTests.map(test => test.code));
 
       // Low-level stale metadata is rejected statically by Typed Core IR lint before WASM emission.
@@ -3969,7 +3743,7 @@ try {
       if (staleWasm.error) throw staleWasm.error;
       assert.notEqual(staleWasm.status, 0, `${staleWasm.stdout}\n${staleWasm.stderr}`);
       assert.match(`${staleWasm.stdout}\n${staleWasm.stderr}`, /invalid-struct-op.*WriteState.*count/);
-    }),
+    },
     async () => {
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
       run("test", "--tag", "def-value-contract", "--require-match");
@@ -4038,25 +3812,21 @@ try {
       run("--emit-path", fieldOutput, "js");
       const fieldModule = await import(pathToFileURL(join(fieldOutput, "app.field-consumer.mjs")).href);
       fieldModule.replay_$x_();
-      await mapLimit([
-        ["foreign-map-value", "owner/Database :users ({} (|one (User :name |wrong-origin))) :maybe (Option :none)"],
-        ["wrong-map-value", "owner/Database :users ({} (|one 42)) :maybe (Option :none)"],
-        ["foreign-option-value", "owner/Database :users ({}) :maybe (Option :some (User :name |wrong-origin))"],
-        ["foreign-generic-field", "owner/Envelope :user (User :name |wrong-origin) :value 42"],
-        ["foreign-update", "let ((db (owner/Database :users ({}) :maybe (Option :none)))) (db .assoc :maybe (Option :some (User :name |wrong-origin)))"],
-      ], 4, async ([name, expression]) => {
-        const caseSnap = join(project, `field-${name}.cirru`);
+      // Full 5-case field-origin rejection matrix runs in-process in
+      // `tests/cli_types/known_assertion_rejections_cli.rs`. Keep one CLI/JS artifact smoke check.
+      {
+        const caseSnap = join(project, "field-foreign-map-value.cirru");
         await copyFile(snapshot, caseSnap);
         runEditsTransaction([
           ["edit", "def", "app.field-consumer/replay!", "--overwrite", "--input-format", "cirru", "--code",
-            `quote $ defn replay! () (${expression}) &unit`],
+            "quote $ defn replay! () (owner/Database :users ({} (|one (User :name |wrong-origin))) :maybe (Option :none)) &unit"],
         ], caseSnap);
         await assertModesRejected({
           snap: caseSnap, modes: [["--check-only"], ["js"]],
-          emitPrefix: `field-${name}`, label: name,
+          emitPrefix: "field-foreign-map-value", label: "foreign-map-value",
           diagnostic: /expects type|E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
         });
-      });
+      }
 
       // An Option payload keeps the contract of proven empty literals.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
@@ -4078,30 +3848,21 @@ try {
       run("--emit-path", optionalOutput, "js");
       const optionalModule = await import(pathToFileURL(join(optionalOutput, "app.empty-fields.mjs")).href);
       optionalModule.replay_$x_();
-      await mapLimit([
-        ["list-is-not-map", ":mapping", "[]"],
-        ["set-is-not-map", ":mapping", "#{}"],
-        ["map-is-not-list", ":items", "{}"],
-        ["list-is-not-set", ":members", "[]"],
-        ["wrong-map-key", ":mapping", "{} (|key |value)"],
-        ["wrong-map-value", ":mapping", "{} (:key 42)"],
-        ["wrong-list-value", ":items", "[] |wrong"],
-        ["wrong-set-value", ":members", "#{} 42"],
-        ["open-map-is-not-literal", ":mapping", "open-map"],
-      ], 4, async ([name, field, value]) => {
-        const caseSnap = join(project, `optional-${name}.cirru`);
+      // Full 9-case empty-field rejection matrix runs in-process in
+      // `tests/cli_types/known_assertion_rejections_cli.rs`. Keep one CLI/JS artifact smoke check.
+      {
+        const caseSnap = join(project, "optional-list-is-not-map.cirru");
         await copyFile(snapshot, caseSnap);
-        const fields = [":mapping", ":items", ":members"].map(key => `${key} ${key === field ? `(Option :some (${value}))` : "(Option :none)"}`).join(" ");
         runEditsTransaction([
           ["edit", "def", "app.empty-fields/replay!", "--overwrite", "--input-format", "cirru", "--code",
-            `quote $ defn replay! () (Fields ${fields}) &unit`],
+            "quote $ defn replay! () (Fields :mapping (Option :some ([])) :items (Option :none) :members (Option :none)) &unit"],
         ], caseSnap);
         await assertModesRejected({
           snap: caseSnap, modes: [["--check-only"], ["js"]],
-          emitPrefix: `optional-${name}`, label: name,
+          emitPrefix: "optional-list-is-not-map", label: "list-is-not-map",
           diagnostic: /E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
         });
-      });
+      }
 
       // Option evidence from a nil join must survive local bindings without proving open values.
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
@@ -4147,48 +3908,25 @@ try {
       run("--emit-path", bindingOutput, "js");
       const bindingModule = await import(pathToFileURL(join(bindingOutput, "app.binding-proof.mjs")).href);
       bindingModule.replay_$x_();
-      run("edit", "def", "app.binding-proof/RequiredValue", "--input-format", "cirru", "--code",
-        "quote $ defstruct RequiredValue (:value app.binding-proof/Value)");
-      run("edit", "schema", "app.binding-proof/RequiredValue", "--input-format", "cirru", "--code", "quote 'StructDef");
-      run("edit", "def", "app.binding-proof/RequiredOption", "--input-format", "cirru", "--code",
-        "quote $ defstruct RequiredOption (:value $ quote $ Option String)");
-      run("edit", "schema", "app.binding-proof/RequiredOption", "--input-format", "cirru", "--code", "quote 'StructDef");
+      // Full 14-case nullable-branch / open-match rejection matrix runs in-process in
+      // `tests/cli_types/known_assertion_rejections_cli.rs`. Keep one CLI/JS artifact smoke check.
+      runEditsTransaction([
+        ["edit", "def", "app.binding-proof/RequiredValue", "--input-format", "cirru", "--code",
+          "quote $ defstruct RequiredValue (:value app.binding-proof/Value)"],
+        ["edit", "schema", "app.binding-proof/RequiredValue", "--input-format", "cirru", "--code", "quote 'StructDef"],
+        ["edit", "def", "app.binding-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
+          "quote $ defn rejected (present value) (let ((selected (if present value nil))) (RequiredValue :value selected) &unit)"],
+        ["edit", "schema", "app.binding-proof/rejected", "--input-format", "cirru", "--code",
+          "quote $ :: 'Fn $ {} (:args ([] 'Bool 'app.binding-proof/Value)) (:return 'Unit) (:open :host)"],
+      ]);
       run("config", "set", "init-fn", "app.binding-proof/rejected");
       run("config", "set", "reload-fn", "app.binding-proof/rejected");
-      for (const [name, type, expression, consumer] of [
-        ["nullable-is-not-value", "'app.binding-proof/Value", "if present value nil", "RequiredValue :value selected"],
-        ["reversed-nullable-is-not-value", "'app.binding-proof/Value", "if present nil value", "RequiredValue :value selected"],
-        ["open-is-not-value", "'Dynamic", "if present value nil", "Box :value selected"],
-        ["reversed-open-is-not-value", "'Dynamic", "if present nil value", "Box :value selected"],
-        ["foreign-is-not-value", "'app.field-consumer/User", "if present value nil", "Box :value selected"],
-        ["string-is-not-value", "'String", "if present value nil", "Box :value selected"],
-        ["nil-is-not-option", "(:: 'Option 'String)", "if present value nil", "RequiredOption :value selected"],
-        ["wrong-match-payload", "(:: 'Map 'String 'String)", "match (value .get |key) ((:some item) item) ((:none) nil)", "Box :value selected"],
-        ["open-map-match", "(:: 'Map 'String 'Dynamic)", "match (value .get |key) ((:some item) item) ((:none) nil)", "Box :value selected"],
-        ["reversed-open-map-match", "(:: 'Map 'String 'Dynamic)", "match (value .get |key) ((:none) nil) ((:some item) item)", "Box :value selected"],
-        ["open-option-match", "(:: 'Option 'Dynamic)", "match value ((:some item) item) ((:none) nil)", "Box :value selected"],
-        ["open-result-ok-match", "(:: 'Result 'Dynamic 'String)", "match value ((:ok item) item) ((:err reason) nil)", "Box :value selected"],
-        ["open-result-err-match", "(:: 'Result 'String 'Dynamic)", "match value ((:ok item) nil) ((:err reason) reason)", "Box :value selected"],
-        ["open-payload-alias", "(:: 'Option 'Dynamic)", "match value ((:some item) item) ((:none) nil)", "let ((alias selected)) (Box :value alias)"],
-      ]) {
-        runEditsTransaction([
-          ["edit", "def", "app.binding-proof/rejected", "--overwrite", "--input-format", "cirru", "--code",
-            `quote $ defn rejected (present value) (let ((selected (${expression}))) (${consumer}) &unit)`],
-          ["edit", "schema", "app.binding-proof/rejected", "--input-format", "cirru", "--code",
-            `quote $ :: 'Fn $ {} (:args ([] 'Bool ${type})) (:return 'Unit) (:open :host)`],
-        ]);
-        // Since #2233 a let-bound `if` nil join is itself a strict error.
-        // A `(:none) nil` branch is itself an E_NIL_LITERAL_FORBIDDEN error since
-        // 0.36.0 (#2124); `--check-only` still reports the field mismatch first,
-        // the JS preflight may stop at the erasure.
-        const erases = expression.includes("nil)") && expression.startsWith("match ");
-        await assertModesRejected({
-          modes: [["--check-only"], ["js"]],
-          emitPrefix: `binding-${name}`, label: name,
-          diagnostic: expression.startsWith("if ") || erases ? /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/ : /E_FN_ARG_TYPE_MISMATCH/,
-          requireJsArtifact: true,
-        });
-      }
+      await assertModesRejected({
+        modes: [["--check-only"], ["js"]],
+        emitPrefix: "binding-nullable-is-not-value", label: "nullable-is-not-value",
+        diagnostic: /E_FN_ARG_TYPE_MISMATCH|E_NIL_LITERAL_FORBIDDEN/,
+        requireJsArtifact: true,
+      });
 
       // A body hint describes the owning function, not a conversion of the
       // public contract or an independent source of caller trait capabilities.
