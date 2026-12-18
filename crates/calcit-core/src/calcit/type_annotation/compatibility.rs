@@ -727,6 +727,19 @@ impl CalcitTypeAnnotation {
     }
   }
 
+  /// View a homogeneous `Tuple<T, ...>` as `List<T>`, returning `None` for other types.
+  pub(crate) fn homogeneous_tuple_as_list(&self) -> Option<Arc<Self>> {
+    match self {
+      Self::Tuple(slots) => Self::homogeneous_tuple_item(slots).map(|item| Arc::new(Self::List(item.clone()))),
+      _ => None,
+    }
+  }
+
+  /// Whether this type is a `List` or a homogeneous `Tuple` (viewed as a list).
+  pub(crate) fn is_list_or_homogeneous_tuple(&self) -> bool {
+    matches!(self, Self::List(_)) || self.homogeneous_tuple_len().is_some()
+  }
+
   /// Validate a numeric literal tuple index against `arity`.
   pub(crate) fn validate_tuple_literal_index(n: f64, arity: usize) -> Result<usize, TupleLiteralIndexError> {
     if n < 0.0 || n.fract() != 0.0 {
@@ -761,6 +774,25 @@ impl CalcitTypeAnnotation {
       _ => None,
     }?;
     Some(Arc::new(Self::Tuple(Arc::new(vec![elem_ty.clone(); out_len]))))
+  }
+
+  /// Synthesize a length-preserving homogeneous `Tuple` return type directly from
+  /// core collection call arguments, unfolding each input type via `unfold`.
+  pub(crate) fn homogeneous_tuple_map_return_for_args(
+    def_name: &str,
+    arg_tys: &[Arc<Self>],
+    elem_ty: &Arc<Self>,
+    require_equal_zip: bool,
+    unfold: impl Fn(&Arc<Self>) -> Arc<Self>,
+  ) -> Option<Arc<Self>> {
+    let homo = |ty: &Arc<Self>| unfold(ty).homogeneous_tuple_len();
+    match (def_name, arg_tys) {
+      ("map" | "&list:map" | "map-indexed", [xs, _]) => {
+        Self::homogeneous_tuple_map_return(def_name, &[homo(xs)], elem_ty, require_equal_zip)
+      }
+      ("zip-with", [xs, ys, _]) => Self::homogeneous_tuple_map_return("zip-with", &[homo(xs), homo(ys)], elem_ty, require_equal_zip),
+      _ => None,
+    }
   }
 
   pub fn is_compatible_with(&self, expected: &CalcitTypeAnnotation) -> bool {

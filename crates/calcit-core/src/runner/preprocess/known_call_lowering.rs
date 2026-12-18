@@ -1550,12 +1550,7 @@ pub(super) fn check_fn_marked_args(
 ) {
   let param_len = defined_args.iter().filter(|arg| matches!(arg, CalcitArgLabel::Idx(_))).count();
   let has_rest = defined_args.iter().any(|arg| matches!(arg, CalcitArgLabel::RestMark));
-  let trailing_options = if has_rest {
-    0
-  } else {
-    calcit::trailing_option_arg_count(arg_types, param_len)
-  };
-  if trailing_options > 0 && (param_len - trailing_options..=param_len).contains(&params.len()) {
+  if calcit::accepts_trailing_option_omission(arg_types, param_len, has_rest, params.len()) {
     return;
   }
 
@@ -1615,7 +1610,6 @@ pub(super) fn check_fn_args(
 ) {
   let expected_size = defined_args.len();
   let actual_size = params.len();
-  let trailing_options = calcit::trailing_option_arg_count(arg_types, expected_size);
 
   for (idx, item) in params.iter().enumerate() {
     if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = item {
@@ -1632,7 +1626,7 @@ pub(super) fn check_fn_args(
     }
   }
 
-  let accepts_omission = trailing_options > 0 && (expected_size - trailing_options..=expected_size).contains(&actual_size);
+  let accepts_omission = calcit::accepts_trailing_option_omission(arg_types, expected_size, false, actual_size);
   if expected_size != actual_size && !accepts_omission {
     gen_check_warning_code(
       format!("[Error] expected {expected_size} args in {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),

@@ -992,8 +992,7 @@ fn pad_trailing_option_calls_in_program(program: &mut TypedProgram, compiled: &p
       continue;
     }
     if let Some(sig) = schema.resolve_to_fn()
-      && sig.rest_type.is_none()
-      && crate::calcit::trailing_option_arg_count(&sig.arg_types, sig.arg_types.len()) > 0
+      && sig.has_trailing_optional_params()
     {
       fn_param_map.insert((ns.clone(), def_name.clone()), sig.arg_types.clone());
     }
@@ -1038,11 +1037,9 @@ fn pad_args_with_trailing_option_none(
   param_types: &[Arc<CalcitTypeAnnotation>],
   option_enum: Option<&Arc<CalcitEnumDef>>,
 ) {
-  let optional_count = crate::calcit::trailing_option_arg_count(param_types, param_types.len());
-  let required_len = param_types.len().saturating_sub(optional_count);
-  if optional_count == 0 || args.len() < required_len || args.len() >= param_types.len() {
+  let Some(missing_types) = crate::calcit::missing_trailing_option_types(param_types, args.len()) else {
     return;
-  }
+  };
   let mut tv_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   for (p_ty, a) in param_types.iter().zip(args.iter()) {
     if p_ty.contains_type_var() {
@@ -1053,7 +1050,7 @@ fn pad_args_with_trailing_option_none(
   let variant_index = option_enum
     .and_then(|e| e.variants().iter().position(|v| v.tag == variant))
     .or(Some(1));
-  for missing_ty in &param_types[args.len()..] {
+  for missing_ty in missing_types {
     let resolved_ty = if missing_ty.contains_type_var() && !tv_bindings.is_empty() {
       missing_ty.substitute_type_vars(&tv_bindings)
     } else {
@@ -1123,7 +1120,7 @@ fn pad_trailing_option_calls_in_expr(
         let cached = core_schema_cache.entry(callee_def.clone()).or_insert_with(|| {
           let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(callee_ns, callee_def, compiled));
           ty.resolve_to_fn()
-            .filter(|sig| sig.rest_type.is_none() && crate::calcit::trailing_option_arg_count(&sig.arg_types, sig.arg_types.len()) > 0)
+            .filter(|sig| sig.has_trailing_optional_params())
             .map(|sig| sig.arg_types.clone())
         });
         if let Some(pts) = cached.as_deref() {

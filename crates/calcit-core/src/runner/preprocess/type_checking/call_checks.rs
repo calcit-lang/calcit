@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +15,16 @@ use crate::snapshot::SchemaSlotStep;
 // ---------------------------------------------------------------------------
 // Public check functions
 // ---------------------------------------------------------------------------
+
+fn expand_literal_spread_args<'a>(args: &'a CalcitList) -> Option<Cow<'a, CalcitList>> {
+  if args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
+    super::super::type_inference::expand_literal_call_arguments(args)
+      .ok()
+      .map(Cow::Owned)
+  } else {
+    Some(Cow::Borrowed(args))
+  }
+}
 
 /// Check Proc argument types against type signature
 pub(crate) fn check_proc_arg_types(
@@ -109,26 +120,15 @@ pub(crate) fn check_proc_arg_types(
   // Literal spread changes the call shape, not its argument contract. Keep
   // ordinary checking (including eval) aligned with the proof traversal.
   // Only inspect the expanded operands; leave the executable call unchanged.
-  let expanded_args;
-  let args = if args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
-    match super::super::type_inference::expand_literal_call_arguments(args) {
-      Ok(arguments) => {
-        expanded_args = arguments;
-        &expanded_args
-      }
-      Err(_) => return,
-    }
-  } else {
-    args
+  let Some(args) = expand_literal_spread_args(args) else {
+    return;
   };
+  let args = args.as_ref();
 
   // Check argument count
   let Some(arity) = proc.arity() else {
     return;
   };
-  let min_count = arity.min;
-  let max_count = arity.max.unwrap_or(usize::MAX);
-  let has_variadic = arity.max.is_none();
   let actual_count = args.len();
   let arity_location = || {
     call_location
@@ -136,7 +136,7 @@ pub(crate) fn check_proc_arg_types(
       .unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(super::super::GENERATED_DEF), Arc::from(vec![])))
   };
 
-  if *proc == CalcitProc::NativeStructWithAt && actual_count > 0 && !(actual_count - 1).is_multiple_of(3) {
+  if *proc == CalcitProc::NativeStructWithAt && actual_count > 0 && proc.struct_update_arity_ok(actual_count) == Some(false) {
     super::super::gen_check_warning_with_location_code(
       format!("[Error] Proc `{proc}` expects a Struct followed by index/tag/value triples, got {actual_count} args"),
       "E_ARITY",
@@ -145,7 +145,7 @@ pub(crate) fn check_proc_arg_types(
     );
     return;
   }
-  if *proc == CalcitProc::NativeMapAssoc && actual_count >= min_count && actual_count.is_multiple_of(2) {
+  if *proc == CalcitProc::NativeMapAssoc && actual_count >= arity.min && actual_count.is_multiple_of(2) {
     super::super::gen_check_warning_with_location_code(
       format!("[Error] Proc `{proc}` expects a Map followed by key/value pairs, got {actual_count} args"),
       "E_ARITY",
@@ -154,33 +154,13 @@ pub(crate) fn check_proc_arg_types(
     );
     return;
   }
-  if !has_variadic {
-    if actual_count < min_count || actual_count > max_count {
-      let expected_str = if min_count == max_count {
-        format!("{min_count}")
-      } else {
-        format!("{min_count}~{max_count}")
-      };
-      super::super::gen_check_warning_with_location_code(
-        format!(
-          "[Error] Proc `{}` expects {} args, got {} in call `({} {})`, at {file_ns}/{def_name}",
-          proc.as_ref(),
-          expected_str,
-          actual_count,
-          proc.as_ref(),
-          args.iter().map(|a| format!("{a}")).collect::<Vec<_>>().join(" ")
-        ),
-        "E_ARITY",
-        arity_location(),
-        check_warnings,
-      );
-    }
-  } else if actual_count < min_count {
+  if !arity.accepts(actual_count) {
+    let expected_str = arity.describe_expected_with_sep("~");
     super::super::gen_check_warning_with_location_code(
       format!(
-        "[Error] Proc `{}` expects at least {} args, got {} in call `({} {})`, at {file_ns}/{def_name}",
+        "[Error] Proc `{}` expects {} args, got {} in call `({} {})`, at {file_ns}/{def_name}",
         proc.as_ref(),
-        min_count,
+        expected_str,
         actual_count,
         proc.as_ref(),
         args.iter().map(|a| format!("{a}")).collect::<Vec<_>>().join(" ")
@@ -260,6 +240,24 @@ pub(crate) fn check_proc_arg_types(
   // Parameter omission is represented by Proc arity metadata. A nil-joined
   // T? remains a value type here and must accept either T or nil.
   let mut bindings = proc_widened_peer_bindings(proc, args, &expected_types, scope_types);
+  let emit_proc_mismatch = |arg_pos: usize, expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation, arg: &Calcit| {
+    let expected_str = diagnostic_type_string(expected);
+    let actual_str = diagnostic_type_string(actual);
+    gen_check_warning_code_at(
+      append_option_migration_hint(
+        format!(
+          "[Error] Proc `{}` arg {arg_pos} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}",
+          proc.as_ref(),
+        ),
+        expected,
+        actual,
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      file_ns,
+      arg.get_location().or_else(|| call_location.clone()),
+      check_warnings,
+    );
+  };
 
   for (idx, (arg, expected_type)) in args.iter().zip(expected_types.iter()).enumerate() {
     if let CalcitTypeAnnotation::Variadic(inner_type) = expected_type.as_ref() {
@@ -274,24 +272,7 @@ pub(crate) fn check_proc_arg_types(
         if let Some(actual_type) = resolve_type_value(rest_arg, scope_types)
           && !actual_type.as_ref().compatible_with_bindings(inner_type.as_ref(), &mut bindings)
         {
-          let expected_str = diagnostic_type_string(expected_rest_type.as_ref());
-          let actual_str = diagnostic_type_string(actual_type.as_ref());
-          let warning_location = rest_arg.get_location().or_else(|| call_location.clone());
-          gen_check_warning_code_at(
-            append_option_migration_hint(
-              format!(
-                "[Error] Proc `{}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}",
-                proc.as_ref(),
-                idx + rest_idx + 1
-              ),
-              expected_rest_type.as_ref(),
-              actual_type.as_ref(),
-            ),
-            "E_FN_ARG_TYPE_MISMATCH",
-            file_ns,
-            warning_location,
-            check_warnings,
-          );
+          emit_proc_mismatch(idx + rest_idx + 1, expected_rest_type.as_ref(), actual_type.as_ref(), rest_arg);
         }
       }
       break;
@@ -305,24 +286,7 @@ pub(crate) fn check_proc_arg_types(
     if let Some(actual_type) = resolve_type_value(arg, scope_types)
       && !actual_type.as_ref().compatible_with_bindings(expected_type.as_ref(), &mut bindings)
     {
-      let expected_str = diagnostic_type_string(expected_type.as_ref());
-      let actual_str = diagnostic_type_string(actual_type.as_ref());
-      let warning_location = arg.get_location().or_else(|| call_location.clone());
-      gen_check_warning_code_at(
-        append_option_migration_hint(
-          format!(
-            "[Error] Proc `{}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}",
-            proc.as_ref(),
-            idx + 1
-          ),
-          expected_type.as_ref(),
-          actual_type.as_ref(),
-        ),
-        "E_FN_ARG_TYPE_MISMATCH",
-        file_ns,
-        warning_location,
-        check_warnings,
-      );
+      emit_proc_mismatch(idx + 1, expected_type.as_ref(), actual_type.as_ref(), arg);
     }
   }
 
@@ -724,24 +688,15 @@ pub(in super::super::super) fn check_fn_call_arity(
   warning_code: &'static str,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) -> bool {
-  let expanded = if args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
-    match super::super::type_inference::expand_literal_call_arguments(args) {
-      Ok(arguments) => Some(arguments),
-      Err(_) => return false,
-    }
-  } else {
-    None
+  let Some(expanded) = expand_literal_spread_args(args) else {
+    return false;
   };
-  let actual_count = expanded.as_ref().unwrap_or(args).len();
+  let actual_count = expanded.len();
   let arity = signature.call_arity();
-  if actual_count >= arity.min && arity.max.is_none_or(|max| actual_count <= max) {
+  if arity.accepts(actual_count) {
     return false;
   }
-  let expected = match arity.max {
-    None => format!("at least {}", arity.min),
-    Some(max) if max != arity.min => format!("{}..={max}", arity.min),
-    Some(max) => max.to_string(),
-  };
+  let expected = arity.describe_expected();
   let location = call_info.call_location.clone().or_else(|| {
     let owner = super::super::source_location_in_namespace(head, call_info.file_ns)?;
     super::super::source_argument_location(head, Some(&owner))
@@ -792,12 +747,8 @@ pub(in super::super::super) fn check_method_call_arg_types_with_declared(
     .map(|(args, signature)| (args, signature))
     .unwrap_or((args, signature));
   let arity = signature.call_arity();
-  if complete_arguments && (args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max)) {
-    let expected = match arity.max {
-      None => format!("at least {}", arity.min),
-      Some(max) if max != arity.min => format!("{}..={max}", arity.min),
-      Some(max) => max.to_string(),
-    };
+  if complete_arguments && !arity.accepts(args.len()) {
+    let expected = arity.describe_expected();
     gen_check_warning_code_at(
       format!(
         "[Error] Method `{head}` expects {expected} args (including receiver), got {} in call at {}/{}",

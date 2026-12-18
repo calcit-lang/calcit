@@ -221,6 +221,14 @@ impl Ord for CalcitTypeAnnotation {
   }
 }
 
+/// Failure reason when synthesizing spread call arguments against a `CalcitFnTypeAnnotation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpreadCallArgsError {
+  ExceedsOverloadCases { fixed: usize, cases: usize },
+  ExceedsMaxFixed { fixed: usize, max: usize },
+  InvalidSpreadTail,
+}
+
 /// Distinguishes fn-kind schemas (`:kind :fn`) from macro-kind schemas (`:kind :macro`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum SchemaKind {
@@ -563,6 +571,50 @@ impl CalcitFnTypeAnnotation {
   /// Expected parameter type at call-site position `idx`, falling back to `rest_type`.
   pub(crate) fn expected_arg_type(&self, idx: usize) -> Option<&Arc<CalcitTypeAnnotation>> {
     self.arg_types.get(idx).or(self.rest_type.as_ref())
+  }
+
+  /// Whether this fixed-arity signature has at least one omittable trailing `Option<T>` parameter.
+  pub(crate) fn has_trailing_optional_params(&self) -> bool {
+    self.rest_type.is_none() && super::trailing_option_arg_count(&self.arg_types, self.arg_types.len()) > 0
+  }
+
+  /// Synthesize effective argument types for a spread call `(f fixed... & spread_ty)`.
+  pub(crate) fn synthesize_spread_call_args(
+    &self,
+    fixed: &[Arc<CalcitTypeAnnotation>],
+    spread_ty: &CalcitTypeAnnotation,
+  ) -> Result<Vec<Arc<CalcitTypeAnnotation>>, SpreadCallArgsError> {
+    match spread_ty {
+      CalcitTypeAnnotation::Tuple(slots) => Ok(fixed.iter().chain(slots.iter()).cloned().collect()),
+      CalcitTypeAnnotation::List(elem) => {
+        let has_rest = if !self.cases.is_empty() {
+          if !self.cases.iter().any(|c| c.rest_type.is_some() || fixed.len() <= c.arg_types.len()) {
+            return Err(SpreadCallArgsError::ExceedsOverloadCases {
+              fixed: fixed.len(),
+              cases: self.cases.len(),
+            });
+          }
+          true
+        } else {
+          if self.rest_type.is_none() && fixed.len() > self.arg_types.len() {
+            return Err(SpreadCallArgsError::ExceedsMaxFixed {
+              fixed: fixed.len(),
+              max: self.arg_types.len(),
+            });
+          }
+          self.rest_type.is_some()
+        };
+        let mut args = fixed.to_vec();
+        if self.cases.is_empty() {
+          args.extend(std::iter::repeat_n(elem.clone(), self.arg_types.len().saturating_sub(fixed.len())));
+        }
+        if has_rest && !matches!(elem.as_ref(), CalcitTypeAnnotation::Never) {
+          args.push(elem.clone());
+        }
+        Ok(args)
+      }
+      _ => Err(SpreadCallArgsError::InvalidSpreadTail),
+    }
   }
 
   /// Specialize a trait method signature for a concrete receiver type by binding

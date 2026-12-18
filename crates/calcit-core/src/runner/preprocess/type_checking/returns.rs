@@ -16,6 +16,37 @@ use crate::program;
 // Return-type checking
 // ---------------------------------------------------------------------------
 
+/// Split `scope` into `(true_scope, false_scope)` using predicate narrowing from `condition`.
+fn narrowed_if_scopes(condition: &Calcit, scope: &ScopeTypes) -> (ScopeTypes, ScopeTypes) {
+  let narrowing = super::super::extract_predicate_bindings(condition, scope);
+  let mut true_scope = scope.clone();
+  if let Some((symbol, narrowed)) = narrowing.true_binding {
+    true_scope.insert(symbol, narrowed);
+  }
+  let mut false_scope = scope.clone();
+  if let Some((symbol, narrowed)) = narrowing.false_binding {
+    false_scope.insert(symbol, narrowed);
+  }
+  (true_scope, false_scope)
+}
+
+/// Adopt a pending async value when checking an async function's return exit.
+fn adopt_async_return_type(actual: Arc<CalcitTypeAnnotation>, async_invocation: bool) -> Arc<CalcitTypeAnnotation> {
+  if async_invocation {
+    async_invocation_result(actual.as_ref()).unwrap_or(actual)
+  } else {
+    actual
+  }
+}
+
+/// Prove `actual` against `expected` without granting callee inference variables,
+/// keeping lexical binders rigid.
+fn rigid_return_proof(actual: &Arc<CalcitTypeAnnotation>, expected: &Arc<CalcitTypeAnnotation>, scope: &ScopeTypes) -> TypeProof {
+  scope
+    .call_type_proof(&[], std::slice::from_ref(expected), std::slice::from_ref(actual))
+    .prove(actual, expected)
+}
+
 /// Extract return type hint from processed function body.
 pub(crate) fn detect_return_type_hint_from_processed_body(processed_body: &[Calcit]) -> Arc<CalcitTypeAnnotation> {
   for form in processed_body {
@@ -144,15 +175,7 @@ pub(in super::super::super) fn expression_is_proven_for(
           Some(Calcit::Syntax(CalcitSyntax::If, _)) if matches!(items.len(), 3 | 4) => {
             // Each exit is proved under the same predicate narrowing that
             // preprocessing applied to that branch.
-            let narrowing = super::super::extract_predicate_bindings(items.get(1).unwrap(), scope);
-            let mut true_scope = scope.clone();
-            if let Some((symbol, narrowed)) = narrowing.true_binding {
-              true_scope.insert(symbol, narrowed);
-            }
-            let mut false_scope = scope.clone();
-            if let Some((symbol, narrowed)) = narrowing.false_binding {
-              false_scope.insert(symbol, narrowed);
-            }
+            let (true_scope, false_scope) = narrowed_if_scopes(items.get(1).unwrap(), scope);
             return self.check(items.get(2).unwrap(), expected, &true_scope, aliases, async_invocation, depth + 1)
               && self.check(
                 items.get(3).unwrap_or(&Calcit::Unit),
@@ -250,11 +273,7 @@ pub(in super::super::super) fn expression_is_proven_for(
           return false;
         };
         return resolve_type_value(expr, scope).is_some_and(|actual| {
-          let actual = if async_invocation {
-            async_invocation_result(actual.as_ref()).unwrap_or(actual)
-          } else {
-            actual
-          };
+          let actual = adopt_async_return_type(actual, async_invocation);
           matches!(actual.as_ref(), CalcitTypeAnnotation::Nil)
             || rigid_proof(&actual, expected, scope)
             || rigid_proof(&actual, payload, scope)
@@ -268,11 +287,7 @@ pub(in super::super::super) fn expression_is_proven_for(
       let Some(actual) = resolve_type_value(expr, scope) else {
         return false;
       };
-      let actual = if async_invocation {
-        async_invocation_result(actual.as_ref()).unwrap_or(actual)
-      } else {
-        actual
-      };
+      let actual = adopt_async_return_type(actual, async_invocation);
       actual.is_proven_for(expected)
     }
   }
@@ -307,7 +322,7 @@ pub(in super::super::super) fn expression_is_proven_for(
         return false;
       };
       let arity = signature.call_arity();
-      if arguments.len() < arity.min || arity.max.is_some_and(|max| arguments.len() > max) {
+      if !arity.accepts(arguments.len()) {
         return false;
       }
       let Some(actual_types) = arguments
@@ -428,12 +443,7 @@ pub(in super::super::super) fn expression_is_proven_for(
 
   /// Prove without letting the expected side's binders absorb a producer type.
   fn rigid_proof(actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotation, scope: &ScopeTypes) -> bool {
-    let actual = Arc::new(actual.to_owned());
-    let expected = Arc::new(expected.to_owned());
-    scope
-      .call_type_proof(&[], std::slice::from_ref(&expected), std::slice::from_ref(&actual))
-      .prove(&actual, &expected)
-      .is_proven()
+    rigid_return_proof(&Arc::new(actual.to_owned()), &Arc::new(expected.to_owned()), scope).is_proven()
   }
 
   ExpressionCheck {
@@ -490,15 +500,7 @@ fn refined_generic_return_is_proven(
         let condition = items.get(1).unwrap();
         let refinement = super::super::kind_predicate_refinement(condition, scope)
           .filter(|(symbol, _)| matches!(scope.binding_type(symbol).map(|current| current.as_ref()), Some(CalcitTypeAnnotation::TypeVar(name)) if name == variable));
-        let narrowing = super::super::extract_predicate_bindings(condition, scope);
-        let mut true_scope = scope.clone();
-        if let Some((symbol, narrowed)) = narrowing.true_binding {
-          true_scope.insert(symbol, narrowed);
-        }
-        let mut false_scope = scope.clone();
-        if let Some((symbol, narrowed)) = narrowing.false_binding {
-          false_scope.insert(symbol, narrowed);
-        }
+        let (true_scope, false_scope) = narrowed_if_scopes(condition, scope);
         let true_branch = items.get(2).unwrap();
         if refinement.is_some() && may_rebind_local(true_branch) {
           return false;
@@ -544,16 +546,7 @@ fn refined_generic_return_is_proven(
   }
   // An unguarded exit keeps the variable rigid, as the independent return
   // proof does: a producer type must not bind the declared variable.
-  resolve_type_value(expr, scope).is_some_and(|actual| {
-    scope
-      .call_type_proof(
-        &[],
-        std::slice::from_ref(&Arc::new(declared.to_owned())),
-        std::slice::from_ref(&actual),
-      )
-      .prove(&actual, declared)
-      .is_proven()
-  })
+  resolve_type_value(expr, scope).is_some_and(|actual| rigid_return_proof(&actual, &Arc::new(declared.to_owned()), scope).is_proven())
 }
 
 /// A callback whose final expression is a `[]` literal of the expected tuple
@@ -745,13 +738,7 @@ fn branch_type_mismatch(
       location: exit.get_location(),
       // An async function adopts each pending exit, so name the adopted type
       // that the proof below checks.
-      actual: resolve_type_value(exit, scope).map(|actual| {
-        if async_invocation {
-          async_invocation_result(actual.as_ref()).unwrap_or(actual)
-        } else {
-          actual
-        }
-      }),
+      actual: resolve_type_value(exit, scope).map(|actual| adopt_async_return_type(actual, async_invocation)),
       proven: expression_is_proven_for(exit, declared_return_type, scope, async_invocation),
     });
     true
@@ -907,11 +894,7 @@ pub(crate) fn check_function_return_type(
   };
   // Async functions adopt a pending tail result; a synchronous function must
   // retain the pending wrapper rather than claim its logical result as a value.
-  let actual_type = if async_invocation {
-    async_invocation_result(actual_type.as_ref()).unwrap_or(actual_type)
-  } else {
-    actual_type
-  };
+  let actual_type = adopt_async_return_type(actual_type, async_invocation);
   // A heterogeneous literal infers as a List; against a declared tuple return,
   // its positions are the evidence, so generic slots keep their binders.
   let actual_type =
@@ -933,9 +916,7 @@ pub(crate) fn check_function_return_type(
     // callee inference variables. Both concrete and lexical producer types
     // must not specialize a return variable. Empty constructors and branch
     // exits can still establish the relation below without using the join.
-    let mut return_proof =
-      scope_types.call_type_proof(&[], std::slice::from_ref(declared_return_type), std::slice::from_ref(&actual_type));
-    return_proof.prove(&actual_type, declared_return_type)
+    rigid_return_proof(&actual_type, declared_return_type, scope_types)
   } else {
     proof
   };

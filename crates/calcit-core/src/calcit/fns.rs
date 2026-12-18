@@ -13,6 +13,32 @@ pub fn trailing_option_arg_count(arg_types: &[Arc<CalcitTypeAnnotation>], param_
   arg_types.iter().rev().take_while(|arg| arg.is_option_type()).count()
 }
 
+/// Whether `actual_len` is admitted by omitting one or more trailing `Option<T>`
+/// parameters of a fixed-arity function.
+pub fn accepts_trailing_option_omission(
+  arg_types: &[Arc<CalcitTypeAnnotation>],
+  param_len: usize,
+  has_rest: bool,
+  actual_len: usize,
+) -> bool {
+  if has_rest {
+    return false;
+  }
+  let trailing = trailing_option_arg_count(arg_types, param_len);
+  trailing > 0 && (param_len - trailing..=param_len).contains(&actual_len)
+}
+
+/// Returns the omitted trailing `Option<T>` parameter slice when `actual_len`
+/// falls strictly within `[required_len, param_types.len())`, ready for `Option :none` padding.
+pub fn missing_trailing_option_types(
+  param_types: &[Arc<CalcitTypeAnnotation>],
+  actual_len: usize,
+) -> Option<&[Arc<CalcitTypeAnnotation>]> {
+  let optional_count = trailing_option_arg_count(param_types, param_types.len());
+  let required_len = param_types.len().saturating_sub(optional_count);
+  (optional_count > 0 && actual_len >= required_len && actual_len < param_types.len()).then(|| &param_types[actual_len..])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamShapeToken {
   Binding,
