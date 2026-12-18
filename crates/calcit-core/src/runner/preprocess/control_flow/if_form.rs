@@ -22,6 +22,10 @@ pub(in crate::runner::preprocess) fn preprocess_if(
     );
   }
 
+  // Take the enclosing expected-type offer before preprocessing the condition
+  // (never in tail position) and hand it symmetrically to both branches.
+  let tail_signature = tail_context::take_for_current();
+
   let cond_form = preprocess_expr(
     args.first().unwrap(),
     ctx.scope_defs,
@@ -44,7 +48,6 @@ pub(in crate::runner::preprocess) fn preprocess_if(
 
   let raw_cond_is_bool_literal = matches!(args.first(), Some(Calcit::Bool(_)));
   let narrowing = condition_evidence::infer(&cond_form, ctx.scope_types);
-  let tail_signature = tail_context::take_for_current();
   // Prune statically unreachable branches during `:cases` body verification, and
   // outside it whenever a non-literal condition is proven dead without side
   // effects (e.g. macro-expanded `struct?` / `list?` / `map?` dispatch under #2944).

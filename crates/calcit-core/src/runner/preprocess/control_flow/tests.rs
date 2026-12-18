@@ -382,3 +382,104 @@ defn loop-dv (n x)
     );
   });
 }
+
+#[test]
+fn if_propagates_expected_type_through_nested_match_to_empty_containers_in_strict_mode() {
+  let code = r#"
+ns tests.control_flow_match
+
+defenum Color (:red) (:green)
+defunion Item Number String
+
+defn if-match-empty-containers (flag opt item)
+  hint-fn $ Fn Bool (Option Number) Item (-> (Map String Number))
+  if flag
+    match opt
+      (:some n) ({} (|k n))
+      (:none) ({})
+    match item
+      (Number n) ({} (|n n))
+      (String _s) ({})
+
+defn if-match-empty-list-and-set (flag opt)
+  hint-fn $ Fn Bool (Option Number) (-> (Tuple (List Number) (Set Number)))
+  []
+    if flag
+      match opt
+        (:some n) ([] n)
+        (:none) ([])
+      []
+    if flag
+      match opt
+        (:some n) (#{} n)
+        (:none) (#{})
+      #{}
+
+defn if-match-bare-tags (flag opt)
+  hint-fn $ Fn Bool (Option Number) (-> Color)
+  if flag
+    match opt
+      (:some _n) :red
+      (:none) :green
+    , :green
+"#;
+  run_control_flow_case(code, false, |ns| {
+    super::super::set_strict_types(true);
+    let _ = compile_def(ns, "Color");
+    let _ = compile_def(ns, "Item");
+    for def in ["if-match-empty-containers", "if-match-empty-list-and-set", "if-match-bare-tags"] {
+      let warnings = compile_def(ns, def).unwrap_or_else(|err| panic!("{def} failed under strict mode: {err:?}"));
+      assert!(warnings.is_empty(), "{def} produced unexpected warnings: {warnings:?}");
+    }
+    super::super::set_strict_types(false);
+  });
+}
+
+#[test]
+fn if_propagates_expected_callback_context_symmetrically_to_both_branches() {
+  let code = r#"
+ns tests.control_flow_match
+
+defenum Event (:click)
+defstruct Button (:on-click (Option (Fn Event (-> Unit) (:features :io))))
+
+defn apply-op (f x)
+  hint-fn $ Fn (Fn Number (-> Number)) Number (-> Number)
+  f x
+
+defn return-fn-branches (flag)
+  hint-fn $ Fn Bool (-> (Fn Number (-> Number)))
+  if flag
+    fn (x) (&+ x 1)
+    fn (x) (&+ x 2)
+
+defn call-arg-fn-branches (flag)
+  hint-fn $ Fn Bool (-> Number)
+  apply-op
+    if flag
+      fn (x) (&+ x 10)
+      fn (x) (&+ x 20)
+    , 5
+
+defn log-event! (e)
+  hint-fn $ Fn Event (-> Unit) (:features :io)
+  , &unit
+
+defn struct-callback-branches (flag)
+  hint-fn $ Fn Bool (-> Button) (:features :io)
+  Button :on-click $ if flag
+    fn (e) (log-event! e)
+    fn (e) (log-event! e)
+"#;
+  run_control_flow_case(code, false, |ns| {
+    super::super::set_strict_types(true);
+    let _ = compile_def(ns, "Event");
+    let _ = compile_def(ns, "Button");
+    let _ = compile_def(ns, "log-event!");
+    for def in ["return-fn-branches", "call-arg-fn-branches", "struct-callback-branches"] {
+      let warnings = compile_def(ns, def).unwrap_or_else(|err| panic!("{def} failed under strict mode: {err:?}"));
+      assert!(warnings.is_empty(), "{def} produced unexpected warnings: {warnings:?}");
+    }
+    super::super::set_strict_types(false);
+  });
+}

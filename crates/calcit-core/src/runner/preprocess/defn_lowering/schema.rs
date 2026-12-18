@@ -276,6 +276,44 @@ pub(super) struct ResolvedFnContract {
   pub(super) effective_fn_schema: Option<Arc<CalcitFnTypeAnnotation>>,
 }
 
+/// Recover declared callback features (including `:async`) from the outer
+/// `tail_context::Expected` annotation for redundant-hint comparison, while
+/// ignoring `:pass` slot forwarding which a callback does not write on itself.
+fn expected_signature_for_redundant_hint(
+  expected: &Arc<CalcitFnTypeAnnotation>,
+  tail_expected: Option<&tail_context::Expected>,
+  file_ns: &str,
+) -> Arc<CalcitFnTypeAnnotation> {
+  let raw_features = if !expected.features.is_empty() {
+    expected.features.clone()
+  } else {
+    tail_expected
+      .and_then(|tail| {
+        let qualified = resolve_namespace_type_refs_for_body(tail.annotation.clone(), file_ns);
+        let expanded = CalcitTypeAnnotation::expand_schema_alias(&qualified);
+        qualified
+          .resolve_to_fn()
+          .or_else(|| expanded.option_payload().and_then(|payload| payload.resolve_to_nonoptional_fn()))
+          .map(|signature| signature.features.clone())
+      })
+      .unwrap_or_else(|| expected.features.clone())
+  };
+  let has_pass = raw_features.iter().any(|feature| feature.ref_str() == calcit::PASS_EFFECTS_FEATURE);
+  if has_pass {
+    let mut updated = expected.as_ref().clone();
+    let mut filtered = raw_features.as_ref().clone();
+    filtered.retain(|feature| feature.ref_str() != calcit::PASS_EFFECTS_FEATURE);
+    updated.features = Arc::new(filtered);
+    Arc::new(updated)
+  } else if raw_features != expected.features {
+    let mut updated = expected.as_ref().clone();
+    updated.features = raw_features;
+    Arc::new(updated)
+  } else {
+    expected.clone()
+  }
+}
+
 /// Consume the enclosing tail/callback context, merge any body `hint-fn` with
 /// the declared schema, check WASM/body-hint constraints, and bind macro/generic types.
 #[allow(clippy::too_many_arguments)]
@@ -306,7 +344,8 @@ pub(super) fn resolve_effective_fn_contract(
   // The expected contract belongs to this function expression, not to
   // unrelated functions nested in its body or returned by a later macro.
   // A lambda in return position takes the enclosing declared result (#2637).
-  let expected_context = tail_context::take_for_current().and_then(|expected| match expected.callback {
+  let tail_expected = tail_context::take_for_current();
+  let expected_context = tail_expected.as_ref().and_then(|expected| match expected.callback.as_ref() {
     Some(context) => Some(context.as_ref().clone()),
     None => expected
       .annotation
@@ -359,7 +398,8 @@ pub(super) fn resolve_effective_fn_contract(
     && should_emit_project_source_lint(ctx.file_ns)
     && location.ns.as_ref() == ctx.file_ns
   {
-    match redundant_hint::compare_with_expected(hint, expected, &expected_callee_owned_generics, ctx.file_ns) {
+    let expected_for_redundant_hint = expected_signature_for_redundant_hint(expected, tail_expected.as_ref(), ctx.file_ns);
+    match redundant_hint::compare_with_expected(hint, &expected_for_redundant_hint, &expected_callee_owned_generics, ctx.file_ns) {
       redundant_hint::HintRepeat::Whole => redundant_hint::record(location),
       redundant_hint::HintRepeat::InputsWithOpenResult => {
         redundant_hint_pending = Some((hint.return_type.clone(), location.clone()));
