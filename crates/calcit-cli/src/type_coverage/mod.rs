@@ -10,6 +10,7 @@ use calcit_core::snapshot;
 use cirru_parser::Cirru;
 use md5::{Digest, Md5};
 
+pub mod hygiene;
 pub mod inferred_dynamic;
 pub mod legacy_migration;
 pub mod option_nil_roundtrip;
@@ -31,6 +32,7 @@ pub use entry_analysis::{
 pub use ffi_boundary::{
   FfiAdapterCandidate, FfiBoundaryEvidence, FfiBoundaryOperation, FfiHelperCandidate, FfiTraitCandidate, collect_ffi_boundary_evidence,
 };
+pub use hygiene::{HygieneCategory, HygieneFinding, HygieneReport, HygieneSummary, analyze_entry_hygiene, collect_hygiene_report};
 pub use report::{
   format_check_types, format_check_types_json, format_check_types_json_with_rows, format_check_types_with_rows, format_weak_types,
   format_weak_types_json, format_weak_types_json_with_rows, format_weak_types_with_rows, run_check_types_report, run_weak_types_report,

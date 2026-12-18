@@ -683,3 +683,342 @@ fn reviewed_js_nullish_assert_type_classifies_code_nil_as_intentional_js_ffi() {
     "expected only the 1 unreviewed nil in debt, got: {nil_debt}"
   );
 }
+
+#[test]
+fn hygiene_inventory_detects_all_four_categories_and_preserves_weak_type_summary() {
+  let schema = |text: &str| {
+    let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+    calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+  };
+
+  let mut try_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn handle-errors (x try-shadow)
+  ; $ try (unreachable!) (fn (e) e)
+  try (do x) (fn (e) e)
+  calcit.core/try (do x) (fn (e) e)
+  try-js (do x)
+  try-js-cast x WidgetHost
+  quote $ try (unreachable!) (fn (e) e)
+  let ((try (fn (a b) a)))
+    try x x
+"#,
+    )
+    .expect("parse try entry")
+    .remove(0),
+  );
+  try_entry.schema = schema("Fn Number Number (-> Number)");
+
+  let mut unwrap_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn unwrap-values (opt res)
+  .unwrap opt
+  opt .unwrap
+  -> opt .unwrap
+  opt.unwrap
+  option:unwrap opt
+  calcit.core/result:unwrap res
+  .unwrap-or opt 0
+  .unwrap-or-else opt (fn () 0)
+  option:unwrap-or opt 0
+  result:unwrap-or res 0
+"#,
+    )
+    .expect("parse unwrap entry")
+    .remove(0),
+  );
+  unwrap_entry.schema = schema("Fn (Option Number) (Result Number String) (-> Number)");
+  unwrap_entry.tests = vec![calcit_core::snapshot::TestEntry {
+    name: "unwrap-in-test".to_owned(),
+    code: cirru_parser::parse("do\n  assert= 1 $ .unwrap (Some 1)\n  assert= 2 $ option:unwrap (Some 2)")
+      .expect("parse tests")
+      .remove(0),
+    tags: Default::default(),
+    expect_trap: None,
+  }];
+  unwrap_entry.examples = cirru_parser::parse(".unwrap (Some 1)\nresult:unwrap (Result :ok 2)").expect("parse examples");
+
+  let mut open_predicates_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn inspect-open (x map?)
+  if (map? x) :map
+    if (list? x) :list
+      if (set? x) :set
+        if (number? x) :number
+          if (string? x) :string
+            if (bool? x) :bool
+              if (tag? x) :tag
+                if (fn? x) :fn
+                  if (struct? x) :struct
+                    if (enum? x) :enum
+                      if (nil? x) :nil
+                        if (non-nil? x) :non-nil :other
+"#,
+    )
+    .expect("parse open predicates")
+    .remove(0),
+  );
+  open_predicates_entry.schema = schema("Fn AnyFn Number (-> Tag) (:open :reflect)");
+
+  let mut fn_type_open_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn inspect-fn-type-open (xs)
+  fn-type $ Fn AnyFn (-> Bool) (:open :decode)
+  filter xs non-nil?
+"#,
+    )
+    .expect("parse fn-type open")
+    .remove(0),
+  );
+  fn_type_open_entry.schema = schema("Fn AnyFn (-> AnyFn) (:open :decode)");
+
+  let mut closed_predicates_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn closed-fn (x)
+  and (map? x) (list? x) (nil? x)
+"#,
+    )
+    .expect("parse closed predicates")
+    .remove(0),
+  );
+  closed_predicates_entry.schema = schema("Fn Number (-> Bool)");
+
+  let mut js_access_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn bare-js (obj aget)
+  .-width obj
+  obj .-height
+  obj.-depth
+  .!focus obj
+  obj .!blur
+  obj.!click
+  calcit.js/aget obj |k
+  aset obj |k 1
+  js-get obj |k
+  calcit.js/js-set obj |k 2
+  aget obj |shadowed
+  .unwrap-or (try-js-cast obj WidgetHost) obj
+  .?!optional obj
+  .?-maybe obj
+  , "|.-not-code" :.-not-tag
+"#,
+    )
+    .expect("parse js access")
+    .remove(0),
+  );
+  js_access_entry.schema = schema("Fn JsObject Number (-> JsObject) (:features :js-ffi)");
+
+  let mut trait_decl_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+deftrait CustomTrait
+  .unwrap $ Fn CustomTrait (-> Number)
+"#,
+    )
+    .expect("parse trait decl")
+    .remove(0),
+  );
+  trait_decl_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+
+  let mut snapshot = calcit_core::snapshot::Snapshot {
+    package: "app".to_owned(),
+    ..Default::default()
+  };
+  let mut file = calcit_core::snapshot::FileInSnapShot {
+    ns: calcit_core::snapshot::NsEntry {
+      doc: String::new(),
+      code: cirru_parser::parse("ns app.main").expect("parse ns").remove(0),
+    },
+    defs: HashMap::new(),
+  };
+  file.defs.insert("handle-errors".to_owned(), try_entry);
+  file.defs.insert("unwrap-values".to_owned(), unwrap_entry);
+  file.defs.insert("inspect-open".to_owned(), open_predicates_entry);
+  file.defs.insert("inspect-fn-type-open".to_owned(), fn_type_open_entry);
+  file.defs.insert("closed-fn".to_owned(), closed_predicates_entry);
+  file.defs.insert("bare-js".to_owned(), js_access_entry);
+  file.defs.insert("CustomTrait".to_owned(), trait_decl_entry);
+  snapshot.files.insert("app.main".to_owned(), file);
+
+  let options = crate::cli_args::WeakTypesCommand {
+    ns: Some("app.main".to_owned()),
+    ns_prefix: None,
+    only: None,
+    intent: None,
+    coverage_level: None,
+    deps: false,
+    ffi_evidence: false,
+    schema_evidence: false,
+    summary_only: false,
+    incremental: false,
+    format: "json".to_owned(),
+  };
+
+  let json_text = super::format_weak_types_json(&options, &snapshot).expect("format json");
+  let json: serde_json::Value = serde_json::from_str(&json_text).expect("parse json");
+
+  // `summary.hits`, `summary.kinds`, and `summary.intents` stay untouched by hygiene findings.
+  assert_eq!(json["data"]["summary"]["hits"], 3);
+  assert_eq!(json["data"]["summary"]["kinds"]["schema-open"], 3);
+  assert_eq!(json["data"]["summary"]["intents"]["intentional-open"], 3);
+
+  // Hygiene summary counts:
+  // - deprecated_try: 2 (`try`, `calcit.core/try`)
+  // - unsafe_unwrap: 6 (`.unwrap` prefix, infix, pipe, postfix, `option:unwrap`, `calcit.core/result:unwrap`; excludes `:tests` & `:examples` & `deftrait`)
+  // - runtime_type_predicate: 12 (11 in `inspect-open` because `map?` is shadowed by param + 1 `non-nil?` in `inspect-fn-type-open`; 0 in `closed-fn`)
+  // - untyped_js_access: 10 (`.-width`, `.-height`, `.-depth`, `.!focus`, `.!blur`, `.!click`, `calcit.js/aget`, `aset`, `js-get`, `calcit.js/js-set`; excludes shadowed `aget`, `.?-`, `.?!`, strings/tags)
+  let hygiene = &json["data"]["summary"]["hygiene"];
+  assert_eq!(hygiene["deprecated_try"], 2, "json hygiene: {hygiene}");
+  assert_eq!(hygiene["unsafe_unwrap"], 6, "json hygiene: {hygiene}");
+  assert_eq!(hygiene["runtime_type_predicate"], 12, "json hygiene: {hygiene}");
+  assert_eq!(hygiene["untyped_js_access"], 10, "json hygiene: {hygiene}");
+  assert_eq!(hygiene["total"], 30, "json hygiene: {hygiene}");
+
+  let findings = json["data"]["hygiene_findings"].as_array().expect("hygiene_findings array");
+  assert_eq!(findings.len(), 30);
+
+  // EDN format is semantically equivalent to JSON.
+  let edn_text = crate::cli_handlers::format_json_value_as_edn(&json).expect("convert to edn");
+  let edn_value = cirru_edn::parse(&edn_text).expect("parse edn");
+  let cirru_edn::Edn::Map(root_map) = edn_value else {
+    panic!("expected EDN map root");
+  };
+  let Some(cirru_edn::Edn::Map(data_map)) = root_map.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("expected :data map");
+  };
+  let Some(cirru_edn::Edn::Map(summary_map)) = data_map.get(&cirru_edn::Edn::tag("summary")) else {
+    panic!("expected :summary map");
+  };
+  let Some(cirru_edn::Edn::Map(hygiene_map)) = summary_map.get(&cirru_edn::Edn::tag("hygiene")) else {
+    panic!("expected :hygiene map");
+  };
+  assert_eq!(
+    hygiene_map.get(&cirru_edn::Edn::tag("deprecated-try")),
+    Some(&cirru_edn::Edn::Number(2.0))
+  );
+  assert_eq!(
+    hygiene_map.get(&cirru_edn::Edn::tag("unsafe-unwrap")),
+    Some(&cirru_edn::Edn::Number(6.0))
+  );
+  assert_eq!(
+    hygiene_map.get(&cirru_edn::Edn::tag("runtime-type-predicate")),
+    Some(&cirru_edn::Edn::Number(12.0))
+  );
+  assert_eq!(
+    hygiene_map.get(&cirru_edn::Edn::tag("untyped-js-access")),
+    Some(&cirru_edn::Edn::Number(10.0))
+  );
+  assert_eq!(hygiene_map.get(&cirru_edn::Edn::tag("total")), Some(&cirru_edn::Edn::Number(30.0)));
+  let Some(cirru_edn::Edn::List(edn_findings)) = data_map.get(&cirru_edn::Edn::tag("hygiene-findings")) else {
+    panic!("expected :hygiene-findings list");
+  };
+  assert_eq!(edn_findings.len(), 30);
+
+  // Human format renders summary and findings, and respects --summary-only.
+  let human = super::format_weak_types(&options, &snapshot).expect("format human");
+  assert!(
+    human.contains("- hygiene: deprecated-try=2 unsafe-unwrap=6 runtime-type-predicate=12 untyped-js-access=10 total=30"),
+    "human output:\n{human}"
+  );
+  assert!(human.contains("## Hygiene findings"), "human output:\n{human}");
+
+  let mut summary_options = options;
+  summary_options.summary_only = true;
+  let summary_human = super::format_weak_types(&summary_options, &snapshot).expect("format summary human");
+  assert!(
+    summary_human.contains("- hygiene: deprecated-try=2 unsafe-unwrap=6 runtime-type-predicate=12 untyped-js-access=10 total=30"),
+    "summary human output:\n{summary_human}"
+  );
+  assert!(
+    !summary_human.contains("## Hygiene findings"),
+    "summary human output:\n{summary_human}"
+  );
+
+  let summary_json: serde_json::Value =
+    serde_json::from_str(&super::format_weak_types_json(&summary_options, &snapshot).expect("format summary json"))
+      .expect("parse summary json");
+  assert_eq!(summary_json["data"]["summary"]["hygiene"]["total"], 30);
+  assert_eq!(summary_json["data"]["hygiene_findings"], serde_json::json!([]));
+}
+
+#[test]
+fn hygiene_inventory_reports_when_weak_type_hits_are_zero() {
+  let schema = |text: &str| {
+    let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+    calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+  };
+
+  let mut clean_typed_unwrap = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse("defn read-first (xs)\n  .unwrap $ first xs")
+      .expect("parse read-first")
+      .remove(0),
+  );
+  clean_typed_unwrap.schema = schema("Fn (List Number) (-> Number)");
+  clean_typed_unwrap.tests = vec![calcit_core::snapshot::TestEntry {
+    name: "unwrap-in-test".to_owned(),
+    code: cirru_parser::parse("assert= 1 $ .unwrap (Some 1)").expect("parse tests").remove(0),
+    tags: Default::default(),
+    expect_trap: None,
+  }];
+  clean_typed_unwrap.examples = cirru_parser::parse(".unwrap (Some 1)").expect("parse examples");
+
+  let mut snapshot = calcit_core::snapshot::Snapshot {
+    package: "app".to_owned(),
+    ..Default::default()
+  };
+  let mut file = calcit_core::snapshot::FileInSnapShot {
+    ns: calcit_core::snapshot::NsEntry {
+      doc: String::new(),
+      code: cirru_parser::parse("ns app.clean").expect("parse ns").remove(0),
+    },
+    defs: HashMap::new(),
+  };
+  file.defs.insert("read-first".to_owned(), clean_typed_unwrap);
+  snapshot.files.insert("app.clean".to_owned(), file);
+
+  let options = crate::cli_args::WeakTypesCommand {
+    ns: Some("app.clean".to_owned()),
+    ns_prefix: None,
+    only: None,
+    intent: None,
+    coverage_level: None,
+    deps: false,
+    ffi_evidence: false,
+    schema_evidence: false,
+    summary_only: false,
+    incremental: false,
+    format: "json".to_owned(),
+  };
+
+  let json: serde_json::Value =
+    serde_json::from_str(&super::format_weak_types_json(&options, &snapshot).expect("format json")).expect("parse json");
+  assert_eq!(json["data"]["summary"]["hits"], 0);
+  assert_eq!(json["data"]["summary"]["definitions"], 0);
+  assert!(
+    json["data"]["summary"]["kinds"]
+      .as_object()
+      .expect("kinds")
+      .values()
+      .all(|v| v == 0)
+  );
+  assert!(
+    json["data"]["summary"]["intents"]
+      .as_object()
+      .expect("intents")
+      .values()
+      .all(|v| v == 0)
+  );
+  assert_eq!(json["data"]["summary"]["hygiene"]["unsafe_unwrap"], 1);
+  assert_eq!(json["data"]["summary"]["hygiene"]["total"], 1);
+
+  let human = super::format_weak_types(&options, &snapshot).expect("format human");
+  assert!(human.contains("- hygiene: deprecated-try=0 unsafe-unwrap=1 runtime-type-predicate=0 untyped-js-access=0 total=1"));
+  assert!(human.contains("## Hygiene findings"));
+  assert!(!human.contains("No weak type usage found"));
+}
