@@ -82,10 +82,12 @@ impl CoreStdlibIndex {
       idx.schemas.insert((Arc::from(CORE_NS), Arc::from(name)), print_s.clone());
     }
     let t = Arc::new(Ty::TypeVar(Arc::from("T")));
-    let mk = |g, args, rest, ret| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, rest, ret, HashSet::new()))));
-    let thunk = mk(vec![], vec![], None, t.clone());
-    let handler = mk(vec![], vec![Arc::new(Ty::String)], None, t.clone());
-    let tc = mk(vec![Arc::from("T")], vec![thunk, handler], None, t);
+    let mk = |g, args, ret| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, None, ret, HashSet::new()))));
+    let tc = mk(
+      vec![Arc::from("T")],
+      vec![mk(vec![], vec![], t.clone()), mk(vec![], vec![Arc::new(Ty::String)], t.clone())],
+      t,
+    );
     idx.schemas.insert((Arc::from(CORE_NS), Arc::from("&try-catch")), tc);
     idx
   }
@@ -130,14 +132,11 @@ fn parse_deftrait_from_calcit(
   let self_g = [Arc::from("Self")];
   let (mut methods, mut m_tys) = (Vec::new(), Vec::new());
   for clause in items.iter().skip(2) {
-    let Calcit::List(pair) = clause else { continue };
-    let (Some(first), Some(ty_form)) = (pair.first(), pair.get(1)) else {
-      continue;
-    };
-    let Some(m_tag) = CalcitTrait::parse_source_member_name(first, true) else {
-      continue;
-    };
-    if m_tag.ref_str() != "requires" {
+    if let Calcit::List(pair) = clause
+      && let (Some(first), Some(ty_form)) = (pair.first(), pair.get(1))
+      && let Some(m_tag) = CalcitTrait::parse_source_member_name(first, true)
+      && m_tag.ref_str() != "requires"
+    {
       methods.push(m_tag);
       let parsed = Ty::parse_type_annotation_form_with_generics(ty_form, &self_g);
       m_tys.push(qualify_core_type_refs(&parsed, file));

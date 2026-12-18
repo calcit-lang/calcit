@@ -7,7 +7,9 @@ use std::sync::Arc;
 use cirru_edn::EdnTag;
 
 use crate::calcit::{CORE_NS, CalcitEnumDef, CalcitGenericBound, CalcitStructDef, CalcitTypeAnnotation as Ty, canonical_type_hash};
-use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, TypedLiteral, TypedTypeValue};
+use crate::typed_ir::{
+  TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, TypedLiteral, TypedTypeValue, sanitize_diagnostic_local_name,
+};
 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::{CallLintArgs, has_never, lookup_global_value_type};
@@ -36,13 +38,8 @@ impl Linter<'_, '_> {
   }
   pub(super) fn finish_annotated(&mut self, site: &str, annotated: &Arc<Ty>, synth: Arc<Ty>) -> Option<Arc<Ty>> {
     self.check_node_annotation(site, annotated, &synth, true);
-    Some(
-      if !annotated.contains_dynamic() && self.env.is_subtype(&synth, annotated, self.ns) {
-        annotated.clone()
-      } else {
-        synth
-      },
-    )
+    let use_ann = !annotated.contains_dynamic() && self.env.is_subtype(&synth, annotated, self.ns);
+    Some(if use_ann { annotated.clone() } else { synth })
   }
   pub(super) fn check_recorded_index(&mut self, kind: ErrKind, subject: &str, expected: usize, actual: Option<usize>) {
     if let Some(a) = actual
@@ -66,8 +63,7 @@ impl Linter<'_, '_> {
     missing_prefix: &str,
   ) -> Option<Arc<Ty>> {
     let Some(idx) = sd.index_of(field.ref_str()) else {
-      self.struct_err(format!("{missing_prefix} `{field}` does not exist on struct `{}`", sd.name));
-      return None;
+      return self.fail_struct(format!("{missing_prefix} `{field}` does not exist on struct `{}`", sd.name));
     };
     self.check_recorded_index(
       ErrKind::InvalidStructOp,
@@ -108,9 +104,7 @@ impl Linter<'_, '_> {
       });
     }
     for (tmpl, actual, desc) in items {
-      let exp = crate::calcit::type_annotation::instantiate_nominal_member_type(Some(owner_ns), tmpl, &bindings, |t, n| {
-        env.qualify_type_refs_in_ns(t, n)
-      });
+      let exp = env.instantiate_member_type(owner_ns, tmpl, &bindings);
       if !(allow_js_dyn && self.js_target_mode && matches!(exp.as_ref(), Ty::Dynamic)) && !env.is_subtype(actual, &exp, ns) {
         self.expect_ty(err_kind, desc, actual, &exp);
       }
@@ -185,7 +179,7 @@ impl Linter<'_, '_> {
         self.finish_exact("literal", &expr.ty, synth, false)
       }
       Kind::Local { sym, idx } => {
-        let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(sym);
+        let display_sym = sanitize_diagnostic_local_name(sym);
         let Some(bound_ty) = scope.get(&(sym.clone(), *idx)) else {
           return self.fail(ErrKind::UnboundLocal, format!("unbound local variable `{display_sym}` (idx {idx})"));
         };
@@ -215,7 +209,7 @@ impl Linter<'_, '_> {
         self.finish_exact("type value", &expr.ty, synth, false)
       }
       Kind::Let { binding, init, body } => {
-        let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(&binding.sym);
+        let display_sym = sanitize_diagnostic_local_name(&binding.sym);
         self.check_no_dynamic(&binding.ty, self.allow_decode_dyn, &format!("`let` binding `{display_sym}`"));
         let init_ty = self.verify_expr(init, scope);
         let unannot_decode = self.allow_decode_dyn && matches!(binding.ty.as_ref(), Ty::Never);
@@ -288,35 +282,34 @@ impl Linter<'_, '_> {
           && is_core
           && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")
           && !expr.ty.contains_dynamic();
-        let mut arg_tys = Vec::with_capacity(args.len());
-        for (idx, arg) in args.iter().enumerate() {
-          let ty = if inline_try
-            && idx == 0
-            && let Kind::Lambda(b) = &arg.kind
-            && b.params.is_empty()
-            && b.rest_param.is_none()
-            && let [inner] = b.body.as_slice()
-          {
-            self.report.expressions_checked += 1;
-            let actual = self.verify_expr(inner, scope)?;
-            self.check_node_annotation("inlined try body", &b.return_ty, &actual, true);
-            self.finish_exact("inlined try thunk", &arg.ty, b.to_fn_type(), false)?
-          } else if checked_js
-            && idx == 0
-            && let Kind::JsHostBoundary(op @ (TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })) = &arg.kind
-          {
-            self.report.expressions_checked += 1;
-            let mut valid = true;
-            op.for_each_child(|c| valid &= self.verify_expr(c, scope).is_some());
-            if !valid {
-              return None;
+        let arg_tys = args
+          .iter()
+          .enumerate()
+          .map(|(idx, arg)| {
+            if inline_try
+              && idx == 0
+              && let Kind::Lambda(b) = &arg.kind
+              && b.params.is_empty()
+              && b.rest_param.is_none()
+              && let [inner] = b.body.as_slice()
+            {
+              self.report.expressions_checked += 1;
+              let actual = self.verify_expr(inner, scope)?;
+              self.check_node_annotation("inlined try body", &b.return_ty, &actual, true);
+              self.finish_exact("inlined try thunk", &arg.ty, b.to_fn_type(), false)
+            } else if checked_js
+              && idx == 0
+              && let Kind::JsHostBoundary(op @ (TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })) = &arg.kind
+            {
+              self.report.expressions_checked += 1;
+              let mut valid = true;
+              op.for_each_child(|c| valid &= self.verify_expr(c, scope).is_some());
+              valid.then(|| Arc::new(Ty::Dynamic))
+            } else {
+              self.verify_expr(arg, scope)
             }
-            Arc::new(Ty::Dynamic)
-          } else {
-            self.verify_expr(arg, scope)?
-          };
-          arg_tys.push(ty);
-        }
+          })
+          .collect::<Option<Vec<_>>>()?;
         let label = format!("direct call `{callee_ns}/{callee_def}`");
         let ret = self.verify_direct_call(
           callee_ns,
@@ -379,8 +372,7 @@ impl Linter<'_, '_> {
           .clone()
           .or_else(|| trait_ref_ty.as_ref().and_then(|t| env.resolve_trait(t, ns)))
         else {
-          self.trait_err(format!("`&trait-call` for `:{method}` could not resolve target trait definition"));
-          return None;
+          return self.fail_trait(format!("`&trait-call` for `:{method}` could not resolve target trait definition"));
         };
         let tname = &target.name;
         if !env.type_implements_trait(&recv_ty, &target, ns, self.type_var_bounds) {
@@ -390,12 +382,10 @@ impl Linter<'_, '_> {
           ));
         }
         let Some(m_ty) = target.lookup_method_type(method.ref_str()) else {
-          self.trait_err(format!("method `:{method}` does not exist on trait `{tname}`"));
-          return None;
+          return self.fail_trait(format!("method `:{method}` does not exist on trait `{tname}`"));
         };
         let Some(sig) = env.resolve_to_fn(&m_ty, ns) else {
-          self.trait_err(format!("trait `{tname}` member `:{method}` has no callable `Fn` signature"));
-          return None;
+          return self.fail_trait(format!("trait `{tname}` member `:{method}` has no callable `Fn` signature"));
         };
         let label = format!("trait call `{tname}/{method}`");
         let ret = self.verify_specialized_trait_method_call(&sig, &recv_ty, &resolved, &expr.ty, true, false, &label)?;
@@ -404,8 +394,7 @@ impl Linter<'_, '_> {
       Kind::StructConstruct { struct_def, fields } => {
         let field_tys: Vec<_> = fields.iter().map(|(tag, val)| (tag, self.verify_expr(val, scope))).collect();
         let Some(def) = struct_def.as_ref() else {
-          self.struct_err("anonymous struct construction without nominal `struct_def` is forbidden in Typed Core");
-          return None;
+          return self.fail_struct("anonymous struct construction without nominal `struct_def` is forbidden in Typed Core");
         };
         let (mut seen, mut items) = (HashSet::<EdnTag>::new(), Vec::new());
         for (tag, maybe_ty) in &field_tys {
@@ -494,18 +483,17 @@ impl Linter<'_, '_> {
       } => {
         let payload_tys: Vec<_> = payloads.iter().map(|p| self.verify_expr(p, scope)).collect();
         let Some(def) = enum_def.as_ref() else {
-          self.enum_err(format!(
+          return self.fail_enum(format!(
             "anonymous enum construction `:{variant}` without nominal `enum_def` is forbidden in Typed Core"
           ));
-          return None;
         };
         if Ty::is_anonymous_enum_def(def) {
           let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
           for (idx, pt) in resolved.iter().enumerate() {
             self.check_no_dynamic(pt, self.allow_decode_dyn, &format!("anonymous enum `:{variant}` payload #{idx}"));
           }
-          let adhoc = env.resolve_enum(&expr.ty, ns).is_some_and(|(e, _)| Ty::is_anonymous_enum_def(&e));
-          return Some(if adhoc && !expr.ty.contains_dynamic() {
+          let adhoc = !expr.ty.contains_dynamic() && env.resolve_enum(&expr.ty, ns).is_some_and(|(e, _)| Ty::is_anonymous_enum_def(&e));
+          return Some(if adhoc {
             expr.ty.clone()
           } else {
             Arc::new(Ty::enum_type(def.clone()))
@@ -513,8 +501,7 @@ impl Linter<'_, '_> {
         }
         let en = def.name();
         let Some(exp_idx) = def.variants().iter().position(|v| v.tag == *variant) else {
-          self.enum_err(format!("variant `:{variant}` does not exist on enum `{en}`"));
-          return None;
+          return self.fail_enum(format!("variant `:{variant}` does not exist on enum `{en}`"));
         };
         self.check_recorded_index(
           ErrKind::InvalidEnumOp,
@@ -525,8 +512,7 @@ impl Linter<'_, '_> {
         let var_def = &def.variants()[exp_idx];
         let (va, pl) = (var_def.arity(), payloads.len());
         if pl != va {
-          self.enum_err(format!("enum `{en}` variant `:{variant}` expects {va} payload(s), got {pl}"));
-          return None;
+          return self.fail_enum(format!("enum `{en}` variant `:{variant}` expects {va} payload(s), got {pl}"));
         }
         let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
         let items: Vec<_> = var_def
@@ -661,10 +647,10 @@ impl Linter<'_, '_> {
       }
       Kind::Lambda(func) => {
         let lambda_owner = format!("{owner}/<lambda>");
-        let allow_decode = self.allow_decode_dyn
-          || (self.js_target_mode && env.resolve_to_fn(&expr.ty, ns).is_some_and(|s| func.has_static_decode_boundary(&s)));
-        let mut lambda_bounds = self.type_var_bounds.clone();
         let expr_fn_sig = env.resolve_to_fn(&expr.ty, ns);
+        let allow_decode =
+          self.allow_decode_dyn || (self.js_target_mode && expr_fn_sig.as_deref().is_some_and(|s| func.has_static_decode_boundary(s)));
+        let mut lambda_bounds = self.type_var_bounds.clone();
         if let Some(sig) = &expr_fn_sig {
           insert_where_bounds(&mut lambda_bounds, &sig.where_bounds);
         }
@@ -698,11 +684,10 @@ impl Linter<'_, '_> {
         if matches!(u_target.as_ref(), Ty::Never) || matches!(env.unfold_type_alias(&val_ty, ns).as_ref(), Ty::Never) {
           return self.finish_exact("`reset!`", &expr.ty, Arc::new(Ty::Never), true);
         }
-        match u_target.as_ref() {
-          Ty::Ref(inner, _) => {
-            self.check_subtype_desc(&val_ty, inner, "`reset!` value");
-          }
-          _ => self.expect_type("`reset!` target", &target_ty, "`Ref<T>`"),
+        if let Ty::Ref(inner, _) = u_target.as_ref() {
+          self.check_subtype_desc(&val_ty, inner, "`reset!` value");
+        } else {
+          self.expect_type("`reset!` target", &target_ty, "`Ref<T>`");
         }
         self.finish_annotated("`reset!`", &expr.ty, val_ty)
       }
@@ -722,21 +707,21 @@ impl Linter<'_, '_> {
   }
 
   fn verify_any_type_key_and_hash(&mut self, op: &str, role: &str, ty: &Arc<Ty>, type_key: &str, type_hash: u64) {
-    match self.env.canonical_type_key(ty, self.ns) {
-      Err(err) => {
-        let tb = ty.to_brief_string();
-        self.any_err(format!("{op} {role} type `{tb}` is not closed/monomorphic: {}", err.message));
-      }
-      Ok(_) if type_key.is_empty() => self.any_err(format!("{op} is missing compile-time canonical `type_key`")),
-      Ok(exp) if type_key != exp => self.any_err(format!("{op} type_key `{type_key}` disagrees with {role} canonical key `{exp}`")),
+    let msg = match self.env.canonical_type_key(ty, self.ns) {
+      Err(err) => format!(
+        "{op} {role} type `{}` is not closed/monomorphic: {}",
+        ty.to_brief_string(),
+        err.message
+      ),
+      Ok(_) if type_key.is_empty() => format!("{op} is missing compile-time canonical `type_key`"),
+      Ok(exp) if type_key != exp => format!("{op} type_key `{type_key}` disagrees with {role} canonical key `{exp}`"),
       Ok(_) if canonical_type_hash(type_key) != type_hash => {
         let h = canonical_type_hash(type_key);
-        self.any_err(format!(
-          "{op} type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({h:#x})"
-        ));
+        format!("{op} type_hash {type_hash:#x} disagrees with FNV-1a hash of `{type_key}` ({h:#x})")
       }
-      Ok(_) => {}
-    }
+      Ok(_) => return,
+    };
+    self.any_err(msg);
   }
 
   pub(super) fn check_node_annotation(&mut self, site: &str, annotated: &Arc<Ty>, synthesized: &Arc<Ty>, allow_partial: bool) {
@@ -769,26 +754,23 @@ impl Linter<'_, '_> {
     if !self.check_arity("`recur`", arg_tys.len(), fixed, target_fn.rest_param.is_none().then_some(fixed)) {
       return;
     }
-    for (idx, (maybe_arg, param)) in arg_tys[..fixed].iter().zip(&target_fn.params).enumerate() {
-      if let Some(arg_ty) = maybe_arg
-        && !param.ty.contains_dynamic()
+    let (env, ns) = (self.env, self.ns);
+    let mut check_arg = |maybe_ty: &Option<Arc<Ty>>, exp: &Ty, desc: String| {
+      if let Some(ty) = maybe_ty
+        && !exp.contains_dynamic()
       {
-        self.check_subtype_desc(
-          arg_ty,
-          &param.ty,
-          &format!(
-            "`recur` argument #{idx} (`{}`)",
-            crate::typed_ir::sanitize_diagnostic_local_name(&param.sym)
-          ),
-        );
+        self.check_subtype_desc(ty, exp, &desc);
       }
+    };
+    for (idx, (maybe_arg, param)) in arg_tys[..fixed].iter().zip(&target_fn.params).enumerate() {
+      check_arg(
+        maybe_arg,
+        &param.ty,
+        format!("`recur` argument #{idx} (`{}`)", sanitize_diagnostic_local_name(&param.sym)),
+      );
     }
     let Some(rest_param) = &target_fn.rest_param else { return };
-    if arg_tys.len() == fixed + 1
-      && arg_tys[fixed]
-        .as_ref()
-        .is_some_and(|s| self.env.is_subtype(s, &rest_param.ty, self.ns))
-    {
+    if arg_tys.len() == fixed + 1 && arg_tys[fixed].as_ref().is_some_and(|s| env.is_subtype(s, &rest_param.ty, ns)) {
       return;
     }
     let rest_elem = match rest_param.ty.as_ref() {
@@ -796,11 +778,7 @@ impl Linter<'_, '_> {
       other => other,
     };
     for (offset, maybe_extra) in arg_tys[fixed..].iter().enumerate() {
-      if let Some(extra) = maybe_extra
-        && !rest_elem.contains_dynamic()
-      {
-        self.check_subtype_desc(extra, rest_elem, &format!("`recur` variadic argument #{}", fixed + offset));
-      }
+      check_arg(maybe_extra, rest_elem, format!("`recur` variadic argument #{}", fixed + offset));
     }
   }
 }

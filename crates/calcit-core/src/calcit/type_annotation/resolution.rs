@@ -1048,6 +1048,22 @@ impl CalcitTypeAnnotation {
   /// Unlike `resolve_schema_alias`, this stops before following a nominal type
   /// target into its constructor `:schema` metadata (`StructDef`, `EnumDef`,
   /// `Trait`, or `UnionDef`).
+  /// Returns true for constructor / metadata schemas that must not be unfolded
+  /// as value-level type aliases.
+  pub(crate) fn is_non_value_schema_def(&self) -> bool {
+    matches!(
+      self,
+      Self::StructDef(_)
+        | Self::EnumDef(_)
+        | Self::TraitDef(_)
+        | Self::ImplDef(_)
+        | Self::OpenFamily(_)
+        | Self::Macro(_)
+        | Self::Syntax(_)
+        | Self::TraitSet(_)
+    )
+  }
+
   pub(crate) fn expand_single_type_alias(&self) -> Option<Arc<Self>> {
     let Self::TypeRef(name, args) = self else {
       return None;
@@ -1070,17 +1086,7 @@ impl CalcitTypeAnnotation {
       return None;
     }
     let schema = lookup_schema_registered(&ns, &def)?;
-    if matches!(
-      schema.as_ref(),
-      Self::StructDef(_)
-        | Self::EnumDef(_)
-        | Self::TraitDef(_)
-        | Self::ImplDef(_)
-        | Self::OpenFamily(_)
-        | Self::Macro(_)
-        | Self::Syntax(_)
-        | Self::TraitSet(_)
-    ) {
+    if schema.is_non_value_schema_def() {
       return None;
     }
     Some(super::type_refs::qualify_namespace_type_refs(schema, &ns))
