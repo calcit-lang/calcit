@@ -33,6 +33,8 @@ mod inferred_dynamic_cli;
 mod known_assertion_in_process_p6;
 #[path = "cli_types/known_assertion_in_process_p7.rs"]
 mod known_assertion_in_process_p7;
+#[path = "cli_types/known_assertion_in_process_p8.rs"]
+mod known_assertion_in_process_p8;
 #[path = "cli_types/known_assertion_rejections_cli.rs"]
 mod known_assertion_rejections_cli;
 #[path = "cli_types/map_callback_tuple_cli.rs"]
