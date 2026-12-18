@@ -2727,3 +2727,83 @@ fn check_typed_js_emission_still_rejects_reachable_def_importing_omitted_ffi_exp
     "unexpected errors: {errs:?}"
   );
 }
+
+#[test]
+fn edn_value_wire_and_map_decode_roundtrip_and_rejections_in_typed_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.states) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.states/main!) (:mode :js) (:reload-fn 'app.states/main!)
+  :files $ {}
+    |app.states $ %{} 'FileEntry
+      :defs $ {}
+        'CoordKey $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion CoordKey Tag String
+          :examples $ []
+          :schema $ quote UnionDef
+        'Store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Store (:states (Map CoordKey EdnValue))
+          :examples $ []
+          :schema $ quote StructDef
+        'Other $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Other (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'OtherEnum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum OtherEnum (:a Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'as-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn as-key (k) k
+          :examples $ []
+          :schema $ quote $ Fn CoordKey (-> CoordKey)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                plain-wire "|%{} :Store (:states ({} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (|str-key false)))"
+                plain-ok $ match (try-parse-cirru-edn-as plain-wire Store)
+                  (:ok s0)
+                    let
+                        formatted $ format-cirru-edn s0
+                        rt-edn-ok $ match (try-parse-cirru-edn-as formatted Store)
+                          (:ok s1) (if (= s0 s1) 1 0)
+                          (:err _) 0
+                        encoded-map $ encode-map-as s0 Store
+                        rt-map-ok $ match (try-decode-map-as encoded-map Store)
+                          (:ok s2) (if (= s0 s2) 2 0)
+                          (:err _) 0
+                      &+ rt-edn-ok rt-map-ok
+                  (:err _) 0
+                explicit-ok $ match (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%:: :EdnValue :list ([] (%:: :EdnValue :number 7))))))" Store)
+                  (:ok s3)
+                    match (get (:states s3) (as-key :k))
+                      (:some ev) (if (= ev (EdnValue :list ([] (EdnValue :number 7)))) 4 0)
+                      (:none) 0
+                  (:err _) 0
+                plain-map-ok $ match (try-decode-map-as ({} (:states ({} ((as-key :root) ({} (:a 1) (:b true) (:c ([] |x :y 'z))))))) Store)
+                  (:ok s4)
+                    match (get (:states s4) (as-key :root))
+                      (:some _) 8
+                      (:none) 0
+                  (:err _) 0
+                bad-struct $ if (.err? (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%{} :Other (:x 1)))))" Store)) 16 0
+                bad-enum $ if (.err? (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%:: :OtherEnum :a 1))))" Store)) 32 0
+                bad-anon $ if (.err? (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (:: :a 1))))" Store)) 64 0
+              &+ plain-ok (&+ explicit-ok (&+ plain-map-ok (&+ bad-struct (&+ bad-enum bad-anon))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.states
+"#;
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "app.states",
+    &["CoordKey", "Store", "Other", "OtherEnum", "as-key", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit EdnValue wire decode typed JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // 1 + 2 + 4 + 8 + 16 + 32 + 64 = 127
+    assert_eq!(stdout, "127");
+  }
+}

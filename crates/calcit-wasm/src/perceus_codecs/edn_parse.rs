@@ -1116,8 +1116,10 @@ pub(super) fn build_fn_edn_decode_node(
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::Call(plan.fn_edn_parse_ev_node));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
-    return Ok(f);
   }
 
   emit_cirru_load_leaf_ptr_len(&mut f, 0, 1, 3, 4, 5, 6);

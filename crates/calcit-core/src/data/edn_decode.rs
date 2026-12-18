@@ -6,7 +6,22 @@ use cirru_edn::{Edn, EdnEnumView, EdnStructView};
 
 use crate::builtins::quick_build_atom;
 use crate::calcit::data_shape::{DataShapeGraph, DataShapeNode};
-use crate::calcit::{self, Calcit, CalcitEnumValue, CalcitList, CalcitStructValue};
+use crate::calcit::{self, Calcit, CalcitEnumDef, CalcitEnumValue, CalcitList, CalcitStructValue};
+
+fn is_core_edn_value_enum(nominal: &CalcitEnumDef, nominal_path: &Option<(Arc<str>, Arc<str>)>) -> bool {
+  nominal_path
+    .as_ref()
+    .is_some_and(|(ns, def)| ns.as_ref() == "calcit.core" && def.as_ref() == "EdnValue")
+    || nominal.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/EdnValue")
+}
+
+fn make_edn_value(nominal: &Arc<CalcitEnumDef>, tag: &str, extra: Vec<Calcit>) -> Calcit {
+  Calcit::Enum(CalcitEnumValue {
+    tag: Arc::new(Calcit::tag(tag)),
+    extra: extra.into(),
+    sum_type: Some(nominal.clone()),
+  })
+}
 
 const MAX_DECODE_DEPTH: usize = 1024;
 
@@ -494,7 +509,16 @@ impl MapDecoder<'_> {
         }
         Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
       }
-      DataShapeNode::Enum { nominal, variants, .. } => {
+      DataShapeNode::Enum {
+        nominal,
+        nominal_path,
+        variants,
+        ..
+      } => {
+        let is_edn_value = is_core_edn_value_enum(nominal, nominal_path);
+        if is_edn_value && !matches!(input, Calcit::Enum(_)) {
+          return self.decode_plain_calcit_to_edn_value(node_id, nominal, input, path, depth);
+        }
         let Calcit::Enum(enum_value) = input else {
           return Err(map_kind_mismatch(path, &format!("enum :{}", nominal.name()), input));
         };
@@ -527,6 +551,13 @@ impl MapDecoder<'_> {
         let mut values = Vec::with_capacity(payload_nodes.len());
         for (idx, (payload_node, item)) in payload_nodes.iter().zip(enum_value.extra.iter()).enumerate() {
           values.push(self.decode_node(*payload_node, item, &format!("{path}.payload[{idx}]"), depth + 1)?);
+        }
+        if is_edn_value
+          && tag.ref_str() == "number"
+          && let Some(Calcit::Number(n)) = values.first()
+          && !n.is_finite()
+        {
+          return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
         }
         // Keep the validated value itself when decoding changed nothing, so `identical?` holds.
         if values.as_slice() == enum_value.extra.as_ref() {
@@ -583,6 +614,76 @@ impl MapDecoder<'_> {
           depth + 1,
         )?))
       }
+    }
+  }
+
+  fn decode_plain_calcit_to_edn_value(
+    &self,
+    node_id: usize,
+    nominal: &Arc<CalcitEnumDef>,
+    input: &Calcit,
+    path: &str,
+    depth: usize,
+  ) -> Result<Calcit, EdnDecodeError> {
+    match input {
+      Calcit::Nil => Ok(make_edn_value(nominal, "nil", vec![])),
+      Calcit::Bool(b) => Ok(make_edn_value(nominal, "bool", vec![Calcit::Bool(*b)])),
+      Calcit::Number(n) => {
+        if !n.is_finite() {
+          return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
+        }
+        Ok(make_edn_value(nominal, "number", vec![Calcit::Number(*n)]))
+      }
+      Calcit::Str(s) => Ok(make_edn_value(nominal, "string", vec![Calcit::Str(s.clone())])),
+      Calcit::Tag(t) => Ok(make_edn_value(nominal, "tag", vec![Calcit::Str(t.arc_str())])),
+      Calcit::Symbol { sym, .. } => Ok(make_edn_value(nominal, "symbol", vec![Calcit::Str(sym.clone())])),
+      Calcit::List(items) => {
+        let mut values = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+          values.push(self.decode_node(node_id, item, &format!("{path}[{idx}]"), depth + 1)?);
+        }
+        Ok(make_edn_value(
+          nominal,
+          "list",
+          vec![Calcit::List(Arc::new(CalcitList::Vector(values)))],
+        ))
+      }
+      Calcit::Set(items) => {
+        let mut values = rpds::HashTrieSet::new_sync();
+        for item in items {
+          let item_path = format!("{path}.item");
+          let decoded = self.decode_node(node_id, item, &item_path, depth + 1)?;
+          if values.contains(&decoded) {
+            return Err(EdnDecodeError::at(&item_path, "duplicate decoded set value"));
+          }
+          values.insert_mut(decoded);
+        }
+        Ok(make_edn_value(nominal, "set", vec![Calcit::Set(values)]))
+      }
+      Calcit::Map(items) => {
+        let mut values = rpds::HashTrieMap::new_sync();
+        for (raw_key, raw_value) in items {
+          let key_path = format!("{path}.key");
+          let decoded_key = self.decode_node(node_id, raw_key, &key_path, depth + 1)?;
+          if values.contains_key(&decoded_key) {
+            return Err(EdnDecodeError::at(&key_path, "duplicate decoded map key"));
+          }
+          let decoded_value = self.decode_node(node_id, raw_value, &format!("{path}.value"), depth + 1)?;
+          values.insert_mut(decoded_key, decoded_value);
+        }
+        Ok(make_edn_value(nominal, "map", vec![Calcit::Map(values)]))
+      }
+      Calcit::Struct(s) => Err(EdnDecodeError::at(
+        path,
+        format!("cannot decode struct :{} into calcit.core/EdnValue", s.struct_ref.name),
+      )),
+      _ => Err(EdnDecodeError::at(
+        path,
+        format!(
+          "cannot decode {} into calcit.core/EdnValue",
+          crate::calcit::brief_type_of_value(input)
+        ),
+      )),
     }
   }
 }
@@ -780,51 +881,134 @@ impl Decoder<'_> {
         }
         _ => Err(kind_mismatch(path, &format!("struct :{}", nominal.name), input)),
       },
-      DataShapeNode::Enum { nominal, variants, .. } => match input {
-        Edn::Enum(EdnEnumView { variant, type_name, extra }) => {
-          let Some(actual_enum_name) = type_name.as_deref() else {
-            return Err(EdnDecodeError::at(
-              path,
-              format!("expected enum :{}, got anonymous enum", nominal.name()),
-            ));
-          };
-          if actual_enum_name != nominal.name().ref_str() {
-            return Err(EdnDecodeError::at(
-              path,
-              format!("expected enum :{}, got enum :{actual_enum_name}", nominal.name()),
-            ));
+      DataShapeNode::Enum {
+        nominal,
+        nominal_path,
+        variants,
+        ..
+      } => {
+        let is_edn_value = is_core_edn_value_enum(nominal, nominal_path);
+        match input {
+          Edn::Enum(EdnEnumView { variant, type_name, extra }) => {
+            let Some(actual_enum_name) = type_name.as_deref() else {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("expected enum :{}, got anonymous enum", nominal.name()),
+              ));
+            };
+            if actual_enum_name != nominal.name().ref_str() {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("expected enum :{}, got enum :{actual_enum_name}", nominal.name()),
+              ));
+            }
+            let actual_tag = variant.as_ref();
+            let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("enum :{} has no variant :{actual_tag}", nominal.name()),
+              ));
+            };
+            if extra.len() != payload_nodes.len() {
+              return Err(EdnDecodeError::at(
+                path,
+                format!(
+                  "enum :{} variant :{} expects {} payload(s), got {}",
+                  nominal.name(),
+                  variant_tag,
+                  payload_nodes.len(),
+                  extra.len()
+                ),
+              ));
+            }
+            let mut values = Vec::with_capacity(payload_nodes.len());
+            for (idx, (payload_node, raw_value)) in payload_nodes.iter().zip(extra.iter()).enumerate() {
+              values.push(self.decode_node(*payload_node, raw_value, &format!("{path}.payload[{idx}]"), depth + 1)?);
+            }
+            if is_edn_value
+              && variant_tag.ref_str() == "number"
+              && let Some(Calcit::Number(n)) = values.first()
+              && !n.is_finite()
+            {
+              return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
+            }
+            Ok(Calcit::Enum(CalcitEnumValue {
+              tag: Arc::new(Calcit::Tag(variant_tag.clone())),
+              extra: values.into(),
+              sum_type: Some(nominal.clone()),
+            }))
           }
-          let actual_tag = variant.as_ref();
-          let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
-            return Err(EdnDecodeError::at(
-              path,
-              format!("enum :{} has no variant :{actual_tag}", nominal.name()),
-            ));
-          };
-          if extra.len() != payload_nodes.len() {
-            return Err(EdnDecodeError::at(
-              path,
-              format!(
-                "enum :{} variant :{} expects {} payload(s), got {}",
-                nominal.name(),
-                variant_tag,
-                payload_nodes.len(),
-                extra.len()
-              ),
-            ));
-          }
-          let mut values = Vec::with_capacity(payload_nodes.len());
-          for (idx, (payload_node, raw_value)) in payload_nodes.iter().zip(extra.iter()).enumerate() {
-            values.push(self.decode_node(*payload_node, raw_value, &format!("{path}.payload[{idx}]"), depth + 1)?);
-          }
-          Ok(Calcit::Enum(CalcitEnumValue {
-            tag: Arc::new(Calcit::Tag(variant_tag.clone())),
-            extra: values.into(),
-            sum_type: Some(nominal.clone()),
-          }))
+          _ if is_edn_value => self.decode_plain_edn_to_edn_value(node_id, nominal, input, path, depth),
+          _ => Err(kind_mismatch(path, &format!("enum :{}", nominal.name()), input)),
         }
-        _ => Err(kind_mismatch(path, &format!("enum :{}", nominal.name()), input)),
-      },
+      }
+    }
+  }
+
+  fn decode_plain_edn_to_edn_value(
+    &self,
+    node_id: usize,
+    nominal: &Arc<CalcitEnumDef>,
+    input: &Edn,
+    path: &str,
+    depth: usize,
+  ) -> Result<Calcit, EdnDecodeError> {
+    match input {
+      Edn::Nil => Ok(make_edn_value(nominal, "nil", vec![])),
+      Edn::Bool(b) => Ok(make_edn_value(nominal, "bool", vec![Calcit::Bool(*b)])),
+      Edn::Number(n) => {
+        if !n.is_finite() {
+          return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
+        }
+        Ok(make_edn_value(nominal, "number", vec![Calcit::Number(*n)]))
+      }
+      Edn::Str(s) => Ok(make_edn_value(nominal, "string", vec![Calcit::Str(s.clone())])),
+      Edn::Tag(t) => Ok(make_edn_value(nominal, "tag", vec![Calcit::Str(t.arc_str())])),
+      Edn::Symbol(s) => Ok(make_edn_value(nominal, "symbol", vec![Calcit::Str(s.clone())])),
+      Edn::List(items) => {
+        let mut values = Vec::with_capacity(items.0.len());
+        for (idx, item) in items.0.iter().enumerate() {
+          values.push(self.decode_node(node_id, item, &format!("{path}[{idx}]"), depth + 1)?);
+        }
+        Ok(make_edn_value(
+          nominal,
+          "list",
+          vec![Calcit::List(Arc::new(CalcitList::Vector(values)))],
+        ))
+      }
+      Edn::Set(items) => {
+        let mut values = rpds::HashTrieSet::new_sync();
+        for item in items.0.iter() {
+          let item_path = format!("{path}.item");
+          let decoded = self.decode_node(node_id, item, &item_path, depth + 1)?;
+          if values.contains(&decoded) {
+            return Err(EdnDecodeError::at(&item_path, "duplicate decoded set value"));
+          }
+          values.insert_mut(decoded);
+        }
+        Ok(make_edn_value(nominal, "set", vec![Calcit::Set(values)]))
+      }
+      Edn::Map(entries) => {
+        let mut values = rpds::HashTrieMap::new_sync();
+        for (raw_key, raw_value) in entries.0.iter() {
+          let key_path = format!("{path}.key");
+          let decoded_key = self.decode_node(node_id, raw_key, &key_path, depth + 1)?;
+          if values.contains_key(&decoded_key) {
+            return Err(EdnDecodeError::at(&key_path, "duplicate decoded map key"));
+          }
+          let decoded_value = self.decode_node(node_id, raw_value, &format!("{path}.value"), depth + 1)?;
+          values.insert_mut(decoded_key, decoded_value);
+        }
+        Ok(make_edn_value(nominal, "map", vec![Calcit::Map(values)]))
+      }
+      Edn::Struct(s) => Err(EdnDecodeError::at(
+        path,
+        format!("cannot decode struct :{} into calcit.core/EdnValue", s.name),
+      )),
+      _ => Err(EdnDecodeError::at(
+        path,
+        format!("cannot decode {} into calcit.core/EdnValue", edn_kind(input)),
+      )),
     }
   }
 }
@@ -1502,6 +1686,216 @@ mod tests {
     assert!(
       decode_map(&shape, &Calcit::Number(7.0)).is_err(),
       "plain non-nil Number must not implicitly wrap into Option inside a union"
+    );
+  }
+
+  fn edn_value_enum() -> Arc<CalcitEnumDef> {
+    let prototype = CalcitStructValue {
+      struct_ref: Arc::new(CalcitStructDef {
+        field_defaults: Default::default(),
+        definition_ref: Some(Arc::from("calcit.core/EdnValue")),
+        name: EdnTag::new("EdnValue"),
+        fields: Arc::new(vec![
+          EdnTag::new("bool"),
+          EdnTag::new("list"),
+          EdnTag::new("map"),
+          EdnTag::new("nil"),
+          EdnTag::new("number"),
+          EdnTag::new("set"),
+          EdnTag::new("string"),
+          EdnTag::new("symbol"),
+          EdnTag::new("tag"),
+        ]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![calcit::DYNAMIC_TYPE.clone(); 9]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        impls: vec![],
+      }),
+      values: Arc::from([
+        Calcit::from(vec![Calcit::tag("bool")]),
+        Calcit::from(vec![Calcit::tag("dynamic")]),
+        Calcit::from(vec![Calcit::tag("dynamic")]),
+        Calcit::from(vec![]),
+        Calcit::from(vec![Calcit::tag("number")]),
+        Calcit::from(vec![Calcit::tag("dynamic")]),
+        Calcit::from(vec![Calcit::tag("string")]),
+        Calcit::from(vec![Calcit::tag("string")]),
+        Calcit::from(vec![Calcit::tag("string")]),
+      ]),
+    };
+    Arc::new(CalcitEnumDef::from_struct(prototype).expect("EdnValue enum"))
+  }
+
+  fn store_with_states_shape() -> (Arc<CalcitStructDef>, Arc<CalcitEnumDef>, DataShapeGraph) {
+    let ev = edn_value_enum();
+    let store = Arc::new(CalcitStructDef {
+      field_defaults: Default::default(),
+      definition_ref: Some(Arc::from("tests.edn/Store")),
+      name: EdnTag::new("Store"),
+      fields: Arc::new(vec![EdnTag::new("states")]),
+      declaration_fields: None,
+      field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Dynamic)]),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    });
+    // Nodes:
+    // 0: Struct Store { states: 1 }
+    // 1: Map { key: 2 (CoordKey), value: 5 (EdnValue) }
+    // 2: Union CoordKey (3: Tag, 4: String)
+    // 3: Tag
+    // 4: String
+    // 5: Enum calcit.core/EdnValue
+    // 6: Bool, 7: Number, 8: List(5), 9: Set(5), 10: Map(5, 5)
+    let shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::Struct {
+          nominal: store.clone(),
+          nominal_path: Some((Arc::from("tests.edn"), Arc::from("Store"))),
+          type_args: Arc::from([]),
+          fields: vec![(EdnTag::new("states"), 1)],
+        },
+        DataShapeNode::Map { key: 2, value: 5 },
+        DataShapeNode::Union {
+          name: Arc::from("CoordKey"),
+          nominal_path: Some((Arc::from("tests.edn"), Arc::from("CoordKey"))),
+          members: vec![3, 4],
+        },
+        DataShapeNode::Tag,
+        DataShapeNode::String,
+        DataShapeNode::Enum {
+          nominal: ev.clone(),
+          nominal_path: Some((Arc::from("calcit.core"), Arc::from("EdnValue"))),
+          type_args: Arc::from([]),
+          variants: vec![
+            (EdnTag::new("bool"), vec![6]),
+            (EdnTag::new("list"), vec![8]),
+            (EdnTag::new("map"), vec![10]),
+            (EdnTag::new("nil"), vec![]),
+            (EdnTag::new("number"), vec![7]),
+            (EdnTag::new("set"), vec![9]),
+            (EdnTag::new("string"), vec![4]),
+            (EdnTag::new("symbol"), vec![4]),
+            (EdnTag::new("tag"), vec![4]),
+          ],
+        },
+        DataShapeNode::Bool,
+        DataShapeNode::Number,
+        DataShapeNode::List(5),
+        DataShapeNode::Set(5),
+        DataShapeNode::Map { key: 5, value: 5 },
+      ],
+    )
+    .expect("Store shape with Map CoordKey EdnValue");
+    (store, ev, shape)
+  }
+
+  #[test]
+  fn decodes_plain_and_explicit_edn_into_edn_value_field_and_rejects_non_plain() {
+    let (_store, ev, shape) = store_with_states_shape();
+    let plain_wire = cirru_edn::parse(
+      "%{} :Store (:states ({} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (|str-key false)))",
+    )
+    .expect("parse plain wire");
+    let decoded = decode(&shape, &plain_wire).expect("decode plain EDN into EdnValue field");
+    let Calcit::Struct(store_val) = &decoded else {
+      panic!("expected Store struct");
+    };
+    let Calcit::Map(states) = &store_val.values[0] else {
+      panic!("expected states map");
+    };
+    assert_eq!(states.size(), 2);
+    assert_eq!(
+      states.get(&Calcit::Str(Arc::from("str-key"))),
+      Some(&make_edn_value(&ev, "bool", vec![Calcit::Bool(false)]))
+    );
+    let Some(Calcit::Enum(root_ev)) = states.get(&Calcit::tag("root")) else {
+      panic!("expected EdnValue for :root");
+    };
+    assert_eq!(root_ev.tag.as_ref(), &Calcit::tag("map"));
+    let Calcit::Map(root_entries) = &root_ev.extra[0] else {
+      panic!("expected inner map");
+    };
+    assert_eq!(
+      root_entries.get(&make_edn_value(&ev, "tag", vec![Calcit::new_str("nil")])),
+      Some(&make_edn_value(&ev, "nil", vec![]))
+    );
+    assert_eq!(
+      root_entries.get(&make_edn_value(&ev, "tag", vec![Calcit::new_str("sym")])),
+      Some(&make_edn_value(&ev, "symbol", vec![Calcit::new_str("alpha")]))
+    );
+
+    // Explicit %:: :EdnValue wire representation also decodes cleanly.
+    let explicit_wire = cirru_edn::parse("%{} :Store (:states ({} (:k (%:: :EdnValue :list ([] (%:: :EdnValue :number 7))))))")
+      .expect("parse explicit wire");
+    let explicit_decoded = decode(&shape, &explicit_wire).expect("decode explicit EdnValue");
+    let Calcit::Struct(explicit_store) = &explicit_decoded else {
+      panic!("expected Store");
+    };
+    let Calcit::Map(explicit_states) = &explicit_store.values[0] else {
+      panic!("expected map");
+    };
+    assert_eq!(
+      explicit_states.get(&Calcit::tag("k")),
+      Some(&make_edn_value(
+        &ev,
+        "list",
+        vec![Calcit::from(vec![make_edn_value(&ev, "number", vec![Calcit::Number(7.0)])])]
+      ))
+    );
+
+    // encode-map-as -> decode-map-as round-trip preserves decoded value.
+    let encoded = crate::data::map_encode::encode_map(&shape, &decoded).expect("encode_map");
+    let round_tripped = decode_map(&shape, &encoded).expect("decode_map round-trip");
+    assert_eq!(round_tripped, decoded);
+
+    // decode-map-as directly from plain runtime Calcit map also converts into EdnValue.
+    let mut inner_plain = rpds::HashTrieMap::new_sync();
+    inner_plain.insert_mut(Calcit::tag("n"), Calcit::Number(9.0));
+    inner_plain.insert_mut(Calcit::tag("empty"), Calcit::Nil);
+    let mut plain_states = rpds::HashTrieMap::new_sync();
+    plain_states.insert_mut(Calcit::tag("a"), Calcit::Map(inner_plain));
+    let mut plain_store = rpds::HashTrieMap::new_sync();
+    plain_store.insert_mut(Calcit::tag("states"), Calcit::Map(plain_states));
+    let from_plain_map = decode_map(&shape, &Calcit::Map(plain_store)).expect("decode plain runtime map");
+    assert!(matches!(from_plain_map, Calcit::Struct(_)));
+
+    // Negative rejections for wire EDN.
+    let bad_struct = cirru_edn::parse("%{} :Store (:states ({} (:k (%{} :Other (:x 1)))))").expect("parse bad struct");
+    assert!(
+      decode(&shape, &bad_struct).is_err(),
+      "nominal struct inside EdnValue must be rejected"
+    );
+    let bad_enum = cirru_edn::parse("%{} :Store (:states ({} (:k (%:: :Other :a 1))))").expect("parse bad enum");
+    assert!(
+      decode(&shape, &bad_enum).is_err(),
+      "arbitrary nominal enum inside EdnValue must be rejected"
+    );
+    let bad_anon_enum = cirru_edn::parse("%{} :Store (:states ({} (:k (:: :a 1))))").expect("parse anon enum");
+    assert!(
+      decode(&shape, &bad_anon_enum).is_err(),
+      "anonymous enum inside EdnValue must be rejected"
+    );
+
+    // Negative rejections for runtime map decode (non-finite number, struct, ref, other enum).
+    let mut bad_nan_states = rpds::HashTrieMap::new_sync();
+    bad_nan_states.insert_mut(Calcit::tag("k"), Calcit::Number(f64::NAN));
+    let mut bad_nan_store = rpds::HashTrieMap::new_sync();
+    bad_nan_store.insert_mut(Calcit::tag("states"), Calcit::Map(bad_nan_states));
+    assert!(
+      decode_map(&shape, &Calcit::Map(bad_nan_store)).is_err(),
+      "NaN inside EdnValue must be rejected"
+    );
+
+    let mut bad_ref_states = rpds::HashTrieMap::new_sync();
+    bad_ref_states.insert_mut(Calcit::tag("k"), quick_build_atom(Calcit::Number(1.0)));
+    let mut bad_ref_store = rpds::HashTrieMap::new_sync();
+    bad_ref_store.insert_mut(Calcit::tag("states"), Calcit::Map(bad_ref_states));
+    assert!(
+      decode_map(&shape, &Calcit::Map(bad_ref_store)).is_err(),
+      "Ref inside EdnValue must be rejected"
     );
   }
 }

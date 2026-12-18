@@ -3357,3 +3357,133 @@ fn entry_bound_type_slot_runs_in_perceus_wasm_without_runtime_slot_table() {
     "zero heap leaks after running entry-bound TypeSlot struct dispatch in WASM"
   );
 }
+
+#[test]
+fn perceus_wasm_edn_value_field_wire_decode_roundtrip_and_rejections() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.states) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.states/main!) (:mode :native) (:reload-fn 'app.states/main!)
+  :files $ {}
+    |app.states $ %{} 'FileEntry
+      :defs $ {}
+        'Store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Store (:states (Map Tag EdnValue))
+          :examples $ []
+          :schema $ quote StructDef
+        'Other $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Other (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'OtherEnum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum OtherEnum (:a Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'run-test $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export run-test ()
+            let
+                plain-wire "|%{} :Store (:states ({} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (:other false)))"
+                plain-ok $ match (try-parse-cirru-edn-as plain-wire Store)
+                  (:ok s0)
+                    let
+                        root-ok $ match (get (:states s0) :root)
+                          (:some _) true
+                          (:none) false
+                        other-ok $ match (get (:states s0) :other)
+                          (:some ev) (= ev (EdnValue :bool false))
+                          (:none) false
+                        formatted $ format-cirru-edn s0
+                        rt-edn-ok $ match (try-parse-cirru-edn-as formatted Store)
+                          (:ok s1) (if (and root-ok other-ok (= s0 s1)) 1 0)
+                          (:err _) 0
+                        encoded-map $ encode-map-as s0 Store
+                        rt-map-ok $ match (try-decode-map-as encoded-map Store)
+                          (:ok s2) (if (= s0 s2) 2 0)
+                          (:err _) 0
+                      &+ rt-edn-ok rt-map-ok
+                  (:err _) 0
+                explicit-ok $ match (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%:: :EdnValue :list ([] (%:: :EdnValue :number 7))))))" Store)
+                  (:ok s3)
+                    match (get (:states s3) :k)
+                      (:some ev) (if (= ev (EdnValue :list ([] (EdnValue :number 7)))) 4 0)
+                      (:none) 0
+                  (:err _) 0
+                bad-struct $ match (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%{} :Other (:x 1)))))" Store)
+                  (:ok _) 0
+                  (:err _) 8
+                bad-enum $ match (try-parse-cirru-edn-as "|%{} :Store (:states ({} (:k (%:: :OtherEnum :a 1))))" Store)
+                  (:ok _) 0
+                  (:err _) 16
+              &+ plain-ok (&+ explicit-ok (&+ bad-struct bad-enum))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do (run-test) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.states
+"#;
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot edn");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "test.cirru").expect("load snapshot");
+  let core_snap = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core_snap.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["app.states".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["Store", "Other", "OtherEnum", "run-test", "main!"] {
+    preprocess::ensure_ns_def_compiled("app.states", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess app.states/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.states".to_owned(), "main!".to_owned())),
+      wasi: false,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Command,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus WASM module for EdnValue wire decode");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASM module");
+  let mut store = Store::new(&engine, ());
+  let linker = Linker::new(&engine);
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASM module");
+  let run_test = instance
+    .get_typed_func::<(), f64>(&mut store, "run-test")
+    .expect("get run-test export");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs export");
+
+  // 1 + 2 + 4 + 8 + 16 = 31
+  assert_eq!(run_test.call(&mut store, ()).expect("call run-test"), 31.0);
+  assert_eq!(
+    live_allocs.call(&mut store, ()).expect("call __perceus_live_allocs"),
+    0,
+    "zero heap leaks after EdnValue wire decode roundtrip and rejections in WASM"
+  );
+}

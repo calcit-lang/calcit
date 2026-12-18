@@ -366,6 +366,24 @@
                   assert= (Some 1)
                     .get (.unwrap decoded) (EdnValue :tag |a)
               :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |plain-edn-into-edn-value)
+              :code $ quote $ do
+                let
+                    plain-res $ try-parse-cirru-edn-as "|{} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (:other false)" (Map Tag EdnValue)
+                  assert= true $ .ok? plain-res
+                  let
+                      m0 $ .unwrap plain-res
+                      wire $ format-cirru-edn m0
+                      rt $ try-parse-cirru-edn-as wire $ Map Tag EdnValue
+                    assert= (Result :ok m0) rt
+                    assert= (Result :ok m0) (try-decode-map-as (encode-map-as m0 (Map Tag EdnValue)) (Map Tag EdnValue))
+                assert= (Result :ok (EdnValue :list ([] (EdnValue :number 7))))
+                  try-parse-cirru-edn-as "|%:: :EdnValue :list ([] (%:: :EdnValue :number 7))" EdnValue
+                assert= true $ .ok? $ try-decode-map-as ({} (:a ({} (:n 1) (:t :k)))) (Map Tag EdnValue)
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:age 1) (:name |A)" EdnValue
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%:: :DemoEnum :err |oops" EdnValue
+                assert= true $ .err? $ try-parse-cirru-edn-as "|:: :a 1" EdnValue
+              :tags $ #{} :closed-wire :unit
             %{} 'TestEntry (:name |closed-wire-raw-nil-option)
               :code $ quote $ do
                 assert=

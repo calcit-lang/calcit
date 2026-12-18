@@ -4208,6 +4208,53 @@ function $unionCandidates(members, nodes, val, mapToStruct) {
   return exact.concat(fallback);
 }
 
+function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth) {
+  const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/EdnValue", tag, fields });
+  if (val === null) return mk("nil");
+  if (typeof val === "boolean") return mk("bool", val);
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) throw new Error(`${path}: EdnValue number must be finite, got ${val}`);
+    return mk("number", val);
+  }
+  if (typeof val === "string") return mk("string", val);
+  if (typeof val === "symbol") {
+    const key = Symbol.keyFor(val);
+    if (typeof key !== "string" || !key.startsWith(":")) {
+      throw new Error(`${path}: cannot decode ${$typeLabel(val)} into calcit.core/EdnValue`);
+    }
+    return mk("tag", key.slice(1));
+  }
+  if (val !== null && typeof val === "object" && val.__kind === "symbol") {
+    return mk("symbol", val.value);
+  }
+  if (Array.isArray(val) && !val.__bufList) {
+    return mk("list", val.map((el, i) => $decodeWithNode(el, nodeIdx, nodes, `${path}[${i}]`, fromWire, depth + 1)));
+  }
+  if (val instanceof Set) {
+    const out = new Set();
+    for (const el of val) {
+      const d = $decodeWithNode(el, nodeIdx, nodes, `${path}.item`, fromWire, depth + 1);
+      if ($setHas(out, d)) throw new Error(`${path}: duplicate decoded set value`);
+      out.add(d);
+    }
+    return mk("set", out);
+  }
+  if (val instanceof Map) {
+    const out = new Map();
+    for (const [k, v] of val) {
+      const dk = $decodeWithNode(k, nodeIdx, nodes, `${path}.key`, fromWire, depth + 1);
+      if ($mapFindKey(out, dk).found) throw new Error(`${path}: duplicate decoded map key`);
+      const dv = $decodeWithNode(v, nodeIdx, nodes, `${path}.value`, fromWire, depth + 1);
+      out.set(dk, dv);
+    }
+    return mk("map", out);
+  }
+  if ($isStruct(val)) {
+    throw new Error(`${path}: cannot decode struct :${val.__struct} into calcit.core/EdnValue`);
+  }
+  throw new Error(`${path}: cannot decode ${$typeLabel(val)} into calcit.core/EdnValue`);
+}
+
 function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0) {
   if (depth > $MAX_DECODE_DEPTH) throw new $DecodeDepthError(path);
   const node = nodes[nodeIdx];
@@ -4436,6 +4483,10 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
     }
     case "enum": {
       const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      const isCoreEdnValue = node.id === "calcit.core/EdnValue";
+      if (isCoreEdnValue && !$isEnum(val)) {
+        return $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth);
+      }
       if (!fromWire) {
         if (!$isEnum(val) || val.__enum === "AnonymousEnum") {
           throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
@@ -4447,6 +4498,9 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       let vTag = null;
       let rawPayloads = [];
       if ($isEnum(val)) {
+        if (isCoreEdnValue && val.__enum === "AnonymousEnum") {
+          throw new Error(`${path}: expected enum ${node.id}, got anonymous-enum`);
+        }
         if (val.__enum !== "AnonymousEnum" && val.__enum !== node.id && val.__enum !== shortExpected) {
           throw new Error(`${path}: expected enum ${node.id}, got ${val.__enum}`);
         }
@@ -4480,6 +4534,9 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         throw new Error(`${path}: variant :${vTag} expected ${specPayloads.length} payload(s), got ${rawPayloads.length}`);
       }
       const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`, fromWire, depth + 1));
+      if (isCoreEdnValue && spec[0] === "number" && !Number.isFinite(decodedPayloads[0])) {
+        throw new Error(`${path}: EdnValue number must be finite, got ${decodedPayloads[0]}`);
+      }
       if ($isEnum(val) && val.__enum === node.id && val.tag === spec[0]
           && decodedPayloads.every((d, i) => Object.is(d, rawPayloads[i]))) {
         return val;
