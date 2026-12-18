@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cirru_edn::EdnTag;
 
 use crate::calcit::{CalcitEnumDef, CalcitTypeAnnotation as Ty};
-use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
+use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern, sanitize_diagnostic_local_name};
 
 use super::CoreLintErrorKind as ErrKind;
 use super::defs::{Linter, LocalScope};
@@ -63,7 +63,7 @@ impl Linter<'_, '_> {
       ));
     }
     if arms.is_empty() {
-      return self.fail(ErrKind::InvalidMatch, format!("`match` on enum `{en}` has zero arms"));
+      return self.fail_match(format!("`match` on enum `{en}` has zero arms"));
     }
 
     let gen_bindings: HashMap<Arc<str>, Arc<Ty>> = resolved.generics().iter().cloned().zip(enum_args).collect();
@@ -113,7 +113,7 @@ impl Linter<'_, '_> {
           };
 
           for (b_idx, b) in bindings.iter().enumerate() {
-            let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(&b.sym);
+            let display_sym = sanitize_diagnostic_local_name(&b.sym);
             if b.ty.contains_dynamic() {
               self.check_no_dynamic(
                 &b.ty,
@@ -121,10 +121,7 @@ impl Linter<'_, '_> {
                 &format!("`match` arm `:{tag}` binding `{display_sym}`"),
               );
             } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
-              let exp_ty =
-                crate::calcit::type_annotation::instantiate_nominal_member_type(Some(enum_ns), raw_pt, &gen_bindings, |t, n| {
-                  env.qualify_type_refs_in_ns(t, n)
-                });
+              let exp_ty = env.instantiate_member_type(enum_ns, raw_pt, &gen_bindings);
               if !matches!(exp_ty.as_ref(), Ty::Never) && !env.types_equivalent(&b.ty, &exp_ty, ns) {
                 let desc = format!("`match` arm `:{tag}` binding `{display_sym}` (#{b_idx})");
                 self.expect_ty(ErrKind::InvalidMatch, &desc, &b.ty, &exp_ty);

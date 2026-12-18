@@ -194,6 +194,12 @@ impl<'a> CoreLintEnv<'a> {
     })
   }
 
+  pub(super) fn instantiate_member_type(&self, owner_ns: &str, raw: &Arc<Ty>, bindings: &HashMap<Arc<str>, Arc<Ty>>) -> Arc<Ty> {
+    crate::calcit::type_annotation::instantiate_nominal_member_type(Some(owner_ns), raw, bindings, |t, n| {
+      self.qualify_type_refs_in_ns(t, n)
+    })
+  }
+
   fn harvest_fn(&mut self, f: &TypedFn, ns: &str) {
     f.params.iter().chain(&f.rest_param).for_each(|p| self.harvest_type(&p.ty, ns));
     self.harvest_type(&f.return_ty, ns);
@@ -328,7 +334,7 @@ impl<'a> CoreLintEnv<'a> {
         return lim("budget_limit", ty, ns0);
       }
       let (mut cur, mut ans, mut pushed) = (ty.clone(), ns0.to_owned(), Vec::new());
-      let mut out = loop {
+      let unfold_early = loop {
         let Ty::TypeRef(name, args) = cur.as_ref() else { break None };
         let Some((ak, (gens, body))) = env.lookup_type_alias(name, &ans).filter(|(_, (g, _))| g.len() == args.len()) else {
           break None;
@@ -369,7 +375,7 @@ impl<'a> CoreLintEnv<'a> {
         };
       };
       let ns = ans.as_str();
-      if out.is_none() {
+      let result = unfold_early.unwrap_or_else(|| {
         let jn = |xs: &[Arc<Ty>], sep: &str, ac: &mut HashSet<String>, bg: &mut usize| {
           xs.iter().map(|a| go(env, ac, bg, a, ns, d)).collect::<Vec<_>>().join(sep)
         };
@@ -429,12 +435,12 @@ impl<'a> CoreLintEnv<'a> {
           _ => cur.to_brief_string(),
         };
         *b = b.saturating_sub(built.len());
-        out = Some(if *b == 0 { lim("budget_limit", &cur, ns) } else { built });
-      }
-      pushed.iter().for_each(|k| {
-        act.remove(k);
+        if *b == 0 { lim("budget_limit", &cur, ns) } else { built }
       });
-      out.expect("always set")
+      for k in &pushed {
+        act.remove(k);
+      }
+      result
     }
     go(self, &mut HashSet::new(), &mut 65_536, ty, current_ns, 0)
   }
@@ -443,16 +449,13 @@ impl<'a> CoreLintEnv<'a> {
     match ty {
       Ty::TypeRef(name, args) if args.is_empty() => self.resolve_union_members_flat(name, ns),
       Ty::Union(u) => {
+        let def_ref = u.definition_ref();
         if u.name.ref_str() != "BranchJoin"
-          && let Some(res) = u.definition_ref().and_then(|r| self.resolve_union_members_flat(r, ns))
+          && let Some(res) = def_ref.and_then(|r| self.resolve_union_members_flat(r, ns))
         {
           return Some(res);
         }
-        let decl_ns = u
-          .definition_ref()
-          .map(|r| def_owner_ns(Some(r)))
-          .filter(|s| !s.is_empty())
-          .unwrap_or(ns);
+        let decl_ns = def_ref.map(|r| def_owner_ns(Some(r))).filter(|s| !s.is_empty()).unwrap_or(ns);
         let mut ms = Vec::new();
         for raw_m in u.members() {
           let u_m = self.unfold_type_alias(&self.qualify_type_refs_in_ns(&raw_m, decl_ns), decl_ns);
@@ -465,8 +468,7 @@ impl<'a> CoreLintEnv<'a> {
         let p = if u.name.ref_str() == "BranchJoin" {
           "BranchJoin".to_owned()
         } else {
-          u.definition_ref()
-            .map_or_else(|| format!("UnionDef:{}", u.name), ToString::to_string)
+          def_ref.map_or_else(|| format!("UnionDef:{}", u.name), ToString::to_string)
         };
         let keys: Vec<_> = ms.iter().map(|m| self.structural_type_identity_key(m, decl_ns)).collect();
         Some((format!("{p}:[{}]", keys.join(",")), ms))
@@ -501,6 +503,13 @@ impl<'a> CoreLintEnv<'a> {
     Some((root, out))
   }
 
+  fn has_nominal_type(&self, raw: &str, ns: &str) -> bool {
+    lookup_entry(&self.structs, &CORE_STDLIB_INDEX.structs, raw, ns, true).is_some()
+      || lookup_entry(&self.enums, &CORE_STDLIB_INDEX.enums, raw, ns, true).is_some()
+      || lookup_entry(&self.unions, &CORE_STDLIB_INDEX.unions, raw, ns, false).is_some()
+      || lookup_entry(&self.traits, &CORE_STDLIB_INDEX.traits, raw, ns, true).is_some()
+  }
+
   /// Unfold `deftype` / non-constructor value-schema `TypeRef` aliases without consulting `PROGRAM_CODE_DATA`.
   pub(super) fn unfold_type_alias(&self, ty: &Arc<Ty>, current_ns: &str) -> Arc<Ty> {
     let (mut cur, mut ans, mut seen) = (ty.clone(), current_ns.to_owned(), Vec::new());
@@ -520,35 +529,26 @@ impl<'a> CoreLintEnv<'a> {
         };
         continue;
       }
+      if !args.is_empty() {
+        return cur;
+      }
       let s = name.trim_start_matches(['\'', ':']);
-      let nom = self.lookup_struct_by_name(s, &ans).is_some()
-        || self.lookup_enum_by_name(s, &ans).is_some()
-        || self.lookup_union_key_and_raw_members(s, &ans).is_some()
-        || self.lookup_trait_by_name(s, &ans).is_some();
-      if args.is_empty() && !nom {
-        let (c_ns, c_def) = s.split_once('/').unwrap_or((if ans.is_empty() { CORE_NS } else { &ans }, s));
-        let key = (Arc::from(c_ns), Arc::from(c_def));
-        let val_s = self
-          .defs
-          .get(&key)
-          .and_then(|d| matches!(d.kind, TypedDefKind::Const(_) | TypedDefKind::Function(_)).then_some(&d.schema))
-          .or_else(|| self.external_schemas.get(&key));
+      if self.has_nominal_type(s, &ans) {
+        return cur;
+      }
+      let (c_ns, c_def) = s.split_once('/').unwrap_or((if ans.is_empty() { CORE_NS } else { &ans }, s));
+      let key = (Arc::from(c_ns), Arc::from(c_def));
+      let val_s = self
+        .defs
+        .get(&key)
+        .and_then(|d| matches!(d.kind, TypedDefKind::Const(_) | TypedDefKind::Function(_)).then_some(&d.schema))
+        .or_else(|| self.external_schemas.get(&key));
+      if let Some(vs) = val_s
+        && !matches!(vs.as_ref(), Ty::Dynamic)
+        && !vs.is_non_value_schema_def()
+      {
         let sig = format!("val:{c_ns}/{c_def}");
-        if let Some(vs) = val_s
-          && !matches!(
-            vs.as_ref(),
-            Ty::Dynamic
-              | Ty::StructDef(_)
-              | Ty::EnumDef(_)
-              | Ty::TraitDef(_)
-              | Ty::ImplDef(_)
-              | Ty::OpenFamily(_)
-              | Ty::Macro(_)
-              | Ty::Syntax(_)
-              | Ty::TraitSet(_)
-          )
-          && !seen.contains(&sig)
-        {
+        if !seen.contains(&sig) {
           seen.push(sig);
           ans = c_ns.to_owned();
           cur = vs.clone();

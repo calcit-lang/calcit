@@ -54,6 +54,13 @@ impl<'a, 'b> Deref for Linter<'a, 'b> {
   }
 }
 
+macro_rules! impl_err_helpers {
+  (err: $($name:ident => $kind:ident),* $(,)?; fail: $($fname:ident => $fkind:ident),* $(,)?) => {
+    $(pub(super) fn $name(&mut self, msg: impl Into<String>) { self.err(ErrKind::$kind, msg); })*
+    $(pub(super) fn $fname<T>(&mut self, msg: impl Into<String>) -> Option<T> { self.fail(ErrKind::$fkind, msg) })*
+  };
+}
+
 impl<'a, 'b> Linter<'a, 'b> {
   pub(super) fn with_ctx<'c>(&'c mut self, ctx: LintCtx<'a, 'c>) -> Linter<'a, 'c> {
     Linter {
@@ -82,36 +89,23 @@ impl<'a, 'b> Linter<'a, 'b> {
     self.err(kind, msg);
     None
   }
-  pub(super) fn fail_type<T>(&mut self, msg: impl Into<String>) -> Option<T> {
-    self.fail(ErrKind::TypeMismatch, msg)
-  }
-  pub(super) fn fail_arity<T>(&mut self, msg: impl Into<String>) -> Option<T> {
-    self.fail(ErrKind::ArityMismatch, msg)
-  }
-  pub(super) fn type_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::TypeMismatch, msg);
-  }
-  pub(super) fn arity_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::ArityMismatch, msg);
-  }
-  pub(super) fn dyn_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::DynamicLeakage, msg);
-  }
-  pub(super) fn trait_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::InvalidTraitOp, msg);
-  }
-  pub(super) fn match_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::InvalidMatch, msg);
-  }
-  pub(super) fn struct_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::InvalidStructOp, msg);
-  }
-  pub(super) fn enum_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::InvalidEnumOp, msg);
-  }
-  pub(super) fn any_err(&mut self, msg: impl Into<String>) {
-    self.err(ErrKind::InvalidAnyOp, msg);
-  }
+  impl_err_helpers!(
+    err:
+      type_err => TypeMismatch,
+      arity_err => ArityMismatch,
+      dyn_err => DynamicLeakage,
+      trait_err => InvalidTraitOp,
+      match_err => InvalidMatch,
+      struct_err => InvalidStructOp,
+      any_err => InvalidAnyOp;
+    fail:
+      fail_type => TypeMismatch,
+      fail_arity => ArityMismatch,
+      fail_trait => InvalidTraitOp,
+      fail_match => InvalidMatch,
+      fail_struct => InvalidStructOp,
+      fail_enum => InvalidEnumOp,
+  );
   pub(super) fn expect_type(&mut self, desc: &str, got: &Ty, expected: &str) {
     self.expect_err(ErrKind::TypeMismatch, desc, got, expected);
   }
@@ -170,15 +164,16 @@ impl<'a, 'b> Linter<'a, 'b> {
         "impl `{impl_name}` defines method `{mtag}` which does not exist on trait `{oname}`"
       ));
     };
+    let sfn = synth_ty.and_then(|t| env.resolve_to_fn(t, ns));
     if env.unfold_type_alias(&tm_ty, ns).is_any_fn_family() {
-      if synth_ty.and_then(|t| env.resolve_to_fn(t, ns)).is_none() {
+      if sfn.is_none() {
         self.type_err(format!(
           "impl method `{mtag}` must synthesize a callable function for trait `{oname}`"
         ));
       }
       return;
     }
-    let (Some(sfn), Some(tfn)) = (synth_ty.and_then(|t| env.resolve_to_fn(t, ns)), env.resolve_to_fn(&tm_ty, ns)) else {
+    let (Some(sfn), Some(tfn)) = (sfn, env.resolve_to_fn(&tm_ty, ns)) else {
       return;
     };
     if sfn.arg_types.len() != tfn.arg_types.len() || sfn.rest_type.is_some() != tfn.rest_type.is_some() {
@@ -210,15 +205,17 @@ impl<'a, 'b> Linter<'a, 'b> {
       ));
       return false;
     }
-    let ok = |a: &Ty, b: &Ty| {
-      if exact {
-        env.types_equivalent(a, b, ns)
-      } else {
-        env.is_subtype(a, b, ns)
-      }
+    let compatible = |a: &Ty, b: &Ty| {
+      a.contains_dynamic()
+        || b.contains_dynamic()
+        || if exact {
+          env.types_equivalent(a, b, ns)
+        } else {
+          env.is_subtype(a, b, ns)
+        }
     };
     for (idx, (p, s_arg)) in func.params.iter().zip(&sig.arg_types).enumerate() {
-      if !p.ty.contains_dynamic() && !s_arg.contains_dynamic() && !ok(s_arg, &p.ty) {
+      if !compatible(s_arg, &p.ty) {
         self.expect_ty(
           ErrKind::TypeMismatch,
           &format!("parameter `{}` (#{idx}) for {desc}", sanitize_diagnostic_local_name(&p.sym)),
@@ -229,10 +226,8 @@ impl<'a, 'b> Linter<'a, 'b> {
     }
     if exact
       && let (Some(rp), Some(sr)) = (&func.rest_param, &sig.rest_type)
-      && !rp.ty.contains_dynamic()
-      && !sr.contains_dynamic()
-      && !env.types_equivalent(&rp.ty, &Ty::List(sr.clone()), ns)
-      && !env.types_equivalent(&rp.ty, sr, ns)
+      && !compatible(&rp.ty, &Ty::List(sr.clone()))
+      && !compatible(&rp.ty, sr)
     {
       let exp = format!("`List<{}>`", sr.to_brief_string());
       self.expect_err(
@@ -242,7 +237,7 @@ impl<'a, 'b> Linter<'a, 'b> {
         &exp,
       );
     }
-    if !func.return_ty.contains_dynamic() && !sig.return_type.contains_dynamic() && !ok(&func.return_ty, &sig.return_type) {
+    if !compatible(&func.return_ty, &sig.return_type) {
       self.expect_ty(
         ErrKind::TypeMismatch,
         &format!("function return_ty for {desc}"),
@@ -281,29 +276,24 @@ impl<'a, 'b> Linter<'a, 'b> {
       if let (Some(rp), Some(cr)) = (&func.rest_param, &case_sig.rest_type) {
         set_narrowed_local(&mut scope, &rp.sym, rp.idx, Arc::new(Ty::List(cr.clone())));
       }
-      let mut errs = Vec::new();
       let ctx = LintCtx {
         recur_target: Some(func),
         type_var_bounds: &bounds,
         allow_decode_dyn: allow_decode,
         ..self.ctx
       };
-      let mut sub = Linter {
-        ctx,
-        report: self.report,
-        errors: &mut errs,
+      let ret = if func.body.is_empty() {
+        Some(Arc::new(Ty::Unit))
+      } else {
+        let mut sub = self.with_ctx(ctx);
+        func.body.iter().fold(None, |_, e| sub.verify_expr_in_case(e, &scope))
       };
-      let mut ret = Some(Arc::new(Ty::Unit));
-      for e in &func.body {
-        ret = sub.verify_expr_in_case(e, &scope);
-      }
       if let Some(actual) = ret
         && !actual.contains_dynamic()
         && !case_sig.return_type.contains_dynamic()
       {
         self.check_subtype_desc(&actual, &case_sig.return_type, &format!("`:cases` #{idx} body"));
       }
-      self.errors.extend(errs);
     }
   }
 
@@ -388,17 +378,18 @@ impl<'a, 'b> Linter<'a, 'b> {
         let allow_decode = js_mode && (resolved_sig.as_deref().is_some_and(|s| func.has_static_decode_boundary(s)) || allow_closed);
         let mut bounds = TypeVarBounds::new();
         if self.check_no_dynamic(&def.schema, allow_decode, "function schema")
-          && let Some(sfn) = env.resolve_to_fn(&def.schema, ns)
+          && let Some(sfn) = &resolved_sig
         {
           insert_where_bounds(&mut bounds, &sfn.where_bounds);
-          self.verify_fn_schema_and_cases(func, &sfn, &bounds, allow_decode);
+          self.verify_fn_schema_and_cases(func, sfn, &bounds, allow_decode);
         }
-        let ctx = LintCtx {
-          type_var_bounds: &bounds,
-          allow_decode_dyn: allow_decode,
-          ..self.ctx
-        };
-        let _ = self.with_ctx(ctx).verify_typed_fn(func, &LocalScope::new(), allow_closed);
+        let _ = self
+          .with_ctx(LintCtx {
+            type_var_bounds: &bounds,
+            allow_decode_dyn: allow_decode,
+            ..self.ctx
+          })
+          .verify_typed_fn(func, &LocalScope::new(), allow_closed);
       }
     }
   }
