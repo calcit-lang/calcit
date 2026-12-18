@@ -1388,7 +1388,6 @@ fn preprocess_list_call_at(
             note_legacy_proc_migration(
               proc,
               xs,
-              head,
               &args,
               &processed_args,
               ProcCallSite {
