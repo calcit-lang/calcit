@@ -1,7 +1,25 @@
-//! Independent, self-contained Core Lint type verifier for [`TypedProgram`].
+//! Core IR Invariant Verifier for [`TypedProgram`].
 //!
-//! Operates directly on a lowered [`TypedProgram`] without consulting mutable
-//! frontend `preprocess` caches or `PROGRAM_CODE_DATA`.
+//! Calcit follows a Koka-inspired two-layer elaboration pipeline:
+//! 1. **Surface Elaboration (`runner::preprocess` + `typed_ir::lower_*` + `typed_ir::desugar`)**:
+//!    owns source AST syntax diagnostics, bidirectional/contextual type inference,
+//!    expected-type propagation, syntactic desugaring into canonical Core IR, and
+//!    user-facing error reporting.
+//! 2. **Core IR Invariant Verifier (`typed_ir_lint`)**:
+//!    verifies structural invariants on lowered, desugared, and optionally
+//!    [`crate::typed_ir_opt`]-transformed [`TypedProgram`]s without consulting
+//!    mutable frontend `preprocess` caches or `PROGRAM_CODE_DATA`:
+//!    - local scope binding and slot index bounds (`UnboundLocal`, `InvalidRecur`,
+//!      duplicate parameters);
+//!    - absence of unlowered `Opaque` nodes and closure of global, method, and
+//!      trait dispatch (`OpaqueNode`, `UnresolvedGlobal`, `InvalidTraitOp`);
+//!    - `Never` propagation and `match` exhaustiveness / variant & payload checks
+//!      (`InvalidMatch`, `InvalidEnumOp`, `InvalidStructOp`);
+//!    - open-dynamic containment and JS host boundary isolation
+//!      (`DynamicLeakage`, `JsHostBoundary` via [`lint_typed_program`] vs.
+//!      [`lint_typed_program_for_js`]);
+//!    - nominal, closure, effect, and `Any` (`type_key`/`type_hash`) contract
+//!      closure (`TypeMismatch`, `ArityMismatch`, `InvalidAnyOp`).
 
 use std::fmt;
 

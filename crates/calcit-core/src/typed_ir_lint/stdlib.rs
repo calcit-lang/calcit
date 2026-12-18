@@ -1,13 +1,13 @@
 //! Read-only standard library index built from the immutable bundled `calcit.core` snapshot.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
 use cirru_parser::Cirru;
 
 use crate::calcit::{
-  CORE_NS, Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation as Ty,
+  CORE_NS, Calcit, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation as Ty,
   type_annotation::resolve_type_def_from_code,
 };
 use crate::data::cirru::code_to_calcit;
@@ -81,14 +81,6 @@ impl CoreStdlibIndex {
     for name in ["println", "eprintln", "echo"] {
       idx.schemas.insert((Arc::from(CORE_NS), Arc::from(name)), print_s.clone());
     }
-    let t = Arc::new(Ty::TypeVar(Arc::from("T")));
-    let mk = |g, args, ret| Arc::new(Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(g, args, None, ret, HashSet::new()))));
-    let tc = mk(
-      vec![Arc::from("T")],
-      vec![mk(vec![], vec![], t.clone()), mk(vec![], vec![Arc::new(Ty::String)], t.clone())],
-      t,
-    );
-    idx.schemas.insert((Arc::from(CORE_NS), Arc::from("&try-catch")), tc);
     idx
   }
 }

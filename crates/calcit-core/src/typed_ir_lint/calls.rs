@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::calcit::type_annotation::SpreadCallArgsError;
-use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation as Ty, FnOpenReason};
+use crate::calcit::{CALCIT_INTERNAL_NS, CORE_NS, CalcitProc, CalcitTypeAnnotation as Ty, FnOpenReason};
 use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind as Kind, TypedFn, TypedLiteral};
 
 use super::CoreLintErrorKind as ErrKind;
@@ -72,14 +72,6 @@ pub(super) fn has_never(tys: &[Arc<Ty>]) -> bool {
   tys.iter().any(|t| matches!(t.as_ref(), Ty::Never))
 }
 
-fn spread_list_args(fixed: &[Arc<Ty>], elem: &Arc<Ty>) -> Vec<Arc<Ty>> {
-  let mut out = fixed.to_vec();
-  if !matches!(elem.as_ref(), Ty::Never) {
-    out.push(elem.clone());
-  }
-  out
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct CallLintArgs<'a> {
   pub(super) raw_args: Option<&'a [TypedExpr]>,
@@ -132,7 +124,7 @@ impl Linter<'_, '_> {
           }
           return Some(hint.clone());
         }
-        "&try-catch" | "&try-catch-async" => return self.verify_try_catch_direct_call(arg_tys, hint, label),
+        "&try-catch" => return self.verify_try_catch_direct_call(arg_tys, hint, label),
         "&method-spread" | "&apply-proc" => return self.verify_spread_intrinsic_direct_call(callee_def, call_args, hint, label),
         "parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as" => {
           if !self.check_arity(label, arg_tys.len(), 2, Some(2)) {
@@ -149,7 +141,7 @@ impl Linter<'_, '_> {
     }
 
     let key = (Arc::from(callee_ns), Arc::from(callee_def));
-    let is_core = callee_ns == CORE_NS || callee_ns == "calcit.internal";
+    let is_core = callee_ns == CORE_NS || callee_ns == CALCIT_INTERNAL_NS;
     if !env.defs.contains_key(&key)
       && is_core
       && let Ok(proc) = CalcitProc::from_str(callee_def)
@@ -342,7 +334,11 @@ impl Linter<'_, '_> {
             Some(hint.clone())
           };
         }
-        (spread_list_args(fixed, elem), None, false)
+        let mut all = fixed.to_vec();
+        if !matches!(elem.as_ref(), Ty::Never) {
+          all.push(elem.clone());
+        }
+        (all, None, false)
       }
       _ => return Some(hint.clone()),
     };
@@ -377,23 +373,30 @@ impl Linter<'_, '_> {
           ));
         }
         if matches!(proc, CalcitProc::List | CalcitProc::Set) {
-          let elem = self.join_homogeneous_elements(label, &all_args)?;
           Some((
-            Arc::new(if proc == CalcitProc::List { Ty::List(elem) } else { Ty::Set(elem) }),
+            self.verify_proc_call(proc, CallLintArgs::new(None, &all_args, scope), hint, label)?,
             false,
           ))
         } else if let Some(cs) = CORE_STDLIB_INDEX.schemas.get(&(Arc::from(CORE_NS), Arc::from(proc.as_ref())))
-          && cs.resolve_to_fn().is_some()
-          && !cs.contains_dynamic()
+          && let Some(sig) = cs.resolve_to_fn()
         {
-          let call: Vec<_> = std::iter::once(cs.clone())
-            .chain(fixed.iter().cloned())
-            .chain([spread_ty.clone()])
-            .collect();
-          Some((self.verify_call_spread_direct_call(&call, hint, label)?, true))
-        } else if let Some(sig) = proc.get_type_signature() {
-          self.check_proc_type_signature_args(&sig.arg_types, &all_args, true, label);
-          (!sig.return_type.contains_dynamic() && !sig.return_type.contains_type_var()).then(|| (sig.return_type.clone(), false))
+          if !cs.contains_dynamic() {
+            let call: Vec<_> = std::iter::once(cs.clone())
+              .chain(fixed.iter().cloned())
+              .chain([spread_ty.clone()])
+              .collect();
+            Some((self.verify_call_spread_direct_call(&call, hint, label)?, true))
+          } else {
+            for (idx, actual) in all_args.iter().enumerate() {
+              if let Some(target) = sig.expected_arg_type(idx)
+                && !target.contains_dynamic()
+                && !target.contains_type_var()
+              {
+                self.check_subtype_desc(actual, target, &format!("{label} argument #{idx}"));
+              }
+            }
+            (!sig.return_type.contains_dynamic() && !sig.return_type.contains_type_var()).then(|| (sig.return_type.clone(), false))
+          }
         } else {
           None
         }

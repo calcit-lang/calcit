@@ -24,6 +24,14 @@ pub(super) fn set_narrowed_local(scope: &mut LocalScope, sym: &Arc<str>, idx: u1
   scope.insert((Arc::from(format!("#narrowed:{sym}")), idx), Arc::new(Ty::Bool));
 }
 
+pub(super) fn is_narrowed_local(scope: &LocalScope, sym: &str, idx: u16) -> bool {
+  scope.contains_key(&(Arc::from(format!("#narrowed:{sym}")), idx))
+}
+
+pub(super) fn is_narrowed_open_fn(scope: &LocalScope, sym: &str, idx: u16) -> bool {
+  scope.contains_key(&(Arc::from(format!("#narrowed_open_fn:{sym}")), idx))
+}
+
 fn local_in_scope<'a, 's>(expr: &'a TypedExpr, scope: &'s LocalScope) -> Option<(&'a Arc<str>, u16, &'s Arc<Ty>)> {
   let Kind::Local { sym, idx } = &expr.kind else { return None };
   Some((sym, *idx, scope.get(&(sym.clone(), *idx))?))
@@ -36,22 +44,8 @@ fn as_proc(expr: &TypedExpr, expected: CalcitProc) -> Option<&[TypedExpr]> {
   }
 }
 
-fn as_core_call<'a>(expr: &'a TypedExpr, name: &str) -> Option<&'a [TypedExpr]> {
-  match &expr.kind {
-    Kind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == name => Some(args),
-    _ => None,
-  }
-}
-
 fn unwrap_negated_cond(expr: &TypedExpr) -> Option<&TypedExpr> {
-  as_proc(expr, CalcitProc::Not)
-    .or_else(|| as_core_call(expr, "not"))
-    .filter(|a| a.len() == 1)
-    .map(|a| &a[0])
+  as_proc(expr, CalcitProc::Not).filter(|a| a.len() == 1).map(|a| &a[0])
 }
 
 fn extract_typeof_tag_guard(expr: &TypedExpr) -> Option<(&Arc<str>, u16, &str)> {
@@ -80,12 +74,11 @@ fn canonical_type_predicate_call(expr: &TypedExpr) -> Option<(&'static str, &Typ
   Ty::narrowable_type_predicate(raw, allow_nom).map(|p| (p, arg))
 }
 
-fn extract_def_ref_pair(expr: &TypedExpr) -> Option<(String, String)> {
-  let split = |r: &str| r.split_once('/').map(|(n, d)| (n.to_owned(), d.to_owned()));
+fn extract_def_ref_pair(expr: &TypedExpr) -> Option<(&str, &str)> {
   match &expr.kind {
-    Kind::GlobalRef { ns, def, .. } => Some((ns.to_string(), def.to_string())),
-    Kind::TypeValue(TypedTypeValue::StructDef(s)) => s.definition_ref.as_deref().and_then(split),
-    Kind::TypeValue(TypedTypeValue::EnumDef(e)) => e.definition_ref().and_then(|r| split(r.as_ref())),
+    Kind::GlobalRef { ns, def, .. } => Some((ns, def)),
+    Kind::TypeValue(TypedTypeValue::StructDef(s)) => s.definition_ref.as_deref()?.split_once('/'),
+    Kind::TypeValue(TypedTypeValue::EnumDef(e)) => e.definition_ref()?.as_ref().split_once('/'),
     _ => None,
   }
 }
@@ -243,7 +236,7 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
       && let Some([a0, a1]) = as_proc(inner, CalcitProc::NativeStructMatches)
       && same(a0)
     {
-      extract_def_ref_pair(a1).and_then(|(n, d)| narrow_to_struct(env, bt, ns, &n, &d))
+      extract_def_ref_pair(a1).and_then(|(n, d)| narrow_to_struct(env, bt, ns, n, d))
     } else if *proc == CalcitProc::EnumQuestion
       && let Some([a0, a1]) = as_proc(inner, CalcitProc::NativeEquals)
       && as_proc(a0, CalcitProc::NativeEnumDefinition).is_some_and(|d| d.len() == 1 && same(&d[0]))
@@ -251,7 +244,7 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
       && variant.ref_str() == "some"
       && payloads.len() == 1
     {
-      extract_def_ref_pair(&payloads[0]).and_then(|(n, d)| narrow_to_enum(ctx, bt, &n, &d))
+      extract_def_ref_pair(&payloads[0]).and_then(|(n, d)| narrow_to_enum(ctx, bt, n, d))
     } else {
       None
     };
@@ -264,7 +257,7 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
     && let Some((sym, idx, bt)) = local_in_scope(lhs, scope)
     && let Some((n, d)) = extract_def_ref_pair(rhs)
   {
-    return narrow_to_struct(env, bt, ns, &n, &d).map(|t| (sym, idx, t, false));
+    return narrow_to_struct(env, bt, ns, n, d).map(|t| (sym, idx, t, false));
   }
   // 3. `(&= (type-of v) :tag)` runtime tag guard.
   if let Some((sym, idx, tag)) = extract_typeof_tag_guard(cond)
@@ -279,12 +272,18 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
       return Some((sym, idx, t, false));
     }
   }
-  // 4. `(try-decode-map-as v FFI_RESOURCE_SHAPE_JSON) .ok?` / `result:ok? (...)` union guard.
-  let ok_target = match &cond.kind {
-    Kind::CallMethod { receiver, method, args } if method.as_ref() == "ok?" && args.is_empty() => Some(receiver.as_ref()),
-    _ => as_core_call(cond, "result:ok?").filter(|a| a.len() == 1).map(|a| &a[0]),
-  };
-  if let Some([target_arg, shape_arg]) = ok_target.and_then(|e| as_core_call(e, "try-decode-map-as"))
+  // 4. `(try-decode-map-as v FFI_RESOURCE_SHAPE_JSON) .ok?` union guard.
+  if let Kind::CallMethod { receiver, method, args } = &cond.kind
+    && method.as_ref() == "ok?"
+    && args.is_empty()
+    && let Kind::CallDirect {
+      callee_ns,
+      callee_def,
+      args: dec_args,
+    } = &receiver.kind
+    && callee_ns.as_ref() == CORE_NS
+    && callee_def.as_ref() == "try-decode-map-as"
+    && let [target_arg, shape_arg] = dec_args.as_slice()
     && matches!(&shape_arg.kind, Kind::Literal(TypedLiteral::Str(s)) if s.as_ref() == FFI_RESOURCE_SHAPE_JSON)
     && let Some((sym, idx, bt)) = local_in_scope(target_arg, scope)
   {
