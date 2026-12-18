@@ -6574,6 +6574,10 @@
               Fn $ -> $ Option T
               -> $ Option T
               :generics T
+            .filter $ Fn (Option T)
+              Fn T (-> Bool) (:features :pass)
+              -> $ Option T
+              :generics T
             .ok-or $ Fn (Option T) E
               -> $ Result T E
               :generics T E
@@ -6590,7 +6594,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'OptionOpsImpl $ %{} 'CodeEntry (:doc "|Internal Option method implementation.")
-          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or-else option:or-else) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
+          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or-else option:or-else) (.filter option:filter) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -6704,11 +6708,16 @@
               Fn $ -> $ Result T E
               -> $ Result T E
               :generics T E
+            .fold $ Fn (Result T E)
+              Fn E (-> U) (:features :pass)
+              Fn T (-> U) (:features :pass)
+              -> U
+              :generics T E U
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'ResultOpsImpl $ %{} 'CodeEntry (:doc "|Internal Result method implementation.")
-          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or-else result:or-else)
+          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or-else result:or-else) (.fold result:fold)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -10611,6 +10620,54 @@
                 filter (#{} 1 3 5 7 9)
                   fn (x) (> x 5)
               :tags $ #{} :core :unit
+        'filter-map $ %{} 'CodeEntry
+          :doc "|按顺序对 List 每个元素调用返回 Option<U> 的函数 f，保留所有 :some 的内部值并按原顺序组成新 List<U>，丢弃 :none。"
+          :code $ quote $ defn filter-map (xs0 f)
+            loop
+                acc $ []
+                xs xs0
+              fn-type $ Fn (List U) (List T)
+                -> $ List U
+              if (&list:empty? xs) acc $ match
+                f $ &list:nth xs 0
+                (:some value)
+                  recur (append acc value) (&list:rest xs)
+                (:none)
+                  recur acc $ &list:rest xs
+          :examples $ [] $ quote
+            assert= ([] |2 |4)
+              filter-map ([] 1 2 3 4)
+                fn (x)
+                  if
+                    = 0 $ .rem x 2
+                    Some $ str x
+                    , None
+          :schema $ quote $ Fn (List T)
+            Fn T
+              -> $ Option U
+              :features :pass
+            -> $ List U
+            :generics T U
+          :tests $ [] $ %{} 'TestEntry (:name |collects-some-values-in-order)
+            :code $ quote $ let
+                kept $ filter-map ([] 1 2 3 4)
+                  fn (x)
+                    if
+                      = 0 $ .rem x 2
+                      Some $ str x
+                      , None
+                none-kept $ filter-map ([] 1 2 3)
+                  fn (_x)
+                    assert-type None $ Option String
+                empty-kept $ filter-map
+                  assert-type ([]) (List Number)
+                  fn (_x) (raise |empty-filter-map) (Some |x)
+              assert-type kept $ List String
+              assert-type none-kept $ List String
+              assert= ([] |2 |4) kept
+              assert= ([]) none-kept
+              assert= ([]) empty-kept
+            :tags $ #{} :core :unit
         'filter-map-kv $ %{} 'CodeEntry
           :doc "|Transforms and filters map entries with a typed MapEntryDecision callback. Return :keep with the output key/value or :drop to omit an entry."
           :code $ quote $ defn filter-map-kv (xs f)
@@ -10745,6 +10802,55 @@
             :code $ quote $ assert= (Some 6)
               find-index (range 10)
                 fn (x) (> x 5)
+            :tags $ #{} :core :unit
+        'find-map $ %{} 'CodeEntry
+          :doc "|按顺序对 List 元素调用返回 Option<U> 的函数 f，返回第一个 :some 结果并短路停止；若全部返回 :none 或列表为空则返回 Option :none。"
+          :code $ quote $ defn find-map (xs0 f)
+            loop
+                xs xs0
+              fn-type $ Fn (List T)
+                -> $ Option U
+              if (&list:empty? xs) None $ match
+                f $ &list:nth xs 0
+                (:some value) (Some value)
+                (:none)
+                  recur $ &list:rest xs
+          :examples $ [] $ quote
+            assert= (Some 20)
+              find-map ([] 1 2 3)
+                fn (x)
+                  if (> x 1)
+                    Some $ * x 10
+                    , None
+          :schema $ quote $ Fn (List T)
+            Fn T
+              -> $ Option U
+              :features :pass
+            -> $ Option U
+            :generics T U
+          :tests $ [] $ %{} 'TestEntry (:name |returns-first-some-and-short-circuits)
+            :code $ quote $ let
+                hit $ find-map ([] 1 2 3)
+                  fn (x)
+                    cond
+                        = x 1
+                        , None
+                      (= x 2)
+                        Some $ str |hit: x
+                      true $ raise |find-map-must-short-circuit
+                miss $ find-map ([] 1 2)
+                  fn (x)
+                    if (> x 10)
+                      Some $ str x
+                      , None
+                empty-res $ find-map
+                  assert-type ([]) (List Number)
+                  fn (_x) (raise |empty-find-map) (Some |never)
+              assert-type hit $ Option String
+              assert-type miss $ Option String
+              assert= (Some |hit:2) hit
+              assert= None miss
+              assert= None empty-res
             :tags $ #{} :core :unit
         'first $ %{} 'CodeEntry
           :doc "|Return the first item as Option<T>; empty collections produce none."
@@ -13631,6 +13737,39 @@
                   map-list-kv input $ fn (key value) (raise |map-callback-failed)
                   fn (error) error
               :tags $ #{} :core :map-kv-proof :unit
+        'map-values $ %{} 'CodeEntry
+          :doc "|保留 Map 的全部键不变，对每个值应用函数 f 后生成新的 Map<K, U>，不修改原 Map。"
+          :code $ quote $ defn map-values (xs f)
+            &map:fold-kv xs ({})
+              fn (acc key value)
+                fn-type $ Fn (Map K U) K V $ -> (Map K U)
+                &map:assoc acc key $ f value
+          :examples $ [] $ quote
+            assert=
+              {} (:a |1) (:b |2)
+              map-values
+                {} (:a 1) (:b 2)
+                fn (v) (str v)
+          :schema $ quote $ Fn (Map K V)
+            Fn V (-> U) (:features :pass)
+            -> $ Map K U
+            :generics K V U
+          :tests $ [] $ %{} 'TestEntry (:name |transforms-values-preserving-keys-and-types)
+            :code $ quote $ let
+                input $ {} (:a 1) (:b 2)
+                mapped $ map-values input $ fn (v) (str |v= v)
+                empty-mapped $ map-values
+                  assert-type ({}) (Map Tag Number)
+                  fn (_v) (raise |empty-map-values) |never
+              assert-type mapped $ Map Tag String
+              assert=
+                {} (:a |v=1) (:b |v=2)
+                , mapped
+              assert=
+                {} (:a 1) (:b 2)
+                , input
+              assert= ({}) empty-mapped
+            :tags $ #{} :core :unit
         'map? $ %{} 'CodeEntry (:doc "|Predicate that checks whether a value is a map")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -14376,6 +14515,52 @@
               assert= None $ absent .and-then $ fn (value) (raise |unselected-option-and-then)
                 Some $ str value
             :tags $ #{} :core :unit
+        'option:filter $ %{} 'CodeEntry
+          :doc "|当 Option 为 :some 且满足谓词 pred 时保留原值，否则返回 :none；:none 时不调用 pred 并直接返回 :none。推荐在接收者上调用 .filter。"
+          :code $ quote $ defn option:filter (opt pred)
+            match opt
+              (:some value)
+                if (pred value) (Some value) None
+              (:none) None
+          :examples $ []
+            quote $ assert= (Some 4)
+              (Some 4) .filter $ fn (x) (> x 2)
+            quote $ assert= None $
+              Some 1
+              , .filter
+                fn (x) (> x 2)
+          :schema $ quote $ Fn (Option T)
+            Fn T (-> Bool) (:features :pass)
+            -> $ Option T
+            :generics T
+          :tags $ #{} :internal
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-matching-some-and-drops-non-matching)
+              :code $ quote $ let
+                  present $ Some 4
+                  small $ Some 1
+                  absent $ assert-type None $ Option Number
+                  kept $ present .filter $ fn (x) (> x 2)
+                  dropped $ small .filter $ fn (x) (> x 2)
+                assert-type kept $ Option Number
+                assert= (Some 4) kept
+                assert= None dropped
+                assert= None $ absent .filter $ fn (x) (raise |unselected-option-filter) (> x 0)
+                assert= (Some |hi)
+                  option:filter (Some |hi)
+                    fn (s) (= s |hi)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |preserves-string-payload-type)
+              :code $ quote $ let
+                  s $ Some |hello
+                  kept $ s .filter $ fn (v)
+                    > (.len v) 3
+                  dropped $ s .filter $ fn (v)
+                    > (.len v) 10
+                assert-type kept $ Option String
+                assert= (Some |hello) kept
+                assert= None dropped
+              :tags $ #{} :core :unit
         'option:fold $ %{} 'CodeEntry
           :doc "|Eliminate an Option by evaluating on-none for none or on-some with the payload."
           :code $ quote $ defn option:fold (opt on-none on-some)
@@ -14776,6 +14961,57 @@
                 assert= (Result :err |oops) (|oops .parse-float)
                 assert-type (|1.5 .parse-float) (Result Number String)
               :tags $ #{} :core :parse-method-contract :unit
+        'partition $ %{} 'CodeEntry
+          :doc "|按谓词 pred 将 List<T> 拆分为二元组 Tuple (List T) (List T)：第一项为满足 pred 的元素，第二项为不满足的元素，两侧均保持原顺序。"
+          :code $ quote $ defn partition (xs0 pred)
+            let
+                res $ loop
+                    matched $ []
+                    unmatched $ []
+                    xs xs0
+                  fn-type $ Fn (List T) (List T) (List T)
+                    -> $ List $ List T
+                  if (&list:empty? xs) ([] matched unmatched)
+                    let
+                        item $ &list:nth xs 0
+                        next-xs $ &list:rest xs
+                      if (pred item)
+                        recur (append matched item) unmatched next-xs
+                        recur matched (append unmatched item) next-xs
+              [] (&list:nth res 0) (&list:nth res 1)
+          :examples $ [] $ quote
+            let[] (evens odds)
+              partition ([] 1 2 3 4)
+                fn (x)
+                  = 0 $ .rem x 2
+              assert= ([] 2 4) evens
+              assert= ([] 1 3) odds
+          :schema $ quote $ Fn (List T)
+            Fn T (-> Bool) (:features :pass)
+            -> $ Tuple (List T) (List T)
+            :generics T
+          :tests $ [] $ %{} 'TestEntry (:name |splits-list-by-predicate-preserving-order)
+            :code $ quote $ let
+                res $ partition ([] 1 2 3 4 5)
+                  fn (x)
+                    = 0 $ .rem x 2
+                empty-res $ partition
+                  assert-type ([]) (List Number)
+                  fn (_x) (raise |empty-partition) true
+                str-res $ partition ([] |a |bb |ccc |d)
+                  fn (s)
+                    > (.len s) 1
+              assert-type res $ Tuple (List Number) (List Number)
+              let[] (evens odds) res
+                assert= ([] 2 4) evens
+                assert= ([] 1 3 5) odds
+              let[] (e1 e2) empty-res
+                assert= ([]) e1
+                assert= ([]) e2
+              let[] (long short) str-res
+                assert= ([] |bb |ccc) long
+                assert= ([] |a |d) short
+            :tags $ #{} :core :unit
         'pow $ %{} 'CodeEntry
           :doc "|公开的指数函数。pow base exponent 接收两个 Number，返回 base 的 exponent 次幂；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
@@ -15249,6 +15485,55 @@
               , .err?
           :schema $ quote $ Fn (Result T E) (-> Bool) (:generics T E)
           :tags $ #{} :internal
+        'result:fold $ %{} 'CodeEntry
+          :doc "|消除 Result<T, E>：为 :err 时调用 (on-err err)，为 :ok 时调用 (on-ok value)，两分支返回统一类型 U。推荐在接收者上调用 .fold。"
+          :code $ quote $ defn result:fold (res on-err on-ok)
+            match res
+              (:ok value) (on-ok value)
+              (:err err) (on-err err)
+          :examples $ [] $ quote
+            assert= 4 $
+              assert-type (Result :ok 3) (Result Number String)
+              , .fold
+                fn (e) (.len e)
+                fn (v) (+ v 1)
+          :schema $ quote $ Fn (Result T E)
+            Fn E (-> U) (:features :pass)
+            Fn T (-> U) (:features :pass)
+            -> U
+            :generics T E U
+          :tags $ #{} :internal
+          :tests $ []
+            %{} 'TestEntry (:name |typed-method-selects-only-matching-branch)
+              :code $ quote $ let
+                  ok $ assert-type (Result :ok 3) (Result Number String)
+                  err $ assert-type (Result :err |failed) (Result Number String)
+                  from-ok $ ok .fold
+                    fn (e) (raise |unselected-result-fold-err) (.len e)
+                    fn (v) (+ v 1)
+                  from-err $ err .fold
+                    fn (e) (.len e)
+                    fn (v) (raise |unselected-result-fold-ok) (+ v 1)
+                assert-type from-ok Number
+                assert-type from-err Number
+                assert= 4 from-ok
+                assert= 6 from-err
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |maps-payloads-to-string)
+              :code $ quote $ let
+                  ok $ assert-type (Result :ok |done) (Result String Number)
+                  err $ assert-type (Result :err 42) (Result String Number)
+                  s1 $ ok .fold
+                    fn (n) (str |err: n)
+                    fn (s) (str |ok: s)
+                  s2 $ result:fold err
+                    fn (n) (str |err: n)
+                    fn (s) (str |ok: s)
+                assert-type s1 String
+                assert-type s2 String
+                assert= |ok:done s1
+                assert= |err:42 s2
+              :tags $ #{} :core :unit
         'result:map $ %{} 'CodeEntry (:doc "|Mappable map implementation for Result")
           :code $ quote $ defn result:map (res f)
             match res
@@ -15695,6 +15980,45 @@
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |splits-newlines)
             :code $ quote $ assert= ([] |a |b |c) (split-lines "|a\nb\nc")
+            :tags $ #{} :core :unit
+        'split-once $ %{} 'CodeEntry
+          :doc "|按第一次出现的分隔符 sep 拆分 String，返回 Option<Tuple<String, String>>；未找到 sep 时返回 Option :none，空分隔符会在开头拆分。"
+          :code $ quote $ defn split-once (s sep)
+            match (str-find-index s sep)
+              (:some idx)
+                let
+                    after-start $ &+ idx $ &str:count sep
+                    total $ &str:count s
+                  Some $ [] (&str:slice s 0 idx) (&str:slice s after-start total)
+              (:none) None
+          :examples $ [] $ quote
+            assert=
+              Some $ [] |key |val=1
+              split-once |key=val=1 |=
+          :schema $ quote $ Fn String String
+            -> $ Option $ Tuple String String
+          :tests $ [] $ %{} 'TestEntry (:name |splits-first-separator-and-handles-missing)
+            :code $ quote $ let
+                hit $ split-once |a=b=c |=
+                miss $ split-once |abc |=
+                empty-sep $ split-once |abc |
+                exact $ split-once |abc |abc
+                uni $ split-once "|😀=中文=x" |=
+              assert-type hit $ Option $ Tuple String String
+              assert-type miss $ Option $ Tuple String String
+              assert=
+                Some $ [] |a |b=c
+                , hit
+              assert= None miss
+              assert=
+                Some $ [] | |abc
+                , empty-sep
+              assert=
+                Some $ [] | |
+                , exact
+              assert=
+                Some $ [] "|😀" "|中文=x"
+                , uni
             :tags $ #{} :core :unit
         'sqrt $ %{} 'CodeEntry
           :doc "|公开的平方根函数。sqrt n 接收 Number 并返回 Number；保留负数及非有限数的原有语义，不返回 Result 或整数 refinement。"
@@ -17070,6 +17394,34 @@
           :examples $ []
           :schema $ quote $ Fn String String (-> Unit)
           :tags $ #{} :builtin :file :internal :io :wasi
+        'zip $ %{} 'CodeEntry
+          :doc "|将两个 List 按位置配对为 Tuple<A, B> 的新 List；当两个列表长度不等时，在较短列表耗尽处停止。"
+          :code $ quote $ defn zip (xs0 ys0)
+            zip-with xs0 ys0 $ fn (a b)
+              fn-type $ Fn A B $ -> (Tuple A B)
+              [] a b
+          :examples $ [] $ quote
+            assert=
+              [] ([] 1 |a) ([] 2 |b)
+              zip ([] 1 2) ([] |a |b |c)
+          :schema $ quote $ Fn (List A) (List B)
+            -> $ List $ Tuple A B
+            :generics A B
+          :tests $ [] $ %{} 'TestEntry (:name |pairs-elements-and-stops-at-shorter)
+            :code $ quote $ let
+                paired $ zip ([] 1 2 3) ([] |a |b)
+                empty-left $ zip
+                  assert-type ([]) (List Number)
+                  [] |a
+                empty-right $ zip ([] 1)
+                  assert-type ([]) (List String)
+              assert-type paired $ List $ Tuple Number String
+              assert= 2 $ .len paired
+              let[] (n0 s0) (&list:nth paired 0) (assert= 1 n0) (assert= |a s0)
+              let[] (n1 s1) (&list:nth paired 1) (assert= 2 n1) (assert= |b s1)
+              assert= ([]) empty-left
+              assert= ([]) empty-right
+            :tags $ #{} :core :unit
         'zip-with $ %{} 'CodeEntry
           :doc "|Combine two lists position by position with a callback (A, B) -> U. The result has the shorter input's length. Two homogeneous tuples of the same length, such as two `Tuple Number Number Number` vectors, give a tuple of that length."
           :code $ quote $ defn zip-with (xs0 ys0 f)

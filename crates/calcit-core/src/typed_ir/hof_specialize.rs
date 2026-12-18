@@ -286,6 +286,17 @@ pub(super) fn specialize_import_hof_callbacks(
           specialize_callback_expr_arg(raw_args[2], &mut args[2], &[inner], out.as_ref(), scope, compiled);
         }
       }
+      ("result:fold", 3) => {
+        if let Some((ok_ty, err_ty)) = args[0]
+          .ty
+          .extract_result_inners()
+          .or_else(|| first_expanded.extract_result_inners())
+        {
+          specialize_callback_expr_arg(raw_args[1], &mut args[1], &[err_ty], None, scope, compiled);
+          let out = args[1].ty.resolve_to_fn().map(|sig| sig.return_type.clone());
+          specialize_callback_expr_arg(raw_args[2], &mut args[2], &[ok_ty], out.as_ref(), scope, compiled);
+        }
+      }
       ("&list:apply", 2) => {
         if let CalcitTypeAnnotation::List(elem) = first_expanded.as_ref() {
           specialize_callback_list_arg(raw_args[1], &mut args[1], std::slice::from_ref(elem), scope, compiled);
@@ -1131,6 +1142,16 @@ pub(super) fn specialize_method_hof_callbacks(
         .or_else(|| expanded_recv.extract_result_inners())
       {
         specialize_callback_expr_arg(raw_args[0], &mut args[0], &[ok_ty], None, scope, compiled);
+      }
+    }
+    (_, "fold", 2) if receiver_ty.extract_result_inners().is_some() || expanded_recv.extract_result_inners().is_some() => {
+      if let Some((ok_ty, err_ty)) = receiver_ty
+        .extract_result_inners()
+        .or_else(|| expanded_recv.extract_result_inners())
+      {
+        specialize_callback_expr_arg(raw_args[0], &mut args[0], &[err_ty], None, scope, compiled);
+        let out = args[0].ty.resolve_to_fn().map(|sig| sig.return_type.clone());
+        specialize_callback_expr_arg(raw_args[1], &mut args[1], &[ok_ty], out.as_ref(), scope, compiled);
       }
     }
     (_, "map-err" | "unwrap-or-else", 1)
