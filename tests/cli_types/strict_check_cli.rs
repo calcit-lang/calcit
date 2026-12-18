@@ -4,10 +4,15 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use calcit::test_support::CheckOptions;
+
+#[cfg(feature = "wasm")]
+use crate::in_process::check_wasm_edn_doc;
 use crate::in_process::{
-  add_edn_import, add_edn_ns, assert_def_failed, assert_def_passed, check_all_defs_edn, check_default_edn, check_default_edn_doc,
-  check_snippet, eval_snippet, format_check_diagnostics, format_eval_diagnostics, mutate_snapshot_edn_file, set_edn_def,
-  set_edn_default_entry_feature_policy, set_edn_default_entry_fns, set_edn_default_entry_target, set_edn_schema,
+  add_edn_import, add_edn_ns, assert_def_failed, assert_def_passed, check_all_defs_edn, check_all_defs_edn_doc, check_default_edn,
+  check_default_edn_doc, check_edn_doc_with, check_edn_with, check_snippet, clear_edn_schema, eval_default_edn, eval_snippet,
+  format_check_diagnostics, format_eval_diagnostics, mutate_snapshot_edn_file, set_edn_def, set_edn_default_entry_feature_policy,
+  set_edn_default_entry_fns, set_edn_default_entry_target, set_edn_schema,
 };
 
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -126,13 +131,15 @@ fn equivalent_value_and_deftype_aliases_work_in_both_directions() {
     set_edn_schema(root, "app.main", "produce", "quote $ Fn (-> app.main/Old)");
     set_edn_schema(root, "app.main", "consume", "quote $ Fn app.main/New (-> Unit)");
   });
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "an open map must not satisfy a narrow map alias");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
+  let rejected = check_edn_with(
+    &fs::read_to_string(&snapshot).unwrap(),
+    &CheckOptions::new()
+      .with_all_defs(true)
+      .with_proof_audit(true)
+      .with_assertion_proof(true),
   );
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "an open map must not satisfy a narrow map alias:\n{output}");
   assert!(output.contains("E_CALL_ARGUMENT_UNPROVEN"), "{output}");
 }
 
@@ -214,312 +221,173 @@ fn slot_bound_to_union_accepts_callbacks_over_that_union() {
   // same union is the slot's callback, and a slot value fits a `ViewOp`
   // parameter (#2642). A callback over one member
   // cannot take every slot value and stays rejected.
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/slot-union-callback.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "union-typed callback for a union-bound slot",
+  let source = fs::read_to_string("tests/fixtures/slot-union-callback.cirru").unwrap();
+  let ok = check_all_defs_edn(&source);
+  assert!(
+    ok.is_ok(),
+    "union-typed callback for a union-bound slot:\n{}",
+    format_check_diagnostics(&ok)
   );
 
   // A slot bound to one member passes where the union is expected.
-  let member_directory = TestDirectory::create();
-  let member_bound = member_directory.snapshot();
-  let source = fs::read_to_string("tests/fixtures/slot-union-callback.cirru").unwrap();
-  fs::write(
-    &member_bound,
-    source.replace("(:dispatch-op 'demo.main/ViewOp)", "(:dispatch-op 'demo.main/AppOp)"),
-  )
-  .unwrap();
-  assert_success(
-    &run_calcit(&member_bound, &["--check-only", "--all-defs"]),
-    "member-bound slot value passed to a union parameter",
+  let member_source = source.replace("(:dispatch-op 'demo.main/ViewOp)", "(:dispatch-op 'demo.main/AppOp)");
+  let member_ok = check_all_defs_edn(&member_source);
+  assert!(
+    member_ok.is_ok(),
+    "member-bound slot value passed to a union parameter:\n{}",
+    format_check_diagnostics(&member_ok)
   );
 
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "schema",
-        "demo.main/on-op!",
-        "--code",
-        "quote $ Fn demo.main/AppOp (-> Unit)",
-      ],
-    ),
-    "narrow the callback to one member",
-  );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "a member-only callback cannot take every slot value");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
+  let mut narrowed_doc = cirru_edn::parse(&source).unwrap();
+  set_edn_schema(&mut narrowed_doc, "demo.main", "on-op!", "quote $ Fn demo.main/AppOp (-> Unit)");
+  let rejected = check_all_defs_edn_doc(&narrowed_doc);
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "a member-only callback cannot take every slot value:\n{output}");
   assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
 fn enum_slot_accepts_nominal_enum_but_rejects_other_values() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/enum-slot-nominal-argument.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "nominal enum passed to a callback with an AnyEnum-bound slot",
+  let source = fs::read_to_string("tests/fixtures/enum-slot-nominal-argument.cirru").unwrap();
+  let ok = check_all_defs_edn(&source);
+  assert!(
+    ok.is_ok(),
+    "nominal enum passed to a callback with an AnyEnum-bound slot:\n{}",
+    format_check_diagnostics(&ok)
   );
 
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/invoke",
-        "--overwrite",
-        "--code",
-        "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
-      ],
-    ),
-    "replace the enum argument with a number",
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "invoke",
+    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    true,
   );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "a number must not satisfy an enum slot");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
+  let rejected = check_all_defs_edn_doc(&doc);
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "a number must not satisfy an enum slot:\n{output}");
   assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
 fn deftype_enum_slot_preserves_open_enum_calls() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/enum-slot-nominal-argument.cirru", &snapshot).unwrap();
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/consume",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn consume (op) &unit",
-      ],
-    ),
-    "declare a consumer of the value-style alias",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "schema",
-        "demo.main/consume",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ Fn demo.main/ViewDispatch (-> Unit)",
-      ],
-    ),
-    "reference the value alias in a schema",
-  );
-  let legacy = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  let source = fs::read_to_string("tests/fixtures/enum-slot-nominal-argument.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(&mut doc, "demo.main", "consume", "quote $ defn consume (op) &unit", false);
+  set_edn_schema(&mut doc, "demo.main", "consume", "quote $ Fn demo.main/ViewDispatch (-> Unit)");
+  let legacy = check_all_defs_edn_doc(&doc);
+  let legacy_text = format_check_diagnostics(&legacy);
   assert!(
-    !legacy.status.success(),
-    "the value alias must be rejected with E_UNKNOWN_TYPE_NAME"
-  );
-  let legacy_text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&legacy.stdout),
-    String::from_utf8_lossy(&legacy.stderr)
+    !legacy.is_ok(),
+    "the value alias must be rejected with E_UNKNOWN_TYPE_NAME:\n{legacy_text}"
   );
   assert!(legacy_text.contains("E_UNKNOWN_TYPE_NAME"), "{legacy_text}");
   assert!(legacy_text.contains("deftype ViewDispatch $ AnyStruct"), "{legacy_text}");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/main!",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn main! () (consume $ RemoteOp :send |hi)",
-      ],
-    ),
-    "reach the value alias from the entry",
+
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "main!",
+    "quote $ defn main! () (consume $ RemoteOp :send |hi)",
+    true,
   );
-  let rejected = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!rejected.status.success(), "entry check must also reject value-style alias");
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
-  );
+  let rejected = check_default_edn_doc(&doc);
+  let text = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "entry check must also reject value-style alias:\n{text}");
   assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
   assert!(text.contains("deftype ViewDispatch $ AnyStruct"), "{text}");
-  for args in [
-    vec![
-      "edit",
-      "def",
-      "demo.main/ViewDispatch",
-      "--overwrite",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ deftype ViewDispatch AnyStruct",
-    ],
-    vec!["edit", "schema", "demo.main/ViewDispatch", "--clear"],
-    vec![
-      "edit",
-      "def",
-      "demo.main/anonymous",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |sample)",
-    ],
-  ] {
-    assert_success(&run_calcit(&snapshot, &args), "configure a deftype-bound struct slot");
-  }
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "a deftype AnyStruct slot accepts nominal struct callback arguments",
+
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "ViewDispatch",
+    "quote $ deftype ViewDispatch AnyStruct",
+    true,
   );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/anonymous",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
-      ],
-    ),
-    "replace the anonymous enum with a number",
+  clear_edn_schema(&mut doc, "demo.main", "ViewDispatch");
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "anonymous",
+    "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |sample)",
+    false,
   );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "a deftype enum slot must reject numbers");
-  let output = format!(
-    "{}{}",
-    String::from_utf8_lossy(&rejected.stdout),
-    String::from_utf8_lossy(&rejected.stderr)
+  let ok = check_all_defs_edn_doc(&doc);
+  assert!(
+    ok.is_ok(),
+    "a deftype AnyStruct slot accepts nominal struct callback arguments:\n{}",
+    format_check_diagnostics(&ok)
   );
+
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "anonymous",
+    "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    true,
+  );
+  let rejected = check_all_defs_edn_doc(&doc);
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "a deftype enum slot must reject numbers:\n{output}");
   assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
 fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/enum-slot-nominal-argument.cirru", &snapshot).unwrap();
-  for args in [
-    vec![
-      "edit",
-      "def",
-      "demo.main/ViewDispatch",
-      "--overwrite",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ deftype ViewDispatch AnyStruct",
-    ],
-    vec!["edit", "schema", "demo.main/ViewDispatch", "--clear"],
-    vec![
-      "edit",
-      "def",
-      "demo.main/RemoteOp",
-      "--overwrite",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ defstruct RemoteOp (:send String)",
-    ],
-    vec![
-      "edit",
-      "schema",
-      "demo.main/RemoteOp",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote StructDef",
-    ],
-  ] {
-    assert_success(&run_calcit(&snapshot, &args), "configure a deftype AnyStruct slot");
-  }
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
-    "a deftype AnyStruct slot accepts a named struct",
+  let source = fs::read_to_string("tests/fixtures/enum-slot-nominal-argument.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "ViewDispatch",
+    "quote $ deftype ViewDispatch AnyStruct",
+    true,
   );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/invoke",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
-      ],
-    ),
-    "pass an unrelated number to the open struct slot",
-  );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(!rejected.status.success(), "AnyStruct must reject Number");
-  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_FN_ARG_TYPE_MISMATCH"));
+  clear_edn_schema(&mut doc, "demo.main", "ViewDispatch");
+  set_edn_def(&mut doc, "demo.main", "RemoteOp", "quote $ defstruct RemoteOp (:send String)", true);
+  set_edn_schema(&mut doc, "demo.main", "RemoteOp", "quote StructDef");
 
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/invoke",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |hello)",
-      ],
-    ),
-    "restore the named struct argument",
-  );
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "def",
-        "demo.main/ViewDispatch",
-        "--overwrite",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defstruct ViewDispatch (:send String)",
-      ],
-    ),
-    "bind the slot to a different nominal struct",
-  );
-  let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  let ok = check_all_defs_edn_doc(&doc);
   assert!(
-    !rejected.status.success(),
-    "a nominal slot must reject a different struct with the same fields"
+    ok.is_ok(),
+    "a deftype AnyStruct slot accepts a named struct:\n{}",
+    format_check_diagnostics(&ok)
   );
-  assert!(String::from_utf8_lossy(&rejected.stdout).contains("E_FN_ARG_TYPE_MISMATCH"));
+
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "invoke",
+    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    true,
+  );
+  let rejected = check_all_defs_edn_doc(&doc);
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "AnyStruct must reject Number:\n{output}");
+  assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
+
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "invoke",
+    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |hello)",
+    true,
+  );
+  set_edn_def(
+    &mut doc,
+    "demo.main",
+    "ViewDispatch",
+    "quote $ defstruct ViewDispatch (:send String)",
+    true,
+  );
+  let rejected = check_all_defs_edn_doc(&doc);
+  let output = format_check_diagnostics(&rejected);
+  assert!(
+    !rejected.is_ok(),
+    "a nominal slot must reject a different struct with the same fields:\n{output}"
+  );
+  assert!(output.contains("E_FN_ARG_TYPE_MISMATCH"), "{output}");
 }
 
 #[test]
@@ -574,50 +442,58 @@ fn option_fn_field_lambdas_take_the_payload_type() {
 
 #[test]
 fn explicit_dynamic_alias_does_not_recover_asserted_trait_capabilities() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/enum-slot-alias.cirru", &snapshot).unwrap();
-  for (kind, target, code) in [
-    ("def", "RawOpen", "quote $ def RawOpen ([] 1)"),
-    ("schema", "RawOpen", "quote Dynamic"),
-    (
-      "def",
-      "OpenCountable",
-      "quote $ def OpenCountable $ let ((raw RawOpen)) (assert-traits raw calcit.core/Countable) raw",
-    ),
-    ("schema", "OpenCountable", "quote Dynamic"),
-    ("def", "AliasCountable", "quote $ def AliasCountable OpenCountable"),
-    ("def", "consume-countable", "quote $ defn consume-countable (x) &unit"),
-    (
-      "schema",
-      "consume-countable",
-      "quote $ Fn T (-> Unit) (:generics T) (:where $ T calcit.core/Countable)",
-    ),
-    ("def", "main!", "quote $ defn main! () (consume-countable AliasCountable) &unit"),
-  ] {
-    let target = format!("app.main/{target}");
-    let mut args = vec!["edit", kind, &target, "--input-format", "cirru", "--code", code];
-    if target == "app.main/main!" {
-      args.push("--overwrite");
-    }
-    assert_success(&run_calcit(&snapshot, &args), "prepare asserted capability alias");
-  }
+  let source = fs::read_to_string("tests/fixtures/enum-slot-alias.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(&mut doc, "app.main", "RawOpen", "quote $ def RawOpen ([] 1)", false);
+  set_edn_schema(&mut doc, "app.main", "RawOpen", "quote Dynamic");
+  set_edn_def(
+    &mut doc,
+    "app.main",
+    "OpenCountable",
+    "quote $ def OpenCountable $ let ((raw RawOpen)) (assert-traits raw calcit.core/Countable) raw",
+    false,
+  );
+  set_edn_schema(&mut doc, "app.main", "OpenCountable", "quote Dynamic");
+  set_edn_def(
+    &mut doc,
+    "app.main",
+    "AliasCountable",
+    "quote $ def AliasCountable OpenCountable",
+    false,
+  );
+  clear_edn_schema(&mut doc, "app.main", "AliasCountable");
+  set_edn_def(
+    &mut doc,
+    "app.main",
+    "consume-countable",
+    "quote $ defn consume-countable (x) &unit",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "app.main",
+    "consume-countable",
+    "quote $ Fn T (-> Unit) (:generics T) (:where $ T calcit.core/Countable)",
+  );
+  set_edn_def(
+    &mut doc,
+    "app.main",
+    "main!",
+    "quote $ defn main! () (consume-countable AliasCountable) &unit",
+    true,
+  );
 
-  let rejected = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!rejected.status.success(), "explicit Dynamic must not recover a Trait capability");
+  let rejected = check_edn_doc_with(&doc, &CheckOptions::new().with_proof_audit(true));
+  let output = format_check_diagnostics(&rejected);
+  assert!(!rejected.is_ok(), "explicit Dynamic must not recover a Trait capability:\n{output}");
+  assert!(output.contains("_GENERIC_WHERE_BOUND_MISMATCH"), "{output}");
+
+  clear_edn_schema(&mut doc, "app.main", "OpenCountable");
+  let ok = check_edn_doc_with(&doc, &CheckOptions::new().with_proof_audit(true));
   assert!(
-    String::from_utf8_lossy(&rejected.stderr).contains("_GENERIC_WHERE_BOUND_MISMATCH"),
-    "{}",
-    String::from_utf8_lossy(&rejected.stderr)
-  );
-
-  assert_success(
-    &run_calcit(&snapshot, &["edit", "schema", "app.main/OpenCountable", "--clear"]),
-    "remove the open declaration for the inference control",
-  );
-  assert_success(
-    &run_calcit(&snapshot, &["--check-only"]),
-    "a missing schema can retain independently checked trait evidence",
+    ok.is_ok(),
+    "a missing schema can retain independently checked trait evidence:\n{}",
+    format_check_diagnostics(&ok)
   );
 }
 
@@ -1624,29 +1500,34 @@ fn recur_arguments_follow_the_lexical_function_contract() {
 fn methods_on_a_schema_alias_dispatch_through_the_aliased_type() {
   // `Coord` is a plain schema alias for `List Number`, so `.rest xs` keeps the
   // list contract and `recur` accepts it (#2590); unknown methods still fail.
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
-  assert_success(&run_calcit(&snapshot, &["config", "set", "target", "native"]), "set native target");
-  let set_schema = |name: &str, code: &str| {
-    let target = format!("app.main/{name}");
-    assert_success(
-      &run_calcit(&snapshot, &["edit", "schema", target.as_str(), "--code", code]),
-      "edit schema",
-    );
-  };
-  edit_definition(&snapshot, "Coord", "quote $ deftype Coord $ List Number", false);
-  edit_definition(
-    &snapshot,
+  let source = fs::read_to_string("calcit/add.cirru").expect("minimal snapshot fixture should read");
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_default_entry_target(&mut doc, "native");
+  set_edn_def(&mut doc, "app.main", "Coord", "quote $ deftype Coord $ List Number", false);
+  set_edn_def(
+    &mut doc,
+    "app.main",
     "drain",
     "quote $ defn drain (xs acc) $ if (.empty? xs) acc $ recur (.rest xs) (+ acc (.len xs))",
     false,
   );
-  set_schema("drain", "quote $ Fn app.main/Coord Number (-> Number)");
-  edit_definition(&snapshot, "main!", "quote $ defn main! () $ println $ drain ([] 1 2 3) 0", true);
-  set_schema("main!", "quote $ Fn (-> Unit) (:features :io)");
+  set_edn_schema(&mut doc, "app.main", "drain", "quote $ Fn app.main/Coord Number (-> Number)");
+  set_edn_def(
+    &mut doc,
+    "app.main",
+    "main!",
+    "quote $ defn main! () $ println $ drain ([] 1 2 3) 0",
+    true,
+  );
+  set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Unit) (:features :io)");
 
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "methods on a schema alias");
+  let ok = check_edn_doc_with(&doc, &CheckOptions::new().with_proof_audit(true));
+  assert!(ok.is_ok(), "methods on a schema alias:\n{}", format_check_diagnostics(&ok));
+
+  // Verify runtime execution and stdout via CLI subprocess.
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(&snapshot, cirru_edn::format(&doc, true).unwrap()).unwrap();
   let run = run_calcit(&snapshot, &[]);
   assert_success(&run, "run recursion over a schema alias");
   assert!(
@@ -1655,17 +1536,15 @@ fn methods_on_a_schema_alias_dispatch_through_the_aliased_type() {
     String::from_utf8_lossy(&run.stdout)
   );
 
-  edit_definition(&snapshot, "bad", "quote $ defn bad (xs) $ .no-such-method xs", false);
-  set_schema("bad", "quote $ Fn app.main/Coord (-> Number)");
-  edit_definition(&snapshot, "main!", "quote $ defn main! () $ println $ bad $ [] 1", true);
-  let unknown = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!unknown.status.success(), "unknown method on a schema alias must fail checking");
-  let stderr = String::from_utf8_lossy(&unknown.stderr);
-  let stdout = String::from_utf8_lossy(&unknown.stdout);
+  set_edn_def(&mut doc, "app.main", "bad", "quote $ defn bad (xs) $ .no-such-method xs", false);
+  set_edn_schema(&mut doc, "app.main", "bad", "quote $ Fn app.main/Coord (-> Number)");
+  set_edn_def(&mut doc, "app.main", "main!", "quote $ defn main! () $ println $ bad $ [] 1", true);
+  let unknown = check_edn_doc_with(&doc, &CheckOptions::new().with_proof_audit(true));
+  let report = format_check_diagnostics(&unknown);
+  assert!(!unknown.is_ok(), "unknown method on a schema alias must fail checking:\n{report}");
   assert!(
-    stderr.contains("unknown method `.no-such-method` for type app.main/Coord")
-      || stdout.contains("unknown method `.no-such-method` for type app.main/Coord"),
-    "stdout:\n{stdout}\nstderr:\n{stderr}"
+    report.contains("unknown method `.no-such-method` for type app.main/Coord"),
+    "diagnostics:\n{report}"
   );
 }
 
@@ -2299,12 +2178,9 @@ fn each_method_keeps_the_element_callback_relation() {
       ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
     );
   assert_ne!(open_source, fixture, "open receiver: fixture edit should apply");
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::write(&snapshot, &open_source).expect("variant should write");
-  let output = run_calcit(&snapshot, &["--check-only"]);
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(!output.status.success(), "open receiver should be rejected");
+  let open_outcome = check_edn_with(&open_source, &CheckOptions::new().with_proof_audit(true).with_assertion_proof(true));
+  let stderr = format_check_diagnostics(&open_outcome);
+  assert!(!open_outcome.is_ok(), "open receiver should be rejected");
   assert!(
     stderr.contains("E_CALL_ARGUMENT_UNPROVEN") && stderr.contains("`.each`"),
     "open receiver:\n{stderr}"
@@ -2491,16 +2367,20 @@ fn option_erasure_written_in_a_macro_body_is_reported_once_on_the_macro() {
 fn proven_trait_method_inside_get_survives_the_proof_audit() {
   // The direct callable generated for `.get-name` has no source code; the
   // default proof audit must reuse it rather than report it missing (#2598).
+  let source = fs::read_to_string("tests/fixtures/trait-method-in-get.cirru").unwrap();
+  let default_ok = check_edn_with(&source, &CheckOptions::new().with_proof_audit(true));
+  assert!(default_ok.is_ok(), "--check-only:\n{}", format_check_diagnostics(&default_ok));
+  let all_ok = check_edn_with(&source, &CheckOptions::new().with_all_defs(true).with_proof_audit(true));
+  assert!(all_ok.is_ok(), "--check-only --all-defs:\n{}", format_check_diagnostics(&all_ok));
+
+  // Scoped `--ns` CLI check stays covered via subprocess.
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
-  fs::copy("tests/fixtures/trait-method-in-get.cirru", &snapshot).unwrap();
-  for args in [
-    vec!["--check-only"],
-    vec!["--check-only", "--all-defs"],
-    vec!["--check-only", "--ns", "app.min"],
-  ] {
-    assert_success(&run_calcit(&snapshot, &args), &args.join(" "));
-  }
+  fs::write(&snapshot, &source).unwrap();
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--ns", "app.min"]),
+    "--check-only --ns app.min",
+  );
 }
 
 #[test]
@@ -2868,22 +2748,23 @@ fn string_type_slot_bindings_are_rejected_until_edit_format() {
 
 #[test]
 fn bare_union_assertion_rejects_a_nonmember() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("calcit/test-union.cirru", &snapshot).expect("union fixture should copy");
-  edit_def_at(
-    &snapshot,
-    "test-union.main/main!",
+  let source = fs::read_to_string("calcit/test-union.cirru").expect("union fixture should read");
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(
+    &mut doc,
+    "test-union.main",
+    "main!",
     "quote $ defn main! () (assert-type true test-union.main/CssValue) &unit",
+    true,
   );
-  edit_schema_at(&snapshot, "test-union.main/main!", "Unit");
+  set_edn_schema(&mut doc, "test-union.main", "main!", "quote $ Fn (-> Unit)");
 
-  let output = run_calcit(&snapshot, &["--check-only"]);
-  assert!(!output.status.success(), "a String or Number union cannot contain Bool");
-  let stderr = String::from_utf8_lossy(&output.stderr);
+  let outcome = check_default_edn_doc(&doc);
+  let diag = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "a String or Number union cannot contain Bool:\n{diag}");
   assert!(
-    stderr.contains("E_ASSERT_TYPE_MISMATCH") && stderr.contains("CssValue") && stderr.contains("bool"),
-    "{stderr}"
+    diag.contains("E_ASSERT_TYPE_MISMATCH") && diag.contains("CssValue") && diag.contains("bool"),
+    "{diag}"
   );
 }
 
@@ -3482,23 +3363,22 @@ fn effect_error_policy_blocks_native_runs_without_the_proof_audit() {
   }
 }
 
+#[cfg(feature = "wasm")]
 #[test]
 fn wasm_try_parse_json_rejects_an_unproven_result_prototype() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-  fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
-  edit_definition(
-    &snapshot,
+  let source = fs::read_to_string("calcit/add.cirru").expect("minimal snapshot fixture should read");
+  let mut doc = cirru_edn::parse(&source).unwrap();
+  set_edn_def(
+    &mut doc,
+    "app.main",
     "check-prototype",
     "quote $ defwasm-export check-prototype () (if (.ok? (&try-parse-json (.unwrap (&try-parse-json Result |1)) |1)) 1 0)",
     false,
   );
-  edit_schema(&snapshot, "check-prototype", "Number");
-  let output_dir = directory.0.join("unknown-prototype-wasm");
-  let emitted = run_calcit(&snapshot, &["wasm", "--emit-path", output_dir.to_str().expect("UTF-8 output path")]);
-  assert!(!emitted.status.success(), "an unproven enum prototype must not be ignored");
-  let stderr = String::from_utf8_lossy(&emitted.stderr);
-  assert!(!stderr.is_empty(), "expected rejection diagnostic for unproven enum prototype");
+  set_edn_schema(&mut doc, "app.main", "check-prototype", "quote $ Fn (-> Number)");
+  let err =
+    check_wasm_edn_doc(&doc, false, calcit::wasm::WasmBoundary::Native).expect_err("an unproven enum prototype must not be ignored");
+  assert!(!err.is_empty(), "expected rejection diagnostic for unproven enum prototype");
 }
 
 #[test]
@@ -8118,9 +7998,7 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
 
   // Positive: Result<Never, String> vs Result<Number, Never> and custom 2-param Either<A, B>
   // unify symmetrically in both orders under strict check and static-core CoreLint.
-  fs::write(
-    &snapshot,
-    r#"{} (:package |demo)
+  let pos_source = r#"{} (:package |demo)
   :entries $ {}
     :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
       :feature-policy $ {}
@@ -8158,17 +8036,18 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
-"#,
-  )
-  .expect("write symmetric never join positive snapshot");
+"#;
+  fs::write(&snapshot, pos_source).expect("write symmetric never join positive snapshot");
 
   assert_success(
     &run_calcit(&snapshot, &["--check-only", "--static-core"]),
     "complementary multi-param generics must pass strict check and CoreLint",
   );
-  assert_success(
-    &run_calcit(&snapshot, &[]),
-    "complementary multi-param generics must execute cleanly",
+  let eval = eval_default_edn(pos_source);
+  assert!(
+    eval.is_ok(),
+    "complementary multi-param generics must execute cleanly:\n{}",
+    format_eval_diagnostics(&eval)
   );
 
   // Negative: conflicting concrete slots in Ok, Err, variadic 3rd arg, or custom Either
@@ -8216,12 +8095,7 @@ fn symmetric_never_join_accepts_complementary_multi_param_generics_and_rejects_c
 
 #[test]
 fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.snapshot();
-
-  fs::write(
-    &snapshot,
-    r#"{} (:package |demo)
+  let pos_source = r#"{} (:package |demo)
   :entries $ {}
     :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
       :feature-policy $ {}
@@ -8280,26 +8154,25 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.main
-"#,
-  )
-  .expect("write union match foldl assoc positive snapshot");
+"#;
 
-  let pos_source = fs::read_to_string(&snapshot).unwrap();
-  let all_defs_ok = check_all_defs_edn(&pos_source);
+  let all_defs_ok = check_all_defs_edn(pos_source);
   assert!(
     all_defs_ok.is_ok(),
     "foldl empty map + assoc inside recursive defunion match must pass --check-only --ns:\n{}",
     format_check_diagnostics(&all_defs_ok)
   );
-  let default_ok = check_default_edn(&pos_source);
+  let default_ok = check_default_edn(pos_source);
   assert!(
     default_ok.is_ok(),
     "foldl empty map + assoc inside recursive defunion match must pass --check-only:\n{}",
     format_check_diagnostics(&default_ok)
   );
-  assert_success(
-    &run_calcit(&snapshot, &[]),
-    "foldl empty map + assoc inside recursive defunion match must execute cleanly",
+  let eval = eval_default_edn(pos_source);
+  assert!(
+    eval.is_ok(),
+    "foldl empty map + assoc inside recursive defunion match must execute cleanly:\n{}",
+    format_eval_diagnostics(&eval)
   );
 
   // Soundness: concrete Map String Number must still reject a Number key in assoc.
