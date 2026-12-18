@@ -3059,6 +3059,71 @@ function $mapMapValues(m, f) {
   return out;
 }
 
+function $mapMapKeys(m, f) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    const nextKey = f(k);
+    const hit = $mapFindKey(out, nextKey);
+    out.set(hit.found ? hit.key : nextKey, v);
+  }
+  return out;
+}
+
+function $mapFilterValues(m, pred) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    if (pred(v)) out.set(k, v);
+  }
+  return out;
+}
+
+function $mapFilterKeys(m, pred) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    if (pred(k)) out.set(k, v);
+  }
+  return out;
+}
+
+function $listTakeWhile(xs, pred) {
+  const out = [];
+  for (const item of xs) {
+    if (!pred(item)) break;
+    out.push(item);
+  }
+  return out;
+}
+
+function $listDropWhile(xs, pred) {
+  let i = 0;
+  while (i < xs.length && pred(xs[i])) i++;
+  return xs.slice(i);
+}
+
+function $listEnumerate(xs) {
+  const out = new Array(xs.length);
+  for (let i = 0; i < xs.length; i++) out[i] = [i, xs[i]];
+  return out;
+}
+
+function $listIndexBy(xs, f) {
+  const out = new Map();
+  for (const item of xs) {
+    const key = f(item);
+    const hit = $mapFindKey(out, key);
+    out.set(hit.found ? hit.key : key, item);
+  }
+  return out;
+}
+
+function $setSubset(xs, ys) {
+  if (xs.size > ys.size) return false;
+  for (const item of xs) {
+    if (!$setHas(ys, item)) return false;
+  }
+  return true;
+}
+
 function $strSplitOnce(s, sep) {
   const idx = s.indexOf(sep);
   if (idx < 0) return $none;
