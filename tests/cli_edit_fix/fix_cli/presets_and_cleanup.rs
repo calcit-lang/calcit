@@ -877,6 +877,177 @@ fn redundant_hint_fn_rule_reports_and_removes_only_hints_the_context_repeats() {
 }
 
 #[test]
+fn redundant_hint_fn_rule_preserves_effectful_async_and_empty_container_hints_and_staged_validation_checks_effects() {
+  let (_directory, snapshot) = write_snapshot(
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |wrap-open $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Fn Number (-> R)) (-> (Option R)) (:generics R)
+          :code $ quote
+            defn wrap-open (f)
+              Some $ f 1
+        |run-async $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Fn Number (-> Number) (:async)) (-> Unit)
+          :code $ quote
+            defn run-async (f)
+              , &unit
+        |as-prompt-task $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Fn String (-> Unit) (:features :io :state)) (-> (Fn String (-> Unit) (:features :io :state)))
+          :code $ quote
+            defn as-prompt-task (f)
+              fn (text)
+                fn-type $ Fn String (-> Unit) (:features :io :state)
+                f text
+                , &unit
+        |async-callback $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn async-callback ()
+              run-async $ fn (n)
+                fn-type $ Fn Number (-> Number) (:async)
+                , n
+        |fold-empty-result-map $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List String) (-> (Result (Map String Number) String))
+          :code $ quote
+            defn fold-empty-result-map (entries)
+              let
+                  init $ Result :ok ({})
+                foldl entries init $ fn (acc item)
+                  fn-type $ Fn (Result (Map String Number) String) String (-> (Result (Map String Number) String))
+                  match acc
+                    (:err e) (Result :err e)
+                    (:ok m) (Result :ok $ &map:assoc m item 1)
+        |open-empty-result $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (Option (Result (Map String Number) String)))
+          :code $ quote
+            defn open-empty-result ()
+              wrap-open $ fn (n)
+                fn-type $ Fn Number (-> (Result (Map String Number) String))
+                Result :ok ({})
+        |pure-redundant $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+          :code $ quote
+            defn pure-redundant (xs)
+              .map xs $ fn (n)
+                fn-type $ Fn Number (-> Number)
+                &+ n 1
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+          :code $ quote
+            defn main! ()
+              let
+                  task $ as-prompt-task $ fn (s)
+                    fn-type $ Fn String (-> Unit) (:features :io :state)
+                    println s
+                task |hi
+                async-callback
+                fold-empty-result-map $ [] |a
+                open-empty-result
+                pure-redundant $ [] 1 2
+                , &unit
+"#,
+  );
+
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "baseline check-only passes",
+  );
+
+  let base = ["--rule", "redundant-hint-fn-v1", "--format", "json"];
+  let report = run_fix_json(&snapshot, &base, "preview soundness cases");
+  let suggestions = report["data"]["suggestions"].as_array().unwrap();
+  assert_eq!(suggestions.len(), 1, "only pure-redundant should be flagged: {report}");
+  assert_eq!(suggestions[0]["definition"], "demo.main/pure-redundant");
+  assert_eq!(report["data"]["validation"]["status"], "passed");
+
+  apply_fix_json(&snapshot, &base, report["revision"].as_str().unwrap(), "apply pure redundant hint");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "check-only passes after applying redundant-hint-fn-v1",
+  );
+
+  // Verify staged validation (CALCIT_FIX_VALIDATE_ONLY=1) catches effect errors
+  // and proof-audit errors if an unannotated lambda ever broke them.
+  let (_bad_dir, bad_snapshot) = write_snapshot(
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.bad/main!) (:mode :js) (:reload-fn 'demo.bad/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.bad $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |) (:code $ quote (ns demo.bad))
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn main! ()
+              println |missing-io
+              , &unit
+"#,
+  );
+  let validate = std::process::Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .args([bad_snapshot.to_str().unwrap(), "fix", "--rule", "redundant-hint-fn-v1"])
+    .env("CALCIT_FIX_VALIDATE_ONLY", "1")
+    .output()
+    .expect("run staged validation");
+  assert!(!validate.status.success(), "staged validation must reject E_IO_FEATURE_REQUIRED");
+  let stderr = String::from_utf8_lossy(&validate.stderr);
+  assert!(
+    stderr.contains("E_IO_FEATURE_REQUIRED"),
+    "expected E_IO_FEATURE_REQUIRED, got: {stderr}"
+  );
+
+  let (_unproven_dir, unproven_snapshot) = write_snapshot(
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.unproven/main!) (:mode :js) (:reload-fn 'demo.unproven/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.unproven $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |) (:code $ quote (ns demo.unproven))
+      :defs $ {}
+        |need-num-map $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Map String Number) (-> Unit)
+          :code $ quote
+            defn need-num-map (m)
+              , &unit
+        |pass-dyn $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Dynamic (-> Unit) (:open :host)
+          :code $ quote
+            defn pass-dyn (d)
+              need-num-map d
+              , &unit
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn main! ()
+              , &unit
+"#,
+  );
+  let validate_unproven = std::process::Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .args([unproven_snapshot.to_str().unwrap(), "fix", "--rule", "redundant-hint-fn-v1"])
+    .env("CALCIT_FIX_VALIDATE_ONLY", "1")
+    .env_remove("CALCIT_PROOF_AUDIT")
+    .output()
+    .expect("run staged proof validation");
+  assert!(
+    !validate_unproven.status.success(),
+    "staged validation must reject proof-audit failure"
+  );
+  let unproven_stderr = String::from_utf8_lossy(&validate_unproven.stderr);
+  assert!(
+    unproven_stderr.contains("E_CALL_ARGUMENT_UNPROVEN"),
+    "expected E_CALL_ARGUMENT_UNPROVEN, got: {unproven_stderr}"
+  );
+}
+
+#[test]
 fn legacy_comment_nil_rule_rewrites_only_proven_empty_sites_to_unit() {
   let (_directory, snapshot) = write_snapshot(
     r#"

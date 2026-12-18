@@ -333,6 +333,8 @@ pub fn handle_fix_command(
   if effect_features && !validation_only {
     runner::preprocess::start_effect_summaries();
   }
+  let mut blocking_advisories = Vec::new();
+  let mut audit_warnings = Vec::new();
   let warnings = if selected_rules.contains(&CORE_ABSENCE_RULE) && !validation_only {
     // Old arities can fail before a migration plan exists. Retain those errors
     // as review diagnostics; missing compiler evidence cannot authorize a fix.
@@ -395,7 +397,25 @@ pub fn handle_fix_command(
     }
     migration_warnings.unwrap_or(review.warnings)
   } else if validation_only {
-    compile_selected_definitions(&selected_definitions)?
+    let warnings = compile_selected_definitions(&selected_definitions)?;
+    if selected_rules.contains(&REDUNDANT_HINT_FN_RULE) {
+      blocking_advisories = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories()).0;
+      if runner::preprocess::default_proof_enabled() {
+        let proof_warnings = RefCell::new(Vec::new());
+        runner::preprocess::check_with_default_proof(&proof_warnings, || {
+          for (namespace, definition) in &selected_definitions {
+            with_definition_entry_context(namespace, definition, || {
+              runner::preprocess::ensure_ns_def_compiled(namespace, definition, &proof_warnings, &CallStackList::default())
+            })
+            .map_err(|failure| format!("Failed to preprocess fix target {namespace}/{definition}: {failure}"))?;
+          }
+          Ok::<_, String>(())
+        })?;
+        drop(runner::preprocess::take_advisories());
+        audit_warnings = proof_warnings.into_inner();
+      }
+    }
+    warnings
   } else if local_rename {
     // The planner proves the renamed definition itself; the original may not
     // preprocess when its old name is now read as a builtin (#2049).
@@ -609,8 +629,9 @@ pub fn handle_fix_command(
     } else if options.workflow.is_some() {
       vec![]
     } else {
-      warnings
+      let mut combined = warnings
         .iter()
+        .chain(audit_warnings.iter())
         .filter(|warning| warning.code() != Some(REMOVED_DATA_API_DIAGNOSTIC))
         // Helper calls left for review keep their own warning; they are what
         // `core-option-method-v1` reports, not an effect of the staged fix.
@@ -622,8 +643,12 @@ pub fn handle_fix_command(
           !(warning.code() == Some("E_REMOVED_CORE_FUNCTION")
             && (warning.to_string().contains("unknown `;nil`") || warning.to_string().contains("unknown `%::`")))
         })
+        .chain(blocking_advisories.iter())
         .map(ToString::to_string)
-        .collect::<Vec<_>>()
+        .collect::<Vec<_>>();
+      let mut seen = HashSet::new();
+      combined.retain(|item| seen.insert(item.clone()));
+      combined
     };
     if !unexpected.is_empty() {
       return Err(format!(

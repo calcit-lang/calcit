@@ -30,6 +30,7 @@ fn owned_definition_context_restores_caller_evidence_and_permissions_on_unwind()
     callee_owned_generics: Arc::from([]),
     offered_return: None,
     check_return: false,
+    redundant_hint: RedundantHintContext::SameAsExpected,
   }));
   // The offer addresses the form one level below the caller.
   let offered_callback = || {
@@ -873,6 +874,7 @@ fn reentrant_capture_recheck_discards_duplicate_body_warnings() {
     callee_owned_generics: Arc::from([]),
     offered_return: None,
     check_return: false,
+    redundant_hint: RedundantHintContext::SameAsExpected,
   }));
   let mut scope = ScopeTypes::new();
   scope.insert(Arc::from("captured"), calcit::DYNAMIC_TYPE.clone());
@@ -12917,7 +12919,7 @@ fn legacy_fn_constructor_syntax_emits_w_legacy_syntax_in_type_forms() {
 }
 
 #[test]
-fn redundant_hint_records_matching_effectful_and_async_callbacks_but_skips_mismatches() {
+fn redundant_hint_skips_effectful_and_async_callbacks_when_not_lexically_inherited() {
   let _guard = lock_preprocess_test_state();
   clear_redundant_hint_sites();
   let respo_ns = "tests.respo_types";
@@ -12951,11 +12953,24 @@ defn run-async-io (f)
   hint-fn $ Fn (Fn Number (-> Number) (:async) (:features :io)) (-> Unit)
   , &unit
 
+defn as-prompt-task (f)
+  hint-fn $ Fn (Fn String (-> Unit) (:features :io :state)) (-> (Fn String (-> Unit) (:features :io :state)))
+  fn (text)
+    fn-type $ Fn String (-> Unit) (:features :io :state)
+    f text
+    , &unit
+
 defn matching-on-click ()
   hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
   ButtonAttrs :on-click $ fn (e d!)
     fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
     d! (:kind e) &unit
+
+defn pure-on-click ()
+  hint-fn $ Fn (-> ButtonAttrs)
+  ButtonAttrs :on-click $ fn (e d!)
+    fn-type $ Fn Event DispatchFn (-> Unit)
+    , &unit
 
 defn weaker-on-click ()
   hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
@@ -13013,7 +13028,9 @@ defn if-branch-on-click (flag)
 
   let warnings = RefCell::new(vec![]);
   for def in [
+    "as-prompt-task",
     "matching-on-click",
+    "pure-on-click",
     "weaker-on-click",
     "extra-feature-on-click",
     "matching-async",
@@ -13034,13 +13051,96 @@ defn if-branch-on-click (flag)
   defs.sort();
   assert_eq!(
     defs,
-    vec![
-      format!("{app_ns}/if-branch-on-click"),
-      format!("{app_ns}/if-branch-on-click"),
-      format!("{app_ns}/matching-async"),
-      format!("{app_ns}/matching-on-click"),
-    ],
-    "unexpected redundant hint sites: {sites:?}"
+    vec![format!("{app_ns}/pure-on-click")],
+    "only pure callback duplicating context should be redundant, got: {sites:?}"
+  );
+  clear_redundant_hint_sites();
+}
+
+#[test]
+fn redundant_hint_skips_return_context_dependent_empty_containers_and_self_specialized_folds() {
+  let _guard = lock_preprocess_test_state();
+  clear_redundant_hint_sites();
+  let app_ns = "tests.redundant_hint_containers";
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  snap.files.insert(
+    app_ns.to_owned(),
+    crate::snapshot::create_file_from_snippet(
+      r#"ns tests.redundant_hint_containers
+
+defstruct Box (:item Dynamic)
+
+defn wrap-open (f)
+  hint-fn $ Fn (Fn Number (-> R)) (-> (Option R)) (:generics R)
+  Some $ f 1
+
+defn fold-empty-result-map (entries)
+  hint-fn $ Fn (List String) (-> (Result (Map String Number) String))
+  let
+      init $ Result :ok ({})
+    foldl entries init $ fn (acc item)
+      fn-type $ Fn (Result (Map String Number) String) String (-> (Result (Map String Number) String))
+      match acc
+        (:err e) (Result :err e)
+        (:ok m) (Result :ok $ &map:assoc m item 1)
+
+defn open-return-empty-map ()
+  hint-fn $ Fn (-> (Option (Result (Map String Number) String)))
+  wrap-open $ fn (n)
+    fn-type $ Fn Number (-> (Result (Map String Number) String))
+    Result :ok ({})
+
+defn map-indexed-empty-result (xs)
+  hint-fn $ Fn (List String) (-> (List (Result (Map String Number) String)))
+  let
+      mapped $ map-indexed xs $ fn (idx item)
+        fn-type $ Fn Number String (-> (Result (Map String Number) String))
+        Result :ok ({})
+    , mapped
+
+defn pure-redundant-map (xs)
+  hint-fn $ Fn (List Number) (-> (List Number))
+  .map xs $ fn (n)
+    fn-type $ Fn Number (-> Number)
+    &+ n 1
+"#,
+    )
+    .expect("container test snippet parses"),
+  );
+  set_project_namespaces(&HashSet::from([app_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear caches");
+
+  let prep_warnings = RefCell::new(vec![]);
+  for def in ["Box", "wrap-open"] {
+    ensure_ns_def_compiled(app_ns, def, &prep_warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("{def} failed to compile: {err:?}"));
+  }
+  let warnings = RefCell::new(vec![]);
+  for def in [
+    "fold-empty-result-map",
+    "open-return-empty-map",
+    "map-indexed-empty-result",
+    "pure-redundant-map",
+  ] {
+    ensure_ns_def_compiled(app_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("{def} failed to compile: {err:?}"));
+  }
+  assert!(
+    warnings.borrow().is_empty(),
+    "expected 0 preprocess warnings, got: {:?}",
+    warnings.borrow()
+  );
+
+  let sites = redundant_hint_sites();
+  let defs: Vec<String> = sites.iter().map(|site| format!("{}/{}", site.ns, site.def)).collect();
+  assert_eq!(
+    defs,
+    vec![format!("{app_ns}/pure-redundant-map")],
+    "empty-container return-context and fold hints must NOT be marked redundant: {sites:?}"
   );
   clear_redundant_hint_sites();
 }
