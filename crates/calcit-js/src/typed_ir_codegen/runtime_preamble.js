@@ -259,6 +259,7 @@ function $callMethod(receiver, method, ...args) {
       case "or": return receiver.tag === "some" ? receiver : args[0];
       case "or-else": return receiver.tag === "some" ? receiver : args[0]();
       case "filter": return $optionFilter(receiver, args[0]);
+      case "zip": return $optionZip(receiver, args[0]);
       case "ok-or": return $optionOkOr(receiver, args[0]);
       case "ok-or-else": return $optionOkOrElse(receiver, args[0]);
       case "fold": return $optionFold(receiver, args[0], args[1]);
@@ -280,6 +281,7 @@ function $callMethod(receiver, method, ...args) {
       case "map": return $resultMap(receiver, args[0]);
       case "map-err": return $resultMapErr(receiver, args[0]);
       case "and-then": return $resultAndThen(receiver, args[0]);
+      case "or": return $resultOr(receiver, args[0]);
       case "or-else": return $resultOrElse(receiver, args[0]);
       case "fold": return $resultFold(receiver, args[0], args[1]);
       case "eq?": return $eq(receiver, args[0]);
@@ -2970,6 +2972,16 @@ function $optionFilter(opt, f) {
   return opt && opt.tag === "some" && f(opt.fields[0]) ? opt : $none;
 }
 
+function $optionZip(opt1, opt2) {
+  return opt1 && opt1.tag === "some" && opt2 && opt2.tag === "some"
+    ? $some([opt1.fields[0], opt2.fields[0]])
+    : $none;
+}
+
+function $optionFlatten(opt) {
+  return opt && opt.tag === "some" ? opt.fields[0] : $none;
+}
+
 function $optionOkOr(opt, err) {
   return opt && opt.tag === "some" ? $ok(opt.fields[0]) : $err(err);
 }
@@ -3001,6 +3013,10 @@ function $resultErr(res) {
 
 function $resultFold(res, onErr, onOk) {
   return res && res.tag === "ok" ? onOk(res.fields[0]) : onErr(res?.fields?.[0]);
+}
+
+function $resultOr(res, fallback) {
+  return res && res.tag === "ok" ? $ok(res.fields[0]) : fallback;
 }
 
 function $flatMap(xs, f) {
@@ -3128,6 +3144,18 @@ function $strSplitOnce(s, sep) {
   const idx = s.indexOf(sep);
   if (idx < 0) return $none;
   return $some([s.slice(0, idx), s.slice(idx + sep.length)]);
+}
+
+function $strRsplitOnce(s, sep) {
+  const idx = s.lastIndexOf(sep);
+  if (idx < 0) return $none;
+  return $some([s.slice(0, idx), s.slice(idx + sep.length)]);
+}
+
+function $strRepeat(s, n) {
+  let acc = "";
+  for (let k = n; k > 0; k -= 1) acc += s;
+  return acc;
 }
 
 function $filterMapKv(m, f) {

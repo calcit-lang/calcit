@@ -872,6 +872,9 @@ pub(super) fn infer_option_or_result_method_return_type(
         .map(|sig| CalcitTypeAnnotation::core_option_type(sig.return_type.clone())),
       "and-then" => args.first().and_then(|cb| cb.ty.resolve_to_fn()).map(|sig| sig.return_type.clone()),
       "filter" => Some(CalcitTypeAnnotation::core_option_type(inner)),
+      "zip" => args.first().and_then(|other| other.ty.extract_option_inner()).map(|other_inner| {
+        CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![inner.clone(), other_inner]))))
+      }),
       "ok-or" => args
         .first()
         .map(|err| CalcitTypeAnnotation::core_result_type(inner.clone(), err.ty.clone())),
@@ -903,6 +906,10 @@ pub(super) fn infer_option_or_result_method_return_type(
         .and_then(|cb| cb.ty.resolve_to_fn())
         .map(|sig| CalcitTypeAnnotation::core_result_type(ok_ty.clone(), sig.return_type.clone())),
       "and-then" => args.first().and_then(|cb| cb.ty.resolve_to_fn()).map(|sig| sig.return_type.clone()),
+      "or" => args
+        .first()
+        .and_then(|a| a.ty.extract_result_inners())
+        .map(|(fb_ok, fb_err)| CalcitTypeAnnotation::core_result_type(choose_ok(&fb_ok), fb_err)),
       "ok" => Some(CalcitTypeAnnotation::core_option_type(ok_ty)),
       "err" => Some(CalcitTypeAnnotation::core_option_type(err_ty)),
       "fold" => args

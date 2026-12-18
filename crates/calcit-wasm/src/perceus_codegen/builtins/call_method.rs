@@ -842,6 +842,48 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
           }
         }
+        "unwrap-err" => {
+          self.expect_arity(".unwrap-err", args, 0)?;
+          let v_idx = e_layout
+            .resolve_variant_index(&EdnTag::new("err"), None)
+            .ok_or_else(|| PerceusCodegenError::new(self.owner, "enum cannot resolve `:err` for `.unwrap-err`".to_owned()))?;
+          let val_ty = wasm_val_type(expr_ty);
+          let val_is_heap = classify_ownership(expr_ty).is_heap_managed();
+          self.emit_expr(receiver)?;
+          let r_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalTee(r_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::I32Const(v_idx as i32));
+          self.emit(Instruction::I32Eq);
+          self.emit(Instruction::If(BlockType::Result(val_ty)));
+          self.block_depth += 1;
+          {
+            let v_tmp = self.alloc_local(val_ty);
+            self.emit(Instruction::LocalGet(r_tmp));
+            self.emit_load_slot(EnumLayout::payload_offset(0), val_ty);
+            self.emit(Instruction::LocalSet(v_tmp));
+            if val_is_heap {
+              self.emit(Instruction::LocalGet(v_tmp));
+              self.emit(Instruction::Call(FN_RC_DUP));
+            }
+            self.emit(Instruction::LocalGet(r_tmp));
+            self.emit(Instruction::Call(FN_RC_DROP));
+            self.emit(Instruction::LocalGet(v_tmp));
+          }
+          self.emit(Instruction::Else);
+          self.emit(Instruction::Unreachable);
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+          return Ok(());
+        }
+        "or" => {
+          self.expect_arity(".or", args, 1)?;
+          return self.emit_option_or_result_or(expr_ty, receiver, &args[0]);
+        }
+        "zip" => {
+          self.expect_arity(".zip", args, 1)?;
+          return self.emit_option_zip(expr_ty, receiver, &args[0]);
+        }
         "ok-or" => {
           self.expect_arity(".ok-or", args, 1)?;
           return self.emit_option_ok_or(expr_ty, receiver, &args[0]);

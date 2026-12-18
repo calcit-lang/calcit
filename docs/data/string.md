@@ -72,6 +72,18 @@ assert= |a $ &str:pad-right |a -3 |-
 
 这修复了旧 native 按 UTF-8 字节、JS 按 UTF-16 单元、WASM 按字节截断（可能输出不完整 UTF-8）计长度的不一致，以及旧 native 对空 pattern 报错、WASM 对 NaN 与负长度 trap 的差异。填充不做字素簇或显示宽度计算；需要按终端列宽对齐时由调用者自行处理。
 
+## 拆分与重复
+
+`split-once` 按首次出现的分隔符拆分字符串，`rsplit-once` 按最后一次出现的分隔符拆分，均返回 `Option<Tuple<String, String>>`；未找到分隔符时返回 `Option :none`，空分隔符分别在开头或末尾拆分。`str-repeat` 将字符串重复拼接指定次数，计数小于等于 `0` 时返回空串。三者在 native、JavaScript 与 WASM 上按 Unicode 标量保持一致语义。
+
+```cirru
+assert= (Some ([] |key |val=1)) $ split-once |key=val=1 |=
+assert= (Some ([] |a/b |c)) $ rsplit-once |a/b/c |/
+assert= None $ rsplit-once |plain |/
+assert= |ababab $ str-repeat |ab 3
+assert= | $ str-repeat |ab 0
+```
+
 ## Tag
 
 Calcit also provides the Tag type, written with a leading `:` such as `:demo`. Tags are interned immutable identifiers with consistent Calcit semantics across the Rust interpreter and JavaScript output. They are commonly used for struct fields, enum variants, map keys, and protocol labels; ordinary user-facing text should remain a String.
