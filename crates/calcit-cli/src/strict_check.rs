@@ -1258,6 +1258,15 @@ fn print_root_cause_groups(groups: &[RootCauseGroup]) {
   }
 }
 
+fn render_diagnostic_snippet(definition: &str, path: &[u16]) -> Option<String> {
+  if path.is_empty() {
+    return None;
+  }
+  let (ns, def) = definition.split_once('/')?;
+  let code = program::lookup_def_cirru(ns, def)?;
+  calcit_core::data::cirru_snippet::render_cirru_coord_snippet(&code, path)
+}
+
 fn print_human(data: &CheckData) {
   println!("# Strict check\n");
   println!("- status: **{}**", data.status.to_uppercase());
@@ -1297,6 +1306,9 @@ fn print_human(data: &CheckData) {
       let code = diagnostic.code.as_deref().unwrap_or("unclassified");
       println!("- {} `{code}`", diagnostic.severity);
       println!("\n```text\n{}\n```", diagnostic.message);
+      if let Some(snippet) = render_diagnostic_snippet(&diagnostic.definition, &diagnostic.path) {
+        println!("\n```cirru\n{snippet}\n```");
+      }
       if let Some(expected) = &diagnostic.expected {
         println!("\n- expected: `{expected}`");
       }

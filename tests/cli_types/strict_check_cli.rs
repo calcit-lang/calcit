@@ -8476,3 +8476,51 @@ fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
     "W_LEGACY_SYNTAX must disappear after calcit edit format:\n{recheck_diag}"
   );
 }
+
+#[test]
+fn human_check_only_renders_cirru_context_snippet_while_structured_formats_stay_clean() {
+  let (_directory, snapshot) = prepare_project();
+
+  // 1. Default human `--check-only --keep-going` includes a fenced Cirru snippet with `<--`.
+  let human = run_calcit(&snapshot, &["--check-only", "--keep-going"]);
+  assert!(!human.status.success());
+  let human_stdout = String::from_utf8_lossy(&human.stdout);
+  assert!(
+    human_stdout.contains("```cirru\n") && human_stdout.contains("<--"),
+    "human strict check should include a Cirru context snippet with pointer:\n{human_stdout}"
+  );
+
+  // 2. Fail-fast `--check-only` includes the Cirru context snippet with `<--` on stderr.
+  let fail_fast = run_calcit(&snapshot, &["--check-only"]);
+  assert!(!fail_fast.status.success());
+  let fail_fast_stderr = String::from_utf8_lossy(&fail_fast.stderr);
+  assert!(
+    fail_fast_stderr.contains("<--"),
+    "fail-fast human check should include a Cirru context snippet with pointer:\n{fail_fast_stderr}"
+  );
+
+  // 3. `--format json` remains one strictly valid JSON document without human snippet blocks.
+  let json = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
+  assert!(!json.status.success());
+  let json_stdout = String::from_utf8(json.stdout).expect("JSON stdout should be UTF-8");
+  assert!(
+    !json_stdout.contains("```cirru"),
+    "JSON output must not contain Markdown snippet fences:\n{json_stdout}"
+  );
+  let parsed_json: serde_json::Value = serde_json::from_str(&json_stdout).expect("stdout must be a single valid JSON document");
+  assert_eq!(parsed_json["command"], "check-only");
+
+  // 4. `--format edn` remains one strictly valid Cirru EDN document without human snippet blocks.
+  let edn = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "edn"]);
+  assert!(!edn.status.success());
+  let edn_stdout = String::from_utf8(edn.stdout).expect("EDN stdout should be UTF-8");
+  assert!(
+    !edn_stdout.contains("```cirru"),
+    "EDN output must not contain Markdown snippet fences:\n{edn_stdout}"
+  );
+  let parsed_edn = cirru_edn::parse(&edn_stdout).expect("stdout must be a single valid Cirru EDN document");
+  let cirru_edn::Edn::Map(root) = parsed_edn else {
+    panic!("EDN envelope should be a map");
+  };
+  assert_eq!(root.get(&cirru_edn::Edn::tag("command")), Some(&cirru_edn::Edn::str("check-only")));
+}

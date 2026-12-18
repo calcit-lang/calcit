@@ -1567,6 +1567,11 @@ impl LocatedWarning {
   pub fn print_list(list: &Vec<Self>) {
     for warn in list {
       eprintln!("{warn}");
+      if let Some(snippet) = crate::data::cirru_snippet::render_location_snippet(&warn.location) {
+        for line in snippet.lines() {
+          eprintln!("    {line}");
+        }
+      }
     }
   }
 }

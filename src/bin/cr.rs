@@ -607,6 +607,7 @@ fn run_cli() -> Result<(), String> {
     push_snapshot_level_advisories(&snapshot, &project_namespaces);
     let stats = analysis_cache::run_incremental_strict_check(&snapshot, &cli_args.input, &entries, input_cache, || {
       *program::PROGRAM_CODE_DATA.write().expect("open program data for strict check") = program::extract_program_data(&snapshot)?;
+      program::register_program_source(&snapshot);
       let builtin_warnings = RefCell::new(Vec::new());
       runner::preprocess::ensure_ns_def_compiled(
         calcit::calcit::CORE_NS,
@@ -1082,6 +1083,7 @@ fn run_cli() -> Result<(), String> {
     let mut prgm = { program::PROGRAM_CODE_DATA.write().expect("open program data") };
     *prgm = program::extract_program_data(&snapshot)?;
   }
+  program::register_program_source(&snapshot);
 
   let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
 
@@ -1523,6 +1525,7 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
     let mut program_data = program::PROGRAM_CODE_DATA.write().expect("open program data");
     *program_data = program::extract_program_data(&temp_snapshot)?;
   }
+  program::register_program_source(&temp_snapshot);
 
   // Diagnostics from loading belong to `--check-only`; set them aside so the
   // blocking ones a test's own compilation raises are told apart (0.37.0).
@@ -3278,6 +3281,7 @@ fn run_check_examples(
     let mut prgm = { program::PROGRAM_CODE_DATA.write().expect("open program data") };
     *prgm = program::extract_program_data(&temp_snapshot)?;
   }
+  program::register_program_source(&temp_snapshot);
 
   // Run the check function
   let started_time = Instant::now();
