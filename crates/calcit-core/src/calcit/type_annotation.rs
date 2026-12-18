@@ -44,9 +44,10 @@ pub(crate) use self::relations::{
   CallTypeProof, GenericBindContext, OpenPeerJoinOptions, StructuralJoinContext, StructuralJoinOutcome, bind_generic_vars_with,
   build_type_var_subst, collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names,
   family_of_bound_trait, finalize_nominal_generic_args, free_type_variable_names, insert_type_var_binding,
-  instantiate_nominal_member_type, instantiate_poly_fn_with, join_open_peer_supertype, join_structural_with, join_type_slices_with,
-  lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var, proves_trait_bound,
-  same_data_schema_annotation, synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with, unsolved_generic_names,
+  instantiate_nominal_member_type, instantiate_poly_fn_with, join_nominal_family, join_open_peer_supertype, join_structural_with,
+  join_type_slices_with, lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var,
+  proves_trait_bound, same_data_schema_annotation, synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with,
+  unsolved_generic_names,
 };
 pub use self::relations::{TypeBoundaryReason, TypeProof};
 pub use self::runtime::{

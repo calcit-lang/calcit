@@ -524,58 +524,42 @@ impl CalcitTypeAnnotation {
         left: &Arc<CalcitTypeAnnotation>,
         right: &Arc<CalcitTypeAnnotation>,
       ) -> StructuralJoinOutcome {
-        let same_enum =
-          |e1: &CalcitEnumDef, e2: &CalcitEnumDef| e1 == e2 || e1.same_nominal_definition(e2) || e1.shares_local_definition_storage(e2);
-        let same_struct = |s1: &CalcitStructDef, s2: &CalcitStructDef| {
-          s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2)
+        if matches!(
+          (left.as_ref(), right.as_ref()),
+          (CalcitTypeAnnotation::TypeRef(_, _), CalcitTypeAnnotation::TypeRef(_, _))
+        ) {
+          return StructuralJoinOutcome::NotApplicable;
+        }
+        let join_one = |_: Option<&Arc<CalcitTypeAnnotation>>, x: &Arc<CalcitTypeAnnotation>, y: &Arc<CalcitTypeAnnotation>| {
+          CalcitTypeAnnotation::join_never_inner(x, y)
         };
-        let join_args = |a1: &[Arc<CalcitTypeAnnotation>], a2: &[Arc<CalcitTypeAnnotation>]| {
-          join_type_slices_with(None, a1, a2, |_, x, y| CalcitTypeAnnotation::join_never_inner(x, y))
-        };
-        match (left.as_ref(), right.as_ref()) {
-          (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::Enum(e2, a2)) if a1.len() == a2.len() && same_enum(e1, e2) => {
-            join_args(a1, a2)
-              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), args))))
-              .unwrap_or(StructuralJoinOutcome::Incompatible)
-          }
-          (CalcitTypeAnnotation::Enum(e, a1), CalcitTypeAnnotation::TypeRef(_, a2))
-          | (CalcitTypeAnnotation::TypeRef(_, a1), CalcitTypeAnnotation::Enum(e, a2))
-            if a1.len() == a2.len()
-              && (if matches!(left.as_ref(), CalcitTypeAnnotation::Enum(_, _)) {
-                right
-              } else {
-                left
-              })
-              .resolve_to_enum()
-              .is_some_and(|o| same_enum(e, &o)) =>
-          {
-            join_args(a1, a2)
-              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Enum(e.clone(), args))))
-              .unwrap_or(StructuralJoinOutcome::Incompatible)
-          }
-          (CalcitTypeAnnotation::Struct(s1, a1), CalcitTypeAnnotation::Struct(s2, a2))
-            if a1.len() == a2.len() && same_struct(s1, s2) =>
-          {
-            join_args(a1, a2)
-              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Struct(s1.clone(), args))))
-              .unwrap_or(StructuralJoinOutcome::Incompatible)
-          }
-          (CalcitTypeAnnotation::Struct(s, a1), CalcitTypeAnnotation::TypeRef(_, a2))
-          | (CalcitTypeAnnotation::TypeRef(_, a1), CalcitTypeAnnotation::Struct(s, a2))
-            if a1.len() == a2.len()
-              && (if matches!(left.as_ref(), CalcitTypeAnnotation::Struct(_, _)) {
-                right
-              } else {
-                left
-              })
-              .resolve_to_struct()
-              .is_some_and(|o| same_struct(s, &o)) =>
-          {
-            join_args(a1, a2)
-              .map(|args| StructuralJoinOutcome::Joined(Arc::new(CalcitTypeAnnotation::Struct(s.clone(), args))))
-              .unwrap_or(StructuralJoinOutcome::Incompatible)
-          }
-          _ => StructuralJoinOutcome::NotApplicable,
+        match join_nominal_family(
+          None,
+          left,
+          right,
+          |t| match t.as_ref() {
+            CalcitTypeAnnotation::Enum(e, a) => Some((e.clone(), a.clone())),
+            CalcitTypeAnnotation::TypeRef(_, a) => t.resolve_to_enum().map(|e| (Arc::new(e), a.clone())),
+            _ => None,
+          },
+          |e1, e2| e1 == e2 || e1.same_nominal_definition(e2) || e1.shares_local_definition_storage(e2),
+          CalcitTypeAnnotation::Enum,
+          join_one,
+        ) {
+          StructuralJoinOutcome::NotApplicable => join_nominal_family(
+            None,
+            left,
+            right,
+            |t| match t.as_ref() {
+              CalcitTypeAnnotation::Struct(s, a) => Some((s.clone(), a.clone())),
+              CalcitTypeAnnotation::TypeRef(_, a) => t.resolve_to_struct().map(|s| (Arc::new(s), a.clone())),
+              _ => None,
+            },
+            |s1, s2| s1 == s2 || s1.same_nominal_definition(s2) || s1.shares_local_definition_storage(s2),
+            CalcitTypeAnnotation::Struct,
+            join_one,
+          ),
+          outcome => outcome,
         }
       }
       fn match_type_ref_names(

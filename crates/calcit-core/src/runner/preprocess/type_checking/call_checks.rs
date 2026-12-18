@@ -145,7 +145,7 @@ pub(crate) fn check_proc_arg_types(
     );
     return;
   }
-  if *proc == CalcitProc::NativeMapAssoc && actual_count >= arity.min && actual_count.is_multiple_of(2) {
+  if *proc == CalcitProc::NativeMapAssoc && actual_count >= arity.min && !CalcitProc::map_assoc_arity_ok(actual_count) {
     super::super::gen_check_warning_with_location_code(
       format!("[Error] Proc `{proc}` expects a Map followed by key/value pairs, got {actual_count} args"),
       "E_ARITY",

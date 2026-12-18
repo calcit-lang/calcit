@@ -92,13 +92,12 @@ fn extract_def_ref_pair(expr: &TypedExpr) -> Option<(String, String)> {
 
 fn narrow_primitive_by_tag(ctx: LintCtx<'_, '_>, bound_ty: &Ty, tag: &str) -> Option<Arc<Ty>> {
   let prim = Ty::builtin_narrowable_primitive_from_tag(tag)?;
-  find_union_member_by_kind(ctx.env, bound_ty, ctx.ns, |m| {
-    m == &prim || (matches!(prim, Ty::Number) && matches!(m, Ty::Numeric(_)))
-  })
-  .or_else(|| match ctx.env.unfold_raw(bound_ty, ctx.ns).as_ref() {
-    Ty::TypeVar(_) => Some(Arc::new(prim)),
-    Ty::Dynamic if ctx.allow_decode_dyn => Some(Arc::new(prim)),
-    _ => None,
+  find_union_member_by_kind(ctx.env, bound_ty, ctx.ns, |m| m.runtime_type_kind() == Some(tag)).or_else(|| {
+    match ctx.env.unfold_raw(bound_ty, ctx.ns).as_ref() {
+      Ty::TypeVar(_) => Some(Arc::new(prim)),
+      Ty::Dynamic if ctx.allow_decode_dyn => Some(Arc::new(prim)),
+      _ => None,
+    }
   })
 }
 
@@ -163,13 +162,9 @@ fn narrow_to_enum(ctx: LintCtx<'_, '_>, bound_ty: &Arc<Ty>, def_ns: &str, def_na
 }
 
 pub(super) fn find_union_member_by_kind(env: &CoreLintEnv<'_>, bound_ty: &Ty, ns: &str, pred: impl Fn(&Ty) -> bool) -> Option<Arc<Ty>> {
-  let mut found: Vec<Arc<Ty>> = Vec::new();
-  for (um, m) in unambiguous_union_members(env, bound_ty, ns)? {
-    if pred(&um) && !found.iter().any(|f| env.types_equivalent(f, &m, ns)) {
-      found.push(m);
-    }
-  }
-  (found.len() == 1).then(|| found.pop().expect("len == 1"))
+  Ty::find_unique_union_member(unambiguous_union_members(env, bound_ty, ns)?, pred, |a, b| {
+    env.types_equivalent(a, b, ns)
+  })
 }
 
 fn apply_union_complement_narrowing(
@@ -202,14 +197,10 @@ fn apply_union_complement_narrowing(
       .collect();
     else_sc.insert((Arc::from(format!("{prefix}{}", excl.len())), idx), matched_ty.clone());
     excl.push(matched_ty);
-    let mut rem: Vec<Arc<Ty>> = Vec::new();
-    for (_, m) in members {
-      if !excl.iter().any(|ex| env.types_equivalent(ex, &m, ns)) && !rem.iter().any(|r| env.types_equivalent(r, &m, ns)) {
-        rem.push(m);
-      }
-    }
-    if rem.len() == 1 {
-      set_narrowed_local(else_sc, &sym, idx, rem.pop().expect("len == 1"));
+    if let Some(remaining) =
+      Ty::narrow_union_complement(members.into_iter().map(|(_, m)| m), &excl, |a, b| env.types_equivalent(a, b, ns))
+    {
+      set_narrowed_local(else_sc, &sym, idx, remaining);
     }
   }
 }
@@ -304,27 +295,25 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
   let (sym, idx, bt) = local_in_scope(target_expr, scope)?;
   let u_bt = env.unfold_type_alias(bt, ns);
   let res = match pred {
-    "ref?" => find_union_member_by_kind(env, bt, ns, |t| matches!(t, Ty::Ref(_, _))),
+    "ref?" => find_union_member_by_kind(env, bt, ns, |t| t.runtime_type_kind() == Some("ref")),
     "bool?" | "number?" | "string?" | "tag?" | "symbol?" | "buffer?" | "cirru-quote?" => {
-      narrow_primitive_by_tag(ctx, bt, pred.trim_end_matches('?'))
+      narrow_primitive_by_tag(ctx, bt, Ty::predicate_target_kind(pred)?)
     }
-    "list?" | "map?" | "set?" => find_union_member_by_kind(env, bt, ns, |t| match pred {
-      "list?" => matches!(t, Ty::List(_) | Ty::Tuple(_)),
-      "map?" => matches!(t, Ty::Map(_, _)),
-      _ => matches!(t, Ty::Set(_)),
-    })
-    .or_else(|| {
-      let mk = |l: &str| match u_bt.as_ref() {
-        Ty::TypeVar(_) => Some(Arc::new(Ty::TypeVar(Arc::from(format!("#{l}_{sym}_{idx}"))))),
-        Ty::Dynamic if ctx.allow_decode_dyn => Some(Arc::new(Ty::Dynamic)),
-        _ => None,
-      };
-      Some(Arc::new(match pred {
-        "list?" => Ty::List(mk("list_elem")?),
-        "map?" => Ty::Map(mk("map_key")?, mk("map_val")?),
-        _ => Ty::Set(mk("set_elem")?),
-      }))
-    }),
+    "list?" | "map?" | "set?" => {
+      let target_kind = Ty::predicate_target_kind(pred)?;
+      find_union_member_by_kind(env, bt, ns, |t| t.runtime_type_kind() == Some(target_kind)).or_else(|| {
+        let mk = |l: &str| match u_bt.as_ref() {
+          Ty::TypeVar(_) => Some(Arc::new(Ty::TypeVar(Arc::from(format!("#{l}_{sym}_{idx}"))))),
+          Ty::Dynamic if ctx.allow_decode_dyn => Some(Arc::new(Ty::Dynamic)),
+          _ => None,
+        };
+        Some(Arc::new(match pred {
+          "list?" => Ty::List(mk("list_elem")?),
+          "map?" => Ty::Map(mk("map_key")?, mk("map_val")?),
+          _ => Ty::Set(mk("set_elem")?),
+        }))
+      })
+    }
     "fn?" => {
       if let Some(m) = find_union_member_by_kind(env, bt, ns, |t| env.resolve_to_fn(t, ns).is_some() || t.is_any_fn_family()) {
         return Some((sym, idx, m, false));
@@ -360,11 +349,7 @@ pub(super) fn eval_static_type_predicate(ctx: LintCtx<'_, '_>, cond: &TypedExpr,
     let (pred, target) = canonical_type_predicate_call(cond)?;
     let Kind::Local { sym, idx } = &target.kind else { return None };
     let tag = Ty::predicate_target_kind(pred)?;
-    matches!(
-      tag,
-      "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
-    )
-    .then_some((sym, *idx, tag))
+    Ty::is_static_eval_predicate_kind(tag).then_some((sym, *idx, tag))
   })?;
   let actual = ctx
     .env

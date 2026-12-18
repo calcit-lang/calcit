@@ -587,6 +587,11 @@ impl CalcitProc {
     };
     Some(ok)
   }
+
+  /// Validate argument count for `&map:assoc` (a Map followed by zero or more key/value pairs).
+  pub(crate) fn map_assoc_arity_ok(arg_count: usize) -> bool {
+    arg_count >= 1 && (arg_count - 1).is_multiple_of(2)
+  }
 }
 
 impl ProcTypeSignature {

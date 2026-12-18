@@ -1031,19 +1031,33 @@ impl CalcitFnTypeAnnotation {
   ) -> TypeProof {
     let mut result = TypeProof::Proven;
     for idx in 0..self.arg_types.len().max(other.arg_types.len()) {
-      let Some(expected) = other.arg_types.get(idx).or(other.rest_type.as_ref()) else {
+      let Some(expected) = other.expected_arg_type(idx) else {
         continue;
       };
-      let Some(actual) = self.arg_types.get(idx).or(self.rest_type.as_ref()) else {
+      let Some(actual) = self.expected_arg_type(idx) else {
         return TypeProof::Mismatch;
       };
       result = result.and(check(actual, expected));
+      if result.is_mismatch() {
+        return TypeProof::Mismatch;
+      }
     }
     // #2612: a fixed-arity callable had its extra parameters checked against the rest element above.
     if let (Some(actual), Some(expected)) = (&self.rest_type, &other.rest_type) {
       result = result.and(check(actual, expected));
     }
     result
+  }
+
+  /// Boolean counterpart of [`Self::check_param_pairs`] shared by function subtyping.
+  pub(crate) fn all_param_pairs(
+    &self,
+    other: &CalcitFnTypeAnnotation,
+    mut check: impl FnMut(&Arc<CalcitTypeAnnotation>, &Arc<CalcitTypeAnnotation>) -> bool,
+  ) -> bool {
+    self
+      .check_param_pairs(other, |a, e| if check(a, e) { TypeProof::Proven } else { TypeProof::Mismatch })
+      .is_proven()
   }
 
   pub(super) fn relate_signature_with_bindings(

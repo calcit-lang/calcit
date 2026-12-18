@@ -233,6 +233,82 @@ impl CalcitTypeAnnotation {
     }
   }
 
+  /// Whether `expected_trait` is a `calcit.core` trait whose short name appears in `names`.
+  pub(crate) fn has_core_trait_name(names: &[&str], expected_trait: &CalcitTrait) -> bool {
+    names.contains(&expected_trait.name.ref_str()) && Self::trait_is_core_ref(expected_trait)
+  }
+
+  /// Canonical lookup of a runtime `type-of` tag string in [`Self::RUNTIME_TYPE_KIND_TAGS`].
+  pub(crate) fn runtime_type_kind_tag(tag: &str) -> Option<&'static str> {
+    Self::RUNTIME_TYPE_KIND_TAGS.iter().copied().find(|&kind| kind == tag)
+  }
+
+  /// Whether a runtime type-kind tag supports static predicate evaluation
+  /// (`list?`, `string?`, `number?`, `map?`, `set?`, `nil?`, `bool?`, `tag?`, `symbol?`, `fn?`).
+  pub(crate) fn is_static_eval_predicate_kind(kind: &str) -> bool {
+    matches!(
+      kind,
+      "list" | "string" | "number" | "map" | "set" | "nil" | "bool" | "tag" | "symbol" | "fn"
+    )
+  }
+
+  /// Whether an already-unfolded non-union type is valid as the head operand of `&impl:new`.
+  pub(crate) fn is_valid_impl_head_leaf(&self) -> bool {
+    matches!(
+      self,
+      Self::TraitSet(_)
+        | Self::TraitDef(_)
+        | Self::OpenFamily(OpenTypeFamily::TraitDef)
+        | Self::Tag
+        | Self::Symbol
+        | Self::String
+        | Self::Never
+    )
+  }
+
+  /// Whether this type refers to a specific `calcit.core/<short_name>` nominal struct,
+  /// given an optional already-resolved struct definition.
+  pub(crate) fn matches_core_struct(&self, resolved: Option<&CalcitStructDef>, short_name: &str) -> bool {
+    let qualified = format!("{CORE_NS}/{short_name}");
+    if let Some(sd) = resolved {
+      return sd.definition_ref.as_deref() == Some(qualified.as_str())
+        || (sd.definition_ref.is_none() && sd.name.ref_str() == short_name);
+    }
+    matches!(self, Self::TypeRef(name, _) if name.as_ref() == qualified)
+  }
+
+  /// Find the unique union member matching `pred` up to type equivalence `equiv`.
+  /// Returns `None` when zero or multiple distinct members match.
+  pub(crate) fn find_unique_union_member(
+    members: impl IntoIterator<Item = (Arc<Self>, Arc<Self>)>,
+    mut pred: impl FnMut(&Self) -> bool,
+    mut equiv: impl FnMut(&Self, &Self) -> bool,
+  ) -> Option<Arc<Self>> {
+    let mut found: Vec<Arc<Self>> = Vec::new();
+    for (unfolded, original) in members {
+      if pred(&unfolded) && !found.iter().any(|existing| equiv(existing, &original)) {
+        found.push(original);
+      }
+    }
+    (found.len() == 1).then(|| found.pop().expect("len == 1"))
+  }
+
+  /// Given closed union `members` and previously `excluded` member types, return
+  /// the sole remaining distinct member (up to `equiv`) if exactly one remains.
+  pub(crate) fn narrow_union_complement(
+    members: impl IntoIterator<Item = Arc<Self>>,
+    excluded: &[Arc<Self>],
+    mut equiv: impl FnMut(&Self, &Self) -> bool,
+  ) -> Option<Arc<Self>> {
+    let mut remaining: Vec<Arc<Self>> = Vec::new();
+    for member in members {
+      if !excluded.iter().any(|ex| equiv(ex, &member)) && !remaining.iter().any(|r| equiv(r, &member)) {
+        remaining.push(member);
+      }
+    }
+    (remaining.len() == 1).then(|| remaining.pop().expect("len == 1"))
+  }
+
   /// Complete list of runtime `type-of` kind tags shared by predicate narrowing
   /// and static predicate evaluation across preprocess and CoreLint.
   pub(crate) const RUNTIME_TYPE_KIND_TAGS: &'static [&'static str] = &[
@@ -343,6 +419,28 @@ impl CalcitTypeAnnotation {
       Self::EnumDef(_) => Some("enum-def"),
       _ => None,
     }
+  }
+
+  /// Whether both annotations are identical atomic scalar/builtin leaf types.
+  pub(crate) fn is_same_scalar_leaf(&self, expected: &Self) -> bool {
+    matches!(
+      (self, expected),
+      (Self::Bool, Self::Bool)
+        | (Self::Number, Self::Number)
+        | (Self::String, Self::String)
+        | (Self::Symbol, Self::Symbol)
+        | (Self::Tag, Self::Tag)
+        | (Self::DynFn, Self::DynFn)
+        | (Self::Buffer, Self::Buffer)
+        | (Self::BufList, Self::BufList)
+        | (Self::CirruQuote, Self::CirruQuote)
+        | (Self::Method, Self::Method)
+        | (Self::JsObject, Self::JsObject)
+        | (Self::FfiResource, Self::FfiResource)
+        | (Self::Any, Self::Any)
+        | (Self::Nil, Self::Nil)
+        | (Self::Unit, Self::Unit)
+    )
   }
 
   /// Non-recursive leaf subtyping rules shared by surface elaboration and CoreLint:
@@ -1137,48 +1235,20 @@ impl CalcitTypeAnnotation {
         _ => Mismatch,
       },
       (Self::Macro(actual), Self::Macro(expected)) => proof_of(actual == expected),
-      (Self::Bool, Self::Bool)
-      | (Self::Number, Self::Number)
-      | (Self::String, Self::String)
-      | (Self::Symbol, Self::Symbol)
-      | (Self::Tag, Self::Tag)
-      | (Self::DynFn, Self::DynFn)
-      | (Self::Buffer, Self::Buffer)
-      | (Self::BufList, Self::BufList)
-      | (Self::CirruQuote, Self::CirruQuote)
-      | (Self::Method, Self::Method)
-      | (Self::JsObject, Self::JsObject)
-      | (Self::FfiResource, Self::FfiResource)
-      | (Self::Any, Self::Any)
-      | (Self::Nil, Self::Nil)
-      | (Self::Unit, Self::Unit) => Proven,
+      _ if self.is_same_scalar_leaf(expected) => Proven,
       (Self::Numeric(actual), Self::Numeric(expected)) => proof_of(actual == expected),
       (Self::Numeric(_), Self::Number) => Proven,
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => {
         if a_name != b_name {
           if let Some(actual) = self.resolve_non_constructor_type_alias() {
-            return match enter_alias_relation(a_name, expected, true, is_proof) {
-              Ok(_actual_guard) => actual.relate_child(expected, bindings, mode, bind_never_vars),
-              Err(reason) => {
-                if is_proof {
-                  NeedsBoundary(reason)
-                } else {
-                  Mismatch
-                }
-              }
-            };
+            return Self::with_guarded_alias(a_name, expected, true, is_proof, || {
+              actual.relate_child(expected, bindings, mode, bind_never_vars)
+            });
           }
           if let Some(expected_expanded) = expected.resolve_non_constructor_type_alias() {
-            return match enter_alias_relation(b_name, self, false, is_proof) {
-              Ok(_expected_guard) => self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars),
-              Err(reason) => {
-                if is_proof {
-                  NeedsBoundary(reason)
-                } else {
-                  Mismatch
-                }
-              }
-            };
+            return Self::with_guarded_alias(b_name, self, false, is_proof, || {
+              self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars)
+            });
           }
           if let (Some(actual), Some(expected)) = (self.resolve_schema_alias(), expected.resolve_schema_alias())
             && !matches!(
@@ -1190,33 +1260,20 @@ impl CalcitTypeAnnotation {
               Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::OpenFamily(_)
             )
           {
-            let Ok(_actual_guard) = enter_alias_relation(a_name, expected.as_ref(), true, is_proof) else {
-              return if is_proof {
-                NeedsBoundary(Boundary::RecursiveTypeAlias)
-              } else {
-                Mismatch
-              };
-            };
-            let Ok(_expected_guard) = enter_alias_relation(b_name, actual.as_ref(), false, is_proof) else {
-              return if is_proof {
-                NeedsBoundary(Boundary::RecursiveTypeAlias)
-              } else {
-                Mismatch
-              };
-            };
-            return actual.relate_child(expected.as_ref(), bindings, mode, bind_never_vars);
+            return Self::with_guarded_alias(a_name, expected.as_ref(), true, is_proof, || {
+              Self::with_guarded_alias(b_name, actual.as_ref(), false, is_proof, || {
+                actual.relate_child(expected.as_ref(), bindings, mode, bind_never_vars)
+              })
+            });
           }
         }
-        let nominal_match = Self::type_ref_nominal_match(a_name, b_name);
-        match nominal_match {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None if is_proof => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-          None => {
-            if !(Self::type_ref_name_matches(a_name, b_name) || Self::type_ref_name_matches(b_name, a_name)) {
-              return Mismatch;
-            }
-          }
+        let check = Self::check_nominal_match(
+          Self::type_ref_nominal_match(a_name, b_name),
+          || Self::type_ref_name_matches(a_name, b_name) || Self::type_ref_name_matches(b_name, a_name),
+          is_proof,
+        );
+        if !check.is_proven() {
+          return check;
         }
         if a_args.is_empty() != b_args.is_empty() {
           return if is_proof {
@@ -1311,13 +1368,9 @@ impl CalcitTypeAnnotation {
         bind_never_vars,
       ),
       (Self::Enum(a, a_args), Self::Enum(b, b_args)) => {
-        let nominal_match = Self::enum_nominal_match(a, b);
-        match nominal_match {
-          Some(true) => {}
-          Some(false) => return Mismatch,
-          None if is_proof => return NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-          None if a.name() != b.name() => return Mismatch,
-          None => {}
+        let check = Self::check_nominal_match(Self::enum_nominal_match(a, b), || a.name() == b.name(), is_proof);
+        if !check.is_proven() {
+          return check;
         }
         if a_args.is_empty() != b_args.is_empty() {
           return if is_proof {
@@ -1345,10 +1398,9 @@ impl CalcitTypeAnnotation {
             return proof_of(self.satisfies_trait_bounds(traits.as_ref()));
           }
           if let Some(resolved) = self.resolve_value_or_schema_alias(name, args) {
-            return match enter_alias_relation(name, expected, true, true) {
-              Ok(_guard) => resolved.relate_one_with_bindings(expected, bindings, mode, bind_never_vars),
-              Err(reason) => NeedsBoundary(reason),
-            };
+            return Self::with_guarded_alias(name, expected, true, true, || {
+              resolved.relate_one_with_bindings(expected, bindings, mode, bind_never_vars)
+            });
           }
           return Mismatch;
         }
@@ -1374,10 +1426,9 @@ impl CalcitTypeAnnotation {
             return Proven;
           }
           if let Some(resolved) = expected.resolve_value_or_schema_alias(name, args) {
-            return match enter_alias_relation(name, self, false, true) {
-              Ok(_guard) => self.relate_one_with_bindings(resolved.as_ref(), bindings, mode, bind_never_vars),
-              Err(reason) => NeedsBoundary(reason),
-            };
+            return Self::with_guarded_alias(name, self, false, true, || {
+              self.relate_one_with_bindings(resolved.as_ref(), bindings, mode, bind_never_vars)
+            });
           }
         }
         proof_of(args.is_empty() && actual.iter().any(|trait_def| Self::trait_upcasts_to_type_ref(trait_def, name)))
@@ -1413,18 +1464,16 @@ impl CalcitTypeAnnotation {
       }
       (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::StructDef)) => proof_of(self.resolve_to_struct().is_some()),
       (Self::TypeRef(_, _), Self::OpenFamily(OpenTypeFamily::EnumDef)) => proof_of(self.resolve_to_enum().is_some()),
-      (Self::StructDef(actual), Self::StructDef(expected)) => match Self::struct_nominal_match(actual, expected) {
-        Some(true) => Proven,
-        Some(false) => Mismatch,
-        None if is_proof => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        None => proof_of(actual.name == expected.name),
-      },
-      (Self::EnumDef(actual), Self::EnumDef(expected)) => match Self::enum_nominal_match(actual, expected) {
-        Some(true) => Proven,
-        Some(false) => Mismatch,
-        None if is_proof => NeedsBoundary(Boundary::UnresolvedNominalIdentity),
-        None => proof_of(actual.name() == expected.name()),
-      },
+      (Self::StructDef(actual), Self::StructDef(expected)) => Self::check_nominal_match(
+        Self::struct_nominal_match(actual, expected),
+        || actual.name == expected.name,
+        is_proof,
+      ),
+      (Self::EnumDef(actual), Self::EnumDef(expected)) => Self::check_nominal_match(
+        Self::enum_nominal_match(actual, expected),
+        || actual.name() == expected.name(),
+        is_proof,
+      ),
       (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef))
       | (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef))
       | (Self::ImplDef(_), Self::OpenFamily(OpenTypeFamily::ImplDef))
@@ -1507,19 +1556,11 @@ impl CalcitTypeAnnotation {
         } else {
           self.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args))
         };
-        match resolved {
-          Some(resolved) => match enter_alias_relation(name, other, true, is_proof) {
-            Ok(_guard) => resolved.relate_child(other, bindings, mode, bind_never_vars),
-            Err(reason) => {
-              if is_proof {
-                NeedsBoundary(reason)
-              } else {
-                Mismatch
-              }
-            }
-          },
-          None => Mismatch,
-        }
+        resolved.map_or(Mismatch, |resolved| {
+          Self::with_guarded_alias(name, other, true, is_proof, || {
+            resolved.relate_child(other, bindings, mode, bind_never_vars)
+          })
+        })
       }
       (other, Self::TypeRef(name, args)) => {
         let resolved = if is_proof {
@@ -1527,19 +1568,11 @@ impl CalcitTypeAnnotation {
         } else {
           expected.resolve_schema_alias().or_else(|| resolve_type_ref_as_schema(name, args))
         };
-        match resolved {
-          Some(resolved) => match enter_alias_relation(name, other, false, is_proof) {
-            Ok(_guard) => other.relate_child(resolved.as_ref(), bindings, mode, bind_never_vars),
-            Err(reason) => {
-              if is_proof {
-                NeedsBoundary(reason)
-              } else {
-                Mismatch
-              }
-            }
-          },
-          None => Mismatch,
-        }
+        resolved.map_or(Mismatch, |resolved| {
+          Self::with_guarded_alias(name, other, false, is_proof, || {
+            other.relate_child(resolved.as_ref(), bindings, mode, bind_never_vars)
+          })
+        })
       }
       (actual, Self::Syntax(expected)) => match expected.as_ref() {
         MacroSyntaxType::Syntax => actual.relate_syntax_node(bindings, mode, bind_never_vars),
@@ -1627,6 +1660,34 @@ impl CalcitTypeAnnotation {
     })
   }
 
+  fn with_guarded_alias(name: &Arc<str>, other: &Self, is_actual: bool, is_proof: bool, f: impl FnOnce() -> TypeProof) -> TypeProof {
+    match enter_alias_relation(name, other, is_actual, is_proof) {
+      Ok(_guard) => f(),
+      Err(reason) => {
+        if is_proof {
+          TypeProof::NeedsBoundary(reason)
+        } else {
+          TypeProof::Mismatch
+        }
+      }
+    }
+  }
+
+  fn check_nominal_match(nominal_match: Option<bool>, fallback: impl FnOnce() -> bool, is_proof: bool) -> TypeProof {
+    match nominal_match {
+      Some(true) => TypeProof::Proven,
+      Some(false) => TypeProof::Mismatch,
+      None if is_proof => TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedNominalIdentity),
+      None => {
+        if fallback() {
+          TypeProof::Proven
+        } else {
+          TypeProof::Mismatch
+        }
+      }
+    }
+  }
+
   fn relate_via_non_constructor_alias(
     &self,
     name: &Arc<str>,
@@ -1637,25 +1698,16 @@ impl CalcitTypeAnnotation {
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> Option<TypeProof> {
     let is_proof = matches!(mode, PlainRelationMode::Proof);
-    let alias_cycle = || {
-      if is_proof {
-        TypeProof::NeedsBoundary(TypeBoundaryReason::RecursiveTypeAlias)
-      } else {
-        TypeProof::Mismatch
-      }
-    };
     if self_is_type_ref {
       let actual = self.resolve_non_constructor_type_alias()?;
-      let Ok(_guard) = enter_alias_relation(name, expected, true, is_proof) else {
-        return Some(alias_cycle());
-      };
-      Some(actual.relate_child(expected, bindings, mode, bind_never_vars))
+      Some(Self::with_guarded_alias(name, expected, true, is_proof, || {
+        actual.relate_child(expected, bindings, mode, bind_never_vars)
+      }))
     } else {
       let expected_expanded = expected.resolve_non_constructor_type_alias()?;
-      let Ok(_guard) = enter_alias_relation(name, self, false, is_proof) else {
-        return Some(alias_cycle());
-      };
-      Some(self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars))
+      Some(Self::with_guarded_alias(name, self, false, is_proof, || {
+        self.relate_child(expected_expanded.as_ref(), bindings, mode, bind_never_vars)
+      }))
     }
   }
 
@@ -1671,15 +1723,9 @@ impl CalcitTypeAnnotation {
     bind_never_vars: Option<&HashSet<Arc<str>>>,
   ) -> TypeProof {
     let is_proof = matches!(mode, PlainRelationMode::Proof);
-    match nominal_match {
-      Some(true) => {}
-      Some(false) => return TypeProof::Mismatch,
-      None if is_proof => return TypeProof::NeedsBoundary(TypeBoundaryReason::UnresolvedNominalIdentity),
-      None => {
-        if !fallback_name_match() {
-          return TypeProof::Mismatch;
-        }
-      }
+    let check = Self::check_nominal_match(nominal_match, fallback_name_match, is_proof);
+    if !check.is_proven() {
+      return check;
     }
     if actual_args.is_empty() != expected_args.is_empty() {
       if is_proof {

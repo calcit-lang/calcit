@@ -233,22 +233,9 @@ impl<'a> CoreLintEnv<'a> {
     if !f1.call_arity().subsumes(&f2.call_arity()) {
       return false;
     }
-    for idx in 0..f1.arg_types.len().max(f2.arg_types.len()) {
-      let Some(expected) = f2.expected_arg_type(idx) else {
-        continue;
-      };
-      let Some(actual) = f1.expected_arg_type(idx) else {
-        return false;
-      };
-      if !self.is_subtype_with_assumptions(expected, actual, ns, assumed) {
-        return false;
-      }
-    }
-    f1.rest_type
-      .as_ref()
-      .zip(f2.rest_type.as_ref())
-      .is_none_or(|(r1, r2)| self.is_subtype_with_assumptions(r2, r1, ns, assumed))
-      && self.is_subtype_with_assumptions(&f1.return_type, &f2.return_type, ns, assumed)
+    f1.all_param_pairs(f2, |actual, expected| {
+      self.is_subtype_with_assumptions(expected, actual, ns, assumed)
+    }) && self.is_subtype_with_assumptions(&f1.return_type, &f2.return_type, ns, assumed)
   }
 
   pub(super) fn types_equivalent(&self, a: &Ty, b: &Ty, ns: &str) -> bool {
@@ -327,45 +314,28 @@ impl<'a> CoreLintEnv<'a> {
         u_l: &Arc<Ty>,
         u_r: &Arc<Ty>,
       ) -> crate::calcit::type_annotation::StructuralJoinOutcome {
-        use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_type_slices_with};
+        use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_nominal_family};
         let join_one = |e: Option<&Arc<Ty>>, a: &Arc<Ty>, b: &Arc<Ty>| self.join_child(e, a, b);
-        if let (Some((s1, a1)), Some((s2, a2))) = (self.env.resolve_struct(u_l, self.ns), self.env.resolve_struct(u_r, self.ns))
-          && CalcitStructDef::same_identity(&s1, &s2)
-        {
-          let exp_args = match u_exp {
-            Some(exp) => match self
-              .env
-              .resolve_struct(exp, self.ns)
-              .filter(|(se, _)| CalcitStructDef::same_identity(se, &s1))
-            {
-              Some((_, ea)) => Some(ea),
-              None => return Out::Incompatible,
-            },
-            None => None,
-          };
-          return join_type_slices_with(exp_args.as_deref(), &a1, &a2, join_one)
-            .map(|args| Out::Joined(Arc::new(Ty::Struct(s1, args))))
-            .unwrap_or(Out::Incompatible);
+        match join_nominal_family(
+          u_exp,
+          u_l,
+          u_r,
+          |t| self.env.resolve_struct(t, self.ns),
+          CalcitStructDef::same_identity,
+          Ty::Struct,
+          join_one,
+        ) {
+          Out::NotApplicable => join_nominal_family(
+            u_exp,
+            u_l,
+            u_r,
+            |t| self.env.resolve_enum(t, self.ns),
+            CalcitEnumDef::same_identity,
+            Ty::Enum,
+            join_one,
+          ),
+          outcome => outcome,
         }
-        if let (Some((e1, a1)), Some((e2, a2))) = (self.env.resolve_enum(u_l, self.ns), self.env.resolve_enum(u_r, self.ns))
-          && CalcitEnumDef::same_identity(&e1, &e2)
-        {
-          let exp_args = match u_exp {
-            Some(exp) => match self
-              .env
-              .resolve_enum(exp, self.ns)
-              .filter(|(ee, _)| CalcitEnumDef::same_identity(ee, &e1))
-            {
-              Some((_, ea)) => Some(ea),
-              None => return Out::Incompatible,
-            },
-            None => None,
-          };
-          return join_type_slices_with(exp_args.as_deref(), &a1, &a2, join_one)
-            .map(|args| Out::Joined(Arc::new(Ty::Enum(e1, args))))
-            .unwrap_or(Out::Incompatible);
-        }
-        Out::NotApplicable
       }
       fn allow_asymmetric_nullable_join(&self) -> bool {
         true
@@ -403,9 +373,7 @@ impl<'a> CoreLintEnv<'a> {
         .is_some_and(|bs| bs.iter().any(|b| self.hydrate_trait(b, ns).proves_trait(expected_trait)));
     }
     if let Some((uk, members)) = self.resolve_closed_union_members(ty, ns) {
-      if uk.starts_with("BranchJoin:")
-        && !(matches!(expected_trait.name.ref_str(), "Debug" | "Eq" | "Hash") && Ty::trait_is_core_ref(expected_trait))
-      {
+      if uk.starts_with("BranchJoin:") && !Ty::has_core_trait_name(&["Debug", "Eq", "Hash"], expected_trait) {
         return false;
       }
       return !visited.insert(uk)
@@ -414,7 +382,7 @@ impl<'a> CoreLintEnv<'a> {
             .iter()
             .all(|m| self.type_implements_trait_with_visited(m, expected_trait, ns, tv_bounds, visited)));
     }
-    let has_core = |names: &[&str]| names.contains(&expected_trait.name.ref_str()) && Ty::trait_is_core_ref(expected_trait);
+    let has_core = |names: &[&str]| Ty::has_core_trait_name(names, expected_trait);
     if let Some(t) = self.resolve_trait(ty, ns) {
       return t.proves_trait(expected_trait)
         || (!matches!(ty, Ty::DynTrait(_)) && has_core(Ty::trait_bound(t).builtin_primitive_traits()));

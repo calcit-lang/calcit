@@ -121,12 +121,7 @@ impl Linter<'_, '_> {
         }
       }
     }
-    let is_fs_path = s_target
-      .as_ref()
-      .is_some_and(|sd| sd.definition_ref.as_deref() == Some("calcit.core/FsPath"))
-      || (s_target.is_none()
-        && e_target.is_none()
-        && matches!(unfolded.as_ref(), Ty::TypeRef(name, _) if name.as_ref() == "calcit.core/FsPath"));
+    let is_fs_path = e_target.is_none() && unfolded.matches_core_struct(s_target.as_deref(), "FsPath");
     if is_fs_path
       && let Some(ct) = CORE_STDLIB_INDEX.traits.get("calcit.core/FsPathOps")
       && let Some(res) = self.try_trait_method_call(ct, CORE_NS, clean, recv_ty, arg_tys, hint, false, false, &label)
