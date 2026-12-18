@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
 
 use crate::calcit::{CalcitFnTypeAnnotation, CalcitGenericBound, CalcitProc, CalcitTrait, CalcitTypeAnnotation as Ty};
-use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, TypedFn};
+use crate::typed_ir::{TypedDef, TypedDefKind, TypedExportKind, TypedExprKind, TypedFn, sanitize_diagnostic_local_name};
 
 use super::env::CoreLintEnv;
 use super::narrowing::{bind_fresh_local, set_narrowed_local};
@@ -221,7 +221,7 @@ impl<'a, 'b> Linter<'a, 'b> {
       if !p.ty.contains_dynamic() && !s_arg.contains_dynamic() && !ok(s_arg, &p.ty) {
         self.expect_ty(
           ErrKind::TypeMismatch,
-          &format!("parameter `{}` (#{idx}) for {desc}", p.sym),
+          &format!("parameter `{}` (#{idx}) for {desc}", sanitize_diagnostic_local_name(&p.sym)),
           &p.ty,
           s_arg,
         );
@@ -235,7 +235,12 @@ impl<'a, 'b> Linter<'a, 'b> {
       && !env.types_equivalent(&rp.ty, sr, ns)
     {
       let exp = format!("`List<{}>`", sr.to_brief_string());
-      self.expect_err(ErrKind::TypeMismatch, &format!("rest parameter `{}`", rp.sym), &rp.ty, &exp);
+      self.expect_err(
+        ErrKind::TypeMismatch,
+        &format!("rest parameter `{}`", sanitize_diagnostic_local_name(&rp.sym)),
+        &rp.ty,
+        &exp,
+      );
     }
     if !func.return_ty.contains_dynamic() && !sig.return_type.contains_dynamic() && !ok(&func.return_ty, &sig.return_type) {
       self.expect_ty(
@@ -406,9 +411,10 @@ impl<'a, 'b> Linter<'a, 'b> {
     });
     let (mut scope, mut seen) = (outer_scope.clone(), HashSet::new());
     for p in func.params.iter().chain(&func.rest_param) {
-      sub.check_no_dynamic(&p.ty, sub.allow_decode_dyn, &format!("parameter `{}`", p.sym));
+      let display_sym = sanitize_diagnostic_local_name(&p.sym);
+      sub.check_no_dynamic(&p.ty, sub.allow_decode_dyn, &format!("parameter `{display_sym}`"));
       if !seen.insert((p.sym.clone(), p.idx)) {
-        sub.type_err(format!("duplicate parameter binding `{}` (idx {})", p.sym, p.idx));
+        sub.type_err(format!("duplicate parameter binding `{display_sym}` (idx {})", p.idx));
       }
       bind_fresh_local(&mut scope, &p.sym, p.idx, p.ty.clone());
     }

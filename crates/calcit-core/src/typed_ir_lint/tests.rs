@@ -3214,7 +3214,7 @@ fn core_lint_distinguishes_direct_inherited_and_absent_locations() {
   assert!(!direct_dyn.location_inherited);
   assert!(direct_dyn.to_string().contains("demo.loc/direct @2.1 [dynamic-leakage]"));
 
-  // 2. Error on an unlocated child inside a located parent renders `~@coord` (`location_inherited == true`).
+  // 2. Error on an unlocated child inside a located parent renders `(near @coord)` (`location_inherited == true`).
   let inherited_prog = make_single_fn_program(
     "inherited",
     TypedExpr {
@@ -3237,7 +3237,13 @@ fn core_lint_distinguishes_direct_inherited_and_absent_locations() {
     .find(|e| e.kind == CoreLintErrorKind::DynamicLeakage)
     .expect("inherited dynamic error");
   assert!(inherited_dyn.location_inherited);
-  assert!(inherited_dyn.to_string().contains("demo.loc/inherited ~@4.0 [dynamic-leakage]"));
+  assert!(
+    inherited_dyn
+      .to_string()
+      .contains("demo.loc/inherited (near @4.0) [dynamic-leakage]"),
+    "expected `(near @4.0)` in inherited diagnostic, got: {inherited_dyn}"
+  );
+  assert!(!inherited_dyn.to_string().contains("~@"));
 
   // 3. Error with no location anywhere has `location == None` and `location_inherited == false`.
   let unlocated_prog = make_single_fn_program(
@@ -4517,4 +4523,119 @@ fn shared_phase5_nominal_join_arity_and_slot_helpers_stay_consistent() {
     },
   };
   assert_eq!(ctor_enum.enum_tag_slot_type().as_ref(), &CalcitTypeAnnotation::Tag);
+}
+
+#[test]
+fn core_lint_diagnostics_sanitize_synthetic_local_names_and_inherited_coords() {
+  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let parent_loc = Arc::new(crate::calcit::NodeLocation::new(
+    Arc::from("demo.san"),
+    Arc::from("f"),
+    Arc::from(vec![3, 1]),
+  ));
+
+  let body = TypedExpr {
+    ty: num_ty.clone(),
+    location: Some(parent_loc),
+    kind: TypedExprKind::Let {
+      binding: TypedParam {
+        sym: Arc::from("vb__2"),
+        idx: 1,
+        ty: dyn_ty,
+      },
+      init: Box::new(TypedExpr {
+        ty: num_ty.clone(),
+        location: None,
+        kind: TypedExprKind::Local {
+          sym: Arc::from("ghost__7"),
+          idx: 9,
+        },
+      }),
+      body: vec![TypedExpr {
+        ty: num_ty.clone(),
+        location: None,
+        kind: TypedExprKind::Recur(vec![TypedExpr {
+          ty: str_ty,
+          location: None,
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("oops"))),
+        }]),
+      }],
+    },
+  };
+
+  let program = TypedProgram {
+    modules: BTreeMap::from([(
+      Arc::from("demo.san"),
+      TypedModule {
+        namespace: Arc::from("demo.san"),
+        defs: BTreeMap::from([(
+          Arc::from("f"),
+          TypedDef {
+            ns: Arc::from("demo.san"),
+            name: Arc::from("f"),
+            effects: TypedEffects::default(),
+            schema: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+              open_reason: Default::default(),
+              cases: Default::default(),
+              guard: None,
+              runtime_arity: None,
+              generics: Arc::new(vec![]),
+              where_bounds: Arc::new(vec![]),
+              arg_types: vec![num_ty.clone()],
+              return_type: num_ty.clone(),
+              fn_kind: crate::calcit::SchemaKind::Fn,
+              rest_type: None,
+              features: Default::default(),
+            }))),
+            kind: TypedDefKind::Function(TypedFn {
+              params: vec![TypedParam {
+                sym: Arc::from("arg__0"),
+                idx: 0,
+                ty: num_ty.clone(),
+              }],
+              rest_param: None,
+              return_ty: num_ty,
+              is_async: false,
+              export_kind: TypedExportKind::Normal,
+              body: vec![body],
+            }),
+          },
+        )]),
+      },
+    )]),
+    external_schemas: BTreeMap::new(),
+  };
+
+  let errs = verify_typed_program(&program).expect_err("expected lint errors");
+  let rendered: Vec<String> = errs.iter().map(ToString::to_string).collect();
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::DynamicLeakage && e.message.contains("`let` binding `vb`")),
+    "expected sanitized `let` binding `vb`, got: {rendered:#?}"
+  );
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::UnboundLocal && e.message.contains("`ghost`")),
+    "expected sanitized unbound local `ghost`, got: {rendered:#?}"
+  );
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("(`arg`)")),
+    "expected sanitized recur parameter `arg`, got: {rendered:#?}"
+  );
+  assert!(
+    rendered.iter().any(|s| s.contains("(near @3.1)")),
+    "expected inherited `(near @3.1)` location, got: {rendered:#?}"
+  );
+  assert!(
+    rendered
+      .iter()
+      .all(|s| !s.contains("vb__2") && !s.contains("ghost__7") && !s.contains("arg__0") && !s.contains("~@")),
+    "rendered diagnostics must not leak synthetic names or ~@ prefixes: {rendered:#?}"
+  );
 }

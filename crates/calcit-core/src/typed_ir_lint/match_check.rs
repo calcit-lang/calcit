@@ -113,15 +113,20 @@ impl Linter<'_, '_> {
           };
 
           for (b_idx, b) in bindings.iter().enumerate() {
+            let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(&b.sym);
             if b.ty.contains_dynamic() {
-              self.check_no_dynamic(&b.ty, self.allow_decode_dyn, &format!("`match` arm `:{tag}` binding `{}`", b.sym));
+              self.check_no_dynamic(
+                &b.ty,
+                self.allow_decode_dyn,
+                &format!("`match` arm `:{tag}` binding `{display_sym}`"),
+              );
             } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
               let exp_ty =
                 crate::calcit::type_annotation::instantiate_nominal_member_type(Some(enum_ns), raw_pt, &gen_bindings, |t, n| {
                   env.qualify_type_refs_in_ns(t, n)
                 });
               if !matches!(exp_ty.as_ref(), Ty::Never) && !env.types_equivalent(&b.ty, &exp_ty, ns) {
-                let desc = format!("`match` arm `:{tag}` binding `{}` (#{b_idx})", b.sym);
+                let desc = format!("`match` arm `:{tag}` binding `{display_sym}` (#{b_idx})");
                 self.expect_ty(ErrKind::InvalidMatch, &desc, &b.ty, &exp_ty);
               }
             }
