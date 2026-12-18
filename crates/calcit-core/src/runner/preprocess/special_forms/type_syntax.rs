@@ -13,6 +13,206 @@ pub(super) fn reject_legacy_type_forms(
   reject_forbidden_nil_type_form(form, position, file_ns, call_stack, location)
 }
 
+pub(super) fn should_emit_legacy_syntax_advisory(head_ns: &str, file_ns: &str) -> bool {
+  head_ns != calcit::CORE_NS
+    && !is_core_or_replay_ns(file_ns)
+    && should_emit_project_source_lint(file_ns)
+    && !IN_LET_LAMBDA_RECHECK.with(Cell::get)
+    && !in_case_body_verification()
+}
+
+pub(super) fn resolve_advisory_location(
+  file_ns: &str,
+  preferred: Option<&Calcit>,
+  fallback: Option<&Calcit>,
+  ctx: &PreprocessContext,
+) -> NodeLocation {
+  let located = |node: &Calcit| node.get_location().or_else(|| crate::calcit::type_expr::first_location(node));
+  preferred
+    .and_then(located)
+    .or_else(|| fallback.and_then(located))
+    .or_else(|| ctx.call_location.clone())
+    .or_else(|| {
+      ctx
+        .call_stack
+        .0
+        .first()
+        .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
+    })
+    .unwrap_or_else(|| {
+      NodeLocation::new(
+        Arc::from(file_ns),
+        super::super::current_compiling_def_name(file_ns),
+        Arc::new(vec![]),
+      )
+    })
+}
+
+fn is_quote_head(node: Option<&Calcit>) -> bool {
+  match node {
+    Some(Calcit::Syntax(CalcitSyntax::Quote, _)) => true,
+    Some(Calcit::Symbol { sym, .. }) => sym.as_ref() == "quote",
+    Some(Calcit::Import(CalcitImport { ns, def, .. })) => ns.as_ref() == calcit::CORE_NS && def.as_ref() == "quote",
+    _ => false,
+  }
+}
+
+fn is_enum_constructor_head(node: &Calcit) -> bool {
+  match node {
+    Calcit::Proc(CalcitProc::NativeEnum) => true,
+    Calcit::Symbol { sym, .. } => sym.as_ref() == "::",
+    Calcit::Import(CalcitImport { ns, def, .. }) => ns.as_ref() == calcit::CORE_NS && def.as_ref() == "::",
+    _ => false,
+  }
+}
+
+fn legacy_fn_constructor_label(node: &Calcit) -> Option<&'static str> {
+  match node {
+    Calcit::Tag(tag) if tag.ref_str() == "fn" => Some(":fn"),
+    Calcit::Symbol { sym, .. } => match sym.as_ref() {
+      "'Fn" => Some("'Fn"),
+      ":fn" => Some(":fn"),
+      _ => None,
+    },
+    Calcit::List(items) if items.len() == 2 && is_quote_head(items.first()) => match items.get(1) {
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "Fn" => Some("'Fn"),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+fn find_legacy_fn_constructor_in_cirru(node: &Cirru, check_quoted_fn: bool) -> Option<&'static str> {
+  let Cirru::List(items) = node else {
+    return None;
+  };
+  if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), ":features" | ":kind" | ":open")) {
+    return None;
+  }
+  if items.len() >= 2 && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "::") {
+    match items.get(1) {
+      Some(Cirru::Leaf(s)) if s.as_ref() == ":fn" => return Some(":fn"),
+      Some(Cirru::Leaf(s)) if check_quoted_fn && s.as_ref() == "'Fn" => return Some("'Fn"),
+      Some(Cirru::List(quoted))
+        if check_quoted_fn
+          && quoted.len() == 2
+          && matches!(quoted.first(), Some(Cirru::Leaf(q)) if q.as_ref() == "quote")
+          && matches!(quoted.get(1), Some(Cirru::Leaf(f)) if f.as_ref() == "Fn") =>
+      {
+        return Some("'Fn");
+      }
+      _ => {}
+    }
+  }
+  items
+    .iter()
+    .find_map(|item| find_legacy_fn_constructor_in_cirru(item, check_quoted_fn))
+}
+
+fn find_legacy_fn_constructor_in_calcit(form: &Calcit, check_quoted_fn: bool) -> Option<&'static str> {
+  match form {
+    Calcit::CirruQuote(node) => find_legacy_fn_constructor_in_cirru(node, check_quoted_fn),
+    Calcit::Map(map) => map.iter().find_map(|(key, val)| {
+      if matches!(key, Calcit::Tag(tag) if matches!(tag.ref_str(), "features" | "kind" | "open")) {
+        None
+      } else {
+        find_legacy_fn_constructor_in_calcit(val, check_quoted_fn)
+      }
+    }),
+    Calcit::Enum(enum_value) => {
+      if enum_value.sum_type.is_none()
+        && let Some(label) = legacy_fn_constructor_label(&enum_value.tag)
+        && (label == ":fn" || check_quoted_fn)
+      {
+        Some(label)
+      } else {
+        enum_value
+          .extra
+          .iter()
+          .find_map(|item| find_legacy_fn_constructor_in_calcit(item, check_quoted_fn))
+      }
+    }
+    Calcit::List(items) => {
+      let skip_clause = matches!(items.first(), Some(Calcit::Tag(tag)) if matches!(tag.ref_str(), "features" | "kind" | "open"))
+        || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), ":features" | ":kind" | ":open"));
+      if skip_clause {
+        return None;
+      }
+      if items.len() >= 2
+        && is_enum_constructor_head(&items[0])
+        && let Some(label) = legacy_fn_constructor_label(&items[1])
+        && (label == ":fn" || check_quoted_fn)
+      {
+        return Some(label);
+      }
+      let start = usize::from(items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(_))));
+      items
+        .iter()
+        .skip(start)
+        .find_map(|item| find_legacy_fn_constructor_in_calcit(item, check_quoted_fn))
+    }
+    _ => None,
+  }
+}
+
+fn push_legacy_fn_syntax_advisory(position: &str, label: &str, location: NodeLocation) {
+  let message = format!(
+    "`{position}` uses legacy `(:: {label} ...)` function type syntax; write `(Fn ...)` instead, or run `calcit edit format` to migrate the Snapshot"
+  );
+  push_advisory(LocatedWarning::new_with_detail(
+    message,
+    location,
+    Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
+    None,
+  ));
+}
+
+/// Emit a non-blocking `[W_LEGACY_SYNTAX]` advisory when `assert-type` or
+/// `unsafe-coerce` receives legacy `(:: 'Fn ...)` / `(:: :fn ...)` syntax.
+pub(super) fn warn_legacy_fn_type_form(
+  form: &Calcit,
+  position: &str,
+  head_ns: &str,
+  ctx: &PreprocessContext,
+  fallback_loc: Option<&Calcit>,
+) {
+  if !should_emit_legacy_syntax_advisory(head_ns, ctx.file_ns) {
+    return;
+  }
+  if let Some(label) = find_legacy_fn_constructor_in_calcit(form, true) {
+    let location = resolve_advisory_location(ctx.file_ns, Some(form), fallback_loc, ctx);
+    push_legacy_fn_syntax_advisory(position, label, location);
+  }
+}
+
+/// Emit a non-blocking `[W_LEGACY_SYNTAX]` advisory when `fn-type` receives
+/// legacy `(:: 'Fn ...)` / `(:: :fn ...)` syntax.
+pub(super) fn warn_legacy_fn_hint_payload(form: &Calcit, position: &str, head_ns: &str, ctx: &PreprocessContext) {
+  if !should_emit_legacy_syntax_advisory(head_ns, ctx.file_ns) {
+    return;
+  }
+  let unwrapped = match form {
+    Calcit::List(items) if items.len() == 2 && is_quote_head(items.first()) => items.get(1).unwrap_or(form),
+    _ => form,
+  };
+  if let Calcit::List(items) = unwrapped
+    && items.len() >= 2
+    && is_enum_constructor_head(&items[0])
+    && let Some(label) = legacy_fn_constructor_label(&items[1])
+  {
+    let location = resolve_advisory_location(ctx.file_ns, Some(form), None, ctx);
+    push_legacy_fn_syntax_advisory(position, label, location);
+    return;
+  }
+  // Nested `(:: 'Fn ...)` inside `{}` may originate from `code_to_calcit`
+  // expanding canonical `fn-type $ Fn (Fn ...) (-> ...)`, so only flag `:fn`
+  // inside an already-unwrapped schema map.
+  if let Some(label) = find_legacy_fn_constructor_in_calcit(unwrapped, false) {
+    let location = resolve_advisory_location(ctx.file_ns, Some(form), None, ctx);
+    push_legacy_fn_syntax_advisory(position, label, location);
+  }
+}
+
 pub(in super::super) fn reject_retired_any_type_form(
   form: &Calcit,
   position: &str,
