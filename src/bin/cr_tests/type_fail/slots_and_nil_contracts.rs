@@ -1270,7 +1270,7 @@ fn strict_type_fail_unknown_type_name_suggests_candidates() {
       ),
       (
         "calcit/type-fail/unknown-type-name-hint-fn.cirru",
-        &["E_UNKNOWN_TYPE_NAME", "`Nubmer` in hint-fn", "did you mean `Number`"][..],
+        &["E_UNKNOWN_TYPE_NAME", "`Nubmer` in fn-type", "did you mean `Number`"][..],
       ),
       (
         "calcit/type-fail/unknown-type-name-assert-type.cirru",
@@ -1278,7 +1278,7 @@ fn strict_type_fail_unknown_type_name_suggests_candidates() {
       ),
       (
         "calcit/type-fail/self-outside-defimpl-hint-fn.cirru",
-        &["E_UNKNOWN_TYPE_NAME", "`Self` in hint-fn"][..],
+        &["E_UNKNOWN_TYPE_NAME", "`Self` in fn-type"][..],
       ),
     ] {
       assert_strict_fixture_error(fixture, expected);
@@ -1304,7 +1304,7 @@ fn strict_type_fail_trait_as_type_points_to_where_bound() {
       ),
       (
         "calcit/type-fail/trait-as-type-hint-fn.cirru",
-        "`lib/Labeled` as a type in hint-fn at hint-fn.args.0",
+        "`lib/Labeled` as a type in fn-type at fn-type.args.0",
         "(:where $ T lib/Labeled)",
       ),
       (

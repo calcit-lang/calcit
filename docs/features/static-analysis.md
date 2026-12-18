@@ -28,10 +28,10 @@ Calcit includes a built-in static type analysis system that performs compile-tim
 ## Quick Recipes
 
 - **Assert Type**: `assert-type total Number`
-- **Local `fn` Hint**: `hint-fn $ Fn Number (-> Number)`
+- **Local `fn` Hint**: `fn-type $ Fn Number (-> Number)`
 - **Top-level `defn` Schema**: `calcit edit schema app.main/add --code "quote $ Fn Number Number (-> Number)"`
 - **Top-level value Schema**: `calcit edit schema 'app.main/*enabled?' --code "quote $ Ref Bool"`
-- **Return Type**: the `(-> T)` clause, e.g. `hint-fn $ Fn Number (-> String)`
+- **Return Type**: the `(-> T)` clause, e.g. `fn-type $ Fn Number (-> String)`
 - **Compact Hint**: `defn my-fn (x) 'String ...`
 - **Check Traits**: `assert-traits x MyTrait`
 - **Ignore Warning**: `&core:ignore-type-warning`
@@ -126,7 +126,7 @@ calcit query type-at app.main/calculate-total --path code@3.2 --format edn
 
 `analyze weak-types` 的 `--only` 接受一组 match kind（`schema-dynamic`、`unresolved-type-slot`、`code-dynamic`、`code-nil`、`unsafe-coerce`，以及需显式选择的 `data-dynamic`），或单独一个视图：`coverage`（逐 definition 类型覆盖，可加 `--coverage-level none,partial,full`）、`dynamic-method`（未解析的动态方法分派）、`deprecated-call`（对 `:deprecated` 定义的调用）、`option-nil-roundtrip`（Option→nil 源码位置、输入类型和直接消费者；`.unwrap-or x nil` 与 `option:unwrap-or x nil` 两种写法都列出）、`inferred-dynamic`（编译后仍是 Dynamic 的局部和 lambda 参数，见下文）。视图与 match kind 不能混用；`dynamic-method` 不接受 `--ns`/`--ns-prefix`，`deprecated-call` 和 `option-nil-roundtrip` 不接受 `--incremental`，这些视图都不接受 `--intent` 和 evidence 选项。原三个视图保留报告的 `command` 名和字段；新视图使用 `command=analyze.weak-types`、`data.view=option-nil-roundtrip`，不改变默认报告。它只查询所选定义的 `:code`，不扫描附带测试/示例或改写任何源码；无法取得输入类型时保留 unknown，顶层 diagnostics 为空，命中不导致非零退出。直接消费者是源码父节点，不是完整数据流或函数调用证明。迁移建议见 [fix 手册](../run/fix.md#缺失值迁移后的-optionnil-定位)。
 
-`inferred-dynamic` 视图编译所选定义，读取编译结果里的绑定节点，列出类型仍是 `Dynamic` 或 `Option Dynamic`（从开放 map 读出的字段）的 `let` 绑定和 lambda 参数，每条带 `type`；定义自身的参数由 schema 决定，归 `schema-dynamic`。源码里没写 `Dynamic` 的位置也会出现在这里，所以它能数出删掉 `hint-fn` 后退回 Dynamic 的参数。每条结果带 `binding`（`let`/`param`）和 `source`：`dynamic-source` 表示值读自已含 Dynamic 的局部（多半来自 Dynamic 参数或其元素），`map-field` 表示 map/record 字段读取，`host-value` 表示 JS 全局、原生方法或宿主字段，`inference-failure` 表示看不到开放输入、编译器没推出类型。例如，内置 `contains?` 和 `empty?` 的通用实现都把接收者方法的返回值绑定为 `result`。接收者类型参数没有声明该方法的返回类型，因此两个绑定都可能归入 `inference-failure`；实现用 `bool?` 检查后才返回。检查具体 Map 或 List 调用时应查看调用表达式，其返回合同为 `Bool`。
+`inferred-dynamic` 视图编译所选定义，读取编译结果里的绑定节点，列出类型仍是 `Dynamic` 或 `Option Dynamic`（从开放 map 读出的字段）的 `let` 绑定和 lambda 参数，每条带 `type`；定义自身的参数由 schema 决定，归 `schema-dynamic`。源码里没写 `Dynamic` 的位置也会出现在这里，所以它能数出删掉 `fn-type` 后退回 Dynamic 的参数。每条结果带 `binding`（`let`/`param`）和 `source`：`dynamic-source` 表示值读自已含 Dynamic 的局部（多半来自 Dynamic 参数或其元素），`map-field` 表示 map/record 字段读取，`host-value` 表示 JS 全局、原生方法或宿主字段，`inference-failure` 表示看不到开放输入、编译器没推出类型。例如，内置 `contains?` 和 `empty?` 的通用实现都把接收者方法的返回值绑定为 `result`。接收者类型参数没有声明该方法的返回类型，因此两个绑定都可能归入 `inference-failure`；实现用 `bool?` 检查后才返回。检查具体 Map 或 List 调用时应查看调用表达式，其返回合同为 `Bool`。
 
 来源只看绑定值本身和 lambda 所在调用的其他实参，是粗分类而不是数据流证明；直接调用的 lambda 按其实参取来源，`&let`、`defn`、`if` 等特殊形式下的 lambda 不从兄弟节点取来源。`data.summary` 给出总数、`by_binding`、`by_source` 、宏重建后没有源码坐标的开放绑定数（`unlocated_bindings`，计入总数和分类；详细报告中的 `unlocated_definitions` 按所属定义给出数量，不推测源码路径，`--summary-only` 省略详情）和未能编译的定义数（`uncompiled_definitions`，详情在 `data.uncompiled`），可用于各库“只降不升”门禁；它不接受 `--incremental`、`--intent` 和 evidence 选项，命中不导致非零退出。`weak-types`、各视图和 `query type-at` 都支持 human、EDN 与 JSON；Calcit 自有工作流优先使用 Cirru EDN，对接 JSON-only 工具时再显式选择 JSON。
 
@@ -220,7 +220,7 @@ An explicit function schema feature such as `:features $ #{} :js-ffi` classifies
 
 ```cirru.no-check
 defn read-coord-key (x)
-  hint-fn $ Fn Dynamic (-> CoordKey) (:features :decode-boundary)
+  fn-type $ Fn Dynamic (-> CoordKey) (:features :decode-boundary)
   decode-map-as x CoordKey
 ```
 
@@ -415,7 +415,7 @@ Types are written as compact type expressions: `quote String`, `quote $ List Num
 Function parameters should be annotated with function schema:
 
 - top-level `defn` / `defmacro`: prefer `:schema`
-- local `fn`: use `hint-fn` with compact `Fn` signature（也支持直接展开 `deftype` 定义的函数类型别名，例如 `deftype Handler $ Fn Number (-> String)` 后在局部 `fn` 中写 `hint-fn Handler`）
+- local `fn`: use `fn-type` with compact `Fn` signature（也支持直接展开 `deftype` 定义的函数类型别名，例如 `deftype Handler $ Fn Number (-> String)` 后在局部 `fn` 中写 `fn-type Handler`）
 
 For namespace-level definitions, `:schema` is stored on the definition entry and is typically edited with `calcit edit schema`, rather than written inline in the function body.
 
@@ -444,9 +444,9 @@ Runnable Example:
 ```cirru
 let
     calculate-total $ fn (items)
-      hint-fn $ Fn (List Number) (-> Number)
+      fn-type $ Fn (List Number) (-> Number)
       .fold items 0 $ fn (acc item)
-        hint-fn $ Fn Number Number (-> Number)
+        fn-type $ Fn Number Number (-> Number)
         + acc item
   calculate-total $ [] 1 2 3
 ```
@@ -454,7 +454,7 @@ let
 ### 方法回调的上下文推断
 
 当 receiver 已有完整容器类型时，前缀和后缀方法都将相同的元素类型传入回调。
-例如下面的 `x` 来自 `List<Number>`，无需重复写 `hint-fn` 或 `assert-type`，
+例如下面的 `x` 来自 `List<Number>`，无需重复写 `fn-type` 或 `assert-type`，
 回调内可直接使用普通 Number 方法：
 
 ```cirru
@@ -484,15 +484,15 @@ assert= ([] 2 3 4)
 
 内置函数的返回模板仍由实际参数和对应的 intrinsic 推断规则解析。例如目录读取的元素类型由传入的 Struct 构造器决定，不能用调用处的返回声明替换；将内置函数存入局部别名也保留这一约束。
 
-局部函数的 Map 形式 `hint-fn` 若重新声明 `:generics`，会建立独立的词法绑定；它不会因为也叫 `T` 就继承外层 `T` 的身份。例如下面的回调返回自己的参数，因此允许外层接收 String、内层接收 Number：
+局部函数的 Map 形式 `fn-type` 若重新声明 `:generics`，会建立独立的词法绑定；它不会因为也叫 `T` 就继承外层 `T` 的身份。例如下面的回调返回自己的参数，因此允许外层接收 String、内层接收 Number：
 
 ```cirru
 let
     choose $ fn (value)
-      hint-fn $ Fn T (-> Number) (:generics T)
+      fn-type $ Fn T (-> Number) (:generics T)
       let
           callback $ fn (other)
-            hint-fn $ Fn T (-> T) (:generics T)
+            fn-type $ Fn T (-> T) (:generics T)
             , other
         callback 1
   assert= 1 $ choose |outer
@@ -508,31 +508,31 @@ let
 
 There are two ways to specify return types:
 
-#### 1. Local `fn` Hint (`hint-fn`)
+#### 1. Local `fn` Hint (`fn-type`)
 
-Use `hint-fn` with schema map at the start of a local function body:
+Use `fn-type` with schema map at the start of a local function body:
 
 局部实现的签名优先写在函数体开头的 Map 注解中：
 
 ```cirru
 let
     add-one $ fn (x)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       + x 1
   assert-type (add-one 1) 'Number
 ```
 
-两参数形式 `hint-fn f schema` 已在 0.32.0 删除，写出时在目标位置报 `E_LEGACY_SYNTAX`。注解应放进函数体，让参数和返回值在实现所在位置接受检查。
+两参数形式 `fn-type f schema` 已在 0.32.0 删除，写出时在目标位置报 `E_LEGACY_SYNTAX`。注解应放进函数体，让参数和返回值在实现所在位置接受检查。
 
-`hint-fn` 表达式自身返回 `Nil`，不会包装或返回函数。传递回调时直接传递已绑定的函数，或将注解写在 `fn` 的函数体内；不要使用 `(hint-fn schema (fn ...))` 作为回调值。把注解表达式传入具体函数参数会在预处理阶段报告类型不匹配，而不是等到 JavaScript 执行时才失败。
+`fn-type` 表达式自身返回 `Nil`，不会包装或返回函数。传递回调时直接传递已绑定的函数，或将注解写在 `fn` 的函数体内；不要使用 `(fn-type schema (fn ...))` 作为回调值。把注解表达式传入具体函数参数会在预处理阶段报告类型不匹配，而不是等到 JavaScript 执行时才失败。
 
-函数体内直接写 `hint-fn $ Fn …`，与 CodeEntry `:schema $ quote $ Fn …` 是同一种类型表达式，只是不需要外层 quote。
+函数体内直接写 `fn-type $ Fn …`，与 CodeEntry `:schema $ quote $ Fn …` 是同一种类型表达式，只是不需要外层 quote。
 已声明的 Fn 类型别名沿用同一合同；可能缺失的函数值不能仅靠元数据获得可调用性。
 错误的 schema 或参数数量会在预处理时拒绝，不再静默忽略。合法注解仍返回 Nil，泛型、async 和实际函数调用行为不变。
 
 A body hint may declare only part of the signature. Omitted `:args` slots are aligned with the function's real parameters and remain `:dynamic`; they are not interpreted as a zero-argument function. This lets a return-only hint improve downstream inference without inventing parameter constraints.
 
-Legacy clause syntax such as `(hint-fn (return-type ...))`, `(generics ...)`, and `(type-vars ...)` is no longer supported and now fails during preprocessing.
+Legacy clause syntax such as `(fn-type (return-type ...))`, `(generics ...)`, and `(type-vars ...)` is no longer supported and now fails during preprocessing.
 
 Generic trait bounds use the same schema map. Follow the Rust-style split: declare variables in `:generics`, then put trait constraints in `:where`.
 
@@ -543,7 +543,7 @@ Generic trait bounds use the same schema map. Follow the Rust-style split: decla
 ```cirru
 let
     get-name $ fn (user)
-      hint-fn $ Fn String (-> String)
+      fn-type $ Fn String (-> String)
       str "|user " user
   get-name |Ada
 ```
@@ -551,7 +551,7 @@ let
 ```cirru
 let
     debug-it $ fn (x)
-      hint-fn $ Fn T (-> String)
+      fn-type $ Fn T (-> String)
         :generics T
         :where $ T Debug
       x .debug
@@ -577,7 +577,7 @@ For namespace-level `defn` / `defmacro`, parameter and return metadata should st
 ```cirru
 let
     add $ fn (a b) 'Number
-      hint-fn $ Fn Number Number (-> Number)
+      fn-type $ Fn Number Number (-> Number)
       let
           total $ + a b
         assert-type total Number
@@ -637,7 +637,7 @@ Model absence with `Option<T>`; the caller handles both variants explicitly:
 ```cirru
 let
     greet $ fn (name)
-      hint-fn $ Fn (Option String) (-> String)
+      fn-type $ Fn (Option String) (-> String)
       str "|Hello " $ .unwrap-or name |Guest
   greet $ Option :none
 ```
@@ -651,7 +651,7 @@ Represent variable arguments in `&` parameters:
 ```cirru
 let
     sum $ fn (& xs)
-      hint-fn $ Fn (& Number) (-> Number)
+      fn-type $ Fn (& Number) (-> Number)
       .fold xs 0 &+
   sum 1 2 3
 ```
@@ -703,7 +703,7 @@ defstruct User $ :name String
 
 let
     get-name $ fn (u)
-      hint-fn $ Fn User (-> String)
+      fn-type $ Fn User (-> String)
       :name u
   get-name $ User :name |Alice
 ```
@@ -712,7 +712,7 @@ let
 
 ### 类型名必须解析到定义
 
-definition 的 `:schema`、`hint-fn` 和 `assert-type` 里的类型名，要么是内置类型（`Number`、`String`、`List` 等），要么能解析到一个定义：本命名空间的定义、`:refer` 引入的名字、`alias/Def` 或 `namespace/Def` 全名、`calcit.core` 的定义。都不是时报 `E_UNKNOWN_TYPE_NAME`，并按编辑距离给出最多三个候选名：
+definition 的 `:schema`、`fn-type` 和 `assert-type` 里的类型名，要么是内置类型（`Number`、`String`、`List` 等），要么能解析到一个定义：本命名空间的定义、`:refer` 引入的名字、`alias/Def` 或 `namespace/Def` 全名、`calcit.core` 的定义。都不是时报 `E_UNKNOWN_TYPE_NAME`，并按编辑距离给出最多三个候选名：
 
 ```text
 ; schema: Fn (List Nubmer) (-> Number)
@@ -724,7 +724,7 @@ defn f (xs) (count xs)
 
 ### trait 不能当类型
 
-schema、`hint-fn` 和 `assert-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_INVALID_TRAIT_SCHEMA`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
+schema、`fn-type` 和 `assert-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_INVALID_TRAIT_SCHEMA`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
 
 ### Struct 构造完整性
 
@@ -874,10 +874,10 @@ Use `assert-type` to explicitly check local values during preprocessing:
 ```cirru
 let
     transform-fn $ fn (x)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       * x 2
     process-data $ fn (data)
-      hint-fn $ Fn (List Number)
+      fn-type $ Fn (List Number)
         -> $ List Number
       let
           xs data
@@ -909,7 +909,7 @@ assert= 3 $ assert-type (+ 1 2) 'Number
 
 ### 返回契约与 async 尾返回
 
-函数声明的返回类型需要由最后一个实际执行表达式证明；末尾注入的 `hint-fn` 元数据不能遮住这个表达式。已知矛盾报告 `E_FN_RETURN_TYPE_MISMATCH`，不会因为实际值属于 Fn 而跳过检查；明确声明为 Dynamic 的保存和传递仍然允许。
+函数声明的返回类型需要由最后一个实际执行表达式证明；末尾注入的 `fn-type` 元数据不能遮住这个表达式。已知矛盾报告 `E_FN_RETURN_TYPE_MISMATCH`，不会因为实际值属于 Fn 而跳过检查；明确声明为 Dynamic 的保存和传递仍然允许。
 
 async 函数的返回契约描述完成后的逻辑结果。若尾表达式是另一个 async 调用，只在当前函数也明确标记 async 时检查它的逻辑结果：Number 结果不能转发成 String，普通同步函数也不能把尚未完成的调用当成 Number。这个边界不为普通参数自动插入 await，不改变尚在迁移的开放类型策略；具体 backend 仍会独立拒绝不支持的 async 控制流。JS 的 Promise 转发和已有 Component async import 尾调用分别通过真实宿主回放验证，不代表 native 新增了异步等待语法。
 
@@ -1012,7 +1012,7 @@ When `if` conditions are literal `true`, `false`, or `nil`:
 
 ### How to Benefit
 
-These rewrites are automatic. Provide type annotations (`hint-fn`, `:schema`, `assert-type`) so the preprocessor can resolve types at compile time. Use `--warn-dyn-method` to find places where type information is missing.
+These rewrites are automatic. Provide type annotations (`fn-type`, `:schema`, `assert-type`) so the preprocessor can resolve types at compile time. Use `--warn-dyn-method` to find places where type information is missing.
 
 ## Best Practices
 
@@ -1022,7 +1022,7 @@ These rewrites are automatic. Provide type annotations (`hint-fn`, `:schema`, `a
 let
     process-input $ fn (input) (assoc input :processed true)
     public-api-function $ fn (input)
-      hint-fn $ Fn Map (-> String)
+      fn-type $ Fn Map (-> String)
       let
           processed $ process-input input
         assert-type processed Map
@@ -1043,10 +1043,10 @@ defn calculate-area (width height) (; Types inferred from arithmetic operations)
 ```cirru
 let
     dangerous-operation $ fn (data)
-      hint-fn $ Fn (List Number) (-> (List Number))
+      fn-type $ Fn (List Number) (-> (List Number))
       map data $ fn (x) (* x 2)
     critical-operation $ fn (data)
-      hint-fn $ Fn (List Number) (-> (List Number))
+      fn-type $ Fn (List Number) (-> (List Number))
       let
           checked data
         assert-type checked $ List Number
@@ -1085,7 +1085,7 @@ deftype-slot :dispatch-op
 
 Then reference the slot in type annotations with the `*name` syntax:
 
-精简类型表达式里直接写 `*dispatch-op`，`edit schema`、CodeEntry `:schema`、`hint-fn` 和
+精简类型表达式里直接写 `*dispatch-op`，`edit schema`、CodeEntry `:schema`、`fn-type` 和
 `defstruct` 字段使用同一种写法：
 
 ```cirru.no-check

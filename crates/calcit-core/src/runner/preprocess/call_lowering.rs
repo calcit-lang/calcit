@@ -43,6 +43,7 @@ fn preprocess_list_call_at(
   call_location: Option<NodeLocation>,
 ) -> Result<Calcit, CalcitErr> {
   let head = &xs[0];
+  let is_legacy_hint_fn_head = matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == calcit::LEGACY_HINT_FN_SYNTAX_NAME);
   if matches!(head, Calcit::Symbol { .. } | Calcit::Import(_))
     && let Some((macro_id, info)) = source_replay::Scope::retained_static_callee(xs)
   {
@@ -502,12 +503,34 @@ fn preprocess_list_call_at(
             Ok(form)
           }
           CalcitSyntax::Quote | CalcitSyntax::Eval => preprocess_quote(name, name_ns, &args, ctx.scope_defs, ctx.file_ns),
-          CalcitSyntax::HintFn => preprocess_hint_fn(name, name_ns, &args, &mut ctx).map_err(|mut error| {
-            if error.location.is_none() {
-              error.location = call_location.clone().map(Arc::new);
+          CalcitSyntax::HintFn => {
+            if is_legacy_hint_fn_head && should_emit_project_source_lint(file_ns) {
+              let advisory_location = call_location
+                .clone()
+                .or_else(|| head.get_location())
+                .or_else(|| args.first().and_then(Calcit::get_location))
+                .or_else(|| {
+                  call_stack
+                    .0
+                    .first()
+                    .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
+                });
+              if let Some(location) = advisory_location {
+                push_advisory(LocatedWarning::new_with_detail(
+                  "`hint-fn` is deprecated and renamed to `fn-type`; write `fn-type $ Fn …` (or `fn-type Async`) instead, or run `calcit edit format` to migrate the Snapshot".to_owned(),
+                  location,
+                  Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
+                  None,
+                ));
+              }
             }
-            error
-          }),
+            preprocess_hint_fn(name, name_ns, &args, &mut ctx).map_err(|mut error| {
+              if error.location.is_none() {
+                error.location = call_location.clone().map(Arc::new);
+              }
+              error
+            })
+          }
           CalcitSyntax::Defref => preprocess_defref(name, name_ns, &args, &mut ctx),
           CalcitSyntax::CallSpread => {
             // Explicit core calls must use the same proof path as surface `&` calls.

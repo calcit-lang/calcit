@@ -91,7 +91,16 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
   let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
   assert!(!ok, "{text}");
   assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
-  assert!(text.contains("v-count") && text.contains("hint-fn"), "{text}");
+  assert!(
+    text.contains("v-count") && (text.contains("hint-fn") || text.contains("fn-type")),
+    "{text}"
+  );
+
+  let fn_type_source = hint_fn_legacy.replace("hint-fn", "fn-type");
+  let (ok, text) = check(&fn_type_source, "fn-type-value-alias");
+  assert!(!ok, "{text}");
+  assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
+  assert!(text.contains("v-count") && text.contains("fn-type"), "{text}");
 }
 
 #[test]

@@ -41,7 +41,7 @@ Calcit 在 WASI 路径（由 Perceus RC 唯一后端直接编译）将底层 `wa
 
 ```cirru.no-check
 defn handle-request (req)
-  hint-fn $ Fn HttpRequest $ -> (Result HttpResponse String)
+  fn-type $ Fn HttpRequest $ -> (Result HttpResponse String)
   match (:path req)
     |/health $ Result :ok $ HttpResponse (:status 200)
       :headers $ []
@@ -78,7 +78,7 @@ wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 
 ```cirru.no-check
 defn handle-request (req)
-  hint-fn $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)
+  fn-type $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)
   let
       mode $ .unwrap-or (get-env |APP_MODE) |dev
     Result :ok $ HttpResponse (:status 200)
@@ -99,7 +99,7 @@ wasmtime serve -Scli=y --env APP_MODE=prod --addr 127.0.0.1:8080 out/program.was
 
 ```cirru.no-check
 defn handle-upload (req body-stream)
-  hint-fn $ Fn HttpRequest ReadableByteStream $ -> (Result HttpResponse String)
+  fn-type $ Fn HttpRequest ReadableByteStream $ -> (Result HttpResponse String)
   match (consume-readable-byte-stream body-stream 65536 8388608 (fn (_chunk) true))
     (:ok total-bytes)
       Result :ok $ HttpResponse (:status 200)

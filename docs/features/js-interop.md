@@ -35,7 +35,7 @@ entry_for:
   - "js-get"
   - "js-set"
   - "js-present?"
-  - "hint-fn"
+  - "fn-type"
   - ".!"
   - ".-"
 ---
@@ -77,7 +77,7 @@ defexternal DomCanvasElementHost (:target :browser) (requires DomElementHost)
   .get-context $ Fn DomCanvasElementHost String $ -> (JsNullish JsObject)
 
 defn update-banner! (raw-root label)
-  hint-fn $ Fn JsObject String (-> Bool) (:features :js-ffi)
+  fn-type $ Fn JsObject String (-> Bool) (:features :js-ffi)
   let
       root $ js-cast raw-root DomElementHost
     match
@@ -87,7 +87,7 @@ defn update-banner! (raw-root label)
       (:none) false
 
 defn canvas-width (el)
-  hint-fn $ Fn DomElementHost (-> (Option Number)) (:features :js-ffi)
+  fn-type $ Fn DomElementHost (-> (Option Number)) (:features :js-ffi)
   match (try-js-cast el DomCanvasElementHost)
     (:some canvas) (Some (canvas :width))
     (:none) None
@@ -102,7 +102,7 @@ defn canvas-width (el)
 
 ```cirru.no-check
 defn decode-base64-utf8 (content)
-  hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+  fn-type $ Fn String (-> (Result String String)) (:features :js-ffi)
   .and-then
     try-decode-map-as (js/Buffer.from content |base64) Buffer
     fn (buf) (.to-utf8 buf)
@@ -121,13 +121,13 @@ do
 
 ```cirru.no-check
 defn kebab->camel (text)
-  hint-fn $ Fn String (-> String) (:features :js-ffi)
+  fn-type $ Fn String (-> String) (:features :js-ffi)
   .replace-regex (js-string text) (new js/RegExp |-[a-z] |g)
     fn (m)
       .to-upper-case $ js-string $ &str:rest m
 
 defn first-upper-utf16-code (text)
-  hint-fn $ Fn String (-> (Option Number)) (:features :js-ffi)
+  fn-type $ Fn String (-> (Option Number)) (:features :js-ffi)
   let
       upper $ .to-upper-case (js-string text)
     .char-code-at (js-string upper) 0
@@ -143,7 +143,7 @@ defexternal DayjsFactoryHost (:target :browser)
   .extend! $ Fn DayjsFactoryHost JsCallable (-> Unit)
 
 defn install-dayjs-plugin! (raw-dayjs raw-plugin)
-  hint-fn $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
+  fn-type $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
   let
       factory $ js-cast raw-dayjs DayjsFactoryHost
       plugin $ js-callable raw-plugin
@@ -158,7 +158,7 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
 
 ```cirru.no-check
 defn call-hud! (raw-hud)
-  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  fn-type $ Fn JsObject (-> Number) (:features :js-ffi)
   let
       hud $ js-cast raw-hud (Fn String Number (-> Number))
     hud |ok~ 4
@@ -185,7 +185,7 @@ defexternal MetricsHost (:target :browser)
 ; :ffi $ {} (:target :browser) (:js $ {} (:inline "|(arr) => arr.length"))
 
 defn decode-host-score (raw)
-  hint-fn $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
+  fn-type $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
   if (js-value:nullish? raw)
     Result :err |nullish-payload
     match (js-value:as-number raw)
@@ -219,7 +219,7 @@ defexternal BlobTextHost (:target :browser)
   .text $ Fn BlobTextHost (-> String) (:async)
 
 defn read-local-storage (key)
-  hint-fn $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
+  fn-type $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
   try-js
     let
         win $ js-cast js/window BrowserWindowStorageHost
@@ -227,7 +227,7 @@ defn read-local-storage (key)
       js-nullish->option (.get-item store key)
 
 defn read-blob-text (blob)
-  hint-fn $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
+  fn-type $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
   try-js
     let
         readable $ js-cast blob BlobTextHost
@@ -236,15 +236,15 @@ defn read-blob-text (blob)
 
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）
 
-异步函数在签名中标注 `:async`（局部函数用 `hint-fn Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`：
+异步函数在签名中标注 `:async`（局部函数用 `fn-type Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`：
 
 ```cirru.no-check
 defn sleep-ms (ms)
-  hint-fn $ Fn Number (-> JsObject) (:features :js-ffi)
+  fn-type $ Fn Number (-> JsObject) (:features :js-ffi)
   new js/Promise $ fn (resolve _reject) (js/setTimeout resolve ms)
 
 defn poll-once (url)
-  hint-fn $ Fn String
+  fn-type $ Fn String
     -> $ Result JsonValue String
     :async
     :features :js-ffi

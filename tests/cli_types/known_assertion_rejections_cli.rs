@@ -2761,7 +2761,7 @@ fn part1_fold_callback_and_generic_struct_rejections() {
       };
       assert_eq!(
         fn_items[2],
-        parse_quoted_cirru("quote $ hint-fn $ Fn A (-> C)"),
+        parse_quoted_cirru("quote $ fn-type $ Fn A (-> C)"),
         "{core_name}: unexpected body hint shape"
       );
       match variant {

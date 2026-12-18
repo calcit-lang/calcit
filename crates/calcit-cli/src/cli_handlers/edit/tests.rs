@@ -1056,3 +1056,54 @@ fn edit_def_can_incrementally_migrate_one_of_two_legacy_nil_defs() {
     .expect_err("strict load must still reject remaining legacy Nil in second!");
   assert!(strict_mid_err.contains(calcit_core::snapshot::NIL_TYPE_FORBIDDEN_ERROR));
 }
+
+#[test]
+fn edit_format_rewrites_hint_fn_to_fn_type_while_preserving_quoted_literals() {
+  let fixture = TestSnapshot::from_fixture();
+  let source = r#"{} (:package |demo) (:version |0.0.1)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (n)
+            hint-fn $ Fn Number (-> Number)
+            let
+                quoted $ quote $ hint-fn $ Fn Number (-> Number)
+                f $ fn (k)
+                  hint-fn Async
+                  , k
+              + n $ f 1
+          :examples $ []
+            quote $ main! 2
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&fixture.path, source).expect("write fixture");
+  let path = fixture.path.to_string_lossy().to_string();
+
+  handle_format(
+    &EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+    },
+    &path,
+  )
+  .expect("edit format should rewrite hint-fn to fn-type");
+
+  let formatted_text = fs::read_to_string(&fixture.path).expect("read formatted snapshot");
+  assert!(formatted_text.contains("fn-type $ Fn Number $ -> Number"), "{formatted_text}");
+  assert!(formatted_text.contains("fn-type Async"), "{formatted_text}");
+  assert!(
+    formatted_text.contains("quoted $ quote $ hint-fn"),
+    "quoted symbol data should stay untouched:\n{formatted_text}"
+  );
+
+  let reloaded = load_snapshot(&path).expect("formatted snapshot reloads cleanly");
+  let main_entry = &reloaded.files["app.main"].defs["main!"];
+  assert_eq!(main_entry.code.to_string().matches("fn-type").count(), 2);
+}

@@ -56,15 +56,15 @@ related:
 
 ## 2. 函数、词法绑定与尾递归
 
-顶层函数通过 `:schema` 声明精简类型表达式，局部匿名函数按上下文推导或用 `hint-fn` 标注（`hint-fn` 支持直接展开 `deftype` 定义的函数类型别名）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
+顶层函数通过 `:schema` 声明精简类型表达式，局部匿名函数按上下文推导或用 `fn-type` 标注（`fn-type` 支持直接展开 `deftype` 定义的函数类型别名）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
 
 ```cirru
 let
     add $ fn (a b)
-      hint-fn $ Fn Number Number $ -> Number
+      fn-type $ Fn Number Number $ -> Number
       &+ a b
     sum-to $ fn (limit)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       loop
           i 1
           acc 0
@@ -80,7 +80,7 @@ let
 ```cirru
 let
     classify $ fn (score)
-      hint-fn $ Fn Number $ -> Tag
+      fn-type $ Fn Number $ -> Tag
       cond
           >= score 90
           , :excellent
@@ -106,7 +106,7 @@ let
     u2 $ User :id 2 :name |Lin :nickname |lin-dev :active? false
     pair $ assert-type ([] :id 1) (Tuple Tag Number)
     describe-order $ fn (state)
-      hint-fn $ Fn OrderState $ -> String
+      fn-type $ Fn OrderState $ -> String
       match state
         (:created amount) (str |created: amount)
         (:paid amount tx) (str |paid: amount |@ tx)
@@ -123,7 +123,7 @@ let
 defunion MetricValue Number String
 
 defn format-metric (v)
-  hint-fn $ Fn MetricValue $ -> String
+  fn-type $ Fn MetricValue $ -> String
   match v
     (Number n) (.to-string n)
     (String s) s
@@ -144,11 +144,11 @@ let
       (:ok p) p
       (:err msg) (raise msg)
     parse-port $ fn (raw)
-      hint-fn $ Fn String $ -> (Result UInt16 String)
+      fn-type $ Fn String $ -> (Result UInt16 String)
       .and-then (.parse-float raw)
         fn (n) (number->uint16 n)
     resolve-port $ fn (env-map)
-      hint-fn $ Fn (Map Tag String) (-> UInt16)
+      fn-type $ Fn (Map Tag String) (-> UInt16)
       match (env-map .get :port)
         (:some text)
           .unwrap-or (parse-port text) default-port
@@ -167,14 +167,14 @@ let
 ```cirru
 let
     parse-sum $ fn (a b)
-      hint-fn $ Fn String String $ -> (Result Number String)
+      fn-type $ Fn String String $ -> (Result Number String)
       let?
           x $ parse-float a
           _ $ if (> x 0) (Result :ok true) (Result :err |non-positive)
           y $ parse-float b
         Result :ok $ &+ x y
     lookup-sum $ fn (cfg)
-      hint-fn $ Fn (Map Tag Number) $ -> (Option Number)
+      fn-type $ Fn (Map Tag Number) $ -> (Option Number)
       let-some?
           x $ cfg .get :x
           y $ cfg .get :y
@@ -200,7 +200,7 @@ defimpl Badge RenderText $ .render $ fn (self)
   str |# $ :label self
 
 defn render-all (items)
-  hint-fn $ Fn (List T)
+  fn-type $ Fn (List T)
     -> $ List String
     :generics T
     :where $ T RenderText

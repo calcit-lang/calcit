@@ -138,7 +138,7 @@ pub(super) fn plan_redundant_hint_fn_fixes(
     let Ok(node) = navigate_to_path(&entry.code, &target_path) else {
       continue;
     };
-    if list_head(&node) != Some("hint-fn") {
+    if !list_head(&node).is_some_and(calcit_core::calcit::CalcitSyntax::is_fn_type_head) {
       continue;
     }
     let original = node
@@ -156,7 +156,7 @@ pub(super) fn plan_redundant_hint_fn_fixes(
       original: quoted_json(&node),
       replacement: None,
       applicability: "machine-applicable",
-      message: "Remove a `hint-fn` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
+      message: "Remove a redundant `fn-type` / `hint-fn` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
         .to_owned(),
       target_path,
       operation: Some(FixOperation::DeleteNode { original }),

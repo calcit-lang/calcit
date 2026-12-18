@@ -673,7 +673,7 @@
             %{} 'TestEntry (:name |preserves-scalar-identity-through-replacements)
               :code $ quote $ let
                   apply-many $ fn (base changes)
-                    hint-fn $ Fn Any
+                    fn-type $ Fn Any
                       List $ Option Any
                       -> Any
                     match (destruct-list changes)
@@ -800,7 +800,7 @@
               :code $ quote $ let
                   *calls $ ref 0
                   broken-quote $ fn ()
-                    hint-fn $ Fn $ -> CirruQuote
+                    fn-type $ Fn $ -> CirruQuote
                     reset! *calls $ inc @*calls
                     raise |quote-receiver-failed
                 assert= |quote-receiver-failed $ try
@@ -958,7 +958,7 @@
             %{} 'TestEntry (:name |count-has-one-dispatch-origin)
               :code $ quote $ let
                   count-of $ fn (v)
-                    hint-fn $ Fn T (-> Number) (:generics T)
+                    fn-type $ Fn T (-> Number) (:generics T)
                       :where $ T Countable
                     .count v
                 assert= 2 $ count-of $ Some 1
@@ -967,7 +967,7 @@
             %{} 'TestEntry (:name |contains-has-one-dispatch-origin)
               :code $ quote $ let
                   has-index? $ fn (v i)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     .contains? v i
                 assert= true $ has-index? (JsonValue :number 1) 1
                 assert= false $ has-index? (JsonValue :number 1) 2
@@ -977,7 +977,7 @@
             %{} 'TestEntry (:name |contains-preserves-number-range)
               :code $ quote $ let
                   has-index? $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     .contains? value index
                   present $ JsonValue :number 1
                   absent $ JsonValue :null
@@ -997,7 +997,7 @@
             %{} 'TestEntry (:name |contains-specializes-generic-number-keys)
               :code $ quote $ let
                   has-index? $ fn (value key)
-                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
+                    fn-type $ Fn JsonValue K (-> Bool) (:generics K)
                     .contains? value key
                   present $ JsonValue :number 1
                 assert= true $ has-index? present 0
@@ -1010,7 +1010,7 @@
           :code $ quote $ def &core-enum-methods
             &impl::new :&core-enum-methods (:: :assoc &enum:assoc)
               :: :empty? $ defn &enum:empty?-impl (x)
-                hint-fn $ Fn T (-> Bool) (:generics T)
+                fn-type $ Fn T (-> Bool) (:generics T)
                 &= 0 $ &enum:count x
           :examples $ []
           :schema $ quote Impl
@@ -1056,10 +1056,10 @@
             %{} 'TestEntry (:name |typed-invocation)
               :code $ quote $ let
                   f $ fn (v)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &+ v 1
                   keep $ fn (x)
-                    hint-fn $ Fn T (-> T) (:generics T)
+                    fn-type $ Fn T (-> T) (:generics T)
                     , x
                 assert= 42 $ assert-type (.call f 41) Number
                 assert= (f 41) (f .call 41)
@@ -1072,11 +1072,11 @@
               :code $ quote $ let
                   state $ ref 0
                   step $ fn (n)
-                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    fn-type $ Fn Number (-> Number) (:features :state)
                     reset! state $ &+ (&* @state 10) n
                     , n
                   f $ fn (a b)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     &+ a b
                   value $ .call
                     do (step 1) f
@@ -1303,10 +1303,10 @@
           :code $ quote $ def &core-struct-methods
             &impl::new :&core-struct-methods (:: :count &struct:count) (:: :contains? &struct:contains?) (:: :assoc &struct:assoc) (:: :to-map &struct:to-map)
               :: :empty? $ defn &struct:empty?-impl (x)
-                hint-fn $ Fn Struct $ -> Bool
+                fn-type $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
               :: :update $ defn &struct:update-impl (x k f)
-                hint-fn $ Fn Struct Dynamic
+                fn-type $ Fn Struct Dynamic
                   Fn Dynamic (-> Dynamic) (:features :pass)
                   -> Struct
                   :open :reflect
@@ -1668,7 +1668,7 @@
                 if (&list:empty? xs) "|([])" $ str "|([] "
                   join-string
                     &list:map xs $ fn (item)
-                      hint-fn $ Fn EdnValue $ -> String
+                      fn-type $ Fn EdnValue $ -> String
                       &edn:format-expr item
                     , "| "
                   , "|)"
@@ -1679,7 +1679,7 @@
                     join-string
                       &list:map (&set:to-list xs)
                         fn (item)
-                          hint-fn $ Fn EdnValue $ -> String
+                          fn-type $ Fn EdnValue $ -> String
                           &edn:format-expr item
                       , "| "
                     , "|)"
@@ -1687,7 +1687,7 @@
                 if (&map:empty? m) "|({})" $ str "|({} "
                   join-string
                     map-list-kv m $ fn (k v)
-                      hint-fn $ Fn EdnValue EdnValue $ -> String
+                      fn-type $ Fn EdnValue EdnValue $ -> String
                       str "|(" (&edn:format-expr k) "| " (&edn:format-expr v) "|)"
                     , "| "
                   , "|)"
@@ -2031,7 +2031,7 @@
         '&fn:apply $ %{} 'CodeEntry (:doc "|internal helper for fn :apply method entry")
           :code $ quote $ defn &fn:apply (f g)
             fn (x)
-              hint-fn $ Fn A $ -> C
+              fn-type $ Fn A $ -> C
               g x $ f x
           :examples $ []
           :schema $ quote $ Fn
@@ -2044,10 +2044,10 @@
             %{} 'TestEntry (:name |preserves-unary-argument-order)
               :code $ quote $ let
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &* x 2
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     &- left right
                   direct $ &fn:apply producer consumer
                   method $ .apply producer consumer
@@ -2059,10 +2059,10 @@
             %{} 'TestEntry (:name |retains-string-input-and-nominal-result)
               :code $ quote $ let
                   producer $ fn (text)
-                    hint-fn $ Fn String $ -> Number
+                    fn-type $ Fn String $ -> Number
                     .len text
                   consumer $ fn (text size)
-                    hint-fn $ Fn String Number $ -> FsPath
+                    fn-type $ Fn String Number $ -> FsPath
                     FsPath :value $ str text |: size
                   direct $ &fn:apply producer consumer
                   method $ .apply producer consumer
@@ -2090,11 +2090,11 @@
                   trace $ ref $ [] 0
                   source-calls $ ref 0
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     &* x 2
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     &- left right
                   method $ .apply
@@ -2116,11 +2116,11 @@
               :code $ quote $ let
                   trace $ ref $ [] 0
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     raise |producer-failed
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     &- left right
                   method $ .apply producer consumer
@@ -2130,11 +2130,11 @@
                 reset! trace $ [] 0
                 let
                     safe-producer $ fn (x)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       reset! trace $ append (deref trace) 1
                       &* x 2
                     bad-consumer $ fn (left right)
-                      hint-fn $ Fn Number Number $ -> Number
+                      fn-type $ Fn Number Number $ -> Number
                       reset! trace $ append (deref trace) 2
                       raise |consumer-failed
                     failed $ .apply safe-producer bad-consumer
@@ -2145,7 +2145,7 @@
         '&fn:bind $ %{} 'CodeEntry (:doc "|internal helper for fn :bind method entry")
           :code $ quote $ defn &fn:bind (m f)
             fn (x)
-              hint-fn $ Fn A $ -> C
+              fn-type $ Fn A $ -> C
               f (m x) x
           :examples $ []
           :schema $ quote $ Fn
@@ -2158,10 +2158,10 @@
             %{} 'TestEntry (:name |preserves-unary-argument-order)
               :code $ quote $ let
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &* x 2
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     &- left right
                   direct $ &fn:bind producer consumer
                   method $ .bind producer consumer
@@ -2173,10 +2173,10 @@
             %{} 'TestEntry (:name |retains-string-input-and-nominal-result)
               :code $ quote $ let
                   producer $ fn (text)
-                    hint-fn $ Fn String $ -> Number
+                    fn-type $ Fn String $ -> Number
                     .len text
                   consumer $ fn (size text)
-                    hint-fn $ Fn Number String $ -> FsPath
+                    fn-type $ Fn Number String $ -> FsPath
                     FsPath :value $ str size |: text
                   direct $ &fn:bind producer consumer
                   method $ .bind producer consumer
@@ -2204,11 +2204,11 @@
                   trace $ ref $ [] 0
                   source-calls $ ref 0
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     &* x 2
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     &- left right
                   method $ .bind
@@ -2230,11 +2230,11 @@
               :code $ quote $ let
                   trace $ ref $ [] 0
                   producer $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     raise |producer-failed
                   consumer $ fn (left right)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     &- left right
                   method $ .bind producer consumer
@@ -2244,11 +2244,11 @@
                 reset! trace $ [] 0
                 let
                     safe-producer $ fn (x)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       reset! trace $ append (deref trace) 1
                       &* x 2
                     bad-consumer $ fn (left right)
-                      hint-fn $ Fn Number Number $ -> Number
+                      fn-type $ Fn Number Number $ -> Number
                       reset! trace $ append (deref trace) 2
                       raise |consumer-failed
                     failed $ .bind safe-producer bad-consumer
@@ -2259,7 +2259,7 @@
         '&fn:map $ %{} 'CodeEntry (:doc "|internal helper for fn :map method entry")
           :code $ quote $ defn &fn:map (f g)
             fn (x)
-              hint-fn $ Fn A $ -> C
+              fn-type $ Fn A $ -> C
               f $ g x
           :examples $ []
           :schema $ quote $ Fn
@@ -2272,10 +2272,10 @@
             %{} 'TestEntry (:name |preserves-direct-and-method-composition-order)
               :code $ quote $ let
                   f $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &* x 2
                   g $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &+ x 1
                 assert= 8 $
                   &fn:map f g
@@ -2287,10 +2287,10 @@
             %{} 'TestEntry (:name |retains-string-input-and-result-signatures)
               :code $ quote $ let
                   f $ fn (value)
-                    hint-fn $ Fn Number $ -> String
+                    fn-type $ Fn Number $ -> String
                     str |len= value
                   g $ fn (text)
-                    hint-fn $ Fn String $ -> Number
+                    fn-type $ Fn String $ -> Number
                     .len text
                   direct $ &fn:map f g
                   method $ .map f g
@@ -2305,10 +2305,10 @@
             %{} 'TestEntry (:name |retains-nominal-result-signature)
               :code $ quote $ let
                   f $ fn (text)
-                    hint-fn $ Fn String $ -> FsPath
+                    fn-type $ Fn String $ -> FsPath
                     FsPath :value text
                   g $ fn (value)
-                    hint-fn $ Fn Number $ -> String
+                    fn-type $ Fn Number $ -> String
                     str value
                   method $ .map f g
                 assert-type method $ Fn Number $ -> FsPath
@@ -2319,11 +2319,11 @@
                   trace $ ref $ [] 0
                   source-calls $ ref 0
                   f $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     &* x 2
                   g $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     &+ x 1
                   method $ .map
@@ -2345,11 +2345,11 @@
               :code $ quote $ let
                   trace $ ref $ [] 0
                   f $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 1
                     &* x 2
                   bad-g $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     reset! trace $ append (deref trace) 2
                     raise |mapper-failed
                   mapper-failure $ .map f bad-g
@@ -2359,11 +2359,11 @@
                 reset! trace $ [] 0
                 let
                     bad-f $ fn (x)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       reset! trace $ append (deref trace) 1
                       raise |receiver-failed
                     g $ fn (x)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       reset! trace $ append (deref trace) 2
                       &+ x 1
                     receiver-failure $ .map bad-f g
@@ -2398,10 +2398,10 @@
             %{} 'TestEntry (:name |transports-explicit-open-results)
               :code $ quote $ let
                   f $ fn (x)
-                    hint-fn $ Fn Number $ -> Dynamic
+                    fn-type $ Fn Number $ -> Dynamic
                     , x
                   g $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &+ x 1
                   method $ .map f g
                 assert-type method $ Fn Number $ -> Dynamic
@@ -2410,7 +2410,7 @@
         '&fn:mappend $ %{} 'CodeEntry (:doc "|internal helper for fn :mappend method entry")
           :code $ quote $ defn &fn:mappend (f g)
             fn (x)
-              hint-fn $ {} $ :args ([] 'A)
+              fn-type $ {} $ :args ([] 'A)
               &let
                 v1 $ f x
                 &let
@@ -2850,7 +2850,7 @@
                     pad $ join-string (repeat "|  " next-depth) |
                     close-pad $ join-string (repeat "|  " depth) |
                     items $ &list:map xs $ fn (item)
-                      hint-fn $ Fn JsonValue $ -> String
+                      fn-type $ Fn JsonValue $ -> String
                       str pad $ &json:pretty-at item next-depth
                   str "|[\n" (join-string items "|,\n") "|\n" close-pad |]
               (:object m)
@@ -2859,7 +2859,7 @@
                     pad $ join-string (repeat "|  " next-depth) |
                     close-pad $ join-string (repeat "|  " depth) |
                     items $ map-list-kv m $ fn (k v)
-                      hint-fn $ Fn String JsonValue $ -> String
+                      fn-type $ Fn String JsonValue $ -> String
                       str pad (json-stringify k) "|: " $ &json:pretty-at v next-depth
                   str "|{\n" (join-string items "|,\n") "|\n" close-pad |}
           :examples $ []
@@ -3064,7 +3064,7 @@
           :code $ quote $ defn &list:filter (xs f)
             reduce xs ([])
               defn %&list:filter (acc x)
-                hint-fn $ Fn (List T) T $ -> (List T)
+                fn-type $ Fn (List T) T $ -> (List T)
                 if (f x) (append acc x) acc
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -3080,7 +3080,7 @@
         '&list:filter-pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:filter-pair (xs f)
             &list:filter xs $ defn %filter-pair (pair)
-              hint-fn $ Fn P $ -> Bool
+              fn-type $ Fn P $ -> Bool
               if (list? pair)
                 if
                   &= 2 $ &list:count pair
@@ -3292,7 +3292,7 @@
             %{} 'TestEntry (:name |open-receiver-proven-bool)
               :code $ quote $ let
                   all-proven $ fn (xs predicate)
-                    hint-fn $ Fn Dynamic
+                    fn-type $ Fn Dynamic
                       Fn Dynamic $ -> Bool
                       -> Bool
                     &list:foldl-shortcut xs true true $ fn (acc item)
@@ -3305,7 +3305,7 @@
             %{} 'TestEntry (:name |open-receiver-empty-default)
               :code $ quote $ let
                   reduce-open $ fn (xs)
-                    hint-fn $ Fn Dynamic $ -> Number
+                    fn-type $ Fn Dynamic $ -> Number
                     &list:foldl-shortcut xs 0 7 $ fn (acc item) (:: false acc)
                   answer $ reduce-open $ []
                 assert-type answer Number
@@ -3314,7 +3314,7 @@
             %{} 'TestEntry (:name |open-receiver-ordinary-fold)
               :code $ quote $ let
                   reduce-open $ fn (xs)
-                    hint-fn $ Fn Dynamic $ -> Number
+                    fn-type $ Fn Dynamic $ -> Number
                     foldl xs 0 $ fn (acc item) (&+ acc 1)
                   answer $ reduce-open $ [] 1 2
                 assert-type answer Number
@@ -3376,7 +3376,7 @@
         '&list:last-index-of $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:last-index-of (xs item)
             &list:find-last-index xs $ defn %last-index-of (x)
-              hint-fn $ Fn T $ -> Bool
+              fn-type $ Fn T $ -> Bool
               &= item x
           :examples $ []
           :schema $ quote $ Fn (List T) T
@@ -3388,7 +3388,7 @@
           :code $ quote $ defn &list:map (xs f)
             foldl xs ([])
               defn %&list:map (acc x)
-                hint-fn $ Fn (List U) T $ -> (List U)
+                fn-type $ Fn (List U) T $ -> (List U)
                 append acc $ f x
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -3415,7 +3415,7 @@
         '&list:map-pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:map-pair (xs f)
             &list:map xs $ defn %map-pair (pair)
-              hint-fn $ Fn P $ -> R
+              fn-type $ Fn P $ -> R
               if (list? pair)
                 if
                   &= 2 $ &list:count pair
@@ -3453,12 +3453,12 @@
             %{} 'TestEntry (:name |preserves-list-result-with-open-map-payload)
               :code $ quote $ let
                   consume $ fn (pairs)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       List $ List Dynamic
                       -> Number
                     count pairs
                   produce $ fn (tasks)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Map String $ Map Tag Dynamic
                       -> Number
                     consume $ &list:map-pair (&map:to-list tasks)
@@ -3469,7 +3469,7 @@
             %{} 'TestEntry (:name |preserves-scalar-result-and-empty-input)
               :code $ quote $ let
                   produce $ fn (tasks)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Map String $ Map Tag Dynamic
                       -> $ List Number
                     &list:map-pair (&map:to-list tasks)
@@ -3607,7 +3607,7 @@
             %{} 'TestEntry (:name |rejects-nil-input)
               :code $ quote $ let
                   as-dynamic $ fn ()
-                    hint-fn $ Fn $ -> Dynamic
+                    fn-type $ Fn $ -> Dynamic
                     , nil
                 assert= :failed $ try
                   do
@@ -3678,7 +3678,7 @@
               :code $ quote $ assert= ([] 1 2 3)
                 .sort-by ([] 3 1 2)
                   fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     , x
               :tags $ #{} :core :unit
         '&list:to-set $ %{} 'CodeEntry
@@ -3872,7 +3872,7 @@
             %{} 'TestEntry (:name |retains-typed-slots-with-list-representation)
               :code $ quote $ let
                   typed-diff $ fn (a b)
-                    hint-fn $ Fn (Map Tag Number) (Map Tag String)
+                    fn-type $ Fn (Map Tag Number) (Map Tag String)
                       -> $ Tuple (Set Tag) (Map Tag String)
                         List $ Tuple Tag Number String
                     &map:diff-triple a b
@@ -3952,7 +3952,7 @@
           :code $ quote $ defn &map:filter (xs f)
             &map:fold-kv xs (&map:empty xs)
               defn %&map:filter (acc key value)
-                hint-fn $ Fn (Map K V) K V $ -> (Map K V)
+                fn-type $ Fn (Map K V) K V $ -> (Map K V)
                 if
                   f $ [] key value
                   &map:assoc acc key value
@@ -4003,7 +4003,7 @@
           :code $ quote $ defn &map:filter-kv (xs f)
             &map:fold-kv xs (&map:empty xs)
               fn (acc key value)
-                hint-fn $ Fn (Map K V) K V $ -> (Map K V)
+                fn-type $ Fn (Map K V) K V $ -> (Map K V)
                 if (f key value) (&map:assoc acc key value) acc
           :examples $ []
           :schema $ quote $ Fn (Map K V)
@@ -4094,7 +4094,7 @@
             &map:fold-kv xs
               assert-type ({}) (Map K2 V2)
               fn (acc key value)
-                hint-fn $ Fn (Map K2 V2) K V $ -> (Map K2 V2)
+                fn-type $ Fn (Map K2 V2) K V $ -> (Map K2 V2)
                 &let
                   result $ f $ [] key value
                   assert "|expected pair returned when mapping hashmap" $ and (list? result)
@@ -4139,7 +4139,7 @@
         '&map:map-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &map:map-list (xs f)
             map-list-kv xs $ fn (key value)
-              hint-fn $ Fn K V $ -> U
+              fn-type $ Fn K V $ -> U
               f $ [] key value
           :examples $ []
           :schema $ quote $ Fn (Map K V)
@@ -4209,7 +4209,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |rejects-nil-operand)
             :code $ quote $ let
                 as-dynamic $ fn ()
-                  hint-fn $ Fn $ -> Dynamic
+                  fn-type $ Fn $ -> Dynamic
                   , nil
               assert= :failed $ try
                 do
@@ -4506,7 +4506,7 @@
           :code $ quote $ defn &set:filter (xs f)
             reduce (&set:to-list xs) (#{})
               defn %&set:filter (acc x)
-                hint-fn $ Fn (Set T) T $ -> (Set T)
+                fn-type $ Fn (Set T) T $ -> (Set T)
                 if (f x) (&include acc x) acc
           :examples $ []
           :schema $ quote $ Fn (Set T)
@@ -4541,7 +4541,7 @@
           :code $ quote $ defn &set:map (xs f)
             reduce (&set:to-list xs) (#{})
               defn %&set:map (acc x)
-                hint-fn $ Fn (Set U) T $ -> (Set U)
+                fn-type $ Fn (Set U) T $ -> (Set U)
                 &include acc $ f x
           :examples $ []
           :schema $ quote $ Fn (Set T)
@@ -5669,7 +5669,7 @@
             %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
               :code $ quote $ let
                   replace $ fn (value flag)
-                    hint-fn $ Fn Data Bool (-> Dynamic) (:open :reflect)
+                    fn-type $ Fn Data Bool (-> Dynamic) (:open :reflect)
                     &enum:nth (&enum:assoc value 1 flag) 1
                   open-key $ replace (Data :other 1) false
                   closed-key $ replace (Data :bool false) true
@@ -5684,10 +5684,10 @@
             %{} 'TestEntry (:name |retag-preserves-field-type)
               :code $ quote $ let
                   field $ fn (value i)
-                    hint-fn $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
+                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
                     &enum:nth value i
                   renamed? $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
                     match value
                       (:renamed _) true
                       _ false
@@ -5702,10 +5702,10 @@
             %{} 'TestEntry (:name |boxed-bool-enum-updates)
               :code $ quote $ let
                   field $ fn (v i)
-                    hint-fn $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
+                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
                     &enum:nth v i
                   verify $ fn (v)
-                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
                     if (bool? v) (not v) false
                   boxed $ field (Data :bool false) 1
                   source $ Data :other 9
@@ -5968,7 +5968,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-filterable-bounds-list-set-map)
             :code $ quote $ let
                 keep-matching $ fn (coll pred)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     Fn T::Item (-> Bool) (:features :pass)
                     -> T::Output
                     :generics T
@@ -6047,11 +6047,11 @@
             %{} 'TestEntry (:name |hashes-closed-defunion-values)
               :code $ quote $ let
                   hash-of $ fn (v)
-                    hint-fn $ Fn T (-> Number) (:generics T)
+                    fn-type $ Fn T (-> Number) (:generics T)
                       :where $ T Hash
                     v .hash
                   hash-node $ fn (node)
-                    hint-fn $ Fn CirruNode $ -> Number
+                    fn-type $ Fn CirruNode $ -> Number
                     hash node
                   t $ Result :ok |a
                   r1 $ Result :ok |ok
@@ -6199,21 +6199,21 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-iterable-bounds-list-set-map)
             :code $ quote $ let
                 has-match? $ fn (coll pred)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     Fn T::Item (-> Bool) (:features :pass)
                     -> Bool
                     :generics T
                     :where $ T Iterable
                   any? coll pred
                 all-match? $ fn (coll pred)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     Fn T::Item (-> Bool) (:features :pass)
                     -> Bool
                     :generics T
                     :where $ T Iterable
                   every? coll pred
                 visit-all! $ fn (coll f)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     Fn T::Item (-> R) (:features :pass)
                     -> Unit
                     :generics T R
@@ -6296,7 +6296,7 @@
                     |name $ JsonValue :string |calcit
                     |items $ JsonValue :array $ [] (JsonValue :number 1) (JsonValue :bool false) empty-arr empty-obj
                   describe $ fn (v)
-                    hint-fn $ Fn JsonValue $ -> String
+                    fn-type $ Fn JsonValue $ -> String
                     match v
                       (:null) |null
                       (:bool b) (if b |true |false)
@@ -6431,7 +6431,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-lookup-bounds-map-list-string)
             :code $ quote $ let
                 fetch $ fn (coll k)
-                  hint-fn $ Fn T T::Key
+                  fn-type $ Fn T T::Key
                     -> $ Option T::Value
                     :generics T
                     :where $ T Lookup
@@ -6497,10 +6497,10 @@
           :tests $ [] $ %{} 'TestEntry (:name |accepts-distinct-expected-option-types)
             :code $ quote $ let
                 missing-number $ fn ()
-                  hint-fn $ Fn $ -> (Option Number)
+                  fn-type $ Fn $ -> (Option Number)
                   , None
                 missing-text $ fn ()
-                  hint-fn $ Fn $ -> (Option String)
+                  fn-type $ Fn $ -> (Option String)
                   , calcit.core/None
               assert= 42 $ .unwrap-or (missing-number) 42
               assert= |fallback $ .unwrap-or (missing-text) |fallback
@@ -6629,13 +6629,13 @@
             %{} 'TestEntry (:name |constructor-branch-evidence)
               :code $ quote $ let
                   project $ fn (input)
-                    hint-fn $ Fn (Result Number String)
+                    fn-type $ Fn (Result Number String)
                       -> $ Result Number String
                     match input
                       (:ok value) (Result :ok value)
                       (:err reason) (Result :err reason)
                   choose $ fn (flag)
-                    hint-fn $ Fn Bool $ -> (Result Number String)
+                    fn-type $ Fn Bool $ -> (Result Number String)
                     if flag (Result :ok 1) (Result :err |failed)
                 assert= (Result :ok 1)
                   project $ Result :ok 1
@@ -6649,7 +6649,7 @@
                   ok $ assert-type (Result :ok 3) (Result Number String)
                   err $ assert-type (Result :err |bad) (Result Number String)
                   parse-positive $ fn (raw)
-                    hint-fn $ Fn String $ -> (Result Number String)
+                    fn-type $ Fn String $ -> (Result Number String)
                     -> (parse-float raw)
                       .and-then $ fn (n)
                         if (> n 0) (Result :ok n) (Result :err |non-positive)
@@ -6734,7 +6734,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-searchable-bounds-list-set-map-string)
             :code $ quote $ let
                 has-value? $ fn (coll target)
-                  hint-fn $ Fn T T::Member (-> Bool) (:generics T)
+                  fn-type $ Fn T T::Member (-> Bool) (:generics T)
                     :where $ T Searchable
                   includes? coll target
               assert= true $ has-value? ([] 10 20 30) 20
@@ -6761,19 +6761,19 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-sequence-bounds-list-and-string)
             :code $ quote $ let
                 head-of $ fn (seq)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     -> $ Option T::Item
                     :generics T
                     :where $ T Sequence
                   .first seq
                 tail-of $ fn (seq)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     -> $ Option T::Item
                     :generics T
                     :where $ T Sequence
                   .last seq
                 at-index $ fn (seq idx)
-                  hint-fn $ Fn T Number
+                  fn-type $ Fn T Number
                     -> $ Option T::Item
                     :generics T
                     :where $ T Sequence
@@ -6861,7 +6861,7 @@
             :name |dyn-to-string-handles-scalars-equality-and-where
             :code $ quote $ let
                 as-text $ fn (x)
-                  hint-fn $ Fn T (-> String) (:generics T)
+                  fn-type $ Fn T (-> String) (:generics T)
                     :where $ T ToString
                   .to-string x
                 xs $ [] (dyn:box 42 ToString) (dyn:box |ok ToString) (dyn:box true ToString) (dyn:box false ToString) (dyn:box :ready ToString)
@@ -6885,7 +6885,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |generic-updatable-bounds-map-and-list)
             :code $ quote $ let
                 bump $ fn (coll k f)
-                  hint-fn $ Fn T T::Key
+                  fn-type $ Fn T T::Key
                     Fn T::Value (-> T::Value) (:features :pass)
                     -> T
                     :generics T
@@ -6982,7 +6982,7 @@
             %{} 'TestEntry (:name |rejects-non-bool-operands-at-runtime)
               :code $ quote $ let
                   as-bool $ fn (v)
-                    hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)
+                    fn-type $ Fn Dynamic (-> Bool) (:features :js-ffi)
                     unsafe-coerce v Bool
                 assert= true $ try
                   &let ()
@@ -7215,7 +7215,7 @@
               :code $ quote $ assert= 3
                 let
                     keep-value $ fn (x)
-                      hint-fn $ Fn T (-> T) (:generics T)
+                      fn-type $ Fn T (-> T) (:generics T)
                       assert-type x T
                   keep-value 3
               :tags $ #{} :assert-boundary :unit
@@ -7223,7 +7223,7 @@
               :code $ quote $ assert= |value
                 let
                     keep-value $ fn (x)
-                      hint-fn $ Fn Dynamic $ -> Dynamic
+                      fn-type $ Fn Dynamic $ -> Dynamic
                       assert-type x Dynamic
                   keep-value |value
               :tags $ #{} :assert-boundary :unit
@@ -7261,7 +7261,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |wrapped-raise-unit)
             :code $ quote $ let
                 check $ fn ()
-                  hint-fn $ Fn $ -> Unit
+                  fn-type $ Fn $ -> Unit
                   assert= 1 1
               assert-type (check) Unit
               check
@@ -7492,7 +7492,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-buffer)
             :code $ quote $ let
                 accept-buffer $ fn (value)
-                  hint-fn $ Fn Dynamic
+                  fn-type $ Fn Dynamic
                     -> $ Result String String
                     :open :decode
                   if (buffer? value) (.to-utf8 value) (Result :err |not-buffer)
@@ -7524,7 +7524,7 @@
             %{} 'TestEntry (:name |rejects-nil-input)
               :code $ quote $ let
                   as-dynamic $ fn ()
-                    hint-fn $ Fn $ -> Dynamic
+                    fn-type $ Fn $ -> Dynamic
                     , nil
                 assert= :failed $ try
                   do
@@ -7545,7 +7545,7 @@
               raise $ str-spaced "|case expects each pattern as pair, got:" patterns
             if
               internal/&iter-list-every? patterns $ fn (pair)
-                hint-fn $ Fn (List Syntax) (-> Bool)
+                fn-type $ Fn (List Syntax) (-> Bool)
                 &let
                   p $ &list:nth pair 0
                   or (tag? p) (string? p) (number? p) (bool? p)
@@ -7838,7 +7838,7 @@
             :code $ quote $ let
                 QuoteBox $ defstruct QuoteBox $ :code CirruQuote
                 construct $ fn (value)
-                  hint-fn $ Fn Dynamic $ -> AnyStruct
+                  fn-type $ Fn Dynamic $ -> AnyStruct
                   if (cirru-quote? value) (QuoteBox :code value) (raise "|Expected CirruQuote")
               let
                   quoted $ parse-cirru |value
@@ -7860,7 +7860,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |compares-ordered-values-with-trait-bound)
             :code $ quote $ let
                 cmp-pair $ fn (x y)
-                  hint-fn $ Fn T T (-> Number) (:generics T)
+                  fn-type $ Fn T T (-> Number) (:generics T)
                     :where $ T Compare
                   compare x y
               assert= -1 $ cmp-pair 1 2
@@ -7984,7 +7984,7 @@
         'contains-field? $ %{} 'CodeEntry
           :doc "|检查 Struct 是否声明给定 Tag 字段，返回 Bool；字段不存在返回 false。旧 .contains? 兼容更宽的动态字段名，不构成跨目标类型保证。"
           :code $ quote $ defn contains-field? (value field)
-            hint-fn $ Fn Struct Tag $ -> Bool
+            fn-type $ Fn Struct Tag $ -> Bool
             &struct:contains? value field
           :examples $ []
           :schema $ quote $ Fn Struct Tag (-> Bool)
@@ -8002,7 +8002,7 @@
         'contains-index? $ %{} 'CodeEntry
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)
-            hint-fn $ Fn T Number (-> Bool) (:generics T)
+            fn-type $ Fn T Number (-> Bool) (:generics T)
               :where $ T ContainsIndex
             .contains-index? value index
           :examples $ []
@@ -8232,7 +8232,7 @@
               :code $ quote $ let
                   value $ JsonValue :number 1
                   has-index $ fn (value key)
-                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
+                    fn-type $ Fn JsonValue K (-> Bool) (:generics K)
                     .contains? value key
                 assert=
                   [] true true true true false false false false false
@@ -8259,56 +8259,56 @@
             %{} 'TestEntry (:name |public-enum-some-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (JsonValue :number 1) 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (JsonValue :number 1) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-fraction)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (JsonValue :number 1) 1.5
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-end)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= false $ has-index (JsonValue :number 1) 2
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-some-negative)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= false $ has-index (JsonValue :number 1) -1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-zero)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= true $ has-index (JsonValue :null) 0
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-none-one)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= false $ has-index (JsonValue :null) 1
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-generic-index-keeps-number-evidence)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue K (-> Bool) (:generics K)
+                    fn-type $ Fn JsonValue K (-> Bool) (:generics K)
                     contains? value index
                   value $ JsonValue :number 1
                 assert= ([] true false false false false)
@@ -8320,7 +8320,7 @@
             %{} 'TestEntry (:name |public-enum-evaluates-receiver-then-key-once)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains?
                       do (println |contains-receiver) value
                       do (println |contains-key) index
@@ -8330,14 +8330,14 @@
             %{} 'TestEntry (:name |public-enum-if-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
+                    fn-type $ Fn JsonValue Number Bool $ -> Bool
                     contains? (if flag value value) index
                 assert= true $ has-index (JsonValue :number 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |public-enum-let-retains-nominal)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
+                    fn-type $ Fn JsonValue Number Bool $ -> Bool
                     contains?
                       let
                           copied value
@@ -8348,7 +8348,7 @@
             %{} 'TestEntry (:name |public-enum-shadow-does-not-leak)
               :code $ quote $ let
                   has-index $ fn (value index flag)
-                    hint-fn $ Fn JsonValue Number Bool $ -> Bool
+                    fn-type $ Fn JsonValue Number Bool $ -> Bool
                     do
                       assert= false $ contains?
                         let
@@ -8361,7 +8361,7 @@
             %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
               :code $ quote $ let
                   has-index $ fn (value index)
-                    hint-fn $ Fn JsonValue Number $ -> Bool
+                    fn-type $ Fn JsonValue Number $ -> Bool
                     contains? value index
                 assert= ([] true false true)
                   []
@@ -8634,7 +8634,7 @@
               :code $ quote $ assert= ([] &unit &unit)
                 map ([] |callback-a |callback-b)
                   fn (message)
-                    hint-fn $ Fn String $ -> Unit
+                    fn-type $ Fn String $ -> Unit
                     println message
               :tags $ #{} :core :log :unit
             %{} 'TestEntry (:name |registered-stderr-returns-unit)
@@ -8737,7 +8737,7 @@
                     decode-map-as ([] 1 |wrong) (List Number)
                     , |unexpected-success
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-operation-and-nested-error-path)
@@ -8745,19 +8745,19 @@
                 assert= "|decode-map-as failed at $: expected nil, got number" $ try
                   do (decode-map-as 1 'Nil) |unexpected-success
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
                 assert= "|decode-map-as failed at $: expected number, got string" $ try
                   do (decode-map-as |wrong 'Number) |unexpected-success
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
                 assert= "|decode-map-as failed at $[1]: expected number, got string" $ try
                   do
                     decode-map-as ([] 1 |wrong) (List Number)
                     , |unexpected-success
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-validated-enum-identity)
@@ -8867,7 +8867,7 @@
                       &= '{} $ &list:nth first-variant 0
                     &list:map (&list:rest first-variant)
                       fn (item)
-                        hint-fn $ Fn Syntax $ -> (List Syntax)
+                        fn-type $ Fn Syntax $ -> (List Syntax)
                         if (list? item) item $ raise "|defenum expects variants in list"
                     , variants
                   &let
@@ -8971,7 +8971,7 @@
             assert "|defimpl expects method pairs" $ and (list? pairs) (internal/&iter-list-every? pairs list?)
             &let
               types-entry? $ fn (entry)
-                hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                fn-type $ Fn (List T) (-> Bool) (:generics T)
                 and
                   not $ &list:empty? entry
                   &= :types $ &list:nth entry 0
@@ -8979,7 +8979,7 @@
                 type-clauses $ &list:filter pairs types-entry?
                 &let
                   method-pairs $ &list:filter pairs $ fn (pair)
-                    hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                    fn-type $ Fn (List T) (-> Bool) (:generics T)
                     not $ types-entry? pair
                   do
                     assert "|defimpl expects (.method value) pairs" $ internal/&iter-list-every? method-pairs $ fn (pair)
@@ -9101,7 +9101,7 @@
                       &= '{} $ &list:nth first-pair 0
                     &list:map (&list:rest first-pair)
                       fn (item)
-                        hint-fn $ Fn Syntax $ -> (List Syntax)
+                        fn-type $ Fn Syntax $ -> (List Syntax)
                         if (list? item) item $ raise "|defstruct expects pairs in list"
                     , pairs
                   &let
@@ -9135,13 +9135,13 @@
                                       &= 3 $ count items
                                     tag? $ &list:nth items 0
                               assert "|defstruct found malformed nested field syntax; check indentation around field pairs" $ internal/&iter-list-every? field-pairs $ fn (pair)
-                                hint-fn $ Fn (List Syntax) (-> Bool)
+                                fn-type $ Fn (List Syntax) (-> Bool)
                                 &let
                                   items $ data-definition-form pair
                                   not $ data-definition-malformed-nesting? $ &list:nth items 1
                               &let
                                 normalized $ map field-pairs $ fn (pair)
-                                  hint-fn $ Fn (List Syntax)
+                                  fn-type $ Fn (List Syntax)
                                     -> $ List Syntax
                                   &let
                                     items $ data-definition-form pair
@@ -9240,7 +9240,7 @@
             if (internal/&iter-list-every? entries list?) &unit $ raise "|deftrait expects each method as (method type) pair"
             &let
               requires-entry? $ fn (entry)
-                hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                fn-type $ Fn (List T) (-> Bool) (:generics T)
                 and
                   not $ &list:empty? entry
                   &let
@@ -9250,7 +9250,7 @@
                       &= (quote 'requires) head
               &let
                 types-entry? $ fn (entry)
-                  hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                  fn-type $ Fn (List T) (-> Bool) (:generics T)
                   and
                     not $ &list:empty? entry
                     &= :types $ &list:nth entry 0
@@ -9284,7 +9284,7 @@
                     &let
                       normalized $ &list:map
                         &list:filter entries $ fn (entry)
-                          hint-fn $ Fn (List T) (-> Bool) (:generics T)
+                          fn-type $ Fn (List T) (-> Bool) (:generics T)
                           and
                             not $ requires-entry? entry
                             not $ types-entry? entry
@@ -9351,7 +9351,7 @@
               n $ &list:count clauses
               &let
                 generics-clause? $ fn (form)
-                  hint-fn $ Fn Syntax $ -> Bool
+                  fn-type $ Fn Syntax $ -> Bool
                   if (list? form)
                     if
                       &> (&list:count form) 0
@@ -9459,17 +9459,17 @@
             %{} 'TestEntry (:name |matches-bound-list-subject)
               :code $ quote $ let
                   head-or $ fn (fallback xs)
-                    hint-fn $ Fn Number (List Number) (-> Number)
+                    fn-type $ Fn Number (List Number) (-> Number)
                     &+ 0 $ match (destruct-list xs)
                       (:some h _) h
                       (:none) fallback
                   tail-size $ fn (xs)
-                    hint-fn $ Fn (List Number) (-> Number)
+                    fn-type $ Fn (List Number) (-> Number)
                     match (destruct-list xs)
                       (:some _ t) (&list:count t)
                       (:none) -1
                   head-and-count $ fn (xs)
-                    hint-fn $ Fn (List Number)
+                    fn-type $ Fn (List Number)
                       -> $ List Number
                     match (destruct-list xs)
                       (:none) ([])
@@ -9491,7 +9491,7 @@
             %{} 'TestEntry (:name |matches-bound-list-subject-in-recur)
               :code $ quote $ let
                   sum-from $ fn (acc xs)
-                    hint-fn $ Fn Number (List Number) (-> Number)
+                    fn-type $ Fn Number (List Number) (-> Number)
                     match (destruct-list xs)
                       (:none) acc
                       (:some h t)
@@ -9503,7 +9503,7 @@
             %{} 'TestEntry (:name |matches-bound-list-subject-as-statement)
               :code $ quote $ let
                   report $ fn (xs)
-                    hint-fn $ Fn (List Number) (-> Number)
+                    fn-type $ Fn (List Number) (-> Number)
                     match (destruct-list xs)
                       (:none) (println |empty)
                       (:some h _) (println h)
@@ -9688,7 +9688,7 @@
                   let
                       *order $ ref |
                       f $ fn (a b)
-                        hint-fn $ Fn Number Number $ -> Number
+                        fn-type $ Fn Number Number $ -> Number
                         + a b
                       result $ f & $ []
                         do
@@ -9738,7 +9738,7 @@
                 let
                     *order $ ref |
                     f $ fn (a b)
-                      hint-fn $ Fn Number Number $ -> Number
+                      fn-type $ Fn Number Number $ -> Number
                       + a b
                     result $ f
                       do
@@ -9754,7 +9754,7 @@
                   m $ {} (|a 1) (|b 2) (|c 3)
                   expected $ {} $ |c 3
                   remove-tail $ fn (source key tail)
-                    hint-fn $ Fn (Map String Number) String (List String)
+                    fn-type $ Fn (Map String Number) String (List String)
                       -> $ Map String Number
                     source .dissoc key & tail
                 assert= expected $ m .dissoc |a & $ [] |b
@@ -9921,7 +9921,7 @@
               (:list xs)
                 if (&list:empty? xs) |[] $ str "|[] " $ join-string
                   &list:map xs $ fn (item)
-                    hint-fn $ Fn EdnValue $ -> String
+                    fn-type $ Fn EdnValue $ -> String
                     &edn:format-expr item
                   , "| "
               (:set xs)
@@ -9930,13 +9930,13 @@
                   , |#{} $ str "|#{} " $ join-string
                     &list:map (&set:to-list xs)
                       fn (item)
-                        hint-fn $ Fn EdnValue $ -> String
+                        fn-type $ Fn EdnValue $ -> String
                         &edn:format-expr item
                     , "| "
               (:map m)
                 if (&map:empty? m) |{} $ str "|{} " $ join-string
                   map-list-kv m $ fn (k v)
-                    hint-fn $ Fn EdnValue EdnValue $ -> String
+                    fn-type $ Fn EdnValue EdnValue $ -> String
                     str "|(" (&edn:format-expr k) "| " (&edn:format-expr v) "|)"
                   , "| "
           :examples $ [] $ quote
@@ -10208,7 +10208,7 @@
                   right $ defenum Right $ :item String
                   alias left
                   equal-definition? $ fn (a b)
-                    hint-fn $ Fn EnumDef EnumDef $ -> Bool
+                    fn-type $ Fn EnumDef EnumDef $ -> Bool
                     = a b
                 assert= false $ equal-definition? left right
                 assert= true $ equal-definition? left alias
@@ -10222,7 +10222,7 @@
                   different $ defenum Entry $ :item Number
                   arity $ defenum Entry $ :item String String
                   equal-definition? $ fn (a b)
-                    hint-fn $ Fn EnumDef EnumDef $ -> Bool
+                    fn-type $ Fn EnumDef EnumDef $ -> Bool
                     = a b
                 assert= true $ equal-definition? original equivalent
                 assert= false $ equal-definition? original different
@@ -10256,7 +10256,7 @@
             %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
               :code $ quote $ let
                   classify $ fn (data)
-                    hint-fn $ Fn T (-> Tag) (:generics T)
+                    fn-type $ Fn T (-> Tag) (:generics T)
                     let
                         op $ if (enum? data) data data
                       if (enum? op) :enum :other
@@ -10278,15 +10278,15 @@
             %{} 'TestEntry (:name |narrows-generic-typevar-in-open-decode)
               :code $ quote $ let
                   is-option? $ fn (value)
-                    hint-fn $ Fn V (-> Bool) (:generics V) (:open :decode)
+                    fn-type $ Fn V (-> Bool) (:generics V) (:open :decode)
                     if (enum? value)
                       &= (&enum:definition value) (Some Option)
                       , false
                   enum-arity $ fn (value)
-                    hint-fn $ Fn V (-> Number) (:generics V) (:open :decode)
+                    fn-type $ Fn V (-> Number) (:generics V) (:open :decode)
                     if (enum? value) (&enum:count value) 0
                   describe-enum $ fn (value)
-                    hint-fn $ Fn V (-> Tag) (:generics V) (:open :decode)
+                    fn-type $ Fn V (-> Tag) (:generics V) (:open :decode)
                     if (enum? value)
                       match value
                         (:some _) :some-variant
@@ -10405,7 +10405,7 @@
                   .reject! (ffi:response nil) |value
                   , false
                 fn (message)
-                  hint-fn $ Fn String $ -> Bool
+                  fn-type $ Fn String $ -> Bool
                   and (.includes? message |capability)
                     if
                       = :js $ &get-calcit-backend
@@ -10426,7 +10426,7 @@
                   .resolve! (ffi:response nil) |value
                   , false
                 fn (message)
-                  hint-fn $ Fn String $ -> Bool
+                  fn-type $ Fn String $ -> Bool
                   and (.includes? message |capability)
                     if
                       = :js $ &get-calcit-backend
@@ -10451,7 +10451,7 @@
                 try
                   do (decode-map-as nil 'Unit) false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message "|decode-map-as failed at $: expected &unit, got nil"
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |checked-unit-rejects-number)
@@ -10459,7 +10459,7 @@
                 try
                   do (decode-map-as 1 'Unit) false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message "|decode-map-as failed at $: expected &unit, got number"
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |checked-unit-rejects-string)
@@ -10467,7 +10467,7 @@
                 try
                   do (decode-map-as |wrong 'Unit) false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message "|decode-map-as failed at $: expected &unit"
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |default-method-preserves-capability-error)
@@ -10477,7 +10477,7 @@
                     .cancel! $ ffi:task nil
                     , false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message |capability
               :tags $ #{} :cancel-proof :core :unit
         'ffi-task:cancel-with $ %{} 'CodeEntry
@@ -10497,7 +10497,7 @@
                     .cancel-with! (ffi:task nil) :shutdown
                     , false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message |capability
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |reason-evaluates-once-before-host-error)
@@ -10511,7 +10511,7 @@
                         , :shutdown
                     , false
                   fn (message)
-                    hint-fn $ Fn String $ -> Bool
+                    fn-type $ Fn String $ -> Bool
                     .includes? message |capability
                 assert= 1 $ deref attempts
               :tags $ #{} :cancel-proof :core :unit
@@ -10520,7 +10520,7 @@
                 try
                   .cancel-with! (ffi:task nil) (raise |cancel-reason-failed)
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
               :tags $ #{} :cancel-proof :core :unit
         'ffi:response $ %{} 'CodeEntry
@@ -10616,7 +10616,7 @@
           :code $ quote $ defn filter-map-kv (xs f)
             &map:fold-kv xs ({})
               fn (acc key value)
-                hint-fn $ Fn (Map R S) K V $ -> (Map R S)
+                fn-type $ Fn (Map R S) K V $ -> (Map R S)
                 match (f key value)
                   (:keep next-key next-value) (&map:assoc acc next-key next-value)
                   (:drop) acc
@@ -10662,7 +10662,7 @@
             %{} 'TestEntry (:name |preserves-captured-generic-relations)
               :code $ quote $ let
                   choose $ fn (xs f)
-                    hint-fn $ Fn (Map K V)
+                    fn-type $ Fn (Map K V)
                       Fn K V $ -> $ MapEntryDecision R S
                       -> $ Map R S
                       :generics K V R S
@@ -10841,24 +10841,24 @@
           :tests $ [] $ %{} 'TestEntry (:name |async-scope-keeps-local-callbacks-sync)
             :code $ quote $ let
                 accept-sync $ fn (callback)
-                  hint-fn $ Fn
+                  fn-type $ Fn
                     Fn Number Number $ -> Unit
                     -> Unit
                   assert= true $ fn? callback
                   , &unit
                 explicit-sync $ fn ()
-                  hint-fn $ Fn (-> Unit) (:async)
+                  fn-type $ Fn (-> Unit) (:async)
                   accept-sync $ fn (current previous)
-                    hint-fn $ {}
+                    fn-type $ {}
                       :args $ [] 'Number 'Number
                       :return 'Unit
                       :async false
                     , &unit
                 implicit-sync $ fn ()
-                  hint-fn $ Fn (-> Unit) (:async)
+                  fn-type $ Fn (-> Unit) (:async)
                   accept-sync $ fn (current previous) &unit
                 accept-async $ fn (callback)
-                  hint-fn $ Fn
+                  fn-type $ Fn
                     Fn Number Number (-> Unit) (:async)
                     -> Unit
                   assert= true $ fn? callback
@@ -10866,9 +10866,88 @@
               assert= true $ fn? explicit-sync
               assert= true $ fn? implicit-sync
               assert= &unit $ accept-async $ fn (current previous)
-                hint-fn $ Fn Number Number (-> Unit) (:async)
+                fn-type $ Fn Number Number (-> Unit) (:async)
                 , &unit
             :tags $ #{} :core :unit
+        'fn-type $ %{} 'CodeEntry
+          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧的 `hint-fn` 命名以及 Map/quote 写法仍短期兼容，`calcit edit format` 会自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+            quote $ let
+                increment $ fn (n)
+                  fn-type $ Fn Number $ -> Number
+                  &+ n 1
+              assert= 4 $ increment 3
+            quote $ let
+                same $ fn (value)
+                  fn-type $ Fn T (-> T) (:generics T)
+                  , value
+              assert= |text $ same |text
+              assert= (Some 42)
+                same $ Some 42
+          :schema $ quote $ Fn Syntax (-> Unit)
+          :tags $ #{} :async :builtin :internal :macro :syntax
+          :tests $ []
+            %{} 'TestEntry (:name |callable-return-contract)
+              :code $ quote $ let
+                  pass-number $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    , x
+                  keep $ fn (callback)
+                    fn-type $ Fn
+                      Fn Number $ -> Number
+                      -> $ Fn Number $ -> Number
+                    , callback
+                assert= 3 $
+                  keep pass-number
+                  , 3
+              :tags $ #{} :return-boundary
+            %{} 'TestEntry (:name |generic-callback-call-contract)
+              :code $ quote $ let
+                  apply-generic $ fn (callback value)
+                    fn-type $ Fn
+                      Fn T $ -> T
+                      , T (-> T) (:generics T)
+                    callback value
+                  identity-number $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    , x
+                assert= 3 $ apply-generic identity-number 3
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |async-tail-return-contract)
+              :code $ quote $ let
+                  load $ fn (x)
+                    fn-type $ Fn Number (-> Number) (:async)
+                    , x
+                  forward $ fn (x)
+                    fn-type $ Fn Number (-> Number) (:async)
+                    load x
+                assert= true $ fn? forward
+                , forward
+              :tags $ #{} :async-return-boundary
+            %{} 'TestEntry (:name |metadata-is-unit)
+              :code $ quote $ let
+                  metadata $ fn-type $ Fn Number (-> Number)
+                assert-type metadata Unit
+                assert= &unit metadata
+              :tags $ #{} :hint-syntax :unit
+            %{} 'TestEntry (:name |hinted-body-is-callable)
+              :code $ quote $ let
+                  invoke $ fn (callback)
+                    fn-type $ Fn
+                      Fn Number $ -> Number
+                      -> Number
+                    callback 3
+                assert= 4 $ invoke $ fn (x)
+                  fn-type $ Fn Number $ -> Number
+                  + x 1
+              :tags $ #{} :hint-syntax :unit
+            %{} 'TestEntry (:name |trailing-body-metadata)
+              :code $ quote $ let
+                  f $ fn () 3 $ fn-type
+                    Fn $ -> Number
+                assert= 3 $ f
+              :tags $ #{} :hint-syntax :unit
         'fn? $ %{} 'CodeEntry (:doc "|Check if a value is a function")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -10995,7 +11074,7 @@
                 foldl
                   {} (:a 2) (:b 3)
                   , 0 $ fn (acc entry)
-                    hint-fn $ Fn Number (List Dynamic) (-> Number)
+                    fn-type $ Fn Number (List Dynamic) (-> Number)
                     &+ acc 1
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |folds-map-as-key-value-lists)
@@ -11048,7 +11127,7 @@
             %{} 'TestEntry (:name |typed-number-exits)
               :code $ quote $ let
                   step $ fn (n)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     let
                         next $ &- n 1
                       if (&< n 1) 0 $ do (&+ n 0) (recur next)
@@ -11578,7 +11657,7 @@
             loop
                 acc $ {}
                 xs xs0
-              hint-fn $ Fn
+              fn-type $ Fn
                 Map K $ List T
                 List T
                 -> $ Map K $ List T
@@ -11618,7 +11697,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |computes-hash-for-hashable-types)
             :code $ quote $ let
                 wrap-hash $ fn (v)
-                  hint-fn $ Fn T (-> Number) (:generics T)
+                  fn-type $ Fn T (-> Number) (:generics T)
                     :where $ T Hash
                   hash v
                 m $ {} (:a 1) (:b 2)
@@ -11640,17 +11719,17 @@
               assert= (wrap-hash o) (.hash o)
             :tags $ #{} :core :unit
         'hint-fn $ %{} 'CodeEntry
-          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (hint-fn schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 hint-fn 后面，不需要 quote：`hint-fn $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `hint-fn Async`。旧的 Map 写法和带 quote 的写法仍可读取，`calcit edit format` 会改写为这种写法。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 hint-fn 写在该函数体中。\n0.32.0 已删除两参数形式 (hint-fn f schema)，写出时报 E_LEGACY_SYNTAX；把类型移到定义 f 的函数体内。\n限制：错误 wrapper、参数数量、旧子句写法会在预处理时拒绝。声明合同不替代动态值的可调用性证明。"
+          :doc "|`fn-type` 的短期兼容别名，等价于 `fn-type`。写出时编译器会给出非阻塞提示 `[W_LEGACY_SYNTAX]`；运行 `calcit edit format` 可自动将源码中的 `hint-fn` 改写为 `fn-type`。\n限制：新代码与示例应直接使用 `fn-type`；仅在过渡期兼容既有源码。"
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ let
                 increment $ fn (n)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   &+ n 1
               assert= 4 $ increment 3
             quote $ let
                 same $ fn (value)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                   , value
               assert= |text $ same |text
               assert= (Some 42)
@@ -11661,10 +11740,10 @@
             %{} 'TestEntry (:name |callable-return-contract)
               :code $ quote $ let
                   pass-number $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     , x
                   keep $ fn (callback)
-                    hint-fn $ Fn AnyFn $ -> AnyFn
+                    fn-type $ Fn AnyFn $ -> AnyFn
                     , callback
                 assert= 3 $
                   keep pass-number
@@ -11673,7 +11752,7 @@
             %{} 'TestEntry (:name |dynamic-storage-return-contract)
               :code $ quote $ let
                   keep $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> Dynamic
+                    fn-type $ Fn Dynamic $ -> Dynamic
                     , value
                 assert= |hello $ keep |hello
                 assert= ([] 1 2)
@@ -11682,14 +11761,14 @@
             %{} 'TestEntry (:name |explicit-unit-return-contract)
               :code $ quote $ let
                   finish $ fn (callback)
-                    hint-fn $ Fn AnyFn $ -> Unit
+                    fn-type $ Fn AnyFn $ -> Unit
                     , &unit
                 assert= &unit $ finish $ fn (x) x
               :tags $ #{} :return-boundary
             %{} 'TestEntry (:name |fixed-callback-call-contract)
               :code $ quote $ let
                   apply-one $ fn (callback value)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn Number $ -> Number
                       , Number $ -> Number
                     callback value
@@ -11700,7 +11779,7 @@
             %{} 'TestEntry (:name |named-callback-call-contract)
               :code $ quote $ let
                   apply-one $ fn (callback value)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn Number $ -> Number
                       , Number $ -> Number
                     callback value
@@ -11709,14 +11788,14 @@
             %{} 'TestEntry (:name |empty-list-call-contract)
               :code $ quote $ let
                   count-values $ fn (xs)
-                    hint-fn $ Fn (List Number) (-> Number)
+                    fn-type $ Fn (List Number) (-> Number)
                     .len xs
                 assert= 0 $ count-values $ []
               :tags $ #{} :call-boundary
             %{} 'TestEntry (:name |dynamic-storage-call-contract)
               :code $ quote $ let
                   keep $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> Dynamic
+                    fn-type $ Fn Dynamic $ -> Dynamic
                     , value
                 assert= |hello $ keep |hello
                 assert= ([] 1 2)
@@ -11725,66 +11804,66 @@
             %{} 'TestEntry (:name |generic-callback-call-contract)
               :code $ quote $ let
                   apply-generic $ fn (callback value)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn T $ -> T
                       , T (-> T) (:generics T)
                     callback value
                   identity-number $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     , x
                 assert= 3 $ apply-generic identity-number 3
               :tags $ #{} :call-boundary
             %{} 'TestEntry (:name |async-tail-return-contract)
               :code $ quote $ let
                   load $ fn (x)
-                    hint-fn $ Fn Number (-> Number) (:async)
+                    fn-type $ Fn Number (-> Number) (:async)
                     , x
                   forward $ fn (x)
-                    hint-fn $ Fn Number (-> Number) (:async)
+                    fn-type $ Fn Number (-> Number) (:async)
                     load x
                 assert= true $ fn? forward
                 , forward
               :tags $ #{} :async-return-boundary
             %{} 'TestEntry (:name |metadata-is-unit)
               :code $ quote $ let
-                  metadata $ hint-fn $ Fn Number (-> Number)
+                  metadata $ fn-type $ Fn Number (-> Number)
                 assert-type metadata Unit
                 assert= &unit metadata
               :tags $ #{} :hint-value-boundary
             %{} 'TestEntry (:name |hinted-body-is-callable)
               :code $ quote $ let
                   invoke $ fn (callback)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn Number $ -> Number
                       -> Number
                     callback 3
                 assert= 4 $ invoke $ fn (x)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   + x 1
               :tags $ #{} :hint-value-boundary
             %{} 'TestEntry (:name |trailing-body-metadata)
               :code $ quote $ let
-                  f $ fn () 3 $ hint-fn
+                  f $ fn () 3 $ fn-type
                     Fn $ -> Number
                 assert= 3 $ f
               :tags $ #{} :hint-value-boundary
             %{} 'TestEntry (:name |typed-callable-to-open-storage)
               :code $ quote $ let
                   keep $ fn (callback)
-                    hint-fn $ Fn AnyFn $ -> AnyFn
+                    fn-type $ Fn AnyFn $ -> AnyFn
                     , callback
                   identity-number $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     , x
                 assert= true $ fn? $ keep identity-number
               :tags $ #{} :call-boundary :concrete-call-proof
             %{} 'TestEntry (:name |checked-number-to-concrete-call)
               :code $ quote $ let
                   increment $ fn (n)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &+ n 1
                   decode-and-increment $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> Number
+                    fn-type $ Fn Dynamic $ -> Number
                     match (try-decode-map-as value 'Number)
                       (:ok n) (increment n)
                       (:err reason) (raise reason)
@@ -11793,7 +11872,7 @@
             %{} 'TestEntry (:name |concrete-call-after-cond-expansion)
               :code $ quote $ let
                   choose $ fn (flag)
-                    hint-fn $ Fn Bool $ -> Number
+                    fn-type $ Fn Bool $ -> Number
                     cond (flag 1) (true 2)
                 assert= 1 $ choose true
                 assert= 2 $ choose false
@@ -11801,7 +11880,7 @@
             %{} 'TestEntry (:name |literal-spread-call-contract)
               :code $ quote $ let
                   sink $ fn (n)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     , n
                 assert= 3 $ sink & $ [] 3
                 assert= 4 $ &+ 1 & $ [] 3
@@ -11889,12 +11968,12 @@
             %{} 'TestEntry (:name |nested-generic-call-scope)
               :code $ quote $ let
                   identity-list $ fn (xs)
-                    hint-fn $ Fn (List T)
+                    fn-type $ Fn (List T)
                       -> $ List T
                       :generics T
                     , xs
                   forward $ fn (xs)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       List $ List T
                       -> $ List $ List T
                       :generics T
@@ -11908,7 +11987,7 @@
             %{} 'TestEntry (:name |raise-only-return-contract)
               :code $ quote $ let
                   fail $ fn (flag)
-                    hint-fn $ Fn Bool $ -> Number
+                    fn-type $ Fn Bool $ -> Number
                     if flag
                       let
                           value 1
@@ -11925,7 +12004,7 @@
                     n 0
                     value None
                   let
-                      echo-number $ fn (input) input $ hint-fn
+                      echo-number $ fn (input) input $ fn-type
                         Fn Number $ -> Number
                     if (&< n 1)
                       recur 1 $ Some 7
@@ -11934,10 +12013,10 @@
             %{} 'TestEntry (:name |open-element-narrowed-before-concrete-call)
               :code $ quote $ let
                   number-only $ fn (value)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     &+ value 1
                   from-open $ fn (items)
-                    hint-fn $ Fn (List Dynamic) (-> Number)
+                    fn-type $ Fn (List Dynamic) (-> Number)
                     &let
                       v $ &list:nth items 0
                       if (number? v) (number-only v) 0
@@ -11947,7 +12026,7 @@
             %{} 'TestEntry (:name |open-element-classified-before-payload)
               :code $ quote $ let
                   classify $ fn (items)
-                    hint-fn $ Fn (List Dynamic) (-> Data)
+                    fn-type $ Fn (List Dynamic) (-> Data)
                     &let
                       v $ &list:nth items 0
                       if (number? v) (Data :number v)
@@ -11960,17 +12039,17 @@
             %{} 'TestEntry (:name |open-element-generic-propagation)
               :code $ quote $ let
                   same $ fn (value)
-                    hint-fn $ Fn T (-> T) (:generics T)
+                    fn-type $ Fn T (-> T) (:generics T)
                     , value
                   first-open $ fn (items)
-                    hint-fn $ Fn (List Dynamic) (-> Dynamic)
+                    fn-type $ Fn (List Dynamic) (-> Dynamic)
                     same $ &list:nth items 0
                 assert= |wrong $ first-open $ [] |wrong
               :tags $ #{} :call-boundary :open-element-proof
             %{} 'TestEntry (:name |local-generic-hint-preserves-option-values)
               :code $ quote $ let
                   same $ fn (value)
-                    hint-fn $ Fn T (-> T) (:generics T)
+                    fn-type $ Fn T (-> T) (:generics T)
                     , value
                 assert= 7 $ same 7
                 assert= |text $ same |text
@@ -12085,7 +12164,7 @@
             %{} 'TestEntry (:name |typed-bool-conditions-preserve-both-branches)
               :code $ quote $ let
                   choose $ fn (condition)
-                    hint-fn $ Fn Bool $ -> String
+                    fn-type $ Fn Bool $ -> String
                     if condition |yes |no
                 assert= |yes $ choose true
                 assert= |no $ choose false
@@ -12094,7 +12173,7 @@
             %{} 'TestEntry (:name |nested-expression-and-tail-conditions)
               :code $ quote $ let
                   tail $ fn (x)
-                    hint-fn $ Fn Bool $ -> String
+                    fn-type $ Fn Bool $ -> String
                     if false |wrong $ if x |yes |no
                   expression $ if false |wrong $ if (&= 1 1) |yes |no
                 assert= |yes expression
@@ -12120,7 +12199,7 @@
             %{} 'TestEntry (:name |two-arg-if-returns-unit-when-false)
               :code $ quote $ let
                   run-if $ fn (flag)
-                    hint-fn $ Fn Bool $ -> Unit
+                    fn-type $ Fn Bool $ -> Unit
                     if flag $ do &unit
                 assert= &unit $ run-if true
                 assert= &unit $ run-if false
@@ -12137,7 +12216,7 @@
             %{} 'TestEntry (:name |rejects-non-bool-conditions-at-runtime)
               :code $ quote $ let
                   as-bool $ fn (v)
-                    hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)
+                    fn-type $ Fn Dynamic (-> Bool) (:features :js-ffi)
                     unsafe-coerce v Bool
                 assert= true $ try
                   &let ()
@@ -12169,10 +12248,10 @@
             %{} 'TestEntry (:name |narrows-non-nil-and-bool-predicates)
               :code $ quote $ let
                   describe-bool $ fn (x)
-                    hint-fn $ Fn Dynamic $ -> String
+                    fn-type $ Fn Dynamic $ -> String
                     if (bool? x) (if x |true |false) |other
                   describe-text $ fn (flag)
-                    hint-fn $ Fn Bool $ -> String
+                    fn-type $ Fn Bool $ -> String
                     let
                         maybe $ if flag |ok nil
                       if (js-present? maybe) (&str:concat maybe |!) |none
@@ -12469,7 +12548,7 @@
                 acc $ []
                 xs xs0
                 ys ys0
-              hint-fn $ Fn (List T) (List T) (List T)
+              fn-type $ Fn (List T) (List T) (List T)
                 -> $ List T
                 :generics T
               if
@@ -12527,7 +12606,7 @@
                 acc $ []
                 xs xs0
                 beginning? true
-              hint-fn $ Fn (List T) (List T) Bool $ -> (List T)
+              fn-type $ Fn (List T) (List T) Bool $ -> (List T)
               &list-match-internal xs acc (x0 xss)
                 recur
                   append
@@ -12567,7 +12646,7 @@
                 acc |
                 xs xs0
                 beginning? true
-              hint-fn $ Fn String (List T) Bool $ -> String
+              fn-type $ Fn String (List T) Bool $ -> String
               &list-match-internal xs acc (x0 xss)
                 recur
                   &str:concat
@@ -12816,7 +12895,7 @@
                 if (&list:empty? xs) |[] $ str |[
                   join-string
                     &list:map xs $ fn (item)
-                      hint-fn $ Fn JsonValue $ -> String
+                      fn-type $ Fn JsonValue $ -> String
                       json:stringify item
                     , |,
                   , |]
@@ -12824,7 +12903,7 @@
                 if (&map:empty? m) |{} $ str |{
                   join-string
                     map-list-kv m $ fn (k v)
-                      hint-fn $ Fn String JsonValue $ -> String
+                      fn-type $ Fn String JsonValue $ -> String
                       str (json-stringify k) |: $ json:stringify v
                     , |,
                   , |}
@@ -12975,7 +13054,7 @@
                 assert= 4 $ let[] (new other) ([] 4 5) new
                 assert= 6 $
                   fn (new)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     + new 1
                   , 5
                 assert= 7 $ match (Some 7)
@@ -12988,7 +13067,7 @@
                   value 3
                   text |outer
                   transform $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     + x value
                 assert= 4 $ let
                     value $ + value 1
@@ -13005,7 +13084,7 @@
                 assert= 13 $ transform 10
                 assert= 12 $ let
                     transform $ fn (x)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       + x 2
                   transform 10
                 assert= 13 $ transform 10
@@ -13401,10 +13480,10 @@
             %{} 'TestEntry (:name |preserves-open-payload-callback)
               :code $ quote $ let
                   consume $ fn (xs)
-                    hint-fn $ Fn (List Dynamic)
+                    fn-type $ Fn (List Dynamic)
                       -> $ List Dynamic
                     map xs $ fn (value)
-                      hint-fn $ Fn Dynamic $ -> Dynamic
+                      fn-type $ Fn Dynamic $ -> Dynamic
                       , value
                 assert= ([] 1 :ready)
                   consume $ [] 1 :ready
@@ -13460,7 +13539,7 @@
           :code $ quote $ defn map-indexed (xs f)
             foldl xs ([])
               defn %map-indexed (acc x)
-                hint-fn $ Fn (List U) T $ -> (List U)
+                fn-type $ Fn (List U) T $ -> (List U)
                 append acc $ f (&list:count acc) x
           :examples $ []
             quote $ assert= ([] 10 21 32)
@@ -13504,7 +13583,7 @@
           :code $ quote $ defn map-list-kv (xs f)
             &map:fold-kv xs ([])
               fn (acc key value)
-                hint-fn $ Fn (List U) K V $ -> (List U)
+                fn-type $ Fn (List U) K V $ -> (List U)
                 append acc $ f key value
           :examples $ []
           :schema $ quote $ Fn (Map K V)
@@ -13599,7 +13678,7 @@
             &let
               items $ if (list? xs) xs $ if (set? xs) (&set:to-list xs) (raise "|max expected a list or set")
               foldl items None $ defn %max (acc x)
-                hint-fn $ Fn (Option Number) T
+                fn-type $ Fn (Option Number) T
                   -> $ Option Number
                   :generics T
                 if (number? x)
@@ -13669,7 +13748,7 @@
                     {,} :c nil :d 14
                 let
                     read-input $ fn ()
-                      hint-fn $ Fn $ -> (Map Tag Dynamic)
+                      fn-type $ Fn $ -> (Map Tag Dynamic)
                       {} (:time 12) (:missing nil)
                     input $ read-input
                     defaults $ {} $ :done? false
@@ -13691,7 +13770,7 @@
             &let
               items $ if (list? xs) xs $ if (set? xs) (&set:to-list xs) (raise "|min expected a list or set")
               foldl items None $ defn %min (acc x)
-                hint-fn $ Fn (Option Number) T
+                fn-type $ Fn (Option Number) T
                   -> $ Option Number
                   :generics T
                 if (number? x)
@@ -13769,19 +13848,19 @@
               :code $ quote $ do
                 let
                     typed-bool $ fn (x)
-                      hint-fn $ Fn Bool $ -> Bool
+                      fn-type $ Fn Bool $ -> Bool
                       non-nil? x
                     typed-number $ fn (x)
-                      hint-fn $ Fn Number $ -> Bool
+                      fn-type $ Fn Number $ -> Bool
                       non-nil? x
                   assert= true $ typed-bool false
                   assert= true $ typed-number 0
                 let
                     generic $ fn (x)
-                      hint-fn $ Fn T (-> Bool) (:generics T)
+                      fn-type $ Fn T (-> Bool) (:generics T)
                       non-nil? x
                     forward $ fn (x)
-                      hint-fn $ Fn T (-> Bool) (:generics T)
+                      fn-type $ Fn T (-> Bool) (:generics T)
                       generic x
                   assert= true $ forward false
                   assert= true $ forward 0
@@ -13804,7 +13883,7 @@
             %{} 'TestEntry (:name |rejects-non-bool-at-runtime)
               :code $ quote $ let
                   as-bool $ fn (v)
-                    hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)
+                    fn-type $ Fn Dynamic (-> Bool) (:features :js-ffi)
                     unsafe-coerce v Bool
                 assert= true $ try
                   &let ()
@@ -14176,7 +14255,7 @@
             %{} 'TestEntry (:name |proven-bools-are-not-numbers)
               :code $ quote $ let
                   inspect $ fn (value)
-                    hint-fn $ Fn Bool $ -> Bool
+                    fn-type $ Fn Bool $ -> Bool
                     and
                       not $ number? value
                       bool? value
@@ -14189,7 +14268,7 @@
             %{} 'TestEntry (:name |proven-zero-scalars-keep-distinct-kinds)
               :code $ quote $ let
                   inspect $ fn (none unit)
-                    hint-fn $ Fn Nil Unit $ -> Bool
+                    fn-type $ Fn Nil Unit $ -> Bool
                     and
                       not $ number? none
                       not $ number? unit
@@ -14202,12 +14281,12 @@
             %{} 'TestEntry (:name |proven-numbers-keep-kind-and-refinements)
               :code $ quote $ let
                   inspect $ fn (value)
-                    hint-fn $ Fn Number $ -> Bool
+                    fn-type $ Fn Number $ -> Bool
                     and (number? value)
                       not $ bool? value
                       = :number $ &type-of value
                   inspect-int8 $ fn (value)
-                    hint-fn $ Fn Int8 $ -> Bool
+                    fn-type $ Fn Int8 $ -> Bool
                     and (number? value)
                       not $ bool? value
                       = :number $ &type-of value
@@ -14220,19 +14299,19 @@
             %{} 'TestEntry (:name |scalar-kind-predicates-evaluate-once)
               :code $ quote $ let
                   produce-bool $ fn (value)
-                    hint-fn $ Fn Bool $ -> Bool
+                    fn-type $ Fn Bool $ -> Bool
                     println |scalar-kind-bool
                     , value
                   produce-nil $ fn ()
-                    hint-fn $ Fn $ -> Nil
+                    fn-type $ Fn $ -> Nil
                     println |scalar-kind-nil
                     , nil
                   produce-unit $ fn ()
-                    hint-fn $ Fn $ -> Unit
+                    fn-type $ Fn $ -> Unit
                     println |scalar-kind-unit
                     , &unit
                   produce-number $ fn (value)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     println |scalar-kind-number
                     , value
                 assert= false $ number? $ produce-bool false
@@ -14244,7 +14323,7 @@
             %{} 'TestEntry (:name |proven-tags-are-not-numbers)
               :code $ quote $ let
                   inspect $ fn (value)
-                    hint-fn $ Fn Tag $ -> Bool
+                    fn-type $ Fn Tag $ -> Bool
                     and (tag? value)
                       not $ number? value
                       = :tag $ &type-of value
@@ -14262,7 +14341,7 @@
             %{} 'TestEntry (:name |tag-kind-predicates-evaluate-once)
               :code $ quote $ let
                   produce $ fn (value)
-                    hint-fn $ Fn Tag $ -> Tag
+                    fn-type $ Fn Tag $ -> Tag
                     println |proven-tag-value
                     , value
                 assert= false $ number? $ produce :ready
@@ -14358,10 +14437,10 @@
             %{} 'TestEntry (:name |preserves-open-payload-callback)
               :code $ quote $ let
                   consume $ fn (value)
-                    hint-fn $ Fn (Option Dynamic)
+                    fn-type $ Fn (Option Dynamic)
                       -> $ Option Dynamic
                     value .map $ fn (item)
-                      hint-fn $ Fn Dynamic $ -> Dynamic
+                      fn-type $ Fn Dynamic $ -> Dynamic
                       , item
                 assert= (Some :ready)
                   consume $ Some :ready
@@ -14372,7 +14451,7 @@
                     Some 3
                     , .map $ fn (value) (str value)
                   absent $ None .map $ fn (value)
-                    hint-fn $ Fn Number $ -> String
+                    fn-type $ Fn Number $ -> String
                     raise |unselected-map-callback
                 assert-type mapped $ Option String
                 assert-type absent $ Option String
@@ -14406,7 +14485,7 @@
                 present $ Some 3
                 absent $ assert-type None $ Option Number
                 parse-port $ fn (m)
-                  hint-fn $ Fn (Map Tag Number)
+                  fn-type $ Fn (Map Tag Number)
                     -> $ Result Number String
                   let?
                       p $
@@ -14515,7 +14594,7 @@
             %{} 'TestEntry (:name |erased-consumer-rewrites-keep-results)
               :code $ quote $ let
                   check $ fn (subject)
-                    hint-fn $ Fn (Option Dynamic) (-> Unit)
+                    fn-type $ Fn (Option Dynamic) (-> Unit)
                     assert=
                       nil? $ option:unwrap-or subject nil
                       match subject
@@ -14579,7 +14658,7 @@
             %{} 'TestEntry (:name |rejects-non-bool-operands-at-runtime)
               :code $ quote $ let
                   as-bool $ fn (v)
-                    hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)
+                    fn-type $ Fn Dynamic (-> Bool) (:features :js-ffi)
                     unsafe-coerce v Bool
                 assert= true $ try
                   &let ()
@@ -14783,7 +14862,7 @@
                       x 3
                     quote x
                   choose $ fn (flag)
-                    hint-fn $ Fn Bool $ -> Dynamic
+                    fn-type $ Fn Bool $ -> Dynamic
                     if flag (quote left) (quote right)
                   compose $ fn () $ [] (quote left)
                     quote $ + 1 2
@@ -14801,7 +14880,7 @@
                   quoted $ fn (ignored)
                     quote $ raise |must-not-run
                   branches $ fn (flag)
-                    hint-fn $ Fn Bool $ -> Dynamic
+                    fn-type $ Fn Bool $ -> Dynamic
                     if
                       do (swap! hits inc) flag
                       do (swap! hits inc)
@@ -14829,7 +14908,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |keeps-live-branch-type)
             :code $ quote $ let
                 read-number $ fn (ready)
-                  hint-fn $ Fn Bool $ -> Number
+                  fn-type $ Fn Bool $ -> Number
                   if ready 7 $ raise |missing
               assert= 7 $ read-number true
             :tags $ #{} :core :unit
@@ -15005,7 +15084,7 @@
             loop
                 acc $ []
                 n n0
-              hint-fn $ Fn (List T) Number $ -> (List T)
+              fn-type $ Fn (List T) Number $ -> (List T)
               if (&<= n 0) acc $ recur (append acc x) (&- n 1)
           :examples $ []
           :schema $ quote $ Fn T Number
@@ -15246,7 +15325,7 @@
                 ok $ assert-type (Result :ok 3) (Result Number String)
                 err $ assert-type (Result :err |bad) (Result Number String)
                 read-positive $ fn (raw)
-                  hint-fn $ Fn String $ -> (Option Number)
+                  fn-type $ Fn String $ -> (Option Number)
                   let-some?
                       n $
                         parse-float raw
@@ -15419,7 +15498,7 @@
             assert "|expected map for selecting" $ map? m
             foldl xs (&{})
               defn %select-keys (acc k)
-                hint-fn $ Fn (Map K V) K $ -> (Map K V)
+                fn-type $ Fn (Map K V) K $ -> (Map K V)
                 match (&map:get m k)
                   (:some value) (&map:assoc acc k value)
                   (:none) acc
@@ -15517,10 +15596,10 @@
             %{} 'TestEntry (:name |inline-option-omission-keeps-nominal-none)
               :code $ quote $ let
                   default-end $ fn (end)
-                    hint-fn $ Fn (Option Number) (-> Number)
+                    fn-type $ Fn (Option Number) (-> Number)
                     end.unwrap-or 99
                   take-prefix $ fn (value end)
-                    hint-fn $ Fn String (Option Number) (-> String)
+                    fn-type $ Fn String (Option Number) (-> String)
                     value.slice 0 end
                 assert= 99 $ default-end
                 assert= 2 $ default-end $ Some 2
@@ -15859,7 +15938,7 @@
               :name |checked-dynamic-input-preserves-nominal-identity
               :code $ quote $ let
                   read $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> calcit.core/FsPath
+                    fn-type $ Fn Dynamic $ -> calcit.core/FsPath
                     struct-match value
                       FsPath current
                         assert= |fixture $ :value current
@@ -15891,7 +15970,7 @@
               :name |rejects-invalid-input-with-original-failure-text
               :code $ quote $ let
                   read $ fn (value)
-                    hint-fn $ Fn Dynamic $ -> calcit.core/FsPath
+                    fn-type $ Fn Dynamic $ -> calcit.core/FsPath
                     struct-match value (FsPath current current)
                       _ other $ raise |Wrong-struct
                 assert= "|expected struct value to match (&struct? value)" $ try (read |not-a-struct)
@@ -16095,7 +16174,7 @@
             %{} 'TestEntry (:name |supports-generic-bound)
               :code $ quote $ let
                   convert $ fn (x)
-                    hint-fn $ Fn T (-> String) (:generics T)
+                    fn-type $ Fn T (-> String) (:generics T)
                       :where $ T ToString
                     to-string x
                 assert= |42 $ convert 42
@@ -16136,7 +16215,7 @@
                 &doseq
                   entry $ map-entries $ {}
                     :pointerdown $ fn ()
-                      hint-fn $ Fn $ -> Unit
+                      fn-type $ Fn $ -> Unit
                       , &unit
                   let
                       typed $ assert-type entry $ MapEntry Tag
@@ -16148,7 +16227,7 @@
                       :value typed
                 let
                     name $ fn (key)
-                      hint-fn $ Fn Tag $ -> String
+                      fn-type $ Fn Tag $ -> String
                       key .to-string
                   assert= |className $ name :className
               :tags $ #{} :core :unit
@@ -16683,10 +16762,10 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-live-branch-type)
             :code $ quote $ let
                 read-number $ fn (ready)
-                  hint-fn $ Fn Bool $ -> Number
+                  fn-type $ Fn Bool $ -> Number
                   if ready 7 $ unreachable! |not-ready
                 check-branch $ fn (ready)
-                  hint-fn $ Fn Bool $ -> Number
+                  fn-type $ Fn Bool $ -> Number
                   if ready 9 $ unreachable!
               assert= 7 $ read-number true
               assert= 9 $ check-branch true
@@ -16701,7 +16780,7 @@
           :code $ quote $ defn unselect-keys (m xs)
             assert "|expected map for unselecting" $ map? m
             foldl xs m $ defn %unselect-keys (acc k)
-              hint-fn $ Fn (Map K V) K $ -> (Map K V)
+              fn-type $ Fn (Map K V) K $ -> (Map K V)
               &map:dissoc acc k
           :examples $ []
           :schema $ quote $ Fn (Map K V) (List K)
@@ -16804,7 +16883,7 @@
                   make-key $ fn () (assert= 1 @calls) (swap! calls inc) :a
                   make-fn $ fn () (assert= 2 @calls) (swap! calls inc)
                     fn (v)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       assert= 3 @calls
                       swap! calls inc
                       + v 10
@@ -16998,7 +17077,7 @@
                 acc $ []
                 xs xs0
                 ys ys0
-              hint-fn $ Fn (List U) (List A) (List B)
+              fn-type $ Fn (List U) (List A) (List B)
                 -> $ List U
               if
                 if (&list:empty? xs) true $ &list:empty? ys
@@ -17047,7 +17126,7 @@
                 acc $ {}
                 xs xs0
                 ys ys0
-              hint-fn $ Fn (Map K V) (List K) (List V)
+              fn-type $ Fn (Map K V) (List K) (List V)
                 -> $ Map K V
               if
                 if (&list:empty? xs) true $ &list:empty? ys
@@ -17093,7 +17172,7 @@
           :code $ quote $ defmacro {,} (& body)
             &let
               xs $ &list:filter body $ defn &{,} (x)
-                hint-fn $ Fn Syntax $ -> Bool
+                fn-type $ Fn Syntax $ -> Bool
                 not $ &= x ',
               quasiquote $ &{} ~@xs
           :examples $ []
@@ -17170,7 +17249,7 @@
         '&core-contains-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-enum-impl
             &impl::new :&core-contains-enum-impl $ :: :contains? $ fn (x k)
-              hint-fn $ Fn T K (-> Bool) (:generics T K)
+              fn-type $ Fn T K (-> Bool) (:generics T K)
               if (number? k)
                 if (&>= k 0)
                   &< k $ &enum:count x
@@ -17186,7 +17265,7 @@
         '&core-contains-index-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-index-enum-impl
             &impl::new :&core-contains-index-enum-impl $ :: :contains-index? $ fn (value index)
-              hint-fn $ Fn T Number (-> Bool) (:generics T)
+              fn-type $ Fn T Number (-> Bool) (:generics T)
               and (integer? index) (&>= index 0)
                 &< index $ &enum:count value
           :examples $ []

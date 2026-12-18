@@ -38,7 +38,7 @@ let
 
 | 0.62.x 及更早写法 | 0.63.0 推荐写法 |
 | --- | --- |
-| `hint-fn $ Fn AnyEnum (-> String)` / 裸 `Enum` | 声明顶层 `defenum` 或 `defunion`，按具名类型标注与 `match` |
+| `fn-type $ Fn AnyEnum (-> String)` / 裸 `Enum` | 声明顶层 `defenum` 或 `defunion`，按具名类型标注与 `match` |
 | `:where (T AnyEnum)` | 使用具体 trait 约束，例如 `:where (T Debug)`、`(T Eq)`、`(T Countable)` |
 | 临时表示“有值/无值”或“成功/失败”的 `:: :some x` / `:: :err msg` | 直接使用标准库 `Option<T>`（`Some x` / `None`）或 `Result<T, E>`（`Result :ok x` / `Result :err e`） |
 | 确需跨任意枚举做底层反射的内部边界 | 在函数签名声明 `(:open :reflect)` 并配合 `Dynamic` |
@@ -52,7 +52,7 @@ defenum Shape (:circle Number) (:rect Number Number)
 
 let
     calc-area $ fn (s)
-      hint-fn $ Fn Shape $ -> Number
+      fn-type $ Fn Shape $ -> Number
       match s
         (:circle r)
           &* 3.14 $ &* r r

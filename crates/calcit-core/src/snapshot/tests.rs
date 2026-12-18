@@ -4072,3 +4072,59 @@ fn module_targets_round_trip_and_strictly_validate() {
     assert!(err.contains(expected), "{bad_targets}: {err}");
   }
 }
+
+#[test]
+fn canonicalize_snapshot_hint_fn_rewrites_code_examples_and_tests_while_preserving_quote() {
+  let raw = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (x)
+            hint-fn $ Fn Number $ -> Number
+            let
+                quoted $ quote $ hint-fn $ Fn Number $ -> Number
+              , x
+          :examples $ []
+            quote $ let
+                inc-x $ fn (n)
+                  hint-fn $ Fn Number (-> Number)
+                  + n 1
+              inc-x 2
+          :schema $ quote $ Fn Number (-> Number)
+          :tests $ []
+            %{} 'TestEntry (:name |uses-legacy-hint-fn)
+              :code $ quote $ let
+                  f $ fn (n)
+                    hint-fn $ Fn Number (-> Number)
+                    + n 1
+                assert= 2 $ f 1
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot fixture");
+  let mut snapshot = load_snapshot_data(&parsed, "calcit.cirru").expect("load snapshot");
+
+  let rewrites = canonicalize_snapshot_hint_fn(&mut snapshot);
+  assert_eq!(rewrites, 3, "only executable hint-fn forms in code, examples, and tests rewrite");
+  assert_eq!(canonicalize_snapshot_hint_fn(&mut snapshot), 0, "canonicalization is idempotent");
+
+  let rendered = render_snapshot_content(&snapshot).expect("render formatted snapshot");
+  assert!(rendered.contains("fn-type $ Fn Number $ -> Number"), "{rendered}");
+  assert!(
+    rendered.contains("quoted $ quote $ hint-fn"),
+    "quoted literal must remain untouched:\n{rendered}"
+  );
+  assert_eq!(
+    rendered.matches("fn-type").count(),
+    3,
+    "expected exactly 3 rewritten fn-type forms (code, examples, tests):\n{rendered}"
+  );
+
+  let type_rewrites = canonicalize_snapshot_type_syntax(&mut snapshot);
+  assert_eq!(type_rewrites, 0, "already canonical type forms stay stable when composed");
+}

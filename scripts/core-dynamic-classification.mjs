@@ -44,6 +44,7 @@ const compilerForms = new Set([
   "defmacro",
   "defn",
   "eval",
+  "fn-type",
   "gensym",
   "hint-fn",
   "if",

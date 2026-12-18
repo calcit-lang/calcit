@@ -62,7 +62,7 @@ defstruct Boxed (:generics T)
 
 let
     unbox $ fn (b)
-      hint-fn $ Fn (Boxed T) (-> T) (:generics T)
+      fn-type $ Fn (Boxed T) (-> T) (:generics T)
       :value b
     b1 $ Boxed :value :ready
   assert-type b1 $ Boxed Tag
@@ -92,12 +92,12 @@ let
 ```cirru
 let
     extract-path $ fn (v)
-      hint-fn $ Fn Struct $ -> String
+      fn-type $ Fn Struct $ -> String
       struct-match v
         FsPath p $ :value p
         _ _ |unknown
     read-checked $ fn (v)
-      hint-fn $ Fn Struct $ -> String
+      fn-type $ Fn Struct $ -> String
       if (&struct:matches? v FsPath) (:value v) (raise |not-FsPath)
     sample $ FsPath :value |calcit.cirru
   assert= |calcit.cirru $ extract-path sample
@@ -116,7 +116,7 @@ defimpl Point Show $ .show $ fn (self)
   str "|(" (:x self) "|, " (:y self) "|)"
 
 defn manhattan (p)
-  hint-fn $ Fn Point $ -> Number
+  fn-type $ Fn Point $ -> Number
   &+ (:x p) (:y p)
 
 ; "自动改写为" $ Point :x 3 :y 4

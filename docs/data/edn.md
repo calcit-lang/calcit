@@ -92,7 +92,7 @@ defstruct OrderItem (:sku String) (:qty Number)
   :note $ Option String
 
 defn decode-order (raw)
-  hint-fn $ Fn Dynamic
+  fn-type $ Fn Dynamic
     -> $ Result OrderItem String
     :open :decode
   try-decode-map-as raw OrderItem
@@ -102,7 +102,7 @@ defn decode-order (raw)
 
 ```cirru.no-check
 defn restore-store (raw)
-  hint-fn $ Fn Dynamic
+  fn-type $ Fn Dynamic
     -> $ Result Store String
     :open :decode
   match (try-struct->map raw)

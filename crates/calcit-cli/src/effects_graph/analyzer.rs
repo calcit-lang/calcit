@@ -566,9 +566,9 @@ impl EffectsGraphAnalyzer {
     }
 
     let (mut kinds, target) = self.classify_call_head(&call);
-    // `hint-fn` carries type hints in general; only the enclosing function's own schema with
+    // `fn-type` / `hint-fn` carries type hints in general; only the enclosing function's own schema with
     // `:async true` declares async, the same contract the JavaScript lowering checks.
-    if matches!(&call, CallHead::Core(name) if name == "hint-fn") && !list.is_some_and(hint_marks_async) {
+    if matches!(&call, CallHead::Core(name) if CalcitSyntax::is_fn_type_head(name)) && !list.is_some_and(hint_marks_async) {
       kinds.clear();
     }
     for kind in kinds {
@@ -851,6 +851,9 @@ fn resolve_symbol_head(sym: &str, current_ns: &str) -> Option<CallHead> {
   }
   if program_code.get("calcit.core").is_some_and(|core| core.defs.contains_key(sym)) {
     return Some(CallHead::Core(sym.to_string()));
+  }
+  if let Ok(syntax) = sym.parse::<CalcitSyntax>() {
+    return Some(CallHead::Core(syntax.to_string()));
   }
   if CalcitProc::parse_source_proc(sym).is_some() {
     return Some(CallHead::Core(sym.to_string()));

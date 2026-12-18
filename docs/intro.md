@@ -42,7 +42,7 @@ defenum CheckResult (:pass String) (:warn String Number)
 let
     m $ Metric :name |latency :value 12.5 :unit |ms
     evaluate $ fn (item limit)
-      hint-fn $ Fn Metric Number $ -> CheckResult
+      fn-type $ Fn Metric Number $ -> CheckResult
       if
         <= (:value item) limit
         CheckResult :pass $ :name item

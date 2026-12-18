@@ -49,8 +49,8 @@ assert-type map-fn $ Fn C
 ```
 
 可用位置：`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
-字段类型、`defenum` 载荷类型、`defunion` 成员、`deftrait` 方法类型，`hint-fn` 的整个签名（`hint-fn $ Fn Number (-> String) (:async)`；
-只标记异步时写 `hint-fn Async`，或 `hint-fn $ Async (:features :js-ffi)`），
+字段类型、`defenum` 载荷类型、`defunion` 成员、`deftrait` 方法类型，`fn-type` 的整个签名（`fn-type $ Fn Number (-> String) (:async)`；
+只标记异步时写 `fn-type Async`，或 `fn-type $ Async (:features :js-ffi)`；旧名 `hint-fn` 短期仍兼容并给出 `[W_LEGACY_SYNTAX]` 提示，运行 `calcit edit format` 会自动改写为 `fn-type`），
 以及 `calcit edit schema --code 'quote $ Fn String $ -> Number'`。Snapshot 的 `:schema` 也以这种写法保存，例如
 `:schema $ quote $ Fn String (-> Number)`，单个类型名保存为 `:schema $ quote Dynamic`。检查器和各后端读到的类型相同。
 
@@ -131,7 +131,7 @@ calcit query context app.main/initial-count --format edn
 
 ## 从局部函数的唯一调用推断参数
 
-`let` 绑定的匿名函数只有一个直接调用点，且形参与实参能逐一对应时，可以省略函数体中的 `hint-fn`。例如：
+`let` 绑定的匿名函数只有一个直接调用点，且形参与实参能逐一对应时，可以省略函数体中的 `fn-type`。例如：
 
 ```cirru
 let
@@ -319,10 +319,10 @@ let
 
 已知字段、返回或显式 `assert-type` 合同也会逐项检查 List、Map、Set 字面量。例如 `Map<Tag,JsNullish<EventHandler>>` 可以接收 `{} (:click typed-handler) (:focus nil)`，嵌套集合采用同一规则；每个回调仍须具有兼容的完整签名。需要保存并复用混合集合时，可以在字面量处用 `assert-type` 明确检查合同。没有期望合同的异质集合仍按既有规则推导，开放的 Map 参数不会因此获得具体成员类型。检查不改变运行值，异步返回也不会自动等待集合中的 Promise。
 
-lambda 的参数类型可以从所在位置得到，不必写 `hint-fn`：直接作为实参传给声明了 `Fn` 类型的参数（`.map`、`.filter`、`foldl`、
+lambda 的参数类型可以从所在位置得到，不必写 `fn-type`：直接作为实参传给声明了 `Fn` 类型的参数（`.map`、`.filter`、`foldl`、
 用户函数等）；处在函数的返回位置且函数声明的返回类型是 `Fn`（包括 `let`/`do` 的最后一个表达式和 `if` 的两个分支）；
 或者先用 `let` 绑定、在绑定作用域里只使用一次，并且那一次使用处于上述位置。同一个绑定被使用多次时不推断，需要保留
-`hint-fn`。推断出的签名与写出的 `hint-fn` 不一致时按函数返回声明报错（0.39.0，#2637）。
+`fn-type`。推断出的签名与写出的 `fn-type` 不一致时按函数返回声明报错（0.39.0，#2637）。
 
 位置的期望类型也会向里传（0.43.0，#2733）：实参位置上 `if` 的两个分支、`&let` / `let` / `do` 的最后一个表达式，以及 `[]`、`#{}`、`{}` 字面量的成员，都按所在位置的期望类型检查，实参和函数返回值都适用；`match` 的各个分支结果（包含 `Option<Union>` 分支统一）以及嵌套 `EdnValue` / 集合构造也沿同一路径传播期望类型。`[]` 字面量写在期望 `Tuple` 的位置且项数相同时，每一项按对应位置的类型检查。例如参数类型是 `Fn Number (-> Number)` 时可以写 `apply-num (if c (fn (x) (&+ x 1)) (fn (x) (&+ x 2))) 1`，返回类型是 `List (Fn Number (-> Number))` 时可以直接返回 `[] (fn (x) (&+ x 1))`。裸 tag 表示零载荷 enum 分支的规则走同一条通道，见 [enums](features/enums.md)。期望类型里还有未确定的类型变量时不向里传。
 
@@ -330,11 +330,11 @@ lambda 的参数类型可以从所在位置得到，不必写 `hint-fn`：直接
 
 `recur` 的每个实参也是有类型的位置（0.43.0，#2733）：它们按所在函数的参数类型检查，所以参数声明为 `Fn Number (-> Number)` 时可以写 `recur (dec n) (fn (x) (inc x))`，声明为 `List Color` 时可以写 `recur (dec n) ([] :red)`。参数没有声明类型、带类型变量，或者函数有可选参数和 rest 参数时，没有这项上下文。
 
-被调函数是泛型、而回调写在确定泛型的实参之前时，回调先从后面的普通实参取得绑定。例如 `record-op` 的 schema 是 `Fn (Fn Store Op (-> Store)) Store Op (-> Store)`，`record-op (fn (store op) …) |base 5` 里 lambda 的 `store` 是 String、`op` 是 Number，不需要 `hint-fn`（0.40.0，#2648）。通过带同样泛型签名的参数或局部别名调用时也一样，rest 实参同样算作后面的实参。后面的实参是 Dynamic 时不提供绑定；后面的实参本身是回调时，它的类型也不作为绑定来源。
+被调函数是泛型、而回调写在确定泛型的实参之前时，回调先从后面的普通实参取得绑定。例如 `record-op` 的 schema 是 `Fn (Fn Store Op (-> Store)) Store Op (-> Store)`，`record-op (fn (store op) …) |base 5` 里 lambda 的 `store` 是 String、`op` 是 Number，不需要 `fn-type`（0.40.0，#2648）。通过带同样泛型签名的参数或局部别名调用时也一样，rest 实参同样算作后面的实参。后面的实参是 Dynamic 时不提供绑定；后面的实参本身是回调时，它的类型也不作为绑定来源。
 
 ## Dynamic 是边界，不是默认多态
 
-普通泛型函数会按实参顺序传递已知的类型关系。例如 `filter-map-kv` 接收 `Map<String,Number>` 时，后续回调的参数可推为 `String` 和 `Number`；回调返回的 `MapEntryDecision<R,S>` 也保留泛型实参，让结果 `Map<R,S>` 继续约束后续写入。无需为了传递这些关系手工增加 `hint-fn` 或 `assert-type`。如果输入本身是显式 `Dynamic`，推断不会凭空把它收窄为某个具体类型，仍应在真实边界处 decode 或 narrow。
+普通泛型函数会按实参顺序传递已知的类型关系。例如 `filter-map-kv` 接收 `Map<String,Number>` 时，后续回调的参数可推为 `String` 和 `Number`；回调返回的 `MapEntryDecision<R,S>` 也保留泛型实参，让结果 `Map<R,S>` 继续约束后续写入。无需为了传递这些关系手工增加 `fn-type` 或 `assert-type`。如果输入本身是显式 `Dynamic`，推断不会凭空把它收窄为某个具体类型，仍应在真实边界处 decode 或 narrow。
 
 `Dynamic` 适合 JS FFI、框架开放数据、宏和确实无法提前知道的外部输入。普通函数不要用多个 `Dynamic` 表示“它们应该是同一个类型”：输入和返回关联时用 `:generics` 与 TypeVar；只需要能力时用 trait 与 `:where`；需要把多种实现同一对象安全 trait 的具体类型放进同质容器（如 `List (Dyn Show)`）或按接口统一调度时，使用 `(Dyn Trait)` 与 `dyn:box`（详见 [Traits 指南](features/traits.md#对象安全存在类型dyn-trait-与-dynbox)）；同质集合写出元素类型；有限异构数据定义为 Enum；可缺失值使用 `Option<T>`，带失败信息使用 `Result<T, E>`。
 
@@ -360,7 +360,7 @@ calcit analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynami
 
 ```cirru.no-check
 ; 处理应用自己的操作 enum，而不是任意 enum
-hint-fn $ Fn app.schema/Op (-> Unit)
+fn-type $ Fn app.schema/Op (-> Unit)
 ; 泛型容器的类型参数同样写具体类型
 assert-type store $ quote $ reel.typed/State app.schema/Op app.schema/Store
 ; 回调写出签名
@@ -381,7 +381,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 库需要把调用方的具体类型原样传回时（如 `reel.typed/State` 的操作类型参数），用 `:generics` 类型变量。类型变量不限定为 enum，可以绑定任意类型，所以它不等价于 `Enum`；只对任意 enum 做底层操作的少数位置会继续得到提示。
 
 0.36.0 起检查时裸 `Fn` / `Struct` / `Enum` 报告 `E_BROAD_TYPE` 错误，范围是项目自身的定义代码、examples、tests 和 `:schema`：
-`assert-type`、`unsafe-coerce`、`hint-fn`、解码目标、函数返回标注、`defstruct` 字段、`defenum` 载荷和 `deftrait` 成员。
+`assert-type`、`unsafe-coerce`、`fn-type`、解码目标、函数返回标注、`defstruct` 字段、`defenum` 载荷和 `deftrait` 成员。
 
 ```text
 [E_BROAD_TYPE] [Error] bare `Struct` accepts any struct and drops its fields, so field reads return Dynamic; name the concrete struct, such as `app.schema/Point`. Write `AnyStruct` where any struct is intended. @app.main/on-point @3.1.1
@@ -444,7 +444,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 0.39.0 起，`Fn` 签名里的 `AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_BROAD_TYPE` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查项目命名空间（不含 `calcit.core` 与依赖库）中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
 
-在强类型上下文位置，未写 `hint-fn` 的匿名 `fn` 回调同样会继承期望入参类型（包含 `Struct` 构造字段及 `assoc` 字段更新、`Map K (Fn ...)` 字面量与 `assoc` 条目、`Some` / `Result :ok` / `Result :err` 与泛型 `Enum` 构造载荷，以及泛型高阶调用中由外层期望结果或后续实参确定的回调输入），同时保持原有的返回证明与严格检查约束不变。
+在强类型上下文位置，未写 `fn-type` 的匿名 `fn` 回调同样会继承期望入参类型（包含 `Struct` 构造字段及 `assoc` 字段更新、`Map K (Fn ...)` 字面量与 `assoc` 条目、`Some` / `Result :ok` / `Result :err` 与泛型 `Enum` 构造载荷，以及泛型高阶调用中由外层期望结果或后续实参确定的回调输入），同时保持原有的返回证明与严格检查约束不变。
 
 普通 `--check-only` 通过且计数不为零时，在最后打印一行 `Open types: [W_OPEN_FAMILY] …` 汇总（检查失败、`--all-defs` / `--keep-going` / `--incremental` 和运行前的预检不打印），统计项目自身定义 `:schema` 里没有 `:open` 理由的 `AnyFn`、`AnyStruct` 和 `Dynamic` 个数，并指出第一个出现的定义。带 `:open` 的 `Fn` 连同它内部的类型都不计入；依赖库和内置 core 不计入。汇总不算 Notes，不进入 `--format json` 报告，也不改变检查结果。`calcit analyze weak-types` 只列出 Dynamic 的位置，`AnyFn` / `AnyStruct` 的逐处列表暂未提供。
 
@@ -463,7 +463,7 @@ let
 
 - **写法**：`Tuple A B …`，至少一个位置；可以嵌套，例如 `List (Tuple Tag Number)`、`Fn (Tuple K V) (-> Bool)`。
 - **字面量**：在期望类型是元组的位置（参数、返回值、带 schema 的 `def`、`assert-type`），`[]` 字面量按位置检查，长度不同或某个位置类型不符都会报错。
-- **回调尾部**：不写 `hint-fn` 的 lambda 以 `[] a b` 结尾时，同样按期望的元组位置检查。返回值声明为 `Fn … (-> (Tuple …))` 时直接返回的 lambda，以及声明为 `List (Tuple …)` 时 `map` / `.map` 的回调都适用（`let` 链的最后一个表达式也算），例如 `defn names (ts) $ .map ts $ fn (t) ([] (:title t) (:done t))` 可以写 schema `Fn (List Task) (-> (List (Tuple String Bool)))`（0.40.0，#2645）。
+- **回调尾部**：不写 `fn-type` 的 lambda 以 `[] a b` 结尾时，同样按期望的元组位置检查。返回值声明为 `Fn … (-> (Tuple …))` 时直接返回的 lambda，以及声明为 `List (Tuple …)` 时 `map` / `.map` 的回调都适用（`let` 链的最后一个表达式也算），例如 `defn names (ts) $ .map ts $ fn (t) ([] (:title t) (:done t))` 可以写 schema `Fn (List Task) (-> (List (Tuple String Bool)))`（0.40.0，#2645）。
 - **读取**：`let[] (x y) t` 让每个变量得到对应位置的类型。`nth t 0` 的下标必须是字面量，返回该位置的值本身，不包 `Option`（位置总是存在）；越界或非字面量下标报 `E_TUPLE_INDEX`。`let[]` 绑定的变量多于元组长度时报 `E_TUPLE_INDEX`。
 - **与 List 的关系**：元素同类型的元组（如 `Tuple Number Number`）可以当作 `List Number` 使用，`first`、`map`、`conj` 等按 List 处理，结果是 `List T`。元素类型不同的元组不能传给任何 List，包括 `List Dynamic`；`List T` 也不能隐式当作元组，长度需要先用 `let[]` 或字面量证明。
 - **能力**：`count`、`=`、`str` 对所有元组可用，同构元组还可以 `map`。`rest`、`reverse`、`sort` 这类返回同一类型的 trait 泛型操作不接受元组，因为结果的长度已经变了；需要时先把同构元组作为 `List T` 传入再调用。
@@ -513,11 +513,11 @@ calcit edit def app.schema/Pair --code 'quote $ deftype Pair (:generics A B) (Tu
 calcit edit def app.schema/Labeler --code 'quote $ deftype Labeler (:generics T) (Fn T (-> String))'
 ```
 
-之后在 schema、`hint-fn`（包括直接用 `hint-fn Labeler` 或 `hint-fn (Labeler Number)` 展开函数类型别名）、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
+之后在 schema、`fn-type`（包括直接用 `fn-type Labeler` 或 `fn-type (Labeler Number)` 展开函数类型别名）、`assert-type`、Struct 字段和 Enum payload 里写 `Vec3`（同命名空间、`:refer` 引入）、`schema/Vec3` 或全名，都按 `Tuple Number Number Number` 检查，包括字面量、`nth` / `get` / `let[]`。带泛型的别名写成 `(Pair Number String)`、`(Labeler Number)`，类型参数按位置代入；个数不对报 `E_ARITY`。静态检查、Native 构造验证和 JavaScript codegen 都按同一底层类型判断值。
 
 别名定义的运行时值是 quote 后的类型表达式，例如 `Vec3` 求值为 `(quote $ Tuple Number Number Number)`，只用于查看，不要当作业务数据使用。
 
-旧写法里用值定义充当类型别名（`def Items $ []` 配 `List Number` 等具体或组合 schema，或 `defn` 配 `Fn` schema；`Dynamic`、`Custom`、`StructDef`、`EnumDef` 和 `Trait` 等开放或名义定义 schema 除外）已于 0.58.0 退役，在项目源码的 `schema`、`hint-fn` 和 `assert-type` 里引用时直接报 `E_UNKNOWN_TYPE_NAME` 并提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
+旧写法里用值定义充当类型别名（`def Items $ []` 配 `List Number` 等具体或组合 schema，或 `defn` 配 `Fn` schema；`Dynamic`、`Custom`、`StructDef`、`EnumDef` 和 `Trait` 等开放或名义定义 schema 除外）已于 0.58.0 退役，在项目源码的 `schema`、`fn-type` 和 `assert-type` 里引用时直接报 `E_UNKNOWN_TYPE_NAME` 并提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
 
 限制：
 

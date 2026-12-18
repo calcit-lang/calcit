@@ -4,7 +4,7 @@ impl CalcitTypeAnnotation {
   pub(super) fn is_hint_fn_form(list: &CalcitList) -> bool {
     match list.first() {
       Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => true,
-      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "hint-fn" => true,
+      Some(Calcit::Symbol { sym, .. }) if CalcitSyntax::is_fn_type_head(sym.as_ref()) => true,
       _ => false,
     }
   }

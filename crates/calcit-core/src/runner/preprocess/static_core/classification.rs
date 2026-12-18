@@ -511,7 +511,7 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && matches!(head, Some("js-cast" | "try-js-cast" | "try-js")) {
         return Some(ApiLayer::JsFfiBoundary);
       }
-      if !quoted && head == Some("hint-fn") {
+      if !quoted && head.is_some_and(crate::calcit::CalcitSyntax::is_fn_type_head) {
         return classify_hint_fn_cirru(&items[1..]);
       }
       if !quoted && matches!(head, Some("unsafe-coerce" | "try" | "eval" | "::")) {

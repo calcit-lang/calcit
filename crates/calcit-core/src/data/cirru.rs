@@ -5,8 +5,8 @@ use cirru_parser::Cirru;
 use crate::calcit::{Calcit, CalcitImport, CalcitList, CalcitLocal, CalcitProc, CalcitSyntax, MethodKind};
 
 /// code is CirruNode, and this function parse code(rather than data)
-/// `hint-fn $ Fn …` (or the older quoted `hint-fn $ quote $ Fn …`) is read as the schema map of its canonical `Fn`, so
-/// every later reader of `hint-fn` sees one shape. Schema derivation reads the
+/// `fn-type $ Fn …` (or the legacy `hint-fn $ Fn …` / quoted `quote $ Fn …`) is read as the schema map of its canonical `Fn`, so
+/// every later reader of `fn-type` / `hint-fn` sees one shape. Schema derivation reads the
 /// hint before preprocessing, so a malformed payload is reported here.
 /// Drop `(; …)` comment lists the way the reader does, so a commented compact
 /// signature desugars like the uncommented one.
@@ -24,11 +24,15 @@ fn strip_comments(node: &Cirru) -> Cirru {
 }
 
 fn desugar_compact_hint_fn(ys: &[Cirru]) -> Option<Result<Cirru, String>> {
-  if !matches!(ys.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "hint-fn") || !matches!(ys.len(), 2 | 3) {
+  let head_name = match ys.first() {
+    Some(Cirru::Leaf(head)) if crate::calcit::CalcitSyntax::is_fn_type_head(head.as_ref()) => head.as_ref(),
+    _ => return None,
+  };
+  if !matches!(ys.len(), 2 | 3) {
     return None;
   }
-  // `hint-fn $ Fn …` and `hint-fn Async` take only a type, so the payload is
-  // written bare; the transitional `quote $ Fn …` spelling reads the same.
+  // `fn-type $ Fn …` and `fn-type Async` take only a type, so the payload is
+  // written bare; legacy `hint-fn` and `quote $ Fn …` read the same.
   let payload = &match ys.last()? {
     Cirru::List(quoted) if quoted.len() == 2 && quoted[0] == Cirru::leaf("quote") => strip_comments(&quoted[1]),
     bare @ Cirru::Leaf(name) if name.as_ref() == "Async" => bare.to_owned(),
@@ -38,7 +42,7 @@ fn desugar_compact_hint_fn(ys: &[Cirru]) -> Option<Result<Cirru, String>> {
     _ => return None,
   };
   if let Some(marker) = crate::calcit::type_expr::desugar_async_hint(payload) {
-    return Some(marker.map_err(|message| format!("[E_SYNTAX] invalid compact type expression in hint-fn: {message}")));
+    return Some(marker.map_err(|message| format!("[E_SYNTAX] invalid compact type expression in {head_name}: {message}")));
   }
   if !matches!(payload, Cirru::List(items) if items.first() == Some(&Cirru::leaf("Fn")))
     || !crate::calcit::type_expr::is_compact_payload(payload)
@@ -48,7 +52,7 @@ fn desugar_compact_hint_fn(ys: &[Cirru]) -> Option<Result<Cirru, String>> {
   match crate::calcit::type_expr::desugar_type_expr(payload) {
     Ok(Cirru::List(canonical)) if canonical.len() == 3 => Some(Ok(canonical[2].to_owned())),
     Ok(_) => None,
-    Err(message) => Some(Err(format!("[E_SYNTAX] invalid compact type expression in hint-fn: {message}"))),
+    Err(message) => Some(Err(format!("[E_SYNTAX] invalid compact type expression in {head_name}: {message}"))),
   }
 }
 
@@ -727,5 +731,15 @@ mod tests {
 
     let error = code_to_calcit(&parse("hint-fn $ Fn Number (:bogus)"), "app", "f", vec![]).expect_err("malformed hint");
     assert!(error.contains("E_SYNTAX"), "{error}");
+
+    let fn_type_compact =
+      code_to_calcit(&parse("fn-type $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("fn-type compact");
+    assert_eq!(fn_type_compact.to_string(), canonical.to_string().replace("hint-fn", "fn-type"));
+    let fn_type_marker = code_to_calcit(&parse("fn-type Async"), "app", "f", vec![]).expect("fn-type async marker");
+    assert_eq!(fn_type_marker.to_string(), marker_map.to_string().replace("hint-fn", "fn-type"));
+    let fn_type_ffi = code_to_calcit(&parse("fn-type $ Async (:features :js-ffi)"), "app", "f", vec![]).expect("fn-type async ffi");
+    assert_eq!(fn_type_ffi.to_string(), ffi_map.to_string().replace("hint-fn", "fn-type"));
+    let fn_type_data = code_to_calcit(&parse("quote $ fn-type $ Fn Number (:bogus)"), "app", "f", vec![]).expect("quoted fn-type data");
+    assert!(fn_type_data.to_string().contains("Fn"), "{fn_type_data}");
   }
 }

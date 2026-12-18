@@ -2381,7 +2381,7 @@ fn print_redundant_hint_summary() {
     return;
   };
   eprintln!(
-    "\n{} [W_REDUNDANT_HINT_FN] {} `hint-fn` repeat the signature their callback context already gives (first at {}/{})\n  hint: preview `calcit fix --rule redundant-hint-fn-v1`, then apply it to remove them",
+    "\n{} [W_REDUNDANT_HINT_FN] {} `fn-type` repeat the signature their callback context already gives (first at {}/{})\n  hint: preview `calcit fix --rule redundant-hint-fn-v1`, then apply it to remove them",
     "Redundant hints:".dimmed(),
     sites.len(),
     first.ns,

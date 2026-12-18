@@ -508,7 +508,7 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
       ("bad-json-parse", "json:parse"),
       ("bad-edn-parse", "edn:parse"),
       ("bad-open-callee", "open-helper"),
-      ("bad-unhinted-lambda", "hint-fn"),
+      ("bad-unhinted-lambda", "fn-type"),
     ] {
       let source = program::lookup_def_code(app_ns, name).expect("program def source");
       let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, name, &warnings, &call_stack);

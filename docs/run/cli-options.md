@@ -445,7 +445,7 @@ whose structured contract does not claim the generic relationship.
 失败仍使用 `E_ERASED_GENERIC_RELATION`，并报告 callee、参数位置、实际 callback、
 特化后的期望契约以及显式 decode/narrow 建议；这里不另设 callback 扫描器或 warning。
 
-当显式开放的值（由 `hint-fn` 或 schema 声明为 `Dynamic`、`List<Dynamic>` 等的参数，或用 `let` 从中取出的元素）
+当显式开放的值（由 `fn-type` 或 schema 声明为 `Dynamic`、`List<Dynamic>` 等的参数，或用 `let` 从中取出的元素）
 进入不含泛型关系的具体参数时，例如
 `Fn(Number) -> Number` 的参数、`inc` 的参数或 `Data :number` 的 payload，严格模式报告
 `E_CALL_ARGUMENT_UNPROVEN`，并定位到该实参。先用谓词收窄或 decode 证明值的类型，

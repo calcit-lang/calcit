@@ -18,6 +18,7 @@ pub(super) struct WeakCodeParent {
 fn classify_code_dynamic(parent: Option<&WeakCodeParent>) -> &'static str {
   match parent.and_then(|it| it.head.as_deref()) {
     Some("assert-type") => "assert-type",
+    Some("fn-type") => "fn-type",
     Some("hint-fn") => "hint-fn",
     Some("::") => "schema-tag",
     Some("defstruct") => "defstruct",
@@ -236,7 +237,7 @@ impl WeakTypeContext {
       Self::DeclarationMember if index > 0 && head.is_some_and(|name| name.starts_with([':', '.'])) => Self::Type,
       Self::Code | Self::DeclarationMember => match head {
         Some("assert-type" | "unsafe-coerce") if index == 2 => Self::Type,
-        Some("hint-fn") if index > 0 && index + 1 == count => Self::Type,
+        Some(op) if calcit_core::calcit::CalcitSyntax::is_fn_type_head(op) && index > 0 && index + 1 == count => Self::Type,
         Some("defstruct" | "defenum" | "deftrait" | "defexternal") if index >= 2 => Self::DeclarationMember,
         _ => Self::Code,
       },

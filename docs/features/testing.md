@@ -60,12 +60,12 @@ Use a file or stdin for a multiline expression. As with other AST edit commands,
 
 测试共享所属 namespace 的名字解析，但不继承所属定义 schema 的 `:features`。
 直接读取宿主字段、调用宿主方法或执行 `js-cast` 的测试，把这些操作放进现有
-`hint-fn` 显式标注的局部函数，再调用它；普通断言不需要增加 feature。
+`fn-type` 显式标注的局部函数，再调用它；普通断言不需要增加 feature。
 
 ```cirru.no-check
 let
     check-host! $ fn ()
-      hint-fn $ Fn (-> Unit) (:features :js-ffi)
+      fn-type $ Fn (-> Unit) (:features :js-ffi)
       let
           host $ checked-counter-host $ make-counter-host 3
         assert= 3 $ host :total

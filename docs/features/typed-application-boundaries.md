@@ -53,7 +53,7 @@ aliases:
 ```cirru
 let
     read-path $ fn (value)
-      hint-fn $ Fn Dynamic (-> calcit.core/FsPath)
+      fn-type $ Fn Dynamic (-> calcit.core/FsPath)
       struct-match value (FsPath path path)
         _ other $ raise |Expected-FsPath
     original $ fs:path |notes.cirru
@@ -62,7 +62,7 @@ let
   assert= |notes.cirru $ :value checked
 ```
 
-`hint-fn` 在函数体内声明合同，不是返回函数的包装器。实际证明来自匹配，
+`fn-type` 在函数体内声明合同，不是返回函数的包装器。实际证明来自匹配，
 不是返回声明；后续使用受检的返回值，不把原来的 Dynamic 变量当作已转换。
 宏自身不需要额外的外层守卫即可通过完整 strict；`struct?` 已在 `0.62.0` 移除（报 `E_REMOVED_CORE_FUNCTION`），在 Native `(:open :decode)` FFI 边界需要非抛错提取 wire Struct 字段时改用 `try-struct->map`。
 字段精度依赖已知 StructDef；运行时计算的 prototype 不自动提供静态字段合同。

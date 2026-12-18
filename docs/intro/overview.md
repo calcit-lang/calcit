@@ -42,7 +42,7 @@ defenum LoadState (:idle)
 
 let
     render-count $ fn (state)
-      hint-fn $ Fn LoadState $ -> Number
+      fn-type $ Fn LoadState $ -> Number
       match state
         (:idle) 0
         (:ready items) (.len items)
@@ -57,7 +57,7 @@ let
 ```cirru
 let
     sum-lengths $ fn (xs)
-      hint-fn $ Fn (List T) (-> Number) (:generics T)
+      fn-type $ Fn (List T) (-> Number) (:generics T)
         :where $ T Len
       .fold xs 0 $ fn (acc item)
         &+ acc $ .len item

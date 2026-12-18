@@ -54,17 +54,17 @@ calcit docs check-md docs/core-language.md
 ```cirru
 let
     double $ fn (x)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       &* x 2
     sum-even $ fn (n)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       -> (range n)
         .filter $ fn (x)
           = 0 $ &number:rem x 2
         .map double
         .fold 0 &+
     fact $ fn (n)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       loop
           k n
           acc 1
@@ -86,7 +86,7 @@ let
 ```cirru
 let
     id-fn $ fn (x)
-      hint-fn $ Fn T (-> T) (:generics T)
+      fn-type $ Fn T (-> T) (:generics T)
       , x
     pair $ assert-type ([] :port 8080) (Tuple Tag Number)
   assert= |calcit $ id-fn |calcit
@@ -105,7 +105,7 @@ let
     ep $ Endpoint :host |127.0.0.1 :token |secret
     ep2 $ struct-with ep (:port 443) (:tls? true)
     check $ fn (h)
-      hint-fn $ Fn Health $ -> (Result Number String)
+      fn-type $ Fn Health $ -> (Result Number String)
       match h
         (:up latency) (Result :ok latency)
         (:down reason) (Result :err reason)
@@ -118,7 +118,7 @@ let
 
 - **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.ok-or` / `.ok-or-else` / `.unwrap-or-else`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-or-else`。
 
-- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `hint-fn`。
+- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `fn-type`。
 
 ## 5. 不可变集合与字符串常用 API
 
