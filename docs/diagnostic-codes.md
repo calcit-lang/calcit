@@ -66,7 +66,7 @@
 | `E_VAR` | `E_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
 | `I_SCHEMA_CANDIDATE_EVIDENCE` | `I_` | `crates/calcit-cli/src/cli_handlers/fix/schema_synthesis.rs`<br>`crates/calcit-cli/src/type_coverage/weak_types.rs` |
 | `I_SCHEMA_INFERRED` | `I_` | `crates/calcit-cli/src/cli_handlers/query/context.rs` |
-| `W_PREPROCESS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs`<br>`crates/calcit-cli/src/verification.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `W_PREPROCESS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs`<br>`crates/calcit-cli/src/verification.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 | `W_REDUNDANT_HINT_FN` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs` |
 | `W_TYPE_AT_UNRESOLVED` | `W_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
 | `W_TYPE_COVERAGE_GAPS` | `W_` | `crates/calcit-cli/src/cli_handlers/query/context.rs`<br>`crates/calcit-cli/src/type_coverage/entry_analysis.rs`<br>`crates/calcit-cli/src/type_coverage/report.rs` |
@@ -108,18 +108,18 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
 | `E_ASYNC_INVOCATION_REQUIRES_AWAIT` | `E_` | `crates/calcit-core/src/runner/preprocess/mod.rs` |
-| `E_DBG_IN_ENTRY` | `E_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `E_DBG_IN_ENTRY` | `E_` | `crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 | `E_EFFECT` | `E_` | `crates/calcit-cli/src/cli_handlers/query/type_query.rs` |
-| `E_GLOBAL_STATE_POLICY` | `E_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `E_GLOBAL_STATE_POLICY` | `E_` | `crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 | `E_INCLUDE_RESOURCE` | `E_` | `crates/calcit-core/src/runner/preprocess/special_forms.rs` |
-| `E_IO_FEATURE_REQUIRED` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `E_IO_FEATURE_REQUIRED` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 | `E_MACRO_CAPABILITY` | `E_` | `crates/calcit-core/src/runner/macro_capability.rs`<br>`crates/calcit-core/src/runner/preprocess/macro_purity.rs` |
-| `E_STATE_FEATURE_REQUIRED` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `E_STATE_FEATURE_REQUIRED` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 | `E_TODO` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering.rs` |
-| `W_DBG_IN_ENTRY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
-| `W_GLOBAL_STATE_POLICY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features.rs` |
-| `W_IO_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
-| `W_STATE_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features.rs` |
+| `W_DBG_IN_ENTRY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
+| `W_GLOBAL_STATE_POLICY` | `W_` | `crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
+| `W_IO_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
+| `W_STATE_FEATURE_REQUIRED` | `W_` | `crates/calcit-cli/src/cli_handlers/fix/effect_features.rs`<br>`crates/calcit-core/src/runner/preprocess/effect_features/policies.rs` |
 
 <a id="syntax"></a>
 ## `syntax`（8）
