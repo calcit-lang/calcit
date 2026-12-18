@@ -262,6 +262,29 @@ pub(super) fn try_lower_embedded_js_ffi_defn(
   Ok(None)
 }
 
+/// Pending verification of a candidate redundant body `fn-type`/`hint-fn`
+/// against an unhinted replay of the lambda body.
+#[derive(Clone)]
+pub(super) enum RedundantHintPending {
+  Whole {
+    location: NodeLocation,
+    expected_signature: Arc<CalcitFnTypeAnnotation>,
+    offered_return: Option<Arc<CalcitTypeAnnotation>>,
+    callee_owned_generics: Arc<[Arc<str>]>,
+    has_contextual_contract: bool,
+    check_contextual_return: bool,
+  },
+  InputsWithOpenResult {
+    written_return: Arc<CalcitTypeAnnotation>,
+    location: NodeLocation,
+    expected_signature: Arc<CalcitFnTypeAnnotation>,
+    offered_return: Option<Arc<CalcitTypeAnnotation>>,
+    callee_owned_generics: Arc<[Arc<str>]>,
+    has_contextual_contract: bool,
+    check_contextual_return: bool,
+  },
+}
+
 /// Combined contextual callback and declared/body-hint contract for a `defn` body.
 pub(super) struct ResolvedFnContract {
   pub(super) expected_callee_owned_generics: Arc<[Arc<str>]>,
@@ -270,47 +293,59 @@ pub(super) struct ResolvedFnContract {
   pub(super) check_contextual_return: bool,
   pub(super) offered_return: Option<Arc<CalcitTypeAnnotation>>,
   pub(super) expected_fn_schema: Option<Arc<CalcitFnTypeAnnotation>>,
-  pub(super) redundant_hint_pending: Option<(Arc<CalcitTypeAnnotation>, NodeLocation)>,
+  pub(super) redundant_hint_pending: Option<RedundantHintPending>,
   pub(super) infer_contextual_callback: bool,
   pub(super) contextual_return_constraint: Option<Arc<CalcitTypeAnnotation>>,
   pub(super) effective_fn_schema: Option<Arc<CalcitFnTypeAnnotation>>,
 }
 
-/// Recover declared callback features (including `:async`) from the outer
-/// `tail_context::Expected` annotation for redundant-hint comparison, while
-/// ignoring `:pass` slot forwarding which a callback does not write on itself.
+/// Build the callable signature an unannotated lambda actually receives for
+/// redundant-hint comparison.
+///
+/// Contextual callback slots strip `:features` and `:async`, and unannotated
+/// nested lambdas never inherit `:io`, `:state`, `:pass`, or `:async` from
+/// either the enclosing scope or `tail_expected`. Only non-effect, non-async
+/// lexical capabilities already active in the enclosing `CURRENT_FN_FEATURES`
+/// (such as `:js-ffi`) are inherited without an explicit `fn-type`.
 fn expected_signature_for_redundant_hint(
   expected: &Arc<CalcitFnTypeAnnotation>,
   tail_expected: Option<&tail_context::Expected>,
   file_ns: &str,
 ) -> Arc<CalcitFnTypeAnnotation> {
-  let raw_features = if !expected.features.is_empty() {
-    expected.features.clone()
-  } else {
-    tail_expected
-      .and_then(|tail| {
-        let qualified = resolve_namespace_type_refs_for_body(tail.annotation.clone(), file_ns);
-        let expanded = CalcitTypeAnnotation::expand_schema_alias(&qualified);
-        qualified
-          .resolve_to_fn()
-          .or_else(|| expanded.option_payload().and_then(|payload| payload.resolve_to_nonoptional_fn()))
-          .map(|signature| signature.features.clone())
-      })
-      .unwrap_or_else(|| expected.features.clone())
+  if !expected.features.is_empty() {
+    return expected.clone();
+  }
+  let Some(tail) = tail_expected else {
+    return expected.clone();
   };
-  let has_pass = raw_features.iter().any(|feature| feature.ref_str() == calcit::PASS_EFFECTS_FEATURE);
-  if has_pass {
-    let mut updated = expected.as_ref().clone();
-    let mut filtered = raw_features.as_ref().clone();
-    filtered.retain(|feature| feature.ref_str() != calcit::PASS_EFFECTS_FEATURE);
-    updated.features = Arc::new(filtered);
-    Arc::new(updated)
-  } else if raw_features != expected.features {
-    let mut updated = expected.as_ref().clone();
-    updated.features = raw_features;
-    Arc::new(updated)
-  } else {
+  let Some(enclosing) = CURRENT_FN_FEATURES.with(|cell| cell.borrow().clone()) else {
+    return expected.clone();
+  };
+  let qualified = resolve_namespace_type_refs_for_body(tail.annotation.clone(), file_ns);
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&qualified);
+  let Some(tail_sig) = qualified
+    .resolve_to_fn()
+    .or_else(|| expanded.option_payload().and_then(|payload| payload.resolve_to_nonoptional_fn()))
+  else {
+    return expected.clone();
+  };
+  let allowed: HashSet<EdnTag> = tail_sig
+    .features
+    .iter()
+    .filter(|feature| {
+      !matches!(
+        feature.ref_str(),
+        "state" | "io" | calcit::PASS_EFFECTS_FEATURE | calcit::type_annotation::ASYNC_INVOCATION_FEATURE
+      ) && enclosing.contains(*feature)
+    })
+    .cloned()
+    .collect();
+  if allowed.is_empty() {
     expected.clone()
+  } else {
+    let mut updated = expected.as_ref().clone();
+    updated.features = Arc::new(allowed);
+    Arc::new(updated)
   }
 }
 
@@ -365,8 +400,8 @@ pub(super) fn resolve_effective_fn_contract(
   let has_contextual_contract = expected_context.as_ref().is_some_and(|context| context.member_inputs);
   let check_contextual_return = expected_context.as_ref().is_some_and(|context| context.check_return);
   let offered_return = expected_context.as_ref().and_then(|context| context.offered_return.clone());
-  let expected_fn_schema = expected_context.map(|context| {
-    let signature = context.signature;
+  let redundant_hint_override = expected_context.as_ref().map(|context| context.redundant_hint.clone());
+  let truncate_rest_prefix = |signature: Arc<CalcitFnTypeAnnotation>| {
     // A fixed callback context describes individual inputs, not a rest
     // binding's collected List. Do not mislabel that List as a String (or
     // another fixed input). Preserve the proven fixed prefix and the
@@ -383,11 +418,13 @@ pub(super) fn resolve_effective_fn_contract(
     } else {
       signature
     }
-  });
+  };
+  let expected_fn_schema = expected_context.map(|context| truncate_rest_prefix(context.signature));
   let has_body_fn_hint = body_fn_hint.is_some();
   // A source-written hint that repeats the callback contract is noise (#2636).
   let mut redundant_hint_pending = None;
   if !source_top_level_definition
+    && !redundant_hint::is_suppressed()
     && let (Some(hint), Some(expected), Some(source), Some(location)) = (
       body_fn_hint.as_ref(),
       expected_fn_schema.as_ref(),
@@ -398,13 +435,43 @@ pub(super) fn resolve_effective_fn_contract(
     && should_emit_project_source_lint(ctx.file_ns)
     && location.ns.as_ref() == ctx.file_ns
   {
-    let expected_for_redundant_hint = expected_signature_for_redundant_hint(expected, tail_expected.as_ref(), ctx.file_ns);
-    match redundant_hint::compare_with_expected(hint, &expected_for_redundant_hint, &expected_callee_owned_generics, ctx.file_ns) {
-      redundant_hint::HintRepeat::Whole => redundant_hint::record(location),
-      redundant_hint::HintRepeat::InputsWithOpenResult => {
-        redundant_hint_pending = Some((hint.return_type.clone(), location.clone()));
+    let candidate = match redundant_hint_override {
+      Some(RedundantHintContext::Independent(None)) => None,
+      Some(RedundantHintContext::Independent(Some(independent))) => Some((
+        truncate_rest_prefix(independent.signature),
+        independent.callee_owned_generics,
+        independent.offered_return,
+      )),
+      Some(RedundantHintContext::SameAsExpected) | None => {
+        Some((expected.clone(), expected_callee_owned_generics.clone(), offered_return.clone()))
       }
-      redundant_hint::HintRepeat::No => {}
+    };
+    if let Some((compare_expected, compare_binders, compare_offered_return)) = candidate {
+      let expected_for_redundant_hint = expected_signature_for_redundant_hint(&compare_expected, tail_expected.as_ref(), ctx.file_ns);
+      match redundant_hint::compare_with_expected(hint, &expected_for_redundant_hint, &compare_binders, ctx.file_ns) {
+        redundant_hint::HintRepeat::Whole => {
+          redundant_hint_pending = Some(RedundantHintPending::Whole {
+            location: location.clone(),
+            expected_signature: compare_expected,
+            offered_return: compare_offered_return,
+            callee_owned_generics: compare_binders,
+            has_contextual_contract,
+            check_contextual_return,
+          });
+        }
+        redundant_hint::HintRepeat::InputsWithOpenResult => {
+          redundant_hint_pending = Some(RedundantHintPending::InputsWithOpenResult {
+            written_return: hint.return_type.clone(),
+            location: location.clone(),
+            expected_signature: compare_expected,
+            offered_return: compare_offered_return,
+            callee_owned_generics: compare_binders,
+            has_contextual_contract,
+            check_contextual_return,
+          });
+        }
+        redundant_hint::HintRepeat::No => {}
+      }
     }
   }
   // Source-written inline defn and macro-expanded fn consume the same

@@ -998,18 +998,122 @@ pub(super) fn preprocess_known_function_call(
     } else {
       None
     };
+    let offered_expected = tag_expected
+      .as_ref()
+      .or(receiver_fixed.as_ref())
+      .or(offered_fn_inputs.as_ref())
+      .or(expected_type.as_ref());
+    let redundant_hint = if !has_spread
+      && let Some(unhinted_a) = strip_source_fn_hint_from_expr(a)
+      && (can_refresh_checked_contract || can_refresh_core_types || can_refresh_cases)
+    {
+      let ind_staged = {
+        let contextual_arg = resolve_callback_constructor(&unhinted_a, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
+        let values = args
+          .iter()
+          .enumerate()
+          .map(|(idx, original)| {
+            if idx == arg_idx {
+              contextual_arg.clone()
+            } else if let Some(done) = processed_args[idx].as_ref() {
+              done.clone()
+            } else {
+              original.clone()
+            }
+          })
+          .collect::<Vec<_>>();
+        CalcitList::from(values.as_slice())
+      };
+      let ind_checked_contract = can_refresh_checked_contract
+        .then(|| resolve_checked_call_contract(&info.def_ns, &info.name, &ind_staged, scope_types))
+        .flatten();
+      let ind_core_types = can_refresh_core_types
+        .then(|| type_checking::specialize_core_callback_expected_types(info.as_ref(), &ind_staged, scope_types, &info.arg_types))
+        .flatten();
+      let ind_case = if ind_checked_contract.is_none()
+        && ind_core_types.is_none()
+        && let Some(schema) = callee_cases_schema.as_ref()
+      {
+        select_fn_case(schema, &info.def_ns, &ind_staged, scope_types).and_then(|case| {
+          let expected = instantiate_fn_case_expected_types(&case, &info.def_ns, &ind_staged, scope_types)?;
+          Some((case, expected))
+        })
+      } else {
+        None
+      };
+      let ind_active_types = ind_checked_contract
+        .as_ref()
+        .and_then(|contract| contract.expected_types.as_deref())
+        .or(ind_core_types.as_deref())
+        .or_else(|| ind_case.as_ref().map(|(_, expected)| expected.as_slice()))
+        .unwrap_or(&info.arg_types);
+      let ind_expected_type = expected_param_type_at(
+        ind_active_types,
+        contextual_generic_typing_enabled().then_some(info.rest_type.as_ref()).flatten(),
+        arg_idx,
+      )
+      .map(|expected| {
+        let expected = if contextual_generic_typing_enabled() {
+          expected.substitute_type_vars_with_where_bounds(&preprocessing_type_bindings, &info.where_bounds)
+        } else {
+          expected
+        };
+        resolve_namespace_type_refs_for_body(expected, &info.def_ns)
+      });
+      let mut ind_binders = if let Some((case, _)) = ind_case.as_ref() {
+        case.generics.as_ref().clone()
+      } else if ind_checked_contract.is_none() {
+        info.generics.as_ref().clone()
+      } else {
+        vec![]
+      };
+      if let Some(contract) = ind_checked_contract.as_ref() {
+        let contract_outputs = crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(&contract.return_type));
+        for signature in contract
+          .expected_types
+          .iter()
+          .flatten()
+          .filter_map(|expected| expected.as_function())
+        {
+          for binder in crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(&signature.return_type)) {
+            if crate::calcit::type_annotation::source_type_variable(&binder) == binder.as_ref()
+              && contract_outputs.contains(&binder)
+              && !ind_binders.contains(&binder)
+            {
+              ind_binders.push(binder);
+            }
+          }
+        }
+      }
+      let ind_pattern = ind_checked_contract
+        .as_ref()
+        .map(|contract| &contract.return_type)
+        .or_else(|| ind_case.as_ref().map(|(case, _)| &case.return_type))
+        .unwrap_or(&info.return_type);
+      let ind_pattern = resolve_namespace_type_refs_for_body(
+        ind_pattern.substitute_type_vars_with_where_bounds(&preprocessing_type_bindings, &info.where_bounds),
+        &info.def_ns,
+      );
+      let ind_offered_bindings = contextual_offered_result_bindings(offered_result.as_ref(), &ind_pattern);
+      let ind_offered_fn_inputs = offered_callback_inputs(ind_offered_bindings.as_ref(), ind_expected_type.as_ref());
+      let ind_offered_return = offered_callback_return(ind_offered_bindings.as_ref(), ind_expected_type.as_ref());
+      let ind_offered_expected = ind_offered_fn_inputs.as_ref().or(ind_expected_type.as_ref());
+      if ind_offered_expected != offered_expected || ind_binders != callback_output_binders || ind_offered_return != offered_return {
+        redundant_hint_context_from_expected(ind_offered_expected, &ind_binders, ind_offered_return)
+      } else {
+        RedundantHintContext::SameAsExpected
+      }
+    } else {
+      RedundantHintContext::SameAsExpected
+    };
     let tag_position = tag_expected
       .as_ref()
       .map(|_| (format!("arg {} of `{}`", arg_idx + 1, info.name).into(), call_location.clone()));
-    let result = preprocess_argument_with_offered_return(
+    let result = preprocess_argument_with_offered_return_and_hint_context(
       a,
-      tag_expected
-        .as_ref()
-        .or(receiver_fixed.as_ref())
-        .or(offered_fn_inputs.as_ref())
-        .or(expected_type.as_ref())
-        .map(|annotation| (annotation, member_inputs, callback_output_binders.as_slice())),
+      offered_expected.map(|annotation| (annotation, member_inputs, callback_output_binders.as_slice())),
       offered_return,
+      redundant_hint,
       tag_position,
       scope_defs,
       scope_types,
@@ -1039,15 +1143,17 @@ pub(super) fn preprocess_known_function_call(
     {
       Some(widened) => {
         check_warnings.borrow_mut().truncate(warnings_before);
-        let result = preprocess_argument_with_context(
-          a,
-          Some((&widened, member_inputs, callback_output_binders.as_slice())),
-          scope_defs,
-          scope_types,
-          file_ns,
-          check_warnings,
-          call_stack,
-        );
+        let result = redundant_hint::with_suppressed(|| {
+          preprocess_argument_with_context(
+            a,
+            Some((&widened, member_inputs, callback_output_binders.as_slice())),
+            scope_defs,
+            scope_types,
+            file_ns,
+            check_warnings,
+            call_stack,
+          )
+        });
         result?
       }
       None => form,

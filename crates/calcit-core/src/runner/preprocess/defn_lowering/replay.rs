@@ -340,3 +340,283 @@ pub(in super::super) fn verify_defn_cases(
 
   Ok(())
 }
+
+/// Verify a pending redundant-hint candidate by replaying the lambda body without
+/// its source `fn-type`/`hint-fn`, breaking circular return-context and
+/// dynamic-nil-join assumptions.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_redundant_hint_without_body_hint(
+  pending: &super::schema::RedundantHintPending,
+  head: &CalcitSyntax,
+  def_name: &str,
+  info: &Arc<CalcitSymbolInfo>,
+  args: &CalcitList,
+  zs: &[Calcit],
+  body_defs: &HashSet<Arc<str>>,
+  initial_body_types: &ScopeTypes,
+  lexical_generics: &[Arc<str>],
+  recur_param_types: &[Arc<CalcitTypeAnnotation>],
+  has_marked_args: bool,
+  tail_index: Option<usize>,
+  body_fn_hint_source: Option<&Calcit>,
+  def_schema: &CalcitTypeAnnotation,
+  prev_features: &Option<Arc<HashSet<EdnTag>>>,
+  source_top_level_definition: bool,
+  generated_by_macro: bool,
+  strict_generated_by_macro: bool,
+  definition_location: &NodeLocation,
+  ctx: &PreprocessContext,
+) {
+  if has_marked_args || redundant_hint::is_suppressed() {
+    return;
+  }
+  let (
+    location,
+    written_return,
+    expected_signature,
+    offered_return,
+    expected_callee_owned_generics,
+    has_contextual_contract,
+    check_contextual_return,
+  ) = match pending {
+    super::schema::RedundantHintPending::Whole {
+      location,
+      expected_signature,
+      offered_return,
+      callee_owned_generics,
+      has_contextual_contract,
+      check_contextual_return,
+    } => (
+      location,
+      None,
+      expected_signature,
+      offered_return,
+      callee_owned_generics,
+      *has_contextual_contract,
+      *check_contextual_return,
+    ),
+    super::schema::RedundantHintPending::InputsWithOpenResult {
+      written_return,
+      location,
+      expected_signature,
+      offered_return,
+      callee_owned_generics,
+      has_contextual_contract,
+      check_contextual_return,
+    } => (
+      location,
+      Some(written_return),
+      expected_signature,
+      offered_return,
+      callee_owned_generics,
+      *has_contextual_contract,
+      *check_contextual_return,
+    ),
+  };
+
+  struct HintedFeatureRestore(Option<Arc<HashSet<EdnTag>>>);
+  impl Drop for HintedFeatureRestore {
+    fn drop(&mut self) {
+      CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = self.0.take());
+    }
+  }
+
+  let verified = redundant_hint::with_suppressed(|| {
+    let mut trace_checkpoint = TraceCheckpoint::capture();
+    let advisories_before = advisories_len();
+    let proof_errors_before =
+      PROOF_ERROR_COLLECTOR.with(|collector| collector.borrow().as_ref().map(|collector| collector.errors.len()));
+
+    let hinted_features = CURRENT_FN_FEATURES.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), prev_features.clone()));
+    let _restore_hinted_features = HintedFeatureRestore(hinted_features);
+    let (_outer_prev_features, _unhinted_feature_scope, _unhinted_open_reason_scope) = super::params::enter_defn_feature_scopes(
+      def_schema,
+      Some(expected_signature),
+      source_top_level_definition,
+      generated_by_macro,
+    );
+    let _host_nullish_scope = HostNullishReturnScope::enter(host_nullish_return_forms(
+      args,
+      matches!(expected_signature.return_type.as_ref(), CalcitTypeAnnotation::Nullable(_)),
+    ));
+
+    let mut unhinted_body_types = initial_body_types.clone();
+    let mut proof_bindings = proof_provenance::BindingScope::new();
+    for parameter in zs {
+      proof_bindings.bind(parameter, None, &unhinted_body_types);
+    }
+    let declared_contract = has_contextual_contract || matches!(def_schema, CalcitTypeAnnotation::Fn(_));
+    let mut explicit_open_bindings = explicit_open::ExplicitOpenScope::new();
+    for parameter in zs {
+      let open = declared_contract && matches!(parameter, Calcit::Local(local) if contains_dynamic_type(local.type_info.as_ref()));
+      explicit_open_bindings.bind(parameter, open);
+    }
+
+    let unhinted_tail_result = (!expected_signature.is_async_invocation()).then(|| {
+      let local = resolve_local_type_refs_for_body(expected_signature.return_type.clone(), &unhinted_body_types);
+      let annotation = resolve_namespace_type_refs_for_body(local, ctx.file_ns);
+      if let Some(offered) = offered_return.as_ref()
+        && annotation.contains_type_var()
+      {
+        tail_context::Expected {
+          annotation: offered.clone(),
+          position: "callback result".into(),
+          location: ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
+          callback: None,
+        }
+      } else {
+        tail_context::Expected {
+          annotation,
+          position: "return value".into(),
+          location: ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
+          callback: None,
+        }
+      }
+    });
+
+    let unhinted_warnings = RefCell::new(Vec::new());
+    let mut unhinted_processed_body: Vec<Calcit> = Vec::new();
+    source_replay::Scope::rewind_function();
+
+    let replay_ok = (|| -> Result<bool, CalcitErr> {
+      for (index, source) in args.iter().enumerate().skip(2) {
+        if body_fn_hint_source == Some(source) {
+          continue;
+        }
+        let _tail = tail_context::TailScope::offer(if Some(index) == tail_index {
+          unhinted_tail_result.clone()
+        } else {
+          None
+        });
+        let form = preprocess_expr(
+          source,
+          body_defs,
+          &mut unhinted_body_types,
+          ctx.file_ns,
+          &unhinted_warnings,
+          ctx.call_stack,
+        )?;
+        condition_evidence::establish_normal_exit(&form, &mut unhinted_body_types);
+        unhinted_processed_body.push(form);
+      }
+
+      let detected_return = super::return_checks::detect_body_return_type(
+        &unhinted_processed_body,
+        lexical_generics,
+        strict_generated_by_macro,
+        true,
+        false,
+        Some(expected_signature),
+        &unhinted_body_types,
+        recur_param_types,
+      );
+      let open_contextual_output =
+        super::return_checks::compute_open_contextual_output(true, Some(expected_signature), expected_callee_owned_generics);
+      let mut unhinted_effective = Some(expected_signature.clone());
+      let mut unhinted_generated = super::closure_capture::build_generated_fn_schema(
+        def_schema,
+        strict_generated_by_macro,
+        true,
+        check_contextual_return,
+        open_contextual_output.as_ref(),
+        Some(expected_signature),
+        unhinted_effective.as_ref(),
+        &detected_return,
+        prev_features.as_ref(),
+      );
+      if !source_top_level_definition
+        && matches!(head, CalcitSyntax::Defn)
+        && super::captures_pass_binding(zs, &unhinted_processed_body, ctx.scope_types, ctx.file_ns)
+      {
+        let mut dummy_xs = FingerVec::from(&[]);
+        super::closure_capture::propagate_captured_pass_feature(
+          zs,
+          &mut unhinted_processed_body,
+          &mut dummy_xs,
+          &mut unhinted_effective,
+          &mut unhinted_generated,
+          &detected_return,
+          ctx.file_ns,
+          ctx.scope_types,
+        );
+      }
+      let contextual_return_constraint = Some(expected_signature.return_type.clone());
+      let (return_type_hint, checked_return_type) = super::return_checks::resolve_return_check_targets(
+        unhinted_generated.as_ref(),
+        unhinted_effective.as_ref(),
+        Some(expected_signature),
+        &detected_return,
+        open_contextual_output,
+        check_contextual_return,
+        false,
+        contextual_return_constraint,
+        expected_callee_owned_generics,
+        &unhinted_body_types,
+      );
+      super::return_checks::check_fn_body_return(
+        &unhinted_processed_body,
+        &return_type_hint,
+        &checked_return_type,
+        false,
+        expected_signature.is_async_invocation(),
+        &unhinted_body_types,
+        Some(recur_param_types),
+        ctx.file_ns,
+        def_name,
+        definition_location,
+        ctx.call_location.as_ref(),
+        ctx.call_stack,
+        &unhinted_warnings,
+      )?;
+
+      if let Some(written) = written_return {
+        let Some(tail_body) = unhinted_processed_body
+          .iter()
+          .rev()
+          .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
+        else {
+          return Ok(false);
+        };
+        if type_inference::expression_definitely_diverges(tail_body) {
+          return Ok(false);
+        }
+        let Some(inferred) = type_inference::infer_function_exit_type(tail_body, &unhinted_body_types, recur_param_types) else {
+          return Ok(false);
+        };
+        return Ok(redundant_hint::same_result(written, &inferred, ctx.file_ns));
+      }
+      Ok(true)
+    })()
+    .unwrap_or(false);
+
+    let new_proof_errors = PROOF_ERROR_COLLECTOR.with(|collector| {
+      collector
+        .borrow()
+        .as_ref()
+        .zip(proof_errors_before)
+        .is_some_and(|(collector, before)| collector.errors.len() > before)
+    });
+    let new_blocking_advisories = ADVISORIES
+      .lock()
+      .expect("lock advisories")
+      .iter()
+      .skip(advisories_before)
+      .any(is_blocking_advisory);
+
+    if let Some(len) = proof_errors_before {
+      PROOF_ERROR_COLLECTOR.with(|collector| {
+        if let Some(collector) = collector.borrow_mut().as_mut() {
+          collector.errors.truncate(len);
+        }
+      });
+    }
+    rollback_body_advisories(advisories_before, info.at_ns.as_ref(), info.at_def.as_ref());
+    trace_checkpoint.rollback();
+
+    replay_ok && unhinted_warnings.borrow().is_empty() && !new_proof_errors && !new_blocking_advisories
+  });
+
+  if verified {
+    redundant_hint::record(location);
+  }
+}

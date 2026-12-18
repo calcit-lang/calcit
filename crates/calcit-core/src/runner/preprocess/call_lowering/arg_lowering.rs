@@ -216,14 +216,54 @@ fn preprocess_general_call_args(
       let offered_slot =
         offered_value_slot(offered_bindings.as_ref(), expected_ctx.expected_type.as_ref()).filter(|_| !matches!(a, Calcit::Tag(_)));
       let offered_fn_inputs = offered_callback_inputs(offered_bindings.as_ref(), expected_ctx.expected_type.as_ref());
-      preprocess_argument_with_offered_return(
-        a,
-        offered_slot
+      let offered_return = offered_callback_return(offered_bindings.as_ref(), expected_ctx.expected_type.as_ref());
+      let offered_expected = offered_slot
+        .as_ref()
+        .or(offered_fn_inputs.as_ref())
+        .or(expected_ctx.expected_type.as_ref());
+      let redundant_hint = if let Some(unhinted_a) = strip_source_fn_hint_from_expr(a) {
+        let ind_ctx = derive_expected_arg_context(
+          head_form,
+          has_spread,
+          &ys,
+          &unhinted_a,
+          arg_idx,
+          offered,
+          struct_hint,
+          callable_contract.as_deref(),
+          &callable_bindings,
+          ctx,
+        )?;
+        let ind_binders = ind_ctx
+          .method_generics
+          .as_deref()
+          .or_else(|| callable_contract.as_ref().map(|signature| signature.generics.as_slice()))
+          .unwrap_or(&[]);
+        let ind_offered_bindings = ind_ctx
+          .result_pattern
           .as_ref()
-          .or(offered_fn_inputs.as_ref())
-          .or(expected_ctx.expected_type.as_ref())
-          .map(|annotation| (annotation, expected_ctx.member_inputs, callee_generics)),
-        offered_callback_return(offered_bindings.as_ref(), expected_ctx.expected_type.as_ref()),
+          .and_then(|pattern| contextual_offered_result_bindings(offered_call_result().as_ref(), pattern));
+        let ind_offered_slot =
+          offered_value_slot(ind_offered_bindings.as_ref(), ind_ctx.expected_type.as_ref()).filter(|_| !matches!(a, Calcit::Tag(_)));
+        let ind_offered_fn_inputs = offered_callback_inputs(ind_offered_bindings.as_ref(), ind_ctx.expected_type.as_ref());
+        let ind_offered_return = offered_callback_return(ind_offered_bindings.as_ref(), ind_ctx.expected_type.as_ref());
+        let ind_expected = ind_offered_slot
+          .as_ref()
+          .or(ind_offered_fn_inputs.as_ref())
+          .or(ind_ctx.expected_type.as_ref());
+        if ind_expected != offered_expected || ind_binders != callee_generics || ind_offered_return != offered_return {
+          redundant_hint_context_from_expected(ind_expected, ind_binders, ind_offered_return)
+        } else {
+          RedundantHintContext::SameAsExpected
+        }
+      } else {
+        RedundantHintContext::SameAsExpected
+      };
+      preprocess_argument_with_offered_return_and_hint_context(
+        a,
+        offered_expected.map(|annotation| (annotation, expected_ctx.member_inputs, callee_generics)),
+        offered_return,
+        redundant_hint,
         direct_tag_position.map(|position| (position, ctx.call_location.clone())),
         ctx.scope_defs,
         ctx.scope_types,
@@ -248,15 +288,17 @@ fn preprocess_general_call_args(
     let form = match widened_fold_accumulator(is_fold, &ys, expected_ctx.expected_type.as_ref(), &form, ctx.scope_types) {
       Some(widened) => {
         ctx.check_warnings.borrow_mut().truncate(warnings_before);
-        preprocess_argument_with_context(
-          a,
-          Some((&widened, expected_ctx.member_inputs, &[])),
-          ctx.scope_defs,
-          ctx.scope_types,
-          ctx.file_ns,
-          ctx.check_warnings,
-          ctx.call_stack,
-        )?
+        redundant_hint::with_suppressed(|| {
+          preprocess_argument_with_context(
+            a,
+            Some((&widened, expected_ctx.member_inputs, &[])),
+            ctx.scope_defs,
+            ctx.scope_types,
+            ctx.file_ns,
+            ctx.check_warnings,
+            ctx.call_stack,
+          )
+        })?
       }
       None => form,
     };

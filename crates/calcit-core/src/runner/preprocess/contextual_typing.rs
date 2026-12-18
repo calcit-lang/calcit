@@ -1,5 +1,23 @@
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct IndependentCallbackContext {
+  pub(super) signature: Arc<CalcitFnTypeAnnotation>,
+  pub(super) callee_owned_generics: Arc<[Arc<str>]>,
+  pub(super) offered_return: Option<Arc<CalcitTypeAnnotation>>,
+}
+
+#[derive(Clone, Default)]
+pub(super) enum RedundantHintContext {
+  /// Use the offered `signature`, `callee_owned_generics`, and `offered_return` directly.
+  #[default]
+  SameAsExpected,
+  /// Call site specialized `signature` from the callback's own `fn-type`/`hint-fn`.
+  /// Compare and replay against this hint-independent contract instead (or `None`
+  /// when no callback contract existed without the hint).
+  Independent(Option<IndependentCallbackContext>),
+}
+
 /// Keep proven member inputs distinct from incomplete inference (e.g. pair slots).
 /// Travels on the one expected-type offer (`tail_context::Expected.callback`),
 /// so only the function expression written in the offered position reads it.
@@ -18,6 +36,7 @@ pub(super) struct ExpectedFunctionContext {
   /// constraint or evidence for the callee's variables.
   pub(super) offered_return: Option<Arc<CalcitTypeAnnotation>>,
   pub(super) check_return: bool,
+  pub(super) redundant_hint: RedundantHintContext,
 }
 
 pub(super) type ExpectedArgumentContext<'a> = (&'a Arc<CalcitTypeAnnotation>, bool, &'a [Arc<str>]);
@@ -66,6 +85,7 @@ impl DefinitionContextScope {
         callee_owned_generics: Arc::from([]),
         offered_return: None,
         check_return: false,
+        redundant_hint: RedundantHintContext::SameAsExpected,
       })
     } else {
       None
@@ -104,7 +124,60 @@ pub(super) fn callback_parameter_context(
     callee_owned_generics: Arc::from(callee_owned_generics),
     offered_return: None,
     check_return: false,
+    redundant_hint: RedundantHintContext::SameAsExpected,
   }
+}
+
+/// If `expr` is an inline `fn`/`defn` expression carrying a source `fn-type`/`hint-fn`
+/// form, return a shallow copy without those hint forms so call-site specialization
+/// can compute the independent context visible without the hint.
+pub(super) fn strip_source_fn_hint_from_expr(expr: &Calcit) -> Option<Calcit> {
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  let body_start = match items.first() {
+    Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" => 2,
+    Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defn" => 3,
+    Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => 3,
+    Some(Calcit::Import(import)) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "fn" => 2,
+    _ => return None,
+  };
+  if items.len() <= body_start {
+    return None;
+  }
+  let has_hint = items.iter().skip(body_start).any(is_source_hint_form);
+  if !has_hint {
+    return None;
+  }
+  let mut stripped = Vec::with_capacity(items.len());
+  for (index, item) in items.iter().enumerate() {
+    if index >= body_start && is_source_hint_form(item) {
+      continue;
+    }
+    stripped.push(item.clone());
+  }
+  Some(Calcit::from(stripped))
+}
+
+/// Extract an independent callable context for redundant-hint comparison from an
+/// expected annotation produced without the callback's own `fn-type`/`hint-fn`.
+pub(super) fn redundant_hint_context_from_expected(
+  expected: Option<&Arc<CalcitTypeAnnotation>>,
+  callee_owned_generics: &[Arc<str>],
+  offered_return: Option<Arc<CalcitTypeAnnotation>>,
+) -> RedundantHintContext {
+  let signature = expected
+    .and_then(|annotation| {
+      annotation
+        .resolve_to_fn()
+        .or_else(|| annotation.option_payload().and_then(|payload| payload.resolve_to_nonoptional_fn()))
+    })
+    .map(|sig| callback_parameter_context(sig, false, callee_owned_generics).signature);
+  RedundantHintContext::Independent(signature.map(|signature| IndependentCallbackContext {
+    signature,
+    callee_owned_generics: Arc::from(callee_owned_generics),
+    offered_return,
+  }))
 }
 
 /// Resolve only a source function constructor, before its body needs context.
@@ -192,6 +265,33 @@ pub(super) fn preprocess_argument_with_offered_return(
   expr: &Calcit,
   context: Option<ExpectedArgumentContext<'_>>,
   offered_return: Option<Arc<CalcitTypeAnnotation>>,
+  direct_tag_position: Option<(Cow<'static, str>, Option<NodeLocation>)>,
+  scope_defs: &HashSet<Arc<str>>,
+  scope_types: &mut ScopeTypes,
+  file_ns: &str,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  preprocess_argument_with_offered_return_and_hint_context(
+    expr,
+    context,
+    offered_return,
+    RedundantHintContext::SameAsExpected,
+    direct_tag_position,
+    scope_defs,
+    scope_types,
+    file_ns,
+    check_warnings,
+    call_stack,
+  )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn preprocess_argument_with_offered_return_and_hint_context(
+  expr: &Calcit,
+  context: Option<ExpectedArgumentContext<'_>>,
+  offered_return: Option<Arc<CalcitTypeAnnotation>>,
+  redundant_hint: RedundantHintContext,
   direct_tag_position: Option<(Cow<'static, str>, Option<NodeLocation>)>,
   scope_defs: &HashSet<Arc<str>>,
   scope_types: &mut ScopeTypes,
@@ -296,6 +396,7 @@ pub(super) fn preprocess_argument_with_offered_return(
     .map(|signature| {
       Arc::new(ExpectedFunctionContext {
         offered_return,
+        redundant_hint,
         ..callback_parameter_context(signature, member_inputs, callee_owned_generics)
       })
     });
@@ -689,5 +790,6 @@ pub(super) fn positional_lambda_context(arg_types: Vec<Arc<CalcitTypeAnnotation>
     callee_owned_generics: Arc::from([]),
     offered_return: None,
     check_return: false,
+    redundant_hint: RedundantHintContext::SameAsExpected,
   }
 }

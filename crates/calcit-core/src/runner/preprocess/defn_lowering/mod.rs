@@ -220,6 +220,7 @@ pub fn preprocess_defn(
         ys,
         borrows_capture_refinements
           || verify_cases_schema.is_some()
+          || redundant_hint_pending.is_some()
           || (!source_top_level_definition
             && !has_marked_args
             && !has_body_fn_hint
@@ -269,6 +270,7 @@ pub fn preprocess_defn(
         explicit_open_bindings.bind(parameter, open);
       }
 
+      let mut unhinted_replay_scope = redundant_hint_pending.as_ref().map(|_| body_types.clone());
       let initial_body_types = borrows_capture_refinements.then(|| body_types.clone());
       let initial_forms = borrows_capture_refinements.then(|| xs.clone());
       let initial_processed_body = borrows_capture_refinements.then(|| processed_body.clone());
@@ -357,7 +359,7 @@ pub fn preprocess_defn(
           &mut body_types,
           &mut xs,
           &mut processed_body,
-          initial_scope,
+          initial_scope.clone(),
           initial_forms.expect("borrowed capture scope retains its function header"),
           initial_processed_body.expect("borrowed capture scope retains its schema hint"),
           initial_warnings,
@@ -369,6 +371,10 @@ pub fn preprocess_defn(
           &retain_fn_hint,
           ctx,
         )?;
+        if let Some(ref mut replay_scope) = unhinted_replay_scope {
+          *replay_scope = initial_scope;
+          invalidate_assignable_refinements(replay_scope);
+        }
       }
 
       if infer_helper_schema {
@@ -395,8 +401,6 @@ pub fn preprocess_defn(
         expected_fn_schema.as_ref(),
         &body_types,
         &recur_param_types,
-        redundant_hint_pending,
-        ctx.file_ns,
       );
       let open_contextual_output = return_checks::compute_open_contextual_output(
         infer_contextual_callback,
@@ -520,6 +524,31 @@ pub fn preprocess_defn(
           def_name.as_ref(),
           ctx.check_warnings,
         );
+
+        if let (Some(pending), Some(unhinted_initial)) = (redundant_hint_pending.as_ref(), unhinted_replay_scope.as_ref()) {
+          replay::verify_redundant_hint_without_body_hint(
+            pending,
+            head,
+            def_name.as_ref(),
+            info,
+            args,
+            &zs,
+            &body_defs,
+            unhinted_initial,
+            &lexical_generics,
+            &recur_param_types,
+            has_marked_args,
+            tail_index,
+            body_fn_hint_source.as_ref(),
+            def_schema.as_ref(),
+            &prev_features,
+            source_top_level_definition,
+            generated_by_macro,
+            strict_generated_by_macro,
+            &definition_location,
+            ctx,
+          );
+        }
       }
 
       // Restore previous function features

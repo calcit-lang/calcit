@@ -302,8 +302,7 @@ pub(super) fn check_fn_body_return(
   })
 }
 
-/// Detect or infer the function's return type from its preprocessed body and
-/// record any pending redundant-hint advisory when inferred and written returns match.
+/// Detect or infer the function's return type from its preprocessed body.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn detect_body_return_type(
   processed_body: &[Calcit],
@@ -314,8 +313,6 @@ pub(super) fn detect_body_return_type(
   expected_fn_schema: Option<&Arc<CalcitFnTypeAnnotation>>,
   body_types: &ScopeTypes,
   recur_param_types: &[Arc<CalcitTypeAnnotation>],
-  redundant_hint_pending: Option<(Arc<CalcitTypeAnnotation>, NodeLocation)>,
-  file_ns: &str,
 ) -> Arc<CalcitTypeAnnotation> {
   // Extract return type hint from processed body (after preprocessing)
   let mut detected_return_type = detect_return_type_hint_from_processed_body(processed_body);
@@ -360,20 +357,6 @@ pub(super) fn detect_body_return_type(
     && let Some(tuple_return) = type_checking::body_tail_tuple_evidence(body, expected_return, body_types)
   {
     detected_return_type = tuple_return;
-  }
-  // Without the hint the context's open result would be inferred from the
-  // body; the hint only repeats it when that inference already agrees.
-  if let Some((written_return, location)) = redundant_hint_pending
-    && !has_marked_args
-    && let Some(body) = processed_body
-      .iter()
-      .rev()
-      .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
-    && !type_inference::expression_definitely_diverges(body)
-    && let Some(inferred) = type_inference::infer_function_exit_type(body, body_types, recur_param_types)
-    && redundant_hint::same_result(&written_return, &inferred, file_ns)
-  {
-    redundant_hint::record(&location);
   }
   detected_return_type
 }
