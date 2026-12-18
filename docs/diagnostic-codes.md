@@ -92,7 +92,7 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 | `E_UNSCOPED_UNSAFE_COERCE` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms/type_forms.rs` |
 | `I_DYNAMIC_TYPE_INTENTIONAL` | `I_` | `crates/calcit-cli/src/cli_handlers/query/context.rs` |
 | `I_FFI_BOUNDARY_EVIDENCE` | `I_` | `crates/calcit-cli/src/type_coverage/ffi_boundary.rs` |
-| `P_DYNAMIC_METHOD_DISPATCH` | `P_` | `crates/calcit-cli/src/analysis_cache.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`crates/calcit-core/src/runner/preprocess/postfix_lowering.rs`<br>`src/bin/cr.rs` |
+| `P_DYNAMIC_METHOD_DISPATCH` | `P_` | `crates/calcit-cli/src/analysis_cache.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`crates/calcit-core/src/runner/preprocess/postfix_lowering.rs`<br>`src/bin/cr/analyze.rs` |
 | `W_DYNAMIC_BOUNDARY_REQUIRED` | `W_` | `crates/calcit-core/src/runner/preprocess/static_core/mod.rs` |
 | `W_DYNAMIC_TYPE_DEBT` | `W_` | `crates/calcit-cli/src/cli_handlers/query/context.rs`<br>`crates/calcit-cli/src/type_coverage/entry_analysis.rs`<br>`crates/calcit-cli/src/type_coverage/report.rs` |
 | `W_JS_FFI_UNTYPED_ACCESS` | `W_` | `crates/calcit-cli/src/type_coverage/report.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs` |
