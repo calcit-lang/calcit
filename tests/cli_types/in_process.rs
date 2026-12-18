@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 
 use calcit::test_support::{CheckOptions, CheckOutcome, EvalOutcome};
-use cirru_edn::{Edn, EdnListView, EdnMapView, EdnStructView, EdnTag};
+use cirru_edn::{Edn, EdnListView, EdnMapView, EdnSetView, EdnStructView, EdnTag};
 use cirru_parser::Cirru;
 
 static INIT_PLATFORM_APIS: Once = Once::new();
@@ -625,4 +625,298 @@ pub fn add_edn_import(root: &mut Edn, ns: &str, rule_code: &str) {
   } else {
     ns_items.push(Cirru::List(vec![Cirru::leaf(":require"), rule]));
   }
+}
+
+/// Append a `:tests` entry to `ns/def_name` inside a snapshot EDN document.
+#[allow(dead_code)]
+pub fn add_edn_test(root: &mut Edn, ns: &str, def_name: &str, test_name: &str, tags: &[&str], code: &str) {
+  let files = files_map_mut(root);
+  let file = find_key(files, ns).unwrap_or_else(|| panic!("namespace `{ns}` not found in snapshot"));
+  let Edn::Struct(file_rec) = file else {
+    panic!("file entry `{ns}` must be an EDN struct");
+  };
+  let defs = struct_field_mut(file_rec, "defs").expect("file entry missing :defs");
+  let Edn::Map(defs_map) = defs else {
+    panic!(":defs must be an EDN map");
+  };
+  let existing = find_key(defs_map, def_name).unwrap_or_else(|| panic!("definition `{ns}/{def_name}` not found in snapshot"));
+  let Edn::Struct(entry_rec) = existing else {
+    panic!("code entry `{ns}/{def_name}` must be an EDN struct");
+  };
+  if struct_field_mut(entry_rec, "tests").is_none() {
+    set_struct_field(entry_rec, "tests", Edn::List(EdnListView(Vec::new())));
+  }
+  let tests_field = struct_field_mut(entry_rec, "tests").expect("tests field");
+  let Edn::List(tests_list) = tests_field else {
+    panic!(":tests must be an EDN list");
+  };
+  let mut test_entry = EdnStructView::new("TestEntry");
+  set_struct_field(&mut test_entry, "name", Edn::Str(test_name.into()));
+  set_struct_field(&mut test_entry, "code", Edn::Quote(parse_quoted_cirru(code)));
+  if !tags.is_empty() {
+    #[allow(clippy::mutable_key_type)]
+    let tag_set = tags.iter().map(|t| Edn::tag(*t)).collect();
+    set_struct_field(&mut test_entry, "tags", Edn::Set(EdnSetView(tag_set)));
+  }
+  tests_list.0.push(Edn::Struct(test_entry));
+}
+
+/// Run the full `calcit js` preprocessing + Typed Core IR lowering + JS codegen check in-process
+/// inside [`calcit::test_support::InProcessSession`], returning any preprocessing, lowering, or
+/// JS emission error text without writing artifacts to disk.
+#[allow(dead_code)]
+pub fn check_js_edn_doc(root: &Edn) -> Result<(), String> {
+  check_js_edn_doc_with(root, &CheckOptions::new())
+}
+
+/// Variant of [`check_js_edn_doc`] accepting custom [`CheckOptions`].
+#[allow(dead_code)]
+pub fn check_js_edn_doc_with(root: &Edn, options: &CheckOptions) -> Result<(), String> {
+  ensure_platform_apis();
+  let mut session = calcit::test_support::InProcessSession::new();
+  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-js>").expect("snapshot EDN should load");
+  let precheck = session
+    .check_snapshot(&snapshot, options)
+    .expect("in-process JS precheck should run");
+  if !precheck.is_ok() {
+    return Err(format_check_diagnostics(&precheck));
+  }
+
+  let selected_entry = snapshot.active_entry().expect("active entry");
+  let (init_ns, init_def) = calcit::util::string::extract_ns_def(&selected_entry.init_fn).expect("init-fn");
+  let compiled = calcit::program::clone_reachable_compiled_program_snapshot()?;
+  let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
+  let emit_options = calcit::codegen::typed_ir_codegen::TypedJsEmitOptions {
+    reload_fn: Some(selected_entry.reload_fn.clone()),
+    ..calcit::codegen::typed_ir_codegen::TypedJsEmitOptions::default()
+  };
+  calcit::codegen::typed_ir_codegen::check_typed_js_emission(&typed_program, &init_ns, &init_def, &emit_options).map_err(|errors| {
+    format!(
+      "typed-ir JS codegen failed ({} error(s)):\n  - {}",
+      errors.len(),
+      errors.join("\n  - ")
+    )
+  })
+}
+
+/// Selection filter for [`run_attached_tests_edn_doc`] and [`extract_matching_test_codes_edn_doc`].
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct TestSelector<'a> {
+  pub target_ns: Option<&'a str>,
+  pub target_def: Option<&'a str>,
+  pub tags: Vec<&'a str>,
+  pub names: Vec<&'a str>,
+}
+
+#[allow(dead_code)]
+impl<'a> TestSelector<'a> {
+  pub fn by_target(ns: &'a str, def_name: &'a str) -> Self {
+    Self {
+      target_ns: Some(ns),
+      target_def: Some(def_name),
+      ..Self::default()
+    }
+  }
+
+  pub fn by_tag(tag: &'a str) -> Self {
+    Self {
+      tags: vec![tag],
+      ..Self::default()
+    }
+  }
+
+  pub fn with_tags(mut self, tags: &[&'a str]) -> Self {
+    self.tags = tags.to_vec();
+    self
+  }
+
+  pub fn with_names(mut self, names: &[&'a str]) -> Self {
+    self.names = names.to_vec();
+    self
+  }
+}
+
+fn select_tests_from_snapshot<'a>(
+  snapshot: &'a calcit::snapshot::Snapshot,
+  selectors: &[TestSelector<'_>],
+) -> Vec<(&'a str, &'a str, &'a calcit::snapshot::TestEntry)> {
+  let mut selected = Vec::new();
+  let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
+  for selector in selectors {
+    let mut matched = 0usize;
+    for (ns, file) in &snapshot.files {
+      if let Some(target_ns) = selector.target_ns
+        && ns != target_ns
+      {
+        continue;
+      }
+      for (def_name, entry) in &file.defs {
+        if let Some(target_def) = selector.target_def
+          && def_name != target_def
+        {
+          continue;
+        }
+        for test in &entry.tests {
+          if !selector.tags.iter().all(|tag| test.tags.contains(&EdnTag::new(*tag))) {
+            continue;
+          }
+          if !selector.names.is_empty() && !selector.names.contains(&test.name.as_str()) {
+            continue;
+          }
+          matched += 1;
+          if seen.insert((ns.as_str(), def_name.as_str(), test.name.as_str())) {
+            selected.push((ns.as_str(), def_name.as_str(), test));
+          }
+        }
+      }
+    }
+    assert!(matched > 0, "expected at least one test matching {selector:?}");
+  }
+  selected
+}
+
+/// Extract `(test_name, code)` for every attached `:tests` entry matching `selectors` in order.
+#[allow(dead_code)]
+pub fn extract_matching_test_codes_edn_doc(root: &Edn, selectors: &[TestSelector<'_>]) -> Vec<(String, Cirru)> {
+  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-extract-tests>").expect("snapshot EDN should load");
+  select_tests_from_snapshot(&snapshot, selectors)
+    .into_iter()
+    .map(|(_, _, test)| (test.name.clone(), test.code.clone()))
+    .collect()
+}
+
+/// Run selected attached `:tests` entries inside a single [`calcit::test_support::InProcessSession`],
+/// mirroring `calcit <snap> test ... --require-match` without spawning subprocesses.
+/// Returns the total number of unique tests executed.
+#[allow(dead_code)]
+pub fn run_attached_tests_edn_doc(root: &Edn, lib_docs: &[&Edn], selectors: &[TestSelector<'_>]) -> usize {
+  ensure_platform_apis();
+  let _session = calcit::test_support::InProcessSession::new();
+  let source_snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-tests>").expect("snapshot EDN should load");
+  let project_namespaces: HashSet<String> = source_snapshot.files.keys().cloned().collect();
+
+  let selected: Vec<(String, String, calcit::snapshot::TestEntry)> = select_tests_from_snapshot(&source_snapshot, selectors)
+    .into_iter()
+    .map(|(ns, def_name, test)| (ns.to_owned(), def_name.to_owned(), test.clone()))
+    .collect();
+
+  let mut temp_snapshot = source_snapshot;
+  for lib_doc in lib_docs {
+    let lib_snapshot = calcit::snapshot::load_snapshot_data(lib_doc, "<in-process-lib>").expect("library EDN should load");
+    for (ns, file) in lib_snapshot.files {
+      temp_snapshot.files.entry(ns).or_insert(file);
+    }
+  }
+
+  let mut synthetic_tests = Vec::with_capacity(selected.len());
+  for (index, (ns, def_name, test)) in selected.iter().enumerate() {
+    let file = temp_snapshot
+      .files
+      .get_mut(ns)
+      .expect("test namespace should exist in temporary snapshot");
+    let mut synthetic = format!("&calcit:test:{index}");
+    while file.defs.contains_key(&synthetic) {
+      synthetic.push('_');
+    }
+    let code = Cirru::List(vec![
+      Cirru::leaf("defn"),
+      Cirru::Leaf(Arc::from(synthetic.as_str())),
+      Cirru::List(vec![]),
+      test.code.clone(),
+    ]);
+    let mut entry = calcit::snapshot::CodeEntry::from_code(code);
+    entry.schema = Arc::new(calcit::CalcitTypeAnnotation::Fn(Arc::new(calcit::CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: calcit::calcit::DYNAMIC_TYPE.clone(),
+      fn_kind: calcit::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    file.defs.insert(synthetic.clone(), entry);
+    synthetic_tests.push((
+      format!("{ns}/{def_name}#{}", test.name),
+      ns.clone(),
+      synthetic,
+      test.expect_trap.clone(),
+    ));
+  }
+
+  calcit::runner::preprocess::set_strict_types(true);
+  calcit::runner::preprocess::set_default_proof_audit(false);
+  calcit::runner::preprocess::set_project_namespaces(&project_namespaces);
+  let _ = calcit::runner::preprocess::take_advisories();
+
+  let program_data = calcit::program::extract_program_data_with_core(&temp_snapshot, true).expect("program data should extract");
+  {
+    let mut prgm = calcit::program::PROGRAM_CODE_DATA.write().expect("write program code data");
+    *prgm = program_data;
+  }
+
+  let selected_entry = temp_snapshot.active_entry().expect("active entry");
+  let (init_ns_str, _) = calcit::util::string::extract_ns_def(&selected_entry.init_fn).expect("init-fn");
+  let (reload_ns_str, _) = calcit::util::string::extract_ns_def(&selected_entry.reload_fn).expect("reload-fn");
+  calcit::program::clear_runtime_caches_for_reload(init_ns_str.into(), reload_ns_str.into(), true)
+    .expect("runtime caches should reset");
+
+  let builtin_warnings = RefCell::new(calcit::calcit::LocatedWarning::default_list());
+  calcit::runner::preprocess::ensure_ns_def_compiled(
+    calcit::calcit::CORE_NS,
+    calcit::calcit::BUILTIN_IMPLS_ENTRY,
+    &builtin_warnings,
+    &calcit::call_stack::CallStackList::default(),
+  )
+  .expect("builtin impls should compile");
+  let _ = calcit::runner::preprocess::take_advisories();
+  calcit::builtins::effects::init_effects_states();
+
+  for (id, ns, synthetic, expect_trap) in &synthetic_tests {
+    let checkpoint = calcit::program::checkpoint_compiled_program();
+    if let Some(expected_trap) = expect_trap {
+      let warnings = RefCell::new(Vec::new());
+      let compiled =
+        calcit::runner::preprocess::ensure_ns_def_compiled(ns, synthetic, &warnings, &calcit::call_stack::CallStackList::default());
+      let blocking: Vec<_> = calcit::runner::preprocess::take_advisories()
+        .into_iter()
+        .filter(|a| a.code() == Some(calcit::snapshot::UNBOUND_TYPE_SLOT_ERROR))
+        .collect();
+      assert!(compiled.is_ok(), "attached test `{id}` compile failed: {compiled:?}");
+      assert!(blocking.is_empty(), "attached test `{id}` blocking advisories: {blocking:?}");
+      assert!(
+        warnings.borrow().is_empty(),
+        "attached test `{id}` warnings: {:?}",
+        warnings.borrow()
+      );
+      let run = calcit::run_compiled_program(Arc::from(ns.as_str()), Arc::from(synthetic.as_str()), &[]);
+      match run {
+        Ok(_) => panic!("attached test `{id}` expected runtime trap containing `{expected_trap}`, but returned normally"),
+        Err(failure) => {
+          assert!(
+            expected_trap.is_empty() || failure.msg.contains(expected_trap.as_str()),
+            "attached test `{id}` expected trap containing `{expected_trap}`, got: {}",
+            failure.msg
+          );
+          checkpoint.commit();
+        }
+      }
+    } else {
+      let run = calcit::run_program_with_docs(Arc::from(ns.as_str()), Arc::from(synthetic.as_str()), &[]);
+      let blocking: Vec<_> = calcit::runner::preprocess::take_advisories()
+        .into_iter()
+        .filter(|a| a.code() == Some(calcit::snapshot::UNBOUND_TYPE_SLOT_ERROR))
+        .collect();
+      assert!(run.is_ok(), "attached test `{id}` failed: {run:?}");
+      assert!(blocking.is_empty(), "attached test `{id}` blocking advisories: {blocking:?}");
+      checkpoint.commit();
+    }
+    calcit::program::remove_compiled_def(ns, synthetic);
+  }
+
+  synthetic_tests.len()
 }

@@ -212,9 +212,11 @@ async function runParts(selected, count, jobs) {
 
 try {
   // Independent groups of cross-backend replay & CLI/JS/WASM artifact smoke checks.
-  // Pure preprocessor, proof-audit, WASM target/codegen, and source-core rejection matrices
-  // run in-process in `tests/cli_types/known_assertion_rejections_cli.rs` and
-  // `tests/cli_types/known_assertion_in_process_p6.rs`.
+  // Pure preprocessor, proof-audit, WASM target/codegen, source-core rejection matrices,
+  // attached native `:tests`, macro-expansion counts, and Typed Core IR JS rejections
+  // run in-process in `tests/cli_types/known_assertion_rejections_cli.rs`,
+  // `tests/cli_types/known_assertion_in_process_p6.rs`, and
+  // `tests/cli_types/known_assertion_in_process_p7.rs`.
   const parts = [
     // Part 1: test-types-inference replays (#2351, #2341, #2310, #2121) + rigid-fold 4-backend smoke.
     async () => {
@@ -546,32 +548,8 @@ try {
           }
         })),
 
-        // #2048: real filesystem native test on calcit.core/fs:path
-        runAsyncOn("crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/fs:path", "--tag", "native", "--tag", "file", "--require-match"),
-
-        // #2148: Typed Core IR JS rejects untyped Dynamic parameters on read-guarded
-        (async () => {
-          const guardedMatch = join(project, "guarded-struct-match.cirru");
-          await copyFile("calcit/add.cirru", guardedMatch);
-          await runEditsTransactionAsync([
-            ["config", "set", "reload-fn", "app.main/main!"],
-            ["edit", "def", "app.main/GuardedRecord", "--input-format", "cirru", "--code",
-              "quote $ defstruct GuardedRecord (:value Number)"],
-            ["edit", "schema", "app.main/GuardedRecord", "--input-format", "cirru", "--code", "quote 'StructDef"],
-            ["edit", "def", "app.main/read-guarded", "--input-format", "cirru", "--code",
-              "quote $ defn read-guarded (value) (struct-match value (GuardedRecord current current) (_ other (raise |Wrong-struct)))"],
-            ["edit", "schema", "app.main/read-guarded", "--input-format", "cirru", "--code",
-              "quote $ Fn Dynamic (-> app.main/GuardedRecord) (:open :reflect)"],
-            ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code",
-              "quote $ defn main! () (let ((original (GuardedRecord :value 7))) (assert= 7 (:value (read-guarded original))))"],
-            ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-          ], guardedMatch);
-          const guardedJsRejected = await spawnAsync(binary, [guardedMatch, "--emit-path", join(project, "guarded-match-js"), "js"]);
-          assert.equal(guardedJsRejected.status, 1, "Typed Core IR JS rejects untyped Dynamic parameters on read-guarded");
-          assert.match(guardedJsRejected.stdout + guardedJsRejected.stderr, /app\.main\/read-guarded.*Dynamic/);
-        })(),
-
         // #2114: js-array-spread JS replay + CLI `query type-at` check
+        // (#2048 fs:path native tests & #2148 guarded-struct-match JS rejection run in-process in `p7_part3_*`).
         runCoreTestsAsync(["--snapshot", "tests/fixtures/def-value-schema.cirru", "--tag", "js-array-spread", "--backend", "js"]),
         (async () => {
           const arrayType = JSON.parse(await runAsyncOn("tests/fixtures/def-value-schema.cirru",
@@ -803,13 +781,13 @@ try {
       ]);
     },
 
-    // Part 5 (former Part 6): batched def-value-schema replays, representative smokes, and truthiness native/JS/WASM replays.
+    // Part 5 (former Part 6): batched def-value-schema replays, representative smokes, and truthiness JS/WASM replays.
     async () => {
       const dvSnap = "tests/fixtures/def-value-schema.cirru";
       const truthinessCore = "crates/calcit-core/cirru/calcit-core.cirru";
-      const [dvDefs, truthinessOriginal] = await Promise.all([
+      const [dvDefs, coreDefs] = await Promise.all([
         loadSnapshotDefs(dvSnap),
-        readFile(truthinessCore),
+        loadSnapshotDefs(truthinessCore),
       ]);
 
       await Promise.all([
@@ -872,26 +850,21 @@ try {
           });
         })(),
 
-        // Truthiness shared surface contract replay + JS strict Bool guard
+        // Truthiness JS strict Bool guard replay
+        // (15 calcit.core truthiness tests, native eval, & open JS rejection run in-process in `p7_part5_*`).
         (async () => {
-          const [reportRaw, coreDefs] = await Promise.all([
-            runAsyncOn(truthinessCore, "test", "--tag", "truthiness", "--summary-only", "--require-match", "--format", "json"),
-            loadSnapshotDefs(truthinessCore),
-          ]);
-          const truthinessReport = JSON.parse(reportRaw);
-          assert.equal(truthinessReport.selected, 15);
-          assert.equal(truthinessReport.passed, 15);
           const truthinessTests = ["if", "or", "and"].flatMap(name =>
             coreDefs.get(`calcit.core/${name}`).tests.filter(test => test.tags.includes("truthiness")));
           assert.equal(truthinessTests.length, 15);
-          const truthinessTrapTests = new Set([
+          const truthinessExcluded = new Set([
             "condition-and-selected-branch-errors-propagate",
             "then-branch-error-propagates",
             "else-branch-error-propagates",
             "rejects-non-bool-conditions-at-runtime",
             "rejects-non-bool-operands-at-runtime",
+            "narrows-non-nil-and-bool-predicates",
           ]);
-          const replayableTruthinessTests = truthinessTests.filter(test => !truthinessTrapTests.has(test.name));
+          const staticTruthinessTests = truthinessTests.filter(test => !truthinessExcluded.has(test.name));
           const truthinessSnapshot = join(project, "truthiness.cirru");
           await writeCalcitPackageBase(truthinessSnapshot);
           await runEditsTransactionAsync([
@@ -901,25 +874,13 @@ try {
             ["edit", "schema", "calcit.core-truthiness/choose-bool", "--input-format", "cirru", "--code",
               "quote $ Fn Bool (-> String)"],
             ["edit", "def", "calcit.core-truthiness/run-tests", "--input-format", "json-ast", "--code",
-              JSON.stringify(["defn", "run-tests", [], ...replayableTruthinessTests.map(test => test.code),
+              JSON.stringify(["defn", "run-tests", [], ...staticTruthinessTests.map(test => test.code),
                 ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"])],
             ["edit", "schema", "calcit.core-truthiness/run-tests", "--input-format", "cirru", "--code",
-              "quote $ Fn (-> Unit) (:open :reflect)"],
+              "quote $ Fn (-> Unit)"],
           ], truthinessSnapshot);
           const truthinessEntry = ["--init-fn", "calcit.core-truthiness/run-tests", "--reload-fn", "calcit.core-truthiness/run-tests"];
           const truthinessOutput = join(project, "truthiness-js");
-          const [, openTruthinessJs] = await Promise.all([
-            runAsyncOn(truthinessSnapshot, ...truthinessEntry),
-            spawnAsync(binary, [truthinessSnapshot, ...truthinessEntry, "--emit-path", truthinessOutput, "js"]),
-          ]);
-          assert.equal(openTruthinessJs.status, 1, "Typed Core IR JS rejects open Fn Dynamic truthiness helpers");
-          assert.match(openTruthinessJs.stdout + openTruthinessJs.stderr, /Dynamic/);
-          const staticTruthinessTests = replayableTruthinessTests.filter(test => test.name !== "narrows-non-nil-and-bool-predicates");
-          await runEditsTransactionAsync([
-            ["edit", "def", "calcit.core-truthiness/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
-              JSON.stringify(["defn", "run-tests", [], ...staticTruthinessTests.map(test => test.code),
-                ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"])],
-          ], truthinessSnapshot);
           await runAsyncOn(truthinessSnapshot, ...truthinessEntry, "--emit-path", truthinessOutput, "js");
           const truthinessModule = await import(pathToFileURL(join(truthinessOutput, "calcit.core-truthiness.mjs")).href);
           truthinessModule.run_tests();
@@ -934,7 +895,6 @@ try {
           assert.match(truthinessCode, /\$assertBool\(condition\)/,
             "unchecked Bool parameter conditions must enforce runtime strict Bool check");
           assert.doesNotMatch(truthinessCode, /_calcit_truthy/, "conditional lowering must not require a new runtime export");
-          assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);
         })(),
 
         // Single-evaluation condition semantics across native, JS, and WASM
@@ -1133,10 +1093,7 @@ try {
               "nullable-shadow-choice", "nullable-callback-choice", "nullable-raised-choice"], "contextual-proof", 7),
             ...pickTag(["NullableNumberStore", "NullableEventStore"], "js-nullish-container", 5),
           ];
-          await Promise.all([
-            mapLimit(["nominal-contextual", "collection-proof", "empty-container-proof", "contextual-proof", "js-nullish-container"], 4,
-              tag => runAsyncOn(structSnap, "test", "--tag", tag, "--require-match")),
-          ]);
+          // Attached `:tests` for the 5 tags also run in-process in `p7_part6_test_struct_attached_tests`.
           await runEditsTransactionAsync([
             ["edit", "def", "test-struct.main/all-proof-replays", "--input-format", "json-ast", "--code",
               JSON.stringify(["defn", "all-proof-replays", [], ...allStructTests.map(t => t.code), "&unit"])],
@@ -1175,37 +1132,13 @@ try {
       ]);
     },
 
-    // Part 7 (collapsed former Parts 9 + 10): calcit-core native tests & cross-backend replays (tail/shortcut/boundary/async/enum-key)
-    // + WASM positive exports, nominal-write, and 2 WASM + 1 7-mode artifact smokes.
+    // Part 7 (collapsed former Parts 9 + 10): calcit-core cross-backend JS/WASM runtime replays
+    // (tail/shortcut/async/enum-key), WASM positive exports, nominal-write, and artifact smokes.
+    // (The 20 native `calcit-core.cirru` test filters, proof audits, native evals, Perceus ref check,
+    // and Typed Core IR JS rejections run in-process in `p7_part7_*`.)
     async () => {
       const coreFile = "crates/calcit-core/cirru/calcit-core.cirru";
-      const coreOriginal = await readFile(coreFile);
-      const coreTestRuns = [
-        ["test", "--tag", "assert-boundary", "--require-match"],
-        ["test", "calcit.core/hint-fn", "--tag", "return-boundary", "--require-match"],
-        ["test", "calcit.core/hint-fn", "--tag", "call-boundary", "--require-match"],
-        ["test", "calcit.core/hint-fn", "--tag", "generic-call-proof", "--require-match"],
-        ["test", "calcit.core/hint-fn", "--tag", "hint-value-boundary", "--require-match"],
-        ["test", "calcit.core/hint-fn", "--tag", "async-return-boundary", "--require-match"],
-        ["test", "calcit.core/quote", "--tag", "quote-return-boundary", "--require-match"],
-        ["test", "calcit.core/try-decode-map-as", "--tag", "ref-alias-boundary", "--require-match"],
-        ["test", "calcit.core/foldl-compare", "--tag", "tail-return-proof", "--require-match"],
-        ["test", "calcit.core/recur", "--require-match"],
-        ["test", "calcit.core/&str-spaced", "--tag", "tail-return-proof", "--require-match"],
-        ["test", "calcit.core/str-spaced", "--tag", "tail-return-proof", "--require-match"],
-        ["test", "calcit.core/&list:map", "--tag", "generic-fold-proof", "--require-match"],
-        ["test", "calcit.core/&enum:definition", "--tag", "nominal-definition-proof", "--require-match"],
-        ["test", "calcit.core/assert=", "--tag", "tail-return-proof", "--require-match"],
-        ["test", "calcit.core/Result", "--tag", "nominal-branch-proof", "--require-match"],
-        ["test", "--tag", "checked-exit-proof", "--require-match"],
-        ["test", "calcit.core/&list:apply", "--require-match"],
-        ["test", "calcit.core/&list:foldl-shortcut", "--tag", "shortcut-fold-proof", "--require-match"],
-        ["test", "calcit.core/&list:foldl-shortcut", "--tag", "open-fold-proof", "--require-match"],
-      ];
-
-      // Parse calcit-core.cirru ONCE while running its 20 native test filters concurrently.
       const coreDefs = await loadSnapshotDefs(coreFile);
-      const coreTestsDone = mapLimit(coreTestRuns, 6, args => runAsyncOn(coreFile, ...args));
 
       const tagged = (target, tag, expectedLen) => {
         const matched = coreDefs.get(target).tests.filter(test => test.tags.includes(tag));
@@ -1218,23 +1151,15 @@ try {
       const genericTests = tagged("calcit.core/hint-fn", "generic-call-proof", 1);
       const hintTests = tagged("calcit.core/hint-fn", "hint-value-boundary", 3);
       const asyncTests = tagged("calcit.core/hint-fn", "async-return-boundary", 1);
-      const quoteTests = tagged("calcit.core/quote", "quote-return-boundary", 3);
-      const refTests = tagged("calcit.core/try-decode-map-as", "ref-alias-boundary", 2);
       const tailTests = tagged("calcit.core/foldl-compare", "tail-return-proof", 3);
-      const recurTests = coreDefs.get("calcit.core/recur").tests;
-      assert.deepEqual(recurTests.map(t => t.name), ["recurs-from-try-and-match-tail-positions", "recurs-from-match-tail-position"]);
-      assert.deepEqual(recurTests[1].code, recurTests[0].code[2]);
       const restTests = tagged("calcit.core/&str-spaced", "tail-return-proof", 1);
       const formattingTests = tagged("calcit.core/str-spaced", "tail-return-proof", 1);
       const mappingTests = tagged("calcit.core/&list:map", "generic-fold-proof", 1);
-      const definitionTests = tagged("calcit.core/&enum:definition", "nominal-definition-proof", 1);
       const assertionTests = tagged("calcit.core/assert=", "tail-return-proof", 1);
       const resultTests = tagged("calcit.core/Result", "nominal-branch-proof", 1);
-      tagged("calcit.core/hint-fn", "checked-exit-proof", 1);
       const applyTests = coreDefs.get("calcit.core/&list:apply").tests.filter(t => t.name === "preserves-homogeneous-function-result-types");
       assert.equal(applyTests.length, 1);
       const shortcutTests = tagged("calcit.core/&list:foldl-shortcut", "shortcut-fold-proof", 5);
-      const openFoldTests = tagged("calcit.core/&list:foldl-shortcut", "open-fold-proof", 3);
       const scalar = tests.filter(test => test.tags.includes("assert-scalar-wasm"));
       assert.equal(scalar.length, 4);
 
@@ -1261,8 +1186,6 @@ try {
       };
 
       await Promise.all([
-        coreTestsDone,
-
         // Block A: tail exits (native/JS/WASM closure + named) + str-spaced zero-arg 5-mode rejection
         (async () => {
           const tailSnap = await makeEvidenceSnap("ev-tail.cirru",
@@ -1298,61 +1221,28 @@ try {
           ]);
         })(),
 
-        // Block B: shortcut fold (fix/native/JS/WASM) + open-result fix smoke + ref alias + open-fold
+        // Block B: shortcut fold (native/JS/WASM runtime)
         (async () => {
           const directShortcutTests = shortcutTests.filter(t => t.name === "shortcut-right-order");
           assert.equal(directShortcutTests.length, 1);
-          const userOpenFoldTests = openFoldTests.filter(t => t.name === "open-receiver-ordinary-fold");
-          assert.equal(userOpenFoldTests.length, 1);
-          const [shortcutFixSnap, shortcutRunSnap, refSnap, refPerceusSnap, openFoldFixSnap, openFoldSnap] = await Promise.all([
-            makeEvidenceSnap("ev-shortcut-fix.cirru", directShortcutTests.map(t => t.code.slice(0, -1)), [
-              ["edit", "def", "calcit.assert-evidence/open-result", "--input-format", "cirru", "--code",
-                "quote $ defn open-result (raw flag) (if flag (Result :ok raw) (Result :err |failed))"],
-              ["edit", "schema", "calcit.assert-evidence/open-result", "--input-format", "cirru", "--code",
-                "quote $ Fn Dynamic Bool (-> (Result Number String))"],
-            ]),
-            makeEvidenceSnap("ev-shortcut-run.cirru", directShortcutTests.map(t => t.code)),
-            makeEvidenceSnap("ev-ref.cirru", refTests.map(t => t.code)),
-            makeEvidenceSnap("ev-ref-perceus.cirru", [["try-decode-map-as", "&unit", ["::", "'Ref", "'Number"]]]),
-            makeEvidenceSnap("ev-open-fold-fix.cirru", userOpenFoldTests.map(t => t.code.slice(0, -1))),
-            makeEvidenceSnap("ev-open-fold.cirru", userOpenFoldTests.map(t => t.code)),
-          ]);
+          const shortcutRunSnap = await makeEvidenceSnap("ev-shortcut-run.cirru", directShortcutTests.map(t => t.code));
           const shortcutWasmOut = join(project, "shortcut-wasm");
           const shortcutJsOut = join(project, "shortcut-js-out");
-          const [, , , , openRefJs, , openFoldJs] = await Promise.all([
-            runAsyncOn(shortcutFixSnap, "fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"),
-            assertFixRejected({
-              snap: shortcutFixSnap, ns: "calcit.assert-evidence", def: "open-result", rule: "concrete-return-proof-v1",
-              diagnostic: /E_FN_RETURN_UNPROVEN/, format: "edn", label: "used-open-payload",
-            }),
+          await Promise.all([
             runWasmExport(shortcutRunSnap, shortcutWasmOut, "shortcut"),
             runAsyncOn(shortcutRunSnap),
-            spawnAsync(binary, [refSnap, "--emit-path", join(project, "ref-alias-js"), "js"]),
-            runAsyncOn(refSnap),
-            spawnAsync(binary, [openFoldSnap, "--emit-path", join(project, "open-fold-js"), "js"]),
             runAsyncOn(shortcutRunSnap, "--emit-path", shortcutJsOut, "js"),
-            runAsyncOn(refPerceusSnap, "wasm", "--emit-path", join(project, "ref-decode-perceus-wasm")),
-            runAsyncOn(openFoldFixSnap, "fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"),
-            runAsyncOn(openFoldSnap),
           ]);
           assert.equal((await import(pathToFileURL(join(shortcutJsOut, "calcit.assert-evidence.mjs")).href)).run_tests(), 1);
-          assert.equal(openRefJs.status, 1, "Typed Core IR JS rejects open Ref Dynamic alias test");
-          assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
-          assert.equal(openFoldJs.status, 1, "Typed Core IR JS rejects open Dynamic fold helpers");
-          assert.match(openFoldJs.stdout + openFoldJs.stderr, /Dynamic/);
         })(),
 
-        // Block C: boundary/call/hint/async/quote replays + JS async Promise adoption + scalar WASM + enum-key host boundary
+        // Block C: static boundary JS + JS async Promise adoption + scalar WASM + enum-key host boundary
         (async () => {
           const coreOnlyVariadic = new Set([
             "literal-spread-into-rest-local", "plain-call-into-rest-local",
             "iife-with-rest-param", "iife-rest-param-recur", "rest-callee-in-hof",
           ]);
           const userCallTests = callTests.filter(t => !coreOnlyVariadic.has(t.name));
-          const concreteCalls = callTests.filter(t => t.tags.includes("concrete-call-proof"));
-          const callableTests = callTests.filter(t => ["fixed-callback-call-contract", "typed-callable-to-open-storage"].includes(t.name));
-          assert.equal(concreteCalls.length, 4);
-          assert.equal(callableTests.length, 2);
           const openBoundaryNames = new Set([
             "preserves-explicit-open-identity", "callable-return-contract", "dynamic-storage-return-contract",
             "dynamic-storage-call-contract", "checked-number-to-concrete-call", "explicit-unit-return-contract",
@@ -1380,10 +1270,7 @@ try {
             ]),
           ];
 
-          const [concreteSnap, callableSnap, openBoundSnap, staticBoundSnap, enumKeySnap] = await Promise.all([
-            makeEvidenceSnap("ev-concrete.cirru", concreteCalls.map(t => t.code)),
-            makeEvidenceSnap("ev-callable.cirru", callableTests.map(t => t.code)),
-            makeEvidenceSnap("ev-open-bound.cirru", [...tests, ...returnTests, ...userCallTests, ...hintTests, ...asyncTests, ...quoteTests].map(t => t.code)),
+          const [staticBoundSnap, enumKeySnap] = await Promise.all([
             makeEvidenceSnap("ev-static-bound.cirru", staticBoundaryTests.map(t => t.code), [
               ["edit", "def", "calcit.assert-evidence/make-async-tail", "--input-format", "json-ast", "--code",
                 JSON.stringify(["defn", "make-async-tail", [], asyncTests[0].code])],
@@ -1395,17 +1282,11 @@ try {
           const staticOut = join(project, "static-bound-js");
           const enumJsOut = join(project, "enum-key-js");
           const enumWasmOut = join(project, "enum-key-wasm");
-          const [, , , openBoundJs] = await Promise.all([
-            runAsyncOn(concreteSnap, "fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"),
-            runAsyncOn(callableSnap, "fix", "--rule", "callable-contract-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn"),
-            runAsyncOn(openBoundSnap),
-            spawnAsync(binary, [openBoundSnap, "--emit-path", join(project, "open-bound-js"), "js"]),
+          await Promise.all([
             runAsyncOn(staticBoundSnap, "--emit-path", staticOut, "js"),
             runAsyncOn(enumKeySnap, "--emit-path", enumJsOut, "js"),
             runAsyncOn(enumKeySnap, "wasm", "--emit-path", enumWasmOut),
           ]);
-          assert.equal(openBoundJs.status, 1, "Typed Core IR JS rejects open Dynamic and runtime quote tests");
-          assert.match(openBoundJs.stdout + openBoundJs.stderr, /Dynamic|Opaque/);
           const staticMod = await import(pathToFileURL(join(staticOut, "calcit.assert-evidence.mjs")).href);
           assert.equal(staticMod.run_tests(), 1);
           const pending = staticMod.make_async_tail()(3);
@@ -1525,11 +1406,13 @@ try {
           await assert.rejects(readFile(join(helperOut, "program.wasm")), { code: "ENOENT" });
         })(),
       ]);
-      assert.deepEqual(await readFile(coreFile), coreOriginal);
     },
 
-    // Part 8 (collapsed former Parts 11 + 12): recursive-fields macro/JS replay, def-value-schema replays,
-    // trait-bound-return, count-contract, typed-rest-spread, set!, and fake-pred (all independent groups concurrent!).
+    // Part 8 (collapsed former Parts 11 + 12): JS runtime replays (first-method, def-value-schema,
+    // trait-bound-return, count-contract, typed-rest-spread, set!) + representative CLI smokes.
+    // (Recursive-fields macros/native tests/open JS reject, stale WriteState WASM lint reject,
+    // def-value-schema/trait/count/rest-spread native `:tests`, and open JS rejects run in-process
+    // in `p7_part8_*`.)
     async () => {
       const [defValueDefs, traitDefs, countDefs, restSpreadDefs, testJsDefs] = await Promise.all([
         loadSnapshotDefs("tests/fixtures/def-value-schema.cirru"),
@@ -1540,301 +1423,64 @@ try {
       ]);
 
       await Promise.all([
-        // 1. Former Part 11: recursive nominal fields + macro expansion count check + JS replay
-        // (starts from minimal writeCalcitPackageBase, skipping replayEvidence's 2 calcit-core queries!).
+        // 1. Static first-method-* JS runtime replay (former Part 11)
         (async () => {
-          const recSnap = join(project, "recursive-fields.cirru");
-          await writeCalcitPackageBase(recSnap);
-          const recursiveSetupEdits = [
+          const recStaticSnap = join(project, "recursive-fields-static.cirru");
+          await writeCalcitPackageBase(recStaticSnap);
+          const firstMethodDefs = [
+            ["loop-occurrence-log", "defmacro loop-occurrence-log () (println |loop-occurrence-token) (quasiquote 7)", "Macro (-> $ Expr Number) (:capabilities :log)"],
+            ["first-method-direct", "defn first-method-direct () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some 7)) ((value .unwrap) .to-string))", "Fn (-> String)"],
+            ["first-method-reversed", "defn first-method-reversed () $ loop ((n 0) (value (Option :none))) (if (&>= n 1) ((value .unwrap) .to-string) (recur 1 (Option :some 7)))", "Fn (-> String)"],
+            ["first-method-alias", "defn first-method-alias () $ loop ((n 0) (value (Option :none))) (let ((alias value)) (if (&< n 1) (recur 1 (Option :some 7)) ((alias .unwrap) .to-string)))", "Fn (-> String)"],
+            ["first-method-captured", "defn first-method-captured () $ loop ((n 0) (value (Option :none))) (let ((render (fn () ((value .unwrap) .to-string)))) (if (&< n 1) (recur 1 (Option :some 7)) (render)))", "Fn (-> String)"],
+            ["first-method-shadowed", "defn first-method-shadowed () $ loop ((n 0) (value (Option :none))) (let ((alias value) (value (Option :some |shadow))) (assert= |shadow ((value .unwrap) .to-string)) (if (&< n 1) (recur 1 (Option :some 7)) ((alias .unwrap) .to-string)))", "Fn (-> String)"],
+            ["first-method-effects", "defn first-method-effects () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (loop-occurrence-log))) ((value .unwrap) .to-string))", "Fn (-> String)"],
+            ["first-method-forwarded", "defn first-method-forwarded () $ loop ((n 0) (left (Option :none)) (right (Option :none))) (if (&< n 2) (recur (inc n) (Option :some 7) left) ((right .unwrap) .to-string))", "Fn (-> String)"],
+            ["first-method-staged", "defn first-method-staged () $ loop ((n 0) (left (Option :none)) (right (Option :none))) (if (&< n 1) (recur 1 (Option :some 7) right) (if (&< n 2) (recur 2 left (Option :some (left .unwrap))) ((right .unwrap) .to-string)))", "Fn (-> String)"],
+            ["first-method-match-join", "defn first-method-match-join () $ loop ((n 0) (value (Option :none))) (let ((next (match value ((:none) (Option :some 7)) ((:some payload) value)))) (if (&< n 1) (recur 1 next) ((value .unwrap) .to-string)))", "Fn (-> String)"],
+            ["first-method-if-join", "defn first-method-if-join () $ loop ((n 0) (value (Option :none))) (let ((next (if (&>= n 1) value (Option :some 7)))) (if (&< n 1) (recur 1 next) ((value .unwrap) .to-string)))", "Fn (-> String)"],
+          ];
+          const firstMethodCalls = firstMethodDefs.slice(1).map(([name]) => ["assert=", "|7", [name]]);
+          await runEditsTransactionAsync([
             ["edit", "add-ns", "calcit.assert-evidence"],
-            ["edit", "add-ns", "calcit.constructor-wrappers"],
-            ["edit", "def", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code",
-              "quote $ defstruct ImportedShape (:left Number) (:right Number)"],
-            ["edit", "schema", "calcit.constructor-wrappers/ImportedShape", "--input-format", "cirru", "--code", "quote 'StructDef"],
-            ...[["empty-tree", "Option :none"], ["open-tree", "Option :some 1"]].flatMap(([name, expression]) => [
-              ["edit", "def", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code", `quote $ defn ${name} () $ ${expression}`],
-              ["edit", "schema", `calcit.constructor-wrappers/${name}`, "--input-format", "cirru", "--code", "quote $ Fn (-> $ Option Dynamic)"],
+            ...firstMethodDefs.flatMap(([name, code, schema]) => [
+              ["edit", "def", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", `quote $ ${code}`],
+              ["edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", `quote $ ${schema}`],
             ]),
-            ["edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
-              "quote $ calcit.constructor-wrappers :as wrappers"],
-            ["edit", "def", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ defwasm-export run-tests () 1"],
-            ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Number) (:open :reflect)"],
+            ["edit", "def", "calcit.assert-evidence/run-tests", "--input-format", "json-ast", "--code",
+              JSON.stringify(["defwasm-export", "run-tests", [], ...firstMethodCalls, "1"])],
+            ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Number)"],
             ["config", "set", "init-fn", "calcit.assert-evidence/run-tests"],
             ["config", "set", "reload-fn", "calcit.assert-evidence/run-tests"],
-          ];
-          for (const [name, code, schema] of [
-            ["RecursiveNode", "defenum RecursiveNode (:element calcit.assert-evidence/RecursiveElement) (:component calcit.assert-evidence/RecursiveComponent)", "'EnumDef"],
-            ["RecursivePair", "defstruct RecursivePair (:key Dynamic) (:node calcit.assert-evidence/RecursiveNode)", "'StructDef"],
-            ["RecursiveElement", "defstruct RecursiveElement (:children $ :: 'List 'calcit.assert-evidence/RecursivePair)", "'StructDef"],
-            ["RecursiveComponent", "defstruct RecursiveComponent (:tree $ :: 'Option 'calcit.assert-evidence/RecursiveNode)", "'StructDef"],
-            ["RecursiveSignal", "defenum RecursiveSignal ([] T) (:idle) (:data T)", "'EnumDef"],
-            ["RecursiveSignalHolder", "defstruct RecursiveSignalHolder (:signal $ :: 'calcit.assert-evidence/RecursiveSignal 'calcit.assert-evidence/RecursiveNode)", "'StructDef"],
-            ["RecursiveCell", "defstruct RecursiveCell ([] T) (:value T)", "'StructDef"],
-            ["BroadNodeHolder", "defstruct BroadNodeHolder (:cell $ :: 'calcit.assert-evidence/RecursiveCell 'AnyStruct) (:tree $ :: 'Option 'AnyStruct)", "'StructDef"],
-            ["make-empty-tree", "defn make-empty-tree () $ Option :none", ":: 'Fn $ {} (:args $ []) (:return $ :: 'Option 'Dynamic) (:open :reflect)"],
-            ["make-open-number", "defn make-open-number () 1", ":: 'Fn $ {} (:args $ []) (:return 'Dynamic) (:open :reflect)"],
-            ["CallbackHolder", "defstruct CallbackHolder (:handler $ :: 'Fn $ {} (:args $ [] 'Number) (:return 'Number))", "'StructDef"],
-            ["NullishCallbackHolder", "defstruct NullishCallbackHolder (:handler $ :: 'JsNullish $ :: 'Fn $ {} (:args $ [] 'Number) (:return 'Number))", "'StructDef"],
-            ["imported-component", "defn imported-component (flag) $ RecursiveComponent :tree $ if flag (wrappers/empty-tree) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveComponent)"],
-            ["joined-local-component", "defn joined-local-component (flag) $ let ((absent-tree (Option :none))) (RecursiveComponent :tree (if flag absent-tree (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))))", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveComponent)"],
-            ["folded-component", "defn folded-component (flag) $ RecursiveComponent :tree $ .fold (if flag (Option :some true) (Option :none)) (fn () $ wrappers/empty-tree) (fn (present?) $ Option :some $ RecursiveNode :element $ RecursiveElement :children $ [])", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveComponent)"],
-            ["folded-signal", "defn folded-signal (flag) $ RecursiveSignalHolder :signal $ .fold (if flag (Option :some true) (Option :none)) (fn () $ RecursiveSignal :data $ RecursiveNode :element $ RecursiveElement :children $ []) (fn (present?) $ RecursiveSignal :idle)", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveSignalHolder)"],
-            ["folded-open", "defn folded-open (flag) $ .fold (if flag (Option :some true) (Option :none)) (fn () $ Option :none) (fn (present?) $ make-open-number)", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'Dynamic)"],
-            ["loop-component", "defn loop-component (flag) $ loop ((remaining (if flag 1 0)) (tree (Option :none))) (if (&> remaining 0) (recur (dec remaining) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))) (RecursiveComponent :tree tree))", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveComponent)"],
-            ["loop-signal", "defn loop-signal (flag) $ loop ((remaining (if flag 1 0)) (signal (RecursiveSignal :idle))) (if (&> remaining 0) (let ((next (RecursiveSignal :data (RecursiveNode :element (RecursiveElement :children ([])))))) (recur (dec remaining) next)) (RecursiveSignalHolder :signal signal))", ":: 'Fn $ {} (:args $ [] 'Bool) (:return 'calcit.assert-evidence/RecursiveSignalHolder)"],
-            ["loop-alias", "defn loop-alias () $ let ((absent (Option :none))) (loop ((n 0) (value absent)) (if (&< n 1) (let ((next (Option :some 7)) (alias next)) (recur 1 alias)) (.unwrap-or value 0)))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-propagated", "defn loop-propagated () $ loop ((n 0) (left (Option :none)) (right (Option :none))) (if (&< n 2) (recur (inc n) (Option :some 7) left) (.unwrap-or right 0))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-matched", "defn loop-matched () $ loop ((value (Option :none))) (match value ((:none) (recur (Option :some 7))) ((:some payload) (+ payload 1)))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-asserted", "defn loop-asserted () $ loop ((n 0) (value (Option :none))) (assert-type value (:: 'Option 'Number)) (if (&< n 1) (recur 1 (Option :some 7)) (value .unwrap-or 0))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-once-log", "defmacro loop-once-log () (println |loop-expansion-token) (quasiquote 7)", ":: 'Macro $ {} (:required $ []) (:capabilities $ #{} :log) (:expansion $ :: 'Expr 'Number)"],
-            ["require-string-expression", "defmacro require-string-expression (value) (quasiquote 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr 'String) (:expansion $ :: 'Expr 'Number)"],
-            ["require-string-option", "defmacro require-string-option (value) (quasiquote 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr 'Number)"],
-            ["string-option-recur", "defmacro string-option-recur (value replacement pending?) (let ((flag? (fn (v) (hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)) (and (bool? v) v)))) (if (flag? pending?) (recur replacement replacement false) (quasiquote 42)))", ":: 'Macro $ {} (:required $ [] (:: 'Expr (:: 'Option 'String)) 'Syntax 'Syntax) (:expansion $ :: 'Expr 'Number)"],
-            ["string-option-result", "defmacro string-option-result (value) , value", ":: 'Macro $ {} (:required $ [] 'Syntax) (:expansion $ :: 'Expr $ :: 'Option 'String)"],
-            ["string-option-head", "defmacro string-option-head (value) (quasiquote $ fn () 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr $ :: 'Fn $ {} (:args $ []) (:return 'Number))"],
-            ["string-option-type", "defmacro string-option-type (value) (quasiquote Option)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr 'EnumDef)"],
-            ["loop-generic-identity", "defmacro loop-generic-identity (value) , value", ":: 'Macro $ {} (:generics $ [] 'T) (:required $ [] $ :: 'Expr 'T) (:expansion $ :: 'Expr 'T)"],
-            ["loop-occurrence-log", "defmacro loop-occurrence-log () (println |loop-occurrence-token) (quasiquote 7)", ":: 'Macro $ {} (:required $ []) (:capabilities $ #{} :log) (:expansion $ :: 'Expr 'Number)"],
-            ["loop-assertion-source", "defmacro loop-assertion-source (value) (println |loop-assertion-token) , value", ":: 'Macro $ {} (:generics $ [] 'T) (:required $ [] $ :: 'Expr 'T) (:capabilities $ #{} :log) (:expansion $ :: 'Expr 'T)"],
-            ["loop-repeat-source", "defmacro loop-repeat-source (form) (quasiquote $ &let () (~ form) (~ form))", ":: 'Macro $ {} (:required $ [] 'Syntax) (:expansion $ :: 'Expr 'Number)"],
-            ["loop-duplicated-effects", "defn loop-duplicated-effects () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (loop-repeat-source (loop-occurrence-log)))) (value .unwrap-or 0))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-captured-effects", "defn loop-captured-effects () $ loop ((n 0) (value (Option :none))) (let ((render (fn () (loop-occurrence-log)))) (if (&< n 1) (recur 1 (Option :some (render))) (value .unwrap-or 0)))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["loop-head-effects", "defn loop-head-effects () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some ((fn () (loop-occurrence-log))))) (value .unwrap-or 0))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["first-method-direct", "defn first-method-direct () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some 7)) ((value .unwrap) .to-string))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-reversed", "defn first-method-reversed () $ loop ((n 0) (value (Option :none))) (if (&>= n 1) ((value .unwrap) .to-string) (recur 1 (Option :some 7)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-alias", "defn first-method-alias () $ loop ((n 0) (value (Option :none))) (let ((alias value)) (if (&< n 1) (recur 1 (Option :some 7)) ((alias .unwrap) .to-string)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-captured", "defn first-method-captured () $ loop ((n 0) (value (Option :none))) (let ((render (fn () ((value .unwrap) .to-string)))) (if (&< n 1) (recur 1 (Option :some 7)) (render)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-shadowed", "defn first-method-shadowed () $ loop ((n 0) (value (Option :none))) (let ((alias value) (value (Option :some |shadow))) (assert= |shadow ((value .unwrap) .to-string)) (if (&< n 1) (recur 1 (Option :some 7)) ((alias .unwrap) .to-string)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-effects", "defn first-method-effects () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (loop-occurrence-log))) ((value .unwrap) .to-string))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-forwarded", "defn first-method-forwarded () $ loop ((n 0) (left (Option :none)) (right (Option :none))) (if (&< n 2) (recur (inc n) (Option :some 7) left) ((right .unwrap) .to-string))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-staged", "defn first-method-staged () $ loop ((n 0) (left (Option :none)) (right (Option :none))) (if (&< n 1) (recur 1 (Option :some 7) right) (if (&< n 2) (recur 2 left (Option :some (left .unwrap))) ((right .unwrap) .to-string)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-match-join", "defn first-method-match-join () $ loop ((n 0) (value (Option :none))) (let ((next (match value ((:none) (Option :some 7)) ((:some payload) value)))) (if (&< n 1) (recur 1 next) ((value .unwrap) .to-string)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-if-join", "defn first-method-if-join () $ loop ((n 0) (value (Option :none))) (let ((next (if (&>= n 1) value (Option :some 7)))) (if (&< n 1) (recur 1 next) ((value .unwrap) .to-string)))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["first-method-open-seven", "defn first-method-open-seven () 7", ":: 'Fn $ {} (:args $ []) (:return 'Dynamic)"],
-            ["first-method-independent-boundary", "defn first-method-independent-boundary () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (assert-type (first-method-open-seven) 'Number))) ((value .unwrap) .to-string))", ":: 'Fn $ {} (:args $ []) (:return 'String)"],
-            ["loop-expansion-once", "defn loop-expansion-once () $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some (loop-once-log))) (value .unwrap-or 0))", ":: 'Fn $ {} (:args $ []) (:return 'Number)"],
-            ["recursive-count", `defn recursive-count (node)
-  match node
-    (:element element)
-      inc $ foldl (:children element) 0 $ fn (total pair)
-        + total $ recursive-count $ :node pair
-    (:component component)
-      match (:tree component)
-        (:none) 0
-        (:some child) $ recursive-count child`, ":: 'Fn $ {} (:args $ [] 'calcit.assert-evidence/RecursiveNode) (:return 'Number)"],
-          ]) {
-            recursiveSetupEdits.push(
-              ["edit", "def", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code", `quote $ ${code}`],
-              ["edit", "schema", `calcit.assert-evidence/${name}`, "--input-format", "cirru", "--code",
-                `quote ${schema.startsWith("::") ? "$ " : ""}${schema}`],
-            );
-          }
-          recursiveSetupEdits.push(
-            ["edit", "add-test", "calcit.assert-evidence/recursive-count", "recursive-nominal-fields", "--tags", "recursive-fields",
-              "--input-format", "cirru", "--code", `quote $ let
-    leaf $ RecursiveElement :children $ []
-    wrapped $ RecursiveNode :element leaf
-    present $ RecursiveComponent :tree $ Option :some wrapped
-    absent $ RecursiveComponent :tree $ Option :none
-    absent-tree $ Option :none
-    absent-alias absent-tree
-    local-absent $ RecursiveComponent :tree absent-alias
-    folded-tree $ if true (Option :none) (Option :some wrapped)
-    folded-absent $ RecursiveComponent :tree folded-tree
-    imported-tree $ wrappers/empty-tree
-    local-imported $ RecursiveComponent :tree imported-tree
-    idle-signal $ RecursiveSignal :idle
-    signal-holder $ RecursiveSignalHolder :signal idle-signal
-    node-cell $ ref $ assert-type (Option :none) $ :: 'Option 'calcit.assert-evidence/RecursiveNode
-    from-wrapper $ RecursiveComponent :tree $ make-empty-tree
-    from-import $ RecursiveComponent :tree $ wrappers/empty-tree
-    broad $ BroadNodeHolder :cell (RecursiveCell :value leaf) :tree $ Option :some leaf
-    callback $ CallbackHolder :handler $ fn (value) $ inc value
-    literal-callback $ CallbackHolder :handler $ fn (value) $ inc value
-    parent $ RecursiveElement :children
-      []
-        RecursivePair :key |string-key :node $ RecursiveNode :component present
-        RecursivePair :key :tag-key :node $ RecursiveNode :component absent
-        RecursivePair :key 2 :node wrapped
-  assert= 3 $ recursive-count $ RecursiveNode :element parent
-  assert= 0 $ recursive-count $ RecursiveNode :component absent
-  assert= 0 $ recursive-count $ RecursiveNode :component local-absent
-  assert= 0 $ recursive-count $ RecursiveNode :component folded-absent
-  assert= 0 $ recursive-count $ RecursiveNode :component local-imported
-  reset! node-cell $ Option :some wrapped
-  assert= 1 $ recursive-count $ RecursiveNode :component $ RecursiveComponent :tree $ deref node-cell
-  assert= 7 $ match (:signal signal-holder) ((:idle) 7) ((:data node) (recursive-count node))
-  assert= 0 $ recursive-count $ RecursiveNode :component from-wrapper
-  assert= 0 $ recursive-count $ RecursiveNode :component from-import
-  assert= 1 $ recursive-count $ RecursiveNode :component $ imported-component false
-  assert= 0 $ recursive-count $ RecursiveNode :component $ imported-component true
-  assert= 1 $ recursive-count $ RecursiveNode :component $ joined-local-component false
-  assert= 0 $ recursive-count $ RecursiveNode :component $ joined-local-component true
-  assert= 1 $ recursive-count $ RecursiveNode :component $ folded-component true
-  assert= 0 $ recursive-count $ RecursiveNode :component $ folded-component false
-  assert= 7 $ match (:signal $ folded-signal true) ((:idle) 7) ((:data node) (recursive-count node))
-  assert= 1 $ match (:signal $ folded-signal false) ((:idle) 7) ((:data node) (recursive-count node))
-  assert= 1 $ folded-open true
-  assert= (Option :none) $ folded-open false
-  assert= 1 $ recursive-count $ RecursiveNode :component $ loop-component true
-  assert= 0 $ recursive-count $ RecursiveNode :component $ loop-component false
-  assert= 1 $ match (:signal $ loop-signal true) ((:idle) 0) ((:data node) (recursive-count node))
-  assert= 0 $ match (:signal $ loop-signal false) ((:idle) 0) ((:data node) (recursive-count node))
-  assert= 7 $ loop-alias
-  assert= 7 $ loop-propagated
-  assert= 8 $ loop-matched
-  assert= 7 $ loop-asserted
-  assert= 42 $ let ((value |kept)) (require-string-expression value)
-  assert= 42 $ let ((value |kept) (alias value)) (require-string-expression alias)
-  assert= 42 $ let ((value |kept) (render (fn () (require-string-expression value)))) (render)
-  assert= 42 $ loop
-      n 0
-      cell $ ref $ assert-type (Option :none) $ :: 'Option 'Dynamic
-    hint-fn $ {} (:args $ [] 'Number $ :: 'Ref $ :: 'Option 'Dynamic) (:return 'Number)
-    if (&< n 1)
-      recur 1 $ ref $ assert-type (Option :some 7) $ :: 'Option 'Dynamic
-      , 42
-  assert= 1 $ loop
-      n 0
-      value $ Option :none
-    if (&< n 1)
-      let
-          decoded $ decode-map-as ([] 7) $ List Number
-        recur 1 $ Option :some $ count decoded
-      value .unwrap-or 0
-  assert= 7 $ loop-expansion-once
-  assert= 7 $ loop
-      n 0
-      value $ Option :none
-    if (&< n 1)
-      recur 1 $ Option :some 7
-      value .unwrap-or 0
-  let
-      check-broad-struct! $ fn ()
-        hint-fn $ Fn (-> Unit) (:open :reflect)
-        assert= true $ &struct? $ :value $ :cell broad
-        assert= true $ &struct? $ (:tree broad).unwrap
-        , &unit
-    check-broad-struct!
-  assert= 5 $ (:handler callback) 4
-  assert= 5 $ (:handler literal-callback) 4
-  let
-      check-nullish-callback! $ fn ()
-        hint-fn $ Fn (-> Unit) (:features :js-ffi)
-        let
-            nullish-callback $ NullishCallbackHolder :handler nil
-          assert= true $ js-nullish? $ :handler nullish-callback
-        , &unit
-    check-nullish-callback!
-  assert= |string-key $ :key $ &list:nth (:children parent) 0
-  assert= :tag-key $ :key $ &list:nth (:children parent) 1
-  assert= 2 $ :key $ &list:nth (:children parent) 2`],
-            ["edit", "add-test", "calcit.assert-evidence/recursive-count", "empty-tail-recheck", "--tags", "recursive-empty-tail",
-              "--input-format", "cirru", "--code", `quote $ do
-  assert= 42 $ loop ((n 0) (value (Option :none))) (if (&< n 1) (if (&< n 1) (recur 1 (Option :some 7)) ()) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (if (&< n 1) (if (&>= n 1) () (recur 1 (Option :some 7))) 42)`],
-            ["edit", "add-test", "calcit.assert-evidence/recursive-count", "loop-source-contracts", "--tags", "recursive-fields",
-              "--input-format", "cirru", "--code", `quote $ do
-  assert= 42 $ loop ((n 0) (value (Option :none))) (require-string-option value) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (string-option-recur (Option :none) value true) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((alias value)) (require-string-option alias)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((check (fn () (require-string-option value)))) (check)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((value (Option :some |kept))) (require-string-option value)) (if (&< n 1) (recur 1 (Option :some 7)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) ((string-option-head value)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) ((string-option-type value) :some 7) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (string-option-result value) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 7 $ loop ((n 0) (value (Option :none))) (if (&< n 1) (recur 1 (Option :some 7)) ((loop-generic-identity value) .unwrap-or 0))
-  assert= 7 $ loop-duplicated-effects
-  assert= 7 $ loop-captured-effects
-  assert= 7 $ loop-head-effects
-  assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type value (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type value (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some |kept)) (check)))
-  assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type (if (&< n 1) value value) (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((value (Option :some |kept))) (assert-type value (:: 'Option 'String))) (if (&< n 1) (recur 1 (Option :some 7)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type (make-open-number) 'Number) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (assert-type (loop-assertion-source value) (:: 'Option 'String)) (if (&< n 1) (recur 1 (Option :some |kept)) 42)
-  assert= 42 $ loop ((n 0) (value (Option :none))) (let ((check (fn () (assert-type (loop-assertion-source value) (:: 'Option 'String)) 42))) (if (&< n 1) (recur 1 (Option :some |kept)) (check)))`],
-            ...["first-method-direct", "first-method-reversed", "first-method-alias", "first-method-captured", "first-method-shadowed", "first-method-effects", "first-method-forwarded", "first-method-staged", "first-method-match-join", "first-method-if-join", "first-method-independent-boundary"]
-              .map(name => ["edit", "add-test", "calcit.assert-evidence/recursive-count", name, "--tags", "recursive-fields,recursive-method-phase",
-                "--input-format", "cirru", "--code", `quote $ assert= |7 $ ${name}`]),
-          );
-          await runEditsTransactionAsync(recursiveSetupEdits, recSnap);
-          const [, , recDefs] = await Promise.all([
-            runAsyncOn(recSnap, "test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-empty-tail", "--require-match"),
-            runAsyncOn(recSnap, "test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-fields", "--require-match"),
-            loadSnapshotDefs(recSnap),
-          ]);
-          const recursiveTests = recDefs.get("calcit.assert-evidence/recursive-count").tests.filter(t => t.tags.includes("recursive-fields"));
-          assert.equal(recursiveTests.length, 13);
-          const staticRecursiveTests = recursiveTests.filter(t =>
-            t.name !== "recursive-nominal-fields" && t.name !== "loop-source-contracts" && t.name !== "first-method-independent-boundary");
-          assert.equal(staticRecursiveTests.length, 10);
-          const recStaticSnap = join(project, "recursive-fields-static.cirru");
-          await copyFile(recSnap, recStaticSnap);
-          await Promise.all([
-            runEditsTransactionAsync([["edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
-              JSON.stringify(["defwasm-export", "run-tests", [], ...recursiveTests.map(t => t.code), "1"])]], recSnap),
-            runEditsTransactionAsync([["edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
-              JSON.stringify(["defwasm-export", "run-tests", [], ...staticRecursiveTests.map(t => t.code), "1"])]], recStaticSnap),
-          ]);
+          ], recStaticSnap);
           const recursiveOutput = join(project, "recursive-fields-js");
-          const [loggedLoop, , openRecursiveJs] = await Promise.all([
-            spawnAsync(binary, [recSnap, "--check-only"]),
-            runAsyncOn(recSnap),
-            spawnAsync(binary, [recSnap, "--emit-path", join(project, "recursive-open-js"), "js"]),
-            runAsyncOn(recStaticSnap, "--emit-path", recursiveOutput, "js"),
-          ]);
-          if (loggedLoop.error) throw loggedLoop.error;
-          assert.equal(loggedLoop.status, 0, `${loggedLoop.stdout}\n${loggedLoop.stderr}`);
-          assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-expansion-token/g) ?? []).length, 1);
-          assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-occurrence-token/g) ?? []).length, 5);
-          assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-assertion-token/g) ?? []).length, 2);
-          assert.equal(openRecursiveJs.status, 1, "Typed Core IR JS rejects open Dynamic recursive helpers");
-          assert.match(openRecursiveJs.stdout + openRecursiveJs.stderr, /Dynamic/);
+          await runAsyncOn(recStaticSnap, "--emit-path", recursiveOutput, "js");
           assert.equal((await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href)).run_tests(), 1);
         })(),
 
-        // 2. Minimal-snapshot 7-mode WriteState smoke + stale `&struct:assoc-at` WASM lint rejection (former Part 11)
+        // 2. Minimal-snapshot 7-mode WriteState CLI smoke (former Part 11; stale WASM lint runs in-process)
         (async () => {
           const writeSmoke = join(project, "write-state-smoke.cirru");
-          const staleSnap = join(project, "write-state-stale.cirru");
-          await Promise.all([writeCalcitPackageBase(writeSmoke), writeCalcitPackageBase(staleSnap)]);
-          const writeBase = [
+          await writeCalcitPackageBase(writeSmoke);
+          await runEditsTransactionAsync([
             ["edit", "add-ns", "calcit.assert-evidence"],
             ["edit", "def", "calcit.assert-evidence/WriteState", "--input-format", "cirru", "--code",
               "quote $ defstruct WriteState (:count Number) (:label String)"],
             ["config", "set", "init-fn", "calcit.assert-evidence/run-tests"],
             ["config", "set", "reload-fn", "calcit.assert-evidence/run-tests"],
-          ];
-          await Promise.all([
-            runEditsTransactionAsync([
-              ...writeBase,
-              ["edit", "def", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-                "quote $ defwasm-export run-tests () (WriteState :count |wrong :label |kept) 1"],
-              ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Number)"],
-            ], writeSmoke),
-            runEditsTransactionAsync([
-              ...writeBase,
-              ["edit", "def", "calcit.assert-evidence/run-tests", "--input-format", "json-ast", "--code",
-                JSON.stringify(["defwasm-export", "run-tests", [], ["&struct:assoc-at", ["WriteState", ":count", "1", ":label", "|kept"], "1", ":count", "2"], "1"])],
-              ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Number)"],
-            ], staleSnap),
-          ]);
-          const [, staleWasm] = await Promise.all([
-            assertModesRejected({
-              snap: writeSmoke,
-              modes: [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]],
-              emitPrefix: "recursive-rejected-smoke", label: "wrong-scalar-literal",
-              diagnostic: /E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
-            }),
-            spawnAsync(binary, [staleSnap, "wasm", "--emit-path", join(project, "stale-wasm-out")]),
-          ]);
-          if (staleWasm.error) throw staleWasm.error;
-          assert.notEqual(staleWasm.status, 0, `${staleWasm.stdout}\n${staleWasm.stderr}`);
-          assert.match(`${staleWasm.stdout}\n${staleWasm.stderr}`, /invalid-struct-op.*WriteState.*count/);
+            ["edit", "def", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
+              "quote $ defwasm-export run-tests () (WriteState :count |wrong :label |kept) 1"],
+            ["edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Number)"],
+          ], writeSmoke);
+          await assertModesRejected({
+            snap: writeSmoke,
+            modes: [[], ["--check-only"], ["js"], ["wasm"], ["wasm", "--check-only"], ["wasi"], ["wasi", "--check-only"]],
+            emitPrefix: "recursive-rejected-smoke", label: "wrong-scalar-literal",
+            diagnostic: /E_FN_ARG_TYPE_MISMATCH/, requireJsArtifact: true,
+          });
         })(),
 
-        // 3. Former Part 12 `def-value-schema.cirru` replays (diary, field-origin, optional-empty, nullable-binding) + smokes
+        // 3. Former Part 12 `def-value-schema.cirru` JS runtime replays (diary, field-origin, optional-empty, nullable-binding) + smokes
         (async () => {
           const dvSrc = "tests/fixtures/def-value-schema.cirru";
           const diaryTests = defValueDefs.get("app.main/verify-login-decode").tests.filter(t => t.tags.includes("diary-boundary"));
@@ -1848,46 +1494,29 @@ try {
             .flatMap(name => defValueDefs.get(`app.empty-fields/${name}`).tests.map(t => t.code));
           assert.equal(optionalTests.length, 2);
           const bindingNames = ["if-value-first", "if-nil-first", "choose-option", "choose-nullable", "choose-nil", "decode-result"];
-          const bindingTests = bindingNames.flatMap(name => defValueDefs.get(`app.binding-proof/${name}`).tests.map(t => t.code));
           const closedBindingTests = bindingNames.slice(0, 5).flatMap(name => defValueDefs.get(`app.binding-proof/${name}`).tests.map(t => t.code));
 
           await Promise.all([
-            mapLimit(["def-value-contract", "diary-boundary", "struct-field-origin", "optional-empty-field",
-              "nullable-branch-binding", "open-match-payload"], 4, tag => runAsyncOn(dvSrc, "test", "--tag", tag, "--require-match")),
-            // Diary JS open reject + closed replay
+            // Diary closed JS replay
             (async () => {
-              const sOpen = join(project, "dv-diary-open.cirru");
               const sClosed = join(project, "dv-diary-closed.cirru");
-              await Promise.all([copyFile(dvSrc, sOpen), copyFile(dvSrc, sClosed)]);
-              await Promise.all([
-                runEditsTransactionAsync([
-                  ["edit", "def", "app.main/verify-diary-boundaries", "--input-format", "json-ast", "--code",
-                    JSON.stringify(["defn", "verify-diary-boundaries", [], ...diaryTests.map(t => t.code), "&unit"])],
-                  ["edit", "schema", "app.main/verify-diary-boundaries", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "app.main/verify-diary-boundaries"],
-                ], sOpen),
-                runEditsTransactionAsync([
-                  ["edit", "def", "app.main/verify-diary-boundaries", "--input-format", "json-ast", "--code",
-                    JSON.stringify(["defn", "verify-diary-boundaries", [], ["verify-login-decode"], ...closedDiaryTests.map(t => t.code), "&unit"])],
-                  ["edit", "schema", "app.main/verify-diary-boundaries", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "app.main/verify-diary-boundaries"],
-                ], sClosed),
-              ]);
+              await copyFile(dvSrc, sClosed);
+              await runEditsTransactionAsync([
+                ["edit", "def", "app.main/verify-diary-boundaries", "--input-format", "json-ast", "--code",
+                  JSON.stringify(["defn", "verify-diary-boundaries", [], ["verify-login-decode"], ...closedDiaryTests.map(t => t.code), "&unit"])],
+                ["edit", "schema", "app.main/verify-diary-boundaries", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+                ["config", "set", "init-fn", "app.main/verify-diary-boundaries"],
+              ], sClosed);
               const out = join(project, "def-value-js-out");
-              const [, openJs] = await Promise.all([
-                runAsyncOn(sOpen, "--check-only"),
-                spawnAsync(binary, ["--emit-path", join(project, "def-value-open-js"), sOpen, "js"]),
-                runAsyncOn(sClosed, "--emit-path", out, "js"),
-              ]);
-              assert.equal(openJs.status, 1);
-              assert.match(openJs.stdout + openJs.stderr, /Dynamic/);
+              await runAsyncOn(sClosed, "--emit-path", out, "js");
               const mod = await import(pathToFileURL(join(out, "app.main.mjs")).href);
               mod.verify_values();
               mod.verify_diary_boundaries();
             })(),
-            // Field-origin + optional-empty JS replays
+            // Field-origin + optional-empty + nullable-binding closed JS replays
             ...[["dv-field.cirru", "app.field-consumer", fieldTests, "field-origin-js"],
-              ["dv-optional.cirru", "app.empty-fields", optionalTests, "optional-empty-js"]].map(async ([file, ns, body, outName]) => {
+              ["dv-optional.cirru", "app.empty-fields", optionalTests, "optional-empty-js"],
+              ["dv-bind-closed.cirru", "app.binding-proof", closedBindingTests, "nullable-binding-js"]].map(async ([file, ns, body, outName]) => {
               const s = join(project, file);
               await copyFile(dvSrc, s);
               await runEditsTransactionAsync([
@@ -1897,38 +1526,9 @@ try {
                 ["config", "set", "reload-fn", `${ns}/replay!`],
               ], s);
               const out = join(project, outName);
-              await Promise.all([runAsyncOn(s, "--check-only"), runAsyncOn(s, "--emit-path", out, "js")]);
+              await runAsyncOn(s, "--emit-path", out, "js");
               (await import(pathToFileURL(join(out, `${ns}.mjs`)).href)).replay_$x_();
             }),
-            // Nullable-binding JS open reject + closed replay
-            (async () => {
-              const sOpen = join(project, "dv-bind-open.cirru");
-              const sClosed = join(project, "dv-bind-closed.cirru");
-              await Promise.all([copyFile(dvSrc, sOpen), copyFile(dvSrc, sClosed)]);
-              await Promise.all([
-                runEditsTransactionAsync([
-                  ["edit", "def", "app.binding-proof/replay!", "--input-format", "json-ast", "--code", JSON.stringify(["defn", "replay!", [], ...bindingTests, "&unit"])],
-                  ["edit", "schema", "app.binding-proof/replay!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "app.binding-proof/replay!"],
-                  ["config", "set", "reload-fn", "app.binding-proof/replay!"],
-                ], sOpen),
-                runEditsTransactionAsync([
-                  ["edit", "def", "app.binding-proof/replay!", "--input-format", "json-ast", "--code", JSON.stringify(["defn", "replay!", [], ...closedBindingTests, "&unit"])],
-                  ["edit", "schema", "app.binding-proof/replay!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "app.binding-proof/replay!"],
-                  ["config", "set", "reload-fn", "app.binding-proof/replay!"],
-                ], sClosed),
-              ]);
-              const out = join(project, "nullable-binding-js");
-              const [, openJs] = await Promise.all([
-                runAsyncOn(sOpen, "--check-only"),
-                spawnAsync(binary, ["--emit-path", join(project, "nullable-binding-open-js"), sOpen, "js"]),
-                runAsyncOn(sClosed, "--emit-path", out, "js"),
-              ]);
-              assert.equal(openJs.status, 1);
-              assert.match(openJs.stdout + openJs.stderr, /app\.binding-proof\/decode-result.*Dynamic/);
-              (await import(pathToFileURL(join(out, "app.binding-proof.mjs")).href)).replay_$x_();
-            })(),
             // Representative CLI/JS smokes for def-value-schema (4-mode mismatch + field + optional + binding)
             (async () => {
               const s = join(project, "def-value-schema-0.cirru");
@@ -2005,9 +1605,7 @@ try {
               { tag: "body-hint-contract" },
               { tag: "update-method-contract" },
             ]),
-            runAsyncOn(traitBase, "test", "--require-match"),
             runAsyncOn(traitBase, "fix", "--workflow", "strict", "--verify", "--format", "edn"),
-            runAsyncOn(traitReplaySnap, "--check-only"),
             runAsyncOn(traitReplaySnap, "--emit-path", traitOutput, "js"),
             assertModesRejected({
               snap: bodyHintSmoke, modes: [["--check-only", "--all-defs", "--format", "edn"], [], ["js"]],
@@ -2027,45 +1625,25 @@ try {
         (async () => {
           const countSrc = "tests/fixtures/count-contract.cirru";
           const restSrc = "tests/fixtures/typed-rest-spread.cirru";
-          const countDefNames = ["typed-rest-forward", "nominal-counts", "checked-open-count", "checked-string-count",
-            "checked-core-alias-count", "local-bound-counts", "typed-loop-count"];
-          const countExprs = countDefNames.flatMap(d => countDefs.get(`fix-command.main/${d}`).tests.map(t => t.code));
           const staticCountExprs = ["typed-rest-forward", "nominal-counts", "local-bound-counts", "typed-loop-count"]
             .flatMap(d => countDefs.get(`fix-command.main/${d}`).tests.map(t => t.code));
           const restExprs = restSpreadDefs.get("fix-command.main/typed-rest-forward").tests.map(t => t.code);
-          assert.equal(countExprs.length, 7);
+          assert.equal(staticCountExprs.length, 4);
           assert.equal(restExprs.length, 2);
 
           await Promise.all([
-            mapLimit(countDefNames, 4, def => runAsyncOn(countSrc, "test", `fix-command.main/${def}`, "--require-match")),
-            runAsyncOn(restSrc, "test", "fix-command.main/typed-rest-forward", "--require-match"),
-            // count-contract open JS reject + static JS replay
+            // count-contract static JS replay (open JS rejection & native tests run in-process in `p7_part8_*`)
             (async () => {
-              const sOpen = join(project, "count-open.cirru");
               const sStatic = join(project, "count-static.cirru");
-              await Promise.all([copyFile(countSrc, sOpen), copyFile(countSrc, sStatic)]);
-              await Promise.all([
-                runEditsTransactionAsync([
-                  ["edit", "def", "fix-command.main/replay-count-tests", "--input-format", "json-ast", "--code", JSON.stringify(["defn", "replay-count-tests", [], ...countExprs, "&unit"])],
-                  ["edit", "schema", "fix-command.main/replay-count-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "fix-command.main/replay-count-tests"],
-                  ["config", "set", "reload-fn", "fix-command.main/replay-count-tests"],
-                ], sOpen),
-                runEditsTransactionAsync([
-                  ["edit", "def", "fix-command.main/replay-count-tests", "--input-format", "json-ast", "--code", JSON.stringify(["defn", "replay-count-tests", [], ...staticCountExprs, "&unit"])],
-                  ["edit", "schema", "fix-command.main/replay-count-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
-                  ["config", "set", "init-fn", "fix-command.main/replay-count-tests"],
-                  ["config", "set", "reload-fn", "fix-command.main/replay-count-tests"],
-                ], sStatic),
-              ]);
+              await copyFile(countSrc, sStatic);
+              await runEditsTransactionAsync([
+                ["edit", "def", "fix-command.main/replay-count-tests", "--input-format", "json-ast", "--code", JSON.stringify(["defn", "replay-count-tests", [], ...staticCountExprs, "&unit"])],
+                ["edit", "schema", "fix-command.main/replay-count-tests", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+                ["config", "set", "init-fn", "fix-command.main/replay-count-tests"],
+                ["config", "set", "reload-fn", "fix-command.main/replay-count-tests"],
+              ], sStatic);
               const out = join(project, "count-contract-js");
-              const [, openJs] = await Promise.all([
-                runAsyncOn(sOpen, "--check-only"),
-                spawnAsync(binary, [sOpen, "--emit-path", join(project, "count-open-js"), "js"]),
-                runAsyncOn(sStatic, "--emit-path", out, "js"),
-              ]);
-              assert.equal(openJs.status, 1);
-              assert.match(openJs.stdout + openJs.stderr, /Dynamic/);
+              await runAsyncOn(sStatic, "--emit-path", out, "js");
               (await import(pathToFileURL(join(out, "fix-command.main.mjs")).href)).replay_count_tests();
             })(),
             // typed-rest-spread JS replay
@@ -2079,7 +1657,7 @@ try {
                 ["config", "set", "reload-fn", "fix-command.main/replay-count-tests"],
               ], s);
               const out = join(project, "typed-rest-spread-js");
-              await Promise.all([runAsyncOn(s, "--check-only"), runAsyncOn(s, "--emit-path", out, "js")]);
+              await runAsyncOn(s, "--emit-path", out, "js");
               (await import(pathToFileURL(join(out, "fix-command.main.mjs")).href)).replay_count_tests();
             })(),
             // set! positive JS replay + negative smoke
@@ -2122,7 +1700,7 @@ try {
               await copyFile(countSrc, mapSnap);
               await runEditsTransactionAsync([
                 ["edit", "def", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
-                  "quote $ defn rejected-map (xs) (map-list-kv xs $ fn (key value) (hint-fn $ Fn String Number (-> Number)) value)"],
+                  "quote $ defn rejected-map (xs) (map-list-kv xs $ fn (key value) (fn-type $ Fn String Number (-> Number)) value)"],
                 ["edit", "schema", "fix-command.main/rejected-map", "--input-format", "cirru", "--code",
                   "quote $ Fn (Map Number Number) (-> (List Number))"],
               ], mapSnap);
