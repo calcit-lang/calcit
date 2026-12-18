@@ -6,6 +6,7 @@ use calcit_core::snapshot;
 
 use super::entry_analysis::{collect_type_coverage_rows, count_typed_params};
 use super::ffi_boundary::{FfiBoundaryEvidence, collect_ffi_boundary_evidence};
+use super::hygiene::{HygieneReport, collect_hygiene_report};
 use super::weak_types::{collect_schema_candidates, collect_structural_candidates, collect_weak_type_rows, weak_type_suggestion};
 use super::{DefKind, StructuralCandidates, TypeCoverageRow, WeakTypeIntent, WeakTypeKind, WeakTypeRow, analysis_revision};
 use crate::cli_handlers::fix::schema_synthesis::SchemaEvidenceCandidate;
@@ -14,6 +15,7 @@ struct WeakTypeReportEvidence {
   ffi_boundaries: Vec<FfiBoundaryEvidence>,
   schema_candidates: Vec<SchemaEvidenceCandidate>,
   structural_candidates: StructuralCandidates,
+  hygiene: HygieneReport,
 }
 
 impl WeakTypeReportEvidence {
@@ -25,10 +27,12 @@ impl WeakTypeReportEvidence {
     };
     let schema_candidates = collect_schema_candidates(options, snapshot)?;
     let structural_candidates = collect_structural_candidates(options, snapshot)?;
+    let hygiene = collect_hygiene_report(options, snapshot)?;
     Ok(Self {
       ffi_boundaries,
       schema_candidates,
       structural_candidates,
+      hygiene,
     })
   }
 }
@@ -126,6 +130,7 @@ pub(crate) fn run_weak_types_report_with_rows(
     ffi_boundaries,
     schema_candidates,
     structural_candidates,
+    hygiene,
   } = WeakTypeReportEvidence::collect(options, snapshot)?;
 
   if rows.is_empty()
@@ -133,6 +138,7 @@ pub(crate) fn run_weak_types_report_with_rows(
     && schema_candidates.is_empty()
     && structural_candidates.map_shapes.is_empty()
     && structural_candidates.dispatch.is_empty()
+    && hygiene.summary.total == 0
   {
     let _ = writeln!(out, "No weak type usage found in selected namespace scope.");
     return Ok(());
@@ -196,6 +202,15 @@ pub(crate) fn run_weak_types_report_with_rows(
     intent_count.get("intentional-open").copied().unwrap_or(0),
     intent_count.get("explicit-unsafe").copied().unwrap_or(0),
     intent_count.get("declared-unit").copied().unwrap_or(0)
+  );
+  let _ = writeln!(
+    out,
+    "- hygiene: deprecated-try={} unsafe-unwrap={} runtime-type-predicate={} untyped-js-access={} total={}",
+    hygiene.summary.deprecated_try,
+    hygiene.summary.unsafe_unwrap,
+    hygiene.summary.runtime_type_predicate,
+    hygiene.summary.untyped_js_access,
+    hygiene.summary.total,
   );
   if options.ffi_evidence {
     let mut classifications = BTreeMap::<&str, usize>::new();
@@ -367,28 +382,30 @@ pub(crate) fn run_weak_types_report_with_rows(
       }
     }
   }
-  let _ = writeln!(out, "\n## Weak type details\n");
-  let _ = writeln!(out, "- detail:");
-  for kind in [
-    "schema-dynamic",
-    "schema-open",
-    "unresolved-type-slot",
-    "code-dynamic",
-    "code-nil",
-    "unsafe-coerce",
-    "data-dynamic",
-  ] {
-    if matches!(kind, "data-dynamic" | "schema-open") && !detail_count.contains_key(kind) {
-      continue;
-    }
-    let _ = writeln!(out, "  - {kind}");
-    if let Some(items) = detail_count.get(kind) {
-      for (detail, count) in items {
-        let _ = writeln!(out, "    - {detail}={count}");
+  if !rows.is_empty() {
+    let _ = writeln!(out, "\n## Weak type details\n");
+    let _ = writeln!(out, "- detail:");
+    for kind in [
+      "schema-dynamic",
+      "schema-open",
+      "unresolved-type-slot",
+      "code-dynamic",
+      "code-nil",
+      "unsafe-coerce",
+      "data-dynamic",
+    ] {
+      if matches!(kind, "data-dynamic" | "schema-open") && !detail_count.contains_key(kind) {
+        continue;
+      }
+      let _ = writeln!(out, "  - {kind}");
+      if let Some(items) = detail_count.get(kind) {
+        for (detail, count) in items {
+          let _ = writeln!(out, "    - {detail}={count}");
+        }
       }
     }
+    let _ = writeln!(out,);
   }
-  let _ = writeln!(out,);
 
   if !rows.is_empty() {
     let _ = writeln!(out, "## Weak type occurrences\n");
@@ -420,6 +437,29 @@ pub(crate) fn run_weak_types_report_with_rows(
       let _ = writeln!(out, "    fix: {}", weak_type_suggestion(occurrence));
     }
     let _ = writeln!(out,);
+  }
+
+  if !hygiene.findings.is_empty() {
+    let _ = writeln!(out, "## Hygiene findings\n");
+    let mut current_ns: Option<&str> = None;
+    let mut current_def: Option<&str> = None;
+    for finding in &hygiene.findings {
+      if current_ns != Some(finding.ns.as_str()) {
+        if current_ns.is_some() {
+          let _ = writeln!(out);
+        }
+        let _ = writeln!(out, "namespace: {}", finding.ns);
+        current_ns = Some(finding.ns.as_str());
+        current_def = None;
+      }
+      if current_def != Some(finding.def.as_str()) {
+        let _ = writeln!(out, "- def: {}", finding.def);
+        current_def = Some(finding.def.as_str());
+      }
+      let _ = writeln!(out, "  - {} ({}) @ {}", finding.category.as_str(), finding.symbol, finding.path);
+      let _ = writeln!(out, "    fix: {}", finding.suggestion);
+    }
+    let _ = writeln!(out);
   }
 
   Ok(())
@@ -727,6 +767,7 @@ pub fn format_weak_types_json_with_rows(
     ffi_boundaries,
     schema_candidates,
     structural_candidates,
+    hygiene,
   } = WeakTypeReportEvidence::collect(options, snapshot)?;
   let mut kinds = BTreeMap::<&str, usize>::new();
   let mut intents = BTreeMap::<&str, usize>::new();
@@ -795,6 +836,9 @@ pub fn format_weak_types_json_with_rows(
       ids.push((namespace.to_owned(), definition.to_owned()));
     }
   }
+  for finding in &hygiene.findings {
+    ids.push((finding.ns.clone(), finding.def.clone()));
+  }
   ids.sort();
   ids.dedup();
   let hit_count = rows.iter().map(|row| row.occurrences.len()).sum::<usize>();
@@ -847,6 +891,25 @@ pub fn format_weak_types_json_with_rows(
   } else {
     structural_candidates
   };
+  let hygiene_finding_rows = if options.summary_only {
+    Vec::new()
+  } else {
+    hygiene
+      .findings
+      .iter()
+      .map(|finding| {
+        serde_json::json!({
+          "id": format!("{}/{}", finding.ns, finding.def),
+          "namespace": finding.ns,
+          "name": finding.def,
+          "category": finding.category.as_str(),
+          "symbol": finding.symbol,
+          "path": finding.path,
+          "suggestion": finding.suggestion,
+        })
+      })
+      .collect::<Vec<_>>()
+  };
   let envelope = serde_json::json!({
     "schema_version": 9,
     "command": "analyze.weak-types",
@@ -873,8 +936,10 @@ pub fn format_weak_types_json_with_rows(
         "dispatch_candidates": dispatch_candidate_count,
         "kinds": kinds,
         "intents": intents,
+        "hygiene": hygiene.summary,
       },
       "definitions": definitions,
+      "hygiene_findings": hygiene_finding_rows,
       "evidence": {
         "ffi_boundaries": ffi_boundary_rows,
         "schema_candidates": schema_candidate_rows,
