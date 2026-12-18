@@ -834,6 +834,7 @@ fn schema_edit_tag_value_survives_canonical_snapshot_formatting() {
   handle_format(
     &EditFormatCommand {
       drop_legacy_entry_fields: vec![],
+      update_calcit_version: false,
     },
     &path,
   )
@@ -1090,6 +1091,7 @@ fn edit_format_rewrites_hint_fn_to_fn_type_while_preserving_quoted_literals() {
   handle_format(
     &EditFormatCommand {
       drop_legacy_entry_fields: vec![],
+      update_calcit_version: false,
     },
     &path,
   )
@@ -1106,4 +1108,220 @@ fn edit_format_rewrites_hint_fn_to_fn_type_while_preserving_quoted_literals() {
   let reloaded = load_snapshot(&path).expect("formatted snapshot reloads cleanly");
   let main_entry = &reloaded.files["app.main"].defs["main!"];
   assert_eq!(main_entry.code.to_string().matches("fn-type").count(), 2);
+}
+
+#[test]
+fn edit_format_parses_update_calcit_version_flag() {
+  use crate::cli_args::{CalcitCommand, EditSubcommand, ToplevelCalcit};
+  use argh::FromArgs;
+
+  let default_cmd = ToplevelCalcit::from_args(&["calcit"], &["edit", "format"]).expect("parse default edit format");
+  let Some(CalcitCommand::Edit(default_edit)) = default_cmd.subcommand else {
+    panic!("expected edit subcommand");
+  };
+  let EditSubcommand::Format(default_format) = default_edit.subcommand else {
+    panic!("expected edit format subcommand");
+  };
+  assert!(!default_format.update_calcit_version);
+
+  let update_cmd = ToplevelCalcit::from_args(&["calcit"], &["edit", "format", "--update-calcit-version"])
+    .expect("parse edit format --update-calcit-version");
+  let Some(CalcitCommand::Edit(update_edit)) = update_cmd.subcommand else {
+    panic!("expected edit subcommand");
+  };
+  let EditSubcommand::Format(update_format) = update_edit.subcommand else {
+    panic!("expected edit format subcommand");
+  };
+  assert!(update_format.update_calcit_version);
+}
+
+#[test]
+fn edit_format_without_update_flag_refuses_calcit_version_mismatch() {
+  use crate::cli_args::{EditCommand, EditSubcommand};
+
+  let fixture = TestSnapshot::from_fixture();
+  let snapshot_source = r#"{} (:package |demo) (:version |0.0.1)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (n)
+            hint-fn $ Fn Number (-> Number)
+            , n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  let deps_source = "{} (:version |0.1.0) (:calcit-version |0.1.0)\n  :dependencies $ {}\n    |calcit-lang/respo.calcit |0.16.32\n";
+  let deps_path = fixture.directory.join("deps.cirru");
+  fs::write(&fixture.path, snapshot_source).expect("write fixture snapshot");
+  fs::write(&deps_path, deps_source).expect("write deps.cirru");
+  let path = fixture.snapshot_string();
+
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: false,
+    }),
+  };
+  let error = super::handle_edit_command(&cmd, &path).expect_err("format without flag must refuse mismatch");
+  assert!(error.contains("Snapshot mutation blocked"), "error: {error}");
+  assert!(error.contains("pins Calcit 0.1.0"), "error: {error}");
+  assert_eq!(fs::read_to_string(&deps_path).expect("read deps"), deps_source);
+  assert_eq!(fs::read_to_string(&fixture.path).expect("read snapshot"), snapshot_source);
+}
+
+#[test]
+fn edit_format_with_update_flag_bumps_older_calcit_version_and_formats_snapshot() {
+  use crate::cli_args::{CALCIT_VERSION, EditCommand, EditSubcommand};
+
+  let fixture = TestSnapshot::from_fixture();
+  let snapshot_source = r#"{} (:package |demo) (:version |0.0.1)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (n)
+            hint-fn $ Fn Number (-> Number)
+            , n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  let deps_source =
+    "{} (:version |0.1.0) (:calcit-version |0.66.0-rc.1)\n  :dependencies $ {}\n    |calcit-lang/respo.calcit |0.16.32\n";
+  let deps_path = fixture.directory.join("deps.cirru");
+  fs::write(&fixture.path, snapshot_source).expect("write fixture snapshot");
+  fs::write(&deps_path, deps_source).expect("write deps.cirru");
+  let path = fixture.snapshot_string();
+
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: true,
+    }),
+  };
+  super::handle_edit_command(&cmd, &path).expect("format with --update-calcit-version should succeed");
+
+  let expected_deps = format!(
+    "{{}} (:version |0.1.0) (:calcit-version |{CALCIT_VERSION})\n  :dependencies $ {{}}\n    |calcit-lang/respo.calcit |0.16.32\n"
+  );
+  assert_eq!(fs::read_to_string(&deps_path).expect("read updated deps"), expected_deps);
+
+  let formatted_snapshot = fs::read_to_string(&fixture.path).expect("read formatted snapshot");
+  assert!(
+    formatted_snapshot.contains("fn-type $ Fn Number $ -> Number"),
+    "{formatted_snapshot}"
+  );
+  assert!(!formatted_snapshot.contains("hint-fn"), "{formatted_snapshot}");
+}
+
+#[test]
+fn edit_format_with_update_flag_refuses_newer_calcit_version_downgrade() {
+  use crate::cli_args::{EditCommand, EditSubcommand};
+
+  let fixture = TestSnapshot::from_fixture();
+  let snapshot_source = r#"{} (:package |demo) (:version |0.0.1)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (n)
+            hint-fn $ Fn Number (-> Number)
+            , n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  let deps_source = "{} (:version |0.1.0) (:calcit-version |99.0.0-alpha.1)\n";
+  let deps_path = fixture.directory.join("deps.cirru");
+  fs::write(&fixture.path, snapshot_source).expect("write fixture snapshot");
+  fs::write(&deps_path, deps_source).expect("write deps.cirru");
+  let path = fixture.snapshot_string();
+
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: true,
+    }),
+  };
+  let error = super::handle_edit_command(&cmd, &path).expect_err("format must refuse downgrading newer deps.cirru");
+  assert!(error.contains("Snapshot mutation blocked"), "error: {error}");
+  assert!(error.contains("99.0.0-alpha.1"), "error: {error}");
+  assert!(error.contains("refuses to downgrade"), "error: {error}");
+  assert_eq!(fs::read_to_string(&deps_path).expect("read deps"), deps_source);
+  assert_eq!(fs::read_to_string(&fixture.path).expect("read snapshot"), snapshot_source);
+}
+
+#[test]
+fn edit_format_with_update_flag_accepts_matching_or_absent_deps_and_keeps_deps_untouched_on_snapshot_error() {
+  use crate::cli_args::{CALCIT_VERSION, EditCommand, EditSubcommand};
+
+  let matching_deps = format!("{{}} (:calcit-version |{CALCIT_VERSION})\n");
+  for deps in [Some(matching_deps.as_str()), Some("{} (:dependencies $ {})\n"), None] {
+    let fixture = TestSnapshot::from_fixture();
+    let deps_path = fixture.directory.join("deps.cirru");
+    if let Some(content) = deps {
+      fs::write(&deps_path, content).expect("write deps.cirru");
+    }
+    let path = fixture.snapshot_string();
+    let cmd = EditCommand {
+      subcommand: EditSubcommand::Format(EditFormatCommand {
+        drop_legacy_entry_fields: vec![],
+        update_calcit_version: true,
+      }),
+    };
+    super::handle_edit_command(&cmd, &path).expect("format with matching or absent deps should succeed");
+    if let Some(content) = deps {
+      assert_eq!(fs::read_to_string(&deps_path).expect("read deps"), content);
+    } else {
+      assert!(!deps_path.exists());
+    }
+  }
+
+  let broken = TestSnapshot::from_fixture();
+  let deps_path = broken.directory.join("deps.cirru");
+  let older_deps = "{} (:calcit-version |0.1.0)\n";
+  fs::write(&deps_path, older_deps).expect("write older deps.cirru");
+  fs::write(&broken.path, "{} (:package |broken").expect("write malformed snapshot");
+  let path = broken.snapshot_string();
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: true,
+    }),
+  };
+  let error = super::handle_edit_command(&cmd, &path).expect_err("malformed snapshot should fail");
+  assert!(error.contains("Failed to parse EDN"), "error: {error}");
+  assert_eq!(fs::read_to_string(&deps_path).expect("deps must stay untouched"), older_deps);
+}
+
+#[test]
+fn deps_calcit_version_replacement_preserves_quotes_and_multiline_layout() {
+  let content = "{} (:version |0.1.0)\n  :calcit-version \"|0.65.0\"\n  :dependencies $ {} (|org/pkg |0.65.0)\n";
+  let parsed = cirru_edn::parse(content).expect("parse deps");
+  let deps = parsed.view_map().expect("view map");
+  let updated = super::update_deps_calcit_version_content(content, &deps, "0.65.0", "0.67.0").expect("update deps content");
+  assert_eq!(
+    updated,
+    "{} (:version |0.1.0)\n  :calcit-version \"|0.67.0\"\n  :dependencies $ {} (|org/pkg |0.65.0)\n"
+  );
 }

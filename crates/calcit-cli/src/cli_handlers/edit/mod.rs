@@ -20,7 +20,10 @@ use std::path::Path;
 
 use calcit_core::util::string::strip_shebang;
 
-use super::common::{guard_snapshot_mutation_toolchain, parse_path, print_cli_warning_block, resolve_definition_lookup, shell_quote};
+use super::common::{
+  deps_path_for_snapshot, guard_snapshot_mutation_toolchain, parse_path, print_cli_warning_block, resolve_definition_lookup,
+  shell_quote,
+};
 use super::cursor::{
   maintain_cursor_after_any_mutation, maintain_cursor_after_definition_delete, maintain_cursor_after_definition_move,
   maintain_cursor_after_definition_replace, maintain_cursor_after_namespace_delete, maintain_cursor_after_split_definition,
@@ -72,7 +75,7 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
   } else {
     None
   };
-  if edit_mutates_snapshot(&cmd.subcommand) {
+  if edit_mutates_snapshot(&cmd.subcommand) && !matches!(cmd.subcommand, EditSubcommand::Format(_)) {
     guard_snapshot_mutation_toolchain(snapshot_file)?;
   }
   let mut resolved = cmd.clone();
@@ -264,7 +267,186 @@ pub(super) fn load_dependency_namespaces(snapshot: &snapshot::Snapshot, snapshot
   Some(namespaces)
 }
 
+struct PendingDepsVersionUpdate {
+  deps_path: String,
+  from_version: String,
+  to_version: String,
+  updated_content: String,
+}
+
+fn staging_target_path(path: &str) -> std::path::PathBuf {
+  let path_ref = Path::new(path);
+  if path_ref.parent().is_some_and(|parent| parent.as_os_str().is_empty()) {
+    Path::new(".").join(path_ref)
+  } else {
+    path_ref.to_path_buf()
+  }
+}
+
+fn edn_maps_equal_except_calcit_version(
+  original: &cirru_edn::EdnMapView,
+  updated: &cirru_edn::EdnMapView,
+  updated_version: &str,
+) -> bool {
+  if updated.get_or_nil("calcit-version") != Edn::str(updated_version) {
+    return false;
+  }
+  if original.0.len() != updated.0.len() {
+    return false;
+  }
+  original.0.iter().all(|(key, value)| match key {
+    Edn::Tag(tag) if tag.ref_str() == "calcit-version" => updated.0.get(key) == Some(&Edn::str(updated_version)),
+    Edn::Str(text) if text.as_ref() == "calcit-version" => updated.0.get(key) == Some(&Edn::str(updated_version)),
+    _ => updated.0.get(key) == Some(value),
+  })
+}
+
+fn replace_calcit_version_preserving_layout(
+  original_content: &str,
+  original_map: &cirru_edn::EdnMapView,
+  declared: &str,
+  target_version: &str,
+) -> Option<String> {
+  const KEY_TOKENS: [&str; 3] = [":calcit-version", "|calcit-version", "\"calcit-version\""];
+  let bytes = original_content.as_bytes();
+  for key_token in KEY_TOKENS {
+    let mut search_from = 0;
+    while let Some(rel_idx) = original_content[search_from..].find(key_token) {
+      let key_start = search_from + rel_idx;
+      let key_end = key_start + key_token.len();
+      search_from = key_end;
+
+      let valid_prefix = key_start == 0
+        || original_content[..key_start]
+          .chars()
+          .next_back()
+          .is_some_and(|ch| ch.is_ascii_whitespace() || ch == '(');
+      if !valid_prefix {
+        continue;
+      }
+
+      let mut cursor = key_end;
+      let mut saw_whitespace = false;
+      while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        saw_whitespace = true;
+        cursor += 1;
+      }
+      if !saw_whitespace {
+        continue;
+      }
+
+      let (val_start, val_end, token_end) = if original_content[cursor..].starts_with('|') {
+        let start = cursor + 1;
+        let end = start + declared.len();
+        if !original_content[start..].starts_with(declared) {
+          continue;
+        }
+        (start, end, end)
+      } else if original_content[cursor..].starts_with("\"|") {
+        let start = cursor + 2;
+        let end = start + declared.len();
+        if !original_content[start..].starts_with(declared) || !original_content[end..].starts_with('"') {
+          continue;
+        }
+        (start, end, end + 1)
+      } else {
+        continue;
+      };
+
+      let valid_suffix = token_end == bytes.len()
+        || original_content[token_end..]
+          .chars()
+          .next()
+          .is_some_and(|ch| ch.is_ascii_whitespace() || ch == ')');
+      if !valid_suffix {
+        continue;
+      }
+
+      let mut candidate = String::with_capacity(original_content.len() + target_version.len());
+      candidate.push_str(&original_content[..val_start]);
+      candidate.push_str(target_version);
+      candidate.push_str(&original_content[val_end..]);
+
+      if let Ok(Edn::Map(updated_map)) = cirru_edn::parse(&candidate)
+        && edn_maps_equal_except_calcit_version(original_map, &updated_map, target_version)
+      {
+        return Some(candidate);
+      }
+    }
+  }
+  None
+}
+
+fn update_deps_calcit_version_content(
+  original_content: &str,
+  original_map: &cirru_edn::EdnMapView,
+  declared: &str,
+  target_version: &str,
+) -> Result<String, String> {
+  if let Some(updated) = replace_calcit_version_preserving_layout(original_content, original_map, declared, target_version) {
+    return Ok(updated);
+  }
+  let mut updated_map = original_map.clone();
+  let key = if updated_map.str_get("calcit-version").is_some() {
+    Edn::str("calcit-version")
+  } else {
+    Edn::tag("calcit-version")
+  };
+  updated_map.insert(key, Edn::str(target_version));
+  cirru_edn::format(&Edn::Map(updated_map), true).map_err(|error| format!("Failed to format updated deps.cirru EDN: {error}"))
+}
+
+fn prepare_deps_calcit_version_update(snapshot_file: &str) -> Result<Option<PendingDepsVersionUpdate>, String> {
+  let deps_path = deps_path_for_snapshot(snapshot_file);
+  if !Path::new(&deps_path).exists() {
+    return Ok(None);
+  }
+
+  let content = fs::read_to_string(&deps_path).map_err(|error| format!("Failed to read {deps_path}: {error}"))?;
+  let data = cirru_edn::parse(&content).map_err(|error| format!("Failed to parse {deps_path}: {error}"))?;
+  let deps = data
+    .view_map()
+    .map_err(|error| format!("Invalid dependency manifest {deps_path}: {error}"))?;
+  let declared = match deps.get_or_nil("calcit-version") {
+    Edn::Str(version) if !version.trim().is_empty() => version.to_string(),
+    Edn::Str(_) | Edn::Nil => return Ok(None),
+    value => return Err(format!("Invalid :calcit-version in {deps_path}: expected a string, got {value}")),
+  };
+
+  let declared_ver =
+    semver::Version::parse(&declared).map_err(|error| format!("Invalid :calcit-version '{declared}' in {deps_path}: {error}"))?;
+  let running = crate::cli_args::CALCIT_VERSION;
+  let running_ver = semver::Version::parse(running).map_err(|error| format!("Invalid running CLI version '{running}': {error}"))?;
+
+  if declared == running {
+    return Ok(None);
+  }
+  if declared_ver > running_ver {
+    let quoted_deps_path = shell_quote(&deps_path);
+    return Err(format!(
+      "Snapshot mutation blocked: {deps_path} pins newer Calcit {declared}, but the running CLI is {running} (`--update-calcit-version` refuses to downgrade).\n\
+       Re-run with Calcit {declared} or newer, or explicitly update {quoted_deps_path} if you intend to target {running}.\n\
+       No changes were written to {deps_path} or {snapshot_file}."
+    ));
+  }
+
+  let updated_content = update_deps_calcit_version_content(&content, &deps, &declared, running)?;
+  Ok(Some(PendingDepsVersionUpdate {
+    deps_path,
+    from_version: declared,
+    to_version: running.to_owned(),
+    updated_content,
+  }))
+}
+
 fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), String> {
+  let pending_deps_update = if opts.update_calcit_version {
+    prepare_deps_calcit_version_update(snapshot_file)?
+  } else {
+    guard_snapshot_mutation_toolchain(snapshot_file)?;
+    None
+  };
+
   let original_content = fs::read_to_string(snapshot_file).map_err(|e| format!("Failed to read {snapshot_file}: {e}"))?;
   let mut original_edn = cirru_edn::parse(&original_content).map_err(|e| format!("Failed to parse EDN: {e}"))?;
   let dropped_fields = snapshot::drop_legacy_entry_fields(&mut original_edn, &opts.drop_legacy_entry_fields)?;
@@ -279,10 +461,46 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let shortened_type_names = snapshot::shorten_snapshot_type_names(&mut snapshot, dependency_namespaces.as_ref());
   let formatted_content = render_snapshot_content(&snapshot)?;
 
-  if formatted_content == original_content {
+  let snapshot_changed = formatted_content != original_content;
+  let staged_snapshot = if snapshot_changed {
+    Some(calcit_core::util::atomic_write::stage_atomic_file(
+      &staging_target_path(snapshot_file),
+      formatted_content.as_bytes(),
+      "snapshot",
+    )?)
+  } else {
+    None
+  };
+  let staged_deps = pending_deps_update
+    .as_ref()
+    .map(|update| {
+      calcit_core::util::atomic_write::stage_atomic_file(
+        &staging_target_path(&update.deps_path),
+        update.updated_content.as_bytes(),
+        "deps manifest",
+      )
+    })
+    .transpose()?;
+
+  if let Some(staged) = staged_snapshot {
+    staged.commit()?;
+  }
+  if let Some(staged) = staged_deps {
+    staged.commit()?;
+  }
+
+  if let Some(update) = &pending_deps_update {
+    println!(
+      "{} Updated :calcit-version in '{}': {} -> {}",
+      "✓".green(),
+      update.deps_path.cyan(),
+      update.from_version,
+      update.to_version
+    );
+  }
+  if !snapshot_changed {
     println!("{} No formatting changes for '{}'", "·".dimmed(), snapshot_file.dimmed());
   } else {
-    calcit_core::util::atomic_write::write_snapshot(snapshot_file, formatted_content.as_bytes())?;
     println!("{} Formatted snapshot file '{}'", "✓".green(), snapshot_file.cyan());
   }
   if stripped_require_lists > 0 {
