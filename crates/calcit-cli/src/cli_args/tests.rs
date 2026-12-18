@@ -1,0 +1,261 @@
+use super::*;
+
+#[test]
+fn parses_config_unset_target() {
+  let parsed = ToplevelCalcit::from_args(&["calcit"], &["config", "unset", "target"]).expect("parse config unset");
+  let Some(CalcitCommand::Config(cmd)) = parsed.subcommand else {
+    panic!("expected config subcommand");
+  };
+  let ConfigSubcommand::Unset(opts) = cmd.subcommand else {
+    panic!("expected config unset subcommand");
+  };
+  assert_eq!(opts.entry, None);
+  assert_eq!(opts.key, "target");
+
+  let named = ToplevelCalcit::from_args(&["calcit"], &["config", "unset", "--entry", "server", "target"]).expect("parse named unset");
+  let Some(CalcitCommand::Config(cmd)) = named.subcommand else {
+    panic!("expected config subcommand");
+  };
+  let ConfigSubcommand::Unset(opts) = cmd.subcommand else {
+    panic!("expected config unset subcommand");
+  };
+  assert_eq!(opts.entry.as_deref(), Some("server"));
+}
+
+#[test]
+fn parses_public_wasm_commands_with_distinct_targets() {
+  let wasm = ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "--emit-path", "target/core", "--check-only"])
+    .expect("parse calcit wasm");
+  let Some(CalcitCommand::EmitWasm(options)) = wasm.subcommand else {
+    panic!("expected wasm subcommand");
+  };
+  assert_eq!(options.input.as_deref(), Some("app.cirru"));
+  assert_eq!(options.emit_path.as_deref(), Some("target/core"));
+  assert_eq!(options.boundary, "native");
+  assert!(options.check_only);
+
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--perceus", "-o", "dist/perceus.wasm"]).is_err(),
+    "`wasm --perceus` must be rejected after 0.65.0 compatibility alias retirement"
+  );
+
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--legacy-wasm"]).is_err(),
+    "`--legacy-wasm` must be rejected after legacy emit_wasm retirement"
+  );
+
+  let component =
+    ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "--boundary", "component"]).expect("parse component boundary");
+  let Some(CalcitCommand::EmitWasm(options)) = component.subcommand else {
+    panic!("expected wasm subcommand");
+  };
+  assert_eq!(options.boundary, "component");
+
+  let wasi =
+    ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--init-fn", "app.main/main!"]).expect("parse calcit wasi");
+  let Some(CalcitCommand::EmitWasi(options)) = wasi.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.input.as_deref(), Some("command.cirru"));
+  assert_eq!(options.init_fn.as_deref(), Some("app.main/main!"));
+  assert_eq!(options.boundary, "component");
+  assert_eq!(options.world, "command");
+  assert_eq!(options.output, None);
+
+  let wasi_output = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["wasi", "app.cirru", "--world", "http", "--output", "build/web_api.wasm"],
+  )
+  .expect("parse calcit wasi --output");
+  let Some(CalcitCommand::EmitWasi(options)) = wasi_output.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "http");
+  assert_eq!(options.output.as_deref(), Some("build/web_api.wasm"));
+
+  let wasm_short_output =
+    ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "-o", "dist/core.wasm"]).expect("parse calcit wasm -o");
+  let Some(CalcitCommand::EmitWasm(options)) = wasm_short_output.subcommand else {
+    panic!("expected wasm subcommand");
+  };
+  assert_eq!(options.output.as_deref(), Some("dist/core.wasm"));
+  assert!(!options.check_only);
+
+  let http = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http"]).expect("parse WASI HTTP proxy world");
+  let Some(CalcitCommand::EmitWasi(options)) = http.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.boundary, "component");
+  assert_eq!(options.world, "http");
+  assert_eq!(options.wasi_version, None);
+  assert!(!options.emit_core);
+
+  let http_020 = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http", "--wasi-version", "0.2.0"])
+    .expect("parse WASI HTTP --wasi-version 0.2.0");
+  let Some(CalcitCommand::EmitWasi(options)) = http_020.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "http");
+  assert_eq!(options.wasi_version.as_deref(), Some("0.2.0"));
+
+  let emit_core_http = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http", "--emit-core"])
+    .expect("parse WASI HTTP emit-core flag");
+  let Some(CalcitCommand::EmitWasi(options)) = emit_core_http.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "http");
+  assert!(options.emit_core);
+
+  let emit_core_cmd =
+    ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--emit-core"]).expect("parse WASI command emit-core flag");
+  let Some(CalcitCommand::EmitWasi(options)) = emit_core_cmd.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "command");
+  assert!(options.emit_core);
+
+  let realtime =
+    ToplevelCalcit::from_args(&["calcit"], &["wasi", "server.cirru", "--world", "realtime"]).expect("parse WASI realtime world");
+  let Some(CalcitCommand::EmitWasi(options)) = realtime.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.boundary, "component");
+  assert_eq!(options.world, "realtime");
+  assert!(!options.emit_core);
+
+  let emit_core_realtime = ToplevelCalcit::from_args(&["calcit"], &["wasi", "server.cirru", "--world", "realtime", "--emit-core"])
+    .expect("parse WASI realtime emit-core flag");
+  let Some(CalcitCommand::EmitWasi(options)) = emit_core_realtime.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "realtime");
+  assert!(options.emit_core);
+
+  let component = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["wasi", "actor.cirru", "--world", "component", "--output", "build/component.wasm"],
+  )
+  .expect("parse WASI component world");
+  let Some(CalcitCommand::EmitWasi(options)) = component.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.boundary, "component");
+  assert_eq!(options.world, "component");
+  assert_eq!(options.output.as_deref(), Some("build/component.wasm"));
+  assert!(!options.emit_core);
+
+  let emit_core_component = ToplevelCalcit::from_args(&["calcit"], &["wasi", "actor.cirru", "--world", "component", "--emit-core"])
+    .expect("parse WASI component emit-core flag");
+  let Some(CalcitCommand::EmitWasi(options)) = emit_core_component.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.world, "component");
+  assert!(options.emit_core);
+
+  let preview1 = ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--boundary", "native"])
+    .expect("parse WASI Preview 1 command boundary");
+  let Some(CalcitCommand::EmitWasi(options)) = preview1.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.boundary, "native");
+}
+
+#[test]
+fn parses_keep_going_check_report_options() {
+  let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "--check-only", "--keep-going", "--format", "edn"])
+    .expect("parse keep-going strict check");
+  assert_eq!(command.input, "app.cirru");
+  assert!(command.check_only);
+  assert!(command.keep_going);
+  assert_eq!(command.format, "edn");
+}
+
+#[test]
+fn parses_incremental_check_only_option() {
+  let command =
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "--check-only", "--incremental"]).expect("parse incremental strict check");
+  assert_eq!(command.input, "app.cirru");
+  assert!(command.check_only);
+  assert!(command.incremental);
+  assert!(!command.keep_going);
+}
+
+#[test]
+fn parses_all_defs_check_only_option() {
+  let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "--check-only", "--all-defs", "--format", "edn"])
+    .expect("parse all-definitions strict check");
+  assert!(command.check_only);
+  assert!(command.all_defs);
+  assert!(!command.summary_only);
+  assert_eq!(command.format, "edn");
+}
+
+#[test]
+fn parses_all_defs_summary_only_check_only_option() {
+  let command = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["app.cirru", "--check-only", "--all-defs", "--summary-only", "--format", "edn"],
+  )
+  .expect("parse all-definitions summary-only strict check");
+  assert!(command.check_only);
+  assert!(command.all_defs);
+  assert!(command.summary_only);
+  assert_eq!(command.format, "edn");
+}
+
+#[test]
+fn parses_js_emit_path_and_rejects_retired_typed_ir_alias() {
+  let command =
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--emit-path", "dist/typed-js"]).expect("parse js --emit-path");
+  assert_eq!(command.input, "app.cirru");
+  let Some(CalcitCommand::EmitJs(options)) = command.subcommand else {
+    panic!("expected js subcommand");
+  };
+  assert_eq!(options.emit_path.as_deref(), Some("dist/typed-js"));
+  assert!(!options.watch);
+  assert!(!options.check_only);
+
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--typed-ir"]).is_err(),
+    "`js --typed-ir` must be rejected after 0.65.0 compatibility alias retirement"
+  );
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["--skip-arity-check", "app.cirru", "js"]).is_err(),
+    "`--skip-arity-check` must be rejected after 0.65.0 retirement"
+  );
+
+  let default_js = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js"]).expect("parse default js");
+  let Some(CalcitCommand::EmitJs(default_options)) = default_js.subcommand else {
+    panic!("expected js subcommand");
+  };
+  assert_eq!(default_options.emit_path, None);
+}
+
+#[test]
+fn parses_wasi_output_and_rejects_retired_perceus_alias() {
+  let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "-o", "dist/app.wasm"]).expect("parse wasi -o");
+  assert_eq!(command.input, "app.cirru");
+  let Some(CalcitCommand::EmitWasi(options)) = command.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert_eq!(options.output.as_deref(), Some("dist/app.wasm"));
+
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--perceus", "-o", "dist/app.wasm"]).is_err(),
+    "`wasi --perceus` must be rejected after 0.65.0 compatibility alias retirement"
+  );
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--legacy-wasm"]).is_err(),
+    "`--legacy-wasm` must be rejected after legacy emit_wasm retirement"
+  );
+}
+
+#[test]
+fn parses_strict_typed_ir_flag() {
+  let strict = ToplevelCalcit::from_args(&["calcit"], &["--strict-typed-ir", "app.cirru"]).expect("parse --strict-typed-ir");
+  assert!(strict.strict_typed_ir);
+  assert_eq!(strict.input, "app.cirru");
+
+  let default_cmd = ToplevelCalcit::from_args(&["calcit"], &["app.cirru"]).expect("parse default");
+  assert!(!default_cmd.strict_typed_ir);
+}
