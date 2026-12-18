@@ -905,6 +905,11 @@ pub(super) fn infer_option_or_result_method_return_type(
       "and-then" => args.first().and_then(|cb| cb.ty.resolve_to_fn()).map(|sig| sig.return_type.clone()),
       "ok" => Some(CalcitTypeAnnotation::core_option_type(ok_ty)),
       "err" => Some(CalcitTypeAnnotation::core_option_type(err_ty)),
+      "fold" => args
+        .first()
+        .and_then(|cb| cb.ty.resolve_to_fn())
+        .map(|sig| sig.return_type.clone())
+        .or_else(|| args.get(1).and_then(|cb| cb.ty.resolve_to_fn()).map(|sig| sig.return_type.clone())),
       _ => None,
     };
   }

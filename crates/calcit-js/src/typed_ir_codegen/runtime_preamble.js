@@ -281,6 +281,7 @@ function $callMethod(receiver, method, ...args) {
       case "map-err": return $resultMapErr(receiver, args[0]);
       case "and-then": return $resultAndThen(receiver, args[0]);
       case "or-else": return $resultOrElse(receiver, args[0]);
+      case "fold": return $resultFold(receiver, args[0], args[1]);
       case "eq?": return $eq(receiver, args[0]);
     }
   }
@@ -2998,6 +2999,10 @@ function $resultErr(res) {
   return res && res.tag === "err" ? $some(res.fields[0]) : $none;
 }
 
+function $resultFold(res, onErr, onOk) {
+  return res && res.tag === "ok" ? onOk(res.fields[0]) : onErr(res?.fields?.[0]);
+}
+
 function $flatMap(xs, f) {
   const out = [];
   for (const item of xs) {
@@ -3019,6 +3024,45 @@ function $filterMap(xs, f) {
     if (res && res.tag === "some") out.push(res.fields[0]);
   }
   return out;
+}
+
+function $listFindMap(xs, f) {
+  for (const item of xs) {
+    const res = f(item);
+    if (res && res.tag === "some") return res;
+  }
+  return $none;
+}
+
+function $listPartition(xs, pred) {
+  const matched = [];
+  const unmatched = [];
+  for (const item of xs) {
+    if (pred(item)) matched.push(item);
+    else unmatched.push(item);
+  }
+  return [matched, unmatched];
+}
+
+function $listZip(xs, ys) {
+  const len = Math.min(xs.length, ys.length);
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    out.push([xs[i], ys[i]]);
+  }
+  return out;
+}
+
+function $mapMapValues(m, f) {
+  const out = new Map();
+  for (const [k, v] of m) out.set(k, f(v));
+  return out;
+}
+
+function $strSplitOnce(s, sep) {
+  const idx = s.indexOf(sep);
+  if (idx < 0) return $none;
+  return $some([s.slice(0, idx), s.slice(idx + sep.length)]);
 }
 
 function $filterMapKv(m, f) {
