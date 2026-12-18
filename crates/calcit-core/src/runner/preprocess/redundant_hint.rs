@@ -29,8 +29,8 @@ pub(super) enum HintRepeat {
 }
 
 /// Compares a written body hint with the expected callback contract. A hint
-/// with generics, bounds, features, an open reason or an async marker of its
-/// own always says more than the context.
+/// with generics, bounds, an open reason, or differing features/async
+/// invocation says more than (or differs from) the context.
 pub(super) fn compare_with_expected(
   hint: &CalcitFnTypeAnnotation,
   expected: &CalcitFnTypeAnnotation,
@@ -39,9 +39,9 @@ pub(super) fn compare_with_expected(
 ) -> HintRepeat {
   if !hint.generics.is_empty()
     || !hint.where_bounds.is_empty()
-    || !hint.features.is_empty()
     || hint.open_reason.0.is_some()
-    || hint.is_async_invocation()
+    || hint.is_async_invocation() != expected.is_async_invocation()
+    || hint.features != expected.features
     || hint.arg_types.len() != expected.arg_types.len()
   {
     return HintRepeat::No;

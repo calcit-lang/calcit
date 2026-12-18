@@ -12581,6 +12581,118 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
 }
 
 #[test]
+fn redundant_hint_compare_with_expected_respects_features_and_async_parity() {
+  let _guard = lock_preprocess_test_state();
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let respo_ns = "tests.respo_ui";
+  let app_ns = "tests.app_comp";
+  snap.files.insert(
+    respo_ns.to_owned(),
+    crate::snapshot::create_file_from_snippet(
+      r#"ns tests.respo_ui
+
+defstruct Event (:kind Tag)
+deftype DispatchFn (Fn Tag Dynamic (-> Unit) (:features :state))
+"#,
+    )
+    .expect("respo snippet parses"),
+  );
+  snap.files.insert(
+    app_ns.to_owned(),
+    crate::snapshot::create_file_from_snippet(
+      r#"ns tests.app_comp
+  :require
+    tests.respo_ui :refer $ Event DispatchFn
+
+defn placeholder () &unit
+"#,
+    )
+    .expect("app snippet parses"),
+  );
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+
+  let make_sig = |args: Vec<Arc<CalcitTypeAnnotation>>, ret: Arc<CalcitTypeAnnotation>, features: &[&str], is_async: bool| {
+    let mut sig = CalcitFnTypeAnnotation::simple(vec![], args, None, ret, features.iter().map(|tag| EdnTag::from(*tag)).collect());
+    if is_async {
+      sig = sig.with_async_invocation();
+    }
+    sig
+  };
+
+  let event_local = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Event"), Arc::new(vec![])));
+  let dispatch_local = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("DispatchFn"), Arc::new(vec![])));
+  let event_qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("tests.respo_ui/Event"), Arc::new(vec![])));
+  let dispatch_qualified = Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("tests.respo_ui/DispatchFn"),
+    Arc::new(vec![]),
+  ));
+  let unit = Arc::new(CalcitTypeAnnotation::Unit);
+
+  // Exact `:features :io :state` parity across `:refer` vs qualified types matches.
+  let expected_on_click = make_sig(
+    vec![event_qualified.clone(), dispatch_qualified.clone()],
+    unit.clone(),
+    &["io", "state"],
+    false,
+  );
+  let matching_hint = make_sig(
+    vec![event_local.clone(), dispatch_local.clone()],
+    unit.clone(),
+    &["state", "io"],
+    false,
+  );
+  assert_eq!(
+    redundant_hint::compare_with_expected(&matching_hint, &expected_on_click, &[], app_ns),
+    redundant_hint::HintRepeat::Whole
+  );
+
+  // Weaker, empty, stronger, or differing features must NOT match.
+  for bad_features in [&[][..], &["io"][..], &["state"][..], &["io", "state", "js-ffi"][..]] {
+    let hint = make_sig(vec![event_local.clone(), dispatch_local.clone()], unit.clone(), bad_features, false);
+    assert_eq!(
+      redundant_hint::compare_with_expected(&hint, &expected_on_click, &[], app_ns),
+      redundant_hint::HintRepeat::No,
+      "features {bad_features:?} must not match [:io, :state]"
+    );
+  }
+
+  // `:async` parity: matching `:async` matches, mismatched `:async` does not.
+  let expected_async = make_sig(vec![event_qualified.clone()], unit.clone(), &[], true);
+  let hint_async = make_sig(vec![event_local.clone()], unit.clone(), &[], true);
+  let hint_sync = make_sig(vec![event_local], unit.clone(), &[], false);
+  assert_eq!(
+    redundant_hint::compare_with_expected(&hint_async, &expected_async, &[], app_ns),
+    redundant_hint::HintRepeat::Whole
+  );
+  assert_eq!(
+    redundant_hint::compare_with_expected(&hint_sync, &expected_async, &[], app_ns),
+    redundant_hint::HintRepeat::No
+  );
+
+  let expected_sync = make_sig(vec![event_qualified], unit.clone(), &[], false);
+  assert_eq!(
+    redundant_hint::compare_with_expected(&hint_async, &expected_sync, &[], app_ns),
+    redundant_hint::HintRepeat::No
+  );
+
+  // Combined `:features` + `:async` must match both exactly.
+  let expected_both = make_sig(vec![dispatch_qualified], unit.clone(), &["io", "state"], true);
+  let hint_both = make_sig(vec![dispatch_local.clone()], unit.clone(), &["io", "state"], true);
+  let hint_missing_async = make_sig(vec![dispatch_local], unit, &["io", "state"], false);
+  assert_eq!(
+    redundant_hint::compare_with_expected(&hint_both, &expected_both, &[], app_ns),
+    redundant_hint::HintRepeat::Whole
+  );
+  assert_eq!(
+    redundant_hint::compare_with_expected(&hint_missing_async, &expected_both, &[], app_ns),
+    redundant_hint::HintRepeat::No
+  );
+}
+
+#[test]
 fn legacy_fn_constructor_syntax_emits_w_legacy_syntax_in_type_forms() {
   let _guard = lock_preprocess_test_state();
   let _features = CurrentFnFeaturesGuard::js_ffi();
@@ -12802,4 +12914,133 @@ fn legacy_fn_constructor_syntax_emits_w_legacy_syntax_in_type_forms() {
       "canonical (Fn ...) form `{canonical_expr}` must not emit W_LEGACY_SYNTAX, got: {advisories:?}"
     );
   }
+}
+
+#[test]
+fn redundant_hint_records_matching_effectful_and_async_callbacks_but_skips_mismatches() {
+  let _guard = lock_preprocess_test_state();
+  clear_redundant_hint_sites();
+  let respo_ns = "tests.respo_types";
+  let app_ns = "tests.respo_component";
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  snap.files.insert(
+    respo_ns.to_owned(),
+    crate::snapshot::create_file_from_snippet(
+      r#"ns tests.respo_types
+
+defstruct Event (:kind Tag)
+deftype DispatchFn (Fn Tag Dynamic (-> Unit) (:features :state))
+defstruct ButtonAttrs
+  :on-click $ Option (Fn Event DispatchFn (-> Unit) (:features :io :state))
+"#,
+    )
+    .expect("respo types parse"),
+  );
+  snap.files.insert(
+    app_ns.to_owned(),
+    crate::snapshot::create_file_from_snippet(
+      r#"ns tests.respo_component
+  :require
+    tests.respo_types :refer $ Event DispatchFn ButtonAttrs
+
+defn run-async (f)
+  hint-fn $ Fn (Fn Number (-> Number) (:async)) (-> Unit)
+  , &unit
+
+defn run-async-io (f)
+  hint-fn $ Fn (Fn Number (-> Number) (:async) (:features :io)) (-> Unit)
+  , &unit
+
+defn matching-on-click ()
+  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  ButtonAttrs :on-click $ fn (e d!)
+    fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
+    d! (:kind e) &unit
+
+defn weaker-on-click ()
+  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  ButtonAttrs :on-click $ fn (e d!)
+    fn-type $ Fn Event DispatchFn (-> Unit) (:features :io)
+    d! (:kind e) &unit
+
+defn extra-feature-on-click ()
+  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  ButtonAttrs :on-click $ fn (e d!)
+    fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state :js-ffi)
+    d! (:kind e) &unit
+
+defn matching-async ()
+  hint-fn $ Fn (-> Unit)
+  run-async $ fn (n)
+    fn-type $ Fn Number (-> Number) (:async)
+    , n
+
+defn non-matching-async ()
+  hint-fn $ Fn (-> Unit)
+  run-async-io $ fn (n)
+    fn-type $ Fn Number (-> Number) (:async)
+    , n
+
+defn if-branch-on-click (flag)
+  hint-fn $ Fn Bool (-> ButtonAttrs) (:features :io :state)
+  ButtonAttrs :on-click $ if flag
+    fn (e d!)
+      fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
+      d! (:kind e) &unit
+    fn (e d!)
+      fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
+      d! (:kind e) &unit
+"#,
+    )
+    .expect("app component parses"),
+  );
+  set_project_namespaces(&HashSet::from([respo_ns.to_owned(), app_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear caches");
+
+  let prep_warnings = RefCell::new(vec![]);
+  for def in ["Event", "DispatchFn", "ButtonAttrs"] {
+    ensure_ns_def_compiled(respo_ns, def, &prep_warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("{def} failed to compile: {err:?}"));
+  }
+  for def in ["run-async", "run-async-io"] {
+    ensure_ns_def_compiled(app_ns, def, &prep_warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("{def} failed to compile: {err:?}"));
+  }
+
+  let warnings = RefCell::new(vec![]);
+  for def in [
+    "matching-on-click",
+    "weaker-on-click",
+    "extra-feature-on-click",
+    "matching-async",
+    "non-matching-async",
+    "if-branch-on-click",
+  ] {
+    ensure_ns_def_compiled(app_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("{def} failed to compile: {err:?}"));
+  }
+  assert!(
+    warnings.borrow().is_empty(),
+    "expected 0 preprocess warnings, got: {:?}",
+    warnings.borrow()
+  );
+
+  let sites = redundant_hint_sites();
+  let mut defs: Vec<String> = sites.iter().map(|site| format!("{}/{}", site.ns, site.def)).collect();
+  defs.sort();
+  assert_eq!(
+    defs,
+    vec![
+      format!("{app_ns}/if-branch-on-click"),
+      format!("{app_ns}/if-branch-on-click"),
+      format!("{app_ns}/matching-async"),
+      format!("{app_ns}/matching-on-click"),
+    ],
+    "unexpected redundant hint sites: {sites:?}"
+  );
+  clear_redundant_hint_sites();
 }
