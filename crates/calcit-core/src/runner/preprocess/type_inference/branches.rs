@@ -219,32 +219,36 @@ pub(super) fn merge_if_branch_types(
       left: &Arc<CalcitTypeAnnotation>,
       right: &Arc<CalcitTypeAnnotation>,
     ) -> crate::calcit::type_annotation::StructuralJoinOutcome {
-      use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_type_slices_with};
-      if let (Some((ld, la)), Some((rd, ra))) = (nominal_enum_parts(left.as_ref()), nominal_enum_parts(right.as_ref()))
-        && !la.is_empty()
-        && (ld == rd || ld.same_nominal_definition(&rd))
-      {
-        return match join_type_slices_with(None, &la, &ra, |_, x, y| merge_if_branch_types(x.clone(), y.clone())) {
-          Some(joined_args) => Out::Joined(Arc::new(match ld.definition_ref() {
-            Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), joined_args),
-            None => CalcitTypeAnnotation::Enum(ld, joined_args),
-          })),
-          None => Out::Incompatible,
-        };
+      use crate::calcit::type_annotation::{StructuralJoinOutcome as Out, join_nominal_family};
+      let join_one = |_: Option<&Arc<CalcitTypeAnnotation>>, x: &Arc<CalcitTypeAnnotation>, y: &Arc<CalcitTypeAnnotation>| {
+        merge_if_branch_types(x.clone(), y.clone())
+      };
+      match join_nominal_family(
+        None,
+        left,
+        right,
+        |t| nominal_enum_parts(t.as_ref()).filter(|(_, a)| !a.is_empty()),
+        |ld, rd| ld == rd || ld.same_nominal_definition(rd),
+        |ld, args| match ld.definition_ref() {
+          Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), args),
+          None => CalcitTypeAnnotation::Enum(ld, args),
+        },
+        join_one,
+      ) {
+        Out::NotApplicable => join_nominal_family(
+          None,
+          left,
+          right,
+          |t| nominal_struct_parts(t.as_ref()).filter(|(_, a)| !a.is_empty()),
+          |ld, rd| ld == rd || ld.same_nominal_definition(rd),
+          |ld, args| match ld.definition_ref.as_ref() {
+            Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), args),
+            None => CalcitTypeAnnotation::Struct(ld, args),
+          },
+          join_one,
+        ),
+        outcome => outcome,
       }
-      if let (Some((ld, la)), Some((rd, ra))) = (nominal_struct_parts(left.as_ref()), nominal_struct_parts(right.as_ref()))
-        && !la.is_empty()
-        && (ld == rd || ld.same_nominal_definition(&rd))
-      {
-        return match join_type_slices_with(None, &la, &ra, |_, x, y| merge_if_branch_types(x.clone(), y.clone())) {
-          Some(joined_args) => Out::Joined(Arc::new(match ld.definition_ref.as_ref() {
-            Some(r) => CalcitTypeAnnotation::TypeRef(r.clone(), joined_args),
-            None => CalcitTypeAnnotation::Struct(ld, joined_args),
-          })),
-          None => Out::Incompatible,
-        };
-      }
-      Out::NotApplicable
     }
     fn match_type_ref_names(&self, left: &Arc<CalcitTypeAnnotation>, n1: &str, right: &Arc<CalcitTypeAnnotation>, n2: &str) -> bool {
       n1 == n2 && left.resolve_schema_alias().is_none() && right.resolve_schema_alias().is_none()

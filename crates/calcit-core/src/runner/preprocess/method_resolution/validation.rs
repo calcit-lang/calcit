@@ -114,15 +114,8 @@ pub(in super::super) fn retired_core_struct_method_migration(
   receiver: &CalcitTypeAnnotation,
   method_name: &str,
 ) -> Option<&'static str> {
-  let is_core = |name: &str| {
-    let qualified = format!("calcit.core/{name}");
-    if let CalcitTypeAnnotation::TypeRef(type_name, _) = receiver {
-      return type_name.as_ref() == qualified;
-    }
-    receiver.resolve_to_struct().is_some_and(|base| {
-      base.definition_ref.as_deref() == Some(qualified.as_str()) || (base.definition_ref.is_none() && base.name.ref_str() == name)
-    })
-  };
+  let resolved = receiver.resolve_to_struct();
+  let is_core = |name: &str| receiver.matches_core_struct(resolved.as_ref(), name);
   match method_name {
     "write-text" if is_core("FsPath") => Some("`.write-text` was a same-implementation alias; use `.write-text!`"),
     "resolve" if is_core("FfiResponse") => Some("`.resolve` was a same-implementation alias; use `.resolve!`"),

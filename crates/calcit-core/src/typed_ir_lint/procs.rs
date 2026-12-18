@@ -51,10 +51,7 @@ fn is_valid_impl_head_type(env: &CoreLintEnv<'_>, ty: &Arc<Ty>, ns: &str, depth:
     let decl_ns = uk.rsplit_once('/').map_or(ns, |(u_ns, _)| u_ns);
     return !members.is_empty() && members.iter().all(|m| is_valid_impl_head_type(env, m, decl_ns, depth + 1));
   }
-  matches!(
-    u.as_ref(),
-    Ty::TraitSet(_) | Ty::TraitDef(_) | Ty::OpenFamily(OpenTypeFamily::TraitDef) | Ty::Tag | Ty::Symbol | Ty::String | Ty::Never
-  )
+  u.is_valid_impl_head_leaf()
 }
 
 impl Linter<'_, '_> {
@@ -359,8 +356,8 @@ impl Linter<'_, '_> {
         return Some(Ty::core_option_type(v_ty.clone()));
       }
       CalcitProc::NativeMapAssoc => {
-        let extra = arg_tys.len() - 1;
-        if !extra.is_multiple_of(2) {
+        if !CalcitProc::map_assoc_arity_ok(arg_tys.len()) {
+          let extra = arg_tys.len().saturating_sub(1);
           return self.fail_arity(format!("`&map:assoc` expects key/value pairs after map, got {extra} extra arg(s)"));
         }
         if !matches!(env.unfold_type_alias(arg_tys.first()?, ns).as_ref(), Ty::Map(_, _)) {

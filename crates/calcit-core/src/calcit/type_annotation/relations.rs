@@ -450,6 +450,49 @@ pub(crate) fn join_type_slices_with(
     .map(Arc::new)
 }
 
+/// Join two nominal types belonging to the same family (e.g. two `Struct`s or two `Enum`s)
+/// by resolving both sides, checking nominal identity, aligning optional expected type arguments,
+/// and joining type-argument slices elementwise.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn join_nominal_family<D, A: AsRef<Vec<Arc<CalcitTypeAnnotation>>>>(
+  u_exp: Option<&Arc<CalcitTypeAnnotation>>,
+  u_l: &Arc<CalcitTypeAnnotation>,
+  u_r: &Arc<CalcitTypeAnnotation>,
+  resolve: impl Fn(&Arc<CalcitTypeAnnotation>) -> Option<(D, A)>,
+  same_id: impl Fn(&D, &D) -> bool,
+  wrap: impl FnOnce(D, Arc<Vec<Arc<CalcitTypeAnnotation>>>) -> CalcitTypeAnnotation,
+  join_one: impl FnMut(
+    Option<&Arc<CalcitTypeAnnotation>>,
+    &Arc<CalcitTypeAnnotation>,
+    &Arc<CalcitTypeAnnotation>,
+  ) -> Option<Arc<CalcitTypeAnnotation>>,
+) -> StructuralJoinOutcome {
+  let Some((d1, a1)) = resolve(u_l) else {
+    return StructuralJoinOutcome::NotApplicable;
+  };
+  let Some((d2, a2)) = resolve(u_r) else {
+    return StructuralJoinOutcome::NotApplicable;
+  };
+  if !same_id(&d1, &d2) {
+    return StructuralJoinOutcome::NotApplicable;
+  }
+  let exp_args = match u_exp {
+    Some(exp) => match resolve(exp).filter(|(de, _)| same_id(de, &d1)) {
+      Some((_, ea)) => Some(ea),
+      None => return StructuralJoinOutcome::Incompatible,
+    },
+    None => None,
+  };
+  join_type_slices_with(
+    exp_args.as_ref().map(|v| v.as_ref().as_slice()),
+    a1.as_ref().as_slice(),
+    a2.as_ref().as_slice(),
+    join_one,
+  )
+  .map(|args| StructuralJoinOutcome::Joined(Arc::new(wrap(d1, args))))
+  .unwrap_or(StructuralJoinOutcome::Incompatible)
+}
+
 /// Componentwise structural join over nominal types, `List`, `Set`, `Map`,
 /// `Tuple`, `Nullable`, and matching `TypeRef` applications.
 pub(crate) fn join_structural_with<C: StructuralJoinContext>(
@@ -1858,6 +1901,34 @@ pub(super) fn bounded_plain_type_relation<'a>(
     )
   }
 
+  fn push_nominal_args<'a>(
+    worklist: &mut Vec<(&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation, usize)>,
+    actual_args: &'a [Arc<CalcitTypeAnnotation>],
+    expected_args: &'a [Arc<CalcitTypeAnnotation>],
+    depth: usize,
+    mode: PlainRelationMode,
+    bail_on_compat_erased: bool,
+    result: &mut TypeProof,
+  ) -> Option<bool> {
+    if actual_args.is_empty() != expected_args.is_empty() {
+      match mode {
+        PlainRelationMode::Compatibility if bail_on_compat_erased => return None,
+        PlainRelationMode::Compatibility => return Some(true),
+        PlainRelationMode::Proof => {
+          *result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
+          return Some(true);
+        }
+      }
+    }
+    if actual_args.len() != expected_args.len() {
+      return Some(false);
+    }
+    for (left, right) in actual_args.iter().zip(expected_args.iter()) {
+      push_pair(worklist, left, right, depth);
+    }
+    Some(true)
+  }
+
   let mut worklist = vec![(actual, expected, 0usize)];
   let mut visited: HashSet<(usize, usize)> = HashSet::new();
   let mut result = Proven;
@@ -1955,20 +2026,10 @@ pub(super) fn bounded_plain_type_relation<'a>(
           Some(false) => return Ok(Some((Mismatch, stats))),
           None => return Ok(None),
         }
-        if actual_args.is_empty() != expected_args.is_empty() {
-          match mode {
-            PlainRelationMode::Compatibility => continue,
-            PlainRelationMode::Proof => {
-              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
-              continue;
-            }
-          }
-        }
-        if actual_args.len() != expected_args.len() {
-          return Ok(Some((Mismatch, stats)));
-        }
-        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
-          push_pair(&mut worklist, left, right, depth);
+        match push_nominal_args(&mut worklist, actual_args, expected_args, depth, mode, false, &mut result) {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
         }
       }
       (Type::Struct(actual_def, actual_args), Type::Struct(expected_def, expected_args)) => {
@@ -1985,20 +2046,10 @@ pub(super) fn bounded_plain_type_relation<'a>(
           Some(false) => return Ok(Some((Mismatch, stats))),
           None => return Ok(None),
         }
-        if actual_args.is_empty() != expected_args.is_empty() {
-          match mode {
-            PlainRelationMode::Compatibility => return Ok(None),
-            PlainRelationMode::Proof => {
-              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
-              continue;
-            }
-          }
-        }
-        if actual_args.len() != expected_args.len() {
-          return Ok(Some((Mismatch, stats)));
-        }
-        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
-          push_pair(&mut worklist, left, right, depth);
+        match push_nominal_args(&mut worklist, actual_args, expected_args, depth, mode, true, &mut result) {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
         }
       }
       (Type::Enum(actual_def, actual_args), Type::Enum(expected_def, expected_args)) => {
@@ -2012,37 +2063,13 @@ pub(super) fn bounded_plain_type_relation<'a>(
           Some(false) => return Ok(Some((Mismatch, stats))),
           None => return Ok(None),
         }
-        if actual_args.is_empty() != expected_args.is_empty() {
-          match mode {
-            PlainRelationMode::Compatibility => continue,
-            PlainRelationMode::Proof => {
-              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
-              continue;
-            }
-          }
-        }
-        if actual_args.len() != expected_args.len() {
-          return Ok(Some((Mismatch, stats)));
-        }
-        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
-          push_pair(&mut worklist, left, right, depth);
+        match push_nominal_args(&mut worklist, actual_args, expected_args, depth, mode, false, &mut result) {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
         }
       }
-      (Type::Bool, Type::Bool)
-      | (Type::Number, Type::Number)
-      | (Type::String, Type::String)
-      | (Type::Symbol, Type::Symbol)
-      | (Type::Tag, Type::Tag)
-      | (Type::DynFn, Type::DynFn)
-      | (Type::Buffer, Type::Buffer)
-      | (Type::BufList, Type::BufList)
-      | (Type::CirruQuote, Type::CirruQuote)
-      | (Type::Method, Type::Method)
-      | (Type::JsObject, Type::JsObject)
-      | (Type::FfiResource, Type::FfiResource)
-      | (Type::Any, Type::Any)
-      | (Type::Nil, Type::Nil)
-      | (Type::Unit, Type::Unit) => {}
+      _ if actual.is_same_scalar_leaf(expected) => {}
       (Type::Numeric(actual), Type::Numeric(expected)) if actual == expected => {}
       (Type::Numeric(_), Type::Number) => {}
       (Type::Number | Type::Numeric(_), Type::Numeric(_)) => {

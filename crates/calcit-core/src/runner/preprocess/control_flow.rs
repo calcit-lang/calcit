@@ -285,10 +285,7 @@ pub(super) fn type_of_equality_predicate(
   };
   let extract_kind_tag = |expr: &Calcit| -> Option<&'static str> {
     let Calcit::Tag(tag) = expr else { return None };
-    CalcitTypeAnnotation::RUNTIME_TYPE_KIND_TAGS
-      .iter()
-      .copied()
-      .find(|&kind| kind == tag.ref_str())
+    CalcitTypeAnnotation::runtime_type_kind_tag(tag.ref_str())
   };
   let (left, right) = (left?, right?);
   match (extract_type_of_local(left), extract_kind_tag(right)) {
