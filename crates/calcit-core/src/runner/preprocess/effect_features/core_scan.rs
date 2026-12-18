@@ -1,0 +1,140 @@
+//! Core source effect scanning (cached) and function-schema lookup helpers.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::calcit::{Calcit, CalcitCallKind, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation};
+use crate::program;
+
+use super::policies::{Effect, declared_effects, proc_effect, registered_effect};
+
+pub(super) fn resolve_fn_in_ns(ns: &str, schema: &Arc<CalcitTypeAnnotation>) -> Option<Arc<CalcitFnTypeAnnotation>> {
+  schema
+    .resolve_to_fn()
+    .or_else(|| super::super::resolve_namespace_type_refs_for_body(schema.clone(), ns).resolve_to_fn())
+}
+
+pub(super) fn lookup_non_core_import_schema(ns: &str, def: &str) -> Arc<CalcitTypeAnnotation> {
+  let source_schema = program::lookup_def_schema(ns, def);
+  let schema = if !matches!(source_schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    source_schema
+  } else {
+    program::lookup_compiled_def(ns, def)
+      .map(|compiled| compiled.schema)
+      .unwrap_or(source_schema)
+  };
+  super::super::resolve_namespace_type_refs_for_body(schema, ns)
+}
+
+pub(super) fn signature_slot_type(sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<&CalcitTypeAnnotation> {
+  let raw = sig
+    .arg_types
+    .get(idx)
+    .or_else(|| {
+      sig
+        .arg_types
+        .last()
+        .filter(|last| matches!(last.as_ref(), CalcitTypeAnnotation::Variadic(_)))
+    })
+    .or(sig.rest_type.as_ref())?;
+  Some(match raw.as_ref() {
+    CalcitTypeAnnotation::Variadic(inner) => inner.as_ref(),
+    other => other,
+  })
+}
+
+pub(super) fn body_hint_signature<'a>(mut body: impl Iterator<Item = &'a Calcit>) -> Option<Arc<CalcitFnTypeAnnotation>> {
+  body.find_map(|item| match item {
+    Calcit::List(hint) => match hint.call_kind() {
+      CalcitCallKind::TypedFnHint(signature, _) => Some(signature.clone()),
+      _ => None,
+    },
+    _ => None,
+  })
+}
+
+pub(super) fn lambda_declared_signature(items: &crate::calcit::CalcitList) -> Option<Arc<CalcitFnTypeAnnotation>> {
+  body_hint_signature(items.iter().skip(3))
+}
+
+/// Effects declared by a nested `defn`'s own `hint-fn`, if any.
+pub(super) fn lambda_declared_effects(items: &crate::calcit::CalcitList) -> HashSet<Effect> {
+  lambda_declared_signature(items)
+    .map(|signature| declared_effects(&signature.features))
+    .unwrap_or_default()
+}
+
+/// Effects of a core function, read from its source: core wrappers such as
+/// `read-file`, `get-env` or `deref` are thin layers over effect procs and do
+/// not all declare features in their schemas. Macros are skipped, their
+/// expansions are checked where they are used.
+pub(super) fn core_def_effects(def: &str) -> HashSet<Effect> {
+  static CACHE: LazyLock<Mutex<HashMap<Arc<str>, HashSet<Effect>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+  if let Some(found) = CACHE.lock().expect("core effects cache").get(def) {
+    return found.clone();
+  }
+  let mut visiting = HashSet::new();
+  let found = scan_core_def(def, &mut visiting);
+  CACHE.lock().expect("core effects cache").insert(Arc::from(def), found.clone());
+  found
+}
+
+fn scan_core_def(def: &str, visiting: &mut HashSet<String>) -> HashSet<Effect> {
+  let mut found = HashSet::new();
+  if !visiting.insert(def.to_owned()) {
+    return found;
+  }
+  if let CalcitTypeAnnotation::Fn(signature) = program::lookup_def_schema(crate::calcit::CORE_NS, def).as_ref() {
+    found.extend(declared_effects(&signature.features));
+  }
+  let Some(code) = program::lookup_def_code(crate::calcit::CORE_NS, def) else {
+    return found;
+  };
+  // Only functions and plain aliases (`read-file` is `&read-file`) carry
+  // effects; macros expand where they are used, and values such as structs or
+  // impl tables only hold method references.
+  if matches!(&code, Calcit::List(items) if !matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defn")) {
+    return found;
+  }
+  scan_core_code(&code, &mut found, visiting);
+  found
+}
+
+fn scan_core_code(code: &Calcit, found: &mut HashSet<Effect>, visiting: &mut HashSet<String>) {
+  match code {
+    Calcit::Symbol { sym, .. } => {
+      if let Some(proc) = CalcitProc::parse_source_proc(sym) {
+        found.extend(proc_effect(&proc));
+      } else if let Some(effect) = registered_effect(sym) {
+        found.insert(effect);
+      } else if sym.as_ref() == "reset!" {
+        found.insert(Effect::State);
+      } else if program::has_def_code(crate::calcit::CORE_NS, sym) {
+        found.extend(scan_core_def(sym, visiting));
+      }
+    }
+    Calcit::Proc(proc) => found.extend(proc_effect(proc)),
+    Calcit::Registered(name) => found.extend(registered_effect(name)),
+    Calcit::Syntax(CalcitSyntax::Reset, _) => {
+      found.insert(Effect::State);
+    }
+    Calcit::List(items) => {
+      if matches!(
+        items.first(),
+        Some(Calcit::Syntax(
+          CalcitSyntax::Quote | CalcitSyntax::HintFn | CalcitSyntax::AssertType,
+          _
+        ))
+      ) || matches!(
+        items.first(),
+        Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "quote" || CalcitSyntax::is_fn_type_head(sym.as_ref()) || sym.as_ref() == "assert-type"
+      ) {
+        return;
+      }
+      for item in items.iter() {
+        scan_core_code(item, found, visiting);
+      }
+    }
+    _ => {}
+  }
+}
