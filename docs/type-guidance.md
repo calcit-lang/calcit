@@ -478,10 +478,10 @@ let
 
 旧开放解析入口 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）已于 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。现代文本解析按是否已知目标形状分为两条受检路径：
 
-- **未知结构**：使用 `edn:parse`（返回封闭 `Result EdnValue String`）或 `json:parse`（返回封闭 `Result JsonValue String`），再通过穷尽 `match` 读取字段，或直接将得到的 `EdnValue` / `JsonValue` 传给 `try-decode-map-as`。
-- **已知目标形状**：优先在输入边界使用 `try-parse-cirru-edn-as`，由编译期派生的 `DataShapeGraph` 真正检查每层数据。若数据已经作为开放值或封闭 wire 值传递，再使用 `try-decode-map-as`；它不只接受 Map，也能验证声明的 List、Struct、Enum 与 Tuple 等闭合形状。
+- **未知结构的纯 EDN / JSON 数据**：使用 `edn:parse`（返回封闭 `Result EdnValue String`，仅接受 `nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set`、`map` 这 9 种纯 EDN 值，拒绝 `%{}`、`%::`、`::`、`quote`）或 `json:parse`（返回封闭 `Result JsonValue String`），再通过穷尽 `match` 读取字段，或直接将得到的 `EdnValue` / `JsonValue` 传给 `try-decode-map-as`。
+- **已知目标形状与名义存档**：`format-cirru-edn` 会将名义 `defstruct` / `defenum` 输出为 `%{} 'Struct ...` 与 `%:: 'Enum 'variant ...`，读取这类名义存档必须在边界使用 `try-parse-cirru-edn-as`（而非 `edn:parse`），由编译期派生的 `DataShapeGraph` 校验每层结构。若名义结构体中包含 `EdnValue` 字段（例如 `:states (Map CoordKey EdnValue)`），`try-parse-cirru-edn-as` 与 `try-decode-map-as` 都会直接将纯 EDN 子树解码进该字段。若数据已经作为开放值或封闭 wire 值传递，再使用 `try-decode-map-as`；它不只接受 Map，也能验证声明的 List、Struct、Enum 与 Tuple 等闭合形状。
 
-两个入口都返回 `Result<T,String>`，`:ok` 只在完整满足对应契约时成立；业务必须显式处理 `:err` 分支，而不是自动插入 unwrap、默认值或 `unsafe-coerce`。查询显示 `open` 时，也不应凭调用名字或浅层 `assert-type` 把 payload 当成已验证的具体值。
+两个入口都返回 `Result<T,String>`，`:ok` 只在完整满足对应契约时成立；业务必须显式处理 `:err` 分支，而不是自动插入 unwrap、默认值或 `unsafe-coerce`（包含启动存档安全恢复模式在内的完整示例见 [Cirru EDN](./data/edn.md)）。查询显示 `open` 时，也不应凭调用名字或浅层 `assert-type` 把 payload 当成已验证的具体值。
 
 反方向用 `encode-map-as value TypeExpr`（0.35.0，#2562）：值必须已经是声明的类型，结果是 `decode-map-as` 能读回的开放形状，
 满足 `decode-map-as (encode-map-as x T) T` 等于 `x`。Struct 变成 tag 为 key 的 Map，`Option :some x` 字段写 `x`，
@@ -722,8 +722,8 @@ defenum EdnValue
   :map $ Map EdnValue EdnValue
 ```
 
-使用 `edn:parse` 解析 Cirru EDN 文本，返回 `Result EdnValue String`；语法错误、非有限数值或不支持的扩展语法返回 `Result :err String`。
-使用 `.to-edn`（或函数形式 `edn:format`）将 `EdnValue` 格式化为单行 Cirru EDN 文本：
+使用 `edn:parse` 解析纯 Cirru EDN 文本，返回 `Result EdnValue String`；仅接受上述 9 种纯封闭 EDN 数据，遇到语法错误、非有限数值或 `%{}`、`%::`、`::`、`quote` 等名义/语法扩展时返回 `Result :err String`。
+使用 `.to-edn`（或函数形式 `edn:format`）将 `EdnValue` 格式化为单行纯 Cirru EDN 文本；若需要持久化并恢复名义 `defstruct` / `defenum`，请使用 `format-cirru-edn` 搭配 `try-parse-cirru-edn-as`（当名义结构体包含 `EdnValue` 字段时，`try-parse-cirru-edn-as` 与 `try-decode-map-as` 均可将纯 EDN 子树直接解码进该字段）：
 
 ```cirru
 let
@@ -735,6 +735,21 @@ let
         assert= (Result :ok value) (edn:parse (.to-edn value))
         assert= (Result :ok value) (edn:parse (edn:format value))
     (:err msg) (raise msg)
+```
+
+```cirru
+defstruct PluginEntry (:name String)
+  :config EdnValue
+
+let
+    entry $ PluginEntry :name |search :config
+      EdnValue :map $ {}
+        (EdnValue :tag |limit) (EdnValue :number 20)
+    wire $ format-cirru-edn entry
+  assert= (Result :ok entry) (try-parse-cirru-edn-as wire PluginEntry)
+  assert= (Result :ok entry)
+    try-parse-cirru-edn-as "|%{} :PluginEntry (:name |search) (:config ({} (:limit 20)))" PluginEntry
+  assert= true $ (edn:parse wire) .err?
 ```
 
 `EdnValue` 将 `:tag` 与 `:symbol` 的名称保存为 `String`，并支持递归 `Set EdnValue` 与 `Map EdnValue EdnValue`，因此在 Native、JS 与 WASM/WASI 上都能无动态反射地解析编译期未知的任意 tag/symbol 与嵌套集合（旧式返回 `Result Dynamic String` 的 `parse-cirru-edn` / `try-parse-cirru-edn` / `.parse-cirru-edn` 已在 `0.62.0` 物理移除）。

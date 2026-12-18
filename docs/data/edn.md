@@ -21,18 +21,21 @@ Cirru EDN 是 Calcit 原生的带身份数据交换格式。跨系统协议与�
 
 | 场景 | 推荐 API | 返回类型 | 目标端支持 |
 | --- | --- | --- | --- |
-| **直接将 EDN 文本解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
-| **将运行时开放 Map 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS |
+| **直接将 EDN 文本（含名义记录）解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
+| **将运行时开放 Map 或 `EdnValue` 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS |
 | **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状；含 `Symbol` 的闭合形状暂不支持，WASM 拒绝 `Union`、`Ref`、`Buffer` 与 `CirruQuote` 节点） | Native / JS / WASI |
+| **将任意 Calcit 值（含名义 `Struct`/`Enum`）格式化为 EDN 文本** | `format-cirru-edn val` | `String` | Native / JS / WASI |
+| **解析未知结构的纯 EDN 数据** | `edn:parse text` | `Result EdnValue String` | Native / JS / WASI |
+| **将封闭 `EdnValue` 格式化为纯 EDN 文本** | `.to-edn v` / `edn:format v` | `String` | Native / JS / WASI |
 | **解析未知结构的任意 JSON** | `json:parse text` | `Result JsonValue String` | Native / JS / WASI |
 | **将任意 JSON 格式化为文本** | `.to-json v` | `String` | Native / JS / WASI |
-| **解析未知结构的任意 EDN** | `edn:parse text` | `Result EdnValue String` | Native / JS / WASI |
-| **将任意 EDN 格式化为文本** | `.to-edn v` | `String` | Native / JS / WASI |
 | **解析 Cirru 代码树** | `text .parse-cirru` / `.parse-cirru-list` | `Result CirruQuote String` / `Result (List CirruNode) String` | Native / JS |
 
 ## 2. 封闭外部值：`EdnValue` 与 `JsonValue`
 
-不需要 `Dynamic` 即可在三端（含 WASI）安全解析、模式匹配并序列化外部载荷：
+`edn:parse` 返回 `Result EdnValue String`，仅解析 9 种纯封闭 EDN 数据：`nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set` 与 `map`。遇到名义记录或语法扩展写法（`%{}`、`%::`、`::`、`quote`）时，`edn:parse` 会返回 `Result :err`。
+
+不需要 `Dynamic` 即可在三端（含 WASI）安全解析、模式匹配并序列化纯 EDN 与 JSON 载荷：
 
 ```cirru
 let
@@ -48,16 +51,25 @@ let
               _ -1
           (:none) -1
       _ -1
-    e-doc $
-      edn:parse "|{} (:env :prod) (:workers 4)"
-      , .unwrap-or $ EdnValue :nil
+    env-name $ match (edn:parse "|{} (:env :prod) (:workers 4)")
+      (:ok doc)
+        match doc
+          (:map fields)
+            match (fields .get (EdnValue :tag |env))
+              (:some v)
+                match v
+                  (:tag name) name
+                  _ |unknown
+              (:none) |missing
+          _ |not-map
+      (:err _) |parse-error
+    nominal-check $ edn:parse "|%{} :AppConfig (:env :prod)"
   assert= 200 code-num
+  assert= |prod env-name
+  assert= true $ nominal-check .err?
   assert= true $
     .to-json j-doc
     , .includes? "|\"status\":200"
-  assert= true $
-    .to-edn e-doc
-    , .includes? |:prod
 ```
 
 ## 3. 编译期严格类型编解码（`try-parse-cirru-edn-as` / `try-decode-map-as` / `encode-map-as`）
@@ -77,6 +89,65 @@ let
     Result :ok $ FsPath :value |config/app.cirru
     , decoded
   assert= (Result :ok path-val) roundtrip
+```
+
+### `format-cirru-edn` 与名义持久化契约
+
+`format-cirru-edn` 会按名义身份输出 `defstruct` 与 `defenum` 值：结构体写成 `%{} 'StructName (:field value) ...`，枚举写成 `%:: 'EnumName 'variant payload...`。因此，由 `format-cirru-edn` 生成的名义存档文本必须使用 `try-parse-cirru-edn-as` 按目标类型解码；传给 `edn:parse` 会因为 `%{}` / `%::` 不属于纯 EDN 数据而返回 `Result :err`。
+
+当名义结构体内部包含 `EdnValue` 字段（例如 `:states (Map CoordKey EdnValue)` 或 `:meta EdnValue`）时，`try-parse-cirru-edn-as` 与 `try-decode-map-as` 都会把对应位置的纯 EDN 子树直接解码为 `EdnValue`（无需先手动改写成 `%:: :EdnValue ...`），同时继续校验外层名义结构并拒绝 `EdnValue` 内部出现 `%{}` / `%::` / `::`：
+
+```cirru
+defstruct CoordKey (:panel String) (:slot Number)
+
+defstruct WorkspaceStore (:version Number)
+  :states $ Map CoordKey EdnValue
+
+let
+    k0 $ CoordKey :panel |editor :slot 0
+    store0 $ WorkspaceStore :version 1 :states
+      {}
+        k0 $ EdnValue :map
+          {}
+            (EdnValue :tag |cursor) (EdnValue :number 12)
+            (EdnValue :tag |dirty) (EdnValue :bool true)
+    wire $ format-cirru-edn store0
+    plain-leaf-wire "|%{} :WorkspaceStore (:version 1) (:states ({} ((%{} :CoordKey (:panel |editor) (:slot 0)) ({} (:cursor 12) (:dirty true)))))"
+    restored $ try-parse-cirru-edn-as wire WorkspaceStore
+    from-plain-leaf $ try-parse-cirru-edn-as plain-leaf-wire WorkspaceStore
+  assert= true $ wire .includes? |%{}
+  assert= (Result :ok store0) restored
+  assert= (Result :ok store0) from-plain-leaf
+  assert= true $ (edn:parse wire) .err?
+```
+
+### 启动存档安全恢复模式
+
+应用启动时读取本地存储或缓存文件，应始终返回 `Result` 并显式处理失败分支，避免在入口抛出未捕获异常。以下模式先用 `try-parse-cirru-edn-as` 解析当前名义存档；若遇到旧版纯 Map 存档，再通过 `edn:parse` 配合 `try-decode-map-as` 回退解码，并在损坏文本时保留结构化错误信息：
+
+```cirru
+defstruct AppState (:version Number)
+  :states $ Map Tag EdnValue
+
+defn restore-app-state (raw-text)
+  fn-type $ Fn String (-> (Result AppState String))
+  match (try-parse-cirru-edn-as raw-text AppState)
+    (:ok state) (Result :ok state)
+    (:err primary-err)
+      match (edn:parse raw-text)
+        (:ok doc) (try-decode-map-as doc AppState)
+        (:err _) (Result :err primary-err)
+
+let
+    current $ AppState :version 2 :states
+      {}
+        :theme $ EdnValue :tag |dark
+    nominal-text $ format-cirru-edn current
+    legacy-plain-text "|{} (:version 2) (:states ({} (:theme :dark)))"
+    corrupted-text "|%{} :AppState (:version |bad)"
+  assert= (Result :ok current) (restore-app-state nominal-text)
+  assert= (Result :ok current) (restore-app-state legacy-plain-text)
+  assert= true $ (restore-app-state corrupted-text) .err?
 ```
 
 受检文本解析把一个值解码为名义 Struct 时，该值须使用对应记录名的 `%{}` 写法，字段必须完整且不能多出或重复。如果目标是同时包含 Map 和 Struct 的联合类型，普通 Map 仍可由 Map 分支接收。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
@@ -157,5 +228,6 @@ cat calcit.cirru | calcit cirru parse-edn --file -
 
 ## 限制
 
+- `edn:parse` 仅接受 `nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set`、`map` 这 9 种纯封闭 EDN 值，遇到 `%{}`、`%::`、`::` 或 `quote` 时返回 `Result :err`。
 - `format-cirru-edn value inline?` 在 WASM 后端目前仅支持省略第二参数或字面量 `true`，传入 `false` 会报 `E_WASM_TARGET`。
 - `Map` 与 `Set` 的格式化顺序仅用于可读性稳定输出，业务代码不应将其当作有序集合契约。
