@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use calcit::test_support::CheckOptions;
+
+use crate::in_process::{check_edn_with, check_js_edn, eval_edn_with, format_check_diagnostics, format_eval_diagnostics};
+
 fn calcit_bin() -> &'static str {
   env!("CARGO_BIN_EXE_calcit")
 }
@@ -134,12 +138,16 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
   write_snapshot(&dir, snapshot);
 
   // 1. Strict --check-only passes (user :cases + migrated core defs + Map->Tuple parity)
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
-  assert!(check.status.success(), "--check-only should pass:\n{}", format_output(&check));
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  assert!(check.is_ok(), "--check-only should pass:\n{}", format_check_diagnostics(&check));
 
   // 2. Native execution passes
-  let native = run_calcit(&dir, &["calcit.cirru"]);
-  assert!(native.status.success(), "native execution should pass:\n{}", format_output(&native));
+  let native = eval_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  assert!(
+    native.is_ok(),
+    "native execution should pass:\n{}",
+    format_eval_diagnostics(&native)
+  );
 
   // 3. query schema (human + JSON + EDN) and query peek render :cases for both user & core defs
   let user_schema_human = run_calcit(&dir, &["calcit.cirru", "query", "schema", "demo.main/pick-head"]);
@@ -176,15 +184,13 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
   );
 
   // 4. JS codegen succeeds
-  let js_emit = run_calcit(&dir, &["calcit.cirru", "js"]);
-  assert!(js_emit.status.success(), "js codegen should pass:\n{}", format_output(&js_emit));
+  check_js_edn(snapshot).expect("js codegen should pass");
 
   let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn user_cases_schema_rejects_mismatched_case_args_and_falls_back_on_dynamic() {
-  let dir = temp_dir("user-cases-mismatch");
   let snapshot = r#"
 {} (:about "|schema :cases mismatch test") (:package |demo)
   :entries $ {}
@@ -227,19 +233,9 @@ fn user_cases_schema_rejects_mismatched_case_args_and_falls_back_on_dynamic() {
         :code $ quote (ns demo.main)
         :schema $ quote Dynamic
 "#;
-  write_snapshot(&dir, snapshot);
-
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
-  assert!(
-    !check.status.success(),
-    "mismatched :cases arguments must fail --check-only:\n{}",
-    format_output(&check)
-  );
-  let combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
-  );
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  let combined = format_check_diagnostics(&check);
+  assert!(!check.is_ok(), "mismatched :cases arguments must fail --check-only:\n{combined}");
   assert!(
     combined.contains("demo.main/lookup-entry") && combined.contains("E_FN_ARG_TYPE_MISMATCH"),
     "expected E_FN_ARG_TYPE_MISMATCH on demo.main/lookup-entry:\n{combined}"
@@ -252,13 +248,10 @@ fn user_cases_schema_rejects_mismatched_case_args_and_falls_back_on_dynamic() {
     combined.contains("expects type `:number`, but got `:tag`"),
     "expected List index mismatch on lookup-entry:\n{combined}"
   );
-
-  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
-  let dir = temp_dir("user-cases-body-valid");
   let snapshot = r#"
 {} (:about "|schema :cases body verification positive test") (:package |demo)
   :entries $ {}
@@ -322,23 +315,21 @@ fn user_cases_body_verification_accepts_predicate_narrowing_across_backends() {
         :code $ quote (ns demo.main)
         :schema $ quote Dynamic
 "#;
-  write_snapshot(&dir, snapshot);
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  assert!(check.is_ok(), "--check-only should pass:\n{}", format_check_diagnostics(&check));
 
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
-  assert!(check.status.success(), "--check-only should pass:\n{}", format_output(&check));
+  let native = eval_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  assert!(
+    native.is_ok(),
+    "native execution should pass:\n{}",
+    format_eval_diagnostics(&native)
+  );
 
-  let native = run_calcit(&dir, &["calcit.cirru"]);
-  assert!(native.status.success(), "native execution should pass:\n{}", format_output(&native));
-
-  let js_emit = run_calcit(&dir, &["calcit.cirru", "js"]);
-  assert!(js_emit.status.success(), "js codegen should pass:\n{}", format_output(&js_emit));
-
-  let _ = fs::remove_dir_all(&dir);
+  check_js_edn(snapshot).expect("js codegen should pass");
 }
 
 #[test]
 fn user_cases_body_verification_rejects_lying_return_type() {
-  let dir = temp_dir("user-cases-lying-return");
   let snapshot = r#"
 {} (:about "|schema :cases lying return type test") (:package |demo)
   :entries $ {}
@@ -372,30 +363,17 @@ fn user_cases_body_verification_rejects_lying_return_type() {
         :code $ quote (ns demo.main)
         :schema $ quote Dynamic
 "#;
-  write_snapshot(&dir, snapshot);
-
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
-  assert!(
-    !check.status.success(),
-    "lying :cases return type must fail --check-only:\n{}",
-    format_output(&check)
-  );
-  let combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
-  );
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  let combined = format_check_diagnostics(&check);
+  assert!(!check.is_ok(), "lying :cases return type must fail --check-only:\n{combined}");
   assert!(
     combined.contains("E_FN_RETURN_TYPE_MISMATCH") && combined.contains("demo.main/lying-len") && combined.contains(":cases"),
     "expected E_FN_RETURN_TYPE_MISMATCH on demo.main/lying-len with :cases context:\n{combined}"
   );
-
-  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn user_cases_body_verification_rejects_wrong_branch_argument_usage() {
-  let dir = temp_dir("user-cases-bad-branch-arg");
   let snapshot = r#"
 {} (:about "|schema :cases wrong branch argument usage test") (:package |demo)
   :entries $ {}
@@ -429,30 +407,20 @@ fn user_cases_body_verification_rejects_wrong_branch_argument_usage() {
         :code $ quote (ns demo.main)
         :schema $ quote Dynamic
 "#;
-  write_snapshot(&dir, snapshot);
-
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true).with_assertion_proof(true));
+  let combined = format_check_diagnostics(&check);
   assert!(
-    !check.status.success(),
-    "wrong argument usage inside a :cases branch must fail --check-only:\n{}",
-    format_output(&check)
-  );
-  let combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
+    !check.is_ok(),
+    "wrong argument usage inside a :cases branch must fail --check-only:\n{combined}"
   );
   assert!(
     combined.contains("E_CALL_ARGUMENT_UNPROVEN") && combined.contains("demo.main/bad-branch-call") && combined.contains(":cases"),
     "expected E_CALL_ARGUMENT_UNPROVEN on demo.main/bad-branch-call with :cases context:\n{combined}"
   );
-
-  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn user_cases_body_verification_rejects_lying_generic_return() {
-  let dir = temp_dir("user-cases-lying-generic");
   let snapshot = r#"
 {} (:about "|schema :cases lying generic return test") (:package |demo)
   :entries $ {}
@@ -486,19 +454,9 @@ fn user_cases_body_verification_rejects_lying_generic_return() {
         :code $ quote (ns demo.main)
         :schema $ quote Dynamic
 "#;
-  write_snapshot(&dir, snapshot);
-
-  let check = run_calcit(&dir, &["--check-only", "calcit.cirru"]);
-  assert!(
-    !check.status.success(),
-    "lying generic :cases return must fail --check-only:\n{}",
-    format_output(&check)
-  );
-  let combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
-  );
+  let check = check_edn_with(snapshot, &CheckOptions::new().with_proof_audit(true));
+  let combined = format_check_diagnostics(&check);
+  assert!(!check.is_ok(), "lying generic :cases return must fail --check-only:\n{combined}");
   assert!(
     (combined.contains("E_FN_RETURN_TYPE_MISMATCH")
       || combined.contains("E_ERASED_GENERIC_RELATION")
@@ -506,6 +464,4 @@ fn user_cases_body_verification_rejects_lying_generic_return() {
       && combined.contains(":cases"),
     "expected generic return failure with :cases context:\n{combined}"
   );
-
-  let _ = fs::remove_dir_all(&dir);
 }

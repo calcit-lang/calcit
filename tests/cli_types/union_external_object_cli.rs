@@ -4,6 +4,15 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use calcit::test_support::CheckOptions;
+
+#[cfg(feature = "wasm")]
+use crate::in_process::check_wasm_edn;
+use crate::in_process::{
+  check_all_defs_edn, check_default_edn, check_edn_with, check_js_edn, eval_default_edn, format_check_diagnostics,
+  format_eval_diagnostics,
+};
+
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TestDirectory(PathBuf);
@@ -149,10 +158,18 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
   fs::write(&snapshot, snapshot_source).expect("snapshot should write");
 
   // 1. Both browser and node entries pass strict --check-only.
-  let browser_check = run_calcit(&snapshot, &["--check-only"]);
-  assert_success(&browser_check, "browser --check-only");
-  let node_check = run_calcit(&snapshot, &["--entry", "node", "--check-only"]);
-  assert_success(&node_check, "node --check-only");
+  let browser_check = check_default_edn(snapshot_source);
+  assert!(
+    browser_check.is_ok(),
+    "browser --check-only failed:\n{}",
+    format_check_diagnostics(&browser_check)
+  );
+  let node_check = check_edn_with(snapshot_source, &CheckOptions::new().with_entry("node"));
+  assert!(
+    node_check.is_ok(),
+    "node --check-only failed:\n{}",
+    format_check_diagnostics(&node_check)
+  );
 
   // 2. Emit JS and run in Node.js against both String and real globalThis.Blob.
   let emit_js = run_calcit(&snapshot, &["--emit-path", emit_dir.to_str().unwrap(), "js"]);
@@ -309,8 +326,8 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
   fs::write(&snapshot, snapshot_source).expect("snapshot should write");
 
   // 1. Strict check-only passes cleanly (including --deny-migration-warnings on the try-decode-map-as boundary).
-  let check = run_calcit(&snapshot, &["--check-only"]);
-  assert_success(&check, "node --check-only");
+  let check = check_default_edn(snapshot_source);
+  assert!(check.is_ok(), "node --check-only failed:\n{}", format_check_diagnostics(&check));
   let strict_check = run_calcit(&snapshot, &["--deny-migration-warnings", "--check-only", "--ns", "app.main"]);
   assert!(
     !strict_check.status.success(),
@@ -584,18 +601,20 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
   fs::write(&snapshot, snapshot_source).expect("snapshot should write");
 
   // 1. Clean strict check-only and --deny-migration-warnings without unsafe-coerce.
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "js-string --check-only");
+  let check = check_default_edn(snapshot_source);
+  assert!(
+    check.is_ok(),
+    "js-string --check-only failed:\n{}",
+    format_check_diagnostics(&check)
+  );
   assert_success(
     &run_calcit(&snapshot, &["--deny-migration-warnings", "--check-only", "--ns", "app.main"]),
     "js-string --deny-migration-warnings",
   );
-  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-string js --check-only");
+  check_js_edn(snapshot_source).expect("js-string js --check-only");
 
   // 2. Negative compile-time checks: missing :js-ffi feature, non-String arg, :target :native, and WASM rejection.
-  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
-  fs::write(
-    &missing_feature_snapshot,
-    r#"
+  let missing_feature_source = r#"
 {}
   :about "|missing :js-ffi negative check"
   :package |js-string-missing-feature
@@ -617,25 +636,14 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("missing-feature snapshot should write");
-  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
-  assert!(!missing_feature.status.success(), "js-string without :js-ffi must fail");
-  let missing_feature_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&missing_feature.stdout),
-    String::from_utf8_lossy(&missing_feature.stderr)
-  );
+"#;
+  let missing_feature_output = check_js_edn(missing_feature_source).expect_err("js-string without :js-ffi must fail");
   assert!(
     missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_output}"
   );
 
-  let bad_arg_snapshot = directory.path().join("bad-arg.cirru");
-  fs::write(
-    &bad_arg_snapshot,
-    r#"
+  let bad_arg_source = r#"
 {}
   :about "|non-string js-string negative check"
   :package |js-string-bad-arg
@@ -657,25 +665,16 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("bad-arg snapshot should write");
-  let bad_arg = run_calcit(&bad_arg_snapshot, &["--check-only"]);
-  assert!(!bad_arg.status.success(), "js-string on Number must fail static check");
-  let bad_arg_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&bad_arg.stdout),
-    String::from_utf8_lossy(&bad_arg.stderr)
-  );
+"#;
+  let bad_arg = check_default_edn(bad_arg_source);
+  assert!(!bad_arg.is_ok(), "js-string on Number must fail static check");
+  let bad_arg_output = format_check_diagnostics(&bad_arg);
   assert!(
-    bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH") || bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH"),
+    bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH"),
     "expected argument mismatch error, got:\n{bad_arg_output}"
   );
 
-  let native_target_snapshot = directory.path().join("native-target.cirru");
-  fs::write(
-    &native_target_snapshot,
-    r#"
+  let native_target_source = r#"
 {}
   :about "|native target js-string negative check"
   :package |js-string-native-target
@@ -697,26 +696,17 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("native-target snapshot should write");
-  let native_target = run_calcit(&native_target_snapshot, &["--check-only"]);
-  assert!(!native_target.status.success(), "js-string under :target :native must fail");
-  let native_target_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_target.stdout),
-    String::from_utf8_lossy(&native_target.stderr)
-  );
+"#;
+  let native_target = check_default_edn(native_target_source);
+  assert!(!native_target.is_ok(), "js-string under :target :native must fail");
+  let native_target_output = format_check_diagnostics(&native_target);
   assert!(
     native_target_output.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH, got:\n{native_target_output}"
   );
 
   // Aliased local reference `(let ((f js-string)) (f |aa))` must also reject non-JS targets and missing :js-ffi.
-  let aliased_native_snapshot = directory.path().join("aliased-native-target.cirru");
-  fs::write(
-    &aliased_native_snapshot,
-    r#"
+  let aliased_native_source = r#"
 {}
   :about "|aliased js-string native target negative check"
   :package |js-string-aliased-native
@@ -740,28 +730,16 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("aliased-native snapshot should write");
-  let aliased_native = run_calcit(&aliased_native_snapshot, &["--check-only"]);
-  assert!(
-    !aliased_native.status.success(),
-    "aliased js-string under :target :native must fail"
-  );
-  let aliased_native_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&aliased_native.stdout),
-    String::from_utf8_lossy(&aliased_native.stderr)
-  );
+"#;
+  let aliased_native = check_default_edn(aliased_native_source);
+  assert!(!aliased_native.is_ok(), "aliased js-string under :target :native must fail");
+  let aliased_native_output = format_check_diagnostics(&aliased_native);
   assert!(
     aliased_native_output.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH for aliased js-string, got:\n{aliased_native_output}"
   );
 
-  let aliased_missing_feature_snapshot = directory.path().join("aliased-missing-feature.cirru");
-  fs::write(
-    &aliased_missing_feature_snapshot,
-    r#"
+  let aliased_missing_feature_source = r#"
 {}
   :about "|aliased js-string missing :js-ffi negative check"
   :package |js-string-aliased-missing-feature
@@ -785,28 +763,15 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("aliased-missing-feature snapshot should write");
-  let aliased_missing_feature = run_calcit(&aliased_missing_feature_snapshot, &["js", "--check-only"]);
-  assert!(
-    !aliased_missing_feature.status.success(),
-    "aliased js-string without :js-ffi must fail"
-  );
-  let aliased_missing_feature_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&aliased_missing_feature.stdout),
-    String::from_utf8_lossy(&aliased_missing_feature.stderr)
-  );
+"#;
+  let aliased_missing_feature_output =
+    check_js_edn(aliased_missing_feature_source).expect_err("aliased js-string without :js-ffi must fail");
   assert!(
     aliased_missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED for aliased js-string, got:\n{aliased_missing_feature_output}"
   );
 
-  let wasm_target_snapshot = directory.path().join("wasm-target.cirru");
-  fs::write(
-    &wasm_target_snapshot,
-    r#"
+  let wasm_target_source = r#"
 {}
   :about "|wasm target js-string negative check"
   :package |js-string-wasm-target
@@ -829,19 +794,10 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         :code $ quote $ ns app.main
         :examples $ []
         :schema $ quote Dynamic
-"#,
-  )
-  .expect("wasm-target snapshot should write");
-  let wasm_target_check = run_calcit(&wasm_target_snapshot, &["--check-only"]);
-  assert!(
-    !wasm_target_check.status.success(),
-    ":target :wasm check-only must reject js-string"
-  );
-  let wasm_target_check_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&wasm_target_check.stdout),
-    String::from_utf8_lossy(&wasm_target_check.stderr)
-  );
+"#;
+  let wasm_target_check = check_default_edn(wasm_target_source);
+  assert!(!wasm_target_check.is_ok(), ":target :wasm check-only must reject js-string");
+  let wasm_target_check_output = format_check_diagnostics(&wasm_target_check);
   assert!(
     wasm_target_check_output.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH from :target :wasm check-only, got:\n{wasm_target_check_output}"
@@ -849,16 +805,8 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
 
   #[cfg(feature = "wasm")]
   {
-    let wasm_emit = run_calcit(
-      &wasm_target_snapshot,
-      &["wasm", "--emit-path", directory.path().join("out.wasm").to_str().unwrap()],
-    );
-    assert!(!wasm_emit.status.success(), "calcit wasm must reject js-string");
-    let wasm_stderr = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&wasm_emit.stdout),
-      String::from_utf8_lossy(&wasm_emit.stderr)
-    );
+    let wasm_stderr =
+      check_wasm_edn(wasm_target_source, false, calcit::wasm::WasmBoundary::Native).expect_err("calcit wasm must reject js-string");
     assert!(
       wasm_stderr.contains("E_WASM_TARGET") || wasm_stderr.contains("E_TARGET_MISMATCH"),
       "expected WASM rejection for js-string, got:\n{wasm_stderr}"
@@ -972,9 +920,7 @@ assert.throws(
 fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_coerce() {
   let directory = TestDirectory::create();
   let snapshot = directory.path().join("calcit.cirru");
-  fs::write(
-    &snapshot,
-    r#"
+  let snapshot_source = r#"
 {}
   :about "|test snapshot for #3181 js-callable boundary"
   :package |js-callable-demo
@@ -1015,22 +961,23 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write js-callable snapshot");
+"#;
+  fs::write(&snapshot, snapshot_source).expect("write js-callable snapshot");
 
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "js-callable --check-only");
+  let check = check_default_edn(snapshot_source);
+  assert!(
+    check.is_ok(),
+    "js-callable --check-only failed:\n{}",
+    format_check_diagnostics(&check)
+  );
   assert_success(
     &run_calcit(&snapshot, &["--check-only", "--deny-migration-warnings"]),
     "js-callable --deny-migration-warnings",
   );
-  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-callable js --check-only");
+  check_js_edn(snapshot_source).expect("js-callable js --check-only");
 
   // Negative 1: using js-callable without :features :js-ffi must fail.
-  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
-  fs::write(
-    &missing_feature_snapshot,
-    r#"
+  let missing_feature_source = r#"
 {}
   :about "|missing :js-ffi negative check for js-callable"
   :package |js-callable-missing-feature
@@ -1056,26 +1003,15 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write missing-feature snapshot");
-  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
-  assert!(!missing_feature.status.success(), "js-callable without :js-ffi must fail");
-  let missing_feature_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&missing_feature.stdout),
-    String::from_utf8_lossy(&missing_feature.stderr)
-  );
+"#;
+  let missing_feature_output = check_js_edn(missing_feature_source).expect_err("js-callable without :js-ffi must fail");
   assert!(
     missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_output}"
   );
 
   // Negative 2: passing a non-JsObject (Number) to js-callable must fail static type checking.
-  let bad_arg_snapshot = directory.path().join("bad-arg.cirru");
-  fs::write(
-    &bad_arg_snapshot,
-    r#"
+  let bad_arg_source = r#"
 {}
   :about "|non-JsObject js-callable negative check"
   :package |js-callable-bad-arg
@@ -1096,17 +1032,14 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write bad-arg snapshot");
-  let bad_arg = run_calcit(&bad_arg_snapshot, &["js", "--check-only"]);
-  assert!(!bad_arg.status.success(), "js-callable on Number must fail static check");
+"#;
+  assert!(
+    check_js_edn(bad_arg_source).is_err(),
+    "js-callable on Number must fail static check"
+  );
 
   // Negative 3: passing a raw JsObject directly to a JsCallable parameter without js-callable must fail.
-  let unchecked_arg_snapshot = directory.path().join("unchecked-arg.cirru");
-  fs::write(
-    &unchecked_arg_snapshot,
-    r#"
+  let unchecked_arg_source = r#"
 {}
   :about "|unchecked JsObject into JsCallable parameter negative check"
   :package |js-callable-unchecked-arg
@@ -1140,20 +1073,14 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write unchecked-arg snapshot");
-  let unchecked_arg = run_calcit(&unchecked_arg_snapshot, &["js", "--check-only"]);
+"#;
   assert!(
-    !unchecked_arg.status.success(),
+    check_js_edn(unchecked_arg_source).is_err(),
     "raw JsObject passed to JsCallable parameter must fail static check"
   );
 
   // Negative 4: direct (JsCallable) construction must be rejected.
-  let direct_construct_snapshot = directory.path().join("direct-construct.cirru");
-  fs::write(
-    &direct_construct_snapshot,
-    r#"
+  let direct_construct_source = r#"
 {}
   :about "|direct JsCallable construction negative check"
   :package |js-callable-direct-construct
@@ -1174,26 +1101,15 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write direct-construct snapshot");
-  let direct_construct = run_calcit(&direct_construct_snapshot, &["js", "--check-only"]);
-  assert!(!direct_construct.status.success(), "direct (JsCallable) construction must fail");
-  let direct_construct_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&direct_construct.stdout),
-    String::from_utf8_lossy(&direct_construct.stderr)
-  );
+"#;
+  let direct_construct_output = check_js_edn(direct_construct_source).expect_err("direct (JsCallable) construction must fail");
   assert!(
     direct_construct_output.contains("JsCallable is an opaque JavaScript callable handle"),
     "expected opaque JsCallable construction error, got:\n{direct_construct_output}"
   );
 
   // Negative 5: native target and aliased native target must fail with E_TARGET_MISMATCH.
-  let native_target_snapshot = directory.path().join("native-target.cirru");
-  fs::write(
-    &native_target_snapshot,
-    r#"
+  let native_target_source = r#"
 {}
   :about "|native target js-callable negative check"
   :package |js-callable-native-target
@@ -1221,26 +1137,17 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native-target snapshot");
-  let native_target = run_calcit(&native_target_snapshot, &["--check-only"]);
-  assert!(!native_target.status.success(), "js-callable under :target :native must fail");
-  let native_target_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_target.stdout),
-    String::from_utf8_lossy(&native_target.stderr)
-  );
+"#;
+  let native_target = check_default_edn(native_target_source);
+  assert!(!native_target.is_ok(), "js-callable under :target :native must fail");
+  let native_target_output = format_check_diagnostics(&native_target);
   assert!(
     native_target_output.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH, got:\n{native_target_output}"
   );
 
   // Negative 6: WASM target must reject js-callable.
-  let wasm_target_snapshot = directory.path().join("wasm-target.cirru");
-  fs::write(
-    &wasm_target_snapshot,
-    r#"
+  let wasm_target_source = r#"
 {}
   :about "|wasm target js-callable negative check"
   :package |js-callable-wasm-target
@@ -1266,16 +1173,10 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write wasm-target snapshot");
-  let wasm_check = run_calcit(&wasm_target_snapshot, &["--check-only"]);
-  assert!(!wasm_check.status.success(), ":target :wasm check-only must reject js-callable");
-  let wasm_check_output = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&wasm_check.stdout),
-    String::from_utf8_lossy(&wasm_check.stderr)
-  );
+"#;
+  let wasm_check = check_default_edn(wasm_target_source);
+  assert!(!wasm_check.is_ok(), ":target :wasm check-only must reject js-callable");
+  let wasm_check_output = format_check_diagnostics(&wasm_check);
   assert!(
     wasm_check_output.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH for :target :wasm, got:\n{wasm_check_output}"
@@ -1286,11 +1187,8 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
     ("decode-map-as", "decode-map-as ({}) JsCallable"),
     ("try-decode-map-as", "try-decode-map-as ({}) JsCallable"),
   ] {
-    let decode_snapshot = directory.path().join(format!("{label}-js-callable.cirru"));
-    fs::write(
-      &decode_snapshot,
-      format!(
-        r#"
+    let decode_source = format!(
+      r#"
 {{}}
   :about "|{label} JsCallable negative check"
   :package |js-callable-decode-reject
@@ -1312,16 +1210,8 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
       :ns $ %{{}} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
 "#
-      ),
-    )
-    .expect("write decode-map-as JsCallable snapshot");
-    let decode_check = run_calcit(&decode_snapshot, &["js", "--check-only"]);
-    assert!(!decode_check.status.success(), "{label} ({{}}) JsCallable must fail static check");
-    let decode_output = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&decode_check.stdout),
-      String::from_utf8_lossy(&decode_check.stderr)
     );
+    let decode_output = check_js_edn(&decode_source).expect_err(&format!("{label} ({{}}) JsCallable must fail static check"));
     assert!(
       decode_output.contains("JsCallable is an opaque JavaScript callable handle"),
       "expected opaque JsCallable decoder rejection for {label}, got:\n{decode_output}"
@@ -1330,11 +1220,8 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
 
   // Negative 8: contextual rewrite of `{}` or `?{}` passed to a JsCallable parameter must be rejected.
   for (label, arg_expr) in [("map-literal", "{}"), ("loose-struct-literal", "?{}")] {
-    let rewrite_snapshot = directory.path().join(format!("rewrite-{label}-js-callable.cirru"));
-    fs::write(
-      &rewrite_snapshot,
-      format!(
-        r#"
+    let rewrite_source = format!(
+      r#"
 {{}}
   :about "|contextual {label} rewrite to JsCallable negative check"
   :package |js-callable-rewrite-reject
@@ -1361,19 +1248,10 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
       :ns $ %{{}} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
 "#
-      ),
-    )
-    .expect("write contextual rewrite JsCallable snapshot");
-    let rewrite_check = run_calcit(&rewrite_snapshot, &["js", "--check-only"]);
-    assert!(
-      !rewrite_check.status.success(),
+    );
+    let rewrite_output = check_js_edn(&rewrite_source).expect_err(&format!(
       "contextual {label} rewrite into JsCallable parameter must fail static check"
-    );
-    let rewrite_output = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&rewrite_check.stdout),
-      String::from_utf8_lossy(&rewrite_check.stderr)
-    );
+    ));
     assert!(
       rewrite_output.contains("JsCallable is an opaque JavaScript callable handle"),
       "expected opaque JsCallable construction error for contextual {label} rewrite, got:\n{rewrite_output}"
@@ -1542,15 +1420,22 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
   fs::write(&snapshot, snapshot_source).expect("write try-js-cast snapshot");
 
   // 1. Check-only succeeds cleanly with zero warnings (no W_RUNTIME_TYPE_PREDICATE) and zero unsafe-coerce.
-  for check_args in [&["js", "--check-only"][..], &["--check-only", "--all-defs"][..]] {
-    let check = run_calcit(&snapshot, check_args);
-    assert_success(&check, "calcit check-only for try-js-cast");
-    let check_stderr = String::from_utf8_lossy(&check.stderr);
-    assert!(
-      !check_stderr.contains("W_RUNTIME_TYPE_PREDICATE"),
-      "try-js-cast boundary must not emit W_RUNTIME_TYPE_PREDICATE:\n{check_stderr}"
-    );
-  }
+  check_js_edn(snapshot_source).expect("calcit js --check-only for try-js-cast");
+  let all_check = check_all_defs_edn(snapshot_source);
+  assert!(
+    all_check.is_ok(),
+    "calcit --check-only --all-defs for try-js-cast failed:\n{}",
+    format_check_diagnostics(&all_check)
+  );
+  let all_diag = format_check_diagnostics(&all_check);
+  assert!(
+    !all_diag.contains("W_RUNTIME_TYPE_PREDICATE")
+      && !all_check
+        .advisories
+        .iter()
+        .any(|a| a.to_string().contains("W_RUNTIME_TYPE_PREDICATE")),
+    "try-js-cast boundary must not emit W_RUNTIME_TYPE_PREDICATE:\n{all_diag}"
+  );
 
   let unsafe_audit = run_calcit(&snapshot, &["analyze", "weak-types", "--only", "unsafe-coerce", "--format", "json"]);
   assert_success(&unsafe_audit, "analyze weak-types --only unsafe-coerce");
@@ -1562,10 +1447,7 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
   );
 
   // 2. Negative static checks: missing :js-ffi, non-external trait, primitive target, arity, browser/node target mismatch, --static-core, native, and WASM.
-  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
-  fs::write(
-    &missing_feature_snapshot,
-    r#"
+  let missing_feature_source = r#"
 {}
   :about "|try-js-cast missing :js-ffi"
   :package |try-js-cast-missing-feature
@@ -1591,16 +1473,8 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write missing-feature snapshot");
-  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
-  assert!(!missing_feature.status.success(), "try-js-cast without :js-ffi must fail");
-  let missing_feature_out = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&missing_feature.stdout),
-    String::from_utf8_lossy(&missing_feature.stderr)
-  );
+"#;
+  let missing_feature_out = check_js_edn(missing_feature_source).expect_err("try-js-cast without :js-ffi must fail");
   assert!(
     missing_feature_out.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_out}"
@@ -1633,11 +1507,8 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
       "E_TARGET_MISMATCH",
     ),
   ] {
-    let neg_snapshot = directory.path().join(format!("neg-{label}.cirru"));
-    fs::write(
-      &neg_snapshot,
-      format!(
-        r#"
+    let neg_source = format!(
+      r#"
 {{}}
   :about "|try-js-cast negative {label}"
   :package |try-js-cast-neg
@@ -1660,16 +1531,8 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
       :ns $ %{{}} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
 "#
-      ),
-    )
-    .expect("write negative try-js-cast snapshot");
-    let neg_res = run_calcit(&neg_snapshot, &["js", "--check-only"]);
-    assert!(!neg_res.status.success(), "{label} must fail static check");
-    let neg_out = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&neg_res.stdout),
-      String::from_utf8_lossy(&neg_res.stderr)
     );
+    let neg_out = check_js_edn(&neg_source).expect_err(&format!("{label} must fail static check"));
     assert!(
       neg_out.contains(expected_code),
       "expected {expected_code} for {label}, got:\n{neg_out}"
@@ -1682,10 +1545,7 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
     "try-js-cast must be rejected under --static-core"
   );
 
-  let native_snapshot = directory.path().join("native-reject.cirru");
-  fs::write(
-    &native_snapshot,
-    r#"
+  let native_source = r#"
 {}
   :about "|try-js-cast native rejection"
   :package |try-js-cast-native
@@ -1709,16 +1569,10 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native-reject snapshot");
-  let native_run = run_calcit(&native_snapshot, &[]);
-  assert!(!native_run.status.success(), "try-js-cast must fail in native runtime");
-  let native_out = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_run.stdout),
-    String::from_utf8_lossy(&native_run.stderr)
-  );
+"#;
+  let native_run = eval_default_edn(native_source);
+  assert!(!native_run.is_ok(), "try-js-cast must fail in native runtime");
+  let native_out = format_eval_diagnostics(&native_run);
   assert!(
     native_out.contains("try-js-cast is unavailable in the native runtime"),
     "unexpected native rejection output:\n{native_out}"
@@ -1726,13 +1580,8 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
 
   #[cfg(feature = "wasm")]
   {
-    let wasm_check = run_calcit(&snapshot, &["wasm"]);
-    assert!(!wasm_check.status.success(), "try-js-cast must be rejected on WASM");
-    let wasm_out = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&wasm_check.stdout),
-      String::from_utf8_lossy(&wasm_check.stderr)
-    );
+    let wasm_out =
+      check_wasm_edn(snapshot_source, false, calcit::wasm::WasmBoundary::Native).expect_err("try-js-cast must be rejected on WASM");
     assert!(
       wasm_out.contains("E_WASM_TARGET") && wasm_out.contains("try-js-cast"),
       "expected E_WASM_TARGET mentioning try-js-cast, got:\n{wasm_out}"
@@ -1872,9 +1721,7 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
   // Positive: `:features :js-ffi` adapter narrowing `JsValue` with `js-value:*` + `try-js-cast`
   // passes `--check-only --deny-migration-warnings` and `js --check-only` with `:dynamic :error` and `:js-ffi :error`
   // and zero `W_RUNTIME_TYPE_PREDICATE` advisories!
-  fs::write(
-    &snapshot,
-    r#"
+  let snapshot_source = r#"
 {}
   :about "|checked JsValue host narrower contract"
   :package |js-value-demo
@@ -1935,9 +1782,8 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write js-value snapshot");
+"#;
+  fs::write(&snapshot, snapshot_source).expect("write js-value snapshot");
 
   let check_json_out = run_calcit(
     &snapshot,
@@ -1950,7 +1796,7 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
     serde_json::json!([]),
     "JsValue narrowers must emit zero advisories (no W_RUNTIME_TYPE_PREDICATE): {check_json}"
   );
-  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-value js --check-only");
+  check_js_edn(snapshot_source).expect("js-value js --check-only");
 
   // Negative 1: `--static-core` rejects `JsValue` and `js-value:*`.
   let static_core_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--static-core"]);
@@ -1966,10 +1812,7 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
   );
 
   // Negative 2: missing `:features :js-ffi` fails with `E_JS_FFI_FEATURE_REQUIRED`.
-  let missing_feature_snap = directory.path().join("js-value-missing-feature.cirru");
-  fs::write(
-    &missing_feature_snap,
-    r#"
+  let missing_feature_source = r#"
 {}
   :about "|missing :js-ffi for js-value:as-string"
   :package |js-value-missing-feature
@@ -1992,29 +1835,15 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write missing feature snapshot");
-  let missing_feature_out = run_calcit(&missing_feature_snap, &["js", "--check-only"]);
-  assert!(
-    !missing_feature_out.status.success(),
-    "js-value:as-string without :js-ffi must fail"
-  );
-  let missing_feature_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&missing_feature_out.stdout),
-    String::from_utf8_lossy(&missing_feature_out.stderr)
-  );
+"#;
+  let missing_feature_combined = check_js_edn(missing_feature_source).expect_err("js-value:as-string without :js-ffi must fail");
   assert!(
     missing_feature_combined.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_combined}"
   );
 
   // Negative 3: `:target :native` rejects `js-value:from` with `E_TARGET_MISMATCH`.
-  let native_target_snap = directory.path().join("js-value-native-target.cirru");
-  fs::write(
-    &native_target_snap,
-    r#"
+  let native_target_source = r#"
 {}
   :about "|native target js-value negative check"
   :package |js-value-native-target
@@ -2037,26 +1866,17 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native target snapshot");
-  let native_target_out = run_calcit(&native_target_snap, &["--check-only"]);
-  assert!(!native_target_out.status.success(), "js-value:from under :target :native must fail");
-  let native_target_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_target_out.stdout),
-    String::from_utf8_lossy(&native_target_out.stderr)
-  );
+"#;
+  let native_target_out = check_default_edn(native_target_source);
+  assert!(!native_target_out.is_ok(), "js-value:from under :target :native must fail");
+  let native_target_combined = format_check_diagnostics(&native_target_out);
   assert!(
     native_target_combined.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH, got:\n{native_target_combined}"
   );
 
   // Negative 4: targetless native runtime execution gives a deterministic `:js-ffi` host boundary error.
-  let native_exec_snap = directory.path().join("js-value-native-exec.cirru");
-  fs::write(
-    &native_exec_snap,
-    r#"
+  let native_exec_source = r#"
 {}
   :about "|targetless native execution of js-value:from"
   :package |js-value-native-exec
@@ -2075,26 +1895,17 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native exec snapshot");
-  let native_exec_out = run_calcit(&native_exec_snap, &[]);
-  assert!(!native_exec_out.status.success(), "native execution of js-value:from must fail");
-  let native_exec_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_exec_out.stdout),
-    String::from_utf8_lossy(&native_exec_out.stderr)
-  );
+"#;
+  let native_exec_out = eval_default_edn(native_exec_source);
+  assert!(!native_exec_out.is_ok(), "native execution of js-value:from must fail");
+  let native_exec_combined = format_eval_diagnostics(&native_exec_out);
   assert!(
     native_exec_combined.contains("unavailable in the native runtime"),
     "expected deterministic native boundary error, got:\n{native_exec_combined}"
   );
 
   // Negative 5: direct `(JsValue)` construction and `(any:box v)` on `JsValue` are rejected.
-  let direct_construct_snap = directory.path().join("js-value-direct.cirru");
-  fs::write(
-    &direct_construct_snap,
-    r#"
+  let direct_construct_source = r#"
 {}
   :about "|direct JsValue construction negative check"
   :package |js-value-direct
@@ -2113,25 +1924,14 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write direct construct snapshot");
-  let direct_out = run_calcit(&direct_construct_snap, &["js", "--check-only"]);
-  assert!(!direct_out.status.success(), "direct (JsValue) construction must fail");
-  let direct_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&direct_out.stdout),
-    String::from_utf8_lossy(&direct_out.stderr)
-  );
+"#;
+  let direct_combined = check_js_edn(direct_construct_source).expect_err("direct (JsValue) construction must fail");
   assert!(
     direct_combined.contains("JsValue is an opaque JavaScript host value"),
     "expected opaque JsValue error, got:\n{direct_combined}"
   );
 
-  let any_box_snap = directory.path().join("js-value-any-box.cirru");
-  fs::write(
-    &any_box_snap,
-    r#"
+  let any_box_source = r#"
 {}
   :about "|any:box JsValue negative check"
   :package |js-value-any-box
@@ -2154,11 +1954,8 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'CodeEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write any:box snapshot");
-  let any_box_out = run_calcit(&any_box_snap, &["js", "--check-only"]);
-  assert!(!any_box_out.status.success(), "any:box on JsValue must fail");
+"#;
+  assert!(check_js_edn(any_box_source).is_err(), "any:box on JsValue must fail");
 }
 
 #[test]
@@ -2168,9 +1965,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
   // Positive: `try-js` + `js-value:as-array` / `as-buffer` / `as-callable` pass strict `--check-only`,
   // `js --check-only`, and report 0 `deprecated-call` hits and 0 `W_RUNTIME_TYPE_PREDICATE`.
   let pos_snap = directory.path().join("try-js-pos.cirru");
-  fs::write(
-    &pos_snap,
-    r#"
+  let pos_source = r#"
 {}
   :about "|try-js and js-value narrowers positive gate check"
   :package |try-js-pos
@@ -2210,9 +2005,8 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write try-js positive snapshot");
+"#;
+  fs::write(&pos_snap, pos_source).expect("write try-js positive snapshot");
 
   let check_json_out = run_calcit(
     &pos_snap,
@@ -2221,7 +2015,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
   assert_success(&check_json_out, "try-js positive --check-only");
   let check_json: serde_json::Value = serde_json::from_slice(&check_json_out.stdout).expect("parse check json");
   assert_eq!(check_json["data"]["advisories"], serde_json::json!([]));
-  assert_success(&run_calcit(&pos_snap, &["js", "--check-only"]), "try-js js --check-only");
+  check_js_edn(pos_source).expect("try-js js --check-only");
 
   let dep_out = run_calcit(
     &pos_snap,
@@ -2247,13 +2041,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
   // Negative 2: WASM check rejects `try-js` with `E_WASM_TARGET`.
   #[cfg(feature = "wasm")]
   {
-    let wasm_out = run_calcit(&pos_snap, &["wasm", "--check-only"]);
-    assert!(!wasm_out.status.success(), "WASM must reject try-js");
-    let wasm_combined = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&wasm_out.stdout),
-      String::from_utf8_lossy(&wasm_out.stderr)
-    );
+    let wasm_combined = check_wasm_edn(pos_source, false, calcit::wasm::WasmBoundary::Native).expect_err("WASM must reject try-js");
     assert!(
       wasm_combined.contains("E_WASM_TARGET"),
       "expected E_WASM_TARGET, got:\n{wasm_combined}"
@@ -2261,10 +2049,7 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
   }
 
   // Negative 3: missing `:features :js-ffi` on `try-js` fails with `E_JS_FFI_FEATURE_REQUIRED`.
-  let missing_feat_snap = directory.path().join("try-js-missing-feat.cirru");
-  fs::write(
-    &missing_feat_snap,
-    r#"
+  let missing_feat_source = r#"
 {}
   :about "|try-js missing :js-ffi"
   :package |try-js-missing-feat
@@ -2287,26 +2072,15 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write missing feature snapshot");
-  let missing_out = run_calcit(&missing_feat_snap, &["js", "--check-only"]);
-  assert!(!missing_out.status.success(), "try-js without :js-ffi must fail");
-  let missing_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&missing_out.stdout),
-    String::from_utf8_lossy(&missing_out.stderr)
-  );
+"#;
+  let missing_combined = check_js_edn(missing_feat_source).expect_err("try-js without :js-ffi must fail");
   assert!(
     missing_combined.contains("E_JS_FFI_FEATURE_REQUIRED"),
     "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_combined}"
   );
 
   // Negative 4: `:target :native` rejects `try-js` with `E_TARGET_MISMATCH`.
-  let native_target_snap = directory.path().join("try-js-native-target.cirru");
-  fs::write(
-    &native_target_snap,
-    r#"
+  let native_target_source = r#"
 {}
   :about "|try-js native target negative check"
   :package |try-js-native-target
@@ -2327,26 +2101,17 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native target snapshot");
-  let native_target_out = run_calcit(&native_target_snap, &["--check-only"]);
-  assert!(!native_target_out.status.success(), "try-js on :target :native must fail");
-  let native_target_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_target_out.stdout),
-    String::from_utf8_lossy(&native_target_out.stderr)
-  );
+"#;
+  let native_target_out = check_default_edn(native_target_source);
+  assert!(!native_target_out.is_ok(), "try-js on :target :native must fail");
+  let native_target_combined = format_check_diagnostics(&native_target_out);
   assert!(
     native_target_combined.contains("E_TARGET_MISMATCH"),
     "expected E_TARGET_MISMATCH, got:\n{native_target_combined}"
   );
 
   // Negative 5: targetless native runtime execution gives deterministic unsupported error.
-  let native_exec_snap = directory.path().join("try-js-native-exec.cirru");
-  fs::write(
-    &native_exec_snap,
-    r#"
+  let native_exec_source = r#"
 {}
   :about "|try-js targetless native exec"
   :package |try-js-native-exec
@@ -2367,16 +2132,10 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write native exec snapshot");
-  let native_exec_out = run_calcit(&native_exec_snap, &[]);
-  assert!(!native_exec_out.status.success(), "native execution of try-js must fail");
-  let native_exec_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&native_exec_out.stdout),
-    String::from_utf8_lossy(&native_exec_out.stderr)
-  );
+"#;
+  let native_exec_out = eval_default_edn(native_exec_source);
+  assert!(!native_exec_out.is_ok(), "native execution of try-js must fail");
+  let native_exec_combined = format_eval_diagnostics(&native_exec_out);
   assert!(
     native_exec_combined.contains("try-js is unavailable in the native runtime"),
     "expected deterministic native error, got:\n{native_exec_combined}"
@@ -2388,9 +2147,7 @@ fn try_struct_to_map_decodes_wire_structs_without_predicate_warning_and_gates_st
   let directory = TestDirectory::create();
   let snap = directory.path().join("try-struct-to-map.cirru");
 
-  fs::write(
-    &snap,
-    r#"
+  let snap_source = r#"
 {}
   :about "|try-struct->map wire struct decode contract"
   :package |try-struct-to-map-test
@@ -2431,9 +2188,8 @@ fn try_struct_to_map_decodes_wire_structs_without_predicate_warning_and_gates_st
           :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
-"#,
-  )
-  .expect("write try-struct->map test snapshot");
+"#;
+  fs::write(&snap, snap_source).expect("write try-struct->map test snapshot");
 
   let check_json_out = run_calcit(
     &snap,
@@ -2462,21 +2218,20 @@ fn try_struct_to_map_decodes_wire_structs_without_predicate_warning_and_gates_st
 
   #[cfg(feature = "wasm")]
   {
-    let wasm_out = run_calcit(&snap, &["wasm", "--check-only"]);
-    assert!(!wasm_out.status.success(), "WASM must reject try-struct->map");
-    let wasm_combined = format!(
-      "{}\n{}",
-      String::from_utf8_lossy(&wasm_out.stdout),
-      String::from_utf8_lossy(&wasm_out.stderr)
-    );
+    let wasm_combined =
+      check_wasm_edn(snap_source, false, calcit::wasm::WasmBoundary::Native).expect_err("WASM must reject try-struct->map");
     assert!(
       wasm_combined.contains("E_WASM_TARGET"),
       "expected E_WASM_TARGET, got:\n{wasm_combined}"
     );
   }
 
-  let native_exec = run_calcit(&snap, &[]);
-  assert_success(&native_exec, "try-struct->map native execution");
+  let native_exec = eval_default_edn(snap_source);
+  assert!(
+    native_exec.is_ok(),
+    "try-struct->map native execution failed:\n{}",
+    format_eval_diagnostics(&native_exec)
+  );
 }
 
 #[test]
@@ -2532,21 +2287,15 @@ fn try_call_dylib_edn_returns_result_without_deprecated_try_and_gates_static_cor
     "&try-call-dylib-edn-fn |/nonexistent/libcalcit_missing.dylib |paste (fn (event) event)",
   ] {
     let source = annotated.replace("&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste", call);
-    fs::write(&snap, &source).unwrap();
-    assert_success(&run_calcit(&snap, &["--check-only", "--all-defs"]), "declared dylib I/O");
-    fs::write(&snap, source.replace("(:open :decode) (:features :io)", "(:open :decode)")).unwrap();
-    let unannotated = run_calcit(&snap, &["--check-only", "--all-defs"]);
-    let diagnostic = format!(
-      "{}{}",
-      String::from_utf8_lossy(&unannotated.stdout),
-      String::from_utf8_lossy(&unannotated.stderr)
-    );
+    let ok = check_all_defs_edn(&source);
+    assert!(ok.is_ok(), "declared dylib I/O failed:\n{}", format_check_diagnostics(&ok));
+    let unannotated = check_all_defs_edn(&source.replace("(:open :decode) (:features :io)", "(:open :decode)"));
+    let diagnostic = format_check_diagnostics(&unannotated);
     assert!(
-      !unannotated.status.success() && diagnostic.contains("E_IO_FEATURE_REQUIRED"),
+      !unannotated.is_ok() && diagnostic.contains("E_IO_FEATURE_REQUIRED"),
       "undeclared dylib I/O: {diagnostic}"
     );
   }
-  fs::write(&snap, annotated).unwrap();
 
   let check_json_out = run_calcit(
     &snap,
@@ -2573,6 +2322,10 @@ fn try_call_dylib_edn_returns_result_without_deprecated_try_and_gates_static_cor
     "expected E_STATIC_CORE_BOUNDARY, got:\n{static_combined}"
   );
 
-  let native_exec = run_calcit(&snap, &[]);
-  assert_success(&native_exec, "try-call-dylib native execution");
+  let native_exec = eval_default_edn(&annotated);
+  assert!(
+    native_exec.is_ok(),
+    "try-call-dylib native execution failed:\n{}",
+    format_eval_diagnostics(&native_exec)
+  );
 }

@@ -11,7 +11,7 @@
 use std::fs;
 use std::process::Command;
 
-use crate::in_process::{assert_def_passed, check_all_defs_edn, format_check_diagnostics};
+use crate::in_process::{TestSelector, assert_def_passed, check_all_defs_edn, format_check_diagnostics, run_attached_tests_edn_doc};
 
 const FIXTURE: &str = "tests/fixtures/expected-type-context.cirru";
 const COLLECTION_ALIASES: &str = "tests/fixtures/expected-collection-aliases.cirru";
@@ -290,19 +290,11 @@ fn a_wrong_tag_is_reported_at_its_position() {
 
 #[test]
 fn collection_aliases_offer_member_types_without_weakening_checks() {
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args([COLLECTION_ALIASES, "test", "--tag", "unit", "--require-match"])
-    .output()
-    .expect("calcit command should run");
-  assert!(
-    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("4 passed; 0 failed"),
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-
   let source = fs::read_to_string(COLLECTION_ALIASES).unwrap();
+  let doc = cirru_edn::parse(&source).expect("parse collection aliases fixture");
+  let passed = run_attached_tests_edn_doc(&doc, &[], &[TestSelector::by_tag("unit")]);
+  assert_eq!(passed, 4, "expected 4 unit tests to pass in {COLLECTION_ALIASES}");
+
   assert!(source.contains("([] :red :green)"));
   let source = source.replacen("([] :red :green)", "([] :red :grene)", 1);
   let (ok, text) = check(&source, "collection-alias-typo");
@@ -344,27 +336,11 @@ fn union_slot_literal_constructs_the_same_nominal_event_in_native_and_js() {
 
 #[test]
 fn generic_constructor_context_propagates_order_independently() {
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .args([
-      "--tips-level",
-      "none",
-      GENERIC_CTOR_CONTEXT,
-      "test",
-      "--tag",
-      "unit",
-      "--require-match",
-    ])
-    .output()
-    .expect("calcit command should run");
-  assert!(
-    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("10 passed; 0 failed"),
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-
   let base = fs::read_to_string(GENERIC_CTOR_CONTEXT).unwrap();
+  let doc = cirru_edn::parse(&base).expect("parse generic ctor context fixture");
+  let passed = run_attached_tests_edn_doc(&doc, &[], &[TestSelector::by_tag("unit")]);
+  assert_eq!(passed, 10, "expected 10 unit tests to pass in {GENERIC_CTOR_CONTEXT}");
+
   let (ok, text) = check(&base, "generic-ctor-pass");
   assert!(ok, "{text}");
 

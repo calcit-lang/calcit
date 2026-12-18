@@ -4,7 +4,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::in_process::{check_all_defs_edn, format_check_diagnostics};
+#[cfg(feature = "wasm")]
+use crate::in_process::check_wasm_edn;
+use crate::in_process::{check_all_defs_edn, check_default_edn, eval_edn_with, format_check_diagnostics, format_eval_diagnostics};
 
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -241,8 +243,6 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
     );
   }
   {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let mut text = base_snapshot("");
     text = text.replace("defn main! () 0", "defn main! () (do (assert-traits (any:box 42) Eq) 0)");
     let check = check_all_defs_edn(&text);
@@ -251,11 +251,10 @@ fn any_prevents_implicit_widening_and_rejects_type_args_or_static_eq() {
       "runtime assert-traits check-only should succeed:\n{}",
       format_check_diagnostics(&check)
     );
-    fs::write(&snapshot, &text).expect("write snapshot");
-    let out = run_calcit(&snapshot, &[]);
-    let out_text = combined_output(&out);
+    let eval = eval_edn_with(&text, &calcit::test_support::CheckOptions::new().with_proof_audit(false));
+    let out_text = format_eval_diagnostics(&eval);
     assert!(
-      !out.status.success() && out_text.contains("does not nominally implement"),
+      !eval.is_ok() && out_text.contains("does not nominally implement"),
       "runtime assert-traits Eq on Any must fail with trait message:\n{out_text}"
     );
   }
@@ -385,8 +384,8 @@ fn any_box_handles_structs_aliases_and_unions_on_native_and_js() {
   );
   fs::write(&snapshot, &text).expect("write snapshot");
 
-  let check = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(check.status.success(), "check-only failed:\n{}", combined_output(&check));
+  let check = check_all_defs_edn(&text);
+  assert!(check.is_ok(), "check-only failed:\n{}", format_check_diagnostics(&check));
 
   let native = run_calcit(&snapshot, &[]);
   let native_out = combined_output(&native);
@@ -579,8 +578,6 @@ fn any_box_handles_structs_aliases_and_unions_on_wasm() {
 #[test]
 fn wasm_any_box_rejects_colliding_scalar_union_with_e_wasm_nil_type_evidence() {
   for (label, members) in [("bool-num", "Bool Number"), ("num-tag", "Number Tag")] {
-    let dir = TestDirectory::create();
-    let snapshot = dir.snapshot();
     let extra = format!(
       r#"
         'ScalarUnion $ %{{}} 'CodeEntry (:doc |)
@@ -593,29 +590,15 @@ fn wasm_any_box_rejects_colliding_scalar_union_with_e_wasm_nil_type_evidence() {
           :schema $ quote $ Fn ScalarUnion (-> Any)
 "#
     );
-    fs::write(&snapshot, base_snapshot(&extra)).expect("write snapshot");
-    let wasm_out = dir.path.join("wasm-out");
-    fs::create_dir(&wasm_out).expect("create wasm out dir");
-    let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
-      .env("NO_COLOR", "1")
-      .env("CALCIT_PROOF_AUDIT", "0")
-      .args(["--tips-level", "none", "--emit-path"])
-      .arg(&wasm_out)
-      .arg(&snapshot)
-      .arg("wasm")
-      .output()
-      .expect("compile wasm");
-    let text = combined_output(&compile);
-    assert!(!compile.status.success(), "{label} should fail WASM compile:\n{text}");
-    assert!(text.contains("E_WASM_TARGET"), "{label} expected E_WASM_TARGET:\n{text}");
+    let result = check_wasm_edn(&base_snapshot(&extra), false, calcit::wasm::WasmBoundary::Native);
+    let err = result.expect_err(&format!("{label} should fail WASM compile"));
+    assert!(err.contains("E_WASM_TARGET"), "{label} expected E_WASM_TARGET:\n{err}");
   }
 }
 
 #[cfg(feature = "wasm")]
 #[test]
 fn wasm_any_box_rejects_cross_namespace_nested_colliding_union() {
-  let dir = TestDirectory::create();
-  let snapshot = dir.snapshot();
   let content = r#"
 {}
   :about "|Cross-namespace nested colliding union test"
@@ -655,24 +638,9 @@ fn wasm_any_box_rejects_cross_namespace_nested_colliding_union() {
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns any-test.main (:require (any-test.types :refer (Outer)))
 "#;
-  fs::write(&snapshot, content).expect("write snapshot");
-  let wasm_out = dir.path.join("wasm-out");
-  fs::create_dir(&wasm_out).expect("create wasm out dir");
-  let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .env("NO_COLOR", "1")
-    .env("CALCIT_PROOF_AUDIT", "0")
-    .args(["--tips-level", "none", "--emit-path"])
-    .arg(&wasm_out)
-    .arg(&snapshot)
-    .arg("wasm")
-    .output()
-    .expect("compile wasm");
-  let text = combined_output(&compile);
-  assert!(
-    !compile.status.success(),
-    "cross-ns nested colliding union should fail WASM compile:\n{text}"
-  );
-  assert!(text.contains("E_WASM_TARGET"), "expected E_WASM_TARGET:\n{text}");
+  let err = check_wasm_edn(content, false, calcit::wasm::WasmBoundary::Native)
+    .expect_err("cross-ns nested colliding union should fail WASM compile");
+  assert!(err.contains("E_WASM_TARGET"), "expected E_WASM_TARGET:\n{err}");
 }
 
 #[test]
@@ -726,13 +694,13 @@ fn any_downcast_resolves_lexical_local_structs_and_shadowing() {
           :examples $ []
           :schema $ quote $ Fn (-> Number)"#,
   );
-  fs::write(&snapshot, source).expect("write snapshot");
+  fs::write(&snapshot, &source).expect("write snapshot");
 
-  let check = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert!(check.status.success(), "check-only failed:\n{}", combined_output(&check));
+  let check = check_all_defs_edn(&source);
+  assert!(check.is_ok(), "check-only failed:\n{}", format_check_diagnostics(&check));
 
-  let native = run_calcit(&snapshot, &[]);
-  assert!(native.status.success(), "native failed:\n{}", combined_output(&native));
+  let native = eval_edn_with(&source, &calcit::test_support::CheckOptions::new().with_proof_audit(false));
+  assert!(native.is_ok(), "native failed:\n{}", format_eval_diagnostics(&native));
 
   let js_emit_dir = dir.path.join("js-out");
   let js = Command::new(env!("CARGO_BIN_EXE_calcit"))
@@ -839,10 +807,10 @@ fn any_box_dyn_trait_cross_ns_and_hash_work_on_native_and_js_and_reject_unsafe_t
 "#;
   fs::write(&snapshot, valid).expect("write valid dyn-any snapshot");
 
-  let check = run_calcit(&snapshot, &["--check-only"]);
-  assert!(check.status.success(), "check-only failed:\n{}", combined_output(&check));
-  let native = run_calcit(&snapshot, &[]);
-  assert!(native.status.success(), "native failed:\n{}", combined_output(&native));
+  let check = check_default_edn(valid);
+  assert!(check.is_ok(), "check-only failed:\n{}", format_check_diagnostics(&check));
+  let native = eval_edn_with(valid, &calcit::test_support::CheckOptions::new().with_proof_audit(false));
+  assert!(native.is_ok(), "native failed:\n{}", format_eval_diagnostics(&native));
 
   let js_emit_dir = dir.path.join("js-out");
   let js = Command::new(env!("CARGO_BIN_EXE_calcit"))
@@ -877,10 +845,9 @@ fn any_box_dyn_trait_cross_ns_and_hash_work_on_native_and_js_and_reject_unsafe_t
     ("any:downcast Dyn Number", "(Dyn Number)"),
   ] {
     let bad_snap = valid.replace("(Dyn OtherPlugin)", bad_target);
-    fs::write(&snapshot, bad_snap).expect("write bad snapshot");
-    let res = run_calcit(&snapshot, &["--check-only"]);
-    let text = combined_output(&res);
-    assert!(!res.status.success(), "{label} should fail:\n{text}");
+    let res = check_default_edn(&bad_snap);
+    let text = format_check_diagnostics(&res);
+    assert!(!res.is_ok(), "{label} should fail:\n{text}");
     assert!(text.contains("E_DYN_BOX_TYPE"), "{label} expected E_DYN_BOX_TYPE:\n{text}");
   }
 }

@@ -39,6 +39,36 @@ pub fn check_edn_with(edn_source: &str, options: &CheckOptions) -> CheckOutcome 
   calcit::test_support::check_snapshot_edn(edn_source, options).expect("snapshot EDN should parse and check in-process")
 }
 
+/// Run an in-process check and evaluation over a Cirru EDN snapshot with custom [`CheckOptions`].
+#[allow(dead_code)]
+pub fn eval_edn_with(edn_source: &str, options: &CheckOptions) -> EvalOutcome {
+  let root = cirru_edn::parse(edn_source).expect("snapshot EDN should parse");
+  eval_default_edn_doc(&root, options)
+}
+
+/// Run an in-process check and evaluation over the active entry of a Cirru EDN snapshot.
+#[allow(dead_code)]
+pub fn eval_default_edn(edn_source: &str) -> EvalOutcome {
+  eval_edn_with(edn_source, &CheckOptions::new())
+}
+
+/// Run the full `calcit js` preprocessing + Typed Core IR lowering + JS codegen check in-process
+/// from a Cirru EDN snapshot string without writing artifacts to disk.
+#[allow(dead_code)]
+pub fn check_js_edn(edn_source: &str) -> Result<(), String> {
+  let root = cirru_edn::parse(edn_source).expect("snapshot EDN should parse");
+  check_js_edn_doc_with(&root, &CheckOptions::new().with_proof_audit(true))
+}
+
+/// Run the full `calcit wasm --check-only` or `calcit wasi --check-only` pipeline in-process
+/// from a Cirru EDN snapshot string.
+#[cfg(feature = "wasm")]
+#[allow(dead_code)]
+pub fn check_wasm_edn(edn_source: &str, is_wasi: bool, boundary: calcit::wasm::WasmBoundary) -> Result<(), String> {
+  let root = cirru_edn::parse(edn_source).expect("snapshot EDN should parse");
+  check_wasm_edn_doc(&root, is_wasi, boundary)
+}
+
 /// Run an in-process check over a Cirru snippet.
 pub fn check_snippet(snippet: &str) -> CheckOutcome {
   ensure_platform_apis();
@@ -582,6 +612,26 @@ pub fn set_edn_schema(root: &mut Edn, ns: &str, name: &str, schema_code: &str) {
   set_edn_schema_cirru(root, ns, name, parse_quoted_cirru(schema_code));
 }
 
+/// Clear the `:schema` of `ns/name` inside a snapshot EDN document (sets it to `Edn::Nil`),
+/// matching `calcit edit schema <ns/name> --clear`.
+#[allow(dead_code)]
+pub fn clear_edn_schema(root: &mut Edn, ns: &str, name: &str) {
+  let files = files_map_mut(root);
+  let file = find_key(files, ns).unwrap_or_else(|| panic!("namespace `{ns}` not found in snapshot"));
+  let Edn::Struct(file_rec) = file else {
+    panic!("file entry `{ns}` must be an EDN struct");
+  };
+  let defs = struct_field_mut(file_rec, "defs").expect("file entry missing :defs");
+  let Edn::Map(defs_map) = defs else {
+    panic!(":defs must be an EDN map");
+  };
+  let existing = find_key(defs_map, name).unwrap_or_else(|| panic!("definition `{ns}/{name}` not found in snapshot"));
+  let Edn::Struct(entry_rec) = existing else {
+    panic!("code entry `{ns}/{name}` must be an EDN struct");
+  };
+  set_struct_field(entry_rec, "schema", Edn::Nil);
+}
+
 /// Add a new empty namespace `ns` to a snapshot EDN document.
 #[allow(dead_code)]
 pub fn add_edn_ns(root: &mut Edn, ns: &str) {
@@ -674,7 +724,13 @@ pub fn check_js_edn_doc(root: &Edn) -> Result<(), String> {
 pub fn check_js_edn_doc_with(root: &Edn, options: &CheckOptions) -> Result<(), String> {
   ensure_platform_apis();
   let mut session = calcit::test_support::InProcessSession::new();
-  let snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-js>").expect("snapshot EDN should load");
+  let mut snapshot = calcit::snapshot::load_snapshot_data(root, "<in-process-js>").expect("snapshot EDN should load");
+  for entry in snapshot.entries.values_mut() {
+    entry
+      .feature_policy
+      .entry("js-ffi".to_owned())
+      .or_insert(calcit::snapshot::FeaturePolicy::Error);
+  }
   let precheck = session
     .check_snapshot(&snapshot, options)
     .expect("in-process JS precheck should run");
