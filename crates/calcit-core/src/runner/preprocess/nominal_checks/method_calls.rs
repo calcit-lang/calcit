@@ -831,7 +831,7 @@ pub(in super::super) fn validate_explicit_trait_call(
     };
     let actual_count = checked_args.len();
     let arity = checked_signature.call_arity();
-    if actual_count < arity.min || arity.max.is_some_and(|maximum| actual_count > maximum) {
+    if !arity.accepts(actual_count) {
       return Err(reject(
         "E_ARITY",
         format!(

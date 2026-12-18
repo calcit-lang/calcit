@@ -35,6 +35,7 @@ use self::{fn_type::*, nominal_source::*, relations::*, runtime::*};
 use super::{CalcitCallKind, ProcArity, compare, trailing_option_arg_count, type_refs};
 
 pub(crate) use self::compatibility::TupleLiteralIndexError;
+pub(crate) use self::fn_type::SpreadCallArgsError;
 pub use self::fn_type::{CalcitFnTypeAnnotation, FnOpenReason, FnOpenReasonNote, SchemaKind};
 pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;

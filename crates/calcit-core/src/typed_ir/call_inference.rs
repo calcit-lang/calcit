@@ -31,23 +31,22 @@ pub(super) fn infer_import_call_return_type(
   args: &[TypedExpr],
 ) -> Arc<CalcitTypeAnnotation> {
   if import.ns.as_ref() == CORE_NS {
-    let cb_ret = |cb: &TypedExpr| {
-      cb.ty
-        .resolve_to_fn()
-        .map(|sig| sig.return_type.clone())
-        .filter(|ret| !is_dynamic_expr_type(ret) && !ret.contains_type_var())
-    };
-    let tuple_len = |e: &TypedExpr| CalcitTypeAnnotation::expand_schema_alias(&e.ty).homogeneous_tuple_len();
-    let tuple_ret = match (import.def.as_ref(), args) {
-      ("map" | "&list:map" | "map-indexed", [xs, cb]) => {
-        cb_ret(cb).and_then(|ret| CalcitTypeAnnotation::homogeneous_tuple_map_return(import.def.as_ref(), &[tuple_len(xs)], &ret, true))
+    let cb_ret = args
+      .last()
+      .and_then(|cb| cb.ty.resolve_to_fn())
+      .map(|sig| sig.return_type.clone())
+      .filter(|ret| !is_dynamic_expr_type(ret) && !ret.contains_type_var());
+    if let Some(elem_ty) = cb_ret {
+      let arg_tys: Vec<_> = args.iter().map(|a| a.ty.clone()).collect();
+      if let Some(ret) = CalcitTypeAnnotation::homogeneous_tuple_map_return_for_args(
+        import.def.as_ref(),
+        &arg_tys,
+        &elem_ty,
+        true,
+        CalcitTypeAnnotation::expand_schema_alias,
+      ) {
+        return ret;
       }
-      ("zip-with", [xs, ys, cb]) => cb_ret(cb)
-        .and_then(|ret| CalcitTypeAnnotation::homogeneous_tuple_map_return("zip-with", &[tuple_len(xs), tuple_len(ys)], &ret, true)),
-      _ => None,
-    };
-    if let Some(ret) = tuple_ret {
-      return ret;
     }
   }
   let Some(fn_sig) = callee_ty.resolve_to_fn() else {
@@ -240,9 +239,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
     ("assoc", [coll, rest @ ..]) if rest.len() >= 2 && rest.len().is_multiple_of(2) => {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&coll.ty);
       match expanded.as_ref() {
-        CalcitTypeAnnotation::Tuple(slots) if rest.len() == 2 => CalcitTypeAnnotation::homogeneous_tuple_item(slots)
-          .cloned()
-          .map(|elem| Arc::new(CalcitTypeAnnotation::List(elem))),
+        CalcitTypeAnnotation::Tuple(_) if rest.len() == 2 => expanded.homogeneous_tuple_as_list(),
         CalcitTypeAnnotation::List(elem) if rest.len() == 2 => {
           if elem.contains_never() {
             Some(Arc::new(CalcitTypeAnnotation::List(refine_never_type_slot(elem, &rest[1].ty))))
@@ -274,9 +271,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&coll.ty);
       match expanded.as_ref() {
         CalcitTypeAnnotation::List(_) if rest.len() == 1 => Some(coll.ty.clone()),
-        CalcitTypeAnnotation::Tuple(slots) if rest.len() == 1 => CalcitTypeAnnotation::homogeneous_tuple_item(slots)
-          .cloned()
-          .map(|elem| Arc::new(CalcitTypeAnnotation::List(elem))),
+        CalcitTypeAnnotation::Tuple(_) if rest.len() == 1 => expanded.homogeneous_tuple_as_list(),
         CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::TypeVar(_) => Some(coll.ty.clone()),
         _ => None,
       }

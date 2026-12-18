@@ -178,11 +178,15 @@ fn zip_with_input(type_value: &Arc<CalcitTypeAnnotation>) -> Option<(Arc<CalcitT
   }
 }
 
+fn resolve_concrete_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  resolve_type_value(expr, scope_types).map(resolve_bound_type_slot_chain)
+}
+
 /// `zip-with xs ys f` combines positions with `A, B -> U`. Two homogeneous
 /// tuples of the same length keep that length; anything else gives `List U`.
 fn zip_with_contract(left_type: Arc<CalcitTypeAnnotation>, args: &CalcitList, scope_types: &ScopeTypes) -> Option<CheckedCallContract> {
   use CalcitTypeAnnotation as T;
-  let right_type = resolve_type_value(args.get(1)?, scope_types).map(resolve_bound_type_slot_chain)?;
+  let right_type = resolve_concrete_type(args.get(1)?, scope_types)?;
   let (left_item, left_len) = zip_with_input(&left_type)?;
   let (right_item, right_len) = zip_with_input(&right_type)?;
   let inputs = [left_item.clone(), right_item.clone()];
@@ -259,7 +263,7 @@ pub(crate) fn select_fn_case(
     return None;
   }
   let receiver = args.first()?;
-  let receiver_type = resolve_type_value(receiver, scope_types).map(resolve_bound_type_slot_chain)?;
+  let receiver_type = resolve_concrete_type(receiver, scope_types)?;
   let expanded_receiver = CalcitTypeAnnotation::expand_schema_alias(&receiver_type);
   if matches!(expanded_receiver.as_ref(), T::Dynamic | T::Never) {
     return None;
@@ -293,10 +297,9 @@ pub(crate) fn select_fn_case(
 
   let mut matched = collect_matches(expanded_receiver.as_ref());
   if matched.is_empty()
-    && let T::Tuple(slots) = expanded_receiver.as_ref()
-    && let Some(item) = T::homogeneous_tuple_item(slots)
+    && let Some(as_list) = expanded_receiver.homogeneous_tuple_as_list()
   {
-    matched = collect_matches(&T::List(item.clone()));
+    matched = collect_matches(as_list.as_ref());
   }
 
   match matched.len() {
@@ -330,7 +333,7 @@ pub(crate) fn select_fn_case(
       if is_source_function_form(arg1) {
         return find_fn_arg1_case(matched);
       }
-      let arg1_type = resolve_type_value(arg1, scope_types).map(resolve_bound_type_slot_chain)?;
+      let arg1_type = resolve_concrete_type(arg1, scope_types)?;
       if matches!(arg1_type.as_ref(), T::Dynamic | T::Never) {
         return None;
       }
@@ -353,18 +356,13 @@ pub(crate) fn instantiate_fn_case_expected_types(
   args: &CalcitList,
   scope_types: &ScopeTypes,
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
-  use CalcitTypeAnnotation as T;
-
   let receiver = args.first()?;
-  let receiver_type = resolve_type_value(receiver, scope_types).map(resolve_bound_type_slot_chain)?;
+  let receiver_type = resolve_concrete_type(receiver, scope_types)?;
   let expanded_receiver = CalcitTypeAnnotation::expand_schema_alias(&receiver_type);
-  let effective_receiver = match expanded_receiver.as_ref() {
-    T::Tuple(slots)
-      if !receiver_matches_case(expanded_receiver.as_ref(), case, fn_ns) && T::homogeneous_tuple_item(slots).is_some() =>
-    {
-      Arc::new(T::List(T::homogeneous_tuple_item(slots).unwrap().clone()))
-    }
-    _ => expanded_receiver,
+  let effective_receiver = if !receiver_matches_case(expanded_receiver.as_ref(), case, fn_ns) {
+    expanded_receiver.homogeneous_tuple_as_list().unwrap_or(expanded_receiver)
+  } else {
+    expanded_receiver
   };
   let expected_receiver = super::resolve_namespace_type_refs_for_body(case.arg_types.first()?.clone(), fn_ns);
   let mut proof = scope_types.call_type_proof(
@@ -427,8 +425,7 @@ fn resolve_checked_call_contract_inner(
     return None;
   }
 
-  let receiver_type = resolve_type_value(args.first()?, scope_types)
-    .map(resolve_bound_type_slot_chain)
+  let receiver_type = resolve_concrete_type(args.first()?, scope_types)
     .or_else(|| {
       if fn_def != "option:fold" {
         return None;
@@ -465,12 +462,11 @@ fn resolve_checked_call_contract_inner(
   // see the expanded receiver, so their checked contract agrees with the
   // lowering in `try_expand_typed_optional_access_call`, which expands it too.
   // Nominal Enum / Struct names keep their own contract.
-  let receiver_type = match receiver_type.as_ref() {
-    T::Tuple(_) => receiver_type,
-    _ => match CalcitTypeAnnotation::expand_schema_alias(&receiver_type) {
-      expanded if matches!(expanded.as_ref(), T::Tuple(_)) => expanded,
-      _ => receiver_type,
-    },
+  let expanded_tuple = CalcitTypeAnnotation::expand_schema_alias(&receiver_type);
+  let receiver_type = if matches!(expanded_tuple.as_ref(), T::Tuple(_)) {
+    expanded_tuple
+  } else {
+    receiver_type
   };
   // `map` / `map-indexed` keep the length of a homogeneous tuple: every slot
   // gets the callback's output type (F3).
@@ -578,16 +574,12 @@ fn resolve_checked_call_contract_inner(
     // `Associable::Key` / `Associable::Value` to `Never`.
     ("assoc", T::Map(key_type, value_type)) if matches!(key_type.as_ref(), T::Never) || matches!(value_type.as_ref(), T::Never) => {
       let actual_key = if matches!(key_type.as_ref(), T::Never) {
-        resolve_type_value(args.get(1)?, scope_types)
-          .map(resolve_bound_type_slot_chain)
-          .unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocKey"))))
+        resolve_concrete_type(args.get(1)?, scope_types).unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocKey"))))
       } else {
         key_type.clone()
       };
       let actual_val = if matches!(value_type.as_ref(), T::Never) {
-        resolve_type_value(args.get(2)?, scope_types)
-          .map(resolve_bound_type_slot_chain)
-          .unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocValue"))))
+        resolve_concrete_type(args.get(2)?, scope_types).unwrap_or_else(|| Arc::new(T::TypeVar(Arc::from("AssocValue"))))
       } else {
         value_type.clone()
       };
@@ -659,10 +651,8 @@ fn resolve_checked_call_contract_inner(
           receiver_type.clone(),
           fn_type(vec![Arc::new(T::Number), item_type.clone()], output_type.clone()),
         ]),
-        return_type: match homogeneous_tuple_len {
-          Some(len) => Arc::new(T::Tuple(Arc::new(vec![output_type; len]))),
-          None => Arc::new(T::List(output_type)),
-        },
+        return_type: T::homogeneous_tuple_map_return("map-indexed", &[homogeneous_tuple_len], &output_type, true)
+          .unwrap_or_else(|| Arc::new(T::List(output_type))),
         lowering: None,
       })
     }
@@ -716,6 +706,12 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
   if expanded.satisfies_trait_bound(&iterable_trait) {
     return None;
   }
+  let unsupported = || {
+    Some(format!(
+      "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
+      expanded.to_brief_string()
+    ))
+  };
   match expanded.as_ref() {
     T::List(_) | T::Set(_) | T::Map(_, _) | T::Tuple(_) => None,
     T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::TraitSet(_) => None,
@@ -730,17 +726,11 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
             .iter()
             .all(|member| fold_collection_receiver_error(&member.annotation).is_some())
         {
-          return Some(format!(
-            "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
-            expanded.to_brief_string()
-          ));
+          return unsupported();
         }
         None
       } else if expanded.resolve_to_struct().is_some() || expanded.resolve_to_enum().is_some() {
-        Some(format!(
-          "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
-          expanded.to_brief_string()
-        ))
+        unsupported()
       } else {
         None
       }
@@ -748,10 +738,7 @@ fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> 
     T::Union(_) | T::TraitDef(_) | T::ImplDef(_) => None,
     T::OpenFamily(_) if expanded.open_family_name().is_none() => None,
     T::Macro(_) | T::Syntax(_) | T::Variadic(_) => None,
-    _ => Some(format!(
-      "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
-      expanded.to_brief_string()
-    )),
+    _ => unsupported(),
   }
 }
 
@@ -834,11 +821,7 @@ pub(super) fn check_collection_update_call(
   }
 
   let has_unresolved_spread = args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)));
-  let is_list = match receiver_type.as_ref() {
-    T::List(_) => true,
-    T::Tuple(slots) => T::homogeneous_tuple_item(slots).is_some(),
-    _ => false,
-  };
+  let is_list = receiver_type.is_list_or_homogeneous_tuple();
   let is_map = matches!(receiver_type.as_ref(), T::Map(_, _));
   let expr_str = || {
     format!(
@@ -847,47 +830,41 @@ pub(super) fn check_collection_update_call(
     )
   };
   let receiver_location = || receiver.get_location().or_else(|| call_info.call_location.clone());
+  let emit_receiver_error = |expected_desc: &str| {
+    let actual_str = diagnostic_type_string(receiver_type.as_ref());
+    gen_check_warning_code_at(
+      format!(
+        "[Error] Function `calcit.core/{op}` arg 1 expects {expected_desc}, but got `{actual_str}` in call at {}/{}\n  Expression: `{}`",
+        call_info.file_ns,
+        call_info.def_name,
+        expr_str(),
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      call_info.file_ns,
+      receiver_location(),
+      check_warnings,
+    );
+    true
+  };
 
   if op == "dissoc" {
     if receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Dissociable")) {
       return false;
     }
     if !is_list && !is_map {
-      let actual_str = diagnostic_type_string(receiver_type.as_ref());
-      gen_check_warning_code_at(
-        format!(
-          "[Error] Function `calcit.core/dissoc` arg 1 expects a List or Map receiver, but got `{actual_str}` in call at {}/{}\n  Expression: `{}`",
-          call_info.file_ns,
-          call_info.def_name,
-          expr_str(),
-        ),
-        "E_FN_ARG_TYPE_MISMATCH",
-        call_info.file_ns,
-        receiver_location(),
-        check_warnings,
-      );
-      return true;
+      return emit_receiver_error("a List or Map receiver");
     }
     if !has_unresolved_spread {
-      if is_list && args.len() != 2 {
+      let required = if is_list {
+        calcit::ProcArity { min: 2, max: Some(2) }
+      } else {
+        calcit::ProcArity { min: 2, max: None }
+      };
+      if !required.accepts(args.len()) {
         gen_check_warning_code_at(
           format!(
-            "[Error] Function `{head_form}` expects 2 args, got {} in call at {}/{}",
-            args.len(),
-            call_info.file_ns,
-            call_info.def_name,
-          ),
-          "E_ARITY",
-          call_info.file_ns,
-          call_info.call_location.clone().or_else(receiver_location),
-          check_warnings,
-        );
-        return true;
-      }
-      if is_map && args.len() < 2 {
-        gen_check_warning_code_at(
-          format!(
-            "[Error] Function `{head_form}` expects at least 2 args, got {} in call at {}/{}",
+            "[Error] Function `{head_form}` expects {} args, got {} in call at {}/{}",
+            required.describe_expected(),
             args.len(),
             call_info.file_ns,
             call_info.def_name,
@@ -908,20 +885,7 @@ pub(super) fn check_collection_update_call(
   let is_enum = matches!(receiver_type.as_ref(), T::Enum(..)) || receiver_type.resolve_to_enum().is_some();
 
   if !is_list && !is_map && !is_struct && !is_enum && !has_custom_assoc {
-    let actual_str = diagnostic_type_string(receiver_type.as_ref());
-    gen_check_warning_code_at(
-      format!(
-        "[Error] Function `calcit.core/assoc` arg 1 expects a List, Map, Struct, or Enum receiver, but got `{actual_str}` in call at {}/{}\n  Expression: `{}`",
-        call_info.file_ns,
-        call_info.def_name,
-        expr_str(),
-      ),
-      "E_FN_ARG_TYPE_MISMATCH",
-      call_info.file_ns,
-      receiver_location(),
-      check_warnings,
-    );
-    return true;
+    return emit_receiver_error("a List, Map, Struct, or Enum receiver");
   }
 
   // `assoc` on a plain Struct (without explicit `Associable` impl) requires a Tag or String field key at runtime (`&struct:assoc`).

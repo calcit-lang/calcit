@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::calcit::type_annotation::SpreadCallArgsError;
 use crate::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation as Ty, FnOpenReason};
 use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind as Kind, TypedFn, TypedLiteral};
 
@@ -196,16 +197,10 @@ impl Linter<'_, '_> {
     if is_stdlib
       && callee_ns == CORE_NS
       && let Ty::List(elem_ty) = env.unfold_type_alias(&ret, ns).as_ref()
+      && let Some(tuple_ret) =
+        Ty::homogeneous_tuple_map_return_for_args(callee_def, arg_tys, elem_ty, false, |ty| env.unfold_type_alias(ty, ns))
     {
-      let homo = |ty: &Arc<Ty>| env.unfold_type_alias(ty, ns).homogeneous_tuple_len();
-      let input_lens = match callee_def {
-        "map" | "&list:map" | "map-indexed" if arg_tys.len() == 2 => vec![homo(&arg_tys[0])],
-        "zip-with" if arg_tys.len() == 3 => vec![homo(&arg_tys[0]), homo(&arg_tys[1])],
-        _ => vec![],
-      };
-      if let Some(tuple_ret) = Ty::homogeneous_tuple_map_return(callee_def, &input_lens, elem_ty, false) {
-        return Some(tuple_ret);
-      }
+      return Some(tuple_ret);
     }
     Some(ret)
   }
@@ -263,37 +258,19 @@ impl Linter<'_, '_> {
     let fn_sig = env
       .resolve_to_fn(callee_ty, ns)
       .or_else(|| self.fail_expect_type(&format!("{label} target"), callee_ty, "closed `Fn` type"))?;
-    let synth_args = match u_spread.as_ref() {
-      Ty::Tuple(slots) => fixed.iter().chain(slots.iter()).cloned().collect::<Vec<_>>(),
-      Ty::List(elem) if !fn_sig.cases.is_empty() => {
-        if !fn_sig
-          .cases
-          .iter()
-          .any(|c| c.rest_type.is_some() || fixed.len() <= c.arg_types.len())
-        {
-          let (fl, cl) = (fixed.len(), fn_sig.cases.len());
-          return self.fail_arity(format!(
-            "{label} passes {fl} fixed argument(s), exceeding all {cl} overload case(s)"
-          ));
-        }
-        spread_list_args(fixed, elem)
-      }
-      Ty::List(elem) => {
-        if fn_sig.rest_type.is_none() && fixed.len() > fn_sig.arg_types.len() {
-          let (fl, al) = (fixed.len(), fn_sig.arg_types.len());
-          return self.fail_arity(format!("{label} passes {fl} fixed argument(s) to function expecting at most {al}"));
-        }
-        let mut args = fixed.to_vec();
-        args.extend(std::iter::repeat_n(
-          elem.clone(),
-          fn_sig.arg_types.len().saturating_sub(fixed.len()),
+    let synth_args = match fn_sig.synthesize_spread_call_args(fixed, u_spread.as_ref()) {
+      Ok(args) => args,
+      Err(SpreadCallArgsError::ExceedsOverloadCases { fixed: fl, cases: cl }) => {
+        return self.fail_arity(format!(
+          "{label} passes {fl} fixed argument(s), exceeding all {cl} overload case(s)"
         ));
-        if fn_sig.rest_type.is_some() && !matches!(elem.as_ref(), Ty::Never) {
-          args.push(elem.clone());
-        }
-        args
       }
-      _ => return self.fail_expect_type(&tail_desc, spread_ty, "`List<T>` or `Tuple`"),
+      Err(SpreadCallArgsError::ExceedsMaxFixed { fixed: fl, max: al }) => {
+        return self.fail_arity(format!("{label} passes {fl} fixed argument(s) to function expecting at most {al}"));
+      }
+      Err(SpreadCallArgsError::InvalidSpreadTail) => {
+        return self.fail_expect_type(&tail_desc, spread_ty, "`List<T>` or `Tuple`");
+      }
     };
     self.check_fn_signature_call(&fn_sig, None, false, &synth_args, hint, label)
   }

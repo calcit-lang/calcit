@@ -556,6 +556,21 @@ impl ProcArity {
   pub fn subsumes(&self, expected: &Self) -> bool {
     self.min <= expected.min && self.max.is_none_or(|a| expected.max.is_some_and(|e| e <= a))
   }
+
+  /// Format the expected argument count for diagnostics with a custom range separator
+  /// (e.g. `"..="` for functions/methods or `"~"` for procs).
+  pub fn describe_expected_with_sep(&self, range_sep: &str) -> String {
+    match self.max {
+      None => format!("at least {}", self.min),
+      Some(max) if max != self.min => format!("{}{range_sep}{max}", self.min),
+      Some(max) => max.to_string(),
+    }
+  }
+
+  /// Format the expected argument count using `"..="` for bounded ranges.
+  pub fn describe_expected(&self) -> String {
+    self.describe_expected_with_sep("..=")
+  }
 }
 
 impl CalcitProc {
